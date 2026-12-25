@@ -22,7 +22,7 @@ export async function operator027Walk(page, url, capture) {
     rule('GET', 'session', loggedIn || {}, loggedIn ? 200 : 401),
     rule('GET', 'console/names', { names: [] }), rule('GET', 'setup-guide', { finished: true }),
     rule('GET', 'alerts', { alerts: [] }), rule('GET', 'incidents', { incidents: [], count: 0 }), rule('GET', 'adapters', { adapters: [] }), rule('GET', 'backup-status', { lastBackup: null }),
-    rule('GET', 'notification-channels', { channels: [] }), rule('GET', 'discovery/summary', { total: 0, byFinding: {} }),
+    rule('GET', 'notification-channels', { channels: [] }), rule('GET', 'discovery/summary', { total: 0, byFinding: {} }), rule('GET', 'blackouts', { blackouts: [] }),
     rule('GET', 'updates', { hold: { active: false }, installedVersion: 'test' }), rule('GET', 'team-access', { teams: [] }),
     rule('GET', 'approvals', { approvals: [] }), rule('GET', 'hosts/enrollment-codes', { items: [] }),
     rule('GET', 'certificates', { certificates: [] }), rule('GET', 'hosts', { hosts: [], worker_names: [], worker_port: '9443', agent_packages: [] }),

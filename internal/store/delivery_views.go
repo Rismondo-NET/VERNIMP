@@ -62,8 +62,7 @@ func LastDeliveries(ctx context.Context, q Querier, visible func(owner string) b
 // GetDeliveryConsumer also resolves a removed consumer's historical identity.
 // Only for displaying evidence, never for starting work.
 func GetDeliveryConsumer(ctx context.Context, q Querier, id string) (Consumer, error) {
-	c, err := scanConsumer(q.QueryRowContext(ctx, `SELECT `+readConsCols+` FROM consumers WHERE id=?`, id))
-	return c, notFound(err)
+	return oneConsumer(ctx, q, `SELECT `+readConsCols+` FROM consumers WHERE id=?`, id)
 }
 
 // CertificateDeliveryConsumers includes new pairings without a delivery and

@@ -9407,6 +9407,152 @@ paths:
         '404': {$ref: '#/components/responses/Error'}
         '409': {$ref: '#/components/responses/Error'}
         default: {$ref: '#/components/responses/Error'}
+  /api/v1/blackouts:
+    get:
+      summary: List the blackout periods of this tenant
+      description: >-
+        Periods in which automatic deliveries do not start. The active and upcoming ones come first. A team member sees the
+        periods that concern a system of the own teams, with only those systems and certificates. effects names the
+        certificates whose new version has to wait, and those that end before it can be delivered.
+      operationId: listBlackouts
+      x-role: viewer
+      responses:
+        '200':
+          description: The periods.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [blackouts]
+                properties:
+                  blackouts: {type: array, items: {$ref: '#/components/schemas/Blackout'}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      summary: Add a blackout period
+      description: >-
+        From starts to ends no automatic delivery starts on the chosen systems, and VERNIMP continues none by itself. The
+        start counts and the end does not; a start in the past counts from the moment the period is saved. A delivery or
+        the removal of an old import that has started goes on to its end, also when a person retries it. Renewals go on. A maintenance window applies as well, so deliveries go on at the first time
+        that both allow. A period does not hold agent updates, the change of the agents to the root certificate of their
+        tenant, or what a person or an assistant approved by one starts. Recorded as blackout.created.
+      operationId: createBlackout
+      x-role: admin
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/BlackoutInput'}
+      responses:
+        '201':
+          description: Added.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Created'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/blackouts/preview:
+    post:
+      summary: Preview what a blackout period means for certificates
+      description: Checks the same input as saving and says which certificates end before deliveries resume. Saves nothing.
+      operationId: previewBlackout
+      x-role: admin
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, reason, starts, ends]
+              properties:
+                id: {type: string, description: The period that is being changed. Omitted for a new one.}
+                name: {type: string}
+                reason: {type: string}
+                starts: {type: string}
+                ends: {type: string}
+                timeZone: {type: string}
+                allSystems: {type: boolean}
+                consumerIds: {type: array, items: {type: string}}
+      responses:
+        '200':
+          description: The period as it would be saved. systems is empty here.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Blackout'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/blackouts/{id}:
+    put:
+      summary: Change a blackout period
+      description: >-
+        Replaces every field. Moving the end earlier lets waiting deliveries go on at the next time their maintenance window
+        allows. An older revision returns 409. Recorded as blackout.changed.
+      operationId: changeBlackout
+      x-role: admin
+      x-setup-setting: true
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision, name, reason, starts, ends]
+              properties:
+                revision: {type: integer, description: The revision that was shown.}
+                name: {type: string}
+                reason: {type: string}
+                starts: {type: string}
+                ends: {type: string}
+                timeZone: {type: string}
+                allSystems: {type: boolean}
+                consumerIds: {type: array, items: {type: string}}
+      responses:
+        '204': {description: Saved.}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      summary: Delete a blackout period
+      description: Waiting deliveries go on at the next time their maintenance window allows. Recorded as blackout.deleted.
+      operationId: deleteBlackout
+      x-role: admin
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+      - {name: revision, in: query, required: true, schema: {type: integer}, description: The revision that was shown.}
+      - $ref: '#/components/parameters/CSRF'
+      responses:
+        '204': {description: Deleted.}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/consumers/{id}/delivery-window:
     get:
       summary: Preview queue admission and certificate expiry for a proposed maintenance window
@@ -11265,7 +11411,7 @@ paths:
   /api/v1/jobs/{id}/run-now:
     post:
       summary: Bring the next attempt of a waiting job forward
-      description: Only the time changes. The attempt counts like any other, an unconfirmed result is read back first, and approvals still apply. A job that is not waiting, or whose other side asked for a pause, returns 409.
+      description: Only the time changes. The attempt counts like any other, an unconfirmed result is read back first, and approvals still apply. A job that is not waiting, or whose other side asked for a pause, returns 409. For a delivery that has not started because it waits for its maintenance window or for the end of a blackout period, send the review tokens of all places of the certificate on the system as reviewedBindings. It then starts for these places, under the approval it has, and History records the rule and who decided. It returns 409 if the places or their live addresses changed. If the delivery no longer waits for its time, nothing changes, started is missing and state says what the job does now. Without reviewedBindings such a delivery keeps waiting.
       operationId: post_jobs_id_run_now
       x-role: operator
       parameters:
@@ -11275,6 +11421,10 @@ paths:
         schema:
           type: string
       - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false, properties: {reviewedBindings: {type: array, uniqueItems: true, items: {type: string, pattern: '^[a-f0-9]{64}$'}}}}
       responses:
         '202':
           description: Success
@@ -19440,6 +19590,8 @@ components:
           type: string
         created:
           type: boolean
+        started: {type: boolean, description: 'Only from run-now. True when the next attempt was brought forward, missing when nothing was changed.'}
+        state: {type: string, description: Only from run-now. What the job does now.}
       required:
       - jobId
       - created
@@ -23183,6 +23335,7 @@ components:
         checkedAt: {type: string, format: date-time}
         earliestAt: {type: string, format: date-time, description: 'First possible queue admission by time alone. Equals checkedAt if open or unrestricted.'}
         closesAt: {type: string, format: date-time, description: 'Exclusive end of this interval. Omitted if unrestricted.'}
+        blackout: {type: string, description: Name of the blackout period that puts earliestAt off. Omitted without one.}
         paused: {type: boolean, description: 'Current consumer pause, independent of the proposed interval.'}
         certificateCount: {type: integer, minimum: 0, description: 'Distinct visible certificates bound to this consumer.'}
         review:
@@ -23198,6 +23351,75 @@ components:
               name: {type: string}
               reason: {type: string, enum: [expired, expires_by_start, no_version, unknown_expiry]}
               notAfter: {type: string, format: date-time, description: 'Present for expired and expires_by_start.'}
+    BlackoutBrief:
+      type: object
+      additionalProperties: false
+      required: [id, name, reason, startsAt, endsAt]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        reason: {type: string}
+        startsAt: {type: string, format: date-time}
+        endsAt: {type: string, format: date-time, description: Deliveries may start again from here on.}
+    BlackoutInput:
+      type: object
+      additionalProperties: false
+      description: Give allSystems or at least one of consumerIds, not both.
+      required: [name, reason, starts, ends]
+      properties:
+        name: {type: string}
+        reason: {type: string, maxLength: 500}
+        starts: {type: string, description: 'Date and time on the clock of timeZone, such as 2026-12-18T18:00.'}
+        ends: {type: string, description: 'Date and time on the clock of timeZone, after starts and at most 366 days later.'}
+        timeZone: {type: string, description: 'UTC or an IANA name such as Europe/Vienna. UTC when absent.'}
+        allSystems: {type: boolean, description: 'Every system of this tenant, also those added later.'}
+        consumerIds: {type: array, items: {type: string}}
+    Blackout:
+      type: object
+      additionalProperties: false
+      required: [id, name, reason, startsAt, endsAt, starts, ends, timeZone, allSystems, systems, revision, state, effects]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        reason: {type: string}
+        startsAt: {type: string, format: date-time}
+        endsAt: {type: string, format: date-time, description: Deliveries may start again from here on.}
+        starts: {type: string, description: startsAt on the clock of timeZone.}
+        ends: {type: string, description: endsAt on the clock of timeZone.}
+        timeZone: {type: string}
+        allSystems: {type: boolean}
+        systems: {type: array, description: The chosen systems that the caller may see. Empty with allSystems., items: {$ref: '#/components/schemas/BlackoutObject'}}
+        revision: {type: integer, description: Pass this value unchanged when changing or deleting the period.}
+        state: {type: string, enum: [upcoming, active, ended]}
+        effects:
+          type: array
+          description: Certificates that the period concerns. Their new version waits until resumesAt, or they end before it (tooLate).
+          items:
+            type: object
+            additionalProperties: false
+            required: [certificate, system, endsAt, renewsAt, resumesAt, tooLate]
+            properties:
+              certificate: {$ref: '#/components/schemas/BlackoutObject'}
+              system: {$ref: '#/components/schemas/BlackoutObject'}
+              endsAt: {type: string, format: date-time, nullable: true, description: When the certificate in use ends.}
+              renewsAt: {type: string, format: date-time, nullable: true, description: The planned renewal. Null when it was renewed already and the delivery waits.}
+              resumesAt: {type: string, format: date-time, nullable: true, description: The next time deliveries may start. Null when the maintenance window never opens.}
+              tooLate: {type: boolean, description: 'True when the certificate ends before resumesAt. False when its new version only waits until then.'}
+    BlackoutObject:
+      type: object
+      additionalProperties: false
+      required: [id, name]
+      properties:
+        id: {type: string}
+        name: {type: string}
+    DeliveryHold:
+      type: object
+      additionalProperties: false
+      description: Automatic deliveries do not start now. Without blackout it is the maintenance window. Omitted when they may start.
+      required: [until]
+      properties:
+        until: {type: string, format: date-time, nullable: true, description: The first time that every rule allows. Null when the maintenance window never opens.}
+        blackout: {$ref: '#/components/schemas/BlackoutBrief'}
     DeliveryWindow:
       type: object
       additionalProperties: false
@@ -23222,6 +23444,8 @@ components:
       properties:
         deliveryWindow:
           $ref: '#/components/schemas/DeliveryWindow'
+        blackouts: {type: array, description: Blackout periods of this consumer that have not ended. Omitted without one., items: {$ref: '#/components/schemas/BlackoutBrief'}}
+        deliveriesHeld: {$ref: '#/components/schemas/DeliveryHold'}
         agentPlatform:
           type: string
           enum: [windows, linux]
@@ -23457,6 +23681,8 @@ components:
           description: True when this consumer is the console of all tenants and the caller is not a platform administrator. Every change is then refused with 403 and the cause platform_admin_needed. Only returned on the individual consumer.
         deliveryWindow:
           $ref: '#/components/schemas/DeliveryWindow'
+        blackouts: {type: array, description: Blackout periods of this consumer that have not ended. Omitted without one., items: {$ref: '#/components/schemas/BlackoutBrief'}}
+        deliveriesHeld: {$ref: '#/components/schemas/DeliveryHold'}
         discoveryDrafts:
           type: array
           description: Certificates taken over in Discovery whose draft plans a delivery here. Each one keeps the consumer until its draft is removed. Global administrators only.

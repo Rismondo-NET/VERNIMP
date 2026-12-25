@@ -27,6 +27,21 @@ setting:PUT /api/v1/consumers/{id}/delivery-window#startUtc
 setting:PUT /api/v1/consumers/{id}/delivery-window#endUtc
 setting:PUT /api/v1/consumers/{id}/delivery-window#timeZone
 `},
+	{step: "excluded", reason: "A blackout period is a planned exception for systems that already receive certificates. Set it in Settings > Blackout periods when a change freeze is planned.", items: `
+api:GET /api/v1/blackouts
+api:POST /api/v1/blackouts
+api:POST /api/v1/blackouts/preview
+api:PUT /api/v1/blackouts/{id}
+api:DELETE /api/v1/blackouts/{id}
+setting:PUT /api/v1/blackouts/{id}#revision
+setting:PUT /api/v1/blackouts/{id}#name
+setting:PUT /api/v1/blackouts/{id}#reason
+setting:PUT /api/v1/blackouts/{id}#starts
+setting:PUT /api/v1/blackouts/{id}#ends
+setting:PUT /api/v1/blackouts/{id}#timeZone
+setting:PUT /api/v1/blackouts/{id}#allSystems
+setting:PUT /api/v1/blackouts/{id}#consumerIds
+`},
 	{step: "signin", mode: "linked", evidence: "['Open Users', '#settings/users']", items: `
 api:GET /api/v1/users
 api:GET /api/v1/settings/access-policy

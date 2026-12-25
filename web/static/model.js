@@ -571,6 +571,31 @@
   /** Whether a requested first delivery goes on by itself within moments. */
   const startsSoon = (b) => !!b.waiting && b.waiting.state !== 'person' && !b.waiting.opensAt;
 
+  /** What keeps new deliveries from a system now, and until when: a blackout period or the closed window. Empty when nothing does. */
+  function heldText(consumer) {
+    const hold = consumer?.deliveriesHeld;
+    if (!hold) return '';
+    const until = hold.until ? `until ${V.ui.dateTime(hold.until)}` : 'until the maintenance window is corrected';
+    return hold.blackout ? `Blackout period “${hold.blackout.name}”. Nothing new is delivered ${until}.` : `The maintenance window is closed ${until}.`;
+  }
+  /** A delivery that waits for its time: "before" it starts, or "within" when one of its places waits once more. */
+  const waitsForTime = (d) => !d || !isActive(d) || d.failure?.code !== 'delivery_window_closed' ? '' : d.failure.evidence?.started ? 'within' : 'before';
+  /** The next step at a system whose deliveries are held. The one button is then "Deliver now…", and what goes on by itself says when. */
+  function heldStep(next, binding, consumer) {
+    const hold = consumer?.deliveriesHeld, d = bindingDelivery(binding);
+    if (!hold || next.waits !== undefined || binding.switchPending) return next;
+    const time = next.kind === 'wait' && waitsForTime(d), queued = time === 'before';
+    if (time === 'within') return { ...next, note: `The delivery of version ${d.versionNumber} waits. ${heldText(consumer)} It then goes on by itself.` };
+    const first = next.kind === 'wait' && !!binding.waiting?.opensAt && binding.versions?.length > 0;
+    if (!queued && !first && (!['deliver', 'retry'].includes(next.kind) || next.label.startsWith('Review'))) return next;
+    const version = queued ? d.versionNumber : first ? binding.versions[0].number : next.version;
+    const now = { ...next, label: 'Deliver now…', waits: queued || first || (!!next.scheduled && !consumer.paused) };
+    if (!now.waits) return { ...now, note: `${next.note} ${heldText(consumer)}` };
+    const used = binding.versions?.find((v) => v.number === (queued ? binding.endpoints?.find((e) => e.fingerprintMatch)?.versionNumber : d?.versionNumber))?.notAfter;
+    const early = !!used && (!hold.until || Date.parse(used) < Date.parse(hold.until));
+    return { ...now, kind: 'deliver', version, primary: early,
+      note: `Version ${version} is ready and waits. ${heldText(consumer)}${early ? ` The one in use ends ${V.ui.dateTime(used)}, before that.` : ''}` };
+  }
   /**
    * The next sensible step for one binding, from its newest delivery and its valid versions.
    * kind: deliver | retry | probe | setup | recover | wait | review | none. `primary` says whether it deserves the page's
@@ -581,7 +606,8 @@
    * With causeShown (the binding panel, where the cause block sits right below), a stopped job's note leaves the
    * cause's sentence to that block instead of saying it twice.
    */
-  function nextStep(binding, consumer = null, { causeShown = false } = {}) {
+  const nextStep = (binding, consumer = null, options = {}) => heldStep(stepOf(binding, consumer, options), binding, consumer);
+  function stepOf(binding, consumer, { causeShown = false }) {
     const newest = binding.versions?.[0];
     const d = bindingDelivery(binding);
     const place = placeOf(d, binding.id);
@@ -657,7 +683,7 @@
     if (d.state === 'superseded' || d.supersededBy || place?.supersededBy)
       return { kind: 'review', note: 'Open the delivery to review its replacement.' };
     if (d.versionNumber < newest.number)
-      return { kind: 'deliver', label: 'Deliver', primary: true, version: newest.number, note: `Version ${newest.number} is available. ${binding.approvalNeeded ? 'Its delivery needs an approval.' : `The latest delivery used version ${d.versionNumber}.`}` };
+      return { kind: 'deliver', label: 'Deliver', primary: true, version: newest.number, scheduled: !binding.approvalNeeded, note: `Version ${newest.number} is available. ${binding.approvalNeeded ? 'Its delivery needs an approval.' : `The latest delivery used version ${d.versionNumber}.`}` };
     if (isUnchecked(binding) && d.state === 'succeeded')
       return { kind: 'none', note: 'The files are on the computer, and the agent loaded them into the service. VERNIMP cannot see which certificate the service uses. Connect a client to check it.' };
     if (place?.readBackOnly && !isStore({ kind: binding.kind }) && d.state === 'succeeded')
@@ -891,7 +917,7 @@
   // The renewal rule of enrollment profiles (internal/scep checkSuccessors).
   const deviceRevocation = (c) => c.scepProfileId && V.ui.html`<p>A device enrolled this certificate and cannot renew with it any more. Certificates that it already renewed from this one stay valid, but cannot renew again unless you choose “Superseded” or Intune confirms the device. After a theft, revoke those too and also revoke open enrollment secrets of the device.</p>`;
 
-  V.model = { objectWord, DEVICE_REPLACED, ENTRIES, entryOf, listHash, closing, finishedDelivery, deviceRevocation, versionTargets, versionProgress, noLiveCheck, storeInstalled, deliveryHold, bindingKinds, PLACE_LABELS, CATALOGUE_KINDS, STORE_KIND, isStore, isUnchecked, ownConsumer, ownConsumerName, consumerConflict, consumerConflictText, sharedOwnConsumers, placeLabel, windowsInspection, placePresence, bindingPlaces, whyText, STAGES, ACTIVE, PARKED, placeOf, bindingDelivery, dependencyEvidence, bindingVerified, bindingLabel, revokedVersions, afterReadBack, superseded, retryRestriction, nameBlockedBinding, issueRecovery, issueGuidance, canRetryJob, isActive, isParked, drifted, hasNoEndpoint, restoredUnverified, stages, deliveryLabel, openParts, redeliveryText, startsSoon, nextStep, latestDeliveries, CREDENTIAL_PARAM, canonicalHash, addressOf, connectionFor, setupDelivery, setupSteps };
+  V.model = { objectWord, DEVICE_REPLACED, ENTRIES, entryOf, listHash, closing, finishedDelivery, deviceRevocation, versionTargets, versionProgress, noLiveCheck, storeInstalled, deliveryHold, bindingKinds, PLACE_LABELS, CATALOGUE_KINDS, STORE_KIND, isStore, isUnchecked, ownConsumer, ownConsumerName, consumerConflict, consumerConflictText, sharedOwnConsumers, placeLabel, windowsInspection, placePresence, bindingPlaces, whyText, STAGES, ACTIVE, PARKED, placeOf, bindingDelivery, dependencyEvidence, bindingVerified, bindingLabel, revokedVersions, afterReadBack, superseded, retryRestriction, nameBlockedBinding, issueRecovery, issueGuidance, canRetryJob, isActive, isParked, drifted, hasNoEndpoint, restoredUnverified, stages, deliveryLabel, openParts, redeliveryText, startsSoon, nextStep, heldStep, heldText, waitsForTime, latestDeliveries, CREDENTIAL_PARAM, canonicalHash, addressOf, connectionFor, setupDelivery, setupSteps };
   V.model.versionRollback = versionRollback;
   /** A delivery of the first version, or of one that replaced another. Imports select nothing. */
   const versionWords = V.model.versionWords = (d) => d.mode === 'import' ? '' : d.versionNumber > 1 ? 'Renewed version' : 'First version';

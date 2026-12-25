@@ -1154,9 +1154,12 @@ func (e *Engine) run(ctx context.Context, job Job) error {
 				return e.failed(ctx, h, job, rec, readErr, step)
 			}
 		}
-		rec.State, rec.Outcome, rec.Intent, rec.Finished, rec.NextRun = StepIntended, "", e.Clock.Now(), time.Time{}, time.Time{}
-		if err := e.record(ctx, job, rec, "intent", "", ""); err != nil {
+		wait, err := e.intend(ctx, h, &job, &rec)
+		if err != nil {
 			return err
+		}
+		if wait != nil {
+			return e.gateFailed(ctx, h, job, rec, wait)
 		}
 		if e.Crash != nil && e.Crash(job.Kind, step.Name, AfterIntent) {
 			return ErrCrashed

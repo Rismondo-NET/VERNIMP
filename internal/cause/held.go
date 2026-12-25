@@ -2,8 +2,8 @@ package cause
 
 import "time"
 
-// DeliveryWindowClosed: the maintenance window of the consumer closed before the
-// service was changed.
+// DeliveryWindowClosed: the maintenance window of the consumer closed, or a
+// blackout period began, before the service was changed.
 const DeliveryWindowClosed = "delivery_window_closed"
 
 func init() {
@@ -16,6 +16,13 @@ func init() {
 			at, err := time.Parse(time.RFC3339, opens)
 			if err != nil {
 				return "The maintenance window of the system is closed, and VERNIMP cannot tell when it opens. Nothing was changed. Correct the window on the system."
+			}
+			if name, _ := c.Evidence["blackout"].(string); name != "" {
+				what := "delivery"
+				if c.Evidence["removal"] == true {
+					what = "removal"
+				}
+				return "The blackout period “" + name + "” holds this " + what + ". Nothing was changed. It continues by itself at " + at.UTC().Format(time.RFC3339) + "."
 			}
 			return "The maintenance window closed before the service was changed. Nothing was changed. The delivery continues when the window opens at " + at.UTC().Format(time.RFC3339) + "."
 		},

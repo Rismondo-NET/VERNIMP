@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"context"
+	"database/sql"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,8 +20,9 @@ type writeProbe struct {
 	step engine.Step
 }
 
-func (writeProbe) Gate(context.Context, engine.Job, string) error { return nil }
-func (w writeProbe) Steps(engine.Job) []engine.Step               { return []engine.Step{w.step} }
+func (writeProbe) Gate(context.Context, engine.Job, string) error                { return nil }
+func (writeProbe) Starts(context.Context, *sql.Tx, engine.Job) (wait, err error) { return nil, nil }
+func (w writeProbe) Steps(engine.Job) []engine.Step                              { return []engine.Step{w.step} }
 
 type observedAdapter struct {
 	synthAdapter

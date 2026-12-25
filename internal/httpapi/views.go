@@ -278,6 +278,8 @@ type certificateDetail struct {
 
 type consumerView struct {
 	DeliveryWindow      *lifecycle.DeliveryWindowStatus `json:"deliveryWindow,omitempty"`
+	Blackouts           []blackoutBrief                 `json:"blackouts,omitempty"`
+	DeliveriesHeld      *deliveryHoldView               `json:"deliveriesHeld,omitempty"`
 	SystemManaged       bool                            `json:"systemManaged,omitempty"`
 	AgentPlatform       string                          `json:"agentPlatform,omitempty"`
 	ConnectionProfileID string                          `json:"connectionProfileId,omitempty"`
@@ -714,6 +716,7 @@ func (s *Server) consumerView(ctx context.Context, sn *snapshot, c store.Consume
 	v := consumerView{DeliveryWindow: lifecycle.ConsumerDeliveryWindow(c, sn.now), ID: c.ID, OwnerTeamID: c.OwnerTeamID, Name: c.Name, AdapterType: c.Adapter, Adapter: c.Adapter, Environment: c.Environment, Paused: c.Paused,
 		Capabilities:     []string{},
 		VerificationNote: "Only the check made by this server sets Verified. It proves which certificate the listener serves, not that a sign-in over it works."}
+	v.Blackouts, v.DeliveriesHeld = deliveryRules(c, sn.now)
 	conn, err := store.GetConnectionProfile(ctx, s.Service.DB.SQL(), c.ConnectionProfileID)
 	if err != nil {
 		return v, err

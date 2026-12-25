@@ -989,7 +989,7 @@
         return [placeOf(data, p), waits || (step.state === 'seen' ? seen ? html`${binding.deployment?.boundAt && html`Installed ${when(binding.deployment.boundAt)}. `}<code>${model.addressOf(seen)}</code> serves the new certificate. Seen ${when(seen.checkedAt)}.` : 'The new certificate is served.'
           : step.state === 'done' ? setup.review.places[step.place]?.check === 'none' ? 'Installed. Not checked over the network, because VERNIMP has no address for it.' : 'Installed and read back on the system. The network does not show it.'
           : step.state === 'working' ? worker?.last_seen && clock.now() - Date.parse(worker.last_seen) > 3 * 60e3 ? html`Waiting for ${worker.hostname}. Its agent last reported ${when(worker.last_seen)}.` : 'Installing and checking…'
-          : step.opensAt && html`Waits for the maintenance window${consumer && html` of <a href="#consumers/${encodeURIComponent(consumer.id)}">${consumer.name}</a>`}, which opens ${when(step.opensAt)}.`)];
+          : step.opensAt && html`Nothing is delivered${consumer && html` to <a href="#consumers/${encodeURIComponent(consumer.id)}">${consumer.name}</a>`} before ${when(step.opensAt)}. It then starts by itself.`)];
       }
       default: return ['Renewal', waits || step.state === 'done' && cert && (cert.approvalGap ? html`Renewal needs an approval by ${when(cert.approvalNeededBy)}. <a href="#certificates/${encodeURIComponent(cert.id)}">Approve it</a>`
         : cert.paused ? 'Paused.' : cert.renewalStartsAt && html`By itself, from ${date(cert.renewalStartsAt)}.`)];
@@ -1002,7 +1002,7 @@
     const delivery = model.bindingDelivery(binding);
     const team = binding.teamManaged ?? consumer.teamManaged;
     const data = { consumer: consumer.id, binding: binding.id, deployment: delivery?.id || '', version: next.version || '' };
-    const again = (t) => button('Retry delivery', { action: 'retry-delivery', data, tone: t, ...V.pieces.deliveryAccess(delivery.mode, team) });
+    const again = (t) => button(consumer.deliveriesHeld ? 'Deliver now…' : 'Retry delivery', { action: 'retry-delivery', data, tone: t, ...V.pieces.deliveryAccess(delivery.mode, team) });
     return next.kind === 'deliver' ? button(next.label, { action: 'deliver', data, tone, ...V.pieces.deliveryAccess('deploy', team) })
       : next.kind === 'retry' ? again(tone)
       : next.kind === 'probe' ? html`${V.bindingCheckButton(consumer, binding, { primary: !!tone })}${again('')}`

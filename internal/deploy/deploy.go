@@ -643,9 +643,6 @@ func (d *Deployer) Gate(ctx context.Context, job engine.Job, _ string) error {
 	if err := pauseGate(s); err != nil {
 		return d.goesOnLater(ctx, job, err)
 	}
-	if err := d.awaitWindow(ctx, job, s); err != nil {
-		return err
-	}
 	if err := d.checkVersionRevoked(ctx, s.ver.ID); err != nil {
 		return err
 	}

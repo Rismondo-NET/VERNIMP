@@ -111,7 +111,7 @@
       case 'approval new_delivery': return html`${part} needs an approval.${certificate}`;
       case 'approval delivery': return html`${part} needs an approval of its own.${work}`;
       case 'waiting next_attempt': return `${cause()} Next attempt: ${dateTime(x.at)}.`;
-      case 'waiting window': return `${part} starts when the maintenance window opens, ${dateTime(x.at)}.`;
+      case 'waiting window': return `${part} starts by itself ${dateTime(x.at)}. Nothing new is delivered to ${to} before that.`;
       case 'waiting paused': return `Deliveries to ${to} are paused.`;
       case 'waiting held': return html`${cause()} VERNIMP asks again ${dateTime(x.at)}.${work}`;
       case 'waiting first_delivery': return html`A new place on ${to} waits for its first delivery.${certificate}`;
@@ -203,7 +203,7 @@
   /** What became of earlier work of this repair, with its own way on. */
   const earlier = (s) => s.past?.length > 0 && html`<div class="repair-open"><p>Continued earlier and stopped for another reason since. This does not start ${s.past.length === 1 ? 'it' : 'them'} again.</p>
     <ul class="spaced-list">${s.past.map((x) => html`<li class="break"><strong>${the(words(x))}.</strong> ${why(s, x)}</li>`)}</ul></div>`;
-  const opening = (x) => x.windowOpensAt && html`<p>Starts when the maintenance window opens, ${dateTime(x.windowOpensAt)}. To start it now, use Retry on <a href="#deployments/${x.deliveryId}">the delivery</a>.</p>`;
+  const opening = (x) => x.windowOpensAt && html`<p>Starts by itself ${dateTime(x.windowOpensAt)}. Nothing new is delivered there before that. To start it now, choose Deliver now on <a href="#deployments/${x.deliveryId}">the delivery</a>.</p>`;
   /** Everything of this repair with where it goes, before it starts. */
   function plan(s) {
     const some = able(s), held = s.items.filter((x) => x.state === 'approval' || (x.state === 'stopped' && !x.canContinue)), later = some.filter((x) => x.windowOpensAt);
@@ -213,7 +213,7 @@
     if (s.items.length === 1) return html`<div class="repair-names">${row(s.items[0])}</div>`;
     const list = html`<ul class="spaced-list">${s.items.map((x) => html`<li class="break">${row(x)}</li>`)}</ul>`;
     if (s.items.length <= 3) return html`<div class="repair-names">${list}</div>`;
-    return html`${later.length > 0 && html`<p>${count(later.length, 'delivery')} ${later.length === 1 ? 'starts' : 'start'} when the maintenance window opens.</p>`}
+    return html`${later.length > 0 && html`<p>${count(later.length, 'delivery')} ${later.length === 1 ? 'starts' : 'start'} later, when the system may get something new.</p>`}
       ${held.length > 0 && html`<p>${count(held.length, held[0].kind)} ${held.length === 1 ? 'stays' : 'stay'} stopped for now.</p>`}
       <details class="repair-names"><summary>Show all ${s.items.length}${s.items[0].kind === 'delivery' && ' and where they go'}</summary>${list}</details>`;
   }

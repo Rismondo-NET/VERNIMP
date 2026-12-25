@@ -21,7 +21,7 @@ export async function deliveryMaintenanceWalk(page, url) {
     read('auth/options', {}), read('setup-guide', { finished: true }), read('console/names', { names: [] }),
     read('team-access', { teams: [] }), read('alerts', { alerts: [] }), read('backup-status', { lastBackup: null }),
     read('connection-profiles', { connectionProfiles: [] }), read('notification-channels', { channels: [] }),
-    read('discovery/summary', { total: 0, byFinding: {} }), read('updates', { hold: { active: false } }),
+    read('discovery/summary', { total: 0, byFinding: {} }), read('blackouts', { blackouts: [] }), read('updates', { hold: { active: false } }),
     { match: (target) => new URL(target).pathname.startsWith('/api/'), fulfill: { code: 404, body: { error: 'Unexpected request' } } },
   ]);
   const place = { id: 'portal', kind: 'service', label: 'Portal', certificateName: 'Web', certificateId: 'web', versions: [],

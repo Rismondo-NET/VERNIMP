@@ -554,6 +554,24 @@
       return { all, first, count };
     }
 
+    // "2 fields need attention" counts down with the fields, and goes with the last one.
+    let counted = false;
+    const attention = (count) => `${count === 1 ? 'One field needs' : count + ' fields need'} attention before this can be ${spec.previewOnly ? 'previewed' : 'saved'}. Nothing was sent.`;
+    function recount() {
+      if (!counted) return;
+      const all = read();
+      let left = 0;
+      for (const f of fieldsNow()) {
+        const wrap = field(f.name);
+        if (!wrap?.classList.contains('has-error')) continue;
+        if (wrap.hidden || !problem(f, all[f.name], all)) show(f.name, '');
+        else left++;
+      }
+      const error = $form('.form-error'), text = left ? attention(left) : '';
+      if (error.textContent !== text) error.textContent = text;
+      counted = left > 0;
+    }
+
     function bind() {
       const form = el();
       form.querySelectorAll('[data-dns-names]').forEach(indexDnsNames);
@@ -582,6 +600,7 @@
         const all = read();
         // Only judge a field once it has been left, and only when it has a value or is required.
         show(f.name, problem(f, all[f.name], all));
+        recount();
       });
       // A delayed clipboard response must not restore a cleared password
       // or overwrite a registration that changed while permission was pending.
@@ -606,6 +625,7 @@
           if (row && f) show(f.name, problem(f, all[f.name], all));
           else if (f && !problem(f, all[f.name], all)) show(f.name, '');
         }
+        recount();
       });
       form.addEventListener('change', (event) => {
         const wrap = event.target.closest?.('[data-field]');
@@ -634,6 +654,7 @@
         } else if (dependsOn) {
           for (const f of fieldsNow()) if (f.showWhen) field(f.name).hidden = !f.showWhen(read());
         }
+        recount();
         spec.onChange?.(read(), name, api2);
       });
       form.addEventListener('paste', (event) => {
@@ -751,9 +772,9 @@
         const error = $form('.form-error');
         error.textContent = '';
         const { all, first, count } = validateAll();
+        counted = count > 0;
         if (count) {
-          const action = spec.previewOnly ? 'previewed' : 'saved';
-          error.textContent = `${count === 1 ? 'One field needs' : count + ' fields need'} attention before this can be ${action}. Nothing was sent.`;
+          error.textContent = attention(count);
           first?.focus();
           return;
         }

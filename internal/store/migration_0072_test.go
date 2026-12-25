@@ -60,6 +60,9 @@ func TestRetiredConsumerUpgrade(t *testing.T) {
 	if _, err := q.ExecContext(ctx, `UPDATE consumers SET connection_profile_id=NULL WHERE id='old'`); err == nil {
 		t.Fatal("an active consumer lost its connection")
 	}
+	// Consumers are read with today's statement, which asks for the periods of 0150.
+	_, err = q.ExecContext(ctx, `CREATE TABLE delivery_blackouts(blackout_id TEXT)`)
+	must(err)
 	live, err := GetConsumer(ctx, q, original.ID)
 	must(err)
 	if live.ConnectionProfileID != profile.ID {

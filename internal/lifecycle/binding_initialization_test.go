@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/acme"
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
@@ -174,7 +175,7 @@ func newInitFixture(t *testing.T) *initFixture {
 	channel := &workerchan.Channel{DB: db, Audit: aud, Clock: clk}
 	s := &Service{DB: db, Clock: clk, Audit: aud, Engine: engine.New(db, clk, aud, nil), Adapters: adapters.NewRegistry(initTestAdapter{}),
 		Environments: envs, Workers: channel, Guard: &netguard.Guard{}, Deployer: &deploy.Deployer{DB: db, Environments: envs},
-		Approvals: &approval.Service{DB: db, Clock: clk, Audit: aud, Preflights: channel}}
+		Approvals: &approval.Service{DB: db, Clock: clk, Audit: aud, Preflights: channel}, Issuer: &acme.Issuer{DB: db, Clock: clk, Audit: aud}}
 	s.Engine.Register("initialize_binding", idleInitialization{})
 	f := &initFixture{t: t, db: db, clk: clk, s: s}
 	f.init = &fakeInitializations{s: s, endpoints: []store.Endpoint{{Host: "10.10.0.10", Port: 636, SNI: initDC}}}

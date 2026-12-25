@@ -670,7 +670,7 @@ func (a *App) wireCell(ctx context.Context, opt Options, envs authz.Environments
 		// rule for it on every request, not to the environment's alone.
 		workers.CheckSource = svc.WorkerSourceAllowed
 		svc.Workers, svc.WorkerAdapter, deployer.Workers = workers, opt.WorkerAdapter, workers
-		workers.BindWindow = deployer.BindWindow
+		workers.AgentWindow = deployer.AgentWindow
 		eng.Register(workerchan.InspectionKind, workers.InspectionHandler())
 		eng.Register(workerchan.TrustRootKind, workers.TrustRootHandler())
 		// Explicit preflights of a binding, and the evidence an approval of

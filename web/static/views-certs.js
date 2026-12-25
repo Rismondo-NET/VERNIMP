@@ -254,7 +254,7 @@
   const followsRenewal = (c, { binding: b, consumer }) => !c.paused && !c.reissueDelivery && !b.waiting &&
     c.issueJob?.state === 'succeeded' && V.ui.clock.now() - Date.parse(c.versions[0]?.issuedAt) < 120000 &&
     b.versions?.length > 0 && !b.startedByPerson && !b.switchPending && b.firstDelivery !== 'hold' && model.bindingDelivery(b)?.versionNumber < c.currentVersion &&
-    !consumer.paused && !consumer.deliveryWindow && !model.deliveryHold(consumer);
+    !consumer.paused && !consumer.deliveryWindow && !consumer.deliveriesHeld && !model.deliveryHold(consumer);
   /** The next scheduler pass starts a delivery: a requested first one, or that of a version issued a moment ago. */
   const deliveryDue = (c) => c.rows.some((row) => row.next.follows || followsRenewal(c, row) || (!c.paused && !c.reissueDelivery && model.startsSoon(row.binding)));
 
@@ -332,7 +332,7 @@
     if (review) return { kind: 'review', row: review, note: review.next.note };
     const first = rows.find((r) => (r.binding.waiting || r.next.follows) && r.next.kind === 'wait');
     if (first) return { kind: 'wait', row: first, note: first.next.note };
-    const waiting = rows.find((r) => r.next.kind === 'deliver' && r.binding.redelivery);
+    const waiting = rows.find((r) => r.next.waits) || rows.find((r) => r.next.kind === 'deliver' && r.binding.redelivery);
     return waiting ? { kind: 'review', row: waiting, lead: 'Not in use yet.', note: waiting.next.note } : null;
   }
 
@@ -1126,6 +1126,7 @@
           ${review.length > 0 && chip('warning', `${review.length} to review`)}</summary>
         <p><a href="#consumers/${consumer.id}">Open system</a>${consumer.worker && html` · Computer <a href="${hostHref(consumer.worker)}">${consumer.worker.hostname}</a>`}</p>
         ${consumer.deliveryWindow && html`<p class="hint">Automatic delivery · ${windowState(consumer.deliveryWindow)}</p>`}
+        ${consumer.blackouts?.map((p) => html`<p class="hint">Blackout period · ${V.blackouts.line(p)}</p>`)}
         ${hold && !(primary.kind === 'allow-delivery' && primary.host?.id === hold.host.id) && inspectOnlyNotice(consumer, hold, { id: '', checkFirst: rows.some(r => r.next.kind === 'setup') })}
         ${review.length ? renderRows(review) : renderRows(passing)}
         ${review.length > 0 && passing.length > 0 && html`<details class="destination" data-detail="verified-${consumer.id}">
@@ -1305,11 +1306,12 @@
         consumer.worker = consumer.profile && workers?.hosts.find((h) => h.connection_profile_id === consumer.profile.id);
         consumer.teamManaged = teamManaged && c.ownerTeamId === consumer.ownerTeamId && V.teamCanManageConsumer(teams, consumer);
         for (const b of consumer.bindings) if (b.certificateId === id) {
-          const next = model.nextStep(b, b.waiting || V.firstSetup?.supported(consumer, b) ? consumer : null);
-          rows.push({ consumer, binding: b, next: next.kind === 'probe' ? model.nextStep(b) : next });
+          const step = model.nextStep(b, b.waiting || V.firstSetup?.supported(consumer, b) ? consumer : null);
+          rows.push({ consumer, binding: b, next: model.heldStep(step.kind === 'probe' ? model.nextStep(b) : step, b, consumer) });
         }
       }
-      return { ...c, rows, teamManaged, issueJob, approvals: approvals.approvals, ...issuerInfo,
+      const periods = details.some((x) => x.blackouts?.length) ? (await load('blackouts')).blackouts : [];
+      return { ...c, rows, teamManaged, issueJob, approvals: approvals.approvals, ...issuerInfo, periods,
         priorCAs: prior.priorCAs, revocations: issuerInfo.revocations || prior.revocations.length ? [...(issuerInfo.revocations || []), ...prior.revocations] : undefined };
     },
     busy: (c) => !V.ui.tenantDirectoryReadOnly?.() && (c.rows.some((r) => model.isActive(r.binding.deployment)) || orderActive(c.issueJob) || deliveryDue(c)),
@@ -1706,9 +1708,9 @@
     Friday: 'Friday', Saturday: 'Saturday', Sunday: 'Sunday',
   };
   const windowTime = (stamp) => stamp.slice(0, 16).replace('T', ' ') + ' UTC';
-  function windowImpact({ checkedAt, earliestAt, closesAt, paused, certificateCount, review }) {
+  function windowImpact({ checkedAt, earliestAt, closesAt, blackout, paused, certificateCount, review }) {
     const instant = stamp => stamp.slice(0, 19).replace('T', ' ') + ' UTC';
-    const timing = !closesAt ? 'Now · No time restriction' : earliestAt === checkedAt
+    const timing = blackout ? `${windowTime(earliestAt)} · After the blackout period “${blackout}”` : !closesAt ? 'Now · No time restriction' : earliestAt === checkedAt
       ? 'Now · Window open' : windowTime(earliestAt);
     const reason = row => {
       if (row.reason === 'expired') return 'Expired ' + instant(row.notAfter);
@@ -2682,7 +2684,7 @@
       p.certificate_path, p.fullchain_path, p.combined_path, p.pkcs12_path, p.friendly_name].filter(Boolean).join(' · ');
     const addresses = b.endpoints?.map(e => `${e.host}:${e.port}${e.sni && e.sni !== e.host ? ` (${e.sni})` : ''}`).join(', ');
     const check = !kind?.endpoint_from_target && addresses || plannedCheck(b, kind);
-    return html`<strong>${service || b.label}</strong>${service && html` · ${b.label}`}<small>${check}</small>`;
+    return html`<strong>${service || b.label}</strong>${service && html` · ${b.label}`} <small>${check}</small>`;
   }
   V.destinationReview = destinationReview;
   const deliveryScope = (consumer, binding) => {
@@ -3068,7 +3070,7 @@
     if (!c || c.id !== el.dataset.id || !may('manage') || api.isSample() || systemManaged(c)) return;
     const w = c.deliveryWindow;
     const root = openModal(html`<h2 class="break" id="modal-title">Maintenance window for ${c.name}</h2>
-      <p>Limit when automatic deliveries enter the queue for all places on this system. Existing jobs, retries, recovery, verification, manual actions and certificate renewal continue as usual.</p>
+      <p>Limit when automatic deliveries start for all places on this system. A delivery that has started goes on to its end, and certificates are renewed as usual. To deliver at another time, choose Deliver now on the system.</p>
       <p>Removing the restriction can allow pending work into the queue on the next scheduler pass.</p>
       <div id="delivery-window-form"></div>`);
     const limited = ({ days }) => days !== 'off';
@@ -3172,7 +3174,7 @@
       : binding.verification === 'probe' || manifestKind?.endpoint_from_target || binding.endpoints?.length
         ? html`<p>VERNIMP uses the stored version ${version} of <strong>${binding.certificateName}</strong> on <strong>${consumer.name}</strong> and checks the endpoints live.</p>`
         : html`<p>VERNIMP uses the stored version ${version} of <strong>${binding.certificateName}</strong> on <strong>${consumer.name}</strong>. This service has no live check configured.</p>`;
-    pieces.confirmAction({
+    const spec = {
       heading: `Deliver version ${version} to ${where}`,
       body: html`${what}
         ${deliveryScope(consumer, binding)}`,
@@ -3195,7 +3197,8 @@
         ...(switching && { review: reviewed }),
         ...(rollbackNotice(consumer) ? { lossyRollbackAcknowledgements: rollbackReceipts(root) } : {}) } }],
       after: refresh,
-    });
+    };
+    pieces.confirmAction(V.blackouts?.now(spec, { consumer, certificateId: binding.certificateId, version }) || spec);
   }
   /**
    * What retrying one delivery that a rejected credential stopped would do now, or { problem } when it changed since
@@ -3293,8 +3296,10 @@
     confirmDeliveryRetry({ consumer, deployment, name, resume, destinations, reviewedBindings, again: button.dataset.again === 'yes' });
   });
 
-  function confirmDeliveryRetry({ consumer, deployment, name, resume, destinations, reviewedBindings, recoveryConnectionId, again }) {
-    pieces.confirmAction({
+  async function confirmDeliveryRetry({ consumer, deployment, name, resume, destinations, reviewedBindings, recoveryConnectionId, again }) {
+    // Reading first keeps to the rule of the system, like the import. A plain retry while the system waits is a delivery now.
+    const plain = deployment.mode === 'deploy' && !again && !resume && !recoveryConnectionId;
+    const spec = {
       heading: resume ? `Resume delivery to ${name}` : again ? `Check ${name} again` : `Retry the delivery to ${name}`,
       body: html`${again ? html`<p>VERNIMP reads the service first. If the cause is gone, it <strong>continues the delivery</strong> of version ${deployment.versionNumber}. If not, the delivery stops again. Nothing is ordered from the CA.</p>`
         : html`<p>VERNIMP reads back the result before repeating a failed step. It <strong>reuses the same certificate</strong> (version ${deployment.versionNumber}) and nothing is ordered from the CA.</p>`}
@@ -3319,7 +3324,10 @@
           : reviewedBindings && { body: { reviewedBindings } }) }],
       after: refresh,
       hasKey: false,
-    });
+    };
+    if (!plain) return pieces.confirmAction(spec);
+    const system = consumer || await load('consumer', { id: deployment.consumerId }).catch(() => null);
+    return pieces.confirmAction(V.blackouts?.now(spec, { consumer: system, certificateId: deployment.certificateId, version: deployment.versionNumber }) || spec);
   }
   V.actions.register('check-parked-upload', async (trigger) => {
     const d = current();
@@ -3402,7 +3410,7 @@
     const last = model.bindingDelivery(binding);
     const installed = last?.state === 'succeeded' && last.mode === 'deploy' && !model.superseded(last) ? last.versionNumber : 0;
     const details = deliveryDetails({ consumer, binding, version: chosen, expectedFingerprint: version?.fingerprint });
-    return pieces.confirmAction({
+    const spec = {
       heading: version ? `Deliver version ${version.number} to ${consumer.name}` : `Redeploy an existing version to ${consumer.name}`,
       body: html`<p>Sends a version VERNIMP already holds. Nothing is ordered from the CA.</p>
         ${deliveryScope(consumer, binding)}
@@ -3444,7 +3452,8 @@
           ...(rollbackNotice(consumer) ? { lossyRollbackAcknowledgements: rollbackReceipts(root) } : {}) } }];
       },
       after: change ? undefined : refresh,
-    });
+    };
+    return pieces.confirmAction((!change && V.blackouts?.now(spec, { consumer, certificateId: binding.certificateId, version: chosen })) || spec);
   }
   V.actions.register('import', (button) => {
     const { consumer, binding } = find(button);

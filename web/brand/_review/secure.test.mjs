@@ -317,7 +317,7 @@ test('a wait names the authority, the host or the window and says when it goes o
   const on = (consumer) => cert({ rows: [{ consumer: { id: 'cns', name: 'Shop', ...consumer }, binding: { id: 'bnd', endpoints: [] } }] });
   assert.match(page(setup({ steps: working('place') }), on({ worker: { hostname: 'srv.example.test', last_seen: at(-1) } })), /Waiting for srv\.example\.test\. Its agent last reported/);
   assert.match(page(setup({ steps: working('place') }), on({ worker: { hostname: 'srv.example.test', last_seen: at(0) } })), /Installing and checking…/);
-  assert.match(page(setup({ steps: steps('done', 'done', { state: 'waiting', opensAt: at(1) }, 'waiting') }), on({})), /Waits for the maintenance window of <a[^>]*>Shop<\/a>, which opens/);
+  assert.match(page(setup({ steps: steps('done', 'done', { state: 'waiting', opensAt: at(1) }, 'waiting') }), on({})), /Nothing is delivered to <a[^>]*>Shop<\/a> before .*It then starts by itself/);
 });
 
 test('whoever approves later reads the same review as at the start', () => {

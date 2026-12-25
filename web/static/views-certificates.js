@@ -324,7 +324,7 @@
     if (!end) return ''; // nobody saw what is served
     if (past(end)) return 'Clients do not trust it any more.';
     const renews = c.next.kind === 'renew' && !['old_served', 'wrong_served'].includes(c.trouble?.kind) || c.trouble?.kind === 'change';
-    return ['red', 'amber'].includes(c.status.level) && !renews && c.trouble?.kind !== 'wrong_served' && !['running', 'attempt'].includes(c.next.kind) && `If nobody acts, clients stop trusting it then.`;
+    return ['red', 'amber'].includes(c.status.level) && !renews && c.trouble?.kind !== 'wrong_served' && !c.rows?.some(({ next }) => next.waits && !next.primary) && !['running', 'attempt'].includes(c.next.kind) && `If nobody acts, clients stop trusting it then.`;
   }
 
   // ---- one certificate: the life line ---------------------------------------------------------
@@ -483,11 +483,16 @@
     const doubt = refusedOf(c);
     if (doubt && !failure && !textOf(markup('primary'))) return row(doubt.helps, acceptButton(c, doubt));
     if (looks(c)) return row('Connect to it now to see what it serves.', checkAll('primary'));
-    const wrong = !failure && !textOf(markup('primary')) && ['old_served', 'wrong_served'].includes(c.trouble?.kind) && c.places?.find((p) => ['old', 'other'].includes(p.seen));
+    const wrong = !failure && !primary.row?.next.waits && !textOf(markup('primary')) && ['old_served', 'wrong_served'].includes(c.trouble?.kind) && c.places?.find((p) => ['old', 'other'].includes(p.seen));
     const right = wrong && c.rows.find(({ binding }) => binding.id === wrong.bindingId), again = right && redeliverButton(right, 'Deliver the right one…', 'primary');
     if (again) return row('Somebody changed it on the system, or another system answers at this address.', again);
     if (textOf(markup('primary')) || failure || primary.kind === 'wait' || (primary.kind === 'review' && (primary.row || job?.state === 'needs_attention')))
       return tell(told ? primary.note : failure, !told && primary.note, markup('primary'), primary.kind !== 'deliver' && againButton(primary.row));
+    // It ends before a system may get a new version, and there is still time to do something.
+    const [ends] = endsIn(c);
+    if (ends) return row(ends.period.state === 'active' ? html`It ends ${V.ui.when(ends.endsAt)}, before deliveries to ${ends.system.name} resume. Renew it, then choose Deliver now.`
+      : html`It ends ${V.ui.when(ends.endsAt)}, and nothing is delivered to ${ends.system.name} at that time. Renew it before ${V.ui.when(ends.period.startsAt)}.`,
+    renewButton(c, 'primary'), small(html`Blackout period “${ends.period.name}”`));
     if (c.renewalSource === 'held') return row('Automatic orders are on hold: the account at the CA needs a repair. Then renew it here.', renewButton(c, 'primary'));
     if (c.next.kind === 'paused') return row(manual ? 'VERNIMP prepares the next CSR once you resume. Your CA signs it, and you upload the certificate.' : 'VERNIMP renews and delivers it again once you resume.', old.managesCertificate(c) && button('Resume renewal', { action: 'pause-certificate', data: { id: c.id, paused: 'false' }, tone: 'primary' }));
     if (c.next.kind === 'approve' && !c.next.early) return row(c.approvalGap === 'deliver' ? 'VERNIMP may renew it, but not deliver it, until an administrator approves that.'
@@ -499,6 +504,8 @@
     if (c.next.early) return row(html`VERNIMP renews it on ${day(c.next.at)}${c.next.about === 'delivery' ? '. The delivery' : ' and'} needs ${yours()} by then.`, may('manage') && approveButton(c));
     return '';
   }
+  /** The periods in which this certificate ends without a new version. */
+  const endsIn = (c) => (c.periods || []).flatMap((period) => V.blackouts.late(period).filter((e) => e.certificate.id === c.id && e.renewsAt).map((e) => ({ ...e, period })));
   const approveButton = (c, tone = '') => button('Approve unattended renewal…', { action: 'standing-approval', data: { id: c.id }, tone });
   const renewButton = (c, tone = '') => c.versions?.length > 0 && !old.manualSigning(c) && old.managesCertificate(c) &&
     button('Renew now…', { action: 'reissue-deliver', data: { id: c.id }, tone, allowed: !!c.actions?.forceRenew?.allowed, reason: c.actions?.forceRenew?.reason || roleReason('manage') });
@@ -515,7 +522,8 @@
       reason: hold ? `Allow delivery on ${hold.host.hostname} first.` : roleReason('deploy') });
   }
   /** A delivery that VERNIMP repeats by itself. Nobody has to, but after a repair nobody wants to wait. */
-  const againButton = (row) => row?.binding.redelivery && row.next.kind === 'deliver' && deliverButton(row, 'Deliver again', row.next.version);
+  const againButton = (row) => row?.next.waits ? deliverButton(row, row.next.label, row.next.version)
+    : row?.binding.redelivery && row.next.kind === 'deliver' && deliverButton(row, row.next.label, row.next.version);
   function placeActions(c, row, primary) {
     const { consumer, binding: b } = row;
     const d = model.bindingDelivery(b);
@@ -539,6 +547,7 @@
         const hold = model.deliveryHold(consumer);
         if (consumer.paused) notes.push(html`<li><strong>${consumer.name}</strong> · Deliveries are paused.</li>`);
         if (consumer.deliveryWindow) notes.push(html`<li><strong>${consumer.name}</strong> · Automatic delivery: ${old.windowState(consumer.deliveryWindow)}</li>`);
+        for (const p of consumer.blackouts || []) notes.push(html`<li><strong>${consumer.name}</strong> · Blackout period: ${V.blackouts.line(p)}</li>`);
         if (hold && !(primary?.kind === 'allow-delivery' && primary.host?.id === hold.host.id)) notes.push(html`<li>${old.inspectOnlyNotice(consumer, hold, { id: '', checkFirst: next.kind === 'setup' })}</li>`);
       }
       if (next.kind === 'setup' && !(primary?.kind === 'setup' && primary.row?.binding === binding)) notes.push(html`<li>${V.firstSetup.control(consumer, binding, false)}</li>`);

@@ -3197,6 +3197,9 @@ dialog:has(#root-trust) {
 .form {
   max-width: 46rem;
 }
+#blackout-form > .form {
+  max-width: none;
+}
 #cert-manager-preview {
   max-width: none;
   overflow-wrap: anywhere;

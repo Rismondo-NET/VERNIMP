@@ -104,6 +104,12 @@ func TestEveryEndpointAnswers(t *testing.T) {
 		w.exercised[key] = ldaps.exercised[key]
 	}
 
+	// A blackout period holds deliveries, so it has a world of its own.
+	blackouts := exerciseBlackouts(t)
+	for _, key := range []string{"GET /api/v1/blackouts", "POST /api/v1/blackouts", "POST /api/v1/blackouts/preview", "PUT /api/v1/blackouts/{id}", "DELETE /api/v1/blackouts/{id}"} {
+		w.exercised[key] = blackouts.exercised[key]
+	}
+
 	// Deleting for good needs an archived certificate and its own confirmation.
 	deleted := exerciseCertificateDeletion(t)
 	for _, key := range certificateDeletionRoutes {

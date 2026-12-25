@@ -17,6 +17,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/remote"
 	"github.com/Rismondo-NET/VERNIMP/internal/retention"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
 
 const KindRetire = "retire_import"
@@ -91,6 +92,11 @@ func (r Retirement) Schedule(ctx context.Context) error {
 			failures = append(failures, err)
 			continue
 		}
+		// Starts decides. This only queues nothing that could not start.
+		if wait, err := r.inPeriod(ctx, q, sc.Consumer); err != nil || wait != nil {
+			failures = append(failures, err)
+			continue
+		}
 		p, err := store.GetConnectionProfile(ctx, q, sc.Connection)
 		if err != nil {
 			failures = append(failures, err)
@@ -125,6 +131,35 @@ func (r Retirement) Schedule(ctx context.Context) error {
 		break
 	}
 	return errors.Join(failures...)
+}
+
+// Starts implements the engine's question before an intent. Nobody asked for this
+// change now, so none starts in a blackout period.
+func (r Retirement) Starts(ctx context.Context, tx *sql.Tx, j engine.Job) (wait, err error) {
+	if started, err := engine.Started(ctx, tx, j.ID); err != nil || started {
+		return nil, err
+	}
+	dep, err := store.GetDeployment(ctx, tx, j.Params[ParamDeployment])
+	if err != nil {
+		return nil, err
+	}
+	return r.inPeriod(ctx, tx, dep.ConsumerID)
+}
+
+func (r Retirement) inPeriod(ctx context.Context, q store.Querier, consumer string) (wait, err error) {
+	now := r.D.Clock.Now()
+	c, err := store.GetConsumer(ctx, q, consumer)
+	p := c.BlackoutAt(now, workerchan.LeaseDuration)
+	if err != nil || p == nil {
+		return nil, err
+	}
+	return engine.Yielding(waitUntil(p.Ends, now, p, map[string]any{"removal": true}, false)), nil
+}
+
+// Independent lets every later job pass a removal that waits for the end of a
+// period. It has touched nothing, and its gate checks everything again.
+func (r Retirement) Independent(_ context.Context, waiting, _ engine.Job) (bool, error) {
+	return waiting.Yielded, nil
 }
 
 func (r Retirement) Gate(ctx context.Context, j engine.Job, _ string) error {
@@ -449,10 +484,7 @@ func (r Retirement) checkPlan(ctx context.Context, q store.Querier, old, s subje
 	for _, p := range s.places {
 		k, ok := old.adapter.Manifest().BindingKind(p.Kind)
 		if !ok || p.SupersededBy != "" || p.Key != selection(p).Key() || p.ConfiguredFP != s.ver.Fingerprint ||
-			!slices.ContainsFunc(bindings, func(b store.Binding) bool {
-				return b.ID == p.BindingID && b.ConnectionProfileID == old.conn.ID && b.Kind == p.Kind &&
-					maps.Equal(b.Params, p.Params) && slices.Equal(b.Endpoints, p.Endpoints)
-			}) {
+			!isPaired(p, bindings) || slices.ContainsFunc(bindings, func(b store.Binding) bool { return b.ConnectionProfileID != old.conn.ID }) {
 			return retirementHold()
 		}
 		if peer && (k.PublicEndpoint || k.EndpointFromTarget || p.State != store.BindVerified || len(p.Endpoints) == 0 ||
@@ -461,6 +493,13 @@ func (r Retirement) checkPlan(ctx context.Context, q store.Querier, old, s subje
 		}
 	}
 	return nil
+}
+
+// isPaired reports whether a planned place is still one of these bindings.
+func isPaired(p store.DeploymentBinding, bindings []store.Binding) bool {
+	return slices.ContainsFunc(bindings, func(b store.Binding) bool {
+		return b.ID == p.BindingID && b.Kind == p.Kind && maps.Equal(b.Params, p.Params) && slices.Equal(b.Endpoints, p.Endpoints)
+	})
 }
 
 func (r Retirement) observeCurrent(ctx context.Context, old, s subject, t adapters.Target) error {

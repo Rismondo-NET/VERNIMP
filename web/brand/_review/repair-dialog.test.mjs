@@ -445,7 +445,7 @@ test('a missing approval is asked for in the same dialog, and backing out change
   await approve();
   // The delivery to a production system needs its own approval; the dialog asks for it.
   await titled(/Continue the delivery of shop\./, 30000);
-  await says('#modal', /Starts when the maintenance window opens, .*To start it now, use Retry on the delivery\./);
+  await says('#modal', /Starts by itself .*To start it now, choose Deliver now on the delivery\./);
   await asked();
   await shot('14-approval-delivery');
   // No answer to the approved start: the state comes first, and the approval that was given is not asked for again.
@@ -456,10 +456,10 @@ test('a missing approval is asked for in the same dialog, and backing out change
   await page.rules([]);
   await page.click('#repair-read');
   await titled(/^Continue the delivery of shop\./);
-  await says('#modal', /Starts when the maintenance window opens/);
+  await says('#modal', /Starts by itself/);
   await page.click('#repair-go');
   await titled(/^The delivery of shop\..* goes on later$/, 30000);
-  await says('#modal', /starts when the maintenance window opens, /);
+  await says('#modal', /starts by itself /);
   await shot('22-approved-window');
   assert.equal(posts('/retry$'), 0, 'an approval does not turn it into a retry that starts at once');
   assert.notEqual((await get('deployments/' + d.id)).stage, 'verified');
@@ -531,7 +531,7 @@ test('a silent provider is checked until it answers, and a delivery outside its 
   await request(`dns-profiles/${lab.dns}/credential`, { credential: { management_url: s.dns.managementUrl, dns_address: s.dns.dnsAddress } }, 'PUT');
   await page.click('#repair-go');
   await titled(/goes on later$/, 30000);
-  await says('#modal', /The new version is issued\. Its delivery to Example firewall starts when the maintenance window opens, .*\./);
+  await says('#modal', /The new version is issued\. Its delivery to Example firewall starts by itself .*\. Nothing new is delivered to Example firewall before that\./);
   await shot('17-window');
   await page.click('#repair-close');
   await gone();

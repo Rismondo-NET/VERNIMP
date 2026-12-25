@@ -300,6 +300,11 @@ func (s *Server) alertCause(ctx context.Context, delivery *alertDelivery, a stor
 		if rest != "" {
 			ev["bindingId"] = rest
 		}
+		for _, key := range []string{"blackout", "startsAt", "opensAt", "endsAt"} {
+			if v, ok := a.RenewalEvidence[key]; ok {
+				ev[key] = v
+			}
+		}
 		return &causeView{Code: kind, Summary: a.Message, Severity: "warning", Evidence: ev}, "warning", title
 	case "not_serving":
 		served := title

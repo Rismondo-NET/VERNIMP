@@ -78,9 +78,10 @@ type Channel struct {
 	CheckSource    func(environment, address, reviewed string) error
 	CheckDNSHost   func(provider string, credential vault.Secret, hostID string) bool
 	CheckDNSPolicy func(store.DNSProfile) error
-	// BindWindow says why a job has to wait before the host may change a binding,
-	// nil if it need not. It is asked for the offer and again for the lease.
-	BindWindow func(ctx context.Context, tx *sql.Tx, jobID string, b Binding) (wait, err error)
+	// AgentWindow says why a job has to wait before the host may take its next
+	// operation, nil if it need not. It is asked while the offer stands and again
+	// for the lease.
+	AgentWindow func(ctx context.Context, tx *sql.Tx, jobID string, o Operation) (wait, err error)
 }
 
 type Host struct {

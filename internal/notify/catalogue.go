@@ -160,6 +160,9 @@ func explain(code, kind string, detail map[string]any) (explanation, bool) {
 	if detail["ended"] == true {
 		kind = "ended"
 	}
+	if stringField(detail, "blackout") != "" {
+		kind = "blackout"
+	}
 	if e, ok := explanations[code+" "+kind]; ok {
 		return e, true
 	}

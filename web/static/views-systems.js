@@ -289,7 +289,14 @@
     host_identity_expiring: () => ['Check on the computer that the agent service runs and reaches this server. The agent then renews its identity by itself.'],
     host_inspect_only: (d) => ['The agent may only inspect. Nothing is delivered until you allow it.', onHost(d, 'Allow delivery…', 'host-mode', { mode: 'deliver' })],
     agent_update_retries_exhausted: (d) => ['Read the last result under “The agent on this computer”, correct it, then update again.', d.host && updatable(d.host) && onHost(d, 'Update the agent…', 'update-host-agent')],
-    delivery_window_expiry: (d) => ['A certificate ends before the window opens again. Change the window, or deliver now.', windowOf(d)],
+    // The alert says which period it is about. The system can have others.
+    delivery_window_expiry: (d, p, b, why) => {
+      const open = p && ['Open the certificate', page('certificates', p.certificate.id)];
+      if (!why) return ['A certificate ends before a new version can be delivered by itself. Renew it in time, or choose Deliver now.', open];
+      return why.blackout ? [Date.parse(why.startsAt) > ui.clock.now() ? html`Renew the certificate in time for a delivery before the blackout period “${why.blackout}” starts, ${ui.when(why.startsAt)}.`
+        : `During the blackout period “${why.blackout}” nothing new is delivered by itself. Renew the certificate if needed, then choose Deliver now.`, open]
+        : ['A certificate ends before the window opens again. Change the window, or deliver now.', windowOf(d)];
+    },
     delivery_window_invalid: (d) => ['Nothing is delivered by itself until the window is correct.', windowOf(d)],
     live_stale: () => ['Check that the system can be reached. Then connect to it to see what it serves.', 'check'],
     not_serving: (d, p) => p?.seen === 'other' || p?.seen === 'old' ? ['Somebody changed it on the system, or another system answers at this address.', 'deliver']
@@ -302,7 +309,9 @@
     if (['chain_problem', 'name_mismatch'].includes(code)) { const p = about.find((x) => x.verdict.refusal); return p && accept(data, p, tone); }
     if (!Object.hasOwn(REPAIRS, code)) return null;
     const p = about.find((x) => x.seen !== 'right') || about[0], b = p && bindingsOf(data).find((x) => x.id === p.bindingId);
-    const [note, does] = REPAIRS[code](data, p, b);
+    // It is renewed already: the new version can go out from here.
+    if (code === 'delivery_window_expiry' && b && model.nextStep(b, data).waits) return placeNext(data, b, tone);
+    const [note, does] = REPAIRS[code](data, p, b, incident.cause?.code === code ? incident.cause.evidence || {} : undefined);
     const control = !does ? '' : does === 'check' ? checkAll(data, tone)
       : does === 'deliver' ? b && canDeliver(data, b) && !model.deliveryHold(data) && b.versions?.length > 0 && button('Deliver the right one…', { action: 'redeploy', data: baseOf(data, b), tone })
       : typeof does[1] === 'string' ? linkButton(does[0], does[1], tone) : button(does[0], { ...does[1], tone });
@@ -368,13 +377,14 @@
     // A requested first delivery: it starts by itself, or something has to be resumed first.
     if (b.waiting && ['wait', 'review'].includes(next.kind)) return as(next.note, next.href && linkButton(next.label, next.href, tone));
     if (next.kind === 'secure') return as(next.note, (repairs() || data.teamManaged) && button(next.label, { action: 'secure-place', data: { consumer: data.id, certificate: b.certificateId }, tone }));
+    if (next.waits) return { ...as(html`${b.certificateName}: ${next.note}`, canDeliver(data, b) && !hold && button(next.label, { action: 'deliver', data: { ...base, version: next.version }, tone: next.primary ? tone : '' })), held: true };
     if (!canDeliver(data, b)) return as('');
     if (next.kind === 'deliver' && b.redelivery?.state === 'scheduled')
       return { ...as(`${V.causes.nextOf(d.failure, { consumerHref: consumerHref(data.id) })?.text || 'Correct the cause on the system.'} You need not wait for the next attempt.`,
-        button('Deliver again…', { action: 'deliver', data: { ...base, version: next.version }, tone })), at: b.redelivery.nextAttemptAt };
+        button(next.label.replace(/…?$/, '…'), { action: 'deliver', data: { ...base, version: next.version }, tone })), at: b.redelivery.nextAttemptAt };
     if (next.kind === 'deliver' && next.primary) return as(b.switchPending ? 'The certificate was switched. The new one waits until you deliver it.' : b.approvalNeeded ? html`${what} is ready. Its delivery waits for an approval.`
-      : b.redelivery ? next.note : b.notOnNewDevice ? `${parts.placeName(b, b.kind)} is not on the new device. Set it up there, then choose Deliver. Or remove the place.` : html`${what} is ready and not delivered here yet.`, button(b.approvalNeeded ? 'Approve and deliver…' : next.label.replace(/…?$/, '…'), { action: 'deliver', data: { ...base, version: next.version }, tone }));
-    if (next.kind === 'retry') return as(html`The delivery stopped. ${model.whyText(d)}`, button('Retry delivery', { action: 'retry-delivery', data: base, tone }));
+      : b.redelivery || data.deliveriesHeld ? next.note : b.notOnNewDevice ? `${parts.placeName(b, b.kind)} is not on the new device. Set it up there, then choose Deliver. Or remove the place.` : html`${what} is ready and not delivered here yet.`, button(b.approvalNeeded ? 'Approve and deliver…' : next.label.replace(/…?$/, '…'), { action: 'deliver', data: { ...base, version: next.version }, tone }));
+    if (next.kind === 'retry') return as(html`The delivery stopped. ${model.whyText(d)} ${model.heldText(data)}`, button(next.label, { action: 'retry-delivery', data: base, tone }));
     if (next.kind === 'probe') return as('The certificate was delivered, but the check afterwards got no answer.', checkLive(data, b, { primary: !!tone }));
     if (next.kind === 'setup') return as(next.note, V.firstSetup.control(data, b, !!tone));
     if (next.kind === 'recover' && next.again) {
@@ -419,7 +429,7 @@
     // Nothing failed. The first place that needs a step says it here; the open one goes first.
     const order = [...bindingsOf(data)].sort((a, b) => (b.id === data.binding) - (a.id === data.binding));
     // What VERNIMP delivers by itself comes before a place that waits for a person, and asks for nothing.
-    const waits = order.map((b) => b.waiting && placeNext(data, b)).find((x) => x && x.note && !x.control)?.note;
+    const waits = order.map((b) => { const x = placeNext(data, b); return (b.waiting || x.held) && x; }).find((x) => x && x.note && !x.control)?.note;
     for (const b of order) {
       const { note, control, at } = placeNext(data, b, waits ? '' : 'primary');
       if (control) return row(html`${waits && html`<p>${waits}</p>`}<p class="${waits && 'muted'}">${note}</p>${goesOn(at)}`, control);
@@ -521,7 +531,7 @@
     const items = [
       checkLive(data, b),
       able && !hold && next.kind === 'deliver' && act(next.label.replace(/…?$/, '…'), 'deliver', { version: next.version }),
-      able && !hold && ['retry', 'probe'].includes(next.kind) && model.isParked(d) && act('Retry delivery', 'retry-delivery'),
+      able && !hold && ['retry', 'probe'].includes(next.kind) && model.isParked(d) && act(data.deliveriesHeld ? 'Deliver now…' : 'Retry delivery', 'retry-delivery'),
       able && caps.supports_dry_run !== false && act('Preview a delivery…', 'preview'),
       able && !hold && d && act('Deliver a version again…', 'redeploy'),
       able && !caps.async_external_actor && !data.manifest?.connection && V.pieces.deliveryAccess('import', b.teamManaged ?? data.teamManaged).allowed && act('Copy to the system only…', 'import'),
@@ -662,6 +672,7 @@
           ${(own || data.teamManaged) && !api.isSample() && !data.platformAdminNeeded && button(c.paused ? 'Turn on' : 'Turn off', { action: 'pause-consumer', data: { id: c.id, paused: String(!c.paused) } })}</li>
         <li><div><strong>Maintenance window</strong><p>${w ? html`${w.state === 'invalid' ? '' : `${V.systemParts.windowDays[w.days]}, ${w.startUtc} to ${w.endUtc} ${w.timeZone || 'UTC'}${w.endUtc < w.startUtc ? ', ends the next day' : ''}. `}${V.systemParts.windowState(w)}` : 'None. New versions are delivered at any time.'}</p></div>
           ${own && button(w ? 'Change…' : 'Set…', { action: 'delivery-window', data: { id: c.id } })}</li>
+        ${V.blackouts?.systemRow(c, own)}
         ${own && (s.consumers.length > 1 || s.name !== c.name) && html`<li><div><strong>Name of the group</strong><p>${c.name}</p></div>${button('Rename…', { action: 'rename-consumer', data: { id: c.id } })}</li>`}
         ${own && html`<li><div><strong>Old certificates on it</strong><p>Versions that are not used any more, and when VERNIMP removes them.</p></div>${linkButton('Review…', '#consumers/retention?consumer=' + encodeURIComponent(c.id))}</li>`}`}
         ${own && html`<li><div><strong id="remove-consumer-heading">Remove this system</strong><p>VERNIMP stops renewing and checking what is here. Installed certificates stay in use.</p></div>${button('Remove…', { action: 'remove-system', data: { id: s.id }, tone: 'danger' })}</li>`}
@@ -863,7 +874,7 @@
             : connection ? parts.fold('system-access', 'How VERNIMP reaches it', accessWords(data), devicePart(data, params), params.open === 'access')
             : data.connection && data.connection !== s.name && parts.fold('system-access', 'How VERNIMP reaches it', '', html`<p>${data.connection}</p>`)}
           ${data.id && parts.fold('system-history', 'What happened here', '', html`<div id="system-feed"><p class="muted" role="status">Loading…</p></div>`)}
-          ${(data.id || manages()) && s.agent?.state !== 'pending' && s.via !== 'this_server' && parts.fold('system-settings', manages() ? 'Settings and removal' : 'Settings', data.paused ? 'deliveries are paused' : data.deliveryWindow ? 'maintenance window set' : '', settings, params.open === 'settings')}
+          ${(data.id || manages()) && s.agent?.state !== 'pending' && s.via !== 'this_server' && parts.fold('system-settings', manages() ? 'Settings and removal' : 'Settings', data.paused ? 'deliveries are paused' : data.deliveriesHeld?.until ? `nothing new before ${ui.dateTime(data.deliveriesHeld.until)}` : data.deliveryWindow ? 'maintenance window set' : '', settings, params.open === 'settings')}
         </section>`;
     },
     bind(main, data, params) {

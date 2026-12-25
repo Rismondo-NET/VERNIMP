@@ -154,7 +154,7 @@ test('the console with read-only fixtures in a browser', async () => {
       'connection-profiles': { connectionProfiles: listed ? [{ name: 'Gateway' }] : [] },
       'notification-channels': { channels: [] }, 'notification-rules': { rules: [] },
       'backup-status': { lastBackup: null },
-      'discovery/summary': { total: 0, byFinding: {} },
+      'discovery/summary': { total: 0, byFinding: {} }, blackouts: { blackouts: [] },
       'discovery/monitored-endpoints': { endpoints: name === 'mixed' ? monitored : [] },
       policy: { backupMaxAgeDays: 7 }, approvals: { approvals }, hosts: { hosts: [] }, jobs: { jobs: [] }, requests: { requests: [] }, 'device-requests': { items: [] },
       updates: { hold: { active: false }, installedVersion: 'test' },

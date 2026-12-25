@@ -180,6 +180,13 @@ test('systems', async (t) => {
       ['host_suspended_after_restore', { host: { state: 'suspended', trouble: 'restore' } }, ['*Compare and resume… web01.example.test'], /Compare the computer/],
       ['agent_update_retries_exhausted', { host }, ['*Update the agent…'], /last result/],
       ['delivery_window_expiry', {}, ['*Change the maintenance window…'], /deliver now/],
+      // The period is the one of the alert, although another one comes first at this system.
+      ['delivery_window_expiry', { consumer: { blackouts: [{ id: 'p1', name: 'Stocktaking', reason: 'x', startsAt: '2041-01-01T00:00:00Z', endsAt: '2041-01-02T00:00:00Z' }] }, evidence: { blackout: 'Year end', startsAt: '2042-02-03T10:00:00Z', opensAt: '2042-02-05T10:00:00Z', endsAt: '2042-02-04T10:00:00Z' } },
+        ['*Open the certificate'], /^(?!.*Stocktaking).*in time for a delivery before the blackout period “Year end” starts, .*3 Feb 2042/],
+      ['delivery_window_expiry', { evidence: { blackout: 'Year end', startsAt: '2026-01-01T00:00:00Z' } }, ['*Open the certificate'], /During the blackout period “Year end” nothing new is delivered by itself.*choose Deliver now/],
+      ['delivery_window_expiry', { evidence: { blackout: 'Year end', startsAt: '2026-01-01T00:00:00Z' }, consumer: { deliveriesHeld: { until: '2042-02-05T10:00:00Z', blackout: { name: 'Year end' } } },
+        binding: { id: 'b9', versions: [{ id: 'v9', number: 9, notAfter: '2043-01-01T00:00:00Z' }, { id: 'v8', number: 8, notAfter: '2042-02-04T10:00:00Z' }], deployment: { id: 'd8', state: 'succeeded', mode: 'deploy', versionNumber: 8, endpoints: [], bindings: [{ bindingId: 'b9' }] } } },
+        ['*Deliver now…'], /Version 9 is ready and waits.*The one in use ends/],
       ['delivery_window_invalid', {}, ['*Change the maintenance window…'], /window is correct/],
       ['live_stale', { place: { seen: 'stale' } }, ['*Check live'], /can be reached/],
       ['not_serving', { place: { seen: 'other' } }, ['*Deliver the right one…'], /changed it on the system/],

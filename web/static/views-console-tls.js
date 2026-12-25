@@ -149,7 +149,7 @@
       if (binding.firstDelivery) note = next.note;
       action = button(next.label.replace(/…?$/, '…'), { action: 'deliver', data: { ...ids, version: next.version }, tone: 'primary' });
     } else if (next.kind === 'retry') {
-      action = button('Retry delivery…', { action: 'retry-delivery', data: ids });
+      action = button(next.label.replace(/…?$/, '…'), { action: 'retry-delivery', data: ids });
     } else {
       action = certificateActions.checkButton(consumer, binding);
       if (next.kind !== 'none') note = next.note;

@@ -124,6 +124,9 @@ type jobAccepted struct {
 	JobID        string `json:"jobId"`
 	DeploymentID string `json:"deploymentId,omitempty"`
 	Created      bool   `json:"created"` // false: the request was already known
+	// Only for "run now": whether that changed something, and what the job does now.
+	Started bool   `json:"started,omitempty"`
+	State   string `json:"state,omitempty"`
 }
 
 // ---- sessions and users ----

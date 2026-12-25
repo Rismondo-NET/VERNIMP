@@ -227,7 +227,7 @@ func TestScopedGlobalRouteRefusals(t *testing.T) {
 		"GET /api/v1/deployments", "GET /api/v1/deployments/{id}", "POST /api/v1/deployments/{id}/retry", "POST /api/v1/deployments/{id}/rollback",
 		"GET /api/v1/adapters", "GET /api/v1/hosts", "GET /api/v1/jobs", "GET /api/v1/jobs/{id}", "POST /api/v1/jobs/{id}/retry", "POST /api/v1/jobs/{id}/run-now", "POST /api/v1/repairs",
 		"POST /api/v1/jobs/{id}/close", "POST /api/v1/jobs/{id}/close/review",
-		"GET /api/v1/incidents", "GET /api/v1/repairs", "GET /api/v1/systems", "GET /api/v1/systems/{id}",
+		"GET /api/v1/blackouts", "GET /api/v1/incidents", "GET /api/v1/repairs", "GET /api/v1/systems", "GET /api/v1/systems/{id}",
 		"GET /api/v1/alerts", "POST /api/v1/alerts/clear", "GET /api/v1/approvals", "POST /api/v1/approvals/preview", "GET /api/v1/reports/certificates", "GET /api/v1/reports/expiry.ics",
 		"GET /api/v1/mcp/tokens", "POST /api/v1/mcp/tokens", "POST /api/v1/mcp/tokens/reauth", "DELETE /api/v1/mcp/tokens/{id}", "POST /api/v1/mcp/tokens/{id}/delete",
 		"GET /api/v1/system-setups", "POST /api/v1/system-setups", "POST /api/v1/system-setups/check", "GET /api/v1/system-setups/{id}",
