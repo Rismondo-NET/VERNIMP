@@ -80,7 +80,7 @@ test('from "Install an agent…" to the review of the first certificate', async 
     await page.eval(`(() => {
       const V = window.Vernimp, call = V.api.call;
       const setting = { key: 'worker_listen', group: 'listeners', value: '', startValue: '', savedValue: '' };
-      const server = { revision: 1, settings: [setting], restarting: false, serverAddresses: ['192.0.2.1'], workingJobs: 0 };
+      const server = { revision: 1, settings: [setting, { ...setting, key: 'listen', group: 'console', value: '192.0.2.1:8443' }], restarting: false, serverAddresses: ['172.17.0.1', '192.0.2.1'], workingJobs: 0 };
       window.saved = []; window.unknown = false;
       V.api.call = async (name, options) => {
         if (name === 'serverSettings') return structuredClone(server);
