@@ -11,4 +11,5 @@ LICENSES/** text eol=lf
 NOTICE text eol=lf
 THIRD-PARTY-NOTICES text eol=lf
 internal/httpapi/*.html text eol=lf
+internal/scep/*.ps1 text eol=lf
 deploy/** text eol=lf

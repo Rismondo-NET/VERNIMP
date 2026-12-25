@@ -1307,6 +1307,64 @@ paths:
                   ok: {type: boolean}
                   message: {type: string}
         default: {$ref: '#/components/responses/Error'}
+  /api/v1/scep-profiles/{id}/intune-connection:
+    parameters:
+    - $ref: '#/components/parameters/SCEPProfileID'
+    put:
+      summary: Save the app registration of a SCEP profile that uses Intune
+      operationId: connectSCEPIntune
+      description: >-
+        Saves the two IDs of a profile with the status connect_needed and leaves all other settings as they are. The
+        same IDs again change nothing. A profile that is connected to another app registration answers 409. Change that
+        with updateSCEPProfile.
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [tenantId, clientId]
+              properties:
+                tenantId: {type: string, format: uuid}
+                clientId: {type: string, format: uuid}
+      responses:
+        '200':
+          description: The changed profile.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/SCEPProfile'}}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/scep-profiles/{id}/intune-script:
+    parameters:
+    - $ref: '#/components/parameters/SCEPProfileID'
+    get:
+      summary: Read the script that connects a SCEP profile to Intune
+      operationId: getSCEPIntuneScript
+      description: >-
+        A PowerShell 7 script for the saved settings of the profile. It holds public certificates only. An administrator
+        of the Entra tenant runs it. It creates the app registration, or uses the one of the profile, grants admin
+        consent and creates the profiles for Windows devices in Intune without assigning them. For a
+        profile without an app registration its last line is VERNIMP-INTUNE, the profile ID, the tenant ID and the client ID, separated by colons. Save the two IDs with
+        connectSCEPIntune. VERNIMP itself changes nothing at Microsoft. Only for administrators.
+      responses:
+        '200':
+          description: The script and what it creates.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [script]
+                properties:
+                  script: {type: string}
+                  appName: {type: string, description: The name of the app registration that the script creates. A connected profile has one already and gets no name here.}
+                  certificateProfiles: {type: array, items: {type: string}, description: The names of the trusted certificate profiles in Intune.}
+                  scepProfile: {type: string, description: The name of the SCEP certificate profile in Intune.}
+                  subject: {type: string, description: The subject the devices request.}
+                  missing: {type: string, description: Why the script creates no profiles in Intune. They have to be created by hand then.}
+                  verify: {type: string, description: What to compare in the SCEP certificate profile before it is assigned.}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/scep-profiles/{id}/challenges:
     parameters:
     - $ref: '#/components/parameters/SCEPProfileID'
@@ -15789,7 +15847,7 @@ components:
         allow3des: {type: boolean, description: 'Also accept requests encrypted with 3DES, for old devices that have no AES. The certificate in the reply is always encrypted with AES, so the device must be able to read AES. Signatures always need SHA-256 or better. Refused for EST.'}
         intune:
           type: object
-          description: The Entra app registration that validates challenges. Required for the authorization intune.
+          description: The Entra app registration that validates challenges. Without it, or with both IDs empty, an Intune profile has the status connect_needed and takes no enrollment. A connected profile cannot go back to that.
           required: [tenantId, clientId]
           properties:
             tenantId: {type: string, format: uuid}
@@ -15844,7 +15902,7 @@ components:
               sha256: {type: string}
               expiresAt: {type: string, format: date-time}
               replacing: {type: boolean, description: The previous certificate stays in use until Entra ID accepts this one.}
-          status: {type: string, enum: [active, disabled, grant_needed, challenge_needed, credential_needed, listener_needed, agent_update_needed, registration_needed, stopped, unavailable], description: 'stopped means that AD CS issued a certificate that the profile does not allow, which stopped explains. registration_needed means that the registration certificate cannot be used, which registrationCertificate explains. Devices get no answer until it is renewed or replaced. listener_needed means that est_listen is no longer set. agent_update_needed means that no Windows agent of the AD CS CA that may take the requests is new enough for devices. Requests wait until one is updated.'}
+          status: {type: string, enum: [active, disabled, grant_needed, challenge_needed, connect_needed, credential_needed, listener_needed, agent_update_needed, registration_needed, stopped, unavailable], description: 'connect_needed means that the profile has no Entra app registration yet. Devices get no certificate and Intune is not asked until the two IDs are saved. stopped means that AD CS issued a certificate that the profile does not allow, which stopped explains. registration_needed means that the registration certificate cannot be used, which registrationCertificate explains. Devices get no answer until it is renewed or replaced. listener_needed means that est_listen is no longer set. agent_update_needed means that no Windows agent of the AD CS CA that may take the requests is new enough for devices. Requests wait until one is updated.'}
           stopped:
             type: object
             description: Present when a single profile is read that sends nothing to the AD CS CA any more.

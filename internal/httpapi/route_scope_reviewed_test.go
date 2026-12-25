@@ -156,6 +156,7 @@ GET /api/v1/retention tenant session
 GET /api/v1/scep-profiles tenant session
 GET /api/v1/scep-profiles/{id} tenant session
 GET /api/v1/scep-profiles/{id}/challenges tenant session
+GET /api/v1/scep-profiles/{id}/intune-script tenant session
 GET /api/v1/scep-profiles/{id}/requests tenant session
 GET /api/v1/search tenant session
 GET /api/v1/server-settings platform none
@@ -493,6 +494,7 @@ PUT /api/v1/policy tenant session
 PUT /api/v1/policy/renewal-default tenant session
 PUT /api/v1/retention tenant session
 PUT /api/v1/scep-profiles/{id} tenant session
+PUT /api/v1/scep-profiles/{id}/intune-connection tenant session
 PUT /api/v1/server-settings platform none
 PUT /api/v1/settings/access-policy tenant session +platform
 PUT /api/v1/settings/confirm-again tenant session +platform

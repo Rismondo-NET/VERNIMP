@@ -110,7 +110,8 @@ type Names struct {
 	Subject map[string][]string `json:"subject"`
 }
 
-// Intune identifies the app registration that validates challenges.
+// Intune identifies the app registration that validates challenges. A profile
+// without one is not connected to Intune yet and takes no enrollment.
 type Intune struct {
 	TenantID string `json:"tenantId"`
 	ClientID string `json:"clientId"`
@@ -125,6 +126,21 @@ var (
 
 // Label names the protocol in texts for people.
 func (s Settings) Label() string { return strings.ToUpper(s.Protocol) }
+
+func (i *Intune) normalize() {
+	i.TenantID = strings.ToLower(strings.TrimSpace(i.TenantID))
+	i.ClientID = strings.ToLower(strings.TrimSpace(i.ClientID))
+}
+
+func (i Intune) validate() error {
+	if !uuid.MatchString(i.TenantID) || !uuid.MatchString(i.ClientID) {
+		return errors.New("enter both the directory (tenant) ID and the application (client) ID of the Entra app registration")
+	}
+	return nil
+}
+
+// unconnected says that devices cannot enroll before the app registration is known.
+func (s Settings) unconnected() bool { return s.Authorization == AuthIntune && s.Intune == nil }
 
 // deviceKeys are the key types the protocol can certify. SCEP encrypts its
 // reply to the device key, which only RSA can do.
@@ -165,10 +181,9 @@ func (s *Settings) normalize() {
 	}
 	n.Subject = subject
 	if s.Intune != nil {
-		s.Intune.TenantID = strings.ToLower(strings.TrimSpace(s.Intune.TenantID))
-		s.Intune.ClientID = strings.ToLower(strings.TrimSpace(s.Intune.ClientID))
+		s.Intune.normalize()
 	}
-	if s.Authorization != AuthIntune {
+	if s.Authorization != AuthIntune || s.Intune != nil && *s.Intune == (Intune{}) {
 		s.Intune = nil
 	}
 	if s.Protocol == "" {
@@ -242,8 +257,10 @@ func (s Settings) validate() error {
 	switch s.Authorization {
 	case AuthStatic, AuthOneTime, AuthManual:
 	case AuthIntune:
-		if s.Intune == nil || !uuid.MatchString(s.Intune.TenantID) || !uuid.MatchString(s.Intune.ClientID) {
-			return errors.New("enter the directory (tenant) ID and the application (client) ID of the Entra app registration")
+		if s.Intune != nil {
+			if err := s.Intune.validate(); err != nil {
+				return fmt.Errorf("%w, or leave both empty", err)
+			}
 		}
 	default:
 		return errors.New("authorization must be static, one_time, manual or intune")

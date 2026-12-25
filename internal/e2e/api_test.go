@@ -86,6 +86,8 @@ var minimumRole = map[string]string{
 	"POST /api/v1/scep-profiles/{id}/challenge":                      "admin",
 	"POST /api/v1/scep-profiles/{id}/intune-certificate":             "admin",
 	"POST /api/v1/scep-profiles/{id}/intune-check":                   "admin",
+	"GET /api/v1/scep-profiles/{id}/intune-script":                   "admin",
+	"PUT /api/v1/scep-profiles/{id}/intune-connection":               "admin",
 	"GET /api/v1/scep-profiles/{id}/challenges":                      "admin",
 	"POST /api/v1/scep-profiles/{id}/challenges":                     "admin",
 	"DELETE /api/v1/scep-profiles/{id}/challenges/{challenge}":       "admin",

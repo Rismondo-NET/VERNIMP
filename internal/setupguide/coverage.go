@@ -290,7 +290,7 @@ api:GET /api/v1/acme-profiles/{id}/orders
 api:GET /api/v1/scep-profiles
 api:POST /api/v1/scep-profiles
 `},
-	{step: "excluded", reason: "Challenges, enrollment secrets, approvals, the Intune app certificate and the production grant belong to one SCEP or EST profile and its devices. Manage them on the page of the profile after setup.", items: `
+	{step: "excluded", reason: "Challenges, enrollment secrets, approvals, the connection to Intune and the production grant belong to one SCEP or EST profile and its devices. Manage them on the page of the profile after setup.", items: `
 api:GET /api/v1/scep-profiles/{id}
 api:PUT /api/v1/scep-profiles/{id}
 api:DELETE /api/v1/scep-profiles/{id}
@@ -298,6 +298,8 @@ api:POST /api/v1/scep-profiles/{id}/grant
 api:DELETE /api/v1/scep-profiles/{id}/grant
 api:POST /api/v1/scep-profiles/{id}/challenge
 api:POST /api/v1/scep-profiles/{id}/intune-certificate
+api:GET /api/v1/scep-profiles/{id}/intune-script
+api:PUT /api/v1/scep-profiles/{id}/intune-connection
 api:POST /api/v1/scep-profiles/{id}/intune-check
 api:GET /api/v1/scep-profiles/{id}/challenges
 api:POST /api/v1/scep-profiles/{id}/challenges

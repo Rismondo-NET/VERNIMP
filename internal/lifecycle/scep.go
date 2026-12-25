@@ -297,6 +297,24 @@ func (a Acting) CheckSCEPIntune(ctx context.Context, id string) (scep.IntuneChec
 	return result, scepError(err)
 }
 
+// ConnectSCEPIntune saves the app registration that the script set up.
+func (a Acting) ConnectSCEPIntune(ctx context.Context, id string, app scep.Intune) (scep.Profile, error) {
+	if err := a.scepAccess(ctx, authz.ManageEnrollment, false); err != nil {
+		return scep.Profile{}, err
+	}
+	p, err := a.s.SCEP.ConnectIntune(ctx, a.who.ID, id, app)
+	return p, scepError(err)
+}
+
+// SCEPIntuneScript returns the script that connects a profile to Intune.
+func (a Acting) SCEPIntuneScript(ctx context.Context, id string) (scep.IntuneScript, error) {
+	if err := a.scepAccess(ctx, authz.ManageEnrollment, false); err != nil {
+		return scep.IntuneScript{}, err
+	}
+	script, err := a.s.SCEP.IntuneScript(ctx, id)
+	return script, scepError(err)
+}
+
 func (a Acting) SCEPChallenges(ctx context.Context, id string) ([]scep.Challenge, error) {
 	if err := a.scepAccess(ctx, authz.ManageEnrollment, false); err != nil {
 		return nil, err

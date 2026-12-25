@@ -27,13 +27,28 @@ func exerciseSCEPIntune(t *testing.T) *world {
 	ca := id(w, admin.must(201, "POST", issuingCAsPath, map[string]any{"name": "SCEP Lab CA", "environment": "lab",
 		"issuerUrl": "http://pki.example.test/scep.crt", "crlUrl": "http://pki.example.test/scep.crl"}))
 	body := scepBody(ca, "Managed laptops", "intune")
-	admin.must(400, "POST", scepProfiles, body)
-	body["intune"] = map[string]any{"tenantId": "common", "clientId": intunedouble.Client}
-	admin.must(400, "POST", scepProfiles, body)
-	body["intune"] = map[string]any{"tenantId": strings.ToUpper(intunedouble.Tenant), "clientId": intunedouble.Client}
+	for _, ids := range []map[string]any{{"tenantId": "common", "clientId": intunedouble.Client}, {"tenantId": intunedouble.Tenant, "clientId": ""}} {
+		body["intune"] = ids
+		admin.must(400, "POST", scepProfiles, body)
+	}
+	delete(body, "intune")
 	created := admin.must(201, "POST", scepProfiles, body)
 	path := scepProfiles + "/" + created["id"].(string)
 	certificate := created["intuneCertificate"].(map[string]any)
+	if created["status"] != "connect_needed" {
+		t.Fatalf("status without IDs = %v", created["status"])
+	}
+	admin.must(409, "POST", path+"/intune-check", nil)
+	viewer.must(403, "GET", path+"/intune-script", nil)
+	w.user("operator").must(403, "GET", path+"/intune-script", nil)
+	if out := admin.must(200, "GET", path+"/intune-script", nil); out["appName"] != "VERNIMP Managed laptops" || !strings.Contains(out["script"].(string), created["id"].(string)) {
+		t.Fatalf("script = %v", out)
+	}
+	body["intune"] = map[string]any{"tenantId": strings.ToUpper(intunedouble.Tenant), "clientId": intunedouble.Client}
+	viewer.must(403, "PUT", path, body)
+	if connected := admin.must(200, "PUT", path, body); connected["status"] != "active" {
+		t.Fatalf("status with IDs = %v", connected["status"])
+	}
 
 	viewer.must(403, "POST", path+"/intune-check", nil)
 	viewer.must(403, "POST", path+"/intune-certificate", nil)

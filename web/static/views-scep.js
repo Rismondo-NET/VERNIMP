@@ -35,7 +35,7 @@
 
   const STATUS = {
     active: ['success', 'Active'], disabled: ['neutral', 'Off'], grant_needed: ['warning', 'Needs approval'],
-    challenge_needed: ['warning', 'Needs a challenge'], credential_needed: ['warning', 'Needs a certificate'], listener_needed: ['warning', 'Needs the EST listener'], agent_update_needed: ['warning', 'Needs an agent update'], registration_needed: ['warning', 'Needs a registration certificate'], stopped: ['error', 'Stopped'], unavailable: ['error', 'Unavailable'],
+    challenge_needed: ['warning', 'Needs a challenge'], connect_needed: ['warning', 'Connect to Intune'], credential_needed: ['warning', 'Needs a certificate'], listener_needed: ['warning', 'Needs the EST listener'], agent_update_needed: ['warning', 'Needs an agent update'], registration_needed: ['warning', 'Needs a registration certificate'], stopped: ['error', 'Stopped'], unavailable: ['error', 'Unavailable'],
   };
   const statusChip = (value) => chip(...(STATUS[value] || ['neutral', value]));
   // A device receives a certificate that Intune authorized only after Intune has its report.
@@ -61,7 +61,9 @@
   }
 
   const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-  const intuneField = (p, name, label, hint) => ({ name, label, hint, required: true, requiredText: `Enter the ${label}.`, mono: true, value: p?.intune?.[name], showWhen: (v) => v.authorization === 'intune',
+  // The script on the profile page can make the app registration, so its IDs are asked for only if there is one already.
+  const existingApp = (p, v) => v.authorization === 'intune' && (!!p?.intune || v.appRegistration === 'existing');
+  const intuneField = (p, name, label, hint) => ({ name, label, hint, required: true, requiredText: `Enter the ${label}.`, mono: true, value: p?.intune?.[name], showWhen: (v) => existingApp(p, v),
     validate: (value) => UUID.test(value.trim()) ? '' : 'Enter the ID as shown in Entra ID, for example 00000000-0000-4000-8000-000000000001.' });
 
   // The protocol of a new profile. Without a listener the server refuses EST, so the form says how to get it.
@@ -152,8 +154,11 @@
       : { name: 'authorization', label: 'Authorization of new devices', type: 'radio', required: true, value: p?.authorization || 'one_time',
         ...(isOrdered(ca) && { hint: `A shared challenge is not offered. The device sends it inside the request, and the ${adcs ? 'AD CS' : 'public'} CA would receive it.` }),
         options: Object.entries(AUTHORIZATION).filter(([value]) => !isOrdered(ca) || value !== 'static').map(([value, [label, hint]]) => ({ value, label: html`${label}<small>${hint}</small>` })) },
-      !est && intuneField(p, 'tenantId', 'Directory (tenant) ID', 'Create an app registration in the Entra tenant of the managed devices first. Both IDs are on its Overview page.'),
-      !est && intuneField(p, 'clientId', 'Application (client) ID', p ? 'After a change, upload the certificate of this profile to the new app registration.' : 'The profile page then gives you the certificate to upload and the permissions to grant.'),
+      !est && !p?.intune && { name: 'appRegistration', label: 'App registration in Entra ID', type: 'radio', required: true, value: 'script', showWhen: (v) => v.authorization === 'intune',
+        options: [{ value: 'script', label: html`Create with a script<small>${p ? 'The' : 'After you create the profile, its'} page gives you a script that connects it to Intune.</small>` },
+          { value: 'existing', label: html`Use an existing one<small>You need its two IDs.</small>` }] },
+      !est && intuneField(p, 'tenantId', 'Directory (tenant) ID', 'Both IDs are on the Overview page of the app registration.'),
+      !est && intuneField(p, 'clientId', 'Application (client) ID', p?.intune ? 'After a change, run the script on the profile page. It sets up the app registration with this ID.' : undefined),
       ...(adcs && !est ? registrationFields(p, registrations[ca.id] || [], values.registrationCertificateId) : []),
       ...(publicCA ? [{ name: 'dnsProfileIds', label: 'DNS providers', section: 'Allowed names', type: 'choices', required: true, requiredText: 'Choose at least one DNS provider.',
         options: dnsProfiles.map((d) => ({ value: d.id, label: d.name, hint: `${V.ui.ENVIRONMENTS[d.environment] || d.environment}; ${d.challenge ? d.challenge.toUpperCase() + ', names' : 'zones'}: ${d.zones.join(', ')}` })),
@@ -181,7 +186,7 @@
         hint: p ? undefined : isOrdered(ca) ? 'Empty uses 30 days.' : 'Empty uses the last fifth of the validity.' }),
       !est && { name: 'allowHttp', label: 'Accept plain HTTP', section: 'Connection', type: 'checkbox', column: 'right', value: !!p?.allowHttp,
         hint: 'For devices that cannot use HTTPS. Names become readable on the network, and the device must compare the CA fingerprint.' },
-      !est && { name: 'allow3des', label: 'Accept 3DES from old devices', section: 'Connection', type: 'checkbox', column: 'right', value: !!p?.allow3des,
+      !est && { name: 'allow3des', label: 'Accept 3DES from old devices', type: 'checkbox', column: 'right', value: !!p?.allow3des,
         hint: 'For printers and other devices that cannot encrypt with AES. 3DES is outdated, so give these devices a profile of their own with only their names.' },
     ].filter(Boolean);
   }
@@ -203,7 +208,7 @@
         : { keyUsages: v.keyUsage === 'ca' ? [] : v.keyUsage.split(','), extendedKeyUsages: v.extendedKeyUsages, validityDays: isADCS(ca) ? 0 : v.validityDays || 0 }),
       ...(isADCS(ca) && { template: v.template.template }),
       ...(isADCS(ca) && !est && { registrationCertificateId: v.registrationCertificateId || '' }),
-      ...(authorization === 'intune' && { intune: { tenantId: v.tenantId.trim(), clientId: v.clientId.trim() } }),
+      ...(existingApp(p, { ...v, authorization }) && { intune: { tenantId: v.tenantId.trim(), clientId: v.clientId.trim() } }),
       keyTypes: est ? v.estKeyTypes : v.keyTypes,
       allowRenewal: !!v.allowRenewal, renewalDays: v.renewalDays || (p ? p.renewalDays : 0), maxPerHour: v.maxPerHour || 0, allowHttp: !est && !!v.allowHttp, ...(!est && { allow3des: !!v.allow3des }),
     };
@@ -260,9 +265,24 @@
       const { challenges } = profile.authorization === 'one_time' && may('manage') ? await load('scepChallenges', id) : { challenges: [] };
       const ca = caProfiles.find((c) => c.id === profile.caId);
       const registrations = !isEST(profile) && isADCS(ca) && may('manage') ? await registrationsOf([ca]) : {};
-      return { profile, caProfiles, dnsProfiles, ca, requests, challenges, registrations };
+      const script = may('manage') && Date.parse(profile.intuneCertificate?.expiresAt) > Date.now()
+        ? await load('getSCEPIntuneScript', id).catch((error) => ({ problem: V.forms.explain(error, { write: false }) })) : null;
+      return { profile, caProfiles, dnsProfiles, ca, requests, challenges, registrations, script };
     },
-    render({ profile: p, ca, dnsProfiles = [], requests, challenges }) {
+    bind(main, { profile: p, script }) {
+      const host = $('#scep-intune-connect', main);
+      if (!host) return;
+      V.forms.mount(host, {
+        id: 'scep-intune', labelledBy: 'scep-intune-connect-title', submit: 'Save and check connection',
+        fields: [{ name: 'result', label: 'Result of the script', type: 'textarea', rows: 2, mono: true, required: true, flag: false, requiredText: 'Paste the last line of the script.',
+          hint: 'The last line of the script. It starts with VERNIMP-INTUNE.', validate: (value) => scriptResult(value, p).problem || '' }],
+        onSubmit: ({ result }) => api.call('connectSCEPIntune', { params: { id: p.id }, body: scriptResult(result, p).intune }),
+        onSuccess: (saved) => checkIntune(p.id, script, saved.status === 'grant_needed'),
+      });
+      // The script stays the one primary action of this panel.
+      $('button[type=submit]', host)?.classList.remove('primary');
+    },
+    render({ profile: p, ca, dnsProfiles = [], requests, challenges, script }) {
       const admin = may('manage');
       const issued = requests.some((r) => r.certificateId);
       const actions = admin && html`${button('Edit…', { action: 'edit-scep-profile' })}
@@ -272,13 +292,14 @@
         ${attention(p, ca, admin)}
         ${p.registrationCertificate?.delivered && html`<div class="notice" role="status"><p>A delivery is or was set up for the registration certificate <a href="#certificates/${p.registrationCertificateId}">${p.registrationCertificate.name}</a>. Whoever has its key on that system can read recorded requests of devices, including their challenges. Use a certificate that is delivered nowhere.</p>${
           admin && html`<div class="actions">${button('Choose another certificate…', { action: 'edit-scep-profile' })}</div>`}</div>`}
+        ${p.status === 'connect_needed' && intunePanel(p, ca, admin, script)}
         ${connection(p, ca)}
         ${admin && p.authorization === 'static' && panel('Shared challenge', html`<p>${p.challengeSet
           ? 'A challenge is stored encrypted and cannot be shown again. Replacing it stops new devices that still use the old one. Renewals continue.'
           : 'No challenge is set. New devices cannot enroll.'}</p>
           ${button(p.challengeSet ? 'Replace challenge…' : 'Create challenge', { action: 'rotate-scep-challenge' })}`)}
         ${admin && p.authorization === 'one_time' && challengePanel(p, challenges)}
-        ${p.authorization === 'intune' && intunePanel(p, ca, admin)}
+        ${p.authorization === 'intune' && p.status !== 'connect_needed' && intunePanel(p, ca, admin, script)}
         ${history(p, ca, requests, admin)}
         ${policy(p, ca, dnsProfiles)}
         ${p.environment === 'production' && p.grantId && panel('Production grant', html`<dl class="facts">
@@ -308,6 +329,7 @@
       ? 'The production grant has ended. Devices receive no certificates, and renewals are refused, until you approve a new one.'
       : 'This profile issues production certificates. Devices can enroll after you approve it for up to 90 days.',
     button('Approve enrollment…', { action: 'grant-scep-profile', tone: 'primary' }));
+    if (p.status === 'connect_needed') return notice(`This profile is not connected to Intune yet, so devices cannot enroll. ${admin ? 'Run the script below.' : 'An administrator connects it on this page.'}`);
     if (p.status === 'credential_needed') return notice('The certificate for the app registration has expired or is missing. VERNIMP cannot ask Intune, and devices receive no certificates.',
       button('Create certificate…', { action: 'replace-scep-intune-certificate', tone: 'primary' }));
     if (p.status === 'listener_needed') return notice(`This server does not accept EST connections, so devices cannot enroll or renew. ${V.ui.settingOpen('server') ? 'Turn on the EST listener.' : 'Ask a platform administrator to turn on the EST listener.'}`, linkButton('Open Server settings', '#settings/server/listeners?setting=est_listen'));
@@ -424,41 +446,81 @@
       </ol></details>`;
   }
 
-  // The steps follow Microsoft's guides for the app registration and for the certificate profiles.
-  function intunePanel(p, ca, admin) {
+  // The last line of the script names this profile and the two IDs. A console can break it into several lines.
+  function scriptResult(text, p) {
+    const found = /VERNIMP-INTUNE:((?:scp|est)_[0-9a-z]+):([0-9a-f-]{36}):([0-9a-f-]{36})/i.exec(String(text).replace(/\s+/g, ''));
+    if (!found || !UUID.test(found[2]) || !UUID.test(found[3])) return { problem: 'This is not the result of the script. Paste its last line, which starts with VERNIMP-INTUNE.' };
+    if (found[1] !== p.id) return { problem: 'This line belongs to another profile. Run the script from this page and paste its last line.' };
+    return { intune: { tenantId: found[2].toLowerCase(), clientId: found[3].toLowerCase() } };
+  }
+
+  // The way to run the script comes first. What it changes stands behind a disclosure, and the script itself shows it again and asks.
+  function scriptSteps(p, script) {
+    if (script.problem) return html`<p>The script could not be created. ${script.problem}</p>`;
+    const profiles = script.scepProfile ? [...script.certificateProfiles, script.scepProfile] : [];
+    return html`<ol class="host-steps">
+      <li><h3>Run the script</h3>
+        <p>Paste it into PowerShell 7 and sign in as Global Administrator of the Entra tenant that manages the devices. The script shows the tenant and asks before it changes anything.</p>
+        ${script.verify && html`<p>${script.verify}</p>`}
+        ${script.missing && html`<p><strong>The script creates no profiles in Intune.</strong> ${script.missing}</p>`}
+        ${profiles.length > 0 && !p.extendedKeyUsages.includes('client_auth') && html`<p class="notice" role="status">These certificates cannot sign a device in to Wi-Fi, VPN or a network, because this profile leaves out client authentication. If you need that, choose <strong>Edit…</strong> and select it under Certificate use before you run the script. The issuing CA has to allow it.</p>`}
+        <div class="actions">${button('Copy script', { action: 'copy-scep-intune-script', tone: p.intune ? '' : 'primary' })} ${button('Download script', { action: 'download-scep-intune-script' })}</div>
+        <details class="destination"><summary>What the script needs and changes</summary>
+          <p>It sets up what is missing:</p>
+          <ul>
+            ${!p.intune && html`<li>The app registration <strong class="break">${script.appName}</strong>, without a password.</li>`}
+            <li>The certificate of this profile in the app registration. The private key stays in VERNIMP.</li>
+            <li>Admin consent for the permissions <code>scep_challenge_provider</code> and <code>Application.Read.All</code>.</li>
+            ${profiles.length > 0 && html`<li>For Windows devices, the Intune profiles ${profiles.map((name, i) => html`${i > 0 && (i === profiles.length - 1 ? ' and ' : '; ')}<strong class="break">${name}</strong>`)}. Devices request the subject <code class="break">${script.subject}</code>. New profiles are assigned to nobody, and existing ones stay as they are.</li>`}
+          </ul>
+          <p>Instead of Global Administrator, Privileged Role Administrator together with Cloud Application Administrator${profiles.length > 0 && ' and Intune Administrator'} is enough.</p>
+          <p>If the Microsoft Graph module is missing, the script shows the command that installs it. Windows can block a downloaded script. In that case copy it. You can run the script again at any time.</p>
+        </details></li>
+      ${p.intune ? html`<li><h3>Check the connection</h3><p>Choose <strong>Check connection</strong> above.</p></li>`
+        : html`<li><h3 id="scep-intune-connect-title">Save the result</h3><div id="scep-intune-connect"></div></li>`}
+    </ol>`;
+  }
+
+  function intunePanel(p, ca, admin, script) {
     const c = p.intuneCertificate;
-    return panel('Microsoft Intune', html`<dl class="facts">
+    const connected = !!p.intune;
+    return panel('Microsoft Intune', html`${connected && html`<dl class="facts">
         <div><dt>Directory (tenant) ID</dt><dd><code class="break">${p.intune.tenantId}</code></dd></div>
         <div><dt>Application (client) ID</dt><dd><code class="break">${p.intune.clientId}</code></dd></div>
         ${c && html`<div><dt>Certificate for the app</dt><dd>Expires ${dateTime(c.expiresAt)}<small class="break">SHA-256 ${c.sha256}</small></dd></div>`}
-      </dl>
-      ${c?.replacing && html`<p class="notice" role="status">Upload the new certificate to the app registration. VERNIMP uses the previous one until Entra ID accepts the new one.</p>`}
-      ${admin && html`<div class="actions">${c && html`${button('Download certificate', { action: 'download-scep-intune-certificate' })} ${button('Check connection', { action: 'check-scep-intune' })}`}
-        ${p.status !== 'credential_needed' && button('Create new certificate…', { action: 'replace-scep-intune-certificate' })}</div>
-      <details class="destination"><summary>Set up the app registration in Entra ID</summary>
+      </dl>`}
+      ${!connected && !admin && html`<p>Not connected.</p>`}
+      ${connected && c?.replacing && html`<p class="notice" role="status">Run the script below again, or upload the new certificate to the app registration. VERNIMP uses the previous one until Entra ID accepts the new one.</p>`}
+      ${connected && admin && html`<div class="actions">${c && button('Check connection', { action: 'check-scep-intune' })}
+        ${p.status !== 'credential_needed' && button('Create new certificate…', { action: 'replace-scep-intune-certificate' })}</div>`}
+      ${script && (connected ? html`<details class="destination"><summary>Set up again with a script</summary>${scriptSteps(p, script)}</details>` : scriptSteps(p, script))}
+      ${admin && html`<details class="destination"><summary>Set up by hand</summary>
+        <p>The script covers Windows only. Create the profiles for macOS, iOS and Android by hand.</p>
+        <h3>App registration in Entra ID</h3>
         <ol>
-          <li>In the <strong>Microsoft Entra admin center</strong>, open the app registration with the client ID above.</li>
-          <li>Under <strong>Certificates &amp; secrets › Certificates</strong>, upload the certificate from this page. The private key stays in VERNIMP.</li>
+          <li>In the <strong>Microsoft Entra admin center</strong>, ${connected ? 'open the app registration with the client ID above' : 'create an app registration'}.</li>
+          <li>Under <strong>Certificates &amp; secrets › Certificates</strong>, upload the certificate of this profile. The private key stays in VERNIMP.${c && html`<div class="actions">${button('Download certificate', { action: 'download-scep-intune-certificate' })}</div>`}</li>
           <li>Under <strong>API permissions</strong>, add two <strong>application permissions</strong>: <code>scep_challenge_provider</code> of <strong>Microsoft Intune API</strong> and <code>Application.Read.All</code> of <strong>Microsoft Graph</strong>.</li>
-          <li>Choose <strong>Grant admin consent</strong>. Then choose <strong>Check connection</strong> here.</li>
-        </ol></details>`}
-      ${intuneProfiles(p, ca)}`);
+          <li>Choose <strong>Grant admin consent</strong>.</li>
+          <li>${!connected && html`Choose <strong>Edit…</strong> on this page, then <strong>Use an existing one</strong>, and enter the two IDs from the <strong>Overview</strong> page of the app registration. `}Choose <strong>Check connection</strong> here.</li>
+        </ol>
+        <h3>Certificate profiles in Intune</h3>${intuneProfiles(p, ca)}</details>`}
+      ${!admin && connected && html`<details class="destination"><summary>Certificate profiles in Intune</summary>${intuneProfiles(p, ca)}</details>`}`);
   }
 
   // Intune renews when this percentage of the lifetime is left. It must lie inside the renewal window.
   const renewalShare = (p) => Math.min(99, Math.floor(100 * p.renewalDays / p.validityDays));
   function intuneProfiles(p, ca) {
-    return html`<details class="destination"><summary>Set up the certificate profiles in Intune</summary>
-      <ol>
+    return html`<ol>
         <li>In the <strong>Microsoft Intune admin center</strong>, create a <strong>Trusted certificate</strong> profile for each platform with the root certificate of <a href="${caHref(ca, p.caId)}">${ca?.name || 'the issuing CA'}</a>. Add another one for each CA between the root and the device certificate.</li>
         <li>Create a <strong>SCEP certificate</strong> profile for each platform and assign it to the same groups as the trusted certificate profiles.</li>
         <li>Choose a subject and alternative names that this profile allows: ${allowedText(p.names)}.</li>
-        <li>Set <strong>Key usage</strong> to ${p.keyUsages.includes('key_encipherment') ? 'Digital signature and Key encipherment' : 'Digital signature'}, <strong>Key size</strong> to ${p.keyTypes.map((k) => k.slice(4)).join(' or ')} and <strong>Extended key usage</strong> to ${labels(usageChoices, p.extendedKeyUsages)}. Use SHA-2.</li>
+        <li>Set <strong>Key usage</strong> to ${p.keyUsages.includes('key_encipherment') ? 'Digital signature and Key encipherment' : 'Digital signature'}, <strong>Key size</strong> to ${p.keyTypes.map((k) => k.slice(4)).filter((size) => size !== '3072').join(' or ') || '2048 or 4096, after you allow one of them in this profile'} and <strong>Extended key usage</strong> to ${labels(usageChoices, p.extendedKeyUsages)}. Use SHA-2.</li>
         <li>Under <strong>Root certificate</strong>, choose the trusted certificate profile with the root certificate.</li>
         ${p.allowRenewal && !isOrdered(ca) && renewalShare(p) > 0 && html`<li>Set <strong>Renewal threshold</strong> to at most ${renewalShare(p)} %. This profile renews from ${plural(p.renewalDays, 'day')} before expiry.</li>`}
-        <li>Enter the SCEP URL above under <strong>SCEP Server URLs</strong>. Android requires HTTPS, and the devices must trust the certificate of this address.</li>
+        <li>Enter the SCEP URL of this profile under <strong>SCEP Server URLs</strong>. Android requires HTTPS, and the devices must trust the certificate of this address.</li>
       </ol>
-      <p>Every request appears under Enrollments. The device receives its certificate after Intune has the report about it.</p></details>`;
+      <p>Every request appears under Enrollments. The device receives its certificate after Intune has the report about it.</p>`;
   }
 
   const allowedList = (names) => [...NAMES.map(([key, label]) => [label, names[key]]), ['Other subject fields', subjectLines(names.subject)]].filter(([, values]) => values?.length);
@@ -641,29 +703,48 @@
       p.challengeSet ? 'Replace challenge' : 'Create challenge', send, { danger: p.challengeSet, done });
   });
 
-  V.actions.register('download-scep-intune-certificate', () => {
+  function download(name, text, type) {
     const link = document.createElement('a');
-    link.download = 'vernimp-intune.cer';
-    link.href = URL.createObjectURL(new Blob([V.current.data.profile.intuneCertificate.pem], { type: 'application/x-pem-file' }));
+    link.download = name;
+    link.href = URL.createObjectURL(new Blob([text], { type }));
     try { link.click(); } finally { setTimeout(() => URL.revokeObjectURL(link.href), 1000); }
+  }
+  V.actions.register('download-scep-intune-certificate', () => download('vernimp-intune.cer', V.current.data.profile.intuneCertificate.pem, 'application/x-pem-file'));
+  V.actions.register('download-scep-intune-script', () => download('vernimp-intune.ps1', V.current.data.script.script, 'text/plain'));
+  V.actions.register('copy-scep-intune-script', async () => {
+    try { await navigator.clipboard.writeText(V.current.data.script.script); toast('Script copied.'); }
+    catch { toast('Could not copy. Download the script instead.'); }
   });
-  V.actions.register('check-scep-intune', async (el) => {
+
+  // script is given right after the IDs were saved. Entra ID can then still need a moment, and the profiles wait for their group.
+  async function checkIntune(id, script, approve) {
     const page = V.current;
     const token = page.token;
+    let result;
+    try { result = await api.call('checkSCEPIntune', { params: { id }, body: {} }); } catch (error) {
+      toast(script ? `The app registration is saved, but the check did not run. ${V.forms.explain(error)}` : V.forms.explain(error));
+      if (script && page.token === token) await V.app.reload();
+      return;
+    }
+    if (page.token !== token) return;
+    if (script) await V.app.reload();
+    const { ok, message } = result;
+    const root = openModal(html`<h2 id="modal-title">${ok ? 'VERNIMP can sign in' : 'The connection does not work yet'}</h2><p>${message}</p>
+      ${script && !ok && html`<p>The IDs are saved. Entra ID can need a few minutes for a new app registration. Then choose <strong>Check connection</strong> again.</p>`}
+      ${script && ok && approve && html`<p><strong>Next:</strong> approve the enrollment on this page. Devices get no certificate before that.${script.scepProfile && ' Then assign the profiles that the script named in Intune.'}</p>`}
+      ${script?.scepProfile && ok && !approve && html`<p><strong>Next:</strong> in Intune, assign the profiles that the script named to the same group of Windows devices. Start with one device.</p>`}
+      <div class="dialog-footer"><button type="button" class="primary" id="close-scep-check">Done</button></div>`);
+    $('#close-scep-check', root).onclick = () => { closeModal(); void V.app.reload(); };
+    $('#close-scep-check', root).focus();
+  }
+  V.actions.register('check-scep-intune', async (el) => {
     el.disabled = true;
-    try {
-      const { ok, message } = await api.call('checkSCEPIntune', { params: { id: page.data.profile.id }, body: {} });
-      if (page.token !== token) return;
-      const root = openModal(html`<h2 id="modal-title">${ok ? 'VERNIMP can sign in' : 'The connection does not work yet'}</h2><p>${message}</p>
-        <div class="dialog-footer"><button type="button" class="primary" id="close-scep-check">Done</button></div>`);
-      $('#close-scep-check', root).onclick = () => { closeModal(); void V.app.reload(); };
-      $('#close-scep-check', root).focus();
-    } catch (error) { toast(V.forms.explain(error)); } finally { el.disabled = false; }
+    try { await checkIntune(V.current.data.profile.id); } finally { el.disabled = false; }
   });
   V.actions.register('replace-scep-intune-certificate', () => {
     const { profile: p } = V.current.data;
     const working = p.intuneCertificate && p.status !== 'credential_needed';
-    decide('Create a new certificate', html`<p>VERNIMP creates a new key and certificate for the app registration. Download the certificate and upload it in Entra ID afterwards.
+    decide('Create a new certificate', html`<p>VERNIMP creates a new key and certificate for the app registration. Run the script on this page again afterwards, or upload the certificate by hand.
       ${working ? 'The current certificate stays in use until Entra ID accepts the new one.' : 'Devices can enroll again after the upload.'}</p>`,
       'Create certificate', () => api.call('replaceSCEPIntuneCertificate', { params: { id: p.id }, body: {} }), { danger: false });
   });

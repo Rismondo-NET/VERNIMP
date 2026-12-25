@@ -160,6 +160,8 @@
     revokeSCEPGrant: ['DELETE', '/api/v1/scep-profiles/{id}/grant'],
     rotateSCEPChallenge: ['POST', '/api/v1/scep-profiles/{id}/challenge'],
     replaceSCEPIntuneCertificate: ['POST', '/api/v1/scep-profiles/{id}/intune-certificate'],
+    getSCEPIntuneScript: ['GET', '/api/v1/scep-profiles/{id}/intune-script'],
+    connectSCEPIntune: ['PUT', '/api/v1/scep-profiles/{id}/intune-connection'],
     checkSCEPIntune: ['POST', '/api/v1/scep-profiles/{id}/intune-check'],
     scepChallenges: ['GET', '/api/v1/scep-profiles/{id}/challenges'],
     createSCEPChallenge: ['POST', '/api/v1/scep-profiles/{id}/challenges'],
