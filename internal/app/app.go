@@ -620,7 +620,7 @@ func (a *App) wireCell(ctx context.Context, opt Options, envs authz.Environments
 		return hex.EncodeToString(sum), err
 	}
 	a.API = &httpapi.Server{Auth: platform.Auth, Service: svc, Audit: aud, Log: log, AllowedHosts: cfg.AllowedHosts, Version: opt.Version, PreparingTenants: cfg.PreparingTenants, RequestDigest: requestDigest,
-		Static: dirFS(cfg.StaticDir), Brand: dirFS(cfg.BrandDir), Clock: clk, PublicURL: publicURL, ConsoleNames: a.ConsoleNames}
+		Static: dirFS(cfg.StaticDir), Brand: dirFS(cfg.BrandDir), Clock: clk, PublicURL: publicURL, ConsoleNames: a.ConsoleNames, CAFiles: a.plainPKI}
 	notifications.Overview = a.API
 	a.API.RecoverAdmin = a.recoverer(keys.Vault, clk, platform.Auth).recover
 	svc.ConsoleDefaultURL, svc.ConsolePublicURL, svc.AgentConsoleOptions = defaultURL, publicURL, a.agentConsoleOptions

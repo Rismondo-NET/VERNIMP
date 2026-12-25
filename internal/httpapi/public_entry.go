@@ -2,7 +2,10 @@ package httpapi
 
 import (
 	"crypto/sha256"
+	"io"
+	"maps"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/acmeserver"
@@ -57,4 +60,14 @@ func (s *Server) serveSCEP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	server.ServeHTTP(w, r)
+}
+
+// serveCAFiles writes the answer of the plain listener for the same public file.
+func (s *Server) serveCAFiles(w http.ResponseWriter, r *http.Request) {
+	resp := s.CAFiles(r)
+	defer resp.Body.Close()
+	maps.Copy(w.Header(), resp.Header)
+	w.Header().Set("Content-Length", strconv.FormatInt(resp.ContentLength, 10))
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body)
 }

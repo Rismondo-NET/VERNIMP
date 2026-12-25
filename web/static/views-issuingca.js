@@ -133,10 +133,10 @@
 
   function publicationPanel(ca) {
     return panel('CA certificates and revocation lists', ca.generations.length
-      ? html`<p>These are the URLs embedded in issued certificates. If you use custom URLs, publish each generation’s files there and replace the CRL after every refresh.</p>
+      ? html`<p>These are the URLs embedded in issued certificates. Every computer that checks such a certificate must reach them over HTTP. VERNIMP doesn’t test that. Before you issue production certificates, download both from another computer, for example with <code>curl</code>. If you use custom URLs, publish each generation’s files there and replace the CRL after every refresh.</p>
           ${ca.crlPublicationParked && html`<p class="notice">CRL publication is parked. Check the publication failure in <a href="#alerts">Alerts</a>, then retry.</p>
             <div class="actions">${button('Retry CRL publication', { action: 'retry-issuing-crl', data: { id: ca.id }, allowed: may('manage'), reason: roleReason('manage') })}</div>`}
-          ${table([fit('Generation'), 'Publication URLs and files', fit('CRL status'), fit('Keep published until')],
+          ${table([fit('Generation'), 'Publication URLs and files', fit('CRL on this server'), fit('Keep published until')],
             [...ca.generations].reverse().map((g) => {
               const download = (extension) => apiPath(ca.id) + '/publications/' + g.generation + '.' + extension;
               return [
@@ -145,7 +145,7 @@
                   <small class="break"><code>${g.issuerUrl}</code></small>
                   ${V.app?.session?.activeTenantId ? V.fileButton('caCRL', 'Download CRL', { id: ca.id, generation: g.generation, description: `Download revocation list for generation ${g.generation}` }) : html`<a href="${download('crl')}" download aria-label="Download revocation list for generation ${g.generation}">Download CRL</a>`}
                   <small class="break"><code>${g.crlUrl}</code></small>`,
-                html`${Date.parse(g.crlNextUpdate) <= clock.now() ? chip('error', 'Past next update') : chip('success', 'Current')}
+                html`${Date.parse(g.crlNextUpdate) <= clock.now() ? chip('error', 'Past next update') : chip('success', 'Up to date')}
                   <small>CRL ${g.crlNumber} · signed ${dateTime(g.crlThisUpdate)}</small><small>Next update ${dateTime(g.crlNextUpdate)}</small>`,
                 html`${g.serveUntil ? dateTime(g.serveUntil) : 'While current'}
                   <small>${g.lastLeafExpiresAt ? 'Last leaf expires ' + dateTime(g.lastLeafExpiresAt) : 'No certificates issued'}</small>`,

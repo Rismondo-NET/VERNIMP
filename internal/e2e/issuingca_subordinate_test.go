@@ -13,6 +13,7 @@ import (
 	"io"
 	"math/big"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -196,6 +197,15 @@ func TestIssuingSubordinateBuildsThroughAnIntermediate(t *testing.T) {
 	crl, err := x509.ParseRevocationList(g.CRLDER)
 	if err != nil || crl.CheckSignatureFrom(subordinate) != nil {
 		t.Fatalf("CRL must be signed by the VERNIMP subordinate: %v", err)
+	}
+	// The addresses in the certificate lead to exactly these files, also when a
+	// browser opens them over HTTPS.
+	for address, want := range map[string][]byte{leaf.Leaf.IssuingCertificateURL[0]: subordinate.Raw, leaf.Leaf.CRLDistributionPoints[0]: g.CRLDER} {
+		out := httptest.NewRecorder()
+		w.app.API.Handler().ServeHTTP(out, httptest.NewRequest("GET", strings.Replace(address, "http://", "https://", 1), nil))
+		if out.Code != http.StatusOK || !bytes.Equal(out.Body.Bytes(), want) {
+			t.Fatalf("%s: %d with %d bytes, want %d", address, out.Code, out.Body.Len(), len(want))
+		}
 	}
 }
 
