@@ -3,6 +3,7 @@ package agent
 import (
 	"errors"
 	"os"
+	"strings"
 	"unsafe"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
@@ -17,16 +18,12 @@ const (
 )
 
 const (
-	uninstallTitle   = "Uninstall VERNIMP Agent"
-	uninstallConfirm = "Uninstall VERNIMP Agent from this computer?\n\n" +
-		"The agent service, the tray and the program files are removed.\n\n" +
-		"Kept on this computer: the host identity, the journal and every certificate the agent installed. " +
-		"Reinstalling later picks them up again.\n\n" +
-		"To retire this host, also revoke it under Agents in the VERNIMP console."
-	uninstallDone      = "VERNIMP Agent was uninstalled.\n\nThe host identity, the journal and installed certificates were kept."
-	uninstallRestart   = "\n\nWindows removes the remaining program files at the next restart."
-	uninstallFailed    = "VERNIMP Agent was not fully uninstalled.\n\n"
-	uninstallFailedEnd = "\n\nResolve this, then uninstall again from Installed apps. If the entry is gone, run vernimp-agent.exe uninstall as administrator from a verified copy of the agent package."
+	uninstallKeeps = "The identity of this computer, the journal and every certificate the agent installed stay. " +
+		"If you install the agent again, it continues with them."
+	uninstallQuestion = "The agent service, the tray and the program files are removed.\n\n" + uninstallKeeps + "\n\n" +
+		"To stop using this computer in VERNIMP, also remove it in the console under Systems, Agents."
+	uninstallRestart = "\n\nWindows removes the remaining program files at the next restart."
+	uninstallAgain   = "\n\nResolve this, then uninstall again from Installed apps. If the entry is gone, run vernimp-agent.exe uninstall as administrator from a verified copy of the agent package."
 )
 
 // uninstallPrompt is the interactive flow with its Windows calls replaced
@@ -34,8 +31,7 @@ const (
 type uninstallPrompt struct {
 	elevated  func() bool
 	relaunch  func() (uint32, error)
-	confirm   func(text string) bool
-	inform    func(text string, failed bool)
+	show      func(message) bool // reports whether the action was chosen
 	uninstall func() (UninstallResult, error)
 	// notice adds what the confirmation must also say, "" for nothing.
 	notice func() string
@@ -48,29 +44,33 @@ func (u uninstallPrompt) run() int {
 			return uninstallExitCancelled
 		}
 		if err != nil {
-			u.inform(uninstallFailed+"Windows did not start the uninstall as administrator: "+err.Error()+uninstallFailedEnd, true)
-			return uninstallExitFailed
+			return u.failed("Windows did not start the uninstall as administrator: " + err.Error())
 		}
 		return int(code)
 	}
-	text := uninstallConfirm
-	if u.notice != nil {
-		text += u.notice()
+	question := message{heading: "Uninstall VERNIMP Agent?", text: uninstallQuestion, action: "Uninstall"}
+	// What would be lost comes first: it is the reason to cancel.
+	if notice := strings.TrimSpace(u.notice()); notice != "" {
+		question.kind, question.text = messageWarning, notice+"\n\n"+question.text
 	}
-	if !u.confirm(text) {
+	if !u.show(question) {
 		return uninstallExitCancelled
 	}
 	result, err := u.uninstall()
 	if err != nil {
-		u.inform(uninstallFailed+err.Error()+uninstallFailedEnd, true)
-		return uninstallExitFailed
+		return u.failed(err.Error())
 	}
-	text = uninstallDone
+	done := message{heading: "VERNIMP Agent was uninstalled", text: uninstallKeeps}
 	if result.RestartPending {
-		text += uninstallRestart
+		done.text += uninstallRestart
 	}
-	u.inform(text, false)
+	u.show(done)
 	return 0
+}
+
+func (u uninstallPrompt) failed(cause string) int {
+	u.show(message{kind: messageFailure, heading: "VERNIMP Agent was not fully uninstalled", text: cause + uninstallAgain})
+	return uninstallExitFailed
 }
 
 // UninstallInteractive serves the Installed apps entry: it asks Windows for
@@ -80,19 +80,9 @@ func UninstallInteractive(c clock.Clock) int {
 	// The shell gives this console program a window. Dialogs replace it.
 	freeTrayConsole.Call()
 	return uninstallPrompt{
-		elevated: func() bool { return windows.GetCurrentProcessToken().IsElevated() },
-		relaunch: relaunchElevated,
-		confirm: func(text string) bool {
-			const yesNo, question, secondDefault, foreground = 0x4, 0x20, 0x100, 0x10000
-			return uninstallMessage(text, yesNo|question|secondDefault|foreground) == 6 // IDYES
-		},
-		inform: func(text string, failed bool) {
-			style := uintptr(0x40 | 0x10000) // information, foreground
-			if failed {
-				style = 0x10 | 0x10000 // error, foreground
-			}
-			uninstallMessage(text, style)
-		},
+		elevated:  func() bool { return windows.GetCurrentProcessToken().IsElevated() },
+		relaunch:  relaunchElevated,
+		show:      message.show,
 		uninstall: func() (UninstallResult, error) { return Uninstall(c) },
 		notice:    UninstallNotice,
 	}.run()
@@ -105,12 +95,6 @@ func UninstallNotice() string {
 		return unreadableSetup
 	}
 	return ldapsSetupNotice(p.state) + serviceBindingNotice(p.state)
-}
-
-func uninstallMessage(text string, style uintptr) uintptr {
-	result, _, _ := trayMessageBox.Call(0, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(text))),
-		uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(uninstallTitle))), style)
-	return result
 }
 
 // shellExecuteInfo is SHELLEXECUTEINFOW.

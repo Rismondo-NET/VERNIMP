@@ -1149,6 +1149,31 @@ func TestRemoveProgramFilesMovesRunningImagesAside(t *testing.T) {
 	}
 }
 
+// Real folders: Windows reports a program's current folder differently from a
+// folder with content and from a file in use.
+func TestUninstallQueuesAFolderInUse(t *testing.T) {
+	folder := filepath.Join(t.TempDir(), "tray")
+	if err := os.Mkdir(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var queued []string
+	d := newFileDisposal()
+	d.check = func(string, bool, bool) error { return nil }
+	d.removeAtReboot = func(path string) error { queued = append(queued, path); return nil }
+	t.Chdir(folder)
+	if err := d.folder(folder); err != nil || !slices.Equal(queued, []string{folder}) || !slices.Equal(d.pending, queued) {
+		t.Fatalf("%v, queued %q, pending %q", err, queued, d.pending)
+	}
+	leaveProgramFolder()
+	queued = nil
+	if err := d.folder(folder); err != nil || queued != nil {
+		t.Fatalf("after the tray left: %v, queued %q", err, queued)
+	}
+	if _, err := os.Stat(folder); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the folder stayed: %v", err)
+	}
+}
+
 func TestRemoveProgramFilesLeavesUnknownContent(t *testing.T) {
 	l := newDisposalLog()
 	p := testProgramPaths
@@ -1381,14 +1406,18 @@ func TestUninstallPromptFlow(t *testing.T) {
 		o.code = uninstallPrompt{
 			elevated: func() bool { return elevated },
 			relaunch: relaunch,
-			confirm: func(text string) bool {
+			show: func(m message) bool {
+				if m.action == "" {
+					o.message, o.failed = m.text, m.kind == messageFailure
+					return false
+				}
 				o.asked = true
-				if !strings.Contains(text, "host identity") || !strings.Contains(text, "revoke") {
-					t.Errorf("confirmation does not say what is kept: %q", text)
+				if m.kind != messagePlain || m.action != "Uninstall" || !strings.Contains(m.text, "identity of this computer") || !strings.Contains(m.text, "also remove it in the console") {
+					t.Errorf("the question does not say what stays: %+v", m)
 				}
 				return yes
 			},
-			inform:    func(text string, failed bool) { o.message, o.failed = text, failed },
+			notice:    func() string { return "" },
 			uninstall: func() (UninstallResult, error) { o.uninstall = true; return result, err },
 		}.run()
 		return o
@@ -2076,17 +2105,16 @@ func TestTrayRequestPageCopyFitsTheWindow(t *testing.T) {
 // The confirmation names an open setup; nothing else about the uninstall
 // changes, because the state directory with the record is kept.
 func TestUninstallConfirmationNamesAnOpenLdapsSetup(t *testing.T) {
-	var asked string
+	var asked message
 	code := uninstallPrompt{
 		elevated:  func() bool { return true },
 		relaunch:  func() (uint32, error) { t.Fatal("relaunch"); return 0, nil },
-		confirm:   func(text string) bool { asked = text; return false },
-		inform:    func(string, bool) {},
+		show:      func(m message) bool { asked = m; return false },
 		uninstall: func() (UninstallResult, error) { t.Fatal("uninstalled without consent"); return UninstallResult{}, nil },
 		notice:    func() string { return "\n\nA first LDAPS setup is unfinished." },
 	}.run()
-	if code != uninstallExitCancelled || !strings.HasPrefix(asked, uninstallConfirm) || !strings.HasSuffix(asked, "A first LDAPS setup is unfinished.") {
-		t.Fatalf("%d %q", code, asked)
+	if code != uninstallExitCancelled || asked.kind != messageWarning || asked.text != "A first LDAPS setup is unfinished.\n\n"+uninstallQuestion {
+		t.Fatalf("%d %+v", code, asked)
 	}
 }
 
@@ -7809,6 +7837,63 @@ func TestBridgeRepliesCarryTheRootAndTheClock(t *testing.T) {
 		off := Status{ClockOffset: reply.ClockOffset}.ClockOff()
 		if (off < 0) != strings.HasPrefix(offset, "-") || off.Abs().Hours() < 24*3650 {
 			t.Errorf("offset %s became %s", offset, off)
+		}
+	}
+}
+
+// Windows itself reads the hand-built structure, finds the current controls
+// and returns the button. Only a real dialog proves that.
+func TestTaskDialogReturnsTheChosenButton(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		m     message
+		press uintptr
+		want  int32
+	}{
+		{"action", message{heading: "Uninstall?", text: "Text", action: "Uninstall"}, messageAction, messageAction},
+		{"cancel", message{kind: messageWarning, heading: "Uninstall?", text: "Text", action: "Uninstall"}, messageCancel, messageCancel},
+		{"result", message{heading: "Done", text: "Text"}, 8, 8}, // IDCLOSE
+		{"failure", message{kind: messageFailure, heading: "Failed", text: "Text"}, 8, 8},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			done := make(chan struct{})
+			pressed := make(chan struct{})
+			go func() {
+				defer close(pressed)
+				for {
+					select {
+					case <-done:
+						return
+					case <-clock.Real().After(20 * time.Millisecond):
+					}
+					if dialog := ownDialog(); dialog != 0 {
+						user32.NewProc("PostMessageW").Call(dialog, 0x400+102, tt.press, 0) // TDM_CLICK_BUTTON
+					}
+				}
+			}()
+			got, err := tt.m.taskDialog()
+			close(done)
+			<-pressed
+			if err != nil || got != tt.want {
+				t.Fatalf("button %d, %v; want %d", got, err, tt.want)
+			}
+		})
+	}
+}
+
+// ownDialog finds the message of this process, never one of another program.
+func ownDialog() uintptr {
+	find, owner := user32.NewProc("FindWindowExW"), user32.NewProc("GetWindowThreadProcessId")
+	class, title := windows.StringToUTF16Ptr("#32770"), windows.StringToUTF16Ptr(messageWindow)
+	for window := uintptr(0); ; {
+		window, _, _ = find.Call(0, window, uintptr(unsafe.Pointer(class)), uintptr(unsafe.Pointer(title)))
+		if window == 0 {
+			return 0
+		}
+		var pid uint32
+		owner.Call(window, uintptr(unsafe.Pointer(&pid)))
+		if pid == windows.GetCurrentProcessId() {
+			return window
 		}
 	}
 }

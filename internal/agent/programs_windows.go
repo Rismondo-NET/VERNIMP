@@ -9,6 +9,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -363,7 +364,9 @@ func (d *fileDisposal) file(path string, interactive bool) error {
 }
 
 // folder removes an empty agent folder. One that still holds a file
-// waiting for the restart is queued after that file.
+// waiting for the restart is queued after that file, and so is one that a
+// program has as its current folder: the restart ends that program. Windows
+// then deletes a folder only if it is empty.
 func (d *fileDisposal) folder(path string) error {
 	if err := d.check(path, true, true); err != nil {
 		if updateMissing(err) {
@@ -375,19 +378,18 @@ func (d *fileDisposal) folder(path string) error {
 	if err == nil || updateMissing(err) {
 		return nil
 	}
-	if !errors.Is(err, windows.ERROR_DIR_NOT_EMPTY) {
+	held := errors.Is(err, windows.ERROR_SHARING_VIOLATION)
+	if !held && !errors.Is(err, windows.ERROR_DIR_NOT_EMPTY) {
 		return err
 	}
 	prefix := strings.ToLower(path + string(filepath.Separator))
-	for _, file := range d.pending {
-		if strings.HasPrefix(strings.ToLower(file), prefix) {
-			if err := d.removeAtReboot(path); err != nil {
-				return err
-			}
-			d.pending = append(d.pending, path)
-			return nil
-		}
+	if !held && !slices.ContainsFunc(d.pending, func(file string) bool { return strings.HasPrefix(strings.ToLower(file), prefix) }) {
+		// Other content, such as update images still mapped by a tray, stays.
+		return nil
 	}
-	// Other content, such as update images still mapped by a tray, stays.
+	if err := d.removeAtReboot(path); err != nil {
+		return err
+	}
+	d.pending = append(d.pending, path)
 	return nil
 }
