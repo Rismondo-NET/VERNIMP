@@ -26,7 +26,7 @@
   // ---- words of the server --------------------------------------------------------------------
   const STATUS = {
     ...parts.STATES, failed: 'Failed', ended: 'Ended', revoked: 'Revoked', act: parts.NEEDS_YOU, not_right: 'Another certificate served', archived: 'Archived', not_issued: 'Not issued',
-    not_seen: 'Not seen lately', unused: 'On no system', leaked: 'Key leaked', not_accepted: parts.REFUSED,
+    not_seen: 'Not seen lately', unused: 'On no system', leaked: 'Key leaked', not_accepted: parts.REFUSED, ca_decides: 'Waits for approval at the CA',
   };
   // `trouble.kind`: the state in a few words, and what a person does about it when the cause (`trouble.code`) names no repair.
   const APPROVAL = ['approval_due', 'approval_missing'];
@@ -74,6 +74,7 @@
     const { at, kind, early, about } = c.next || {}, t = c.trouble;
     const act = (words) => ({ words, person: true });
     if (kind === 'running') return { words: 'Working on it now' };
+    if (kind === 'ca_decides') return act('Ask the CA to approve it');
     if (kind === 'attempt') return { words: at ? html`Tries again ${moment(at)}` : 'Tries again by itself' };
     if (replaced(c)) return act('Revoke the old version…');
     if (t && !APPROVAL.includes(t.kind) && (kind !== 'by_client' || troubled(c))) return act(toDo(t));
@@ -360,10 +361,10 @@
       rows.at(-1).hand = T(nextAt);
       rows.push({ k: 'plan', name: next, note: `planned${alone}`, from: T(nextAt), to: T(nextAt) + life, end: [`Renews ${date(nextAt)}`, inDays(nextAt)] });
     } else {
-      const note = about === 'order' ? { repair: 'waits for a repair', approve: early ? `planned${alone}` : 'waits for approval', running: 'being ordered', attempt: asked ? 'waits for the CA' : 'tried again by itself' }[kind]
+      const note = about === 'order' ? { repair: 'waits for a repair', approve: early ? `planned${alone}` : 'waits for approval', running: 'being ordered', ca_decides: 'waits for the CA', attempt: 'tried again by itself' }[kind]
         : lanes.length === 1 && (kind === 'renew' || alone ? `due now${alone}` : kind === 'by_hand' && (c.manual?.pending ? 'waits for your CA' : 'you order it'));
-      const due = nextAt || c.renewalStartsAt;
-      if (note) rows.push({ k: 'missing', name: next, note, end: !due || past(due) ? ['Not issued yet', ''] : kind === 'attempt' ? [asked ? 'VERNIMP asks again' : 'Next attempt', moment(due)] : [`Due ${date(due)}`, inDays(due)] });
+      const due = nextAt || (!asked && c.renewalStartsAt);
+      if (note) rows.push({ k: 'missing', name: next, note, end: !due || past(due) ? ['Not issued yet', ''] : ['attempt', 'ca_decides'].includes(kind) ? [asked ? 'VERNIMP asks again' : 'Next attempt', moment(due)] : [`Due ${date(due)}`, inDays(due)] });
     }
     const lo = Math.min(from - 0.18 * life, at - 0.12 * life);
     const hi = lanes.length > 1 ? Math.max(...rows.map((r) => r.to || 0)) : to + 0.42 * life;
@@ -465,7 +466,8 @@
       const tries = c.next.kind === 'attempt' && c.next.at && html`VERNIMP tries again by itself ${moment(c.next.at)}.`;
       return row(text, html`${others}${main}`, html`${note && html`<p class="muted">${note}</p>`}${tries && html`<p class="muted">${tries}</p>`}${record && !known && !['none', 'wait'].includes(primary.kind) && html`<p><a href="${record[1]}">What happened</a></p>`}`);
     };
-    if (request?.state === 'pending') return row(`The administrator of the CA has to approve ${request.requestId ? `request ${request.requestId}` : 'the request'}.`, '', small(c.next.kind === 'attempt' && c.next.at && html`VERNIMP asks again ${moment(c.next.at)}.`));
+    if (request?.state === 'pending') return row(`The administrator of the CA has to approve ${request.requestId ? `request ${request.requestId}` : 'the request'}.`, model.isParked(job) && markup('primary'),
+      small(model.isParked(job) ? 'Once it is approved, retry the order to get the certificate.' : c.next.at && html`VERNIMP asks again ${moment(c.next.at)}.`));
     // Nothing goes on with this order, so a new one is the way.
     const over = ['closed', 'adcs_closed'].includes(step.recovery);
     const review = () => record && linkButton(record[0], record[1], 'primary');
@@ -730,7 +732,7 @@
     const quiet = step && !main && !primary.row && !step.recovery && !step.leaked?.leads && renewButton(c);
     const only = !readOnly() && !c.archived && single(c, primary);
     const answer = answerOf(c);
-    if (checkable(c).length && !next.text?.includes('check-certificate')) answer.proof = html`${answer.proof} ${checkAll()}`;
+    if (checkable(c).length && !next.text?.includes('check-certificate')) answer.proof = html`<span>${answer.proof}</span> ${checkAll()}`;
     const leaked = !readOnly() && V.leakedKey?.panel(c, route.leaked);
     return html`${title(wrapped(c.name), sub, moreOf(c, only, primary, c.archived && !c.deleted ? actions.archiveAction(c, true) : quiet))}
       ${returnTo(c, route)}${remarks(c, step)}

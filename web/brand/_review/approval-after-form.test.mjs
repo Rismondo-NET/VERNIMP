@@ -56,4 +56,25 @@ test('the approval stays after the form that led to it has closed', () => runCon
   await page.click('#action-submit');
   await page.wait(`!document.querySelector('#modal').open`, 'the grant', 8000);
   assert.deepEqual(grants().map((r) => JSON.parse(r.body)), [{ grantDays: 30 }]);
+
+  // Closed with X while its question is open, and replaced by another dialog in the same moment: it ends at once as
+  // cancelled, although a dialog is open, and its late answer does not draw over the other one.
+  for (const how of ['the X', 'nothing but the other dialog']) {
+    await page.eval(`(() => {
+      window.late = {};
+      Vernimp.approvals.perform({ heading: 'First', body: '', confirm: 'Go', declaredNeed: ${JSON.stringify(need)}, subjects: [], request: () => ['session', {}],
+        details: () => { window.late.asked = true; return new Promise((done) => { window.late.answer = () => done('Late answer'); }); } }).then((value) => { window.late.result = value === Vernimp.forms.CANCELLED ? 'cancelled' : typeof value; });
+    })()`);
+    await page.wait('window.late.asked', 'the open question', 8000);
+    await page.eval(`(() => {
+      ${how === 'the X' ? `document.querySelector('#close-modal').click();` : ''}
+      Vernimp.ui.openModal('<p>Second</p>');
+      window.late.answer();
+    })()`);
+    await page.wait('!!window.late.result', `the end of the first dialog after ${how}`, 8000);
+    assert.equal(await page.eval('window.late.result'), 'cancelled', how);
+    assert.equal(await open(), true, how);
+    assert.equal(await text(), '<p>Second</p>', how);
+    await page.eval(`Vernimp.ui.closeModal()`);
+  }
 }));

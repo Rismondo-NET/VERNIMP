@@ -303,7 +303,7 @@ func (w *trayWindow) poll(ctx context.Context, instance *trayInstance) {
 		if err == nil {
 			status = got
 		} else {
-			status.Condition = silentCondition()
+			status = status.withoutAnswer(serviceState(ServiceName))
 			if w.reload.removed(agentServiceRemoved) {
 				// Uninstall moved this tray's image aside for deletion at
 				// restart. Leave instead of reporting a missing service.
@@ -748,7 +748,7 @@ func (w *trayWindow) updateStatus() {
 	}
 	code, validity := w.requestCodeView()
 	if p.drawn && p.last == v && p.origin == origin && p.canRequest == (err == nil) &&
-		p.code == code && p.validity == validity && p.outcome == outcome && p.availability == availability && p.offer == offer && p.gap == gap && p.latest == latest && p.history == history && p.historyKnown == known {
+		p.code == code && p.validity == validity && p.outcome == outcome && p.availability == availability && p.offer == offer && p.gap == gap && p.latest == latest && p.history == history && p.historyKnown == known && p.checks == s.RequestTracking {
 		return
 	}
 	if !p.drawn || p.icon == 0 || p.last.glyph != v.glyph {
@@ -762,7 +762,7 @@ func (w *trayWindow) updateStatus() {
 	p.drawn = true
 	p.last, p.origin, p.canRequest = v, origin, err == nil
 	p.outcome, p.availability = outcome, availability
-	p.latest, p.gap, p.historyKnown = latest, gap, known
+	p.latest, p.gap, p.historyKnown, p.checks = latest, gap, known, s.RequestTracking
 	p.setHistory(history, now)
 	if _, waiting := p.waitingRequest(); waiting && outcome == sendReady {
 		p.compose = false // The list says why no new request is possible.
