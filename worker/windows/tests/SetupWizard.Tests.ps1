@@ -806,7 +806,8 @@ function Submit-SetupEnrolment($Fields, $Options) { Note "enrol $($Options.Serve
 function Set-SetupMarker { Note 'marker' }
 function Clear-SetupMarker { Note 'clear' }
 '@ + [Environment]::NewLine + $define))
-            foreach ($name in @('Windows','Wire','State','Clock')) { [IO.File]::WriteAllText("$folder/$name.ps1", '') }
+            foreach ($name in @('Windows','Wire','Clock')) { [IO.File]::WriteAllText("$folder/$name.ps1", '') }
+            [IO.File]::WriteAllText("$folder/State.ps1", '$script:WorkerLaterRecords = @(@{ File = ''service-changes-2.jsonl'' })')
             # The state of the computer: the words are files that the replaced functions look for. "own" and "other" are the root that the agent trusts now.
             function Set-Computer([string] $State) {
                 foreach ($file in @(Get-ChildItem -LiteralPath $folder -File | Where-Object { !$_.Extension })) { [IO.File]::Delete($file.FullName) }
@@ -1155,6 +1156,7 @@ function New-WorkerClock {}
 function Stop-WorkerTask { Note 'stop' }
 function Get-WorkerDirectory { return (Join-Path $PSScriptRoot 'state') }
 function Assert-WorkerStateTree { if (Test-Flag 'service') { throw 'state_subdirectory' } }
+function Remove-WorkerNpsFiles {}
 function Read-WorkerIdentityState { if (Test-Flag 'unreadable') { throw 'state_file' }; return @{ key = 'key-name'; public_key = $(if (Test-Flag 'other') { 'new' } else { 'old' }) } }
 function Open-WorkerOperationLock { Note 'operation'; return [IO.File]::Open((Join-Path $PSScriptRoot 'state\operation.lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
 function Repair-WorkerJournal { Note 'repair'; if (Test-Flag 'stuck') { throw 'journal_fault' }; [IO.File]::Delete((Join-Path $PSScriptRoot 'import')) }

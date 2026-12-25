@@ -12,6 +12,11 @@ import (
 // certificate-details. An older agent ignores the token.
 const ServiceCatalogueFeature = "service-catalogue"
 
+// PolicyNamesFeature asks for the exact name of each policy of Network Policy
+// Server beside its label. A server before it refuses a report with these
+// fields, so an agent sends them only to one that asks.
+const PolicyNamesFeature = "service-policy-names"
+
 const (
 	maxServiceUses       = 24
 	maxCatalogueServices = 40
@@ -35,6 +40,36 @@ type ServiceUseSeen struct {
 	// or creates one itself), missing (configured, but not found locally),
 	// no_tls (no certificate configured) or central_store (IIS central store).
 	Note string `json:"note,omitempty"`
+	// Policy is the exact name of a policy of Network Policy Server. Place has it
+	// only as a label, in which different names can look the same. An agent that
+	// was not asked for it says nothing, and then the policy cannot be chosen.
+	Policy string `json:"policy,omitempty"`
+	// Manual says why the agent cannot change the certificate of the policy: form
+	// (not one certificate for Protected EAP) or name (one that cannot be sent).
+	Manual string `json:"manual,omitempty"`
+}
+
+const (
+	manualForm = "form"
+	manualName = "name"
+)
+
+// PolicyPlace is a place of Network Policy Server with the exact name of its
+// policy, and any other place as it is.
+func PolicyPlace(place, policy string) string {
+	switch {
+	case policy == "":
+		return place
+	case strings.HasPrefix(place, npsPolicyPlace):
+		return npsPolicyPlace + policy
+	}
+	return "Policy " + policy
+}
+
+// changeable reports whether the agent said that it can change the certificate
+// of this network policy.
+func (u ServiceUseSeen) changeable() bool {
+	return u.Policy != "" && u.Manual == "" && strings.HasPrefix(u.Place, npsPolicyPlace)
 }
 
 // KnownService reports whether an agent may report the service. The agent's
@@ -50,6 +85,8 @@ func KnownService(name string) bool {
 	return false
 }
 
+// validServices also marks a policy whose name cannot be used, so that one such
+// name is shown with its reason and does not cost the whole report.
 func (d *Discovery) validServices(offered bool) bool {
 	if d == nil || d.Services == nil {
 		return true
@@ -72,13 +109,18 @@ func (d *Discovery) validServices(offered bool) bool {
 		default:
 			return false
 		}
-		for _, u := range s.Uses {
+		for i := range s.Uses {
+			u := &s.Uses[i]
 			if !discoveryLabel.MatchString(u.Place) || strings.TrimSpace(u.Place) == "" ||
 				(u.Fingerprint != "" && !fingerprint(u.Fingerprint)) ||
 				(u.NotAfter != nil && (u.Fingerprint == "" || u.NotAfter.Year() < 1900 || u.NotAfter.Year() > 9999)) ||
 				!slices.Contains([]string{"", "automatic", "missing", "no_tls", "central_store"}, u.Note) ||
-				(u.Note != "" && u.Fingerprint != "") {
+				(u.Note != "" && u.Fingerprint != "") ||
+				!slices.Contains([]string{"", manualForm, manualName}, u.Manual) || (s.Service != NPSBinding && (u.Policy != "" || u.Manual != "")) {
 				return false
+			}
+			if u.Policy != "" && !policyName(u.Policy) {
+				u.Policy, u.Manual = "", manualName
 			}
 		}
 	}

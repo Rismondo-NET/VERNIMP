@@ -80,6 +80,9 @@ var windowsPlaces = map[string]func(map[string]string) []string{
 	workerchan.ManagementServiceBinding: func(map[string]string) []string { return []string{"IIS Management Service"} },
 	workerchan.FederationBinding:        func(map[string]string) []string { return []string{"AD FS TLS certificate"} },
 	workerchan.FederationProxyBinding:   func(map[string]string) []string { return []string{"Web Application Proxy TLS certificate"} },
+	workerchan.NPSBinding: func(p map[string]string) []string {
+		return []string{"Network Policy Server policy " + p[workerchan.NPSPolicyParam]}
+	},
 	workerchan.HTTPSysAppBinding: func(p map[string]string) []string {
 		if _, err := netip.ParseAddr(p["address"]); err != nil {
 			return []string{httpSysName(p["address"], p["port"])}

@@ -566,7 +566,7 @@ function Get-WorkerLocalService([string] $Name) {
 }
 
 function Get-WorkerAdfsCommand([ValidateSet('Get-AdfsSslCertificate','Get-AdfsCertificate')] [string] $Name) { return (Get-WorkerSystemCommand 'ADFS' $Name) }
-function Get-WorkerSystemCommand([ValidateSet('ADFS','WebApplicationProxy')] [string] $ModuleName, [string] $Name) {
+function Get-WorkerSystemCommand([ValidateSet('ADFS','WebApplicationProxy','NPS')] [string] $ModuleName, [string] $Name) {
     # Resolve exclusively from the built-in system module. Do not select a
     # command by name on PSModulePath or load a supplied script or snap-in.
     $base = [IO.Path]::Combine([Environment]::SystemDirectory,"WindowsPowerShell\v1.0\Modules\$ModuleName")

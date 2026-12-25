@@ -2057,7 +2057,8 @@
   const serviceFields = { http_sys_app: httpSysFields,
     sql_server: { instance: { label: 'Instance name', hint: 'As SQL Server Configuration Manager shows it, in the same case. The default instance is MSSQLSERVER.' } },
     adfs: { nodes: { label: 'Servers of the farm', hint: 'Every AD FS server by its complete DNS name, separated by commas. Get-AdfsFarmInformation on the primary server lists them. The agent changes the certificate on all of them and refuses if the farm has other servers.' } },
-    reporting_services: { instance: { label: 'Report server instance', hint: 'As Report Server Configuration Manager shows it, for example SSRS or PBIRS. One place covers the web service and the web portal.' } } };
+    reporting_services: { instance: { label: 'Report server instance', hint: 'As Report Server Configuration Manager shows it, for example SSRS or PBIRS. One place covers the web service and the web portal.' } },
+    nps: { policy: { label: 'Network policy', hint: 'Exactly as nps.msc shows it, in the same case. The policy needs one certificate for Protected EAP (PEAP). A renamed policy needs a new place.' } } };
   const endpointNotes = {
     adfs: ' Enter every server of the farm by its own address, with the name of the federation service as SNI. The address of a load balancer shows only one of them.',
     wap: ' Enter this proxy by its own address, with the name of the federation service as SNI.',

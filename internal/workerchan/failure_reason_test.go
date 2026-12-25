@@ -41,6 +41,7 @@ func TestFailedReportAcceptsOnlyReasonCodes(t *testing.T) {
 		`{"reason":"binding_adfs_mode_unclear","detail":"certauth.sts.example.test:443+sts.example.test:49443"}`,
 		`{"reason":"binding_adfs_mode_unclear","detail":"certauth.sts.example.test:443=abababababababababababababababababababab=20270321+sts.example.test:49443=abababababababababababababababababababab+clientport=443"}`,
 		`{"reason":"binding_adfs_node_unchanged","detail":"fs2.example.test+fs3.example.test"}`,
+		`{"reason":"binding_nps_held","detail":"Büro \u0026 Gast + 日本: \"a\""}`,
 		`{"reason":"unknown"}`,
 	} {
 		got, err := failedReport(bindOperation("iis"), ok)
@@ -91,6 +92,8 @@ func TestFailedReportNeverKeepsWhatItDoesNotKnow(t *testing.T) {
 		`{"reason":"binding_adfs_mode_unclear","detail":"sts.example.test SECRET"}`:      `{"reason":"binding_adfs_mode_unclear"}`,
 		`{"reason":"binding_adfs_mode_unclear","detail":"sts.example.test:443=SECRET"}`:  `{"reason":"binding_adfs_mode_unclear"}`,
 		`{"reason":"binding_iis_write_held","detail":"*:443\nSECRET"}`:                   `{"reason":"binding_iis_write_held"}`,
+		`{"reason":"binding_nps_held","detail":"Wi-Fi\nSECRET"}`:                         `{"reason":"binding_nps_held"}`,
+		`{"reason":"binding_nps_held","detail":"` + long + `"}`:                          `{"reason":"binding_nps_held"}`,
 		`{"reason":"binding_http_sys_absent_sni","detail":"HOST.example:443"}`:           `{"reason":"binding_http_sys_absent_sni"}`,
 		`{"reason":"binding_http_sys_other_changed","detail":"10.0.0.1:443"}`:            `{"reason":"binding_http_sys_other_changed"}`,
 		`{"reason":"binding_iis_tls_flags_unsupported","detail":"disable_` + long + `"}`: `{"reason":"binding_iis_tls_flags_unsupported"}`,

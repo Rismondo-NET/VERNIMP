@@ -260,6 +260,9 @@ func TestSystemSetupUsesTheWildcardThatIsThere(t *testing.T) {
 	if len(existing) != 1 || existing[0]["id"] != w.certID {
 		t.Fatalf("the wildcard is not offered: %v", check["existing"])
 	}
+	if name, _ := existing[0]["issuerName"].(string); name == "" || name == existing[0]["issuer"] {
+		t.Fatalf("the issuer in the certificate is not named: %v", existing[0])
+	}
 	unnamed := w.setupBody(map[string]any{"places": []map[string]any{authPlace(w)}})
 	if got := objects(c.must(200, "POST", setups+"/check", unnamed)["existing"]); len(got) != 0 {
 		t.Fatalf("a certificate is offered although neither a name nor this system points to it: %v", got)

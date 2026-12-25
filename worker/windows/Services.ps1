@@ -136,29 +136,106 @@ function Get-WorkerIisFtpSettings($Site) {
     return @{ Hash = [string]$ssl.GetAttributeValue('serverCertHash'); Store = [string]$ssl.GetAttributeValue('serverCertStoreName') }
 }
 function Get-WorkerNpsPolicies {
-    # The policy file also holds shared secrets. Read it in place, keep nothing but the matches,
-    # and never write, copy or report any other part. Only the EAP configuration and the name of
-    # its policy are searched.
+    # The policy file also holds shared secrets. Read it in place, keep nothing but the EAP
+    # configurations and the names of their policies, and never write, copy or report any other part.
     $path = [IO.Path]::Combine([Environment]::SystemDirectory, 'ias\ias.xml')
     if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) { throw 'operation_failed' }
     if ([IO.FileInfo]::new($path).Length -gt 16777216) { throw 'operation_failed' }
-    $text = [IO.File]::ReadAllText($path)
-    try { return (Find-WorkerNpsPolicies $text) } finally { $text = $null }
+    return Find-WorkerNpsPolicies (ConvertTo-WorkerNpsConfig ([IO.File]::ReadAllBytes($path)))
 }
-function Find-WorkerNpsPolicies([string] $Text) {
-    # An EAP configuration stores the server certificate as a length of 20 and its SHA-1 hash.
-    # It belongs to the last element with a name before it. Without one, all share one entry.
-    $policies = [ordered]@{}; $name = 'EAP'
-    foreach ($item in [regex]::Matches($Text, '(?i)<\w[^<>]*?\sname="([^"<>]+)"|<msEAPConfiguration\b[^>]*>\s*([0-9a-f]{8,65536})\s*</msEAPConfiguration>')) {
-        if ($item.Groups[1].Success) { $name = [Net.WebUtility]::HtmlDecode($item.Groups[1].Value); continue }
-        foreach ($match in [regex]::Matches($item.Groups[2].Value, '(?i)(?=14000000([0-9a-f]{40}))')) {
+function ConvertTo-WorkerNpsConfig([byte[]] $Bytes) {
+    # Only text that gives the same bytes again: a character that was replaced while it was read would be
+    # written back into a part of the configuration that is not ours.
+    $encoding = if ($Bytes.Length -ge 2 -and $Bytes[0] -eq 0xFF -and $Bytes[1] -eq 0xFE) { [Text.UnicodeEncoding]::new($false, $true, $true) }
+        elseif ($Bytes.Length -ge 2 -and $Bytes[0] -eq 0xFE -and $Bytes[1] -eq 0xFF) { [Text.UnicodeEncoding]::new($true, $true, $true) }
+        else { [Text.UTF8Encoding]::new(($Bytes.Length -ge 3 -and $Bytes[0] -eq 0xEF -and $Bytes[1] -eq 0xBB -and $Bytes[2] -eq 0xBF), $true) }
+    $skip = $encoding.GetPreamble().Length
+    $config = @{ Text = $encoding.GetString($Bytes, $skip, $Bytes.Length - $skip); Encoding = $encoding }
+    if ((Get-WorkerSha256 (ConvertFrom-WorkerNpsConfig $config)) -cne (Get-WorkerSha256 $Bytes)) { throw 'operation_failed' }
+    return $config
+}
+function ConvertFrom-WorkerNpsConfig($Config) {
+    $mark = $Config.Encoding.GetPreamble(); $body = $Config.Encoding.GetBytes($Config.Text)
+    $bytes = [byte[]]::new($mark.Length + $body.Length)
+    $mark.CopyTo($bytes, 0); $body.CopyTo($bytes, $mark.Length)
+    return ,$bytes
+}
+# The one form of an EAP configuration that is known to survive a change of its certificate: Protected
+# EAP (25), twice the length of the rest, one certificate as a length of 20 and its SHA-1 hash. NPS also
+# imports a wrong one without a word, and then rejects every client. The bytes after the hash are the inner
+# method, fast reconnect, cryptobinding and more: choices of the administrator, with different values on
+# different servers. They are not compared with anything and never changed.
+$script:WorkerNpsBlock = '(?i)\A19(?:00){15}(?<size>[0-9a-f]{2})00000002000000\k<size>0000000100000014000000(?<hash>[0-9a-f]{40})(?<rest>(?:[0-9a-f]{2})+)\z'
+function Find-WorkerNpsPolicies($Config) {
+    # One row for each policy with an EAP configuration, from the text of ias.xml or of an export. The
+    # text comes in a table, because the log of a command shows a string but not what a table holds.
+    #   place   the name as every server can show it. name: the exact one, which alone selects a policy
+    #   found   every hash that can be a certificate. It can also be a trusted root
+    #   hash    the server certificate, only if the agent can change it. at: its place in the text
+    #   manual  why it cannot: form (of the policy), or name (one that cannot be sent)
+    $document = [Xml.XmlDocument]::new(); $document.XmlResolver = $null
+    $settings = [Xml.XmlReaderSettings]::new(); $settings.DtdProcessing = [Xml.DtdProcessing]::Prohibit
+    $reader = [Xml.XmlReader]::Create([IO.StringReader]::new($Config.Text), $settings)
+    try { $document.Load($reader) } finally { $reader.Dispose() }
+    $nodes = @($document.SelectNodes("//*[local-name()='msEAPConfiguration']"))
+    $values = @(Get-WorkerNpsValues $Config)
+    # Without the same number of both, a place in the text cannot be told.
+    if ($nodes.Count -ne $values.Count) { throw 'operation_failed' }
+    $rows = [Collections.Generic.List[object]]::new()
+    for ($i = 0; $i -lt $nodes.Count; $i++) {
+        $value = $nodes[$i].InnerText
+        if ($value.Trim() -ceq '') { continue }
+        $owner = $nodes[$i].SelectSingleNode('ancestor::*[@name][1]')
+        $name = if ($null -eq $owner) { 'EAP' } else { $owner.GetAttribute('name') }
+        $network = $null -ne $nodes[$i].SelectSingleNode("parent::*[local-name()='Properties']/parent::*[@name]/parent::*[local-name()='Children']/parent::*[local-name()='RadiusProfiles']")
+        $row = @{ place = ConvertTo-WorkerServicePlace $(if ($network) { "Network policy $name" } else { "Policy $name" }); network = $network; name = $name
+            found = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal); hash = ''; at = 0; manual = 'form' }
+        foreach ($match in [regex]::Matches($value, '(?i)(?=14000000([0-9a-f]{40}))')) {
             # Two characters are one byte. Skip a match in the middle of a byte.
-            if ($match.Index % 2) { continue }
-            if (!$policies.Contains($name)) { $policies[$name] = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal) }
-            [void]$policies[$name].Add($match.Groups[1].Value.ToUpperInvariant())
+            if ($match.Index % 2 -eq 0) { [void]$row.found.Add($match.Groups[1].Value.ToUpperInvariant()) }
         }
+        $known = [regex]::Match($value, $script:WorkerNpsBlock)
+        if ($network -and $values[$i].plain -and $known.Success -and $value.Length -eq 2 * (20 + [Convert]::ToInt32($known.Groups['size'].Value, 16)) -and $row.found.Count -eq 1 -and !$known.Groups['rest'].Value.Contains('14000000')) {
+            # What stands in the text is the value itself, or the place is not known.
+            if ([string]::CompareOrdinal($Config.Text, $values[$i].at, $value + '</', 0, $value.Length + 2) -ne 0) { throw 'operation_failed' }
+            $row.hash = $known.Groups['hash'].Value.ToUpperInvariant()
+            $row.at = $values[$i].at + $known.Groups['hash'].Index
+        }
+        $rows.Add($row)
     }
-    return $policies
+    # Two policies with one name: which one is meant cannot be told. Names are the same only character by character.
+    $names = [Collections.Generic.Dictionary[string,int]]::new([StringComparer]::Ordinal)
+    foreach ($row in $rows) { if ($row.network) { $names[$row.name] = 1 + $(if ($names.ContainsKey($row.name)) { $names[$row.name] } else { 0 }) } }
+    foreach ($row in $rows) {
+        if ($row.network -and $names[$row.name] -gt 1) { $row.hash = '' }
+        if ($row.hash) { $row.manual = '' }
+        if ($row.hash -and !(Test-WorkerPolicyName $row.name)) { $row.hash = ''; $row.manual = 'name' }
+    }
+    return @($rows)
+}
+function Get-WorkerNpsValues($Config) {
+    # Where the value of each EAP configuration begins in the text. plain: it is one piece of text. With a
+    # comment, a CDATA section or an entity inside, its characters do not stand there as they are read.
+    $starts = [Collections.Generic.List[int]]::new(); $starts.Add(0)
+    foreach ($end in [regex]::Matches($Config.Text, '\r\n|\n|\r')) { $starts.Add($end.Index + $end.Length) }
+    $reader = [Xml.XmlTextReader]::new([IO.StringReader]::new($Config.Text))
+    try {
+        $reader.DtdProcessing = [Xml.DtdProcessing]::Prohibit; $reader.XmlResolver = $null; $reader.Normalization = $false
+        while ($reader.ReadToFollowing('msEAPConfiguration')) {
+            $value = @{ at = 0; plain = $false }
+            if (!$reader.IsEmptyElement) {
+                $depth = $reader.Depth; $parts = 0
+                while ($reader.Read() -and $reader.Depth -gt $depth) {
+                    $parts++
+                    if ($parts -gt 1) { $value.plain = $false; continue }
+                    $value.at = $starts[$reader.LineNumber - 1] + $reader.LinePosition - 1
+                    $value.plain = $reader.NodeType -eq [Xml.XmlNodeType]::Text -and
+                        [string]::CompareOrdinal($Config.Text, $value.at, $reader.Value + '</', 0, $reader.Value.Length + 2) -eq 0
+                }
+            }
+            $value
+        }
+    } finally { $reader.Dispose() }
 }
 function Get-WorkerServiceStorePath([string] $Service) { return "SOFTWARE\Microsoft\Cryptography\Services\$Service\SystemCertificates\My\Certificates" }
 function Read-WorkerServiceStoreCertificate([string] $Service, [string] $Thumbprint) {
@@ -251,7 +328,7 @@ function ConvertTo-WorkerServicePlace([string] $Text) {
     return $label
 }
 function Set-WorkerServicePartial($Scan) { if ($Scan.state -ceq 'read') { $Scan.state = 'partial' } }
-function Add-WorkerServiceUse($Scan, [string] $Place, $Certificate = $null, [string] $Thumbprint = '', [string] $Store = '', [string] $Note = '') {
+function Add-WorkerServiceUse($Scan, [string] $Place, $Certificate = $null, [string] $Thumbprint = '', [string] $Store = '', [string] $Note = '', $Policy = $null) {
     if ($Scan.rows.Count -ge $script:WorkerServiceUses) { $Scan.state = 'truncated'; return }
     $row = [ordered]@{ place = ConvertTo-WorkerServicePlace $Place }
     if ($null -eq $Certificate -and $Thumbprint) {
@@ -269,6 +346,11 @@ function Add-WorkerServiceUse($Scan, [string] $Place, $Certificate = $null, [str
         if ($Certificate.NotAfter.ToUniversalTime().Year -ge 1900) { $row.not_after = ConvertTo-WorkerUtc $Certificate.NotAfter }
     }
     if ($Note) { $row.note = $Note }
+    if ($null -ne $Policy) {
+        # Only for a server that asked for it (service-policy-names).
+        if (Test-WorkerPolicyName $Policy.name) { $row.policy = $Policy.name }
+        if ($Policy.manual) { $row.manual = $Policy.manual }
+    }
     $Scan.rows.Add($row)
 }
 function Get-WorkerServiceCertificates($Scan, [string] $Store) {
@@ -396,14 +478,18 @@ function Read-WorkerCatalogueService($Scan) {
         'nps' {
             if ($null -eq (Get-WorkerLocalService 'IAS')) { return }
             $Scan.found = $true
-            $policies = Get-WorkerNpsPolicies
-            foreach ($name in $policies.Keys) {
+            $labels = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+            foreach ($row in @(Get-WorkerNpsPolicies)) {
+                # Names that a label cannot hold can end in the same one. The number has to fit into it too.
+                $place = $row.place
+                for ($i = 2; !$labels.Add($place); $i++) { $place = $row.place.Substring(0, [Math]::Min($row.place.Length, 194)).Trim() + " ($i)" }
+                $policy = if ($Scan['PolicyNames']) { $row }
                 # An EAP configuration can also name trusted roots. Only a certificate with a key
                 # in the personal store can be the server's own.
-                $own = @($Scan.certs | Where-Object { $_.HasPrivateKey -and $policies[$name].Contains($_.Thumbprint) })
-                foreach ($certificate in $own) { Add-WorkerServiceUse $Scan "Network policy $name" $certificate }
+                $own = @($Scan.certs | Where-Object { $_.HasPrivateKey -and $row.found.Contains($_.Thumbprint) })
+                foreach ($certificate in $own) { Add-WorkerServiceUse $Scan $place $certificate -Policy $policy }
                 # Says nothing about the other policies, so the service counts as read.
-                if (!$own.Count) { Add-WorkerServiceUse $Scan "Network policy $name" -Note 'missing' }
+                if (!$own.Count -and $row.found.Count) { Add-WorkerServiceUse $Scan $place -Note 'missing' -Policy $policy }
             }
         }
         'sql_server' {
@@ -511,9 +597,9 @@ function Read-WorkerCatalogueService($Scan) {
     }
 }
 
-function Read-WorkerServiceCatalogue($Certificates, $Clock, [double] $Deadline) {
+function Read-WorkerServiceCatalogue($Certificates, $Clock, [double] $Deadline, [switch] $PolicyNames) {
     $timeLeft = { $Deadline - (& $Clock.Elapsed) - 20 }.GetNewClosure()
-    $shared = @{ certs = $Certificates; stores = @{}; claimed = @{}; budget = New-WorkerReadBudget $timeLeft }
+    $shared = @{ certs = $Certificates; stores = @{}; claimed = @{}; budget = New-WorkerReadBudget $timeLeft; PolicyNames = [bool]$PolicyNames }
     $out = [Collections.Generic.List[object]]::new()
     try {
         foreach ($service in $script:WorkerServiceCatalogue) {

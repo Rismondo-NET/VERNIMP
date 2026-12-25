@@ -16,6 +16,7 @@ try {
     if ($PSScriptRoot -ine $directory) { throw 'worker_not_installed' }
     Assert-WorkerStateTree $directory
     $lock = Open-WorkerLock $directory
+    Clear-WorkerNpsFiles $directory (New-WorkerClock)
     Initialize-WorkerTls
     # Taken once, from the files this process loaded.
     $agentVersion = Get-WorkerAgentVersion $directory

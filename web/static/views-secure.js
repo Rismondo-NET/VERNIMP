@@ -248,7 +248,7 @@
         <span class="secure-name">${placeName(p)}</span>
         <span class="secure-now">${certificateToday(p, issuer)}</span>
         <span class="secure-when">${p.certificate?.notAfter && ends(p.certificate.notAfter)}</span></label>
-      ${on && html`<div class="secure-check">${!p.endpoint ? html`<p>${CHECKS[p.check]}</p>`
+      ${on && html`<div class="secure-check">${draft.together?.key === p.key && html`<p>${draft.together.others === 1 ? 'The other policy with this certificate is ticked too. Clear it' : `The other ${draft.together.others} policies with this certificate are ticked too. Clear one`} to leave it as it is.</p>`}${!p.endpoint ? html`<p>${CHECKS[p.check]}</p>`
         : editing ? html`<div class="secure-address" role="group" aria-label="Address of ${p.label}">
             <label>Address clients use<input type="text" data-address="host" data-key="${p.key}" value="${p.endpoint.host}" autocomplete="off" spellcheck="false" /></label>
             <label class="secure-port">Port<input type="text" inputmode="numeric" data-address="port" data-key="${p.key}" value="${p.endpoint.port || ''}" autocomplete="off" /></label></div>
@@ -386,6 +386,21 @@
       </fieldset>${fresh && form}`;
   }
 
+  /** Who signs in through a network policy checks the certificate. VERNIMP cannot see that, so it is said where the certificate is chosen. */
+  function signInMarkup(draft) {
+    const policies = draft.places.filter((p) => p.kind === 'nps' && draft.chosen.has(p.key));
+    if (!policies.length) return '';
+    const seen = policies.map((p) => p.certificate).filter(Boolean);
+    const once = (values) => [...new Set(values.filter(Boolean))];
+    const issuers = once(seen.map((c) => !c.selfSigned && c.issuer));
+    const names = once(seen.map((c) => c.names[0]));
+    const next = draft.certificateId && draft.check?.existing.find((c) => c.id === draft.certificateId)?.issuerName;
+    const left = logic.otherIssuers(seen, next);
+    return html`<div class="notice"><p><strong>Devices check this certificate when they sign in.</strong> They must trust the authority of the new one and accept its name. Otherwise they lose Wi-Fi, VPN or wired access.</p>
+      ${(issuers.length > 0 || names.length > 0) && html`<p>In use now${names.length > 0 && html`: <span class="break">${list(names)}</span>`}${issuers.length > 0 && html`, issued by <span class="break">${list(issuers)}</span>`}.</p>`}
+      ${left.length > 0 && html`<p>The issuer changes from <span class="break">${list(left)}</span> to <span class="break">${next}</span>. Give the devices the root certificate of the new issuer first.</p>`}</div>`;
+  }
+
   const chosenNames = (draft) => draft.certificateId ? draft.check?.existing.find((c) => c.id === draft.certificateId)?.names || [] : draft.names.filter((n) => n.on).map((n) => n.name);
 
   views['secure-system'] = {
@@ -445,7 +460,7 @@
         $('#secure-submit', root).hidden = !any && (isReading(draft) || unread || !draft.places.some((p) => !p.managed && !p.reason && p.kind));
         const head = $('#secure-places', root).closest('.panel')?.querySelector('h2');
         if (head) head.textContent = unread ? `${data.name} could not be read` : 'Which places get the certificate?';
-        if (any) part('#secure-certificate-body', certificateMarkup(data, draft));
+        if (any) part('#secure-certificate-body', html`${certificateMarkup(data, draft)}${signInMarkup(draft)}`);
         $('#secure-error', root).textContent = draft.error;
       }
 
@@ -518,6 +533,12 @@
         else preselect();
         if (alive()) choose(true);
       }
+      /** The place and what is ticked with it. That happens once: after that every tick is the person's own. */
+      function together(key) {
+        const places = logic.samePolicies(draft.places, draft.places.find((p) => p.key === key));
+        if (places.length > 1) draft.together = { key, others: places.length - 1 };
+        return places;
+      }
       function preselect() {
         const open = draft.places.filter((p) => !p.managed && !p.reason && p.kind);
         if (params.place && arrives()) {
@@ -527,11 +548,11 @@
           const manifest = !draft.places.some((p) => p.key === at) && model.bindingKinds({ agentPlatform: platformOf(data) }, data.adapter).find((k) => k.kind === kind);
           if (manifest?.params?.some((p) => !wanted[p] && !manifest.optional_params?.includes(p))) Object.assign(draft, { typedKind: kind, typedOpen: !same.length });
           else if (manifest) { draft.places.push(logic.typedPlace(manifest, wanted, { connection: target, managed: data.managed })); draft.manual = true; }
-          if (draft.places.some((p) => p.key === at && !p.managed && !p.reason)) draft.chosen = new Set([at]);
+          if (draft.places.some((p) => p.key === at && !p.managed && !p.reason)) draft.chosen = new Set(together(at).map((p) => p.key));
           for (const name of params.names || []) if (!draft.names.some((n) => n.name === name)) draft.names.push({ name, on: true, typed: true });
         } else if (!draft.chosen.size) {
           const waiting = open.filter((p) => p.waits && (!params.certificate || p.waits === params.certificate));
-          for (const p of waiting.length ? waiting : open.length === 1 && draft.read.state !== 'failed' ? open : []) draft.chosen.add(p.key);
+          for (const p of waiting.length ? waiting : draft.read.state !== 'failed' && logic.samePolicies(open, open[0]).length === open.length ? open : []) draft.chosen.add(p.key);
         }
         draft.consumerId = params.consumer || draft.consumerId || '';
         draft.link = link || draft.link;
@@ -561,7 +582,9 @@
       form.addEventListener('change', (event) => {
         const el = event.target;
         if (el.dataset.place !== undefined) {
+          if (el.checked && !draft.together && !draft.saved) for (const p of together(el.dataset.place)) draft.chosen.add(p.key);
           draft.chosen[el.checked ? 'add' : 'delete'](el.dataset.place);
+          if (!el.checked && draft.together) draft.together = {};
           delete draft.placeErrors[el.dataset.place];
           choose(true);
         } else if (el.dataset.name !== undefined) {

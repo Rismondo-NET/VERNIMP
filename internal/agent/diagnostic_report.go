@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/requesttrack"
+	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
 
 const inventoryLimit = 131072
@@ -57,10 +58,13 @@ type localInventory struct {
 // localService is a service of the catalogue in worker/windows/Services.ps1.
 type localService struct {
 	Service, State string
-	Uses           []struct {
-		Place, Fingerprint, Note string
-		Expires                  time.Time `json:"not_after"`
-	}
+	Uses           []localUse
+}
+
+type localUse struct {
+	Place, Fingerprint, Note string
+	Expires                  time.Time `json:"not_after"`
+	Policy, Manual           string
 }
 
 func decodeInventory(raw []byte) (localInventory, error) {
@@ -69,6 +73,12 @@ func decodeInventory(raw []byte) (localInventory, error) {
 	dec.DisallowUnknownFields()
 	if len(raw) > inventoryLimit || dec.Decode(&r) != nil || dec.Decode(new(any)) != io.EOF || r.Certificates == nil || len(r.Bindings) != 0 || r.Discovery.Coverage["personal_store"] == "" || r.Discovery.Uses == nil {
 		return localInventory{}, errors.New("the inspection did not return a valid local inventory")
+	}
+	// Place becomes the exact name of a policy, not the label that a server gets.
+	for _, s := range r.Discovery.Services {
+		for i := range s.Uses {
+			s.Uses[i].Place = workerchan.PolicyPlace(s.Uses[i].Place, s.Uses[i].Policy)
+		}
 	}
 	return r, nil
 }

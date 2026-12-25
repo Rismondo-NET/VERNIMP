@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
@@ -69,6 +70,11 @@ type Double struct {
 	SlowBinds      int
 	FarmUnreadable bool
 	FarmStale      string
+	// Stopped: Network Policy Server does not run. BindEnds is the reason with
+	// which its next change ends after the write: the service has stopped
+	// (binding_nps_stopped), or the change is held (binding_nps_differs).
+	Stopped  bool
+	BindEnds string
 
 	URL, Name string
 	Source    string
@@ -411,6 +417,9 @@ func (d *Double) Once(ctx context.Context) error {
 			reason["reason"], reason["held"] = "binding_iis_write_held", true
 			if b := l.Operation.Binding; b == nil || workerchan.ServiceTarget(b.Kind) {
 				reason = map[string]any{"reason": "binding_service_changed"}
+				if b != nil && b.Kind == workerchan.NPSBinding {
+					reason["reason"] = "binding_nps_differs"
+				}
 			}
 		}
 		if errors.Is(err, errRefused) && d.Faults.RefuseReason != "" {
@@ -604,6 +613,9 @@ func (d *Double) Apply(ctx context.Context, l Lease) (any, error) {
 		if workerchan.ServiceTarget(o.Binding.Kind) && d.held[key(*o.Binding)] {
 			return nil, errHeld
 		}
+		if o.Binding.Kind == workerchan.NPSBinding && d.Stopped {
+			return nil, refusal{reason: "binding_nps_not_running"}
+		}
 		fp := d.bound[key(*o.Binding)]
 		return workerchan.ReadResult{Fingerprint: &fp}, nil
 	case workerchan.ImportPFX:
@@ -617,6 +629,12 @@ func (d *Double) Apply(ctx context.Context, l Lease) (any, error) {
 		k := key(*o.Binding)
 		if d.held[k] {
 			return nil, errHeld
+		}
+		if o.Binding.Kind == workerchan.NPSBinding && d.Stopped {
+			if d.bound[k] == o.Fingerprint {
+				return nil, refusal{reason: cause.NetworkPolicyServerStopped}
+			}
+			return nil, refusal{reason: "binding_nps_not_running"}
 		}
 		if workerchan.ServiceTarget(o.Binding.Kind) && d.SlowBinds > 0 {
 			d.SlowBinds--
@@ -652,6 +670,17 @@ func (d *Double) Apply(ctx context.Context, l Lease) (any, error) {
 				d.served = o.Fingerprint
 			}
 		}
+		if o.Binding.Kind == workerchan.NPSBinding && d.BindEnds != "" {
+			ends := refusal{reason: d.BindEnds}
+			if d.BindEnds = ""; ends.reason == cause.NetworkPolicyServerStopped {
+				d.Stopped = true
+			} else if d.held == nil {
+				d.held = map[string]bool{k: true}
+			} else {
+				d.held[k] = true
+			}
+			return nil, ends
+		}
 	case workerchan.PreflightBinding:
 		return d.preflight(o)
 	case workerchan.InitializeBinding:
@@ -671,6 +700,20 @@ func (d *Double) Seed(b adapters.Binding, c tls.Certificate) {
 	d.installed[fp] = c
 	d.bound[b.Key()] = fp
 	d.served = fp
+}
+
+// Select is somebody who selects an installed certificate by hand. Selected is
+// the one that is selected now.
+func (d *Double) Select(b adapters.Binding, fingerprint string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.bound[b.Key()] = fingerprint
+}
+
+func (d *Double) Selected(b adapters.Binding) string {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.bound[b.Key()]
 }
 
 // ClearSelection models an existing binding with no certificate selected.

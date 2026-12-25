@@ -98,6 +98,20 @@ var reasonDetails = map[string]*regexp.Regexp{
 	"binding_adfs_node_unchanged":              serviceNames,
 	"binding_adfs_out_of_time":                 nil,
 	"binding_adfs_record_missing":              nil,
+	"binding_nps_missing":                      nil,
+	"binding_nps_not_running":                  nil,
+	"binding_nps_policy_missing":               nil,
+	"binding_nps_unsupported":                  nil,
+	"binding_nps_unreadable":                   nil,
+	"binding_nps_files":                        nil,
+	"binding_nps_subject":                      nil,
+	"binding_nps_not_applied":                  nil,
+	"binding_nps_stopped":                      nil,
+	"binding_nps_replaced":                     nil,
+	"binding_nps_differs":                      nil,
+	"binding_nps_changed":                      nil,
+	"binding_nps_held":                         policyDetail,
+	"binding_nps_record_missing":               nil,
 	"binding_certificate_names":                nil,
 	"binding_http_sys_extended_unreadable":     nil,
 	"binding_http_sys_extended_changed":        nil,
@@ -216,6 +230,9 @@ var (
 	federationPlaces = regexp.MustCompile(`^[a-z0-9._-]+:[0-9]{1,5}(=[0-9a-f]{40}(=[0-9]{8})?)?(\+[a-z0-9._-]+:[0-9]{1,5}(=[0-9a-f]{40}(=[0-9]{8})?)?){0,7}(\+clientport=[0-9]{1,5})?$`)
 	exceptionType    = regexp.MustCompile(`^(System|Microsoft)\.[A-Za-z0-9_.+]{0,170}Exception$`)
 )
+
+// policyDetail is the name of a network policy, by the rule of policyName.
+var policyDetail = regexp.MustCompile(`^[^\p{Cc}\p{Cf}\p{Co}\p{Zl}\p{Zp}\x{FFFD}]{1,256}$`)
 
 // maxReasonDetail bounds what is stored of a detail, whatever its pattern
 // allows. A longer one is left out; the log on the host has it in full.

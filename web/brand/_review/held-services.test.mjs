@@ -48,7 +48,8 @@ test('a certificate outside VERNIMP has one main button where VERNIMP can manage
   assert.doesNotMatch(buttons, /Let VERNIMP manage/, 'nothing is offered that cannot work');
   const steps = V.hostCertificates.alertExtra(nps).text;
   assert.equal(steps.match(/<summary>Replace it in Network Policy Server<\/summary>/g).length, 1, 'two policies are one service');
-  assert.match(steps, /<details[^>]* open>[^]*nps\.msc[^]*Restart-Service -Name IAS[^]*Inspect now/);
+  assert.match(steps, /<details[^>]* open>[^]*nps\.msc[^]*Test a sign-in[^]*also stops Remote Desktop Gateway[^]*Inspect now/);
+  assert.doesNotMatch(steps, /Restart-Service/, 'a restart takes Remote Desktop Gateway with it');
   assert.match(steps, /href="#secure\/system\/cp_1\?place=windows_store"/);
   // Another service that VERNIMP only sees keeps the sentence of the computer page.
   assert.match(V.hostCertificates.alertExtra(alert({ canManage: false, places: [{ service: 'hyperv_replica', label: 'Hyper-V Replica', place: 'x' }] })).text, /replication settings/);

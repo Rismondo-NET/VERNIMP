@@ -9655,9 +9655,9 @@ paths:
       description: >-
         Every address of every endpoint has to be inside the device allowlist of the connection profile's environment, as when
         endpoints are changed later; otherwise the pairing is refused with the cause endpoint_not_allowed and nothing is spent.
-        A read_back_only kind, including FortiGate SAML SP signing, accepts only omitted or empty endpoints.
+        A read_back_only kind, including FortiGate SAML SP signing and a network policy (nps), accepts only omitted or empty endpoints.
         A nonempty list returns 400 with binding_read_back_only before spending pairing approval.
-        An own_consumer kind (sql_server, reporting_services, wmsvc, adfs, wap) is refused with 409 and binding_needs_own_consumer on a consumer that has a binding,
+        An own_consumer kind (sql_server, reporting_services, wmsvc, adfs, wap, nps) is refused with 409 and binding_needs_own_consumer on a consumer that has a binding,
         and so is any other binding on the consumer of such a kind. Nothing is spent.
         An AD FS binding (adfs) lists every server of the farm. 409 and binding_adfs_host_missing: the list has no entry for the enrolled
         host. 409 and binding_adfs_node_restricted: it names an enrolled host that is suspended, in inspect-only mode or blocked by its
@@ -13396,7 +13396,7 @@ paths:
               additionalProperties: false
               required: [roles, previous, report]
               properties:
-                roles: {type: string, description: 'Sorted unique roles joined by + (adfs from Windows payload 1.1.43, http_sys_app from Windows payload 1.1.40, iis, ldaps, rdgw, rdp_listener, rds_role, reporting_services, sql_server and sql_server_restart from Windows payload 1.1.41, sstp, wap from Windows payload 1.1.41, winrm_https, wmsvc from Windows payload 1.1.41) or - for none. A role ending in _restart lets the agent restart the service after a certificate change. The role adfs lets the agent on the primary server change the certificate of every AD FS server that a binding names. The roles from Windows payload 1.1.41 and 1.1.43 are never granted by the local rules of the host.'}
+                roles: {type: string, description: 'Sorted unique roles joined by + (adfs from Windows payload 1.1.43, http_sys_app from Windows payload 1.1.40, iis, ldaps, nps from Windows payload 1.1.46, rdgw, rdp_listener, rds_role, reporting_services, sql_server and sql_server_restart from Windows payload 1.1.41, sstp, wap from Windows payload 1.1.41, winrm_https, wmsvc from Windows payload 1.1.41) or - for none. A role ending in _restart lets the agent restart the service after a certificate change. The role adfs lets the agent on the primary server change the certificate of every AD FS server that a binding names. The roles from Windows payload 1.1.41, 1.1.43 and 1.1.46 are never granted by the local rules of the host.'}
                 previous: {type: string, description: 'Previous windows_roles or an empty string for local control.'}
                 report: {type: string, description: 'Exact windows_role_report reviewed by the administrator.'}
       responses:
@@ -18072,6 +18072,8 @@ components:
                                 fingerprint: {$ref: '#/components/schemas/WorkerFingerprint'}
                                 not_after: {type: string, format: date-time}
                                 note: {type: string, enum: [automatic, missing, no_tls, central_store], description: Why the place has no certificate.}
+                                policy: {type: string, minLength: 1, maxLength: 256, description: 'Only for nps, from Windows payload 1.1.46: the exact name of the policy. The place has it only as a label, in which different names can look the same. Without it the policy cannot be chosen.'}
+                                manual: {type: string, enum: [form, name], description: 'Only for nps: why the agent cannot change the certificate. form means not exactly one certificate for Protected EAP, name means a policy name that cannot be used.'}
         held:
           type: array
           description: Services with a binding that the same inspection could not read. Each names its cause. The other services were read.
@@ -18119,7 +18121,7 @@ components:
       additionalProperties: false
       required: [kind, params]
       properties:
-        kind: {type: string, enum: [rdgw, iis, rdp_listener, ldaps, winrm_https, sstp, rds_role, http_sys_app, sql_server, reporting_services, wmsvc, adfs, wap, pem_files, pkcs12_file, pkcs12_unit, nginx, apache, haproxy, generic_unit, openclaw_gateway, unchecked_unit]}
+        kind: {type: string, enum: [rdgw, iis, rdp_listener, ldaps, winrm_https, sstp, rds_role, http_sys_app, sql_server, reporting_services, wmsvc, adfs, wap, nps, pem_files, pkcs12_file, pkcs12_unit, nginx, apache, haproxy, generic_unit, openclaw_gateway, unchecked_unit]}
         params:
           type: object
           description: >-
@@ -18139,7 +18141,11 @@ components:
             Management Service (wmsvc) and Web Application Proxy (wap), which
             take no parameters. An AD FS farm (adfs, Windows worker payload 1.1.43
             or later) uses nodes: the complete DNS names of every server in lower
-            case, sorted, joined by commas, at most 32.
+            case, sorted, joined by commas, at most 32. A network policy of Network
+            Policy Server (nps, Windows worker payload 1.1.46 or later) uses policy:
+            its exact name, 1 to 256 UTF-16 units without control or hidden
+            characters and without a space at the ends. Names are compared
+            character by character.
             See docs/WORKER-PROTOCOL.md for the other selectors.
           additionalProperties: {type: string, maxLength: 2048}
     WorkerLease:
@@ -21440,8 +21446,9 @@ components:
           type: array
           items: {type: string}
         environment: {type: string}
-        issuer: {type: string}
+        issuer: {type: string, description: Name of its certificate source in VERNIMP.}
         issuerEnvironment: {type: string}
+        issuerName: {type: string, description: Issuer in its current version. Only for a certificate of the list existing.}
         notAfter: {type: string, format: date-time}
         signedByHand: {type: boolean, description: A person requests and uploads every new version. Such a certificate is never chosen in advance.}
     SystemSetupCheck:
@@ -22010,7 +22017,7 @@ components:
           type: boolean
         continueHeld:
           type: boolean
-          description: Look again by itself at a delivery that a host holds, and continue it when the service is free. Absent keeps the current value.
+          description: Look again by itself at a delivery that a host holds, and continue it when the service is free. Deliveries to Network Policy Server always wait for a person. Its causes include `binding_nps_changed` (somebody changed the configuration directly before the import, nothing was written), `binding_nps_held` (the change of the policy named in `hostDetail` is not settled, and no policy is changed until then) and `binding_nps_replaced` (somebody selected another certificate after the import). Absent keeps the current value.
         inspectDays:
           type: integer
           minimum: 0
@@ -22074,7 +22081,7 @@ components:
           type: boolean
         continueHeld:
           type: boolean
-          description: Look again by itself at a delivery that a host holds, and continue it when the service is free. Absent keeps the current value.
+          description: Look again by itself at a delivery that a host holds, and continue it when the service is free. Deliveries to Network Policy Server always wait for a person. Its causes include `binding_nps_changed` (somebody changed the configuration directly before the import, nothing was written), `binding_nps_held` (the change of the policy named in `hostDetail` is not settled, and no policy is changed until then) and `binding_nps_replaced` (somebody selected another certificate after the import). Absent keeps the current value.
         inspectDays:
           type: integer
           minimum: 0

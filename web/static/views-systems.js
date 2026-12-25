@@ -389,7 +389,7 @@
     if (next.kind === 'setup') return as(next.note, V.firstSetup.control(data, b, !!tone));
     if (next.kind === 'recover' && next.again) {
       const step = V.causes.nextOf(d.failure, { again: true, consumerHref: consumerHref(data.id), host: data.worker && { href: href(data.worker.id), hostname: data.worker.hostname } });
-      return as(html`${step?.text || 'Repair the cause on the system.'} ${step?.after || 'Then check again.'}`, html`${linkButton('Open the delivery', '#deployments/' + encodeURIComponent(d.id))}${button('Check again', { action: 'retry-delivery', data: { ...base, again: 'yes' }, tone })}`);
+      return as(html`${step?.text || 'Repair the cause on the system.'} ${step?.after || 'Then check again.'}${step?.keep && ` ${step.keep}`}`, html`${linkButton('Open the delivery', '#deployments/' + encodeURIComponent(d.id))}${button('Check again', { action: 'retry-delivery', data: { ...base, again: 'yes' }, tone })}`);
     }
     if (['recover', 'review'].includes(next.kind) && d && model.isParked(d)) return as('The delivery stopped and needs a decision.', linkButton('Open the delivery', '#deployments/' + encodeURIComponent(d.id), tone));
     return as('');

@@ -523,7 +523,7 @@ function Get-SetupDone([string] $Directory) {
 function Get-SetupAgain([string] $Directory, $Kept, $Service) {
     $journal = $null
     try { $journal = Open-WorkerJournal $Directory } catch { }
-    $files = @(@('journal', 'role-bindings', 'service-bindings', 'service-changes', 'service-changes-2', 'ldaps-initialize' | ForEach-Object { Join-Path $Directory "$_.jsonl" }) + @('holds.json', 'roots.json', 'upgrade.pending' | ForEach-Object { Join-Path $Directory $_ }) + @(Get-WorkerRequestReceipts $Directory))
+    $files = @(@(@('journal.jsonl', 'role-bindings.jsonl', 'service-bindings.jsonl', 'service-changes.jsonl', 'ldaps-initialize.jsonl') + $script:WorkerLaterRecords.File | ForEach-Object { Join-Path $Directory $_ }) + @('holds.json', 'roots.json', 'upgrade.pending' | ForEach-Object { Join-Path $Directory $_ }) + @(Get-WorkerRequestReceipts $Directory))
     $records = @($files | ForEach-Object { [IO.Path]::GetFileName($_) + '=' + (Get-WorkerFileHash $_) }) -join "`n"
     $upgrade = [IO.File]::Exists((Join-Path $Directory 'upgrade.pending'))
     $open = @(

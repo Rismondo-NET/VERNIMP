@@ -3771,10 +3771,7 @@ func inventoryScreens() []inventoryScreen {
 	}
 	services := func(v *inventoryView) {
 		v.inventory.Discovery.Services = []localService{{Service: "sql_server", State: "partial"}, {Service: "nps", State: "present"}, {Service: "iis_ftp", State: "read"}}
-		type use = struct {
-			Place, Fingerprint, Note string
-			Expires                  time.Time `json:"not_after"`
-		}
+		type use = localUse
 		v.inventory.Discovery.Services[0].Uses = append(v.inventory.Discovery.Services[0].Uses,
 			use{Place: "MSSQLSERVER", Fingerprint: v.inventory.Certificates[2].Fingerprint},
 			use{Place: "REPORTS", Fingerprint: strings.Repeat("5e", 32), Expires: v.at.AddDate(0, 4, 0)},
@@ -4356,10 +4353,7 @@ func TestInventoryPlaceNamesItsCertificate(t *testing.T) {
 		v.inventory.Certificates, v.choices = list, nil
 		v.inventory.Discovery.Uses = nil
 		service := localService{Service: "sql_server", State: "read"}
-		type use = struct {
-			Place, Fingerprint, Note string
-			Expires                  time.Time `json:"not_after"`
-		}
+		type use = localUse
 		for i, place := range []string{"FIRST", "SECOND", "THIRD"} {
 			service.Uses = append(service.Uses, use{Place: place, Fingerprint: digests[i]})
 		}

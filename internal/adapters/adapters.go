@@ -136,6 +136,12 @@ type BindingKind struct {
 	// together, so one that cannot be read stops the others. This place can be
 	// held on the target for longer. Its consumer has no other binding.
 	OwnConsumer bool `json:"own_consumer,omitempty"`
+	// WrittenOnce: a delivery or rollback writes the place once until a person
+	// starts it again, whatever the target reported about the write, and stops
+	// at the first answer after it that only a person can settle. It is the
+	// cause when the target reported it done and the place shows another
+	// certificate afterwards. Empty: only a refused write is not repeated.
+	WrittenOnce string `json:"-"`
 	// Effect says in one sentence what a delivery does to the users of the
 	// service, for a review before anything is created. Empty: the adapter
 	// changes the selection and asks for no restart or reload.

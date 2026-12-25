@@ -210,6 +210,9 @@ func (r rollback) reconcileRestore(ctx context.Context, job engine.Job) (bool, e
 		return false, err
 	}
 	places := pending(s)
+	if err := r.d.refusedAfterWrite(ctx, s, job, stepRestore, places); err != nil {
+		return false, notRestored(err)
+	}
 	outcomes, err := r.d.uploadOutcomes(ctx, s, t, job, places, s.back)
 	if err != nil {
 		return false, err
@@ -352,6 +355,8 @@ func (r rollback) restore(ctx context.Context, job engine.Job) error {
 				continue
 			}
 			again = true
+		} else if err := d.writtenOnce(ctx, s, job, stepRestore, p, p.Replaces); err != nil {
+			return notRestored(err)
 		}
 		conservative := s.adapter.Manifest().Capabilities.EventuallyConsistentReadBack
 		if conservative && p.State == store.BindRestoring {
@@ -658,9 +663,10 @@ func (r rollback) Finished(ctx context.Context, job engine.Job, step string, cau
 			x.FailureCode = causes.RollbackFailed
 			// The previous certificate is back, and the host reported a problem with
 			// writing it: say that, not that putting it back failed.
-			// The same for a refusal before the write: its cause names the way on.
+			// The same for a refusal before the write, and for a service that does
+			// not run: the cause names the way on.
 			var refused *restoreRefused
-			if why := causes.Of(cause); why.Code == causes.WorkerBindSideEffect || errors.As(cause, &refused) {
+			if why := causes.Of(cause); causes.SaysWritten(why.Code) || why.Code == causes.NetworkPolicyServerNotRunning || errors.As(cause, &refused) {
 				x.FailureCode, x.FailureEvidence = why.Code, maps.Clone(why.Evidence)
 				x.FailureEvidence["deliveryCode"] = dep.FailureCode
 			}

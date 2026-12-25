@@ -254,7 +254,7 @@
   function serviceOf(kind, params, worker) {
     const service = V.causes.serviceName(kind, params);
     const href = worker?.id && V.ui.role() !== 'scoped' && V.hostHref(worker);
-    return service ? { service, kind, instance: params?.instance, host: worker?.hostname ? { hostname: worker.hostname, href } : null } : {};
+    return service ? { service, kind, instance: params?.instance, policy: params?.policy, host: worker?.hostname ? { hostname: worker.hostname, href } : null } : {};
   }
   /** The parameters in the server's name of a place (kind?name=value&…). */
   const placeParams = (place) => Object.fromEntries(new URLSearchParams(String(place?.binding || '').split('?')[1] || ''));

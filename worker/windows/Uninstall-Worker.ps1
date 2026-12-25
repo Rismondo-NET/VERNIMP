@@ -13,7 +13,7 @@ function Assert-WorkerSettled([string] $Directory) {
     try { $journal = Open-WorkerJournal $Directory }
     catch { throw 'The records of the agent can''t be read, so a change can be unfinished. Nothing was removed. Check the services of this computer, then use -Force.' }
     $open = @(Get-WorkerUnsettled $Directory $journal)
-    if ($open.Count) { throw ('An unfinished change is recorded. Removing the worker removes that record. ' + ($open -join ' ') + ' Status-Worker.ps1 shows more. Let the worker finish it, or check it yourself and use -Force. Clear-WorkerHold.ps1 closes only a held change of IIS, with -HttpSysApp a change of an HTTP.sys application, with -LdapsSetup the first LDAPS setup, and with -ServiceChange a change of SQL Server, a report server, the IIS Management Service, AD FS or Web Application Proxy.') }
+    if ($open.Count) { throw ('An unfinished change is recorded. Removing the worker removes that record. ' + ($open -join ' ') + ' Status-Worker.ps1 shows more. Let the worker finish it, or check it yourself and use -Force. Clear-WorkerHold.ps1 closes only a held change of IIS, with -HttpSysApp a change of an HTTP.sys application, with -LdapsSetup the first LDAPS setup, and with -ServiceChange a change of SQL Server, a report server, the IIS Management Service, AD FS, Web Application Proxy or Network Policy Server.') }
 }
 $lock = $null; $operationLock = $null
 try {
@@ -24,6 +24,9 @@ try {
         try { $operationLock = Open-WorkerOperationLock $directory }
         catch { throw 'A worker operation is in flight. Stopping it can interrupt a delivery. Wait and retry; use -Force only when you accept that risk.' }
     }
+    # The shared secrets of a cut-off delivery do not wait for an identity or a journal that can be read.
+    $clean = { try { Remove-WorkerNpsFiles } catch { Write-Host ('Look into the folders VERNIMP-Worker-NPS-... in ' + (Get-WorkerNpsParent) + ' and delete them. They can hold the shared secrets of Network Policy Server.') } }
+    & $clean
     $state = Read-WorkerIdentityState $directory
     if (!$Force) { Assert-WorkerSettled $directory }
     # Stop the task, then hold both locks (a stopped process can take a moment to release them)
@@ -37,6 +40,7 @@ try {
         Unregister-WorkerTask $directory
     } $operationLock
     $lock = $locks.Instance; $operationLock = $locks.Operation
+    & $clean # -Force can have cut off a delivery only now.
     # Only -Force gets here with records that can't be read. Then the person is told to check the services.
     $read = { try { Open-WorkerJournal $directory } catch { if (!$Force) { throw } } }
     $journal = & $read

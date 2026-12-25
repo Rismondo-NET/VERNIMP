@@ -9,10 +9,12 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters/hostagent"
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -154,7 +156,7 @@ func TestWindowsWorkerTargetsSQLServer(t *testing.T) {
 	if got := c.must(200, "GET", host, nil)["windows_role_report"]; got != report {
 		t.Fatalf("role report %v", got)
 	}
-	if got, _ := c.must(409, "POST", path, body)["error"].(string); !strings.Contains(got, "service role is not allowed") {
+	if got, _ := c.must(409, "POST", path, body)["error"].(string); !strings.Contains(got, "may not be changed on the computer yet") {
 		t.Fatalf("local consent only: %q", got)
 	}
 	// The choice in the console does, together with the roles of the other binding.
@@ -234,6 +236,10 @@ func (w *workerDelivery) serviceConsumer(binding adapters.Binding, payload strin
 	bindings, err := store.ListBindings(w.ctx, w.app.DB.SQL(), w.consumer, w.certID)
 	backupOK(w.t, err)
 	body := map[string]any{"certificateId": w.certID, "kind": binding.Kind, "params": binding.Params, "endpoints": bindings[0].Endpoints}
+	if binding.Kind == workerchan.NPSBinding {
+		w.expectCause(c.must(400, "POST", "/api/v1/consumers/"+w.consumer+"/bindings", body)["cause"], "binding_read_back_only", "warning")
+		delete(body, "endpoints")
+	}
 	w.expectCause(c.must(409, "POST", "/api/v1/consumers/"+w.consumer+"/bindings", body)["cause"], "binding_needs_own_consumer", "warning")
 	other := id(w.world, c.must(201, "POST", "/api/v1/consumers", map[string]string{
 		"name": "service consumer", "adapter": hostagent.Type, "connectionProfileId": w.connection, "environment": "lab"}))
@@ -283,6 +289,415 @@ func TestWindowsWorkerTargetsHeldServiceStopsOnlyItself(t *testing.T) {
 			w.admin().must(202, "POST", "/api/v1/jobs/"+w.consumerJob(other).ID+"/retry", nil)
 			w.run(func() bool { return w.worker.Writes[workerchan.Bind] == 2 })
 		})
+	}
+}
+
+// A network policy: refused on an older agent and with an address to check,
+// waiting while its service does not run, then delivered and never called verified.
+func TestWindowsWorkerTargetsNetworkPolicy(t *testing.T) {
+	binding := adapters.Binding{Kind: workerchan.NPSBinding, Params: map[string]string{"policy": "Büro & Gast"}}
+	w := workerSetup(t, false)
+	other, body := w.serviceConsumer(binding, "1.1.46")
+	path := "/api/v1/consumers/" + other + "/bindings"
+	w.worker.PayloadVersion = "1.1.44"
+	_, status, err := w.worker.Poll(w.ctx)
+	wantWorkerStatus(t, 204, status, err)
+	w.expectCause(w.admin().must(409, "POST", path, body)["cause"], "binding_service_payload_required", "warning")
+	w.worker.PayloadVersion = "1.1.46"
+	_, status, err = w.worker.Poll(w.ctx)
+	wantWorkerStatus(t, 204, status, err)
+	w.pairService(other, binding, body)
+	w.worker.Hold(binding)
+	w.issue()
+	w.run(func() bool {
+		return w.consumerJob(w.consumer).State == engine.JobSucceeded && w.consumerJob(other).State == engine.JobNeedsAttention
+	})
+	w.worker.ReleaseHolds()
+	w.admin().must(202, "POST", "/api/v1/jobs/"+w.consumerJob(other).ID+"/retry", nil)
+	w.run(func() bool { return w.consumerJob(other).State == engine.JobSucceeded })
+	all, err := store.ListDeployments(w.ctx, w.app.DB.SQL(), other)
+	backupOK(t, err)
+	if all[0].Stage != "bound" {
+		t.Fatalf("stage %q", all[0].Stage)
+	}
+}
+
+// npsDelivery is a delivery to one network policy whose first change ended with a
+// reason after the write. The other system on the host has its certificate.
+type npsDelivery struct {
+	*workerDelivery
+	binding        adapters.Binding
+	system, former string
+	writes         int
+}
+
+func npsEnds(t *testing.T, reason string) npsDelivery {
+	t.Helper()
+	w := npsDelivery{workerDelivery: workerSetup(t, false), binding: adapters.Binding{Kind: workerchan.NPSBinding, Params: map[string]string{"policy": "Büro & Gast"}}}
+	system, body := w.serviceConsumer(w.binding, "1.1.46")
+	w.system = system
+	w.pairService(system, w.binding, body)
+	w.former = w.worker.Selected(w.binding)
+	w.worker.BindEnds = reason
+	w.issue()
+	w.run(func() bool {
+		return w.consumerJob(w.consumer).State == engine.JobSucceeded && w.latest().State == engine.JobNeedsAttention
+	})
+	w.writes = w.worker.Writes[workerchan.Bind]
+	if w.writes != 2 || w.worker.Selected(w.binding) == w.former {
+		t.Fatalf("%d writes, the policy has %s", w.writes, w.worker.Selected(w.binding))
+	}
+	return w
+}
+
+func (w npsDelivery) latest() store.Deployment {
+	w.t.Helper()
+	all, err := store.ListDeployments(w.ctx, w.app.DB.SQL(), w.system)
+	backupOK(w.t, err)
+	if len(all) == 0 {
+		return store.Deployment{}
+	}
+	return all[0]
+}
+
+// waits lets eight hours pass. Nothing is written, and the delivery stays with
+// its cause until a person decides.
+func (w npsDelivery) waits(code, selected string) store.Deployment {
+	w.t.Helper()
+	w.steps(24, 20*time.Minute)
+	d := w.latest()
+	if got := w.worker.Selected(w.binding); d.State != engine.JobNeedsAttention || d.FailureCode != code || got != selected || w.worker.Writes[workerchan.Bind] != w.writes {
+		w.t.Fatalf("%s, cause %s, %d writes instead of %d, the policy has %s instead of %s", d.State, d.FailureCode, w.worker.Writes[workerchan.Bind], w.writes, got, selected)
+	}
+	return d
+}
+
+func (w npsDelivery) checkAgain(job, state string) store.Deployment {
+	w.t.Helper()
+	w.admin().must(202, "POST", "/api/v1/jobs/"+job+"/retry", nil)
+	w.run(func() bool {
+		j := w.job(job)
+		return w.latest().State == state && j.State != engine.JobQueued && j.State != engine.JobRunning
+	})
+	return w.latest()
+}
+
+func (w npsDelivery) job(id string) engine.Job {
+	w.t.Helper()
+	j, err := w.app.Engine.Job(w.ctx, id)
+	backupOK(w.t, err)
+	return j
+}
+
+// After a change of a network policy that did not end well, nothing is written
+// until a person decides: not when the service runs again, and not when somebody
+// has selected the former certificate by hand.
+func TestWindowsWorkerTargetsNetworkPolicyServerWaitsForAPerson(t *testing.T) {
+	const notRunning, differs = "binding_nps_not_running", "binding_nps_differs"
+	const stopped = cause.NetworkPolicyServerStopped
+	t.Run("the service stopped", func(t *testing.T) {
+		w := npsEnds(t, cause.NetworkPolicyServerStopped)
+		after := w.worker.Selected(w.binding)
+		d := w.waits(stopped, after)
+		if d.Stage == "bound" || d.RollbackJobID != "" {
+			t.Fatalf("stage %q, roll back %q", d.Stage, d.RollbackJobID)
+		}
+		w.worker.Stopped = false
+		w.waits(stopped, after)
+		if d = w.checkAgain(d.JobID, "succeeded"); d.Stage != "bound" || w.worker.Writes[workerchan.Bind] != w.writes {
+			t.Fatalf("stage %q, %d writes", d.Stage, w.worker.Writes[workerchan.Bind])
+		}
+		// A roll back that ends the same way waits as well.
+		w.worker.BindEnds = cause.NetworkPolicyServerStopped
+		w.admin().must(202, "POST", "/api/v1/deployments/"+d.ID+"/rollback", nil)
+		w.run(func() bool { return w.latest().State == engine.JobNeedsAttention })
+		w.writes++
+		w.worker.Stopped = false
+		d = w.waits(w.latest().FailureCode, w.former)
+		if said := cause.Sentence(cause.Cause{Code: d.FailureCode, Evidence: d.FailureEvidence}, false); d.FailureCode != stopped || strings.Contains(said, "could not restore") {
+			t.Fatalf("roll back: cause %s: %s", d.FailureCode, said)
+		}
+		w.checkAgain(d.RollbackJobID, "rolled_back")
+	})
+	t.Run("the former certificate was selected by hand", func(t *testing.T) {
+		w := npsEnds(t, cause.NetworkPolicyServerStopped)
+		w.worker.Select(w.binding, w.former)
+		w.worker.Stopped = false
+		d := w.waits(stopped, w.former)
+		w.checkAgain(d.JobID, "succeeded")
+		if w.worker.Writes[workerchan.Bind] != w.writes+1 || w.worker.Selected(w.binding) == w.former {
+			t.Fatalf("Check again: %d writes, the policy has %s", w.worker.Writes[workerchan.Bind], w.worker.Selected(w.binding))
+		}
+	})
+	t.Run("and kept with a roll back", func(t *testing.T) {
+		w := npsEnds(t, cause.NetworkPolicyServerStopped)
+		w.worker.Select(w.binding, w.former)
+		w.worker.Stopped = false
+		d := w.latest()
+		bindings, err := store.ListBindings(w.ctx, w.app.DB.SQL(), w.system, w.certID)
+		backupOK(t, err)
+		place := "/api/v1/consumers/" + w.system + "/bindings/" + bindings[0].ID
+		// The place can go once the delivery that wrote it is settled.
+		w.admin().must(409, "DELETE", place, nil)
+		w.admin().must(202, "POST", "/api/v1/deployments/"+d.ID+"/rollback", nil)
+		w.run(func() bool { return w.latest().State == "rolled_back" })
+		if w.worker.Writes[workerchan.Bind] != w.writes || w.worker.Selected(w.binding) != w.former {
+			t.Fatalf("%d writes, the policy has %s", w.worker.Writes[workerchan.Bind], w.worker.Selected(w.binding))
+		}
+		w.admin().must(204, "DELETE", place, nil)
+	})
+	t.Run("after Check again while the service was still stopped", func(t *testing.T) {
+		w := npsEnds(t, cause.NetworkPolicyServerStopped)
+		if d := w.checkAgain(w.latest().JobID, engine.JobNeedsAttention); d.FailureCode != notRunning || w.job(d.JobID).Attempt != 1 {
+			t.Fatalf("cause %s", d.FailureCode)
+		}
+		w.worker.Select(w.binding, w.former)
+		w.worker.Stopped = false
+		w.waits(notRunning, w.former)
+	})
+	t.Run("a held change was repaired by hand", func(t *testing.T) {
+		w := npsEnds(t, differs)
+		w.waits(differs, w.worker.Selected(w.binding))
+		w.worker.Select(w.binding, w.former)
+		w.worker.ReleaseHolds()
+		w.waits(differs, w.former)
+	})
+}
+
+// npsDone is a delivery whose import the agent has just reported done. The
+// server has not read the policy since.
+func npsDone(t *testing.T) npsDelivery {
+	t.Helper()
+	w := npsDelivery{workerDelivery: workerSetup(t, false), binding: adapters.Binding{Kind: workerchan.NPSBinding, Params: map[string]string{"policy": "Büro & Gast"}}, writes: 2}
+	system, body := w.serviceConsumer(w.binding, "1.1.46")
+	w.system = system
+	w.pairService(system, w.binding, body)
+	w.former = w.worker.Selected(w.binding)
+	w.issue()
+	w.run(func() bool { return w.worker.Selected(w.binding) != w.former })
+	return w
+}
+
+// settled lets both systems finish, with no other write than the ones expected.
+func (w npsDelivery) settled() {
+	w.t.Helper()
+	w.run(func() bool {
+		return w.latest().State == "succeeded" && w.consumerJob(w.consumer).State == engine.JobSucceeded
+	})
+	if w.worker.Writes[workerchan.Bind] != w.writes {
+		w.t.Fatalf("%d writes instead of %d", w.worker.Writes[workerchan.Bind], w.writes)
+	}
+}
+
+func (w *npsDelivery) renew() {
+	w.t.Helper()
+	before := w.worker.Selected(w.binding)
+	w.admin().must(202, "POST", "/api/v1/certificates/"+w.certID+"/force-renew", nil)
+	w.run(func() bool { return w.worker.Selected(w.binding) != before })
+	w.writes += 2
+	w.settled()
+}
+
+// One decision of a person is one import, also when the agent reported it done:
+// a certificate that somebody selected by hand after it stays.
+func TestWindowsWorkerTargetsNetworkPolicyServerImportsOnce(t *testing.T) {
+	const replaced, notRunning = "binding_nps_replaced", "binding_nps_not_running"
+	recovered := func(w npsDelivery, code, selected string) {
+		w.t.Helper()
+		w.worker.Stopped = true
+		w.steps(60, 2*time.Second)
+		w.worker.Select(w.binding, selected)
+		w.worker.Stopped = false
+		w.steps(60, 2*time.Second)
+		w.waits(code, selected)
+	}
+	t.Run("the service stopped before the next read", func(t *testing.T) {
+		w := npsDone(t)
+		delivered := w.worker.Selected(w.binding)
+		recovered(w, notRunning, w.former)
+		// Check again is a decision of a person, and again one import.
+		w.admin().must(202, "POST", "/api/v1/jobs/"+w.latest().JobID+"/retry", nil)
+		w.run(func() bool { return w.worker.Selected(w.binding) == delivered })
+		w.writes++
+		recovered(w, notRunning, w.former)
+		w.checkAgain(w.latest().JobID, "succeeded")
+		if w.worker.Writes[workerchan.Bind] != w.writes+1 || w.worker.Selected(w.binding) != delivered {
+			t.Fatalf("Check again: %d writes, the policy has %s", w.worker.Writes[workerchan.Bind], w.worker.Selected(w.binding))
+		}
+	})
+	t.Run("changed back at once", func(t *testing.T) {
+		w := npsDone(t)
+		w.worker.Select(w.binding, w.former)
+		w.steps(60, 2*time.Second)
+		w.waits(replaced, w.former)
+	})
+	t.Run("delivery, renewal, roll back and the next renewal", func(t *testing.T) {
+		w := npsDone(t)
+		w.settled()
+		first := w.worker.Selected(w.binding)
+		w.renew()
+		w.admin().must(202, "POST", "/api/v1/deployments/"+w.latest().ID+"/rollback", nil)
+		w.run(func() bool { return w.latest().State == "rolled_back" })
+		if w.writes++; w.worker.Writes[workerchan.Bind] != w.writes || w.worker.Selected(w.binding) != first {
+			t.Fatalf("roll back: %d writes instead of %d, the policy has %s", w.worker.Writes[workerchan.Bind], w.writes, w.worker.Selected(w.binding))
+		}
+		w.renew()
+	})
+	for name, change := range map[string]func(npsDelivery, string){
+		"a roll back, and the service stopped": func(w npsDelivery, selected string) { recovered(w, notRunning, selected) },
+		"a roll back, changed back at once": func(w npsDelivery, selected string) {
+			w.worker.Select(w.binding, selected)
+			w.steps(60, 2*time.Second)
+			w.waits(replaced, selected)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := npsDone(t)
+			w.settled()
+			// The former certificate is one that VERNIMP delivered.
+			w.former = w.worker.Selected(w.binding)
+			w.renew()
+			delivered := w.worker.Selected(w.binding)
+			w.admin().must(202, "POST", "/api/v1/deployments/"+w.latest().ID+"/rollback", nil)
+			w.run(func() bool { return w.worker.Selected(w.binding) == w.former })
+			w.writes++
+			change(w, delivered)
+			w.checkAgain(w.latest().RollbackJobID, "rolled_back")
+			if w.worker.Writes[workerchan.Bind] != w.writes+1 || w.worker.Selected(w.binding) != w.former {
+				t.Fatalf("Check again: %d writes, the policy has %s", w.worker.Writes[workerchan.Bind], w.worker.Selected(w.binding))
+			}
+		})
+	}
+}
+
+// readsAfterWrite counts the questions to the agent about the policy since its last import.
+func (w npsDelivery) readsAfterWrite() int {
+	w.t.Helper()
+	var n int
+	backupOK(w.t, w.app.DB.SQL().QueryRowContext(w.ctx, `SELECT COUNT(*) FROM worker_operations
+		WHERE json_extract(operation,'$.kind')='read_binding' AND json_extract(operation,'$.binding.kind')='nps'
+		AND rowid>(SELECT MAX(rowid) FROM worker_operations WHERE json_extract(operation,'$.kind')='bind' AND json_extract(operation,'$.binding.kind')='nps')`).Scan(&n))
+	return n
+}
+
+// After an import, the first answer that only a person can settle ends the
+// attempt. The agent is not asked again and again, and the alert is there at once.
+func TestWindowsWorkerTargetsNetworkPolicyServerStopsAtTheFirstAnswer(t *testing.T) {
+	const differs = "binding_nps_differs"
+	parks := func(w npsDelivery, reads int) store.Deployment {
+		w.t.Helper()
+		since := w.clk.Now()
+		w.run(func() bool { return w.latest().State == engine.JobNeedsAttention })
+		d := w.latest()
+		if n, took := w.readsAfterWrite(), w.clk.Now().Sub(since); d.FailureCode != differs || n != reads || took > time.Minute {
+			w.t.Fatalf("cause %s after %s, %d reads instead of %d", d.FailureCode, took, n, reads)
+		}
+		if n := w.count(`SELECT COUNT(*) FROM alerts WHERE object_type='consumer' AND object_id=? AND state='open'`, w.system); n != 1 {
+			w.t.Fatalf("%d alerts", n)
+		}
+		return d
+	}
+	t.Run("to the import", func(t *testing.T) {
+		if w := npsEnds(t, differs); w.readsAfterWrite() != 0 || w.latest().FailureCode != differs {
+			t.Fatalf("cause %s, %d reads", w.latest().FailureCode, w.readsAfterWrite())
+		}
+	})
+	t.Run("to the read after it", func(t *testing.T) {
+		w := npsDone(t)
+		w.worker.Hold(w.binding)
+		d := parks(w, 1)
+		// Check again asks once more, and that answer counts too.
+		w.checkAgain(d.JobID, engine.JobNeedsAttention)
+		if n := w.readsAfterWrite(); n != 2 {
+			t.Fatalf("Check again: %d reads", n)
+		}
+		w.worker.ReleaseHolds()
+		w.checkAgain(d.JobID, "succeeded")
+		if w.worker.Writes[workerchan.Bind] != w.writes {
+			t.Fatalf("%d writes", w.worker.Writes[workerchan.Bind])
+		}
+	})
+	t.Run("to the read after a roll back", func(t *testing.T) {
+		w := npsDone(t)
+		w.settled()
+		w.admin().must(202, "POST", "/api/v1/deployments/"+w.latest().ID+"/rollback", nil)
+		w.run(func() bool { return w.worker.Selected(w.binding) == w.former })
+		w.worker.Hold(w.binding)
+		d := parks(w, 1)
+		w.worker.ReleaseHolds()
+		w.checkAgain(d.RollbackJobID, "rolled_back")
+	})
+}
+
+// The certificate is selected before the change, and the service does not run:
+// that is no finished delivery. An inspection still ends and says it.
+func TestWindowsWorkerTargetsNetworkPolicySelectedWhileStopped(t *testing.T) {
+	binding := adapters.Binding{Kind: workerchan.NPSBinding, Params: map[string]string{"policy": "Büro & Gast"}}
+	w := npsDelivery{workerDelivery: workerSetup(t, false), binding: binding}
+	system, body := w.serviceConsumer(binding, "1.1.46")
+	w.system = system
+	w.pairService(system, binding, body)
+	w.issue()
+	w.run(func() bool {
+		if w.worker.Writes[workerchan.ImportPFX] == 1 && !w.worker.Stopped {
+			w.worker.Select(binding, w.worker.Last.Operation.Fingerprint)
+			w.worker.Stopped = true
+		}
+		return w.consumerJob(w.consumer).State == engine.JobSucceeded && slices.Contains([]string{"succeeded", engine.JobNeedsAttention}, w.latest().State)
+	})
+	w.writes = 1
+	selected := w.worker.Selected(binding)
+	d := w.waits("binding_nps_not_running", selected)
+	host := "/api/v1/hosts/" + w.worker.ID
+	inspect := w.admin().must(202, "POST", host+"/inspect", nil)["jobId"].(string)
+	var j engine.Job
+	w.run(func() bool {
+		var err error
+		j, err = w.app.Engine.Job(w.ctx, inspect)
+		backupOK(t, err)
+		return j.State != engine.JobQueued && j.State != engine.JobRunning
+	})
+	seen := w.admin().must(200, "GET", host+"/inventory", nil)
+	if held := objects(seen["held"]); j.State != engine.JobSucceeded || len(held) != 1 || held[0]["held"].(map[string]any)["reason"] != "binding_nps_not_running" ||
+		len(objects(seen["inventory"].(map[string]any)["result"].(map[string]any)["certificates"])) == 0 {
+		t.Fatalf("inspection %s %s, held %v", j.State, j.CauseCode, held)
+	}
+	w.worker.Stopped = false
+	w.waits("binding_nps_not_running", selected)
+	if w.checkAgain(d.JobID, "succeeded"); w.worker.Writes[workerchan.Bind] != 1 {
+		t.Fatalf("%d writes", w.worker.Writes[workerchan.Bind])
+	}
+}
+
+// "Add a certificate" with two network policies: one review, a system for each
+// policy, and an end without a live check.
+func TestSystemSetupWithTwoNetworkPolicies(t *testing.T) {
+	policy := func(name string) adapters.Binding {
+		return adapters.Binding{Kind: workerchan.NPSBinding, Params: map[string]string{"policy": name}}
+	}
+	w := workerSetup(t, false)
+	w.serviceConsumer(policy("Staff Wi-Fi"), "1.1.46")
+	w.worker.Seed(policy("Gäste & Büro"), discoveryCertificate(t, w.clk.Now()))
+	w.issue()
+	w.run(func() bool { return w.consumerJob(w.consumer).State == engine.JobSucceeded })
+	c := w.admin()
+	conn := c.must(200, "GET", "/api/v1/consumers/"+w.consumer, nil)["connectionProfileId"]
+	places := []map[string]any{{"kind": "nps", "params": map[string]string{"policy": "Staff Wi-Fi"}}, {"kind": "nps", "params": map[string]string{"policy": "Gäste & Büro"}}}
+	setup := id(w.world, c.must(201, "POST", setups, map[string]any{"connectionProfileId": conn, "plan": map[string]any{"places": places, "certificateId": w.certID, "unattended": true}}))
+	w.runSetup(c, setup)
+	w.run(func() bool { return w.readSetup(c, setup)["state"] == "finished" })
+	if w.worker.Writes[workerchan.Bind] != 3 {
+		t.Fatalf("writes %v", w.worker.Writes)
+	}
+	names := []string{}
+	for _, consumer := range objects(c.must(200, "GET", "/api/v1/consumers", nil)["consumers"]) {
+		if name := consumer["name"].(string); strings.Contains(name, "Network Policy Server") {
+			names = append(names, name[strings.Index(name, "Network"):])
+		}
+	}
+	// The first policy took the system that stood empty.
+	if !slices.Equal(names, []string{"Network Policy Server Gaeste Buero"}) {
+		t.Fatalf("systems %q", names)
 	}
 }
 
