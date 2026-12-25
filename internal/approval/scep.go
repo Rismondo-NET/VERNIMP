@@ -41,7 +41,8 @@ func (s *Service) GrantSCEPEnrollment(ctx context.Context, tx *sql.Tx, actor, us
 		return Approval{}, err
 	}
 	sc.Action, sc.RequireSingleUse, sc.EnrollmentDays = ActionSCEPGrant, true, days
-	if _, err := s.Admit(ctx, tx, sc, actor, usedBy); err != nil {
+	policy, err := s.admitGrant(ctx, tx, sc, actor, usedBy)
+	if err != nil {
 		return Approval{}, err
 	}
 	sc.Action = ActionSCEPEnroll
@@ -52,7 +53,7 @@ func (s *Service) GrantSCEPEnrollment(ctx context.Context, tx *sql.Tx, actor, us
 		Actions: []string{ActionSCEPEnroll}, CreatedBy: actor, Created: now,
 		Expires: now.Add(time.Duration(days) * 24 * time.Hour),
 	}
-	return grant, s.insert(ctx, tx, grant)
+	return grant, s.insert(ctx, tx, grant, policy)
 }
 
 // CheckSCEPEnrollment returns ErrUnavailable unless the grant is active for

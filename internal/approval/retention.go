@@ -43,7 +43,7 @@ func (s *Service) GrantRetention(ctx context.Context, tx *sql.Tx, actor, periods
 			return "", err
 		}
 	}
-	return grant.ID, s.insert(ctx, tx, grant)
+	return grant.ID, s.insert(ctx, tx, grant, noCAPolicy)
 }
 
 // WithdrawRetention revokes the approval, if there is one.

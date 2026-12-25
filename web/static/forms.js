@@ -82,7 +82,7 @@
         break;
       case 'radio':
         control = html`<div class="radio-choices ${f.options.some((o) => o.hint) && 'stacked'}" role="radiogroup" aria-labelledby="${id}-legend" aria-describedby="${described}">
-          ${f.options.map((o, i) => html`<label class="check"><input type="radio" id="${i ? `${id}-${o.value}` : id}" name="${f.name}" value="${o.value}" ${o.value === value && html`checked`} /><span>${o.label}${o.hint && html`<small>${o.hint}</small>`}</span></label>`)}
+          ${f.options.map((o, i) => html`<label class="check"><input type="radio" id="${i ? `${id}-${o.value}` : id}" name="${f.name}" value="${o.value}" ${o.value === value && html`checked`} ${o.disabled && html`disabled`} /><span>${o.label}${o.hint && html`<small>${o.hint}</small>`}</span></label>`)}
         </div>`;
         break;
       case 'period':

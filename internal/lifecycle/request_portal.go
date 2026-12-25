@@ -333,7 +333,7 @@ func (a Acting) CertificateRequest(ctx context.Context, id string) (store.Certif
 	return req, err
 }
 
-func (a Acting) ReviewCertificateRequest(ctx context.Context, id string, approve bool, reason string, confirmed bool) (store.CertificateRequest, error) {
+func (a Acting) ReviewCertificateRequest(ctx context.Context, id string, approve bool, reason string, confirmed bool, policyVersion string) (store.CertificateRequest, error) {
 	if err := a.allow(authz.Requests); err != nil {
 		return store.CertificateRequest{}, err
 	}
@@ -392,7 +392,7 @@ func (a Acting) ReviewCertificateRequest(ctx context.Context, id string, approve
 		if req.State != store.RequestSubmitted {
 			return conflictf("this request already has a decision")
 		}
-		req.ReviewerID, req.ActingTeamID = reviewer.ID, team
+		req.ReviewerID, req.ActingTeamID, req.PolicyVersion = reviewer.ID, team, policyVersion
 		if approve {
 			if err := approval.CheckConfirmation(ctx, tx); err != nil {
 				return err

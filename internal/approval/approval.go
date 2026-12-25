@@ -171,6 +171,7 @@ type Scope struct {
 	// no longer matches its trust anchors.
 	CAProduction bool
 	CAActivation CAActivation
+	CAPolicy     CAPolicyChange
 	// PairKind and PairParams are the place a pairing creates. A single-use
 	// approval for a pairing names them, so that it pays for that binding and no
 	// other.
@@ -427,6 +428,11 @@ func (s Scope) Named() []Ref {
 		add("version", s.Version)
 	case ActionCARetire:
 		add("ca_profile", s.CAProfile)
+	case ActionCAPolicyChange:
+		add(caProfileType, s.CAProfile)
+		if s.CAPolicy.valid() {
+			out = append(out, s.CAPolicy.ref())
+		}
 	case ActionACMEActivate, ActionACMEEAB, ActionACMEEnroll:
 		add("acme_profile", s.ACMEProfile)
 	case ActionACMERenewGrant:
@@ -467,9 +473,13 @@ type Approval struct {
 	SupersededBy    string
 	Auto            bool
 	Via             string
+	// CAPolicy is the version of the CA's policy that it was given under. No
+	// certificate goes beyond it, whatever the CA may issue by then.
+	CAPolicy string
 
 	standing         standingRecord
 	scopeChanged     bool
+	otherLimits      bool // see OtherLimits; StandingForAll sets it
 	ApproverDisabled bool
 }
 
@@ -489,7 +499,7 @@ func (a Approval) Status(now time.Time) string {
 	return a.State
 }
 
-const cols = `id,kind,state,action,objects,certificate_id,ca_profile_id,binding_ids,actions,reason,created_by,created_ms,expires_ms,used_ms,used_by,revoked_ms,revoked_by,superseded_by,auto,via`
+const cols = `id,kind,state,action,objects,certificate_id,ca_profile_id,binding_ids,actions,reason,created_by,created_ms,expires_ms,used_ms,used_by,revoked_ms,revoked_by,superseded_by,auto,via,ca_policy`
 
 func scan(r interface{ Scan(...any) error }) (Approval, error) {
 	var a Approval
@@ -497,7 +507,7 @@ func scan(r interface{ Scan(...any) error }) (Approval, error) {
 	var created, expires int64
 	var used, revoked sql.NullInt64
 	err := r.Scan(&a.ID, &a.Kind, &a.State, &a.Action, &objects, &a.CertificateID, &a.CAProfileID, &bindings, &actions, &a.Reason, &a.CreatedBy,
-		&created, &expires, &used, &a.UsedBy, &revoked, &a.RevokedBy, &a.SupersededBy, &a.Auto, &a.Via)
+		&created, &expires, &used, &a.UsedBy, &revoked, &a.RevokedBy, &a.SupersededBy, &a.Auto, &a.Via, &a.CAPolicy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return a, store.ErrNotFound
 	}
@@ -533,6 +543,9 @@ type Service struct {
 	// Preflights reads explicit preflight evidence for the first setup of a
 	// binding. Without it every first setup is refused.
 	Preflights PreflightSource
+	// PolicyAllows says whether the CA of c would sign it now under an approval
+	// that was given under this version of its policy. See allowsOrder.
+	PolicyAllows func(ctx context.Context, q store.Querier, version string, c store.Certificate) (bool, error)
 }
 
 // Get returns one approval.
@@ -583,6 +596,9 @@ type Need struct {
 	OtherAgentRelease AgentRelease
 	// firsts are the first delivery approvals that cover the action together.
 	firsts []Approval
+	// otherLimits says that an approval names the action, but not what the CA
+	// issues now.
+	otherLimits bool
 	// Named are the objects a single-use approval has to name.
 	Named []Ref
 	// Places are what a rollback restores, when the action is one.
@@ -764,7 +780,7 @@ func (a Approval) covers(sc Scope) bool {
 	if a.Kind != Standing || !slices.Contains(a.Actions, sc.Action) || !slices.Contains(StandingActions, sc.Action) || sc.ForcePair || sc.RequireSingleUse {
 		return false
 	}
-	if sc.Certificate != a.CertificateID {
+	if sc.Certificate != a.CertificateID || a.otherLimits && sc.signs() {
 		return false
 	}
 	// Retrying a job is allowed only for an action the approval allows too.
@@ -919,7 +935,7 @@ func (s *Service) Need(ctx context.Context, q store.Querier, sc Scope) (Need, er
 	}
 	if !requiresMCP && !scoped {
 		for i := range list {
-			covers, err := list[i].coversCurrent(ctx, q, sc)
+			covers, err := s.coversOrder(ctx, q, list[i], sc, sc.Job, &n.otherLimits)
 			if err != nil {
 				return n, err
 			}
@@ -932,8 +948,14 @@ func (s *Service) Need(ctx context.Context, q store.Querier, sc Scope) (Need, er
 	if n.Covering == nil {
 		for i := range list {
 			if (!scoped || list[i].ID == portal.approvalID) && list[i].names(sc) {
-				n.Covering = &list[i]
-				break
+				allows, err := s.allowsOrder(ctx, q, list[i], sc, sc.Job, &n.otherLimits)
+				if err != nil {
+					return n, err
+				}
+				if allows {
+					n.Covering = &list[i]
+					break
+				}
 			}
 			if sc.Action == ActionAgentUpdate {
 				if target := list[i].agentReleaseFor(sc.WorkerHost); target.valid() {
@@ -970,6 +992,8 @@ func (s *Service) Need(ctx context.Context, q store.Querier, sc Scope) (Need, er
 		description = "the first setup of a service binding"
 	}
 	switch {
+	case n.Covering == nil && n.otherLimits:
+		n.Message = OtherLimits
 	case n.Covering != nil && n.Covering.Kind == Standing && n.Covering.Expires.IsZero():
 		n.Message = fmt.Sprintf("%s is %s (%s); standing approval %s covers it and has no end date", sc.Action, description, why, n.Covering.ID)
 	case n.Covering != nil && n.Covering.Kind == Standing:
@@ -1172,7 +1196,11 @@ func (s *Service) check(ctx context.Context, q store.Querier, job engine.Job, sc
 	if err != nil {
 		return "", err
 	}
+	otherLimits := false
 	missing := func(why string) error {
+		if otherLimits {
+			return &engine.Parked{Reason: OtherLimits, Code: causes.ApprovalMissing, Evidence: map[string]any{"action": sc.Action, "objects": prod, "why": OtherLimits}}
+		}
 		if sc.Action == ActionADCSResubmit {
 			return &engine.Parked{Reason: "A single-use approval is needed to resubmit the existing AD CS request.", Code: causes.ApprovalMissing}
 		}
@@ -1280,13 +1308,18 @@ func (s *Service) check(ctx context.Context, q store.Querier, job engine.Job, sc
 				(!trustAction(sc.Action) || a.spentOnRoot(sc)) &&
 				((sc.Action != ActionAgentUpdate && sc.Action != ActionADCSResubmit && sc.Action != ActionRetireImport && sc.Action != ActionInitializeBinding) ||
 					(a.UsedBy == job.ID && a.names(sc))):
+				if ok, err := s.allowsOrder(ctx, q, a, sc, job.ID, &otherLimits); err != nil {
+					return "", err
+				} else if !ok {
+					break
+				}
 				if !byPerson || s.Clock.Now().Before(a.Used.Add(RetryWindow)) {
 					return a.ID, nil
 				}
 				why := fmt.Sprintf("single-use approval %s was spent on %s, more than %s ago", a.ID, a.Used.UTC().Format(time.RFC3339), RetryWindow)
 				return "", missing(why + "; a single-use approval to retry the job is needed")
 			case a.Kind == Standing && a.State == StateActive && a.liveAt(s.Clock.Now()) && (a.SupersededBy == "" || !byPerson):
-				covers, err := a.coversCurrent(ctx, q, sc)
+				covers, err := s.coversOrder(ctx, q, a, sc, job.ID, &otherLimits)
 				if err != nil {
 					return "", err
 				}
@@ -1308,7 +1341,7 @@ func (s *Service) check(ctx context.Context, q store.Querier, job engine.Job, sc
 			return "", err
 		}
 		for _, a := range list {
-			covers, err := a.coversCurrent(ctx, q, sc)
+			covers, err := s.coversOrder(ctx, q, a, sc, job.ID, &otherLimits)
 			if err != nil {
 				return "", err
 			}
@@ -1356,6 +1389,8 @@ type CreateInput struct {
 	// Standing: the certificate, its CA profile, the bindings and the actions.
 	CertificateID string
 	ScopeHash     string
+	// PolicyVersion is the version of the CA's policy that the person reviewed.
+	PolicyVersion string
 	BindingIDs    []string
 	Actions       []string
 	// keepAgents repeats the agents of an approval that is given again.
@@ -1379,7 +1414,7 @@ var objectTables = map[string]string{
 var allActions = []string{ActionIssue, ActionForceRenew, ActionReissueDeliver, ActionRenew, ActionDeliver, ActionRetry, ActionRollback, ActionRollbackCompensating,
 	ActionImportExisting, ActionExportKey,
 	ActionRetireImport, ActionImportOnly, ActionPair, ActionFirstDelivery, ActionPinChange, ActionCredentialReplace, ActionDeviceReplace, ActionDNSTest, ActionConfirmWorker, ActionEnableWorkerDelivery,
-	ActionAgentUpdate, ActionCAActivate, ActionCARevoke, ActionCARetire, ActionACMERevoke, ActionADCSResubmit, ActionConfirmUploadNotApplied,
+	ActionAgentUpdate, ActionCAActivate, ActionCAPolicyChange, ActionCARevoke, ActionCARetire, ActionACMERevoke, ActionADCSResubmit, ActionConfirmUploadNotApplied,
 	ActionACMEActivate, ActionACMEEAB, ActionACMERenewGrant, ActionTemplateAssign, ActionCATemplateLogon, ActionCertificateDelete, ActionExpiredKeyErase, ActionSCEPGrant,
 	ActionTrustRoot, ActionUntrustRoot}
 
@@ -1393,14 +1428,14 @@ func (s *Service) Create(ctx context.Context, actor string, in CreateInput) (App
 	var a Approval
 	err := s.DB.Tx(ctx, func(tx *sql.Tx) error {
 		var err error
-		a, err = s.create(ctx, tx, actor, in)
+		a, err = s.create(ctx, tx, actor, in, asReviewed(in.PolicyVersion))
 		return err
 	})
 	return a, err
 }
 
 // create is Create within the caller's transaction.
-func (s *Service) create(ctx context.Context, tx *sql.Tx, actor string, in CreateInput) (Approval, error) {
+func (s *Service) create(ctx context.Context, tx *sql.Tx, actor string, in CreateInput, under givenUnder) (Approval, error) {
 	if err := CheckConfirmation(ctx, tx); err != nil {
 		return Approval{}, err
 	}
@@ -1423,22 +1458,26 @@ func (s *Service) create(ctx context.Context, tx *sql.Tx, actor string, in Creat
 			}
 		}
 	}
-	return a, s.insert(ctx, tx, a)
+	return a, s.insert(ctx, tx, a, under)
 }
 
 // insert records a validated grant within the caller's transaction.
-func (s *Service) insert(ctx context.Context, tx *sql.Tx, a Approval) error {
+func (s *Service) insert(ctx context.Context, tx *sql.Tx, a Approval, under givenUnder) error {
 	how := map[string]any{}
 	ConfirmationDetail(ctx, how)
-	return s.insertConfirmed(ctx, tx, a, how)
+	return s.insertConfirmed(ctx, tx, a, under, how)
 }
 
 // insertConfirmed is insert for a grant whose confirmation is not the one of
 // this request. how is what the audit log says about it.
-func (s *Service) insertConfirmed(ctx context.Context, tx *sql.Tx, a Approval, how map[string]any) error {
-	if _, err := tx.ExecContext(ctx, `INSERT INTO approvals(`+cols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,'',NULL,'','',?,?)`,
+func (s *Service) insertConfirmed(ctx context.Context, tx *sql.Tx, a Approval, under givenUnder, how map[string]any) error {
+	var err error
+	if a.CAPolicy, err = under(ctx, tx, a); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO approvals(`+cols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,'',NULL,'','',?,?,?)`,
 		a.ID, a.Kind, a.State, a.Action, a.encodedObjects(), a.CertificateID, a.CAProfileID, store.JSONString(a.BindingIDs), store.JSONString(a.Actions),
-		a.Reason, a.CreatedBy, store.Ms(a.Created), a.expiryMS(), a.Auto, a.Via); err != nil {
+		a.Reason, a.CreatedBy, store.Ms(a.Created), a.expiryMS(), a.Auto, a.Via, a.CAPolicy); err != nil {
 		return err
 	}
 	if err := s.checkApprovers(ctx, tx); err != nil {
@@ -1624,6 +1663,14 @@ func (s *Service) draft(ctx context.Context, q store.Querier, actor string, in C
 					a.Objects = append(a.Objects, target.ref())
 					continue
 				}
+				if o.Type == CAPolicyType {
+					ref, err := policyChangeRef(ctx, in.Action, o)
+					if err != nil {
+						return err
+					}
+					a.Objects = append(a.Objects, ref)
+					continue
+				}
 				if o.Type == PlaceType {
 					kind, params, ok := strings.Cut(o.ID, " ")
 					var parsed map[string]string
@@ -1678,6 +1725,9 @@ func (s *Service) draft(ctx context.Context, q store.Querier, actor string, in C
 				!slices.ContainsFunc(a.Objects, func(r Ref) bool { return r.Type == CACertificateType }) ||
 				!slices.ContainsFunc(a.Objects, func(r Ref) bool { return r.Type == "ca_profile" })) {
 				return invalid("a CA activation approval must name the profile and the certificate from its preview")
+			}
+			if in.Action == ActionCAPolicyChange && !namesPolicyChange(a.Objects) {
+				return invalid("name the CA and the exact change from its review")
 			}
 			if in.Action == ActionCARetire && (len(a.Objects) != 1 || a.Objects[0].Type != "ca_profile" || IsMCP(ctx)) {
 				return invalid("name the one CA to retire in a console approval")

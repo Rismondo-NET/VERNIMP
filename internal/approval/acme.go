@@ -34,7 +34,8 @@ func (s *Service) grantACMEEnrollment(ctx context.Context, tx *sql.Tx, actor, us
 		return "", err
 	}
 	sc.EnrollmentDays = days
-	if _, err := s.Admit(ctx, tx, sc, actor, usedBy); err != nil {
+	policy, err := s.admitGrant(ctx, tx, sc, actor, usedBy)
+	if err != nil {
 		return "", err
 	}
 	now := s.Clock.Now()
@@ -44,7 +45,7 @@ func (s *Service) grantACMEEnrollment(ctx context.Context, tx *sql.Tx, actor, us
 		Actions: []string{ActionACMEEnroll}, CreatedBy: actor, Created: now,
 		Expires: now.Add(time.Duration(days) * 24 * time.Hour),
 	}
-	return grant.ID, s.insert(ctx, tx, grant)
+	return grant.ID, s.insert(ctx, tx, grant, policy)
 }
 
 func (s *Service) CheckACMEEnrollment(ctx context.Context, q store.Querier, id, profile, ca string) error {

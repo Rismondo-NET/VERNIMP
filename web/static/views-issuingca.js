@@ -77,24 +77,47 @@
 
   const nothingLeft = (all) => !!(outside(all) || excludesAll(all));
 
-  /** What the CA will do, in words, from the answers so far. */
-  function effects(v) {
-    const allowed = lines(v.allowedNamePatterns), permitted = lines(v.permittedDNSDomains), excluded = lines(v.excludedDNSDomains);
-    const use = useOf(v), limit = Number(v.leafValidityDays), dns = permitted.length > 0 || excluded.length > 0;
-    const none = nothingLeft(v);
+  /** What a policy says, as fields. An active CA changes them in the same words (views-ca-policy.js). */
+  const policyFields = {
+    use: { name: 'ekuTemplate', label: 'What is it for?', type: 'radio', required: true, value: 'tls_server', options: uses,
+      hint: 'Use a CA of its own for each. The certificate of a device then can’t stand in for that of a server.' },
+    names: { name: 'allowedNamePatterns', label: 'Allowed names', type: 'list', rows: 2, hint: 'One DNS name or wildcard per line. Nothing else is allowed then. Empty allows every name.',
+      validate: (names) => nameProblem(names, '*.', 'app.example.test or *.example.test') },
+    validity: { name: 'leafValidityDays', label: 'Longest validity in days', type: 'number', required: true, min: 1, max: 10950, value: 90 },
+    notice: { name: 'expiryNoticeDays', advanced: true, column: 'right', label: 'Warn this many days before the CA expires', type: 'number', required: true, min: 1, max: 10950, value: 30,
+      hint: 'The warning can come earlier if a renewal needs more time.' },
+    encipherment: { name: 'encipherment', advanced: true, column: 'right', section: 'Issued certificates', label: 'Also allow key encipherment', type: 'checkbox', hint: 'Only old clients with RSA keys need it.' },
+    crl: { name: 'crlValidityDays', advanced: true, column: 'right', label: 'Revocation list valid for days', type: 'number', required: true, min: 1, max: 30, value: 7,
+      hint: 'VERNIMP renews it halfway and after every revocation.' },
+  };
+
+  /** What the CA will do, in words, from the answers so far. An active CA says instead what its change leaves alone. */
+  /** signedNames are the limits of each certificate of an active chain. A new CA has only the ones it asks for. */
+  function effects(v, last = ['Later', 'You can change use, names and validity, as far as the certificate of the CA allows it.']) {
+    const allowed = lines(v.allowedNamePatterns), limits = v.signedNames || [{ permitted: lines(v.permittedDNSDomains), excluded: lines(v.excludedDNSDomains) }];
+    const use = useOf(v), limit = Number(v.leafValidityDays), dns = limits.some((l) => l.permitted.length > 0 || l.excluded.length > 0);
+    const none = limits.some((l) => !someNameLeft(allowed, l.permitted, l.excluded));
     return html`<dl class="definition" ${none && html`data-nothing-left`}>
       <div><dt>It issues</dt><dd>${none ? 'Nothing. The limits below leave no allowed name.'
         : html`${use.issues}, valid for up to ${limit ? days(limit) : '…'}.<small class="muted">${use.note}</small>`}</dd></div>
       <div><dt>Names</dt><dd>${!allowed.length && !dns && html`<p>Every name.</p>`}
         ${allowed.length > 0 && html`<p>Only ${codes(allowed)}. No ${otherNames('or')}.</p>`}
-        ${permitted.length > 0 && html`<p>DNS names only within ${codes(permitted)}.</p>`}
-        ${excluded.length > 0 && html`<p>DNS names never within ${codes(excluded)}.</p>`}
+        ${limits.map(({ permitted, excluded }) => html`${permitted.length > 0 && html`<p>DNS names only within ${codes(permitted)}.</p>`}
+          ${excluded.length > 0 && html`<p>DNS names never within ${codes(excluded)}.</p>`}`)}
         ${allowed.length > 0 && dns && html`<p>A name must meet all of these limits.</p>`}
         ${!allowed.length && dns && html`<p>No limit on ${otherNames('and')}.</p>`}
         ${v.kind === 'subordinate' && html`<p>The parent CA can limit names further.</p>`}</dd></div>
-      <div><dt>After creation</dt><dd>These limits stay as they are. If you need others, create another CA.</dd></div>
+      <div><dt>${last[0]}</dt><dd>${last[1]}</dd></div>
     </dl>`;
   }
+
+  /** The fields of a new CA with the answers of another one. Its limits on DNS names go along, because the new one is for the same names. */
+  const startingLike = (ca, fields) => {
+    if (!ca) return fields;
+    const p = ca.policy, from = { ekuTemplate: ca.use, kind: ca.kind, environment: ca.environment, allowedNamePatterns: p.allowedNamePatterns, leafValidityDays: p.leafValidityDays,
+      keyPolicy: p.keyPolicy, permittedDNSDomains: p.permittedDNSDomains, excludedDNSDomains: p.excludedDNSDomains };
+    return fields.map((f) => f.derivedValue || from[f.name] === undefined ? f : { ...f, value: from[f.name] });
+  };
 
   views['issuing-ca-new'] = {
     base: '#settings/ca',
@@ -102,9 +125,10 @@
     title: 'Create VERNIMP CA',
     description: 'VERNIMP makes the signing key and keeps it encrypted.',
     wide: true,
-    load: (_route, { publicationOrigin }) => ({ publicationOrigin }),
+    // `like` is the CA whose certificate does not allow a use: the new one starts with that use and the other answers of it.
+    load: async ({ like, use } = {}, { publicationOrigin }) => ({ publicationOrigin, like: like && uses.some((u) => u.value === use) && { ...await load(like), use } }),
     destination: (result, route) => href(result.id) + (route?.continuation || ''),
-    bind(_root, { publicationOrigin } = {}, _route, { host, labelledBy, onSaved, onCancel, brief, defaultEnvironment = 'production' } = {}) {
+    bind(_root, { publicationOrigin, like } = {}, _route, { host, labelledBy, onSaved, onCancel, brief, defaultEnvironment = 'production' } = {}) {
       if (!host) return;
       const base = `${publicationOrigin}/pki/<generation>`;
       const urls = { issuerUrl: `${base}.crt`, crlUrl: `${base}.crl` };
@@ -138,6 +162,7 @@
       };
       const form = V.forms.mount(host, {
         id: 'issuing-ca-form',
+        start: like ? { kind: like.kind, environment: like.environment } : {},
         brief: brief && ['name'],
         labelledBy,
         submit: 'Create VERNIMP CA',
@@ -147,9 +172,8 @@
         columns: !!onCancel,
         summary: onCancel && ((v) => html`<h3>What you get</h3><div data-ca-effects aria-live="polite">${effects(v)}</div>`),
         onChange: show,
-        fields: (v) => [
-          { name: 'ekuTemplate', label: 'What is it for?', type: 'radio', required: true, value: 'tls_server', options: uses,
-            hint: 'Use a CA of its own for each. The certificate of a device then can’t stand in for that of a server.' },
+        fields: (v) => startingLike(like, [
+          policyFields.use,
           { name: 'name', label: 'Name', required: true,
             validate: (name) => /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/.test(name) ? '' : 'Use 1 to 64 letters, digits, spaces, dots, hyphens or underscores, starting with a letter or digit.' },
           { name: 'kind', label: 'Signed by', half: true, type: 'select', required: true, noPlaceholder: true, value: 'root',
@@ -159,9 +183,8 @@
             ? { ...byParent, name: 'environment', label: 'Environment', type: 'select', noPlaceholder: true, value: '',
                 options: [option('', 'Set by the parent CA')], hint: 'It follows from the root at the top of the signed chain.' }
             : { ...V.settingsFields.environment(defaultEnvironment), half: true, hint: 'Production activation requires approval.' },
-          { name: 'allowedNamePatterns', label: 'Allowed names', type: 'list', rows: 2, hint: 'One DNS name or wildcard per line. Nothing else is allowed then. Empty allows every name.',
-            validate: (names) => nameProblem(names, '*.', 'app.example.test or *.example.test') },
-          { name: 'leafValidityDays', label: 'Longest validity in days', type: 'number', required: true, min: 1, max: 10950, value: 90 },
+          policyFields.names,
+          policyFields.validity,
           // Closed: every one of these has a value that works.
           { name: 'keyPolicy', advanced: true, column: 'right', section: 'CA certificate', label: 'Signing key of the CA', type: 'select', required: true, noPlaceholder: true, value: 'ecdsa-p256',
             options: [option('ecdsa-p256', 'ECDSA P-256'), option('ecdsa-p384', 'ECDSA P-384'), option('rsa-3072', 'RSA 3072'), option('rsa-4096', 'RSA 4096')],
@@ -179,14 +202,12 @@
             ? { ...byParent, half: false, name: 'caValidityDays', label: 'CA certificate valid for days', advanced: true, column: 'right', value: '', hint: 'The parent CA decides when it ends.' }
             : { name: 'caValidityDays', advanced: true, column: 'right', label: 'CA certificate valid for days', type: 'number', required: true, min: 2, max: 10950, value: 3650,
                 validate: (length, all) => length > all.leafValidityDays ? '' : 'The CA must be valid longer than the certificates it issues.' },
-          { name: 'expiryNoticeDays', advanced: true, column: 'right', label: 'Warn this many days before the CA expires', type: 'number', required: true, min: 1, max: 10950, value: 30,
-            hint: 'The warning can come earlier if a renewal needs more time.' },
+          policyFields.notice,
           { name: 'subject', advanced: true, column: 'right', label: 'Common name in the CA certificate', hint: 'Empty uses the name of the CA.' },
-          { name: 'encipherment', advanced: true, column: 'right', section: 'Issued certificates', label: 'Also allow key encipherment', type: 'checkbox', hint: 'Only old clients with RSA keys need it.' },
-          { name: 'crlValidityDays', advanced: true, column: 'right', label: 'Revocation list valid for days', type: 'number', required: true, min: 1, max: 30, value: 7,
-            hint: 'VERNIMP renews it halfway and after every revocation.' },
+          policyFields.encipherment,
+          policyFields.crl,
           ...publication(v),
-        ],
+        ]),
         onSubmit({ kind, encipherment, useCustomUrls, issuerUrl, crlUrl, ...policy }, { keyFor }) {
           if (kind === 'subordinate') {
             delete policy.environment;
@@ -274,30 +295,35 @@
 
   const definition = (rows) => html`<dl class="definition">${rows.filter(Boolean).map(([name, value]) => html`<div><dt>${name}</dt><dd>${value}</dd></div>`)}</dl>`;
 
-  function issuancePanel(ca) {
+  function issuancePanel(ca, policy) {
     const p = ca.policy, use = useOf(p), usages = p.keyUsages?.join(', ').replaceAll('_', ' ');
-    return panel(ca.retiredAt ? 'What it could issue' : 'What it may issue', definition([
+    return panel(ca.retiredAt ? 'What it could issue' : 'What it may issue', html`${definition([
       ['Use', html`${use?.label || 'Unknown'}${use && html`<small class="muted">${use.means}${p.allowKerberosLogon && ', and Kerberos and smart card sign-in through templates'}</small>`}`],
       ['Allowed names', p.allowedNamePatterns?.length ? html`${codes(p.allowedNamePatterns)}<small class="muted">No ${otherNames('or')}.</small>` : 'Every name that its certificate permits'],
       ['Longest validity', days(p.leafValidityDays)],
       ['Key usages', usages ? usages[0].toUpperCase() + usages.slice(1) : 'Unknown'],
       ['Revocation list', `Valid for ${days(p.crlValidityDays)}`],
       p.expiryNoticeDays && ['Warn before the CA expires', days(p.expiryNoticeDays)],
-    ]), { actions: !ca.retiredAt && V.templates.templateButton({ ...ca, source: 'vernimp' }, may('manage') ? 'Manage templates…' : 'View templates…') });
+    ])}${V.caPolicy?.history(policy)}`, { actions: !ca.retiredAt && html`${V.caPolicy?.button(ca)}${V.templates.templateButton({ ...ca, source: 'vernimp' }, may('manage') ? 'Manage templates…' : 'View templates…')}` });
   }
 
-  function certificatePanel(ca, renew) {
-    const p = ca.policy, root = rootCA(ca), dns = p.permittedDNSDomains?.length > 0 || p.excludedDNSDomains?.length > 0;
-    const signed = ca.activeGeneration || ca.retiredAt;
+  function certificatePanel(ca, renew, limits) {
+    const p = ca.policy, root = rootCA(ca), signed = ca.activeGeneration || ca.retiredAt;
+    // What was signed counts. What was asked for stands in until then, and if the limits can't be read.
+    const names = limits?.names || [{ certificate: { own: true }, permitted: p.permittedDNSDomains || [], excluded: p.excludedDNSDomains || [] }];
+    const own = names.find((n) => n.certificate.own), parents = names.filter((n) => !n.certificate.own);
+    const levels = limits ? limits.pathLength : p.pathLength || 0;
+    const by = (n, list) => html`${codes(list)}<small class="muted">Fixed by the certificate of the parent CA “${n.certificate.name}”.</small>`;
     return panel(signed ? 'Fixed by its certificate' : 'Goes into its certificate', html`
-      ${!root && html`<p class="muted">${signed ? 'VERNIMP asked the parent CA for these limits. The parent can have signed narrower ones.' : 'The request asks the parent CA for these limits.'}</p>`}
+      ${!root && !limits && html`<p class="muted">${signed ? 'VERNIMP asked the parent CA for these limits. The parent can have signed narrower ones.' : 'The request asks the parent CA for these limits.'}</p>`}
       ${definition([
         ['Name', p.subject],
         ['Signing key', V.ui.keyName(p.keyPolicy)],
-        ['DNS names only within', p.permittedDNSDomains?.length ? codes(p.permittedDNSDomains) : root ? 'No limit' : 'No limit requested'],
-        p.excludedDNSDomains?.length && ['DNS names never within', codes(p.excludedDNSDomains)],
-        dns && ['Not limited here', otherNames('and')],
-        ['CAs below it', p.pathLength ? `Up to ${p.pathLength} level${p.pathLength === 1 ? '' : 's'}` : 'None'],
+        ['DNS names only within', own?.permitted.length ? codes(own.permitted) : root || limits ? 'No limit' : 'No limit requested'],
+        own?.excluded.length > 0 && ['DNS names never within', codes(own.excluded)],
+        ...parents.flatMap((n) => [n.permitted.length > 0 && ['DNS names only within', by(n, n.permitted)], n.excluded.length > 0 && ['DNS names never within', by(n, n.excluded)]]),
+        names.some((n) => n.permitted.length + n.excluded.length > 0) && ['Not limited here', otherNames('and')],
+        ['CAs below it', levels ? `Up to ${levels} level${levels === 1 ? '' : 's'}` : levels === 0 ? 'None' : 'No limit'],
       ])}`, { actions: renew });
   }
 
@@ -377,7 +403,7 @@
       ? linkButton('Request machine certificate', '#certificates/sign-csr?machine=' + encodeURIComponent(ca.id))
       : 'Ask an administrator to review the machine’s CSR in the live console.';
     return panel('Machine TLS certificates', html`
-      ${blocker ? html`<p>${blocker}</p>` : html`
+      ${blocker ? html`<p>${blocker}</p>${ca.policy.ekuTemplate === 'tls_server' && html`<div class="actions">${V.caPolicy?.button(ca)}</div>`}` : html`
         <p><strong>${machineUse(ca)}.</strong> Generate the key on the machine. Manual signing and ACME use the CA defaults, even when a named template exists.</p>
         ${(ca.crlPublicationParked || !(Date.parse(ca.crlNextUpdate) > clock.now())) &&
           html`<p class="notice">Check the revocation list and its publication status below before rollout.</p>`}
@@ -416,10 +442,15 @@
         if (error.status === 401 || error.status === 403 || error.updateHold) throw error;
         return null;
       }) : null;
+      // The page stays usable without the history of the policy.
+      const policy = ca.activeGeneration || ca.retiredAt ? await api.call('caPolicy', { params: { id } }).catch((error) => {
+        if (error.status === 401 || error.status === 403 || error.updateHold) throw error;
+        return null;
+      }) : null;
       const due = !!open?.alerts?.some((a) => a.objectType === 'ca_profile' && a.objectId === ca.id && a.condition === 'issuing_ca_expiring');
-      return { ca, revocations, profiles, trust, due };
+      return { ca, revocations, profiles, trust, due, policy };
     },
-    render({ ca, revocations, profiles, trust, due }, { resume, continuation = '' } = {}) {
+    render({ ca, revocations, profiles, trust, due, policy }, { resume, continuation = '' } = {}) {
       const renew = (tone) => ca.activeGeneration && !ca.pendingGeneration && may('manage') && linkButton('Renew CA certificate', href(ca.id) + '/renew', tone);
       // Renewing leads only when it is due. Otherwise it stands beside what it renews.
       const retired = !!ca.retiredAt;
@@ -444,10 +475,10 @@
         ${retired && retiredPanel(ca)}
         ${ca.pendingGeneration && panel('Request for the parent CA', html`<p>Let the parent CA sign this request. Then upload the signed certificate here, with the parent’s chain up to the root.</p>
           <div class="actions">${V.app?.session?.activeTenantId ? V.fileButton('caCSR', 'Download CSR', { id: ca.id }) : linkButton('Download CSR', apiPath(ca.id) + '/csr')}</div>`)}
-        ${!retired && issuancePanel(ca)}
+        ${!retired && issuancePanel(ca, policy)}
         ${publicationPanel(ca)}
-        ${retired && issuancePanel(ca)}
-        ${certificatePanel(ca, !due && renew())}
+        ${retired && issuancePanel(ca, policy)}
+        ${certificatePanel(ca, !due && renew(), policy?.limits)}
         ${!retired && machineTLSPanel(ca, profiles)}
         ${(ca.activeGeneration || retired || revocations.length > 0) && revocationPanel(revocations)}`;
     },
@@ -680,6 +711,7 @@
     revokeVersion,
     machineTLSBlocker,
     machineUse,
+    uses, policyFields, effects, definition, someNameLeft, lines, days, codes, load, denied, settingsView,
     versionAction(c, version) {
       const recorded = c.revocations?.find((r) => r.versionId === version.id);
       if (recorded) return chip('error', 'Revoked');

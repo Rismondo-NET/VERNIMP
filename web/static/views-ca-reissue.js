@@ -233,7 +233,7 @@
           } },
           { id: 'result', label: 'What happens', value: (i) => i.blocker ? 1 : 0, type: 'number', words: ['possible first', 'not possible first'], cell: (i) => i.blocker
             ? html`${chip('warning', 'Not possible')}<small class="break">${i.blocker}</small>`
-            : html`${i.production ? 'Needs your approval' : 'Needs no approval'}${i.notes.map((note) => html`<small class="break">${note}</small>`)}` },
+            : html`${i.production ? 'Needs your approval' : 'Needs no approval'}${i.notes.map((note) => html`<small class="break">${note}</small>`)}${i.renewalApproval && html`<small class="break">${i.renewalApproval} <a href="${certificateHref(i)}" aria-label="Approve unattended renewal for ${i.name} again">Approve again</a></small>`}` },
         ],
       })}`, { count: r.items.length, actions });
   }
@@ -424,11 +424,9 @@
     target.onchange = key.onchange = () => follow();
     bindList();
   }
-  /** The list as it was left. A refusal can be over by now, so it is asked again. */
+  /** The choices as they were left. What they mean is asked again: a refusal can be over by now, or an approval given. */
   async function prepare(ca, caProfiles) {
-    const r = reviewed(ca);
-    if (!r) review = await ask(ca, caProfiles, { target: ca?.id || '' });
-    else if (r.refusal) review = await ask(ca, caProfiles, r);
+    review = await ask(ca, caProfiles, reviewed(ca) || { target: ca?.id || '' });
   }
   const busy = (reissue) => reissue?.state === 'running' || !!reissue?.items.some((i) => ['ordering', 'delivering'].includes(i.state));
 

@@ -1818,7 +1818,7 @@ func (s *Service) runRenewal(ctx context.Context, pass *approvalPass, certificat
 		if stop != nil {
 			return nil
 		}
-		return s.resumeAfterCAGenerationChange(ctx, cert, prev)
+		return s.resumeAfterCAChange(ctx, cert, prev)
 	}
 	if prev.State == engine.JobNeedsAttention && prev.CauseCode == causes.ClockOffset {
 		if stop != nil {
@@ -1837,7 +1837,14 @@ func (s *Service) runRenewal(ctx context.Context, pass *approvalPass, certificat
 	if err != nil {
 		return err
 	}
+	limits, err := store.CurrentIssuingCAPolicy(ctx, s.DB.SQL(), cert.CAProfileID)
+	if err != nil {
+		return err
+	}
 	next := prev.Updated.Add(spaced(renewalSpacing(policy, attempts, version.NotAfter.Sub(prev.Updated)), certificateID, attempts))
+	if limits.Revision > 1 && !limits.Created.Before(prev.Updated) {
+		next = now // the CA has said no, or not, under other limits
+	}
 	if attempts >= policy.RenewalAttempts {
 		// The job is parked, and the one alert of this certificate asks for a
 		// person. The renewal is still tried until the certificate expires.
@@ -2019,15 +2026,19 @@ func (s *Service) resumeParkedForceRenewal(ctx context.Context, c store.Certific
 	if job.Params[store.ChangeParam] != "" || job.CauseCode != causes.IssuingCAExpiring {
 		return false, nil
 	}
-	return true, s.resumeAfterCAGenerationChange(ctx, c, job)
+	return true, s.resumeAfterCAChange(ctx, c, job)
 }
 
-func (s *Service) resumeAfterCAGenerationChange(ctx context.Context, c store.Certificate, job engine.Job) error {
+func (s *Service) resumeAfterCAChange(ctx context.Context, c store.Certificate, job engine.Job) error {
 	generation, err := store.ActiveIssuingCAGeneration(ctx, s.DB.SQL(), c.CAProfileID)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil
 	}
-	if err != nil || generation.ID == job.CauseEvidence["generation"] {
+	if err != nil {
+		return err
+	}
+	policy, err := store.CurrentIssuingCAPolicy(ctx, s.DB.SQL(), c.CAProfileID)
+	if err != nil || generation.ID == job.CauseEvidence["generation"] && policy.ID == job.CauseEvidence["policy"] {
 		return err
 	}
 	return s.resumeRenewal(ctx, job)

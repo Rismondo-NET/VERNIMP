@@ -796,6 +796,8 @@
     async function sendDecision(body, reject = false) {
       const current = $('#confirm-form', root) || form;
       try {
+        // For production the server says which limits of the CA are shown here. The approval covers no others.
+        if (!reject && req.policyVersion) body = { ...body, policyVersion: req.policyVersion };
         return await api.call(reject ? 'rejectPortalRequest' : 'approvePortalRequest', { params, body });
       } catch (problem) {
         if (problem.status === 403 || problem.status === 409) {
@@ -804,6 +806,11 @@
           ]).catch(() => []);
           if (current.isConnected && request && (!request.canReview || (!reject && latest.disabled))) {
             refreshReview(latest, request);
+            return V.forms.CANCELLED;
+          }
+          if (current.isConnected && request && !reject && request.policyVersion !== req.policyVersion) {
+            refreshReview(latest, request);
+            $('#review-request-error', root).textContent = V.forms.explain(problem);
             return V.forms.CANCELLED;
           }
         }

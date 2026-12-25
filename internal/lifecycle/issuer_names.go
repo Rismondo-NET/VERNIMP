@@ -41,7 +41,7 @@ func (s *Service) checkIssuerNames(ctx context.Context, q store.Querier, ca stor
 			names, ips = fields.DNSNames, fields.IPAddresses
 		}
 		ask := func(shown string, name []string, ip []net.IP) error {
-			err := s.IssuingCA.CheckEnrollmentNames(ctx, q, ca.ID, name, ip)
+			err := s.IssuingCA.CheckEnrollmentNames(ctx, q, ca.ID, "", name, ip)
 			if errors.Is(err, issuingca.ErrCSRPolicy) {
 				refused = append(refused, shown)
 				return nil

@@ -95,7 +95,7 @@ var handlerReads = map[string][]string{
 	"Adapters":     {"Get", "Manifests"}, "DNS": {"Definitions"}, "Engine": {"Job", "Jobs", "JobsAt", "Steps"},
 	// Refused writes the audit row of a request an approval was missing for; it
 	// changes no object.
-	"Approvals": {"List", "Get", "Refused", "CheckCreate", "CheckStandingConfirmation", "StandingFor", "PlanReissue", "DeliveryAfterReissue"},
+	"Approvals": {"List", "Get", "Refused", "CheckCreate", "CheckStandingConfirmation", "StandingFor", "PlanReissue", "DeliveryAfterReissue", "PolicyVersion"},
 	// EnrollmentBlock answers why an agent cannot take a certificate request,
 	// RootCA gives the public part of the agents' root, and Trouble says what
 	// stands between a host and its work. Releases is the catalog of the agents

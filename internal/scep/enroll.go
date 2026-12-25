@@ -10,9 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math/big"
-	"net"
 	"slices"
-	"strings"
 	"time"
 
 	wire "github.com/smallstep/scep"
@@ -768,23 +766,9 @@ func (s *Server) issue(ctx context.Context, tx *sql.Tx, p Profile, row *record, 
 	if err != nil {
 		return err
 	}
-	leaf := issuingca.CSRLeaf{Request: &x509.CertificateRequest{PublicKey: public}, ValidityDays: p.ValidityDays,
-		Actor: p.actor(), RequestID: row.id, ApprovalID: grant,
-		Enrolled: &issuingca.Enrolled{RawSubject: stored.Subject, SAN: stored.SAN, Usage: p.usage()}}
-	cn := row.identity.commonName()
-	named := cn == ""
-	for _, san := range row.identity.SANs {
-		named = named || san.Value == cn || (san.Type == pki.SANDNS && strings.EqualFold(san.Value, cn))
-		switch san.Type {
-		case pki.SANDNS:
-			leaf.DNSNames = append(leaf.DNSNames, san.Value)
-		case pki.SANIP:
-			leaf.IPAddresses = append(leaf.IPAddresses, net.ParseIP(san.Value))
-		default:
-			leaf.Enrolled.OtherNames = true
-		}
-	}
-	leaf.Enrolled.OtherNames = leaf.Enrolled.OtherNames || !named
+	leaf := p.leaf(row.identity)
+	leaf.Request, leaf.Actor, leaf.RequestID, leaf.ApprovalID = &x509.CertificateRequest{PublicKey: public}, p.actor(), row.id, grant
+	leaf.Enrolled.RawSubject, leaf.Enrolled.SAN = stored.Subject, stored.SAN
 	v, err := s.ca.IssueEnrolled(ctx, tx, "scep:"+row.id, c, leaf)
 	if err != nil {
 		return err

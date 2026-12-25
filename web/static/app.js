@@ -16,6 +16,7 @@
   const TOP = ['overview', 'certificates', 'consumers', 'hosts', 'deployments', 'jobs', 'alerts', 'approvals', 'history', 'requests'];
   const SETTINGS = ['ca', 'acme', 'scep', 'dns', 'policy', 'blackouts', 'secret-stores', 'users', 'teams', 'signin', 'trust', 'backup', 'monitoring', 'notifications', 'reports', 'address', 'server', 'devices', 'updates', 'mcp', 'cleanup'];
 
+  const objectId = /^[A-Za-z0-9_.-]{1,128}$/;
   const requestId = /^(?:drq|req)_[0-9a-f]{24}$/;
   const requestedDestination = /^[a-z_]{1,32}$/;
 
@@ -117,10 +118,11 @@
         return { ...editor('settings-ca', 'settings-ca-adcs', d === 'new' ? {} : { id: d }), resume: d === 'new' ? resumeCertificate(selected).resume : '' };
       if (b === 'ca' && c === 'vernimp' && d && parts.length === 4) {
         const context = resumeCertificate(selected);
-        return d === 'new' ? { ...editor('settings-ca', 'issuing-ca-new', context), resume: context.resume }
+        const like = objectId.test(selected.get('like') || '') ? { like: selected.get('like'), use: selected.get('use') || '' } : {};
+        return d === 'new' ? { ...editor('settings-ca', 'issuing-ca-new', { ...context, ...like }), resume: context.resume }
           : { name: 'issuing-ca', params: { id: d, ...context } };
       }
-      if (b === 'ca' && c === 'vernimp' && d && parts.length === 5 && ['upload', 'renew', 'change-plan'].includes(parts[4]))
+      if (b === 'ca' && c === 'vernimp' && d && parts.length === 5 && ['upload', 'renew', 'change-plan', 'policy'].includes(parts[4]))
         return { name: 'issuing-ca-' + parts[4], params: { id: d, ...resumeCertificate(selected) } };
       if (b === 'ca' && c === 'reissue' && d && parts.length === 4)
         return V.ui.may('manage') && !api.isSample() ? { name: 'settings-ca-reissue', params: { id: d } } : { name: 'settings-ca', params: {}, redirect: '#settings/ca' };
