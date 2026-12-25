@@ -575,7 +575,7 @@
         ['State', parts.toned([tone, words])],
         ['Address', V.connections.address(p, adapter)],
         ['Identity', p.notContactedSinceRestore ? 'Not known since the restore' : p.deviceIdentity ? html`<code class="break">${p.deviceIdentity.replace(/^[a-z0-9_-]+:/, '')}</code><small>If another device answers, VERNIMP writes nothing.</small>` : 'Recorded at the first contact'],
-        ['Signs in with', html`${adapter?.sign_in?.credential || 'Stored credential'}${device && html`<small>The system is recognized by ${trust}.</small>`}`],
+        ['Signs in with', html`${adapter?.sign_in?.credential || 'Stored credential'}${V.stores.place(p)}${device && html`<small>The system is recognized by ${trust}.</small>`}`],
       ])}<div class="actions">${test}${menu}</div></div>
       ${p.statusDetail && technical('access-technical', html`<p class="break">${p.statusDetail}</p>`)}`;
   }

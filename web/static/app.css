@@ -2369,7 +2369,7 @@ dialog:not(.editor-dialog) .dialog-footer {
   overflow: hidden;
   padding: 0;
 }
-.editor-dialog :is(.editor, #form-host, .form) {
+.editor-dialog :is(.editor, #form-host, .form, .form-here) {
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -2384,7 +2384,7 @@ dialog:not(.editor-dialog) .dialog-footer {
 .editor-description {
   margin-bottom: 0;
 }
-.editor-dialog #form-host > :not(.form),
+.editor-dialog #form-host > :not(.form, .form-here),
 .editor-discard {
   margin-inline: var(--editor-inset);
 }
@@ -2767,6 +2767,10 @@ dialog:has(#root-trust) {
 .field:has(+ .field:not([hidden]) > .field-fold) {
   margin-bottom: var(--space-1);
 }
+/* A closed fold at the end is one line. The next one follows as closely as the one before it. */
+.field:has(> .field-fold:not([open])):not(:has(~ .field:not([hidden]))) {
+  margin-bottom: 0;
+}
 .field-fold > summary {
   padding-block: var(--space-1);
   cursor: pointer;
@@ -2778,6 +2782,9 @@ dialog:has(#root-trust) {
   .field-fold > summary {
     padding-block: var(--space-3);
   }
+}
+[data-test-access] {
+  margin-top: var(--space-2);
 }
 .editor-dialog input[readonly] {
   background-color: var(--surface);

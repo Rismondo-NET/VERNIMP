@@ -6842,13 +6842,16 @@ paths:
                   - type: object
                   writeOnly: true
                   description: Provider credential, as the provider's JSON object or its text form. Never returned.
+                fromStore: {$ref: '#/components/schemas/StoreChoice'}
                 allowLoopback:
                   type: boolean
               required:
               - name
               - provider
               - zones
-              - credential
+              anyOf:
+              - required: [credential]
+              - required: [fromStore]
       responses:
         '201':
           description: Success
@@ -7274,8 +7277,10 @@ paths:
                   - type: object
                   writeOnly: true
                   description: Provider credential, as the provider's JSON object or its text form. Never returned.
-              required:
-              - credential
+                fromStore: {$ref: '#/components/schemas/StoreChoice'}
+              anyOf:
+              - required: [credential]
+              - required: [fromStore]
       responses:
         '204':
           description: Success
@@ -7648,6 +7653,7 @@ paths:
                   type: string
                   writeOnly: true
                   description: 'For OPNsense supply the API key and secret as key:secret. For PacketFence supply the webservices username and password as username:password. For Palo Alto PAN-OS supply administrator:API-key:PFX-passphrase.'
+                fromStore: {$ref: '#/components/schemas/StoreChoice'}
                 allowLoopback:
                   type: boolean
                 # M5-E: declared by the selected adapter's connection schema.
@@ -7842,12 +7848,14 @@ paths:
               - required: [token]
                 properties:
                   token: {type: string, minLength: 1}
+              - required: [fromStore]
               - not:
                   required: [portChange]
               properties:
                 token:
                   type: string
                   writeOnly: true
+                fromStore: {$ref: '#/components/schemas/StoreChoice'}
                 portChange:
                   description: For an identified device only. Verify the same host, trust and device identity with the supplied token on the new management port before changing the port and credential together. All consumers keep the connection. Explicit check addresses stay the same. A new delivery can derive its check address from the updated management port.
                   type: object
@@ -7914,7 +7922,10 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [host, port, token]
+              required: [host, port]
+              anyOf:
+              - required: [token]
+              - required: [fromStore]
               properties:
                 host: {type: string}
                 port: {type: integer, minimum: 1, maximum: 65535}
@@ -7924,6 +7935,7 @@ paths:
                   items: {type: string}
                 trustedRootsPem: {type: string}
                 token: {type: string, minLength: 1, writeOnly: true}
+                fromStore: {$ref: '#/components/schemas/StoreChoice'}
                 device: {type: string, description: The device from the check. Send it with key to connect it.}
                 key: {type: string, description: SHA-256 of the public key from the check.}
                 recorded: {type: string, description: The recorded device from the check. Needed with device and key.}
@@ -9404,6 +9416,200 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Created'}
         '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/secret-stores:
+    get:
+      summary: List the secret stores of this tenant
+      description: Stores that credentials of DNS providers and connections are read from. The secret ID is never returned.
+      operationId: listSecretStores
+      x-role: admin
+      responses:
+        '200':
+          description: The stores and what uses them.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [secretStores]
+                properties:
+                  secretStores: {type: array, items: {$ref: '#/components/schemas/SecretStore'}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      summary: Add a secret store
+      description: >-
+        OpenBao or HashiCorp Vault with KV version 2 and an AppRole. VERNIMP signs in once before it saves. The address has
+        to be in the device networks of this tenant. A store that cannot be used answers 409 with a cause.
+        Recorded as secret_store.created.
+      operationId: createSecretStore
+      x-role: admin
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, address, roleId, secretId]
+              properties:
+                name: {type: string}
+                address: {type: string, description: 'https, the host and the port, such as https://bao.example.test:8200.'}
+                trustedRootsPem: {type: string, description: PEM certificates to trust. Empty trusts the CAs of the server.}
+                namespace: {type: string}
+                roleId: {type: string}
+                secretId: {type: string, writeOnly: true, description: Never returned.}
+      responses:
+        '201':
+          description: Added.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Created'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/secret-stores/{id}:
+    put:
+      summary: Change a secret store
+      description: >-
+        Replaces every field after a sign-in with the new ones. Without secretId the stored one is kept, which is refused
+        for another address. An older revision returns 409. Needs the own password or a sign-in with the directory.
+        Recorded as secret_store.changed.
+      operationId: changeSecretStore
+      x-role: admin
+      x-setup-setting: true
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision, name, address, roleId]
+              properties:
+                revision: {type: integer, description: The revision that was shown.}
+                name: {type: string}
+                address: {type: string, description: 'https, the host and the port, such as https://bao.example.test:8200.'}
+                trustedRootsPem: {type: string, description: PEM certificates to trust. Empty trusts the CAs of the server.}
+                namespace: {type: string}
+                roleId: {type: string}
+                secretId: {type: string, writeOnly: true, description: Omitted to keep the stored one.}
+                ownPassword: {type: string, writeOnly: true}
+                reauthId: {type: string}
+      responses:
+        '204': {description: Saved.}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      summary: Delete a secret store
+      description: Refused with 409 while a DNS provider or a connection uses it. Recorded as secret_store.deleted.
+      operationId: deleteSecretStore
+      x-role: admin
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+      - $ref: '#/components/parameters/CSRF'
+      responses:
+        '204': {description: Deleted.}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/secret-stores/{id}/test:
+    post:
+      summary: Test a secret store
+      description: >-
+        Signs in. With mount and path it also reads the secret and answers with the names of its fields, never with a value
+        or its length. Recorded as secret_store.tested.
+      operationId: testSecretStore
+      x-role: admin
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                mount: {type: string}
+                path: {type: string}
+      responses:
+        '200':
+          description: The names of the fields. Empty without a path.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [fields]
+                properties:
+                  fields: {type: array, items: {type: string}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/secret-stores/{id}/reauth:
+    post:
+      summary: Begin directory confirmation for a change to a secret store
+      operationId: reauthSecretStore
+      x-role: admin
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision, name, address, roleId]
+              properties:
+                revision: {type: integer}
+                name: {type: string}
+                address: {type: string, description: 'https, the host and the port, such as https://bao.example.test:8200.'}
+                trustedRootsPem: {type: string, description: PEM certificates to trust. Empty trusts the CAs of the server.}
+                namespace: {type: string}
+                roleId: {type: string}
+                secretIdReplaced: {type: boolean, description: The change has a new secret ID. The value is not sent here.}
+      responses:
+        '200':
+          description: Browser destination and confirmation identifier.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [reauthId, url]
+                properties:
+                  reauthId: {type: string}
+                  url: {type: string}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
         '404': {$ref: '#/components/responses/Error'}
         '409': {$ref: '#/components/responses/Error'}
         default: {$ref: '#/components/responses/Error'}
@@ -20720,6 +20926,9 @@ components:
       type: object
       additionalProperties: false
       properties:
+        fromStore:
+          description: Where the credential is read from. Only for administrators. Absent for a credential that was entered here.
+          allOf: [{$ref: '#/components/schemas/StoreChoice'}]
         hasHistory: {type: boolean, description: "Certificates, orders, templates or an ACME account refer to the profile. It can be retired but not deleted."}
         testCleanup:
           description: Oldest outstanding check of a finished test, for global administrators only. The test value and optional marker are public TXT values.
@@ -20767,6 +20976,9 @@ components:
       type: object
       additionalProperties: false
       properties:
+        fromStore:
+          description: Where the credential is read from. Only for administrators. Absent for a credential that was entered here.
+          allOf: [{$ref: '#/components/schemas/StoreChoice'}]
         stoppedDeliveries:
           type: array
           description: Administrator suggestions after credential rejection clears. Includes only stopped delivery jobs for current versions, oldest first. Retry them in this order, because a delivery cannot continue while a newer one of the same consumer runs. Saving or testing a credential never starts a retry.
@@ -20848,6 +21060,10 @@ components:
       type: object
       additionalProperties: false
       properties:
+        storeFields:
+          type: array
+          description: The parts of the credential that a secret store can fill. Absent when it cannot come from a store.
+          items: {type: string}
         type:
           type: string
           description: A registered adapter type, including opnsense and packetfence.
@@ -23379,6 +23595,43 @@ components:
               name: {type: string}
               reason: {type: string, enum: [expired, expires_by_start, no_version, unknown_expiry]}
               notAfter: {type: string, format: date-time, description: 'Present for expired and expires_by_start.'}
+    StoreChoice:
+      type: object
+      additionalProperties: false
+      description: >-
+        A place in a secret store that a credential is read from at every use. Give it instead of the credential. For a DNS
+        provider the credential next to it holds the fields that are no secret. Saving reads it once.
+      required: [storeId, mount, path, fields]
+      properties:
+        storeId: {type: string}
+        mount: {type: string, description: Mount of the KV version 2 engine.}
+        path: {type: string, description: Path below the mount.}
+        fields:
+          type: object
+          description: For each field of the credential the field of the secret that has it.
+          additionalProperties: {type: string}
+    SecretStore:
+      type: object
+      additionalProperties: false
+      required: [id, name, address, trustedRootsPem, namespace, roleId, revision, usedBy]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        address: {type: string}
+        trustedRootsPem: {type: string}
+        namespace: {type: string}
+        roleId: {type: string}
+        revision: {type: integer}
+        usedBy:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [kind, id, name]
+            properties:
+              kind: {type: string, enum: [dns_profile, connection_profile]}
+              id: {type: string}
+              name: {type: string}
     BlackoutBrief:
       type: object
       additionalProperties: false

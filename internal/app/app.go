@@ -54,6 +54,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
 	"github.com/Rismondo-NET/VERNIMP/internal/notify"
 	"github.com/Rismondo-NET/VERNIMP/internal/processwork"
+	"github.com/Rismondo-NET/VERNIMP/internal/secretstore"
 	"github.com/Rismondo-NET/VERNIMP/internal/serversettings"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/tenancy"
@@ -570,6 +571,13 @@ func (a *App) wireCell(ctx context.Context, opt Options, envs authz.Environments
 	svc := &lifecycle.Service{DB: db, Clock: clk, Keys: keys, Engine: eng, Issuer: issuer, Deployer: deployer, Adapters: opt.Adapters,
 		DNS: opt.DNS, Guard: guard, Audit: aud, Log: log, Environments: envs, Approvals: approvals, Resolver: resolver}
 	svc.Initializations = deployer.Initializations()
+	// A secret store is reached like the devices of the tenant.
+	svc.SecretStores = &secretstore.Reader{Keystore: keys, Guard: guard, Clock: clk,
+		Policies: func() []netguard.Policy {
+			e := svc.Environments
+			return []netguard.Policy{e.DevicePolicy(store.EnvProduction, false), e.DevicePolicy(store.EnvStaging, false), e.DevicePolicy(store.EnvLab, false)}
+		}}
+	keys.ReadStore = svc.SecretStores.Read
 	if err := svc.ConfigureIssuance(ctx, cfg.ACMEValidationResolvers, cfg.ACMEGrantWarningDays); err != nil {
 		return fmt.Errorf("read issuance settings: %w", err)
 	}

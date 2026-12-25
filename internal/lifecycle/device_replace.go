@@ -23,7 +23,6 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/remote"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
-	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
 
 // DeviceReplacement is the new device of a connection. Recorded, Address, Device
@@ -64,7 +63,7 @@ type ReplacementPlace struct {
 // address are stored in one transaction, and only for the device and key that
 // the administrator saw and named in an approval. The recorded device itself is
 // recognised by its identity: it only gets its new address, credential and key.
-func (a Acting) ReplaceDevice(ctx context.Context, id string, in DeviceReplacement, token vault.Secret) (ReplacementDevice, error) {
+func (a Acting) ReplaceDevice(ctx context.Context, id string, in DeviceReplacement, given Credential) (ReplacementDevice, error) {
 	var out ReplacementDevice
 	if err := a.allowWork(ctx, authz.Manage); err != nil {
 		return out, err
@@ -89,7 +88,7 @@ func (a Acting) ReplaceDevice(ctx context.Context, id string, in DeviceReplaceme
 	if p.DeviceIdentity == "" || m.Connection != nil || m.Capabilities.AsyncExternalActor || m.Capabilities.InProcess {
 		return out, invalid("choose a device that has already reported its identity")
 	}
-	if !validHostName(in.Host) || in.Port < 1 || in.Port > 65535 || token.IsZero() {
+	if !validHostName(in.Host) || in.Port < 1 || in.Port > 65535 || given.Typed.IsZero() && given.From == nil {
 		return out, invalid("enter the address and the API token of the new device")
 	}
 	if len(in.Pins) > maxPins {
@@ -126,6 +125,10 @@ func (a Acting) ReplaceDevice(ctx context.Context, id string, in DeviceReplaceme
 		return out, err
 	}
 
+	token, err := s.resolveConnection(ctx, adapter, given)
+	if err != nil {
+		return out, err
+	}
 	event := audit.Event{Actor: actor, Action: "connection_profile.replacement_check", ObjectType: "connection_profile", ObjectID: id,
 		Detail: map[string]any{"host": next.Host, "port": next.Port}}
 	intent := event
@@ -133,7 +136,7 @@ func (a Acting) ReplaceDevice(ctx context.Context, id string, in DeviceReplaceme
 	if err := s.Audit.Append(ctx, intent); err != nil {
 		return out, err
 	}
-	found, err := s.Deployer.ReadNewDevice(ctx, next, token)
+	found, err := s.Deployer.ReadNewDevice(ctx, next, token.value)
 	if err != nil {
 		event.Outcome = audit.OutcomeFailed
 	} else {
@@ -214,7 +217,7 @@ func (a Acting) ReplaceDevice(ctx context.Context, id string, in DeviceReplaceme
 		if err != nil {
 			return err
 		}
-		secret, err := s.Keys.Put(ctx, tx, id, keystore.PurposeDeviceToken, token)
+		secret, err := s.put(ctx, tx, id, keystore.PurposeDeviceToken, token)
 		if err != nil {
 			return err
 		}

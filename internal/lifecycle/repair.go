@@ -223,24 +223,35 @@ func (a Acting) ContinueRepair(ctx context.Context, r Repair, shown []ShownWork)
 			if out[i].Err = refused[i]; out[i].Err != nil {
 				continue
 			}
-			if _, err := tx.ExecContext(ctx, `SAVEPOINT repair_step`); err != nil {
+			var err error
+			out[i].Err, err = startOne(ctx, tx, func() (err error) {
+				out[i].Started, err = a.startShown(ctx, tx, r, x, steps[i])
 				return err
-			}
-			out[i].Started, out[i].Err = a.startShown(ctx, tx, r, x, steps[i])
-			end := `RELEASE repair_step`
-			if out[i].Err != nil {
-				if !explained(out[i].Err) {
-					return out[i].Err
-				}
-				end = `ROLLBACK TO repair_step; RELEASE repair_step`
-			}
-			if _, err := tx.ExecContext(ctx, end); err != nil {
+			})
+			if err != nil {
 				return err
 			}
 		}
 		return nil
 	})
 	return out, err
+}
+
+// startOne starts one of several jobs. refused is why it did not start, and undoes
+// only this start. Any other error ends the transaction.
+func startOne(ctx context.Context, tx *sql.Tx, start func() error) (refused, err error) {
+	if _, err := tx.ExecContext(ctx, `SAVEPOINT repair_step`); err != nil {
+		return nil, err
+	}
+	end := `RELEASE repair_step`
+	if refused = start(); refused != nil {
+		if !explained(refused) {
+			return refused, refused
+		}
+		end = `ROLLBACK TO repair_step; RELEASE repair_step`
+	}
+	_, err = tx.ExecContext(ctx, end)
+	return refused, err
 }
 
 // explained reports whether err says something about one piece of work, so that

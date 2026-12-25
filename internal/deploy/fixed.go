@@ -40,7 +40,10 @@ func (d *Deployer) fixedTarget(ctx context.Context, p store.ConnectionProfile, s
 	if err != nil {
 		return adapters.Target{}, remote.New(remote.Terminal, "invalid fixed-host credential declaration", err)
 	}
-	key, err := d.Keys.Get(ctx, d.DB.SQL(), p.AuthSecretID, p.ID, kind)
+	key, err := d.Keys.Credential(ctx, d.DB.SQL(), p.AuthSecretID, p.ID, kind)
+	if _, ok := remote.As(err); ok {
+		return adapters.Target{}, err // a secret store says itself what is wrong
+	}
 	if err != nil {
 		return adapters.Target{}, remote.Errorf(remote.Terminal, "the connection credential could not be opened from the vault")
 	}
@@ -227,6 +230,7 @@ func (d *Deployer) Inventory(ctx context.Context, id string) (adapters.Inventory
 // reading runs one read of a connection outside a job, with the pauses and the
 // refused credentials that jobs keep to.
 func (d *Deployer) reading(ctx context.Context, id string, read func(adapters.Adapter, adapters.Target) error) error {
+	ctx = remote.TrackCredentials(ctx)
 	p, err := store.GetConnectionProfile(ctx, d.DB.SQL(), id)
 	if err != nil {
 		return err

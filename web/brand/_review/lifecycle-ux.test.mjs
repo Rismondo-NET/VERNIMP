@@ -573,7 +573,7 @@ test('manual file replacement clears old consent and stale data, including an ou
 });
 
 test('CA setup separates HTTPS trust from issuer trust and handles a withheld key ID', () => {
-  const V = consoleFor('admin', ['model', 'pieces', 'views-settings']);
+  const V = consoleFor('admin', ['model', 'pieces', 'views-settings', 'views-secret-stores']);
   V.templates = { templateButton: () => '' };
   const profile = { id: 'ca', name: 'External CA', status: 'ok', eabConfigured: true, accountRegistered: true };
   const list = (eabKid) => V.views['settings-ca'].render({ caProfiles: [{ ...profile, eabKid }], entries: [] }).text;
@@ -597,7 +597,7 @@ test('CA setup separates HTTPS trust from issuer trust and handles a withheld ke
 });
 
 test('AD CS only offers confirmed Windows agents able to deliver and keeps the agents of a profile', () => {
-  const V = consoleFor('admin', ['model', 'views-settings', 'views-adcs']);
+  const V = consoleFor('admin', ['model', 'views-settings', 'views-secret-stores', 'views-adcs']);
   const base = { state: 'active', mode: 'deliver', connection_profile_id: 'p', agent_version: '1', environment: 'lab', not_after: '2027-01-01T00:00:00Z' };
   V.ui.clock.sync('2026-04-04T00:00:00Z');
   const hosts = [{}, { linux: {} }, { mode: 'inspect' }, { state: 'suspended' }, { agent_version: '' },
@@ -611,7 +611,7 @@ test('AD CS only offers confirmed Windows agents able to deliver and keeps the a
 });
 
 test('DNS credential replacement uses the provider schema and sends only the chosen fields', async () => {
-  const V = consoleFor('admin', ['model', 'views-settings']);
+  const V = consoleFor('admin', ['model', 'views-settings', 'views-secret-stores']);
   let form, call;
   V.ui.openEditor = () => ({ querySelector: () => ({ querySelector: () => null }) });
   V.ui.focusEditor = () => {};
@@ -1470,7 +1470,7 @@ test('an expired Microsoft sign-in certificate points to the right recovery step
 });
 
 test('DNS tests distinguish visibility, changed credentials and confirmed cleanup', () => {
-  const V = consoleFor('admin', ['model', 'views-settings']);
+  const V = consoleFor('admin', ['model', 'views-settings', 'views-secret-stores']);
   V.actions.context = () => null;
   V.approvals = { perform: (opts) => opts };
   const dialog = V.handlers.get('test-dns')({ dataset: { zones: 'example.test', name: 'Lab' } });

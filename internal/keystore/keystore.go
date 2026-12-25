@@ -6,6 +6,7 @@ package keystore
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -21,6 +22,8 @@ const (
 	PurposeAccountKey     = "acme-account-key"
 	PurposeDNSCredential  = "dns-credential"
 	PurposeDeviceToken    = "device-token"
+	// PurposeSecretStore is the secret ID a secret store is signed in to with.
+	PurposeSecretStore = "secret-store-sign-in"
 	// PurposeKEKCheck marks the one sealed value that exists to prove, at every
 	// start, that the key-encryption key is the one the data was sealed with.
 	PurposeKEKCheck = "kek-check"
@@ -71,7 +74,13 @@ type Keystore struct {
 	// refuses a key that the console of every tenant is served with, unless the
 	// use in ctx is allowed (package keyuse).
 	Hold func(ctx context.Context, q store.Querier, secretID string) error
+	// ReadStore reads a credential that lives in a secret store and completes
+	// what was typed beside it (package secretstore).
+	ReadStore func(ctx context.Context, q store.Querier, place store.StoreCredential, typed vault.Secret) (vault.Secret, error)
 }
+
+// ErrInStore refuses to hand out the typed part of a credential as the whole.
+var ErrInStore = errors.New("keystore: this credential is read from a secret store")
 
 // ErrHeld refuses the key of a certificate that serves the console.
 var ErrHeld = cause.With(errors.New("the console of all tenants uses this key, only a platform administrator can take it out"), cause.PlatformAdminNeeded, nil)
@@ -97,11 +106,44 @@ func (k *Keystore) Get(ctx context.Context, q store.Querier, id, objectID, purpo
 			return vault.Secret{}, err
 		}
 	}
+	if _, err := store.GetStoreCredential(ctx, q, id); err == nil {
+		return vault.Secret{}, ErrInStore
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return vault.Secret{}, fmt.Errorf("keystore: load: %w", err)
+	}
+	return k.Typed(ctx, q, id, objectID, purpose)
+}
+
+// Typed is what an administrator typed for a credential: all of it, or without
+// the fields that are read from a secret store. It calls nobody.
+func (k *Keystore) Typed(ctx context.Context, q store.Querier, id, objectID, purpose string) (vault.Secret, error) {
 	row, err := store.GetSecret(ctx, q, id)
 	if err != nil {
 		return vault.Secret{}, fmt.Errorf("keystore: load: %w", err)
 	}
 	return k.Vault.Open(objectID, purpose, row.Sealed)
+}
+
+// Credential is the credential of a DNS provider or a connection, ready for a
+// call: the typed one, or the one a secret store holds now. The second is never
+// kept, so call it where the credential is used and never in a transaction.
+func (k *Keystore) Credential(ctx context.Context, q store.Querier, id, objectID, purpose string) (vault.Secret, error) {
+	place, err := store.GetStoreCredential(ctx, q, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return k.Get(ctx, q, id, objectID, purpose)
+	}
+	if err != nil {
+		return vault.Secret{}, fmt.Errorf("keystore: load: %w", err)
+	}
+	if k.ReadStore == nil {
+		return vault.Secret{}, ErrInStore
+	}
+	typed, err := k.Typed(ctx, q, id, objectID, purpose)
+	if err != nil {
+		return vault.Secret{}, err
+	}
+	defer typed.Zero()
+	return k.ReadStore(ctx, q, place, typed)
 }
 
 // Delete removes a secret owned by the given object and purpose in the caller's transaction.
@@ -114,4 +156,38 @@ func (k *Keystore) Delete(ctx context.Context, tx *sql.Tx, id, objectID, purpose
 		return store.ErrNotFound
 	}
 	return store.DeleteSecret(ctx, tx, id)
+}
+
+// placeholder stands for a value that only a secret store knows. It is base64,
+// because some credentials have to be.
+const placeholder = "cGxhY2Vob2xkZXI="
+
+// Local is Credential without a call to a secret store: a placeholder stands for
+// every value that a store has. It describes a DNS provider or a connection
+// (its zones, its servers, its destination) and is never sent.
+func (k *Keystore) Local(ctx context.Context, q store.Querier, id, objectID, purpose string) (vault.Secret, error) {
+	place, err := store.GetStoreCredential(ctx, q, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return k.Get(ctx, q, id, objectID, purpose)
+	}
+	if err != nil {
+		return vault.Secret{}, fmt.Errorf("keystore: load: %w", err)
+	}
+	if place.Form != store.StoreFormObject {
+		return vault.SecretString(placeholder), nil
+	}
+	typed, err := k.Typed(ctx, q, id, objectID, purpose)
+	if err != nil {
+		return vault.Secret{}, err
+	}
+	defer typed.Zero()
+	whole := map[string]any{}
+	if err := json.Unmarshal(typed.Reveal(), &whole); err != nil {
+		return vault.Secret{}, errors.New("keystore: the typed part of the credential is not readable")
+	}
+	for _, f := range place.Fields {
+		whole[f.Name] = placeholder
+	}
+	b, err := json.Marshal(whole)
+	return vault.NewSecret(b), err
 }
