@@ -224,6 +224,8 @@ This applies when:
 - The host lost its own key, was reinstalled, or was removed in the console.
 - Somebody installed an older agent by hand after the agent had changed to the root of its tenant.
 
+**A Linux computer moves to another server or customer.** Run `sudo vernimp-agent release` on it, then the setup of the new server. Confirm the computer in the new console and remove it in the old one. A release deletes no data: it sets the two folders of the agent aside, under a name that ends in `.released-` and the time. It also works if the old server no longer exists. If it stops or was interrupted, the guide says what to do. The folders hold the old key: delete them when the computer is removed in the old console. What each message means and how to undo a release: [Linux: release the computer from its server](agents/README.md#linux-release-the-computer-from-its-server).
+
 If the server goes back to a version that does not know tenant roots, agents that have changed wait. They return when the server is updated again.
 
 ## Supervised tenant sessions

@@ -247,7 +247,7 @@ For many computers, **Many computers** shows the same line for a tool that runs 
 
 On a computer that already has an agent of this server, the line updates it and keeps its key and its name.
 
-If the agent trusts another root certificate than the line, the line stops before it changes anything and shows both addresses and both root SHA-256 values. If the agent belongs to this server or customer, it takes the new root by itself while it runs and has contact, at the earliest one hour after the server started. Run the line again later. To use the server of the line instead, [remove the agent completely](#linux-remove-the-agent-completely) first.
+If the agent trusts another root certificate than the line, the line stops before it changes anything and shows both addresses and both root SHA-256 values. If the agent belongs to this server or customer, it takes the new root by itself while it runs and has contact, at the earliest one hour after the server started. Run the line again later. To use the server of the line instead, [release the computer](#linux-release-the-computer-from-its-server) first, then run the line again. The line names the same way if the settings, the identity or the root of the agent are missing or cannot be read.
 
 The same root at another address is accepted only if the server there proves to have that root, so the computer must reach it.
 
@@ -264,7 +264,7 @@ The installer shows the agent address, host name and root SHA-256. Compare them 
 
 The installer creates the configuration, protected state, the agent service and an update watchdog. `/usr/local/bin/vernimp-agent` points to a root-owned executable in `/usr/local/lib/vernimp-agent`.
 
-**A host that already has an agent** takes the same command, with the current downloads. It updates the agent and keeps its key, its identity and its local scope, so there is nothing to enroll again. The installer says what comes next, for example that an administrator has to reinstate the host. It refuses to put an older version over a newer one. Only if the identity is of no more use, for example after you removed the host in the console, it asks whether to start again with a new key. `--silent` never does that by itself.
+**A host that already has an agent** takes the same command, with the current downloads. It updates the agent and keeps its key, its identity and its local scope, so there is nothing to enroll again. The installer says what comes next, for example that an administrator has to reinstate the host. It refuses to put an older version over a newer one. Only if the identity is of no more use, for example after you removed the host in the console, it asks whether to start again with a new key. `--silent` never does that by itself. If the agent belongs to another server or customer, the installer changes nothing and names the command that [releases the computer](#linux-release-the-computer-from-its-server).
 
 Then enroll a new host:
 
@@ -1017,24 +1017,65 @@ sudo vernimp-agent uninstall
 
 Type `yes` to confirm, or add `--silent` for unattended removal. An unfinished change or update blocks removal. The command removes the systemd units and installed executables.
 
-### Linux: remove the agent completely
+### Linux: release the computer from its server
 
 Do this only to connect the computer to another server or customer. An agent that only has to take a new root of its own server does that by itself.
 
-1. Run `sudo vernimp-agent uninstall` as above. If it stops, resolve what it names first. If the command no longer exists, go on only if the setup of the other server has just said that the agent was uninstalled.
-2. After it has finished, delete the key and the data of the agent:
+1. Release the computer:
 
    ```sh
-   sudo rm -rf /var/lib/vernimp-agent /etc/vernimp-agent
+   sudo vernimp-agent release
    ```
 
-   This also deletes the publisher pins in `release-keys.json`. Copy that file first if you want to keep them.
+   It shows the name, the server and the SHA-256 of the key of the agent, what moves where, and what stays. The console shows the same SHA-256 as **Key fingerprint** on the page of the computer. Type `yes` to go on. For scripts, add `--key SHA256` with that value: then nothing asks, and another agent is refused.
+2. Run the setup of the other server. The computer joins as a new one. You do not have to remove the old entry in the console first.
 
-Certificate files stay. Then run the setup of the other server. As on Windows, the old entry in the console does not have to be removed first.
+If the installed agent does not know the command yet, or is gone, extract **Agent with the settings of this server (.zip)** from the current console into a directory that only root can change, and run it there: `sudo ./vernimp-agent-linux-amd64 release`, or `sudo ./vernimp-agent-linux-arm64 release` on ARM64.
+
+A release removes the service and the program, as `uninstall` does. It deletes no data. It renames two folders, both with the UTC time of the release:
+
+| Folder | Holds | New name |
+| --- | --- | --- |
+| `/etc/vernimp-agent` | Settings, what the agent may do here, publisher pins, root certificate | `/etc/vernimp-agent.released-…` |
+| `/var/lib/vernimp-agent` | Key, identity, journal, records of deliveries and updates | `/var/lib/vernimp-agent.released-…` |
+
+Delivered certificates stay where they are, and so do the services that use them. The new agent gets nothing of the old one, and no publisher pins either. Do not copy `release-keys.json` alone from the old folder: the record of later key changes is in the other folder, and without it an old publisher key counts again. If the new server needs pins, use the current ones of your publisher.
+
+Reports that the old server does not have yet do not stop a release, also if that server no longer exists. They are kept in the folder, and the command names them. These stop it. Unless the table says otherwise, nothing has changed then:
+
+| It says | What to do |
+| --- | --- |
+| Unfinished agent work (`files-pending.json`) | A delivery changed files and is neither finished nor taken back. Run `sudo vernimp-agent recover-files`, then release again. |
+| The agent service is still running | A process of the agent runs outside its service. Stop it or restart the computer. |
+| A mount point | A folder of the agent, or something in it, is a file system of its own, so it cannot be renamed. Move its files into a normal folder of the same name. |
+| An update is in progress | Wait until it has ended, at most a few minutes, and run it again. |
+| `/usr/local/bin/vernimp-agent` does not point to the installed agent | This command is not from the setup. The service and its programs are removed already, the data is still in place. Move the command away and run release again. |
+| The agent changed meanwhile | The folders, the settings or the root certificate are not the ones that it showed. Run it again and read what it shows now. |
+| The new name exists already | Two releases in the same second. Run it again. |
+
+**If a release is interrupted,** run it again, with the program of the ZIP if the command is gone. What happens until then depends on how far it came:
+
+- **Both folders are still in place.** The service and the program can be gone already. The setup of the same server brings the agent back with its key. The setup of another server stops and names `release`.
+- **Only `/etc/vernimp-agent` is renamed.** Every setup, `status` and `uninstall` stop and name `release`. The second folder then gets a later time than the first.
+- **Both are renamed.** The release is finished. `release` says that there is no agent, and any setup can run.
+
+**To undo a release:**
+
+1. If the computer has another agent by now, release that one too.
+2. Move both folders back, the one in `/var/lib` first. Use the time in your own names:
+
+   ```sh
+   sudo mv -T /var/lib/vernimp-agent.released-TIME /var/lib/vernimp-agent
+   sudo mv -T /etc/vernimp-agent.released-TIME /etc/vernimp-agent
+   ```
+
+3. Run the setup of the old server. The agent goes on with its key and what it was allowed to do. If the computer was removed in that console in the meantime, the setup asks whether to start again with a new key.
+
+Only root can read the two folders. They hold a private key that the old server accepts until you remove the computer there. Delete them when it is removed in the console of the old server and you do not want to undo the release.
 
 ### What stays
 
-On both platforms, removal keeps the host identity, the journal and every certificate the agent delivered. On Linux, `/etc/vernimp-agent` and `/var/lib/vernimp-agent` also stay. Your services keep running with their current certificates, and a later setup picks the identity up again. Keep these directories protected, because they contain private key material.
+On both platforms, uninstalling keeps the host identity, the journal and every certificate the agent delivered. On Linux, `/etc/vernimp-agent` and `/var/lib/vernimp-agent` also stay. Your services keep running with their current certificates, and a later setup picks the identity up again. Keep these directories protected, because they contain private key material.
 
 To retire a host permanently, also open the computer in the console, choose **Remove the agent…** in the menu of **The agent on this computer** and type the host name. This revokes the agent's identity. The host then stays under **Agents → Removed computers** until an administrator chooses **Delete permanently…** there. To connect the same computer again, run the setup. It finds that the server does not accept the key any more. On Windows choose **Connect again**. On Linux, type `yes`; the setup keeps the previous state aside and starts with a new key.
 

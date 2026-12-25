@@ -71,10 +71,12 @@ type linuxHost struct {
 	directory func(path string, private, create bool) error
 	image     func() ([]byte, error)
 	hostname  func() (string, error)
+	mounts    func() ([]byte, error)
 }
 
 var linuxSystemHost = linuxHost{paths: linuxSystemPaths, manage: linuxSystemd, directory: linuxDirectory, hostname: os.Hostname,
-	image: func() ([]byte, error) { return linuxReadLimited("/proc/self/exe", agentrelease.MaxBinary) }}
+	mounts: func() ([]byte, error) { return os.ReadFile("/proc/self/mountinfo") },
+	image:  func() ([]byte, error) { return linuxReadLimited("/proc/self/exe", agentrelease.MaxBinary) }}
 
 func linuxReadLimited(path string, limit int64) ([]byte, error) {
 	f, err := os.Open(path)
@@ -177,6 +179,9 @@ func (h linuxHost) install(ctx context.Context, c clock.Clock, version string, o
 	if err != nil {
 		return err
 	}
+	if h.halfReleased() != nil {
+		return errors.New("a release of this computer did not come to its end. Nothing was changed. " + linuxReleaseStep(o.silent))
+	}
 	if old != nil && o.hostname == "" {
 		o.hostname = old.Hostname
 	}
@@ -197,7 +202,7 @@ func (h linuxHost) install(ctx context.Context, c clock.Clock, version string, o
 	}
 	config.InstalledDigest, config.InstalledVersion = linuxDigest(image), version
 	if found && old == nil && o.silent {
-		return errors.New("This agent cannot go on with its identity: its configuration is missing or cannot be read (" + h.paths.config + "). Nothing was changed. To start again with a new key, " + linuxByHand)
+		return errors.New("This agent cannot go on with its identity: its configuration is missing or cannot be read (" + h.paths.config + "). Nothing was changed. " + linuxReleaseStep(o.silent))
 	}
 	again := "" // why the agent cannot go on, for the question before a new key
 	if old != nil {
@@ -206,9 +211,9 @@ func (h linuxHost) install(ctx context.Context, c clock.Clock, version string, o
 		case err != nil:
 			return err
 		case otherRoot:
-			return errors.New(linuxOtherRoot + " Nothing was changed.\n" + other + h.advice())
+			return errors.New(linuxOtherRoot + " Nothing was changed.\n" + other + h.advice(o.silent))
 		case other != "" && o.silent:
-			return errors.New("This agent cannot go on with its identity: " + other + ". Nothing was changed. To start again with a new key, " + linuxByHand)
+			return errors.New("This agent cannot go on with its identity: " + other + ". Nothing was changed. " + linuxReleaseStep(o.silent))
 		case other != "":
 			again = "This agent cannot go on with its identity: " + other + "."
 		}
@@ -395,7 +400,7 @@ func linuxPrintJSON(out io.Writer, value any) error {
 	return enc.Encode(value)
 }
 
-func linuxAllow(ctx context.Context, c clock.Clock, args []string, out io.Writer) error {
+func (h linuxHost) allow(ctx context.Context, c clock.Clock, args []string, out io.Writer) error {
 	flags := linuxFlags("allow")
 	path := flags.String("path", "", "certificate directory")
 	name := flags.String("unit", "", "systemd unit")
@@ -451,7 +456,7 @@ func linuxAllow(ctx context.Context, c clock.Clock, args []string, out io.Writer
 		}
 		if !*remove {
 			var err error
-			containers := linuxContainers{clock: c, state: linuxState, show: linuxUnitShow, run: linuxCommand}
+			containers := linuxContainers{clock: c, state: h.paths.state, show: linuxUnitShow, run: linuxCommand}
 			if serviceUnit, err = containers.allow(ctx, *name, *quadlet != ""); err != nil {
 				return err
 			}
@@ -482,12 +487,15 @@ func linuxAllow(ctx context.Context, c clock.Clock, args []string, out io.Writer
 	if *path != "" && !linuxbinding.Path(*path) || *name != "" && !linuxbinding.Unit(*name) || *digest != "" && !agentrelease.ValidSHA256(*digest) {
 		return errors.New("invalid allowlist entry")
 	}
-	unlock, err := linuxAdminLock(ctx, c, filepath.Join(linuxConfigDir, "admin.lock"))
+	if !*remove && linuxAsideName.MatchString(*path) {
+		return errors.New("this directory holds an agent that was set aside. No agent may use it")
+	}
+	unlock, err := linuxAdminLock(ctx, c, filepath.Join(h.paths.configDir, "admin.lock"))
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	config, err := linuxConfigLoad()
+	config, err := h.load()
 	if err != nil {
 		return err
 	}
@@ -565,32 +573,32 @@ func linuxAllow(ctx context.Context, c clock.Clock, args []string, out io.Writer
 	if err := config.validate(); err != nil {
 		return err
 	}
-	if _, err := os.Lstat(filepath.Join(linuxState, "update-ready")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(filepath.Join(h.paths.state, "update-ready")); !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("update in progress. Retry after %s", c.Now().Add(30*time.Second).UTC().Format(time.RFC3339))
 	}
-	if err := linuxDirectory(filepath.Dir(linuxScopeDropIn), false, true); err != nil {
+	if err := h.directory(filepath.Dir(h.paths.scopeDropIn), false, true); err != nil {
 		return err
 	}
-	if err := linuxSystemd(ctx, "stop", linuxWatchdogPath, linuxServiceName); err != nil {
+	if err := h.manage(ctx, "stop", linuxWatchdogPath, linuxServiceName); err != nil {
 		return err
 	}
-	if _, err := os.Lstat(filepath.Join(linuxState, "update-ready")); !errors.Is(err, os.ErrNotExist) {
-		startErr := linuxSystemd(ctx, "start", linuxWatchdogPath, linuxServiceName)
+	if _, err := os.Lstat(filepath.Join(h.paths.state, "update-ready")); !errors.Is(err, os.ErrNotExist) {
+		startErr := h.manage(ctx, "start", linuxWatchdogPath, linuxServiceName)
 		return errors.Join(fmt.Errorf("update in progress. Retry after %s", c.Now().Add(30*time.Second).UTC().Format(time.RFC3339)), startErr)
 	}
-	if err := linuxAtomic(linuxScopeDropIn, []byte(linuxScopeUnit(config)), 0644); err != nil {
+	if err := linuxAtomic(h.paths.scopeDropIn, []byte(linuxScopeUnit(config)), 0644); err != nil {
 		return err
 	}
-	if err := linuxWriteJSON(linuxConfigPath, config); err != nil {
+	if err := linuxWriteJSON(h.paths.config, config); err != nil {
 		return err
 	}
-	if err := appendTaskOutcome(linuxState, c.Now(), "allowlist", map[bool]string{true: "removed", false: "added"}[*remove]+" "+entry); err != nil {
+	if err := appendTaskOutcome(h.paths.state, c.Now(), "allowlist", map[bool]string{true: "removed", false: "added"}[*remove]+" "+entry); err != nil {
 		return err
 	}
-	if err := linuxSystemd(ctx, "daemon-reload"); err != nil {
+	if err := h.manage(ctx, "daemon-reload"); err != nil {
 		return err
 	}
-	if err := linuxSystemd(ctx, "start", linuxWatchdogPath, linuxServiceName); err != nil {
+	if err := h.manage(ctx, "start", linuxWatchdogPath, linuxServiceName); err != nil {
 		return err
 	}
 	return linuxPrintJSON(out, config.advertise(runtime.GOARCH))
@@ -710,7 +718,7 @@ func linuxRecoverFiles(ctx context.Context, c clock.Clock, out io.Writer) error 
 		return err
 	}
 	defer unlock()
-	config, err := linuxConfigLoad()
+	config, err := linuxSystemHost.load()
 	if err != nil {
 		return err
 	}

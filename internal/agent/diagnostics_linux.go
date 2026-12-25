@@ -21,7 +21,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Read only the protected state directory checked by linuxConfigLoad. Do not
+// Read only the protected state directory checked by linuxHost.load. Do not
 // sweep it, take the service lock, create a cache key or reconcile a change.
 func linuxDiagnosticIndex(state string) (objects, receipts []string, partial, quarantined bool, err error) {
 	fd, err := unix.Open(state, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)

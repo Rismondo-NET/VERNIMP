@@ -334,6 +334,10 @@ func linuxRemove(path string) error {
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	return linuxSyncParent(path)
+}
+
+func linuxSyncParent(path string) error {
 	dir, err := os.Open(filepath.Dir(path))
 	if err != nil {
 		return err

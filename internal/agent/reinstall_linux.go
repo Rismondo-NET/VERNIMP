@@ -42,35 +42,25 @@ const linuxByHand = "download \"Agent with the settings of this server\" in the 
 // another server or customer, or the new one of the agent's own.
 const linuxOtherRoot = "The agent on this computer trusts another root certificate than this setup."
 
-// advice says what to do about another root. It prints no command that deletes:
-// what is true now can be wrong when somebody runs it. Without the program
-// nothing checks for open work, so that is said here.
-func (h linuxHost) advice() string {
-	advice := "The agent was uninstalled. Only an agent that runs can take a new root, so what is left of it cannot be used with the server of this setup.\n"
-	if !linuxMissing(h.paths.cli) {
-		advice = "If the agent belongs to the server or customer of this setup, it takes the new root by itself while it runs and has contact. " +
-			"Check with systemctl status " + linuxServiceName + " that it runs, and under Agents in the console that this computer has contact. Run the setup again later.\n"
-	} else if why := h.open(); why != "" {
-		return "The program of the agent is missing, but the agent was not uninstalled. " + why + " Do not delete its files. Then run this setup again."
+// linuxReleaseStep names what to run next. The line of the console deletes its
+// program at the end, so it cannot name that one.
+func linuxReleaseStep(silent bool) string {
+	path := ""
+	if !silent {
+		path = linuxSelf()
 	}
-	return advice + "To use the server of this setup, this computer first has to be released from the other server. " +
-		"The agent guide (docs/agents/README.md) says how under \"Linux: remove the agent completely\""
+	return "To release this computer from the agent that is here, " + linuxRunRelease(path) + "\nIt shows what is here and asks first. It sets the agent aside and deletes none of its data. Then run this setup again."
 }
 
-// open says what a missing program left behind that must not be deleted.
-func (h linuxHost) open() string {
-	lock := filepath.Join(h.paths.state, "service.lock")
-	if !linuxMissing(lock) {
-		unlock, err := linuxTryLock(lock)
-		if err != nil {
-			return "It still runs: stop its process or restart this computer."
-		}
-		unlock()
+// advice says what to do about another root. Only an agent that runs can take a
+// new one, so there is nothing to wait for without its program.
+func (h linuxHost) advice(silent bool) string {
+	if linuxMissing(h.paths.cli) {
+		return "The program of the agent is not installed any more, so the agent cannot take a new root. " + linuxReleaseStep(silent)
 	}
-	if h.registered() || h.inFlight() != nil {
-		return "Its units or unfinished work are still here: run the setup of its own server to install it again, so that it can finish."
-	}
-	return ""
+	return "If the agent belongs to the server or customer of this setup, it takes the new root by itself while it runs and has contact. " +
+		"Check with systemctl status " + linuxServiceName + " that it runs, and under Agents in the console that this computer has contact. Run the setup again later.\n" +
+		"To use the server of this setup instead, this computer first has to be released from the other server. " + linuxReleaseStep(silent)
 }
 
 // seen is what the questions of a setup are about: the identity of the agent, its
@@ -134,7 +124,7 @@ func (h linuxHost) otherServer(ctx context.Context, c clock.Clock, config linuxC
 func (h linuxHost) replace(ctx context.Context, c clock.Clock, config linuxConfig, old *linuxConfig, again string, rootPEM, image []byte, silent bool, in *bufio.Reader, out io.Writer) (enrolled bool, err error) {
 	registered := h.registered()
 	if registered {
-		if h.manage(ctx, "stop", linuxWatchdogPath, linuxWatchdogName, linuxServiceName) != nil {
+		if h.control(ctx, "stop", linuxWatchdogPath, linuxWatchdogName, linuxServiceName) != nil {
 			return false, errors.New("could not stop the agent. Nothing was changed")
 		}
 	}
@@ -159,7 +149,7 @@ func (h linuxHost) replace(ctx context.Context, c clock.Clock, config linuxConfi
 	}
 	switch {
 	case err != nil && registered:
-		err = errors.Join(err, h.manage(ctx, "start", linuxWatchdogPath, linuxServiceName))
+		err = errors.Join(err, h.control(ctx, "start", linuxWatchdogPath, linuxServiceName))
 	case err == nil && !linuxMissing(filepath.Join(h.paths.state, "identity.json")):
 		err = h.manage(ctx, "start", linuxServiceName)
 	}
@@ -177,7 +167,8 @@ func (h linuxHost) settle(ctx context.Context, c clock.Clock, config linuxConfig
 	defer unlock()
 	why := "its configuration is missing or cannot be read"
 	if old != nil {
-		if !linuxMissing(filepath.Join(p.state, "update-ready")) {
+		// After a release was undone, nothing is left that could run it.
+		if h.registered() && !linuxMissing(filepath.Join(p.state, "update-ready")) {
 			return false, "", errors.New("an update of this agent is running. Wait a few minutes and run the setup again. Nothing was changed")
 		}
 		if why = again; why != "" {
@@ -189,7 +180,7 @@ func (h linuxHost) settle(ctx context.Context, c clock.Clock, config linuxConfig
 		// The setup replaces an update that did not come to its end.
 		u := linuxUpdater{state: p.state}
 		plan, _ := u.load()
-		return enrolled, "", u.clean(plan)
+		return enrolled, "", errors.Join(linuxRemove(u.path("update-ready")), u.clean(plan))
 	}
 	if old != nil {
 		tx, err := linuxReadTransaction(filepath.Join(p.state, "files-pending.json"))

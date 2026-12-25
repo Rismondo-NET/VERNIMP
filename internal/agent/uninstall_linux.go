@@ -1,8 +1,7 @@
 package agent
 
 import (
-	"bufio"
-	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -21,10 +20,12 @@ var errLinuxUninstallUsage = errors.New("usage: vernimp-agent uninstall [--silen
 // watchdog to commit or roll back. Uninstall leaves both to their owners.
 var linuxInFlight = []string{"files-pending.json", "update-ready", "update-plan.json", "update-ack"}
 
+const linuxUnfinished = "unfinished agent work (%s). Let the agent finish, or use vernimp-agent recover-files for an interrupted file change, then run %s again. Nothing was removed"
+
 func (h linuxHost) inFlight() error {
 	for _, name := range linuxInFlight {
 		if _, err := os.Lstat(filepath.Join(h.paths.state, name)); !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("unfinished agent work (%s). Let the agent finish, or use vernimp-agent recover-files for an interrupted file change, then run uninstall again. Nothing was removed", name)
+			return fmt.Errorf(linuxUnfinished, name, "uninstall")
 		}
 	}
 	return nil
@@ -33,6 +34,16 @@ func (h linuxHost) inFlight() error {
 // registered reports units of the agent, which systemd then knows.
 func (h linuxHost) registered() bool {
 	return slices.ContainsFunc(h.paths.units(), func(unit string) bool { return !linuxMissing(unit) })
+}
+
+// control runs systemctl for those of the units that are here. An interruption
+// can leave some, and systemctl refuses a name that it does not know.
+func (h linuxHost) control(ctx context.Context, verb string, names ...string) error {
+	names = slices.DeleteFunc(names, func(name string) bool { return linuxMissing(filepath.Join(h.paths.unitDir, name)) })
+	if len(names) == 0 {
+		return nil
+	}
+	return h.manage(ctx, append([]string{verb}, names...)...)
 }
 
 // uninstall detaches the agent from systemd and removes the executables
@@ -49,17 +60,14 @@ func (h linuxHost) uninstall(ctx context.Context, c clock.Clock, args []string, 
 	for _, dir := range []string{p.state, p.configDir} {
 		if err := h.directory(dir, true, false); err != nil {
 			if errors.Is(err, os.ErrNotExist) {
-				return errors.New("no agent installation found")
+				return cmp.Or(h.halfReleased(), errors.New("no agent installation found"))
 			}
 			return err
 		}
 	}
 	if !*silent {
 		_, _ = fmt.Fprintf(out, "This stops and disables the agent and removes its units and executables.\nKept: %s (identity, journal, receipts), %s (configuration, local grants, pinned root) and all delivered certificate files.\n", p.state, p.configDir)
-		_, _ = fmt.Fprint(out, "Type yes to uninstall: ")
-		line, err := bufio.NewReaderSize(input, 64).ReadSlice('\n')
-		_, _ = fmt.Fprintln(out)
-		if err != nil && !errors.Is(err, io.EOF) || string(bytes.TrimSpace(line)) != "yes" {
+		if !linuxYes(input, out, "Type yes to uninstall: ") {
 			return errors.New("uninstall cancelled. Nothing was changed")
 		}
 	}
@@ -68,36 +76,47 @@ func (h linuxHost) uninstall(ctx context.Context, c clock.Clock, args []string, 
 		return err
 	}
 	defer unlock()
-	if err := h.inFlight(); err != nil {
+	err = h.detach(ctx, linuxRequestCodePath(p.state), h.inFlight, func(err error) error {
+		return errors.Join(err, appendTaskOutcome(p.state, c.Now(), "uninstall", "detached"))
+	})
+	if err != nil {
 		return err
 	}
-	registered := h.registered()
-	restart := func(cause error) error {
-		if !registered {
-			return cause
-		}
-		return errors.Join(cause, h.manage(ctx, "start", linuxWatchdogPath, linuxServiceName))
+	_, err = fmt.Fprintf(out, "Uninstalled the agent. Kept %s and %s, and all delivered certificate files. The console still lists this computer: revoke its identity under Agents unless you reinstall. The setup brings the agent back with the same key and identity.\n", p.state, p.configDir)
+	return err
+}
+
+// detach stops the agent and removes its units and programs. check says whether
+// that may be, before the stop and again after it. transient is a file to delete
+// with the units, "" for none. then ends the work while the
+// agent still cannot start, and gets what could not be removed. The caller
+// holds the administration lock.
+func (h linuxHost) detach(ctx context.Context, transient string, check func() error, then func(error) error) error {
+	p := h.paths
+	if err := check(); err != nil {
+		return err
 	}
-	if registered {
-		if err := h.manage(ctx, "stop", linuxWatchdogPath, linuxWatchdogName, linuxServiceName); err != nil {
-			return errors.New("could not stop the agent. Nothing was removed")
-		}
+	restart := func(cause error) error {
+		return errors.Join(cause, h.control(ctx, "start", linuxWatchdogPath, linuxServiceName))
+	}
+	if err := h.control(ctx, "stop", linuxWatchdogPath, linuxWatchdogName, linuxServiceName); err != nil {
+		return errors.New("could not stop the agent. Nothing was removed")
 	}
 	// The service holds its lock for as long as it runs. Holding it here
 	// proves no agent process can start a file change or update meanwhile.
-	serviceUnlock, err := linuxTryLock(filepath.Join(p.state, "service.lock"))
-	if err != nil {
-		return restart(errors.New("the agent service is still running. Nothing was removed"))
+	if !linuxMissing(p.state) {
+		serviceUnlock, err := linuxTryLock(filepath.Join(p.state, "service.lock"))
+		if err != nil {
+			return restart(errors.New("the agent service is still running. Nothing was removed"))
+		}
+		defer serviceUnlock()
 	}
-	defer serviceUnlock()
 	// Stopping can leave work that the service must settle on its next start.
-	if err := h.inFlight(); err != nil {
+	if err := check(); err != nil {
 		return restart(err)
 	}
-	if registered {
-		if err := h.manage(ctx, "disable", linuxServiceName, linuxWatchdogPath); err != nil {
-			return restart(errors.New("could not disable the agent. Nothing was removed"))
-		}
+	if err := h.control(ctx, "disable", linuxServiceName, linuxWatchdogPath); err != nil {
+		return restart(errors.New("could not disable the agent. Nothing was removed"))
 	}
 	var errs []error
 	removed := false
@@ -120,7 +139,7 @@ func (h linuxHost) uninstall(ctx context.Context, c clock.Clock, args []string, 
 		remove(unit)
 	}
 	// A service that was killed can leave its transient request code behind.
-	if err := linuxRemove(linuxRequestCodePath(p.state)); err != nil {
+	if transient != "" && linuxRemove(transient) != nil {
 		errs = append(errs, errors.New("could not remove the transient request code"))
 	}
 	remove(p.scopeDropIn)
@@ -140,10 +159,5 @@ func (h linuxHost) uninstall(ctx context.Context, c clock.Clock, args []string, 
 			errs = append(errs, errors.New("systemd did not reload. Run systemctl daemon-reload"))
 		}
 	}
-	errs = append(errs, appendTaskOutcome(p.state, c.Now(), "uninstall", "detached"))
-	if err := errors.Join(errs...); err != nil {
-		return err
-	}
-	_, err = fmt.Fprintf(out, "Uninstalled the agent. Kept %s and %s, and all delivered certificate files. The console still lists this computer: revoke its identity under Agents unless you reinstall. The setup brings the agent back with the same key and identity.\n", p.state, p.configDir)
-	return err
+	return then(errors.Join(errs...))
 }
