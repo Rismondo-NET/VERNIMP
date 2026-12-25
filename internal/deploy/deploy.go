@@ -2148,7 +2148,7 @@ func (d *Deployer) Retrying(ctx context.Context, tx *sql.Tx, job engine.Job) ([]
 			}
 		}
 		if err := checkNewerPlaces(ctx, tx, dep, places); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w, so this delivery can no longer be retried", err)
 		}
 	}
 	if openApply || job.CauseCode == causes.ServiceApplyUnknown {

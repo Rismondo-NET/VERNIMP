@@ -127,7 +127,7 @@ func splitKeyProblems(ctx context.Context, tx *sql.Tx, plan store.SplitSecretPla
 		if rows.Scan(&id, &certificate, &object, &purpose, &name) != nil {
 			return nil, nil, false
 		}
-		secret, err := keys.Get(ctx, tx, id, object, purpose)
+		secret, err := keys.Typed(ctx, tx, id, object, purpose) // calls no secret store
 		secret.Zero()
 		if (err != nil || plan != nil && plan[id] == store.SplitSecretUnknown) && !named[id] {
 			if certificate != "" { // the key of an order that did not lead to a version

@@ -382,7 +382,7 @@ func TestSupersedeRollbackPreservesTheNewerParkedPlan(t *testing.T) {
 	exact := c.must(409, "POST", oldDetail+"/rollback", nil)
 	byBinding := c.must(409, "POST", consumer+"/rollback", map[string]string{"bindingId": w.binding})
 	for _, refusal := range []map[string]any{exact, byBinding} {
-		if !strings.Contains(refusal["error"].(string), newer.ID) {
+		if text := refusal["error"].(string); !strings.Contains(text, newer.ID) || !strings.Contains(text, "can be rolled back") {
 			t.Fatalf("rollback does not name the newer delivery: %v", refusal)
 		}
 	}
@@ -440,6 +440,9 @@ func TestSupersedeRetryPreservesTheNewerParkedPlan(t *testing.T) {
 		refusal := c.must(409, "POST", request.path, request.body)
 		if !strings.Contains(refusal["error"].(string), later.ID) {
 			t.Fatalf("retry does not name the newer delivery: %v", refusal)
+		}
+		if text := refusal["error"].(string); !strings.Contains(text, "can no longer be retried") || strings.Contains(text, "rolled back") {
+			t.Fatalf("retry is refused with the advice of another action: %v", refusal)
 		}
 	}
 	if len(w.worker.Trace) != trace {

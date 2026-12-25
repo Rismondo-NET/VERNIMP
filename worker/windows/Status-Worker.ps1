@@ -19,14 +19,16 @@ try {
     Write-Host ('Agent version (installed files): ' + (Get-WorkerAgentVersion $directory))
     if ([IO.File]::Exists((Join-Path $directory 'upgrade.pending'))) { Write-Host 'An upgrade was left unfinished. The worker undoes it at its next start; rerun the installer to upgrade.' }
     if ([IO.File]::Exists((Join-Path $directory 'task.suspended'))) { Write-Host 'An upgrade did not finish and left the worker task disabled, so the worker does not start. Run the installer again.' }
-    $readOnly = Read-WorkerMode $directory
-    $mode = if ($readOnly) { 'read-only (inventory and read_binding; imports and bindings are refused)' } else { 'delivery enabled' }
+    # mode.json belongs to the scheduled task. An agent that runs as a service follows VERNIMP.
+    $readOnly = !$serviceInstalled -and (Read-WorkerMode $directory)
+    $mode = if ($serviceInstalled) { 'set in VERNIMP, on the page of this computer. VERNIMP-Setup.exe shows whether delivery is stopped here' }
+    elseif ($readOnly) { 'read-only (inventory and read_binding; imports and bindings are refused)' } else { 'delivery enabled' }
     Write-Host ('Local mode: ' + $mode)
     Write-Host ('Certificate requests to AD CS: ' + $(switch (Get-WorkerEnrollmentPermission $directory) {
         'on' { 'allowed on this computer' }
         'file' { 'limited to the pairs in adcs-operations.json' }
         'invalid' { 'refused, because adcs-operations.json cannot be used' }
-        default { 'not allowed. Install-Worker.ps1 -AllowCertificateRequests or the agent setup allows them' }
+        default { if ($serviceInstalled) { 'not allowed. VERNIMP-Setup.exe allows them' } else { 'not allowed. Install-Worker.ps1 -AllowCertificateRequests or the agent setup allows them' } }
     }))
     # The task runs as SYSTEM: report what SYSTEM sees, not this administrator's own user hive.
     $logging = Get-WorkerSystemLoggingPolicy

@@ -179,7 +179,10 @@ func CheckRollbackOwnership(ctx context.Context, q store.Querier, dep store.Depl
 			return fmt.Errorf("binding %s was removed or paired again since this delivery started", p.BindingID)
 		}
 	}
-	return checkNewerPlaces(ctx, q, dep, places)
+	if err := checkNewerPlaces(ctx, q, dep, places); err != nil {
+		return fmt.Errorf("%w; only the newest change of a place can be rolled back", err)
+	}
+	return nil
 }
 
 func checkNewerPlaces(ctx context.Context, q store.Querier, dep store.Deployment, places []store.DeploymentBinding) error {
@@ -189,7 +192,7 @@ func checkNewerPlaces(ctx context.Context, q store.Querier, dep store.Deployment
 			return err
 		}
 		if id != "" {
-			return fmt.Errorf("newer delivery %s has a plan or write for binding %s; resolve that delivery first", id, p.BindingID)
+			return fmt.Errorf("newer delivery %s changed or still plans to change binding %s", id, p.BindingID)
 		}
 	}
 	return nil
