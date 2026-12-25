@@ -1,13 +1,14 @@
 (() => {
   'use strict';
   const V = window.Vernimp;
-  const { register, plain, holds } = V.causes;
+  const { register, plain, holds, releaseCommand } = V.causes;
   const hostHref = (c) => (c.evidence?.hostId ? `#hosts/${c.evidence.hostId}` : '#hosts');
-  const RELEASE_HOLD = 'The computer holds this address and port. Check netsh http show sslcert and the IIS bindings there, release the hold with Clear-WorkerHold.ps1, then retry.';
+  const RELEASE_HOLD = 'The computer holds this address and port. Check the certificate registrations and the IIS bindings there. Then release the hold and retry.';
+  const RELEASE_COMMANDS = [{ title: 'Show the certificate registrations', text: 'netsh http show sslcert' }, releaseCommand('Release the hold')];
   /** A step of a worker's write: while the host holds the place, a retry is refused there until it is released. */
   const workerStep = (icon, short, text, heldText = RELEASE_HOLD) => ({
     icon, short,
-    step: (c, ctx) => ({ text: holds(c) ? heldText : text, want: ctx.retry ? 'retry' : '' }),
+    step: (c, ctx) => ({ text: holds(c) ? heldText : text, commands: holds(c) ? RELEASE_COMMANDS : [], want: ctx.retry ? 'retry' : '' }),
   });
 
   register({

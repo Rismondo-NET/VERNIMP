@@ -57,7 +57,7 @@ func TestNetworkPolicyServerWaitsForAPerson(t *testing.T) {
 	said := Sentence(Cause{Code: "binding_nps_held", Evidence: map[string]any{"hostDetail": "Büro =a & Gast"}}, false)
 	// The open change can be the one of this very policy, so no other delivery is named.
 	if !strings.HasPrefix(said, "A change of the network policy “Büro =a & Gast” on this computer is not settled.") ||
-		!strings.Contains(said, "Status-Worker.ps1") || !strings.Contains(said, "Clear-WorkerHold.ps1 -ServiceChange") || strings.Contains(said, "delivery") {
+		!strings.Contains(said, HostScript("Status-Worker")) || !strings.Contains(said, HostScript("Clear-WorkerHold", "-ServiceChange")) || strings.Contains(said, "delivery") {
 		t.Error(said)
 	}
 	said = Sentence(Cause{Code: NetworkPolicyServerReplaced, Evidence: map[string]any{"restore": true}}, false)

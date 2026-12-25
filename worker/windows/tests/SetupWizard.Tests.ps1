@@ -1142,7 +1142,7 @@ try {
     }
 
     It 'removes an agent by hand only when nothing is open or somebody insists, and never an installed one' {
-        $folder = Join-Path $TestDrive 'uninstall by hand'
+        $folder = Join-Path $TestDrive 'uninstall by hand {0}'
         [void](New-Item -ItemType Directory $folder)
         Copy-Item -LiteralPath "$worker/Uninstall-Worker.ps1" -Destination $folder
         foreach ($name in @('Clock','Wire','State')) { [IO.File]::WriteAllText("$folder/$name.ps1", '') }
@@ -1155,7 +1155,8 @@ function Initialize-WorkerTls {}
 function New-WorkerClock {}
 function Stop-WorkerTask { Note 'stop' }
 function Get-WorkerDirectory { return (Join-Path $PSScriptRoot 'state') }
-function Assert-WorkerStateTree { if (Test-Flag 'service') { throw 'state_subdirectory' } }
+function Assert-WorkerStateTree {}
+function Get-WorkerLocalService { if (Test-Flag 'service') { @{ Status = 'Running' } } }
 function Remove-WorkerNpsFiles {}
 function Read-WorkerIdentityState { if (Test-Flag 'unreadable') { throw 'state_file' }; return @{ key = 'key-name'; public_key = $(if (Test-Flag 'other') { 'new' } else { 'old' }) } }
 function Open-WorkerOperationLock { Note 'operation'; return [IO.File]::Open((Join-Path $PSScriptRoot 'state\operation.lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
@@ -1190,7 +1191,7 @@ function Remove-WorkerIdentity([string] $Key) { Note "key $Key" }
         & $run @() | Should -BeExactly '0 operation;enter;stop;unregister;key key-name;gone'
         # Everything that is open is named, and nothing is touched. -Force is the known way past it, and names it too.
         & $run @('open', 'import') | Should -BeExactly '1 operation;identity.json,journal.json'
-        $script:said | Should -BeLike 'An unfinished change is recorded.*An import is open. A change is open.*check it yourself and use -Force. Clear-WorkerHold.ps1 closes only*'
+        $script:said | Should -BeLike 'An unfinished change is recorded.*An import is open. A change is open.*run powershell -ExecutionPolicy Bypass -File "*\uninstall by hand {0}\Status-Worker.ps1" in*check it yourself and use -Force. powershell -ExecutionPolicy Bypass -File "*\uninstall by hand {0}\Clear-WorkerHold.ps1" closes only*'
         # Every switch of the script that it names is said with what it closes.
         foreach ($name in [Management.Automation.Language.Parser]::ParseFile("$worker/Clear-WorkerHold.ps1", [ref]$null, [ref]$null).ParamBlock.Parameters.Name.VariablePath.UserPath) { $script:said | Should -BeLike "*with -$name *" }
         & $run @('open', 'import') @{ Force = $true } | Should -BeExactly '0 enter;stop;operation;unregister;repair;key key-name;gone'
@@ -1219,7 +1220,8 @@ function Remove-WorkerIdentity([string] $Key) { Note "key $Key" }
         $script:said | Should -BeExactly 'Another agent has taken the place of this one. Nothing was removed.'
         # Nothing is removed without a readable identity, nor while the service is installed.
         & $run @('unreadable') | Should -BeExactly '1 operation;identity.json,journal.json'
-        & $run @('service') | Should -BeExactly '1 identity.json,journal.json'
+        & $run @('service') @{ Force = $true } | Should -BeExactly '1 identity.json,journal.json'
+        $script:said | Should -BeLike 'The agent runs as a Windows service. Nothing was removed. Uninstall VERNIMP Agent in Windows first.*'
     }
 
     It 'offers adoption only through a blank code and stays out of a running service' {

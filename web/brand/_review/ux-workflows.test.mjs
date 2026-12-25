@@ -213,11 +213,11 @@ test('Network Policy Server says what stops a change, and never restarts the ser
     assert.match(said('binding_nps_' + code), /Check again selects the new one\. To keep the former one, choose Roll back\.[\s\S]*Remove this place…/, code);
     for (const evidence of [{ restore: true }, { deliveryCode: '' }]) assert.doesNotMatch(said('binding_nps_' + code, { evidence }), /choose Roll back/, code + ': this is the roll back');
   }
-  assert.match(said('binding_nps_held', { evidence: { hostDetail: 'Wi-Fi + <LAN>' } }), /the change of “Wi-Fi \+ &lt;LAN&gt;” is not settled[\s\S]*Status-Worker\.ps1[\s\S]*Clear-WorkerHold\.ps1 -ServiceChange/);
+  assert.match(said('binding_nps_held', { evidence: { hostDetail: 'Wi-Fi + <LAN>' } }), /the change of “Wi-Fi \+ &lt;LAN&gt;” is not settled[\s\S]*agent-code\\Status-Worker\.ps1[\s\S]*agent-code\\Clear-WorkerHold\.ps1(?:"|&quot;) -ServiceChange/);
   // It can be the open change of this very policy.
   assert.doesNotMatch(said('binding_nps_held', { evidence: { hostDetail: 'Büro & Gast' } }), /Open the delivery/);
-  assert.match(said('binding_nps_differs'), /RADIUS clients and connection request policies[\s\S]*Clear-WorkerHold\.ps1 -ServiceChange/);
-  assert.match(said('binding_nps_record_missing'), /service-changes-3\.jsonl[\s\S]*Clear-WorkerHold\.ps1 -ServiceChange/);
+  assert.match(said('binding_nps_differs'), /RADIUS clients and connection request policies[\s\S]*agent-code\\Clear-WorkerHold\.ps1(?:"|&quot;) -ServiceChange/);
+  assert.match(said('binding_nps_record_missing'), /service-changes-3\.jsonl[\s\S]*agent-code\\Clear-WorkerHold\.ps1(?:"|&quot;) -ServiceChange/);
   assert.match(said('binding_service_payload_required'), /Update the agent to 1\.1\.46 or later/);
   for (const code of ['binding_nps_missing', 'binding_nps_subject']) assert.doesNotMatch(said(code), /Check again/, code);
   for (const code of ['missing', 'not_running', 'policy_missing', 'unsupported', 'unreadable', 'files', 'subject', 'not_applied', 'stopped', 'replaced', 'differs', 'changed', 'held', 'record_missing'])

@@ -57,7 +57,7 @@ func TestOpenLdapsSetupFollowsTheJournal(t *testing.T) {
 		}
 	}
 	write(row("init_intent") + "\n" + row("init_abandoned") + "\n")
-	if notice := ldapsSetupNotice(dir); notice != unreadableSetup {
+	if notice := ldapsSetupNotice(dir); notice != unreadableSetup() {
 		t.Fatal("a closed operation absent from the main journal appeared settled")
 	}
 	if err := os.WriteFile(filepath.Join(dir, "journal.jsonl"), []byte("{\"id\":\"op_1\",\"phase\":\"intent\"}\n"), 0o600); err != nil {

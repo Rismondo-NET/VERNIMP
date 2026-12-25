@@ -3,11 +3,13 @@
 package agent
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
 	"unsafe"
 
+	worker "github.com/Rismondo-NET/VERNIMP/worker/windows"
 	"golang.org/x/sys/windows"
 )
 
@@ -222,6 +224,36 @@ func prepareCode(paths agentPaths) error {
 		return err
 	}
 	return extractWorkerFiles(paths.code())
+}
+
+// refreshSetupCopies brings the scripts that setup left in the state directory to
+// the version of this agent. An old copy does not know the records of a newer
+// agent. Before activation the legacy task may still run from these files, so they
+// stay as they are. Each file is replaced in one step, and the service runs none of
+// them: what a stopped refresh leaves is completed at the next start.
+func refreshSetupCopies(paths agentPaths) error {
+	if _, err := os.Stat(paths.active()); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	refresh := func(name string, data []byte) error {
+		target := filepath.Join(paths.state, name)
+		if old, err := os.ReadFile(target); name == bridgeEntry || err == nil && bytes.Equal(old, data) {
+			return nil
+		}
+		return writeUpdateFileFrom(paths.state, target, data)
+	}
+	if err := workerFiles(refresh); err != nil {
+		return err
+	}
+	const taskStart = "Start-Worker.ps1" // of the same set, and not part of the service
+	data, err := worker.SetupFiles.ReadFile(taskStart)
+	if err != nil {
+		return err
+	}
+	return refresh(taskStart, data)
 }
 
 func codeEntries(paths agentPaths) ([]os.DirEntry, error) {

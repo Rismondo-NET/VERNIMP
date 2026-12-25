@@ -1227,3 +1227,76 @@ func TestUpdateTempCleanupDefersWhileTheInstallLockIsHeld(t *testing.T) {
 		}
 	}
 }
+
+// The copies of the setup get the version of the running agent, but never under a
+// scheduled task that may still run from them.
+func TestSetupCopiesFollowTheRunningService(t *testing.T) {
+	t.Parallel()
+	p := agentPaths{state: t.TempDir()}
+	write := func(name, text string) {
+		if err := os.WriteFile(filepath.Join(p.state, name), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(name string) string {
+		raw, err := os.ReadFile(filepath.Join(p.state, name))
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	names := []string{"State.ps1", "Clear-WorkerHold.ps1", "Status-Worker.ps1", "Uninstall-Worker.ps1", "Start-Worker.ps1"}
+	for _, name := range names {
+		write(name, "of the setup")
+	}
+	write("journal.jsonl", "a record")
+
+	if err := refreshSetupCopies(p); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		if read(name) != "of the setup" {
+			t.Errorf("%s was changed while the task may run", name)
+		}
+	}
+
+	write(agentActive, "active\n")
+	// A folder in the way stops the refresh halfway. The next one completes it.
+	blocked := filepath.Join(p.state, "Windows.ps1")
+	if err := os.Mkdir(blocked, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := refreshSetupCopies(p); err == nil {
+		t.Error("a refresh that stopped halfway reported success")
+	}
+	if err := os.Remove(blocked); err != nil {
+		t.Fatal(err)
+	}
+	if err := refreshSetupCopies(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := workerFiles(func(name string, data []byte) error {
+		if name == bridgeEntry {
+			if read(name) != "" {
+				t.Errorf("%s does not belong into the folder of the setup", name)
+			}
+		} else if read(name) != string(data) {
+			t.Errorf("%s is not the one of this agent", name)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if read("Start-Worker.ps1") == "of the setup" || read("journal.jsonl") != "a record" {
+		t.Error("the set is incomplete, or a record was changed")
+	}
+	entries, err := os.ReadDir(p.state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if updateTempName(entry.Name()) {
+			t.Errorf("%s was left", entry.Name())
+		}
+	}
+}

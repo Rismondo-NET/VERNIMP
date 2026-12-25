@@ -38,6 +38,11 @@ try {
         })
         if ($closed.Count -gt 0) { Write-Host ('Closed: ' + ($closed -join ', ')) }
     } elseif ($ServiceChange) {
+        # After a rollback State.ps1 is older. It would say that nothing is open where it only does not know the record.
+        if (!(Get-Command Get-WorkerLostRecords -ErrorAction Ignore) -and (Open-WorkerJournal $directory).Seen.Contains('service_changes_3_started')) {
+            Write-Host 'The agent on this computer is older than this script and does not know every record of a change: run the current VERNIMP-Setup.exe here, choose Update agent, then run this script again.'
+            exit 1
+        }
         $closed = @(Clear-WorkerHttpSysAppIntents $context -Service {
             Write-Host 'Before closing: check with the configuration tool of each service above that it has the certificate you want everywhere, and that the service runs.'
             Read-Host 'Type CLEAR to close these records and allow changes there again'

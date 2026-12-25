@@ -20,7 +20,10 @@ import (
 // keeps the file, but nothing settles an open change any more.
 
 const serviceBindingJournal = "service-bindings.jsonl"
-const unreadableServiceBindings = "\n\nThe record of HTTP.sys application changes cannot be read, so whether one is unfinished is unknown. Check Status-Worker.ps1 before you uninstall."
+
+func unreadableServiceBindings() string {
+	return "\n\nThe record of HTTP.sys application changes cannot be read, so whether one is unfinished is unknown." + checkBeforeUninstall()
+}
 
 var httpSysAppID = regexp.MustCompile(`^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$`)
 var httpSysAddress = regexp.MustCompile(`^[a-z0-9.:-]{1,253}$`)
@@ -103,7 +106,7 @@ func serviceBindingNotice(state string) string {
 		_ = f.Close()
 	}
 	if err != nil || !recordedSetupIntents(state, intents) {
-		return unreadableServiceBindings
+		return unreadableServiceBindings()
 	}
 	if len(changes) == 0 {
 		return ""

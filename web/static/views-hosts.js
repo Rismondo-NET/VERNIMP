@@ -811,6 +811,11 @@
     return html`<p class="muted agent-source">Free software. ${sources.map((p) =>
       html`<a href="${p.source}" target="_blank" rel="noopener noreferrer">Source code of version ${p.version}</a> · `)}<a href="../legal/" target="_blank" rel="noopener">${sources.length ? 'License' : 'License and source'}</a></p>`;
   };
+  // A scheduled task reports its scripts as version+digest, runs from the folder of the setup and has no agent-code.
+  const localScript = (h, name, title) => {
+    const text = V.causes.hostScript(name);
+    return { title, text: /\+/.test(h.agent_version || '') ? text.replace('agent-code\\', '') : text, hint: V.causes.HOST_SCRIPT_HINT };
+  };
   const commandLine = (line, tone = '') => html`<div class="host-command"><pre class="update-command">${line}</pre>${button('Copy', { action: 'copy-snippet', tone })}</div>`;
   /** Where the agents of this page connect: the address in the browser if it is one of theirs. */
   function agentAddress({ workerPort, workerNames }, wanted) {
@@ -2142,7 +2147,8 @@
         ${destinationPolicy(h)}
         ${may('manage') && html`<details class="destination"><summary>Local setup and removal</summary>
           ${h.linux ? html`<p>On this computer, run <code class="break">sudo vernimp-agent status</code> to check its connection, mode and local permissions.</p>`
-            : html`<p>For the Windows agent service, open the tray and review Windows service roles above. Only for a scheduled task, run <code>Status-Worker.ps1</code> as administrator.</p>
+            : html`<p>Open the tray on the computer, and review Windows service roles above.</p>
+              ${V.causes.commands([localScript(h, 'Status-Worker', 'Show the local state and unfinished changes')])}
               <p>If LDAPS already serves a certificate and delivery is allowed, choose <strong>Check LDAPS setup…</strong> on the place to select it in the console. For first activation or older agents, reopen <code>VERNIMP-Setup.exe</code> as administrator. If delivery was stopped on this computer, it asks about that first. Then it shows <strong>First LDAPS setup on this domain controller</strong>. Consent ends after 24 hours or the first completed setup. Then check the place again.</p>`}
           <p>Before removal, pause deliveries and let work and updates finish. Resolve any unfinished setup first. Removing the computer here revokes its identity. ${h.linux
             ? html`To uninstall locally, run <code class="break">sudo vernimp-agent uninstall</code>.`
@@ -2163,7 +2169,9 @@
           ]), 'Holds that failed deliveries reported') : html`<p>No delivery alert currently reports a local hold on this computer.</p>`}
           ${holds.length > 0 && html`<p class="muted">While a place is held, the computer refuses further IIS writes there.</p>`}
           <details class="destination" ${holds.length ? 'open' : ''}><summary>Check local holds on the computer</summary>
-            <p class="muted">The console cannot tell whether a hold is still active. An administrator of the computer can run <code>Clear-WorkerHold.ps1</code> on this computer to review the affected addresses. Check each IIS binding before confirming a release. For scheduled tasks, <code>Status-Worker.ps1</code> also lists holds.</p></details></div>`, holds.length ? { count: holds.length } : {})}`;
+            <p class="muted">The console cannot tell whether a hold is still active. Look on the computer.</p>
+            ${V.causes.commands([localScript(h, 'Status-Worker', 'Show the holds'),
+              { ...localScript(h, 'Clear-WorkerHold', 'Release holds of IIS'), hint: `It lists the addresses and asks before it releases them. Check each IIS binding first.` }])}</details></div>`, holds.length ? { count: holds.length } : {})}`;
     },
   };
 

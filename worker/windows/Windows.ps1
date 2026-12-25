@@ -7,6 +7,11 @@
 . "$PSScriptRoot/ServiceTargets.ps1"
 . "$PSScriptRoot/Dns.ps1"
 
+# The complete command for a script of the agent, to copy. Without a folder, for the script beside this file.
+function Get-WorkerScriptCommand([string] $Name, [string] $Option = '', [string] $Folder = $PSScriptRoot) {
+    return 'powershell -ExecutionPolicy Bypass -File "' + (Join-Path $Folder ($Name + '.ps1')) + '"' + $(if ($Option) { ' ' + $Option })
+}
+
 function Assert-WorkerRuntime {
     if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -or ![Environment]::Is64BitProcess) { throw 'VERNIMP requires 64-bit PowerShell on Windows.' }
     Assert-WorkerBuild ([Environment]::OSVersion.Version.Build)
@@ -1239,19 +1244,25 @@ function Grant-WorkerRdpKeyRead($Certificate, [scriptblock] $MayWrite) {
     Grant-WorkerKeyRead $Certificate 'S-1-5-20' $MayWrite
 }
 function Grant-WorkerKeyRead($Certificate, [string] $Sid, [scriptblock] $MayWrite) { Grant-WorkerRdpKeyFileRead (Get-WorkerKeyFile $Certificate) $MayWrite $Sid }
-function Get-WorkerKeyFile($Certificate) {
+function Get-WorkerKeyFolder([string] $Provider) {
+    # .NET can open a key of a classic provider as a CNG key too. The provider decides where its file is, not the class.
+    if ($Provider -ceq 'Microsoft Software Key Storage Provider') { return 'Microsoft\Crypto\Keys' }
+    if ($Provider -in @('Microsoft Enhanced Cryptographic Provider v1.0','Microsoft Strong Cryptographic Provider','Microsoft Base Cryptographic Provider v1.0','Microsoft Enhanced RSA and AES Cryptographic Provider','Microsoft RSA SChannel Cryptographic Provider')) { return 'Microsoft\Crypto\RSA\MachineKeys' }
+    throw 'binding_rdp_key_provider'
+}
+function Get-WorkerKeyFile($Certificate, [bool] $Machine = $true) {
     $key = $null
     try {
         $key = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($Certificate)
         if ($null -eq $key) { $key = [Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::GetECDsaPrivateKey($Certificate) }
         if ($key -is [Security.Cryptography.RSACng] -or $key -is [Security.Cryptography.ECDsaCng]) {
-            if (!$key.Key.IsMachineKey -or $key.Key.Provider.Provider -cne 'Microsoft Software Key Storage Provider') { throw 'binding_rdp_key_provider' }
-            $directory = 'Microsoft\Crypto\Keys'
+            if ($key.Key.IsMachineKey -ne $Machine) { throw 'binding_rdp_key_provider' }
+            $directory = Get-WorkerKeyFolder $key.Key.Provider.Provider
             $name = $key.Key.UniqueName
         } elseif ($key -is [Security.Cryptography.RSACryptoServiceProvider]) {
             $info = $key.CspKeyContainerInfo
-            if (!$info.MachineKeyStore -or $info.HardwareDevice -or $info.ProviderName -notin @('Microsoft Enhanced Cryptographic Provider v1.0','Microsoft Strong Cryptographic Provider','Microsoft Base Cryptographic Provider v1.0','Microsoft Enhanced RSA and AES Cryptographic Provider','Microsoft RSA SChannel Cryptographic Provider')) { throw 'binding_rdp_key_provider' }
-            $directory = 'Microsoft\Crypto\RSA\MachineKeys'
+            if ($info.MachineKeyStore -ne $Machine -or $info.HardwareDevice) { throw 'binding_rdp_key_provider' }
+            $directory = Get-WorkerKeyFolder $info.ProviderName
             $name = $info.UniqueKeyContainerName
         } else { throw 'binding_rdp_key_provider' }
         return Get-WorkerRdpKeyPath $directory $name

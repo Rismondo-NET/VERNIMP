@@ -138,6 +138,9 @@ func (s windowsService) run(ctx context.Context, ready chan<- struct{}) error {
 		if err := waitForActivation(runCtx, s.clock, paths.active()); err != nil {
 			return err
 		}
+		if err := refreshSetupCopies(paths); err != nil {
+			_ = appendTaskOutcome(paths.state, s.clock.Now(), "service_start", "setup_scripts_refresh_failed")
+		}
 		entryCtx, stopEntry := context.WithCancel(runCtx)
 		entryDone := make(chan struct{})
 		go func() {

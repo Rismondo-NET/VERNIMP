@@ -7,7 +7,7 @@
   // Where a fact on the host has to change first, no Retry is offered (retry: false): asking again gets
   // the same answer. The next step names what to change and, where the page knows the binding
   // (ctx.setupHref), links to its check. A check is never started from here: the person starts it.
-  const { register } = window.Vernimp.causes;
+  const { register, releaseCommand } = window.Vernimp.causes;
 
   /** A next step that leads to the binding's check, when the page knows the binding. */
   // Inside the first-setup sheet (ctx.inSetup) the person already is at the check: its own Check again answers it.
@@ -41,7 +41,8 @@
     // What the agent reported while carrying out a first setup.
     binding_ldaps_initialize_pending: {
       icon: 'clock', short: 'an earlier first setup is unfinished on the computer', retry: false,
-      step: () => ({ text: 'Do not start another first setup. Open the job of the earlier first setup and resume it there, or let the agent finish its own recovery. If that job has ended and NTDS Personal is empty, an administrator of the computer closes the record on the domain controller with Clear-WorkerHold.ps1 -LdapsSetup; it checks NTDS Personal and port 636 again and changes nothing else.', want: 'link', href: '#jobs', label: 'Open jobs' }),
+      step: () => ({ text: 'Do not start another first setup. Open the job of the earlier first setup and resume it there, or let the agent finish its own recovery. If that job has ended and NTDS Personal is empty, an administrator of the computer closes the record on the domain controller. The command checks NTDS Personal and port 636 again and changes nothing else.',
+        commands: [releaseCommand('Close the record of the first setup', '-LdapsSetup')], want: 'link', href: '#jobs', label: 'Open jobs' }),
     },
     binding_ldaps_initialize_reverted: settled('undo', 'the agent undid the first setup',
       'The agent removed its own entry from NTDS Personal again, so LDAPS is as it was before. Check LDAPS setup again before starting another first setup.'),

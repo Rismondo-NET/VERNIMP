@@ -5,6 +5,8 @@ Set-StrictMode -Version 3
 . "$PSScriptRoot/Wire.ps1"
 . "$PSScriptRoot/State.ps1"
 . "$PSScriptRoot/Adcs.ps1"
+# After a rollback the files of an older agent are beside this script, so it builds the command itself.
+$clear = 'powershell -ExecutionPolicy Bypass -File "' + (Join-Path $PSScriptRoot 'Clear-WorkerHold.ps1') + '"'
 try { Assert-WorkerRuntime; Assert-WorkerAdmin } catch { Write-Host $_.Exception.Message; exit 1 }
 try {
     $directory = Get-WorkerDirectory
@@ -34,21 +36,22 @@ try {
     if (!$readOnly -and (Get-WorkerLoggingRefusal $logging) -cne '') { Write-Host (Get-WorkerEventText 'powershell_logging_active') }
     try {
         foreach ($hold in @(Read-WorkerIisHolds $directory)) {
-            Write-Host ('IIS writes held: ' + (Format-WorkerEndpoint $hold.ip $hold.port) + ' since ' + $hold.since + ' (' + $hold.reason + '). Release with Clear-WorkerHold.ps1 after checking.')
+            Write-Host ('IIS writes held: ' + (Format-WorkerEndpoint $hold.ip $hold.port) + ' since ' + $hold.since + ' (' + $hold.reason + '). To release it after checking, run ' + $clear + ' in an elevated console.')
         }
-    } catch { Write-Host 'The hold file (holds.json) cannot be read, so every IIS write is refused. Release it with Clear-WorkerHold.ps1 after checking.' }
+    } catch { Write-Host ('The hold file (holds.json) cannot be read, so every IIS write is refused. To release it after checking, run ' + $clear + ' in an elevated console.') }
     try {
         $journal = Open-WorkerJournal $directory
         foreach ($line in @(Get-WorkerLdapsInitStatus $journal)) { Write-Host $line }
         foreach ($intent in @(Get-WorkerServiceIntents $journal -Kind service)) {
             Write-Host 'Service, unfinished certificate change:'
             foreach ($line in @(Get-WorkerServiceHoldLines $intent)) { Write-Host ('  ' + $line) }
-            Write-Host 'The next start of the agent or the next delivery checks again. To release it after your own check, run Clear-WorkerHold.ps1 -ServiceChange.'
+            Write-Host ('The next start of the agent or the next delivery checks again. To release it after your own check, run ' + $clear + ' -ServiceChange in an elevated console.')
         }
-        foreach ($record in @(Get-WorkerLostRecords $journal)) { Write-Host ($record.Label + ': ' + (Get-WorkerEventText $record.Lost)) }
+        if (!(Get-Command Get-WorkerLostRecords -ErrorAction Ignore)) { Write-Host 'The agent on this computer is older than this script and does not know every record of a change: run the current VERNIMP-Setup.exe here, choose Update agent, then run this script again.' }
+        else { foreach ($record in @(Get-WorkerLostRecords $journal)) { Write-Host ($record.Label + ': ' + (Get-WorkerEventText $record.Lost)) } }
         foreach ($intent in @(Get-WorkerServiceIntents $journal -Kind app)) {
             Write-Host ('HTTP.sys application, unfinished certificate change: ' + (Format-WorkerServiceIntent $intent))
-            Write-Host 'The next read or delivery settles it if the port is otherwise unchanged. If not, check netsh http show sslcert and run Clear-WorkerHold.ps1 -HttpSysApp.'
+            Write-Host ('The next read or delivery settles it if the port is otherwise unchanged. If not, check netsh http show sslcert and run ' + $clear + ' -HttpSysApp in an elevated console.')
         }
     } catch { Write-Host 'The journal cannot be read, so whether a first LDAPS setup or a change of an HTTP.sys application or a service is unfinished is unknown. Do not delete it.' }
     Write-Host ('Public key SHA-256: ' + $state.public_key)
