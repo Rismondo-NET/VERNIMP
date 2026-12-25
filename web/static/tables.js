@@ -209,6 +209,7 @@
     return widths && typeof widths === 'object' && !Array.isArray(widths) && Object.values(widths).every((w) => sound(w, 0.001, WIDEST)) && sound(over, 0, WIDEST - 1)
       ? { widths, over } : { widths: {}, over: 0 };
   }
+  const rootFont = () => parseFloat(getComputedStyle(document.documentElement).fontSize);
   /** The table in `rows` with the least and the natural width of each column, or null where it is not drawn as a table. */
   function gauge(rows) {
     const wrap = rows.querySelector('.table-wrap'), table = wrap?.firstElementChild;
@@ -231,10 +232,10 @@
     wrap.style.height = '';
     wrap.scrollLeft = left;
     // A date or a state stays on one line. Only a long one may be wrapped by a narrow column.
-    const most = 10 * parseFloat(getComputedStyle(document.documentElement).fontSize);
+    const font = rootFont(), most = 10 * font;
     const named = heads.flatMap((head, i) => (head.textContent ? [i] : [])), pick = (list) => named.map((i) => list[i]);
     const end = sum(natural.filter((_, i) => !named.includes(i)));
-    return { table, heads, named, natural, end, box: Math.floor(wrap.getBoundingClientRect().width) - end, now: pick(now),
+    return { table, heads, named, natural, end, font, box: Math.floor(wrap.getBoundingClientRect().width) - end, now: pick(now),
       least: pick(least.map((w, i) => Math.max(w, Math.min(line[i], most)))), wide: pick(natural) };
   }
   function tell(edge, least, now, most) {
@@ -583,14 +584,14 @@
     });
     // ---- the edges of the headings
     const edgeOf = (event) => event.target.closest?.('[data-table-width]');
-    let gauged = null; // What was measured. It holds until the rows or their box change.
+    let gauged = null; // What was measured. New rows and another box drop it, and `begin` sees another font size, which can leave the box as it is.
     /** What a drag or a key needs to move this edge. */
     const begin = (edge) => {
-      const g = gauged ||= gauge(rows);
+      const g = gauged?.font === rootFont() ? gauged : gauged = drawWidths(key, spec, rows) || gauge(rows);
       return g && Object.assign(g, { at: g.named.indexOf(g.heads.indexOf(edge.parentElement)), over: arranged(key, spec, g).over });
     };
     // Whoever comes to an edge learns how far it can move.
-    rows.addEventListener('focusin', (event) => { if (edgeOf(event) && !gauged && begin(edgeOf(event))) say(gauged, gauged.now); });
+    rows.addEventListener('focusin', (event) => { if (edgeOf(event) && begin(edgeOf(event))) say(gauged, gauged.now); });
     // What the browser made narrower than the least width stays as it is.
     const move = (g, by) => moveEdge(g.now, g.least.map((w, i) => Math.min(w, g.now[i])), g.at, by, g.box);
     const keepWidths = (g, widths) => {

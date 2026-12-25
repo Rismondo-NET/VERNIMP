@@ -2102,16 +2102,16 @@ For an active agent, an operator or administrator can choose **… → Inspect n
 
 ### Read the Overview
 
-The strip at the top has one cell for each part. Each cell counts one thing and leads to the list with the same number.
+The strip at the top has one cell for each part. Each cell counts one thing and leads to the list with the same number. A cell without such a list is no link.
 
 - **Certificates**: how many are valid and were seen live.
 - **Systems**: how many of those with a certificate were checked and show the right one.
 - **Computers**: how many of the computers with an agent report in. A new, suspended or revoked one does not count as reporting.
-- **Safety**: the last verified backup, and whether failures reach somebody. They do if a rule without a limit to a team, environment or certificate sends them to a channel that works. In a tenant the cell speaks of the channels of that tenant.
+- **Safety**: the last verified backup, and whether failures reach somebody. They do if a rule without a limit to a team, environment or certificate sends them to a channel that works. In a tenant the cell speaks of the channels of that tenant, and for a platform administrator also of those of the installation. It names the first problem and opens the settings where that is solved.
 
 One rule gives every cell its sign. It is red or amber only if a row under **Needs you** is about this part. It is green only if all that the cell counts is good, and a backup is good for 7 days. One paused, failed or unchecked item takes the green away. Without a sign nothing is wrong that VERNIMP knows of, but not all of it is proved. You see only the cells whose source your role may read.
 
-**Coming up** shows the next ten events by date. Green is a renewal that VERNIMP does by itself. Blue is an order or a delivery under way, whoever started it. A grey ring waits for somebody: an approval, a renewal by hand or a paused renewal. What waits for a repair stands only under **Needs you**. **Done in the last 7 days** lists what VERNIMP finished by itself. The last line counts the certificates that Discovery found and VERNIMP does not manage, those from public logs and from earlier scans included.
+**Coming up** shows the next ten events by date. Green is a renewal that VERNIMP does by itself. Blue is an order or a delivery under way, whoever started it. A grey ring waits for somebody: an approval, a renewal by hand or a paused renewal. What waits for a repair stands only under **Needs you**, and so does an overdue approval that has a row there. Any other overdue approval stays in this list, also after the certificate has ended. **Done in the last 7 days** lists what VERNIMP finished by itself. The last line counts the certificates that Discovery found and VERNIMP does not manage, those from public logs and from earlier scans included.
 
 ### Hide a CT warning on Overview
 

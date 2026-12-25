@@ -500,9 +500,10 @@
         <p class="error-text" id="ct-hide-error-${clearToken}" role="alert">${hideError?.token === V.current?.token && hideError?.revision === clearToken ? hideError.text : ''}</p>`}`;
   }
 
+  const forApproval = (i) => i.id.startsWith('certificate:') && i.id.endsWith(':approval');
   /** Which approval a certificate waits for, and until when. */
   function needsApproval(i, certificates, now) {
-    const c = i.id.startsWith('certificate:') && i.id.endsWith(':approval') && certificates.find((x) => x.id === i.object.id);
+    const c = forApproval(i) && certificates.find((x) => x.id === i.object.id);
     const what = c?.approvalNeededBy && { renew: 'Its renewal', deliver: 'Its automatic delivery', both: 'Its renewal and automatic delivery' }[c.approvalGap];
     return what && `${what} ${past(c.approvalNeededBy, now) ? 'needed' : c.approvalGap === 'both' ? 'need' : 'needs'} an approval by ${date(c.approvalNeededBy)}.`;
   }
@@ -554,7 +555,8 @@
   const byTime = (a, b) => Date.parse(a) - Date.parse(b);
   const oldWords = (at) => { const hours = Math.floor((clock.now() - Date.parse(at)) / 36e5); return hours < 1 ? 'less than an hour old' : hours < 48 ? `${count(hours, 'hour')} old` : `${Math.floor(hours / 24)} days old`; };
   const renewsItself = (c) => c.renewal === 'renew' && c.next.kind === 'renew';
-  const SAFETY = ['the backup', 'backup copies', 'notification channels', 'who is told about the installation'];
+  // What a source of Safety speaks of, and its page.
+  const SAFETY = { 'the backup': ['Backup', '#settings/backup'], 'backup copies': ['Backup copy', '#settings/installation'], 'notification channels': ['Failures', '#settings/notifications'], 'who is told about the installation': ['Server alerts', '#settings/installation'] };
   const SIGNS = { green: 'In order', red: 'Failed', amber: 'Needs a look' };
   /**
    * The one rule for every sign. Red and amber come only from the rows of the list below that are about this part, and
@@ -562,14 +564,14 @@
    */
   const signOf = (rows, good) => rows.some((i) => i.level === 'red') ? 'red' : rows.length ? 'amber' : good ? 'green' : 'grey';
 
-  /** The cells: each one claim, its proof, and the page behind it with as many rows as the claim counts. */
+  /** The cells: each one claim, its proof, and the page behind it with as many rows as the claim counts. Without such a page it is no link. */
   function cellsOf({ certificates, systems = [], backup, notificationChannels: channels, notificationRules: rules = [], installation, incidents, silent }, now) {
     const about = (is) => incidents.filter((i) => !i.hidden && is(i)), alerted = (is) => about((i) => i.alerts.some(is));
     const cell = (topic, href, rows, good, claim, proof) => ({ topic, href, claim, level: signOf(rows, good), proof: rows.length ? `${causeTitle(rows[0]).title}${rows.length > 1 ? `, and ${rows.length - 1} more` : ''}` : proof });
     /** How many of a list the server calls right. The page behind it filters by the same word. */
     const counted = (key, list, words, proof) => {
-      const right = list.filter((x) => x.status.code === 'ok'), ids = new Set(list.map((x) => x.id)), page = '#' + key;
-      return cell(key === 'systems' ? 'Systems' : 'Certificates', right.length ? page + '?state=ok' : page, about((i) => i[key].some((x) => ids.has(x.id))),
+      const right = list.filter((x) => x.status.code === 'ok'), ids = new Set(list.map((x) => x.id)), page = '#' + key, whole = list.length === { certificates, systems }[key].length;
+      return cell(key === 'systems' ? 'Systems' : 'Certificates', right.length ? page + '?state=ok' : whole && page, about((i) => i[key].some((x) => ids.has(x.id))),
         right.length === list.length && !list.some((x) => x.leakedKeyValid), right.length < list.length ? partOf(right.length, list.length, 'is in order', 'are in order') : partOf(right.length, list.length, `is ${words}`, `are ${words}`), proof);
     };
     const [next] = certificates.filter(renewsItself).map((c) => c.next.at).filter((at) => at && !past(at, now)).sort(byTime);
@@ -579,28 +581,30 @@
     const quiet = alerted((a) => a.condition === 'host_silent'), quietIds = new Set(quiet.flatMap((i) => i.alerts.map((a) => a.objectId)));
     const report = computers.filter((s) => s.agent?.state === 'active' && s.agent.lastSeenAt && !quietIds.has(s.hostId)).length;
 
-    // What Safety knows, as { says, good } and the page where that is changed. A tenant has no backup of its own. The alert about an old backup can be turned
+    // What Safety knows, as { what, says, good } and the page where that is changed. A tenant has no backup of its own. The alert about an old backup can be turned
     // off, so only one of the last 7 days is good. Only a rule without a limit sends every failure.
-    const kept = (href, made, what, none) => ({ href, says: made ? `${what} is ${oldWords(made)}` : none, good: !!made && now - Date.parse(made) <= 7 * DAY });
-    const told = (href, list, what, sent) => ({ href, says: sent.length ? `${what} go to ${count(sent.length, 'channel')}` : list.length ? 'No rule sends every failure' : `${what} appear only here`, good: sent.length > 0 });
+    const kept = (href, made, what, none) => ({ href, what, says: made ? `${what} is ${oldWords(made)}` : none, good: !!made && now - Date.parse(made) <= 7 * DAY });
+    const told = (href, list, what, sent) => ({ href, what, says: sent.length ? `${what} go to ${count(sent.length, 'channel')}` : list.length ? 'No rule sends every failure' : `${what} appear only here`, good: sent.length > 0 });
     const every = rules.filter((r) => r.events.includes('failure') && !r.team_id && !r.environment && !r.certificate_ids?.length).flatMap((r) => r.channel_ids), works = (c) => !c.private_addresses_pending;
+    const unsafe = alerted((a) => /backup/.test(a.condition) || a.objectType === 'notification_channel'), [first] = unsafe;
+    // The claim is about the same thing as the first alert, and then the server names the page.
+    const subject = first && (!first.alerts.some((a) => a.objectType === 'notification_channel') ? 'Backup' : first.installation ? 'Server alerts' : 'Failures'), same = (f) => !!first && f.what.startsWith(subject);
+    const unread = silent.filter((source) => SAFETY[source]).map((source) => ({ what: SAFETY[source][0], href: SAFETY[source][1], says: 'Not everything answered', good: false }));
     const facts = [backup && kept('#settings/backup', backup.lastBackup?.authenticated && backup.lastBackup.createdAt, 'Backup', 'No verified backup yet'), installation?.backup && kept('#settings/installation', installation.backup.lastCopyAt, 'Backup copy', 'No backup copy yet'),
       installation?.channels && told('#settings/installation', installation.channels, 'Server alerts', installation.channels.filter(works)), channels && told('#settings/notifications', channels, 'Failures', channels.filter((c) => works(c) && every.includes(c.id))),
-      silent.some((what) => SAFETY.includes(what)) && { href: backup ? '#settings/backup' : installation ? '#settings/installation' : '#settings/notifications', says: 'Not everything answered', good: false }].filter(Boolean).sort((a, b) => a.good - b.good);
-    const unsafe = alerted((a) => /backup/.test(a.condition) || a.objectType === 'notification_channel');
+      unread.find(same) || unread[0]].filter(Boolean).sort((a, b) => same(b) - same(a) || a.good - b.good);
     return [
       counted('certificates', certificates, 'valid and seen live', next && `The next one renews on ${date(next)}`),
       silent.includes('systems') ? { topic: 'Systems', href: '#systems', level: 'grey', claim: 'Did not answer', proof: 'Nothing is known about it right now' } : used.length > 0 && counted('systems', used, 'checked and right', checked && html`Last checked ${ago(checked)}`),
       computers.length > 0 && cell('Computers', '#systems?type=agent', quiet, report === computers.length, partOf(report, computers.length, 'reports in', 'report in'), called && html`Last contact ${ago(called)}`),
-      facts.length > 0 && cell('Safety', unsafe[0] ? (unsafe[0].alerts.some((a) => a.objectType === 'notification_channel') ? '#settings/notifications' : '#settings/backup') : facts[0].href,
-        unsafe, facts.every((f) => f.good), facts[0].says, facts[1]?.says),
+      facts.length > 0 && cell('Safety', same(facts[0]) && pageHref(first) || facts[0].href, unsafe, facts.every((f) => f.good), facts[0].says, facts[1]?.says),
     ].filter(Boolean);
   }
 
   const standing = (data, now) => html`<ul class="standing" aria-label="State">${cellsOf(data, now).map(({ topic, level, claim, proof, href }) => {
     const words = html`<span class="visually-hidden">${topic}: </span>${claim}`;
     return html`<li>${V.parts.state(level, SIGNS[level] && html`<span class="visually-hidden">${SIGNS[level]}</span>`)}<span class="standing-topic" aria-hidden="true">${topic}</span>
-      ${V.ui.hrefOpen(href) ? html`<a href="${href}">${words}</a>` : html`<strong>${words}</strong>`}<span class="standing-proof">${proof}</span></li>`;
+      ${href && V.ui.hrefOpen(href) ? html`<a href="${href}">${words}</a>` : html`<strong>${words}</strong>`}<span class="standing-proof">${proof}</span></li>`;
   })}</ul>`;
 
   // ---- what comes next --------------------------------------------------------------------------
@@ -631,19 +635,22 @@
     if (kind === 'running') return event('', 'work', 'Now', delivery ? 'is being delivered' : 'a new version is on order');
     if (kind === 'attempt') return event(on ? at : '', 'work', on ? `Tries again ${on}` : 'Tries again now', delivery ? 'to deliver it' : 'to get a new version');
     if (renewsItself(c)) return event(on ? at : '', 'own', on ? `Renews ${on}` : 'Renews now', ends && `would end ${ends}`);
-    // The list above has it, or its client renews it, or it is over.
-    if (kind === 'repair' || kind === 'by_client' || !ends) return null;
-    if (kind === 'approve' && !on) return event('', 'wait', at ? 'Approval is overdue' : 'Needs an approval', `ends ${ends}`);
+    // The list above has it, or its client renews it.
+    if (kind === 'repair' || kind === 'by_client') return null;
+    if (kind === 'approve' && !on) return event('', 'wait', at ? 'Approval is overdue' : 'Needs an approval', end && `${ends ? 'ends' : 'ended'} ${date(end)}`);
     if (kind === 'approve') return event(at, 'wait', 'Needs an approval', `for its ${delivery ? 'delivery' : 'renewal'}, by ${on}`);
+    if (!ends) return null; // It is over.
     if (kind === 'by_hand' && on) return event(at, 'wait', 'Renew it by hand', `from ${on}`);
     return event(end, 'wait', `Ends ${ends}`, { by_hand: 'renewed by hand', paused: 'its renewal is paused', on_hold: 'its renewal is on hold' }[c.renewal] || 'no renewal is planned');
   }
 
   const month = new Intl.DateTimeFormat('en-GB', { month: 'short' });
   /** The next events of the certificates, on one axis from today on. */
-  function comingUp({ certificates }, now) {
+  function comingUp({ certificates, incidents }, now) {
     const time = (e) => e.at ? Date.parse(e.at) : now;
-    const events = certificates.map((c) => { const e = eventOf(c, now); return e && { ...e, name: c.name, href: certificateLink(c.id), place: !c.systems.length ? 'No system yet' : c.systems.length === 1 ? c.systems[0].name : `${c.systems.length} systems` }; }).filter(Boolean)
+    // An overdue approval with a row above does not stand here again.
+    const asked = new Set(incidents.filter((i) => !i.hidden && forApproval(i)).map((i) => i.object.id)), above = (c) => c.next.kind === 'approve' && (!c.next.at || past(c.next.at, now)) && asked.has(c.id);
+    const events = certificates.filter((c) => !above(c)).map((c) => { const e = eventOf(c, now); return e && { ...e, name: c.name, href: certificateLink(c.id), place: !c.systems.length ? 'No system yet' : c.systems.length === 1 ? c.systems[0].name : `${c.systems.length} systems` }; }).filter(Boolean)
       .sort((a, b) => time(a) - time(b) || a.name.localeCompare(b.name)), rows = events.slice(0, COMING), counts = renewalCounts(certificates);
     if (!rows.length && !counts) return '';
     const more = events.slice(COMING).filter((e) => time(e) <= now + 30 * DAY).length;
@@ -667,7 +674,7 @@
       ${rows.length > 0 ? html`<div class="coming"><div class="coming-axis" aria-hidden="true"><span></span><svg height="18"><text x="0" y="13">Today</text>${ticks.map(([p, words]) => words && html`<text x="${p}" dx="6" y="13">${words}</text>`)}</svg><span></span></div>
         <ol>${rows.map((e) => html`<li><div class="coming-name"><a href="${e.href}" title="${e.name}">${e.name}</a><small>${e.place}</small></div>${track(e)}<div class="coming-when">${e.at ? html`<time datetime="${e.at}">${e.says}</time>` : e.says}<small>${e.note}</small></div></li>`)}</ol></div>
         ${(more > 0 || events.length > rows.length) && html`<p class="feed-lead coming-more">${more > 0 ? `${more} more in the next 30 days.` : 'Nothing else in the next 30 days.'}</p>`}
-        <p class="coming-key" aria-hidden="true">${key.map(([kind, words]) => html`<span class="is-${kind}">${words}</span>`)}</p>` : html`<p class="feed-lead">No date is known yet for the next one.</p>`}`,
+        <p class="coming-key" aria-hidden="true">${key.map(([kind, words]) => html`<span class="is-${kind}">${words}</span>`)}</p>` : html`<p class="feed-lead">${certificates.some(above) ? 'What waits for an approval is in the list above.' : 'No date is known yet for the next one.'}</p>`}`,
     { id: 'panel-renews', flush: true, actions: html`<a href="#certificates">All certificates</a>` });
   }
 

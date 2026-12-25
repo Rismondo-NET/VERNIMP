@@ -286,6 +286,10 @@ test('the claim is the number behind the link, and the proof names the first row
   const cell = (fields) => strip(draw(fields));
   assert.deepEqual([cell({ certificates: [certificate('a'), ...bad] }).Certificates.claim, cell({ certificates: bad }).Certificates.claim], ['1 of 5 is in order', '0 of 4 are in order']);
   assert.equal(cell({ certificates: bad }).Certificates.href, '#certificates');
+  // The list of systems has no choice for "with a certificate", so a zero leads there only when it would show just those.
+  const off = system('off', { status: { level: 'grey', code: 'paused' } }), bare = system('bare', { certificates: 0, status: { level: 'grey', code: 'unused' } });
+  assert.deepEqual([[off], [off, bare], [off, bare, system('1')]].map((systems) => { const { claim, href } = cell({ systems }).Systems; return [claim, href]; }),
+    [['0 of 1 are in order', '#systems'], ['0 of 1 are in order', undefined], ['1 of 2 is in order', '#systems?state=ok']]);
   // The lists filter by the same word: a status code there, and the group of that name here.
   const read = (name) => readFileSync(new URL(`../../static/${name}.js`, import.meta.url), 'utf8');
   assert.match(read('views-certificates'), /: \[c\.next\?\.kind, c\.status\?\.code, .+\]\.includes\(wanted\)/);
@@ -312,6 +316,35 @@ test('an alert has a recipient only if a rule without limits sends it to a chann
   assert.deepEqual(cell({ notificationChannels: null, notificationRules: undefined }), [undefined, undefined, undefined, undefined], 'a role that may not read it gets no cell');
   // The page behind the cell is the one of the problem that it names.
   assert.deepEqual(cell({ backup, notificationRules: [] }).filter((_, i) => i !== 2), ['grey', 'No rule sends every failure', '#settings/notifications']);
+  // So it is with an alert: the claim is about the same thing, and the page is the one that the server names for it.
+  const broken = (page, fields) => alarm('notification_failed', 'notification_channel', 'c', { page, ...fields }), old = alarm('backup_stale', 'system', 'backup', { page: 'settings/backup' });
+  const installation = { channels: [{ id: 'o' }], backup: { lastCopyAt: null } };
+  assert.deepEqual(cell({ incidents: [broken('settings/notifications')] }), ['amber', 'Failures go to 1 channel', 'Title notification_failed', '#settings/notifications']);
+  assert.deepEqual(cell({ backup: { lastBackup: null }, incidents: [broken('settings/notifications')] }), ['amber', 'Failures go to 1 channel', 'Title notification_failed', '#settings/notifications']);
+  assert.deepEqual(cell({ installation, incidents: [broken('settings/installation', { installation: true })] }), ['amber', 'Server alerts go to 1 channel', 'Title notification_failed', '#settings/installation']);
+  assert.deepEqual(cell({ backup, notificationRules: [], incidents: [old] }), ['amber', 'Backup is 2 hours old', 'Title backup_stale', '#settings/backup']);
+  // If its source does not answer, the cell says that and keeps the page of the alert.
+  const failed = { backup: { lastBackup: null }, notificationChannels: null, silent: ['notification channels'] };
+  assert.deepEqual(cell({ ...failed, incidents: [broken('settings/notifications')] }), ['amber', 'Not everything answered', 'Title notification_failed', '#settings/notifications']);
+  assert.deepEqual(cell({ notificationRules: [], silent: ['the backup'], incidents: [old] }), ['amber', 'Not everything answered', 'Title backup_stale', '#settings/backup']);
+  assert.deepEqual(cell({ backup, notificationChannels: null, installation: { channels: null, backup: { lastCopyAt: null } }, silent: ['notification channels', 'who is told about the installation'],
+    incidents: [broken('settings/installation', { installation: true })] }), ['amber', 'Not everything answered', 'Title notification_failed', '#settings/installation']);
+  // Without a word about the thing itself, the page is that of the claim.
+  assert.deepEqual(cell({ backup, notificationChannels: null, incidents: [broken('settings/notifications')] }), ['amber', 'Backup is 2 hours old', 'Title notification_failed', '#settings/backup']);
+});
+
+test('an overdue approval stands once: in the row above, or under Coming up', () => {
+  const late = certificate('late', { renewal: 'approve', approvalNeededBy: iso(NOW - 9 * DAY), notAfter: iso(NOW - 2 * DAY), servedNotAfter: iso(NOW - 2 * DAY), next: { kind: 'approve', at: iso(NOW - 9 * DAY) } });
+  const row = (fields) => incident('a', { id: 'certificate:late:approval', object: { type: 'certificate', id: 'late', name: 'late' }, ...fields });
+  const coming = (...incidents) => text(card(draw({ certificates: [late], incidents }), 'panel-renews'));
+  assert.match(coming(), /Approval is overdue/);
+  assert.match(coming(row({ hidden: true })), /Approval is overdue/);
+  assert.match(coming(row({ object: { type: 'certificate', id: 'other', name: 'other' } })), /Approval is overdue/);
+  assert.match(coming(row()), /What waits for an approval is in the list above/);
+  assert.doesNotMatch(coming(row()), /overdue|No date is known/);
+  // One whose day is still to come has a date to show, and stays.
+  Object.assign(late, { notAfter: iso(NOW + 9 * DAY), servedNotAfter: iso(NOW + 9 * DAY), next: { kind: 'approve', at: iso(NOW + 2 * DAY) } });
+  assert.match(coming(row()), /Needs an approval/);
 });
 
 test('a source that does not answer has a cell without a sign, and one that is not for this person has none', async () => {
@@ -319,8 +352,9 @@ test('a source that does not answer has a cell without a sign, and one that is n
   const answers = { certificates: { certificates }, incidents: { incidents: [], count: 0 }, finishedJobs: { jobs: [] }, notificationChannels: { channels: [{ id: 'mail' }] }, notificationRules: { rules: [rule()] }, backupStatus: backup, systems: { systems } };
   const open = async (changed) => { const { V } = overviewConsole('admin', { answers: { ...answers, ...changed } }); return strip(V.views.overview.render(await V.views.overview.load()).text); };
   assert.deepEqual(Object.values(await open({})).map((cell) => cell.level), ['green', 'green', 'green', 'green']);
-  for (const [topic, changed] of [['Systems', { systems: 503 }], ['Safety', { backupStatus: 503 }], ['Safety', { notificationChannels: 503 }], ['Safety', { notificationRules: 503 }]]) {
+  for (const [topic, changed, href] of [['Systems', { systems: 503 }, '#systems'], ['Safety', { backupStatus: 503 }, '#settings/backup'], ['Safety', { notificationChannels: 503 }, '#settings/notifications'], ['Safety', { notificationRules: 503 }, '#settings/notifications']]) {
     const cell = (await open(changed))[topic];
+    assert.equal(cell.href, href, 'the page of what did not answer');
     assert.equal(cell.level, 'grey', topic);
     assert.match(cell.claim, /^(Did not answer|Not everything answered)$/, topic);
   }
@@ -350,6 +384,12 @@ test('an approval whose date has passed stays in the list, with the end of the c
   for (const [date, says] of [[at(-1), 'Approval is overdue'], [null, 'Needs an approval']]) {
     const page = draw({ certificates: [certificate('ask', { renewal: 'approve', next: { kind: 'approve', at: date, about: 'order' } })] });
     assert.deepEqual(events(page).map((e) => [e.kind, e.words]), [['wait', `ask.example.test System ask ${says} ends 1 Mar 2027`]]);
+  }
+  // The certificate has ended meanwhile, or its end is not known. The approval is overdue all the same.
+  for (const [end, says] of [[at(-2), 'Approval is overdue ended 11 Dec 2026'], [null, 'Approval is overdue']]) {
+    const page = draw({ certificates: [certificate('ask', { renewal: 'approve', notAfter: end, servedNotAfter: end, next: { kind: 'approve', at: at(-9), about: 'order' } })] });
+    assert.deepEqual(events(page).map((e) => [e.kind, e.words]), [['wait', `ask.example.test System ask ${says}`]]);
+    assert.doesNotMatch(page, /No date is known yet/);
   }
 });
 

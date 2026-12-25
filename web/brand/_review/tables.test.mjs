@@ -579,6 +579,17 @@ test('an edge says how far it can move, and only an edge that is used is measure
   await f.press('ArrowLeft', 30, true);
   await f.press('ArrowRight', 3);
   assert.equal(await asked(), 0, 'the rows and their box are the same');
+  // Another font size changes the least widths, but not the box. The next key moves the edge by one step from what is there.
+  await f.press('ArrowLeft', 200);
+  await f.page.eval("document.documentElement.style.fontSize = '22px'");
+  await f.press('ArrowRight');
+  const [larger, moved] = await f.limits();
+  assert.ok(larger > least * 1.2, 'the least width of the larger text');
+  assert.ok(Math.abs(moved - larger - 16) <= 1, `one step from there: ${larger}, ${moved}`);
+  assert.ok(await asked() >= 1);
+  await f.press('ArrowRight', 3);
+  assert.equal(await asked(), 0, 'measured once for this font size');
+  await f.page.eval("document.documentElement.style.fontSize = ''");
   await f.redraw();
   const redrawn = await asked();
   assert.ok(redrawn >= 1, 'widths of a person need the least widths of the new rows');
