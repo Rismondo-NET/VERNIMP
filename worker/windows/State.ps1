@@ -1654,6 +1654,7 @@ function Get-WorkerEventText([string] $Code, [string] $Folder = $PSScriptRoot) {
     elseif ($name -like 'binding_adfs_*') { if ($detail) { $text += ' Servers: ' + $detail.Replace('+', ', ') + '.' } }
     elseif ($name -ceq 'service_next_start') { if ($detail) { $text += ' Service: ' + $detail + '.' } }
     elseif ($name -ceq 'upgrade_dead_intent') { if ($detail) { $text += ' Operation: ' + $detail + '.' } }
+    elseif ($name -ceq 'service_change_held') { if ($detail) { $text = ((Get-WorkerEventText $detail $Folder) + ' ' + $text).Trim() } }
     elseif ($detail -cmatch ':') { $text += ' Host name and port: ' + $detail + '.' }
     elseif ($detail) { $text += ' Set on this binding: ' + (@(foreach ($flag in $detail.Split('+')) { $script:WorkerFlagText[$flag] }) -join ', ') + '.' }
     return $text
