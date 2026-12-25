@@ -392,6 +392,12 @@ Describe 'inventory with a fingerprint reports only a managed, matching leaf' {
         $listed | Should -Contain $good.Fingerprint
         $listed | Should -Contain $other.Fingerprint
     }
+    It 'leaves out the identity of this agent and of a former one that setup has set aside' {
+        $ctx.OwnKey = 'VernimpWorker-' + '1' * 32
+        Mock Test-WorkerKeyOwner { $Certificate.Thumbprint -ceq $other.Thumbprint -and $AnyAgent }
+        Invoke-WorkerLease $ctx $journal (New-TestLease @{kind='inventory'} 'op_former') 0
+        @(Get-TestResults $journal | ForEach-Object { $_.report.result.certificates | ForEach-Object { $_.fingerprint } }) | Should -Be @($good.Fingerprint)
+    }
 }
 Describe 'import_pfx never replaces the key of a certificate VERNIMP did not deliver' {
     BeforeEach {

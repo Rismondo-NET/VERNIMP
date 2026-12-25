@@ -1,0 +1,457 @@
+#Requires -Version 5.1
+# How setup sets a former agent aside: a real folder, real records, real locks, a real program and real moves.
+# Replaced are only the service, the scheduled task, the server and the clock. Everything is below TestDrive.
+Describe 'Setup sets the former agent aside' {
+    BeforeAll {
+        $worker = [IO.Path]::GetFullPath("$PSScriptRoot/..")
+        foreach ($name in @('Windows', 'Wire', 'Clock', 'State')) { . "$worker/$name.ps1" }
+        Initialize-WorkerTls
+        $folder = Join-Path $TestDrive 'setup {0}'
+        $state = Join-Path $folder 'VERNIMP-Worker'
+        $aside = $state + '.before-' + '4' * 16
+        [void][IO.Directory]::CreateDirectory($folder)
+        Copy-Item -Path "$worker/*.ps1", "$worker/*.cs" -Destination $folder
+        # The program of the setup. The agent takes the operation lock for every change, so a free one here means that it could still begin one.
+        [IO.File]::WriteAllText("$folder/agent.cs", @'
+using System.IO;
+class P { static int Main(string[] a) {
+    string home = Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location), calls = Path.Combine(home, "calls.txt");
+    File.AppendAllText(calls, string.Join(" ", a) + ";");
+    try { new FileStream(Path.Combine(home, "VERNIMP-Worker", "operation.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None).Dispose(); File.AppendAllText(calls, "unlocked;"); } catch (IOException) {}
+    if (File.Exists(Path.Combine(home, "stays"))) return 1;
+    File.Delete(Path.Combine(home, "service"));
+    if (File.Exists(Path.Combine(home, "older"))) return 1;
+    File.Delete(Path.Combine(home, "VERNIMP Agent", "vernimp-agent.exe"));
+    return File.Exists(Path.Combine(home, "rest")) ? 1 : 0;
+} }
+'@)
+        $quoted = $folder.Replace("'", "''")
+        & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "Add-Type -Path '$quoted/agent.cs' -OutputAssembly '$quoted/vernimp-agent.exe' -OutputType ConsoleApplication"
+        [IO.File]::Exists("$folder/vernimp-agent.exe") | Should -BeTrue
+        $text = [IO.File]::ReadAllText("$worker/setup/Steps.ps1")
+        $define = "if (`$Phase -eq 'Define') { return }"
+        $text.Contains($define) | Should -BeTrue
+        [IO.File]::WriteAllText("$folder/Steps.ps1", $text.Replace($define, @'
+function Note([string] $What) { [IO.File]::AppendAllText((Join-Path $PSScriptRoot 'calls.txt'), $What + ';') }
+function Test-Flag([string] $Name) { return [IO.File]::Exists((Join-Path $PSScriptRoot $Name)) }
+function Test-Locked([string] $Name) { try { [IO.File]::Open([IO.Path]::Combine($PSScriptRoot, 'VERNIMP-Worker', $Name), 'OpenOrCreate', 'ReadWrite', 'None').Dispose(); return $false } catch { return $true } }
+function Assert-WorkerAdmin {}
+function Assert-WorkerRuntime {}
+function Assert-WorkerInstallationPolicy {}
+function Get-WorkerDirectory { return (Join-Path $PSScriptRoot 'VERNIMP-Worker') }
+function Get-WorkerLocalService { if (Test-Flag 'service') { return @{ StartType = 'Automatic'; Status = $(if (Test-Flag 'stopped') { 'Stopped' } else { 'Running' }) } } }
+function Assert-WorkerAcl([string] $Path) { if ($Path -like '*unsafe*') { throw 'state_acl' } }
+function Open-WorkerOperationLock([string] $Directory) { if ($global:SetupAsideOpening) { & $global:SetupAsideOpening }; return [IO.File]::Open((Join-Path $Directory 'operation.lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
+function Get-WorkerSystemFolder { return $PSScriptRoot }
+function Initialize-WorkerDirectory([string] $Path) { [void][IO.Directory]::CreateDirectory($Path) } # its owner needs an elevated test
+function Get-WorkerLocalFqdn { return 'server.example.test' }
+function Get-OwnedWorkerTask { if (Test-Flag 'task') { return @{} } }
+function Stop-WorkerTask { Note 'stop' }
+function Unregister-WorkerTask { Note "unregister $(Test-Locked 'operation.lock') $(Test-Locked 'instance.lock')"; [IO.File]::Delete((Join-Path $PSScriptRoot 'task')) }
+function Get-SetupSettings([string] $ServerUrl) { if ($global:SetupAsideLoading) { & $global:SetupAsideLoading }; return @{ ServerUrl = $ServerUrl; Fingerprint = 'b' * 64 } }
+function Get-SetupKeyAnswer { return $(if (Test-Flag 'accepted') { 'Known' } else { 'Refused' }) }
+function New-WorkerClock {
+    $now = @{ At = [datetime]::new(2026, 12, 24, 9, 0, 0, [DateTimeKind]::Utc) }
+    return @{ Utc = { $now.At }.GetNewClosure(); Elapsed = { 0.0 }; Wait = { param($Seconds) $now.At = $now.At.AddSeconds($Seconds); if ($now.At.Second -eq 3 -and $global:SetupAsideWaited) { & $global:SetupAsideWaited } }.GetNewClosure() }
+}
+'@ + [Environment]::NewLine + $define))
+        function Invoke-Phase([string] $Name, $Page) {
+            [IO.File]::Delete("$folder/calls.txt")
+            $WizardData = @{ Server = @{ ServerUrl = 'https://new.example.test:8444/'; Fingerprint = 'b' * 64 } }
+            if ($Page) { $WizardData.Key = $Page.Key; $WizardData.Records = $Page.Records }
+            $result = & "$folder/Steps.ps1" -Phase $Name
+            $script:Calls = if ([IO.File]::Exists("$folder/calls.txt")) { [IO.File]::ReadAllText("$folder/calls.txt") } else { '' }
+            return $result
+        }
+        # A file as Windows gives it to a program that shares nothing.
+        function Open-Alone([string] $Name) { return [IO.File]::Open((Join-Path $state $Name), 'OpenOrCreate', 'ReadWrite', 'None') }
+        function Set-Flag([string[]] $Names) { foreach ($name in $Names) { [IO.File]::WriteAllText("$folder/$name", '') } }
+        function Get-Records([string] $Path) { return (@([IO.Directory]::GetFiles($Path) | Sort-Object | Where-Object { $_ -cnotlike '*.lock' } | ForEach-Object { [IO.Path]::GetFileName($_) + '=' + (Get-WorkerFileHash $_) }) -join ' ') }
+        $script:op = 0
+        function Start-Operation($Journal) {
+            $id = 'op_' + (++$script:op)
+            Add-WorkerJournal $Journal @{ phase = 'intent'; id = $id }
+            [void]$Journal.Seen.Add($id)
+            return $id
+        }
+        # The former agent of a computer, or with another number the one that takes its place.
+        function Save-Agent([string] $Number) {
+            Save-WorkerIdentityState @{ Directory = $state } ([ordered]@{ origin = 'https://old.example.test:8444/'; hostname = 'server.example.test'; root = 'b' * 64
+                key = 'VernimpWorker-' + '3' * 32; public_key = $Number * 64; receipt = [Vernimp.Windows.Secret]::None(); id = 'host_1'; client = '5' * 64 })
+        }
+        function Stop-Operation($Journal, [string] $Id) { Add-WorkerJournal $Journal @{ phase = 'result'; id = $Id; report = @{ id = $Id; lease = 'lease_1'; status = 'ok'; result = @{} } } }
+        $old = '1' * 64; $new = '2' * 64
+        $sql = @{ kind = 'sql_server'; params = @{ instance = 'LAB1' } }
+        $dc = @{ kind = 'ldaps'; params = @{ dc_fqdn = 'dc.lab.example' } }
+        function Add-ServiceIntent($Journal, [string] $Id, $Binding, [string] $Grant = '') {
+            Add-WorkerServiceEvent $Journal @{ phase = 'service_intent'; id = $Id; binding = $Binding; previous = $old; written = $new; from = @('certificate=a'); to = @('certificate=b'); settings = ''; grant = $Grant; services = @(); stamp = '' }
+        }
+    }
+    BeforeEach {
+        $global:SetupAsideLoading = $null; $global:SetupAsideOpening = $null; $global:SetupAsideWaited = $null
+        foreach ($entry in Get-ChildItem -LiteralPath $folder -Force) {
+            if ($entry.PSIsContainer) { [IO.Directory]::Delete($entry.FullName, $true) } elseif (!$entry.Extension) { $entry.Delete() }
+        }
+        [void][IO.Directory]::CreateDirectory($state)
+        [void][IO.Directory]::CreateDirectory("$folder/VERNIMP Agent")
+        [IO.File]::WriteAllText("$folder/VERNIMP Agent/vernimp-agent.exe", 'installed')
+        Save-Agent '4'
+        [IO.File]::WriteAllText((Join-Path $state 'mode.json'), 'as it was')
+        $journal = Open-WorkerJournal $state
+        Stop-Operation $journal (Start-Operation $journal)
+        Set-Flag 'service'
+    }
+    AfterAll { Remove-Variable SetupAsideLoading, SetupAsideOpening, SetupAsideWaited, SetupAsideThere -Scope Global -ErrorAction SilentlyContinue }
+
+    It 'keeps every record in a folder that is the former agent again with its old name' {
+        Set-Flag 'task'
+        $before = Get-Records $state
+        $page = Invoke-Phase 'Check'
+        "$($page.Step) $($page.Name) $($page.Open)" | Should -BeExactly 'Again server.example.test '
+        $result = Invoke-Phase 'SetAside' $page
+        "$($result.Step) $($result.Aside)" | Should -BeExactly "Connect $aside"
+        # The service goes under the operation lock, and the task only when nothing of the agent runs.
+        $script:Calls | Should -BeExactly 'uninstall;stop;unregister True True;'
+        [IO.Directory]::Exists($state) | Should -BeFalse
+        Get-Records $result.Aside | Should -BeExactly $before
+        # Now this is a computer without an agent. Nothing of setup looks at the folder beside it.
+        (Invoke-Phase 'Check').Step | Should -BeExactly 'Connect'
+        Get-Records $result.Aside | Should -BeExactly $before
+        [IO.Directory]::Move($result.Aside, $state)
+        (Invoke-Phase 'Check').Step | Should -BeExactly 'Again'
+        Set-Flag 'accepted'
+        (Invoke-Phase 'Check').Step | Should -BeExactly 'Return'
+    }
+
+    It 'can be finished by a second setup after <what>' -ForEach @(
+        @{ what = 'the service could not be removed'; flags = @('stays'); gone = $false; calls = 'uninstall;' }
+        @{ what = 'its service went but its program stayed'; flags = @('older'); gone = $true; calls = 'uninstall;' }
+        @{ what = 'something of the agent still ran'; hold = 'instance.lock'; gone = $true; calls = 'uninstall;stop;' }
+        @{ what = 'another program kept a file open'; hold = 'mode.json'; gone = $true; calls = 'uninstall;stop;unregister True True;' }
+    ) {
+        $before = Get-Records $state
+        $page = Invoke-Phase 'Check'
+        if ($flags) { Set-Flag $flags }
+        $held = if ($hold) { Open-Alone $hold }
+        try { $result = Invoke-Phase 'SetAside' $page } finally { if ($held) { $held.Dispose() } }
+        $result.Step | Should -BeExactly 'Failure'
+        $result.Message | Should -BeLike 'The former agent could not be set aside*were not changed*Close Windows Services and every program that uses *VERNIMP-Worker, then run setup again. It goes on from here.'
+        $script:Calls | Should -BeExactly $calls
+        [IO.File]::Exists("$folder/service") | Should -Be (!$gone)
+        Get-Records $state | Should -BeExactly $before
+        @([IO.Directory]::GetDirectories($folder, '*.before-*')).Count | Should -Be 0
+        # The second setup, from its first look at the computer.
+        foreach ($flag in $flags) { [IO.File]::Delete("$folder/$flag") }
+        $page = Invoke-Phase 'Check'
+        $page.Step | Should -BeExactly 'Again'
+        $result = Invoke-Phase 'SetAside' $page
+        $result.Step | Should -BeExactly 'Connect'
+        Get-Records $result.Aside | Should -BeExactly $before
+        # The next installation refuses a program of another version.
+        [IO.File]::Exists("$folder/VERNIMP Agent/vernimp-agent.exe") | Should -BeFalse
+    }
+
+    It 'goes on when only program files are left and a file is free a moment later' {
+        Set-Flag 'rest'
+        $before = Get-Records $state
+        $held = Open-Alone 'mode.json'
+        $global:SetupAsideWaited = { $held.Dispose() }.GetNewClosure()
+        $page = Invoke-Phase 'Check'
+        try { $result = Invoke-Phase 'SetAside' $page } finally { $held.Dispose() }
+        "$($result.Step) $($result.Aside)" | Should -BeExactly "Connect $aside"
+        Get-Records $aside | Should -BeExactly $before
+    }
+
+    It 'changes nothing when something else has the name' {
+        $page = Invoke-Phase 'Check'
+        [void][IO.Directory]::CreateDirectory($aside)
+        [IO.File]::WriteAllText("$aside/identity.json", 'a copy')
+        $before = Get-Records $state
+        $result = Invoke-Phase 'SetAside' $page
+        "$($result.Step) $($result.Message)" | Should -BeLike 'Failure The records of the agent go to *.before-4444444444444444, but that name is taken. Nothing was changed. Give what is there another name, then run setup again.'
+        $script:Calls | Should -BeExactly ''
+        Get-Records $state | Should -BeExactly $before
+        [IO.File]::ReadAllText("$aside/identity.json") | Should -BeExactly 'a copy'
+    }
+
+    It 'keeps both locks until every record is in its new place' {
+        $before = Get-Records $state
+        $held = Open-Alone 'mode.json'
+        $state = $state; $global:SetupAsideThere = @() # for the block below, which only has what is set here
+        # Setup only waits for an open file. This is where a second setup or an uninstaller of any version could come.
+        $global:SetupAsideWaited = {
+            $global:SetupAsideThere = @(foreach ($name in @('operation', 'instance')) { try { [IO.File]::Open("$state/$name.lock", 'Open', 'ReadWrite', 'None').Dispose(); 'free' } catch { 'held' } })
+            $held.Dispose()
+        }.GetNewClosure()
+        $page = Invoke-Phase 'Check'
+        try { $result = Invoke-Phase 'SetAside' $page } finally { $held.Dispose() }
+        "$global:SetupAsideThere" | Should -BeExactly 'held held'
+        "$($result.Step) $($result.Aside)" | Should -BeExactly "Connect $aside"
+        Get-Records $aside | Should -BeExactly $before
+        [IO.Directory]::Exists($state) | Should -BeFalse
+    }
+
+    It 'brings the records back when setup was cut off after <done>' -ForEach @(
+        @{ done = 'the new folder'; names = @() }
+        @{ done = 'some of the records'; names = @('journal.jsonl', 'agent-code') }
+        @{ done = 'all but the identity'; names = @('journal.jsonl', 'agent-code', 'mode.json', 'root.cer') }
+    ) {
+        $null = Start-Operation $journal
+        [void][IO.Directory]::CreateDirectory("$state/agent-code")
+        [IO.File]::WriteAllText("$state/agent-code/State.ps1", 'x')
+        [IO.File]::WriteAllText("$state/root.cer", 'x')
+        [IO.File]::Delete("$folder/service")
+        $before = Get-Records $state
+        $page = Invoke-Phase 'Check'
+        [void][IO.Directory]::CreateDirectory($aside)
+        foreach ($name in $names) { [IO.Directory]::Move("$state/$name", "$aside/$name") }
+        # Not while another setup is at it.
+        $lock = Open-WorkerOperationLock $state
+        try { $result = Invoke-Phase 'Check' } finally { $lock.Dispose() }
+        "$($result.Step) $($result.Message)" | Should -BeLike 'Failure The agent on this computer is working right now.*'
+        [IO.Directory]::Exists($aside) | Should -BeTrue
+        $again = Invoke-Phase 'Check'
+        # The page names what is unfinished, as before.
+        "$($again.Step) $($again.Records) $($again.Open)" | Should -BeExactly "Again $($page.Records) $($page.Open)"
+        $again.Open | Should -Not -BeNullOrEmpty
+        Get-Records $state | Should -BeExactly $before
+        [IO.File]::Exists("$state/agent-code/State.ps1") | Should -BeTrue
+        [IO.Directory]::Exists($aside) | Should -BeFalse
+        (Invoke-Phase 'SetAside' $again).Aside | Should -BeExactly $aside
+        Get-Records $aside | Should -BeExactly $before
+    }
+
+    It 'brings nothing back when the other setup finished before this one had the lock' {
+        $before = Get-Records $state
+        [IO.File]::Delete("$folder/service")
+        [void][IO.Directory]::CreateDirectory($aside)
+        [IO.Directory]::Move("$state/journal.jsonl", "$aside/journal.jsonl")
+        # What the other setup still does between the look of this one and its lock.
+        $state = $state; $aside = $aside
+        $global:SetupAsideOpening = { $global:SetupAsideOpening = $null; foreach ($name in @('mode.json', 'identity.json')) { [IO.File]::Move("$state/$name", "$aside/$name") } }.GetNewClosure()
+        (Invoke-Phase 'Check').Message | Should -BeLike '*is working right now. Nothing was changed. Run setup again in a minute.'
+        Get-Records $aside | Should -BeExactly $before
+        Get-Records $state | Should -BeExactly ''
+        (Invoke-Phase 'Check').Step | Should -BeExactly 'Connect'
+        Get-Records $aside | Should -BeExactly $before
+    }
+
+    It 'has no name for an installation without a key yet' {
+        $text = [IO.File]::ReadAllText("$state/identity.json")
+        $text.Contains('"' + '4' * 64 + '"') | Should -BeTrue
+        [IO.File]::WriteAllText("$state/identity.json", $text.Replace('"' + '4' * 64 + '"', '""'))
+        (Invoke-Phase 'Check').Step | Should -Not -BeExactly 'Failure'
+    }
+
+    It 'needs nothing of a folder that only has free locks' {
+        $before = Get-Records $state
+        $page = Invoke-Phase 'Check'
+        $null = Invoke-Phase 'SetAside' $page
+        [void][IO.Directory]::CreateDirectory($state)
+        foreach ($name in @('operation.lock', 'instance.lock')) { [IO.File]::WriteAllText("$state/$name", '') }
+        # An installation that has only begun holds its lock.
+        $lock = Open-Alone 'instance.lock'
+        try { foreach ($phase in @('Check', 'Enrol')) { (Invoke-Phase $phase).Message | Should -BeLike '*is working right now. Nothing was changed. Run setup again in a minute.' } } finally { $lock.Dispose() }
+        (Invoke-Phase 'Check').Step | Should -BeExactly 'Connect'
+        [IO.Directory]::Exists($state) | Should -BeFalse
+        # Anything else in it is not setup's to remove.
+        [void][IO.Directory]::CreateDirectory($state)
+        [IO.File]::WriteAllText("$state/journal.jsonl", 'x')
+        (Invoke-Phase 'Check').Step | Should -BeExactly 'Unreadable'
+        [IO.File]::ReadAllText("$state/journal.jsonl") | Should -BeExactly 'x'
+        Get-Records $aside | Should -BeExactly $before
+    }
+
+    It 'says that the agent changed when it was uninstalled while the server was asked' {
+        $page = Invoke-Phase 'Check'
+        $state = $state; $global:SetupAsideLoading = { $global:SetupAsideLoading = $null; [IO.Directory]::Delete($state, $true) }.GetNewClosure()
+        $result = Invoke-Phase 'SetAside' $page
+        "$($result.Step) $($result.Message)" | Should -BeLike 'Failure The agent on this computer changed*Run setup again.'
+        [IO.Directory]::Exists($state) | Should -BeFalse
+    }
+
+    It 'leaves another agent alone that took the place while the first one stopped' {
+        $page = Invoke-Phase 'Check'
+        Set-Flag 'task'
+        $held = Open-Alone 'instance.lock'
+        $put = { Save-Agent '9' }; $global:SetupAsideWaited = { . $put; $held.Dispose() }.GetNewClosure()
+        try { $result = Invoke-Phase 'SetAside' $page } finally { $held.Dispose() }
+        "$($result.Step) $($result.Message)" | Should -BeLike 'Failure The former agent could not be set aside*'
+        $script:Calls | Should -BeExactly 'uninstall;stop;'
+        [IO.File]::Exists("$folder/task") | Should -BeTrue
+        @([IO.Directory]::GetDirectories($folder, 'VERNIMP-Worker.before-*')).Count | Should -Be 0
+        (Read-WorkerIdentityState $state).public_key | Should -BeExactly ('9' * 64)
+    }
+
+    It 'says that a record can''t be read, before the page and after it' {
+        $page = Invoke-Phase 'Check'
+        foreach ($phase in @('Check', 'SetAside')) {
+            $held = Open-Alone 'journal.jsonl'
+            try { $result = Invoke-Phase $phase $page } finally { $held.Dispose() }
+            "$($result.Step) $($result.Message)" | Should -BeLike "Failure Setup can't read every record of the agent in *VERNIMP-Worker. Nothing was changed.*Close it, then run setup again."
+            $script:Calls | Should -BeExactly ''
+        }
+        (Invoke-Phase 'SetAside' $page).Step | Should -BeExactly 'Connect'
+    }
+
+    It 'says what keeps the former agent from coming back: <what>' -ForEach @(
+        @{ what = 'nothing'; stuck = $false; make = {} }
+        @{ what = 'only a change of a service'; stuck = $false; make = { Add-ServiceIntent $journal (Start-Operation $journal) $sql } }
+        @{ what = 'an import'; stuck = $true; make = { Add-WorkerJournal $journal @{ phase = 'import_intent'; id = (Start-Operation $journal); fingerprint = $new; key = 'VernimpDelivery-' + '0' * 32; had_leaf = $false; prior_key = $null; intermediates = @() } } }
+        @{ what = 'records that can''t be read'; stuck = $true; make = { [IO.File]::AppendAllText($journal.Path, '{"id":') } }
+        @{ what = 'an upgrade that was cut off'; stuck = $true; make = { [IO.File]::WriteAllText((Join-Path $state 'upgrade.pending'), 'x') } }
+    ) {
+        $seen = Invoke-Phase 'Check'
+        "$($seen.Service) $($seen.Stuck)" | Should -BeExactly 'Running False'
+        . $make
+        Set-Flag 'stopped'
+        $page = Invoke-Phase 'Check'
+        "$($page.Service) $($page.Stuck)" | Should -BeExactly "Stopped $stuck"
+        if ($what -clike 'an upgrade*') { $page.Open | Should -BeLike 'An upgrade of the agent was cut off (upgrade.pending).*' }
+        # Whatever came after the first page is shown before anything happens.
+        (Invoke-Phase 'SetAside' $seen).Step | Should -BeExactly $(if ($what -ceq 'nothing') { 'Connect' } else { 'Again' })
+    }
+
+    It 'touches nothing in a folder that others can change, and says what to correct' {
+        $page = Invoke-Phase 'Check'
+        # Left by an uninstall that was cut off: known, so no reason to stop.
+        [void][IO.Directory]::CreateDirectory("$state/agent-code")
+        [IO.File]::Delete("$folder/service")
+        (Invoke-Phase 'Check').Step | Should -BeExactly 'Again'
+        Set-Flag 'service'
+        foreach ($wrong in @('unsafe.json', 'agent-code/unsafe.ps1', 'other/x')) {
+            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName("$state/$wrong"))
+            [IO.File]::WriteAllText("$state/$wrong", '')
+            foreach ($phase in @('Check', 'SetAside')) {
+                $result = Invoke-Phase $phase $page
+                "$($result.Step) $($result.Message)" | Should -BeLike "Failure Setup can't trust the folder *VERNIMP-Worker. Nothing was changed. Only Administrators and SYSTEM may have access*Correct that, then run setup again." -Because "$phase $wrong"
+                $script:Calls | Should -BeExactly ''
+            }
+            [IO.File]::Delete("$state/$wrong")
+            if ($wrong -ceq 'other/x') { [IO.Directory]::Delete("$state/other") }
+        }
+        (Invoke-Phase 'SetAside' $page).Step | Should -BeExactly 'Connect'
+    }
+
+    It 'shows the page again for another change that has the same sentence' {
+        $null = Start-Operation $journal
+        $page = Invoke-Phase 'Check'
+        $null = Start-Operation $journal
+        $second = Invoke-Phase 'SetAside' $page
+        "$($second.Step) $script:Calls" | Should -BeExactly 'Again '
+        $second.Open | Should -BeExactly $page.Open
+        # So does each other record that the page was read from, also one that only its name tells apart.
+        foreach ($name in @('role-bindings.jsonl', 'service-bindings.jsonl', 'service-changes.jsonl', 'service-changes-2.jsonl', 'ldaps-initialize.jsonl', 'holds.json', 'adcs-intent_1.json')) {
+            $seen = Invoke-Phase 'Check'
+            [IO.File]::AppendAllText((Join-Path $state $name), '')
+            (Invoke-Phase 'SetAside' $seen).Step | Should -BeExactly 'Again' -Because $name
+        }
+        $seen = Invoke-Phase 'Check'
+        # The log and the permissions of an administrator are no unfinished work.
+        foreach ($name in @('agent.log', 'ADCS-Operations.json')) { [IO.File]::AppendAllText((Join-Path $state $name), 'x') }
+        (Invoke-Phase 'SetAside' $seen).Step | Should -BeExactly 'Connect'
+    }
+
+    It 'changes nothing while the agent works, and nothing that the page did not show' {
+        $before = Get-Records $state
+        $page = Invoke-Phase 'Check'
+        $lock = Open-WorkerOperationLock $state
+        try { $results = @((Invoke-Phase 'Check'), (Invoke-Phase 'SetAside' $page)) } finally { $lock.Dispose() }
+        foreach ($result in $results) { "$($result.Step) $($result.Message)" | Should -BeExactly 'Failure The agent on this computer is working right now. Nothing was changed. Run setup again in a minute.' }
+        $script:Calls | Should -BeExactly ''
+        Get-Records $state | Should -BeExactly $before
+        # The agent began something while setup loaded the settings of the server.
+        $global:SetupAsideLoading = { $global:SetupAsideLoading = $null; [IO.File]::AppendAllText($journal.Path, '{"phase":"intent","id":"op_late"}' + "`n") }.GetNewClosure()
+        $result = Invoke-Phase 'SetAside' $page
+        "$($result.Step) $script:Calls" | Should -BeExactly 'Again '
+        $result.Open | Should -BeLike 'At least one operation of the agent was cut off.*'
+        $result.Message | Should -BeLike 'The agent has changed since this page was shown. Setup did nothing.*'
+        [IO.File]::Exists("$folder/service") | Should -BeTrue
+        (Invoke-Phase 'SetAside' $result).Step | Should -BeExactly 'Connect'
+    }
+
+    It 'names <what> before the decision, once' -ForEach @(
+        @{ what = 'an import'; says = "A certificate import is unfinished.*SHA-256 $('2' * 64)"; make = {
+            $id = Start-Operation $journal
+            Add-WorkerJournal $journal @{ phase = 'import_intent'; id = $id; fingerprint = $new; key = 'VernimpDelivery-' + '0' * 32; had_leaf = $false; prior_key = $null; intermediates = @() } } }
+        @{ what = 'the first LDAPS setup'; says = "The first LDAPS setup is unfinished.*NTDS Personal*SHA-256 $('2' * 64)"; make = {
+            Add-WorkerLdapsInitEvent $journal @{ phase = 'init_intent'; id = (Start-Operation $journal); binding = $dc; mode = 'first_activation'; written = $new; baseline = '' } } }
+        @{ what = 'a change of LDAPS'; says = "*of a service is unfinished.*LDAPS  new certificate SHA-256 $('2' * 64)  previous $('1' * 64)"; make = {
+            Add-WorkerRoleEvent $journal @{ phase = 'bind_intent'; id = (Start-Operation $journal); binding = $dc; previous = $old; written = $new; scope = '' } } }
+        @{ what = 'a change of WinRM'; says = '*of a service is unfinished.*WinRM over HTTPS  new certificate*'; make = {
+            Add-WorkerRoleEvent $journal @{ phase = 'bind_intent'; id = (Start-Operation $journal); binding = @{ kind = 'winrm_https'; params = @{ address = '*' } }; previous = $old; written = $new; scope = '' } } }
+        @{ what = 'a change of SSTP'; says = '*of a service is unfinished.*SSTP  new certificate*'; make = {
+            Add-WorkerRoleEvent $journal @{ phase = 'bind_intent'; id = (Start-Operation $journal); binding = @{ kind = 'sstp'; params = @{} }; previous = $old; written = $new; scope = '6' * 64 } } }
+        @{ what = 'a change of a Remote Desktop role'; says = '*of a service is unfinished.*Remote Desktop role RDRedirector  new certificate*'; make = {
+            Add-WorkerRoleEvent $journal @{ phase = 'bind_intent'; id = (Start-Operation $journal); binding = @{ kind = 'rds_role'; params = @{ role = 'RDRedirector' } }; previous = $old; written = $new; scope = '' } } }
+        @{ what = 'a change of an HTTP.sys application'; says = '*of an HTTP.sys application is unfinished.*netsh http show sslcert: 192.0.2.10:8443  application ID 00000000-*'; make = {
+            Add-WorkerRoleEvent $journal @{ phase = 'bind_intent'; id = (Start-Operation $journal); binding = @{ kind = 'http_sys_app'; params = @{ address = '192.0.2.10'; port = '8443'; app_id = '00000000-0000-0000-0000-000000000001' } }; previous = $old; written = $new; scope = '6' * 64 } } }
+        @{ what = 'a change of SQL Server'; says = '*of a service is unfinished. Check its certificate, and that it runs: SQL Server LAB1  new certificate*'; make = { Add-ServiceIntent $journal (Start-Operation $journal) $sql } }
+        @{ what = 'a change of AD FS'; says = '*of a service is unfinished.*AD FS  new certificate*'; make = {
+            Register-WorkerSecondJournal $journal; Add-ServiceIntent $journal (Start-Operation $journal) @{ kind = 'adfs'; params = @{ nodes = 'fs1.lab.example' } } } }
+        @{ what = 'a lost record of AD FS changes'; says = 'The record of AD FS certificate changes (service-changes-2.jsonl) is missing*'; make = {
+            Register-WorkerSecondJournal $journal; Stop-Operation $journal (Start-Operation $journal); [IO.File]::Delete($journal.SecondChangePath) } }
+        @{ what = 'an old change under a later finished operation'; says = '*of a service is unfinished.*SQL Server LAB1*'; make = { Add-ServiceIntent $journal (Start-Operation $journal) $sql; Stop-Operation $journal (Start-Operation $journal) } }
+        @{ what = 'a right that was not taken back'; says = "A service can still read the key*SQL Server LAB1  account S-1-5-80-1  certificate SHA-256 $('2' * 64)"; make = {
+            $id = Start-Operation $journal; Add-ServiceIntent $journal $id $sql 'S-1-5-80-1'; Stop-Operation $journal $id
+            Add-WorkerServiceEvent $journal @{ phase = 'service_closed'; id = $id; binding = $sql; outcome = 'applied' }
+            Add-WorkerServiceEvent $journal @{ phase = 'service_right_waits'; id = $id; binding = $sql; process = 4711 } } }
+        @{ what = 'a held change of IIS'; says = 'The last certificate change of IIS on 192.0.2.10:443 did not pass its check (2026-12-24 08:00 UTC)*'; make = {
+            Set-WorkerIisHold $state @{ ip = '192.0.2.10'; port = '443' } 'binding_iis_commit_failed' 'op_1' ([datetime]::new(2026, 12, 24, 8, 0, 0, [DateTimeKind]::Utc)) } }
+        @{ what = 'a record of held changes that can''t be read'; says = "The record of held IIS changes (holds.json) can't be read.*"; make = { [IO.File]::WriteAllText((Join-Path $state 'holds.json'), '{') } }
+        @{ what = 'a certificate request'; says = 'A certificate request to Microsoft AD CS could not be confirmed as finished. Check it on the CA: ca1.lab.example\Lab CA  request 27'; make = { [IO.File]::WriteAllText((Join-Path $state 'adcs-intent_1.json'), '{"ca_config":"ca1.lab.example\\Lab CA","template":"Web","request_id":27,"poll":1}') } }
+        @{ what = 'a certificate request without a number'; says = '*could not be confirmed as finished. Check it on the CA: ca1.lab.example\Lab CA  request number unknown'; make = { [IO.File]::WriteAllText((Join-Path $state 'adcs-intent_1.json'), '{"ca_config":"ca1.lab.example\\Lab CA","template":"Web","request_id":0}') } }
+        @{ what = 'a certificate request that can''t be read'; says = '*could not be confirmed as finished. Check it on the CA: adcs-intent_1.json'; make = { [IO.File]::WriteAllText((Join-Path $state 'adcs-intent_1.json'), '{}') } }
+        # An effect that was written and never read back, under a later operation that finished.
+        @{ what = 'an interrupted change under a later finished operation'; says = 'At least one operation of the agent was cut off.*'; make = {
+            $id = Start-Operation $journal
+            Add-WorkerJournal $journal @{ phase = 'effect'; id = $id; effect = @{ kind = 'bind'; binding = @{ kind = 'rdgw'; params = @{} }; previous = $old; written = $new } }
+            Stop-Operation $journal (Start-Operation $journal) } }
+        # A change of IIS or Remote Desktop has no record of its own kind before it is finished.
+        @{ what = 'a change that has no sentence of its own'; says = 'At least one operation of the agent was cut off.*changed a certificate*Check the services of this computer.'; make = { $null = Start-Operation $journal } }
+        @{ what = 'records that can''t be read'; says = "The records of the agent can't be read, so a change can be unfinished. Check the services of this computer."; make = { [IO.File]::AppendAllText($journal.Path, '{"id":') } }
+    ) {
+        . $make
+        $page = Invoke-Phase 'Check'
+        $page.Step | Should -BeExactly 'Again'
+        $page.Open | Should -BeLike $says
+        $page.Open.Contains("`n") | Should -BeFalse -Because $page.Open
+        # Naming it stops nothing: the records stay.
+        $before = Get-Records $state
+        $result = Invoke-Phase 'SetAside' $page
+        $result.Step | Should -BeExactly 'Connect'
+        Get-Records $result.Aside | Should -BeExactly $before
+    }
+
+    It 'names everything that is open together, and nothing where nothing is' {
+        Register-WorkerSecondJournal $journal
+        Stop-Operation $journal (Start-Operation $journal)
+        # Read access that the service uses, the permission file of an administrator and an empty list of holds are not open work.
+        $id = Start-Operation $journal; Add-ServiceIntent $journal $id $sql 'S-1-5-80-1'; Stop-Operation $journal $id
+        Add-WorkerServiceEvent $journal @{ phase = 'service_closed'; id = $id; binding = $sql; outcome = 'applied' }
+        Save-WorkerIisHolds $state @()
+        [IO.File]::WriteAllText((Join-Path $state 'ADCS-Operations.json'), '{}')
+        # Operations that were cut off, and that the agent settled when it came back.
+        $id = Start-Operation $journal
+        Add-WorkerJournal $journal @{ phase = 'import_intent'; id = $id; fingerprint = $new; key = 'VernimpDelivery-' + '0' * 32; had_leaf = $false; prior_key = $null; intermediates = @() }
+        Add-WorkerJournal $journal @{ phase = 'import_recovered'; id = $id }
+        $id = Start-Operation $journal
+        Add-WorkerRoleEvent $journal @{ phase = 'bind_intent'; id = $id; binding = $dc; previous = $old; written = $new; scope = '' }
+        Add-WorkerRoleEvent $journal @{ phase = 'bind_effect'; id = $id; binding = $dc }
+        $id = Start-Operation $journal; Add-ServiceIntent $journal $id @{ kind = 'wmsvc'; params = @{} }
+        Add-WorkerServiceEvent $journal @{ phase = 'service_closed'; id = $id; binding = @{ kind = 'wmsvc'; params = @{} }; outcome = 'unapplied' }
+        $id = Start-Operation $journal
+        foreach ($row in @(@{ phase = 'init_intent'; mode = 'first_activation'; written = $new; baseline = '' }, @{ phase = 'init_abandoned' })) { Add-WorkerLdapsInitEvent $journal ($row + @{ id = $id; binding = $dc }) }
+        Stop-Operation $journal (Start-Operation $journal)
+        (Invoke-Phase 'Check').Open | Should -BeExactly ''
+        Add-ServiceIntent $journal (Start-Operation $journal) @{ kind = 'wmsvc'; params = @{} }
+        $null = Start-Operation $journal
+        Set-WorkerIisHold $state @{ ip = '*'; port = '443' } 'check_not_completed' 'op_1' ([datetime]::new(2026, 12, 24, 8, 0, 0, [DateTimeKind]::Utc))
+        $lines = (Invoke-Phase 'Check').Open.Split("`n")
+        $lines.Count | Should -Be 3
+        "$lines" | Should -BeLike '*IIS Management Service*was cut off*IIS on [*]:443*'
+        # A kind that a later agent brings and nobody wrote a word for.
+        $journal.RoleBindIntents['later'] = @{ id = 'op_later'; binding = @{ kind = 'later'; params = @{} }; previous = ''; written = $new }
+        "$(Get-WorkerUnsettled $state $journal)" | Should -BeLike '*A certificate change of a service is unfinished.*: later  new certificate*previous unknown*'
+    }
+}

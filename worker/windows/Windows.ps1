@@ -823,7 +823,8 @@ function Find-WorkerThumbprint($Certificates, [byte[]] $Hash) {
     if ($found.Count -ne 1) { throw 'binding_certificate_missing_or_ambiguous' }
     return $found[0]
 }
-function Test-WorkerKeyOwner($Certificate, [string] $Name, [bool] $Machine) {
+function Test-WorkerKeyOwner($Certificate, [string] $Name, [bool] $Machine, [switch] $AnyAgent) {
+    # AnyAgent: the key of any agent of this computer, by the exact form of the names that Install-Worker.ps1 makes.
     if (!$Certificate.HasPrivateKey -or $Certificate.PublicKey.Oid.Value -ne '1.2.840.113549.1.1.1' -or
         $null -eq $Certificate.Extensions['2.5.29.37'] -or $null -ne $Certificate.Extensions['2.5.29.17']) { return $false }
     $ext = $Certificate.Extensions['2.5.29.37']
@@ -831,7 +832,7 @@ function Test-WorkerKeyOwner($Certificate, [string] $Name, [bool] $Machine) {
     if ($usage.Count -ne 1 -or $usage[0].Value -ne '1.3.6.1.5.5.7.3.2') { return $false }
     $rsa = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($Certificate)
     try {
-        return ($rsa -is [Security.Cryptography.RSACng] -and $rsa.Key.KeyName -ceq $Name -and $rsa.Key.IsMachineKey -eq $Machine -and $rsa.Key.Provider.Provider -eq 'Microsoft Software Key Storage Provider' -and $rsa.Key.ExportPolicy -eq 'None')
+        return ($rsa -is [Security.Cryptography.RSACng] -and $(if ($AnyAgent) { $rsa.Key.KeyName -cmatch '\AVernimpWorker-[a-f0-9]{32}\z' } else { $rsa.Key.KeyName -ceq $Name }) -and $rsa.Key.IsMachineKey -eq $Machine -and $rsa.Key.Provider.Provider -eq 'Microsoft Software Key Storage Provider' -and $rsa.Key.ExportPolicy -eq 'None')
     } finally { if ($null -ne $rsa) { $rsa.Dispose() } }
 }
 function Save-WorkerClientCertificate($Leaf, $Key, [bool] $Machine = $true, [string] $StoreName = 'My') {

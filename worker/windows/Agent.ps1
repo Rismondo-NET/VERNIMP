@@ -209,7 +209,8 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
                 $leaves = @{}
                 $found = @(foreach ($cert in $certs) {
                     $fingerprint = Get-WorkerSha256 $cert.RawData
-                    if ($Context.OwnKey -ne '' -and (Test-WorkerKeyOwner $cert $Context.OwnKey $true)) { continue }
+                    # Not the identity of this agent, nor of a former one that setup has set aside.
+                    if ($Context.OwnKey -ne '' -and (Test-WorkerKeyOwner $cert $Context.OwnKey $true -AnyAgent)) { continue }
                     $report = $selected.Contains($fingerprint)
                     if (!$report -and $cert.HasPrivateKey) {
                         if (!$op.Contains('fingerprint')) { $report = $true }

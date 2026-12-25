@@ -999,9 +999,56 @@ function Format-WorkerServiceIntent($Intent) {
 function Get-WorkerServiceLabel($Binding) {
     $name = switch -CaseSensitive ($Binding.kind) {
         'sql_server' { 'SQL Server' }; 'reporting_services' { 'Report server' }; 'wmsvc' { 'IIS Management Service' }; 'adfs' { 'AD FS' }; 'wap' { 'Web Application Proxy' }
+        'ldaps' { 'LDAPS' }; 'winrm_https' { 'WinRM over HTTPS' }; 'sstp' { 'SSTP' }; 'rds_role' { 'Remote Desktop role ' + $Binding.params.role }
+        default { $Binding.kind }
     }
     if ($Binding.params.Contains('instance')) { $name += ' ' + $Binding.params.instance }
     return $name
+}
+function Get-WorkerRequestReceipts([string] $Directory) {
+    # adcs-<intent>.json, one for each request to Microsoft AD CS. adcs-operations.json is the permission of an administrator.
+    return @([IO.Directory]::GetFiles($Directory, 'adcs-*.json') | Where-Object { [IO.Path]::GetFileName($_) -ine 'adcs-operations.json' } | Sort-Object)
+}
+function Get-WorkerUnsettled([string] $Directory, $Journal) {
+    # Everything that this agent began and did not finish, in sentences for the person who checks it once the
+    # agent is gone. Nothing means that nothing is open. $Journal is $null when it could not be read. An
+    # operation always leaves its intent without a result, so one of a kind without its own sentence is said too.
+    if ($null -eq $Journal) { 'The records of the agent can''t be read, so a change can be unfinished. Check the services of this computer.' }
+    else {
+        $said = @()
+        if ($null -ne $Journal.Import) {
+            $said += $Journal.Import.id
+            'A certificate import is unfinished. The certificate stores of this computer can hold a part of it: SHA-256 ' + $Journal.Import.fingerprint
+        }
+        if ($null -ne $Journal.LdapsInit) {
+            $said += $Journal.LdapsInit.id
+            'The first LDAPS setup is unfinished. The NTDS Personal store can still hold a certificate that this agent added. Check it on this domain controller: SHA-256 ' + $Journal.LdapsInit.written
+        }
+        foreach ($intent in @($Journal.RoleBindIntents.Values)) {
+            $said += $intent.id
+            $(if ($intent.binding.kind -ceq 'http_sys_app') { 'A certificate change of an HTTP.sys application is unfinished. Check it with netsh http show sslcert: ' }
+                else { 'A certificate change of a service is unfinished. Check its certificate, and that it runs: ' }) + (Format-WorkerServiceIntent $intent)
+        }
+        if (Test-WorkerSecondJournalLost $Journal) { 'The record of AD FS certificate changes (service-changes-2.jsonl) is missing, so one can be unfinished. Check the certificates of AD FS on every server.' }
+        foreach ($right in @($Journal.ServiceRights.Values)) {
+            if ($right['over'] -or $right['process']) { 'A service can still read the key of a certificate that it no longer uses: ' + (Get-WorkerServiceLabel $right.binding) + '  account ' + $right.reader + '  certificate SHA-256 ' + $right.leaf }
+        }
+        if (@($Journal.Unended | Where-Object { $_ -cnotin ($said + $script:WorkerSecondJournalMark) }).Count) { 'At least one operation of the agent was cut off. Its records do not say whether it only read something or also changed a certificate, for example of IIS. Check the services of this computer.' }
+    }
+    try {
+        foreach ($hold in @(Read-WorkerIisHolds $Directory)) { 'The last certificate change of IIS on ' + (Format-WorkerEndpoint $hold.ip $hold.port) + ' did not pass its check (' + (ConvertFrom-WorkerUtc $hold.since).ToString("yyyy-MM-dd HH:mm 'UTC'", [Globalization.CultureInfo]::InvariantCulture) + '). Check the certificate that is served there.' }
+    } catch { 'The record of held IIS changes (holds.json) can''t be read. Check the certificates of IIS.' }
+    foreach ($file in @(Get-WorkerRequestReceipts $Directory)) {
+        # The agent can have finished it and not have been able to delete the file.
+        $where = [IO.Path]::GetFileName($file)
+        try {
+            if (([IO.FileInfo]::new($file)).Length -gt 4096) { throw 'too_long' }
+            $saved = ConvertFrom-WorkerJson ([IO.File]::ReadAllBytes($file))
+            Assert-WorkerPattern $saved.ca_config '\A[^\p{C}]{1,512}\z'
+            $where = $saved.ca_config + $(if ($saved.request_id -gt 0) { '  request ' + [long]$saved.request_id } else { '  request number unknown' })
+        } catch { }
+        'A certificate request to Microsoft AD CS could not be confirmed as finished. Check it on the CA: ' + $where
+    }
 }
 function Get-WorkerServiceHoldLines($Intent) {
     # What a host administrator needs to settle a held change: the reason, and both states.
@@ -1203,6 +1250,7 @@ function Open-WorkerJournal([string] $Directory) {
         RoleBindIntents = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
         ServiceRights = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
         Import = $null; Pending = $null; LdapsWasRollback = $false
+        Unended = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     }
     $pending = $null
     if ([IO.File]::Exists($journal.Path)) {
@@ -1217,6 +1265,7 @@ function Open-WorkerJournal([string] $Directory) {
                         Assert-WorkerShape $row @('id','phase')
                         if ($null -ne $journal.Import -or !$journal.Seen.Add($row.id)) { throw 'journal_invalid' }
                         $pending = $row.id
+                        [void]$journal.Unended.Add($row.id)
                     }
                     'import_intent' {
                         Assert-WorkerShape $row @('id','phase','fingerprint','key','had_leaf','prior_key','intermediates')
@@ -1243,6 +1292,7 @@ function Open-WorkerJournal([string] $Directory) {
                         Assert-WorkerShape $row @('id','phase')
                         if ($pending -cne $row.id -or $null -eq $journal.Import) { throw 'journal_invalid' }
                         $journal.Import = $null; $pending = $null
+                        [void]$journal.Unended.Remove($row.id)
                     }
                     'result' {
                         Assert-WorkerShape $row @('id','phase','report') @('effect')
@@ -1252,6 +1302,7 @@ function Open-WorkerJournal([string] $Directory) {
                             Set-WorkerJournalEffect $journal $row.id $row.effect
                         }
                         $journal.Import = $null; $pending = $null
+                        [void]$journal.Unended.Remove($row.id)
                     }
                     default { throw 'journal_invalid' }
                 }
@@ -1268,6 +1319,8 @@ function Open-WorkerJournal([string] $Directory) {
                 if ($line.Length -gt $(if ($changes) { 131072 } else { 4096 })) { throw 'journal_invalid' }
                 $row = ConvertFrom-WorkerJson ($script:WorkerUtf8.GetBytes($line))
                 if ($changes) { Set-WorkerServiceEvent $journal $row } else { Set-WorkerRoleEvent $journal $row }
+                # Settled there, by the agent or an administrator, also when the operation itself was cut off.
+                if ($row.phase -cin @('bind_effect','bind_observed','bind_restored','bind_unapplied','bind_cleared','service_closed')) { [void]$journal.Unended.Remove($row.id) }
             }
         } finally { $reader.Dispose() }
     }
@@ -1276,12 +1329,15 @@ function Open-WorkerJournal([string] $Directory) {
         try {
             while ($null -ne ($line = $reader.ReadLine())) {
                 if ($line.Length -gt 4096) { throw 'journal_invalid' }
-                Set-WorkerLdapsInitEvent $journal (ConvertFrom-WorkerJson ($script:WorkerUtf8.GetBytes($line)))
+                $row = ConvertFrom-WorkerJson ($script:WorkerUtf8.GetBytes($line))
+                Set-WorkerLdapsInitEvent $journal $row
+                if ($row.phase -cin @('init_done','init_recovered','init_abandoned')) { [void]$journal.Unended.Remove($row.id) }
             }
         } finally { $reader.Dispose() }
     }
     # Even a valid intent without a result consumes its operation id forever.
     # A persisted lease has no meaning in a new process, so never replay it.
+    # Unended has every one of them, for the person who takes over. The agent decides by Pending.
     $journal.Pending = $pending
     return $journal
 }
