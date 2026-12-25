@@ -26,6 +26,10 @@ const maxPlainHead = 8 << 10
 // head, its body and our answer.
 const plainWait = 10 * time.Second
 
+// lingerWait bounds how long an answered connection waits for its client to
+// finish.
+const lingerWait = 3 * time.Second
+
 // tlsHandshakeRecord is the first byte of a TLS connection: the record type
 // "handshake".
 const tlsHandshakeRecord = 0x16
@@ -51,7 +55,7 @@ type httpRedirector struct {
 	denied func(remote, method, path string)
 	pki    func(*http.Request) *http.Response
 	// enroll answers a SCEP request of a profile that allows plain HTTP. Only
-	// these requests are read beyond maxPlainHead.
+	// these requests are parsed beyond maxPlainHead.
 	enroll func(*http.Request) *http.Response
 }
 
@@ -91,8 +95,22 @@ func (c *sniffConn) Read(p []byte) (int, error) {
 	}
 	c.failed = errPlainHTTP
 	c.answer(append([]byte(nil), p[:n]...))
+	c.linger()
 	_ = c.Conn.Close()
 	return 0, c.failed
+}
+
+// linger ends our side and throws away what the client still sends, within
+// bounds, until it closes. Closing with unread data would reset the connection
+// and lose the answer: the SCEP client of Windows sends each request without
+// TLS first, with its whole body, and must read the redirect.
+func (c *sniffConn) linger() {
+	half, ok := c.Conn.(interface{ CloseWrite() error })
+	if !ok || half.CloseWrite() != nil {
+		return
+	}
+	_ = c.Conn.SetDeadline(clock.Real().Now().Add(lingerWait))
+	_, _ = io.CopyN(io.Discard, c.Conn, maxPlainEnrollment)
 }
 
 // answer reads the rest of the request head, within its bound, and replies.
@@ -198,10 +216,6 @@ func (c *sniffConn) enroll(head []byte) bool {
 		return false
 	}
 	_ = response.Write(c.Conn)
-	// Closing with unread data would reset the connection and lose the answer.
-	if waiting, ok := req.Body.(*continued); !ok || waiting.sent {
-		_, _ = io.Copy(io.Discard, req.Body)
-	}
 	return true
 }
 

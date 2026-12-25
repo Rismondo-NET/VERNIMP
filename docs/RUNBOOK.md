@@ -888,6 +888,8 @@ On plain HTTP the fingerprint is the only proof that the CA certificate came fro
 
 A profile answers over HTTPS only. If a device cannot validate the console certificate or has no TLS for SCEP, turn on **Accept plain HTTP** in that profile. VERNIMP then answers that one address without TLS on the same host and port as the console. All other plain HTTP requests are redirected to HTTPS as before. SCEP encrypts the certificate request and the challenge itself. Names in issued certificates are visible on the network, and someone on the path can replace the CA certificate the device fetches. Compare the fingerprint on the device, keep the device network separate, and turn the option off when the devices no longer need it.
 
+The SCEP client that Windows uses for Intune sends each request without TLS first, even to an `https://` address, and follows the redirect. That is normal and needs no **Accept plain HTTP**. Up to 0.1.46, VERNIMP could close that connection before Windows had read the redirect. The device then reports event 307 or 32 with `0x80072efe`, Intune shows an error for the profile, and VERNIMP shows no request under **Enrollments**. Update VERNIMP. The device can try again at its next synchronization, and nothing in Intune needs to change.
+
 ### Renew, replay and revoke
 
 - A device renews by signing with its current certificate. It needs no challenge, except with Intune. The names must be the same, the certificate must come from this profile, still be valid and be inside the renewal window. A revoked or expired certificate cannot renew.
