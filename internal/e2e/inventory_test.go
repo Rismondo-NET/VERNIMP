@@ -110,6 +110,13 @@ func TestEveryEndpointAnswers(t *testing.T) {
 		w.exercised[key] = blackouts.exercised[key]
 	}
 
+	// The credentials of a secret store need the store.
+	stores := exerciseSecretStores(t)
+	for _, key := range secretStoreRoutes {
+		w.exercised[key] = stores.exercised[key]
+	}
+	w.exercised[secretStoreReauthRoute] = exerciseSecretStoreReauth(t).exercised[secretStoreReauthRoute]
+
 	// Deleting for good needs an archived certificate and its own confirmation.
 	deleted := exerciseCertificateDeletion(t)
 	for _, key := range certificateDeletionRoutes {

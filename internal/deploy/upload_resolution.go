@@ -185,6 +185,7 @@ func (d *Deployer) ResolveUpload(ctx context.Context, jobs *engine.Engine, job e
 	if err := d.waitForHost(ctx, s); err != nil {
 		return out, err
 	}
+	ctx = remote.TrackCredentials(ctx)
 	t, err := d.target(ctx, s.conn.ID)
 	var st adapters.State
 	places := []store.DeploymentBinding{p}

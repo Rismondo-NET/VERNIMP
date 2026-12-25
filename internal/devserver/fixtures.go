@@ -75,7 +75,7 @@ func (s *Server) seedDNS(ctx context.Context) error {
 		secret := vault.NewSecret(body)
 		clear(body)
 		defer secret.Zero()
-		_, err = actor.CreateDNSProfile(ctx, lifecycle.DNSProfileInput{Name: name, Provider: provider, Zones: []string{"example.test"}, AllowLoopback: true, Credential: secret})
+		_, err = actor.CreateDNSProfile(ctx, lifecycle.DNSProfileInput{Name: name, Provider: provider, Zones: []string{"example.test"}, AllowLoopback: true, Credential: lifecycle.Typed(secret)})
 		return err
 	}
 	if err := makeProfile("Lab RFC 2136", "rfc2136", map[string]string{"server": d.update.Addr, "key_name": d.update.KeyName, "algorithm": d.update.Algorithm, "secret": d.update.Secret}); err != nil {

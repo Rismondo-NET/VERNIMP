@@ -13,7 +13,7 @@ function consoleWithCauses() {
     settingsTitle: () => '', confirm: { note: () => '' }, consoleTLS: { panel: () => '' },
   };
   const ctx = vm.createContext({ window: { Vernimp: V }, location: { origin: 'https://console.example.test' }, URL, URLSearchParams, Intl });
-  for (const script of ['ui', 'causes', 'causes/connection_address', 'model', 'views-settings', 'views-devices'])
+  for (const script of ['ui', 'causes', 'causes/connection_address', 'model', 'views-settings', 'views-secret-stores', 'views-devices'])
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
   return V;
 }

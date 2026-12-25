@@ -41,6 +41,7 @@ const (
 	UseHeartbeat    = "heartbeat"
 	UseACMEProfile  = "acme_profile"
 	UseCAProfile    = "ca_profile"
+	UseSecretStore  = "secret_store"
 	UseInstallation = "installation"
 )
 
@@ -50,6 +51,7 @@ var useNames = []struct{ kind, one, many string }{
 	{UseLiveCheck, "check of a served certificate", "checks of served certificates"}, {UseMonitor, "monitored endpoint", "monitored endpoints"},
 	{UseScan, "network scan", "network scans"}, {UseChannel, "notification channel", "notification channels"}, {UseHeartbeat, "heartbeat", "heartbeats"},
 	{UseACMEProfile, "ACME server profile", "ACME server profiles"}, {UseCAProfile, "CA profile", "CA profiles"},
+	{UseSecretStore, "secret store", "secret stores"},
 	{UseInstallation, "server of the installation", "servers of the installation"},
 }
 
@@ -80,11 +82,21 @@ type NetworkUse struct {
 	host       string
 }
 
+// allowed reports whether the networks let the object reach a. A secret store
+// serves every environment and may be in the networks of any.
+func (u NetworkUse) allowed(n netguard.TenantNetworks, a netip.Addr) bool {
+	environments := []string{u.Environment}
+	if u.Kind == UseSecretStore {
+		environments = []string{store.EnvProduction, store.EnvStaging, store.EnvLab}
+	}
+	return slices.ContainsFunc(environments, func(e string) bool { return n.Allows(u.Purpose, e, a) == nil })
+}
+
 // StopsUnder reports whether a change from before to after refuses an address
 // that this object reaches now.
 func (u NetworkUse) StopsUnder(before, after netguard.TenantNetworks) bool {
 	allowed := func(n netguard.TenantNetworks) bool {
-		return !slices.ContainsFunc(u.Addresses, func(a netip.Addr) bool { return n.Allows(u.Purpose, u.Environment, a) != nil })
+		return !slices.ContainsFunc(u.Addresses, func(a netip.Addr) bool { return !u.allowed(n, a) })
 	}
 	return len(u.Addresses) > 0 && allowed(before) && !allowed(after)
 }
@@ -95,7 +107,7 @@ func (u NetworkUse) NarrowsUnder(before, after netguard.TenantNetworks) bool {
 }
 
 func (u NetworkUse) outside(n netguard.TenantNetworks) bool {
-	return slices.ContainsFunc(u.Addresses, func(a netip.Addr) bool { return n.Allows(u.Purpose, u.Environment, a) != nil }) ||
+	return slices.ContainsFunc(u.Addresses, func(a netip.Addr) bool { return !u.allowed(n, a) }) ||
 		(len(u.Lists) > 0 && !slices.ContainsFunc(u.Lists, func(p netip.Prefix) bool { return n.Overlaps(u.Purpose, u.Environment, p) }))
 }
 
@@ -253,6 +265,12 @@ func (s *Service) savedNetworkUses(ctx context.Context, q store.Querier) ([]Netw
 				return err
 			}
 			add(UseACMEProfile, netguard.PurposeDevice, name, env, "").list(in.Networks)
+			return nil
+		}),
+		read(`SELECT name,address,'','' FROM secret_stores ORDER BY name,id`, nil, func(name, address, _, _ string) error {
+			if u, err := url.Parse(address); err == nil && u.Hostname() != "" {
+				add(UseSecretStore, netguard.PurposeDevice, name, "", u.Hostname())
+			}
 			return nil
 		}),
 		read(`SELECT name,environment,directory_url,'' FROM ca_profiles WHERE environment='lab' AND directory_url<>'' ORDER BY name,id`, nil, func(name, env, directory, _ string) error {

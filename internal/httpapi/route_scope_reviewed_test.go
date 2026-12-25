@@ -37,6 +37,7 @@ DELETE /api/v1/notification-rules/{id} tenant session
 DELETE /api/v1/scep-profiles/{id} tenant session +platform
 DELETE /api/v1/scep-profiles/{id}/challenges/{challenge} tenant session
 DELETE /api/v1/scep-profiles/{id}/grant tenant session
+DELETE /api/v1/secret-stores/{id} tenant session
 DELETE /api/v1/session platform none
 DELETE /api/v1/settings/metrics-token tenant session
 DELETE /api/v1/system-setups/{id} tenant session
@@ -164,6 +165,7 @@ GET /api/v1/scep-profiles/{id}/challenges tenant session
 GET /api/v1/scep-profiles/{id}/intune-script tenant session
 GET /api/v1/scep-profiles/{id}/requests tenant session
 GET /api/v1/search tenant session
+GET /api/v1/secret-stores tenant session
 GET /api/v1/server-settings platform none
 GET /api/v1/session platform none
 GET /api/v1/settings/access-policy tenant session
@@ -402,6 +404,9 @@ POST /api/v1/scep-profiles/{id}/requests/{request}/approve tenant session
 POST /api/v1/scep-profiles/{id}/requests/{request}/deny tenant session
 POST /api/v1/scep-profiles/{id}/requests/{request}/revoked tenant session
 POST /api/v1/scep-profiles/{id}/resume tenant session
+POST /api/v1/secret-stores tenant session
+POST /api/v1/secret-stores/{id}/reauth tenant session +platform
+POST /api/v1/secret-stores/{id}/test tenant session
 POST /api/v1/server-settings/confirm platform none
 POST /api/v1/server-settings/revert platform none
 POST /api/v1/server-settings/review platform none
@@ -507,6 +512,7 @@ PUT /api/v1/policy/renewal-default tenant session
 PUT /api/v1/retention tenant session
 PUT /api/v1/scep-profiles/{id} tenant session
 PUT /api/v1/scep-profiles/{id}/intune-connection tenant session
+PUT /api/v1/secret-stores/{id} tenant session +platform
 PUT /api/v1/server-settings platform none
 PUT /api/v1/settings/access-policy tenant session +platform
 PUT /api/v1/settings/confirm-again tenant session +platform

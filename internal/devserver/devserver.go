@@ -51,6 +51,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/acmednsdouble"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/baodouble"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/entradouble"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/fortiosdouble"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/graphdouble"
@@ -120,6 +121,14 @@ type Info struct {
 		TenantID string `json:"tenantId"`
 		ClientID string `json:"clientId"`
 	} `json:"signIn"`
+	// SecretStore is a stand-in for OpenBao. secret/network/firewall there holds
+	// the token of the device.
+	SecretStore struct {
+		Address     string `json:"address"`
+		TLSRootsPEM string `json:"tlsRootsPem"`
+		RoleID      string `json:"roleId"`
+		SecretID    string `json:"secretId"`
+	} `json:"secretStore"`
 	WorkerURL string     `json:"workerUrl,omitempty"`
 	Device    DeviceInfo `json:"device"`
 	// Production is what a check needs to stand up objects labelled production:
@@ -291,6 +300,11 @@ func Start(ctx context.Context, opt Options) (srv *Server, err error) {
 	s.ca = pebbletest.Start(s.shim)
 	s.dev = fortiosdouble.Start(s.shim)
 	s.prod = fortiosdouble.Start(s.shim)
+	bao := baodouble.New(s.shim)
+	bao.Set("secret/network/firewall", map[string]any{"token": deviceInfo(s.dev).Token, "owner": "network"})
+	bao.Set("secret/dns/example", map[string]any{"secret": base64.StdEncoding.EncodeToString([]byte("invented value")), "owner": "network"})
+	s.Info.SecretStore.Address, s.Info.SecretStore.TLSRootsPEM = bao.URL, bao.RootsPEM()
+	s.Info.SecretStore.RoleID, s.Info.SecretStore.SecretID = bao.RoleID, bao.SecretID
 	s.serial, s.prodSerial = s.dev.Serial(), s.prod.Serial()
 
 	clk := clock.Real()
@@ -380,6 +394,10 @@ func Start(ctx context.Context, opt Options) (srv *Server, err error) {
 		s.app.Config.WorkerListen = ""
 	}
 	s.app.API.Limits = opt.Limits
+	// No product setting lets a secret store be on loopback. Its stand-in is.
+	s.app.Service.SecretStores.Policies = func() []netguard.Policy {
+		return []netguard.Policy{s.app.Service.Environments.DevicePolicy(store.EnvLab, true)}
+	}
 	// Retries wait seconds, not minutes, so a failure shows while someone is looking.
 	s.app.Engine.Policy = engine.Policy{MaxAttempts: 3, BaseDelay: time.Second, MaxDelay: 3 * time.Second, Jitter: 0.2, PollInterval: 500 * time.Millisecond, MaxPolls: 600}
 

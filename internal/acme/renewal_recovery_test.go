@@ -455,7 +455,7 @@ func TestDNSCredentialChangedBeforeJournalDefersPublication(t *testing.T) {
 	stale := load()
 	rotateDNS(t, s, p.id)
 	var wait *engine.Wait
-	err := s.presentRecord(ctx, "current", target, "token-value", stale, p)
+	err := s.presentRecord(ctx, "current", target, "token-value", stale, typedProviders{})
 	var records int
 	if e := q.QueryRowContext(ctx, "SELECT COUNT(*) FROM dns_records").Scan(&records); e != nil {
 		t.Fatal(e)
@@ -463,7 +463,7 @@ func TestDNSCredentialChangedBeforeJournalDefersPublication(t *testing.T) {
 	if !errors.As(err, &wait) || wait.After <= 0 || calls != 0 || records != 0 {
 		t.Fatalf("credential changed before intent: calls=%d records=%d err=%v", calls, records, err)
 	}
-	if err := s.presentRecord(ctx, "current", target, "token-value", load(), p); err != nil || calls != 1 {
+	if err := s.presentRecord(ctx, "current", target, "token-value", load(), typedProviders{}); err != nil || calls != 1 {
 		t.Fatalf("retry with current credential: calls=%d err=%v", calls, err)
 	}
 }
@@ -483,7 +483,7 @@ func TestDNSCallThatNeverReturnsFreesTheCredential(t *testing.T) {
 		t.Fatal(err)
 	}
 	present := func(ctx context.Context, name string) error {
-		return s.presentRecord(ctx, "current", dnsplan.Assignment{Record: "_acme-challenge." + name + ".example.test.", Domain: name + ".example.test"}, "value-"+name, profile, p)
+		return s.presentRecord(ctx, "current", dnsplan.Assignment{Record: "_acme-challenge." + name + ".example.test.", Domain: name + ".example.test"}, "value-"+name, profile, typedProviders{})
 	}
 	// Without a limit it would only end with the test.
 	ctx, cancel := clock.WithTimeout(t.Context(), 10*time.Second)
