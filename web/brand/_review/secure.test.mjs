@@ -118,7 +118,7 @@ test('network policies are chosen by name, and those with the same certificate b
   assert.match(places[3].reason, /cannot use the name of this policy[^]*Rename the policy in nps\.msc/, 'a name that cannot be used does not vanish');
   assert.deepEqual(places[1].params, { policy: 'büro & Gast' });
   assert.deepEqual(plain(logic.parseKey(places[0].key)), { kind: 'nps', params: { policy: 'Büro & Gast' } });
-  const same = (p, list = places) => plain(logic.samePolicies(list, p)).map((x) => x.detail);
+  const same = (p, list = places) => plain(logic.renewedTogether(list, p)).map((x) => x.detail);
   assert.deepEqual([same(places[0]), same(places[5])], [['Büro & Gast', 'büro & Gast'], ['Guests']], 'one that cannot be changed is never ticked');
   assert.deepEqual(same(places[0], places.map((p, i) => i === 1 ? { ...p, managed: { certificateId: 'c' } } : p)), ['Büro & Gast'], 'one that VERNIMP renews already stays');
   assert.deepEqual([same({ ...places[0], kind: 'iis' }), same(undefined)], [['Büro & Gast'], []], 'no other service is ticked by itself');
@@ -129,6 +129,28 @@ test('network policies are chosen by name, and those with the same certificate b
   assert.match(plain(logic.hostPlaces({ host: host('1.1.46'), adapter: agent }))[0].reason, /does not have the exact name of this policy\. Inspect the computer again/);
   const old = plain(logic.hostPlaces({ host: host('1.1.44'), adapter: agent }));
   assert.ok(old.every((p) => /Update the Windows agent to 1\.1\.46/.test(p.reason)), JSON.stringify(old));
+});
+
+test('a website with a certificate on every address and one on 127.0.0.1 offers both, and ticks them together if it is the same one', () => {
+  const { logic } = flow({ scripts: ['parts', 'views-hosts'] });
+  const [web, own] = ['ab'.repeat(32), 'cd'.repeat(32)];
+  const agent = { type: 'agent', capabilities: {}, binding_kinds: [{ kind: 'iis', description: 'IIS website', agent_platform: 'windows', params: ['site', 'ip', 'port', 'hostname'], address_param: 'ip', default_port: 443 }] };
+  const read = (uses) => plain(logic.hostPlaces({ adapter: agent, host: { hostname: 'mail.example.test', windows_role_report: 'local:iis', observations: { inventory: { result: {
+    certificates: [web, own].map((fingerprint) => ({ fingerprint, not_after: at(90), details: { dns_names: ['mail.example.test'] } })),
+    discovery: { coverage: { iis: 'read' }, uses: uses.map(([place, fingerprint]) => ({ provider: 'iis', place, fingerprint })) } } } } } }));
+  const words = (list) => plain(list).map((p) => p.detail);
+  const same = read([['Default Web Site *:443:', web], ['Default Web Site 127.0.0.1:443:', web], ['Back End *:444:', web], ['Default Web Site *:8443:', web], ['Other 127.0.0.1:443:', web]]);
+  assert.ok(same.every((p) => !p.reason));
+  assert.deepEqual(words(same).slice(0, 2), ['Default Web Site, port 443', 'Default Web Site, 127.0.0.1, port 443']);
+  assert.deepEqual(plain(same).slice(0, 2).map((p) => [p.check, !!p.endpoint]), [['wire', true], ['readback', false]], 'the check would see the certificate of the other addresses');
+  for (const p of same.slice(0, 2)) assert.deepEqual(words(logic.renewedTogether(same, p)), words(same).slice(0, 2), 'whichever is ticked, and nothing of another site or port');
+  assert.deepEqual(words(logic.renewedTogether(same.map((p, i) => i === 1 ? { ...p, managed: { certificateId: 'c' } } : p), same[0])), ['Default Web Site, port 443'], 'one that VERNIMP renews already stays');
+  const differ = read([['Default Web Site *:443:', web], ['Default Web Site 127.0.0.1:443:', own]]);
+  assert.deepEqual([words(logic.renewedTogether(differ, differ[0])), words(logic.siteElsewhere(differ, differ[0]))], [['Default Web Site, port 443'], ['Default Web Site, 127.0.0.1, port 443']], 'another certificate is named, not ticked');
+  const outside = read([['Default Web Site *:443:', web], ['Default Web Site 192.0.2.7:443:', web]]);
+  assert.deepEqual(words(logic.renewedTogether(outside, outside[0])), ['Default Web Site, port 443'], 'the agent refuses any other single address beside every address');
+  const alike = read([['Shop *:443:', web], ['Shop [::]:443:', web], ['Shop *:443:shop.example.test', web], ['Shop 127.0.0.1:443:shop.example.test', web]]);
+  for (const p of alike) assert.deepEqual(words(logic.renewedTogether(alike, p)), [p.detail], 'these share one registration, so ticking both would only be refused');
 });
 
 test('expired comes first, then self-signed, then the next to expire, and what was not read last', () => {

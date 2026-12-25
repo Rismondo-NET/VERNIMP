@@ -9655,7 +9655,7 @@ paths:
       description: >-
         Every address of every endpoint has to be inside the device allowlist of the connection profile's environment, as when
         endpoints are changed later; otherwise the pairing is refused with the cause endpoint_not_allowed and nothing is spent.
-        A read_back_only kind, including FortiGate SAML SP signing and a network policy (nps), accepts only omitted or empty endpoints.
+        A read_back_only kind, including FortiGate SAML SP signing and a network policy (nps), accepts only omitted or empty endpoints, and so does an iis place on a loopback address.
         A nonempty list returns 400 with binding_read_back_only before spending pairing approval.
         An own_consumer kind (sql_server, reporting_services, wmsvc, adfs, wap, nps) is refused with 409 and binding_needs_own_consumer on a consumer that has a binding,
         and so is any other binding on the consumer of such a kind. Nothing is spent.
@@ -20986,6 +20986,9 @@ components:
               read_back_only:
                 type: boolean
                 description: TLS probe endpoints are refused. Delivery ends at bound. This includes FortiGate SAML SP signing selections.
+              address_param:
+                type: string
+                description: The parameter with the address a place listens on. A place on a loopback address answers only the computer itself, so read_back_only holds for it.
               listed:
                 type: string
                 description: What one place of this kind is called, if the inventory of the connection lists them to choose from.

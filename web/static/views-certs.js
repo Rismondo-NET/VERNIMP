@@ -2349,6 +2349,7 @@
         const c = !onSaved && !route.request && certificates.find((item) => item.id === id);
         return !!c && c.currentVersion === 0 && !c.source && !c.paused && c.renewalSource !== 'manual' && may('manage');
       };
+      const ownAddress = (kind) => (v) => model.readBackOnly(kind, { [kind.address_param]: v['param.' + kind.address_param] ?? (kind === prefill ? prefillParams.get(kind.address_param) : '') });
       const listed = {}; // what the target listed, kept while the form is redrawn
       const fieldsFor = (values) => {
         const certificateId = values.certificateId ?? (route.certificate ? certificates.find((c) => c.id === route.certificate)?.id || '' : certificates.length === 1 ? certificates[0].id : '');
@@ -2433,7 +2434,8 @@
           }),
           // Options are choices about how to deliver to the place, not part of which place it is.
           ...kindOptions.map((opt, index) => ({ ...beside(false, index === kindOptions.length - 1), name: choiceField(opt), label: opt.label, type: 'select', required: true, value: values[choiceField(opt)] ?? opt.default, options: opt.values.map((value) => ({ value, label: opt.words?.[value] || value })) })),
-          ...(model.isStore(kind) || kind.endpoint_from_target || kind.read_back_only ? [] : [{ name: 'endpoints', label: 'Endpoints to check', type: 'endpoints', required: !kind.endpoint_optional,
+          ...(model.isStore(kind) || kind.endpoint_from_target || kind.read_back_only ? [] : [...(kind.address_param ? [{ name: 'ownAddress', type: 'display', flag: false, label: 'Live check', showWhen: ownAddress(kind), value: 'Only the computer itself reaches this address, so there is no live check. The agent reads the certificate back after a delivery.' }] : []),
+          { name: 'endpoints', label: 'Endpoints to check', type: 'endpoints', required: !kind.endpoint_optional, ...(kind.address_param && { showWhen: (v) => !ownAddress(kind)(v) }),
             value: adoption?.endpoints || (kind === prefill && draft) ? values.endpoints ?? adoption?.endpoints ?? (draft?.protocol === 'tls' ? [{ host: draft.host, port: draft.port }] : undefined)
               : foundEndpoint(route) ? values.endpoints ?? [foundEndpoint(route)] : endpointValue(kind, certificateId, values),
             hint: gateway ? 'Use the TLS address and port of the gateway itself (usually 18789). VERNIMP must reach it directly to verify the certificate.'
@@ -2491,7 +2493,7 @@
             // netsh shows the ID in braces and IPv6 in brackets.
             if (kind.kind === 'http_sys_app') for (const k of Object.keys(params)) params[k] = params[k].trim().toLowerCase().replace(/^[{[](.*)[}\]]$/, '$1');
           }
-          const endpoints = kind.read_back_only ? [] : setup ? setup.endpoints : v.endpoints || [];
+          const endpoints = model.readBackOnly(kind, params) ? [] : setup ? setup.endpoints : v.endpoints || [];
           const body = { certificateId: v.certificateId, kind: v.kind, firstDelivery: v.firstDelivery, params, endpoints: endpoints.map((e) => ({ host: e.host, port: Number(e.port), ...(e.sni ? { sni: e.sni } : {}) })) };
           const certificate = certificates.find((c) => c.id === v.certificateId);
           if (route.request) {
@@ -2542,7 +2544,7 @@
   };
 
   function endpointAccess(consumer, b, kind) {
-    if (!kind || !mayRemove(consumer, b) || kind.read_back_only || model.isStore(kind)) return null;
+    if (!kind || !mayRemove(consumer, b) || model.readBackOnly(kind, b.params) || model.isStore(kind)) return null;
     if (kind.endpoint_from_target) return { allowed: false, reason: 'The target supplies the verification endpoint.' };
     if (model.isActive(model.bindingDelivery(b))) return { allowed: false, reason: 'Wait for this delivery to finish, then edit its endpoints.' };
     return { allowed: true };

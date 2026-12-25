@@ -191,7 +191,7 @@ var hostRefusals = map[string]struct{ what, next string }{
 	"binding_certificate_not_delivered":   {"the certificate was not delivered by this agent, or its key link has changed", "Deliver the certificate again; if it was installed by hand, remove it first."},
 	"binding_certificate_validity":        {"the certificate is not valid at the computer's time", "Check the computer's clock and the certificate's dates, then retry."},
 	"binding_certificate_usage":           {"the certificate is not usable for server authentication", "Issue a certificate for server authentication."},
-	"binding_shared_iis_endpoint":         {"another IIS binding shares this HTTP.sys entry, so the change would also change it", "Give the place its own address, port or SNI host name, or assign the certificate by hand."},
+	"binding_shared_iis_endpoint":         {"another IIS binding uses the same HTTP.sys entry, or its address has no entry of its own, so the change would also change its certificate", "On the computer, compare the IIS bindings with netsh http show sslcert. If a binding with an address has no entry, select its certificate in IIS once, then retry. Otherwise give the place its own address, port or SNI host name. An agent before 1.1.46 refuses every site that answers on all addresses and on 127.0.0.1 at the same port. Update it first."},
 
 	"binding_http_sys_extended_unreadable": {"extended settings of an HTTP.sys registration on this port, such as HTTP/2 limits, cannot be read, so whether a change keeps them cannot be checked", "Check netsh http show sslcert on the computer, then retry or assign the certificate by hand."},
 }

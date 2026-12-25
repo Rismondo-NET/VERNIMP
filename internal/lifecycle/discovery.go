@@ -207,7 +207,7 @@ func (s *Service) discoveryDraft(ctx context.Context, q store.Querier, x discove
 	if err != nil {
 		return nil, err
 	}
-	kind, ok := adapter.Manifest().BindingKind(in.Kind)
+	kind, ok := adapter.Manifest().KindAt(in.Kind, in.Params)
 	if !ok {
 		return nil, invalid("choose a binding kind of the selected consumer")
 	}
@@ -225,7 +225,7 @@ func (s *Service) discoveryDraft(ctx context.Context, q store.Querier, x discove
 			return nil, err
 		}
 		for _, b := range bindings {
-			if s.Adapters.ReadBackOnly(consumer.Adapter, b.Kind) {
+			if s.Adapters.ReadBackOnly(consumer.Adapter, b.Kind, b.Params) {
 				continue
 			}
 			onEndpoint = onEndpoint || slices.ContainsFunc(b.Endpoints, func(ep store.Endpoint) bool {

@@ -93,6 +93,62 @@ func TestWindowsWorkerTargetsIISModeNeedsPayload(t *testing.T) {
 	}
 }
 
+// Every Exchange server has *:443 and 127.0.0.1:443. An address that only the
+// computer itself reaches is read back, never verified by what another address
+// serves, and it does not keep the delivery from ending.
+func TestWindowsWorkerTargetsLoopbackIsReadBack(t *testing.T) {
+	w := workerSetup(t, false)
+	local := adapters.Binding{Kind: "iis", Params: map[string]string{"site": "Default Web Site", "ip": "127.0.0.1", "port": "4443", "hostname": ""}}
+	bindings, err := store.ListBindings(w.ctx, w.app.DB.SQL(), w.consumer, w.certID)
+	backupOK(t, err)
+	body := map[string]any{"certificateId": w.certID, "kind": local.Kind, "params": local.Params, "endpoints": bindings[0].Endpoints}
+	w.expectCause(w.admin().must(400, "POST", "/api/v1/consumers/"+w.consumer+"/bindings", body)["cause"], "binding_read_back_only", "warning")
+	delete(body, "endpoints")
+	w.pairService(w.consumer, local, body)
+	w.worker.Seed(local, discoveryCertificate(t, w.clk.Now()))
+	w.issue()
+	w.run(func() bool { return w.dep().State == engine.JobSucceeded })
+	states := map[string]string{}
+	places, err := store.ListDeploymentBindings(w.ctx, w.app.DB.SQL(), w.dep().ID)
+	backupOK(t, err)
+	for _, p := range places {
+		states[p.Params["ip"]] = p.State
+	}
+	if states["127.0.0.1"] != store.BindBound || states[bindings[0].Params["ip"]] != store.BindVerified {
+		t.Fatalf("places %v", states)
+	}
+
+	// Before the update that takes the address away, a live check of it could
+	// open an alert. Nothing else would close it again.
+	reconcile := func(want string) {
+		t.Helper()
+		for range 2 {
+			backupOK(t, w.app.Service.ReconcileBindingAlerts(w.ctx))
+			w.expect(w.alertFor("not_serving"), "state", want)
+		}
+	}
+	saw := func(ip string, match bool) {
+		t.Helper()
+		seen, err := store.ListObservations(w.ctx, w.app.DB.SQL(), w.dep().ID)
+		backupOK(t, err)
+		o := seen[0] // of the place that is probed
+		o.ID, o.FingerprintMatch = store.NewID("obs"), match
+		for _, p := range places {
+			if p.Params["ip"] == ip {
+				o.BindingID = p.BindingID
+			}
+		}
+		backupOK(t, store.CreateObservation(w.ctx, w.app.DB.SQL(), o))
+	}
+	backupOK(t, w.app.Audit.RaiseAlert(w.ctx, w.app.DB.SQL(), "consumer", w.consumer, "not_serving:"+w.certID, "Something else than a live check."))
+	reconcile("open")
+	saw("127.0.0.1", false)
+	saw(bindings[0].Params["ip"], false)
+	reconcile("open")
+	saw(bindings[0].Params["ip"], true)
+	reconcile("closed")
+}
+
 // Another application on HTTP.sys, from the refusal on an older agent to the
 // verified delivery.
 func TestWindowsWorkerTargetsHTTPSysApp(t *testing.T) {

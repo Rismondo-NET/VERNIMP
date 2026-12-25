@@ -329,7 +329,7 @@ func (s *Service) setupPlaceNow(ctx context.Context, n *setupNow, plan store.Set
 	db := s.DB.SQL()
 	p := setupPlace{want: plan, lost: plan.Replaced, keeps: pki.KeyPolicy(plan.KeepsKey)}
 	var ok bool
-	if p.kind, ok = n.adapter.Manifest().BindingKind(plan.Kind); !ok {
+	if p.kind, ok = n.adapter.Manifest().KindAt(plan.Kind, plan.Params); !ok {
 		p.err = setupGone("kind")
 		return p, nil
 	}

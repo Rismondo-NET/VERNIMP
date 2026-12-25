@@ -238,6 +238,17 @@
       ${V.snippets.markup(allow, p.key)}`;
   }
 
+  /** What a website at several addresses needs to be said: each address has its own certificate. */
+  function siteText(draft, p) {
+    const others = logic.siteElsewhere(draft.places, p);
+    const where = (list) => list.map(({ params }) => params.ip === '*' ? 'all other addresses' : model.addressOf({ host: params.ip, port: params.port })).join(' and ');
+    const alike = logic.renewedTogether(draft.places, p);
+    const ticked = others.filter((o) => draft.chosen.has(o.key) && alike.includes(o));
+    const left = others.filter((o) => !draft.chosen.has(o.key));
+    return html`${draft.together?.key === p.key && ticked.length > 0 && html`<p>This site uses the same certificate on ${where(ticked)}. That is ticked too. Clear it to leave it as it is.</p>`}
+      ${left.length > 0 && html`<p>This site also answers on ${where(left)}, with a certificate of its own.</p>`}`;
+  }
+
   function placeRow(draft, p, names, issuer) {
     const on = draft.chosen.has(p.key);
     const id = 'place-' + draft.places.indexOf(p);
@@ -248,7 +259,7 @@
         <span class="secure-name">${placeName(p)}</span>
         <span class="secure-now">${certificateToday(p, issuer)}</span>
         <span class="secure-when">${p.certificate?.notAfter && ends(p.certificate.notAfter)}</span></label>
-      ${on && html`<div class="secure-check">${draft.together?.key === p.key && html`<p>${draft.together.others === 1 ? 'The other policy with this certificate is ticked too. Clear it' : `The other ${draft.together.others} policies with this certificate are ticked too. Clear one`} to leave it as it is.</p>`}${!p.endpoint ? html`<p>${CHECKS[p.check]}</p>`
+      ${on && html`<div class="secure-check">${p.kind === 'iis' ? siteText(draft, p) : draft.together?.key === p.key && html`<p>${draft.together.others === 1 ? 'The other policy with this certificate is ticked too. Clear it' : `The other ${draft.together.others} policies with this certificate are ticked too. Clear one`} to leave it as it is.</p>`}${!p.endpoint ? html`<p>${CHECKS[p.check]}</p>`
         : editing ? html`<div class="secure-address" role="group" aria-label="Address of ${p.label}">
             <label>Address clients use<input type="text" data-address="host" data-key="${p.key}" value="${p.endpoint.host}" autocomplete="off" spellcheck="false" /></label>
             <label class="secure-port">Port<input type="text" inputmode="numeric" data-address="port" data-key="${p.key}" value="${p.endpoint.port || ''}" autocomplete="off" /></label></div>
@@ -535,7 +546,7 @@
       }
       /** The place and what is ticked with it. That happens once: after that every tick is the person's own. */
       function together(key) {
-        const places = logic.samePolicies(draft.places, draft.places.find((p) => p.key === key));
+        const places = logic.renewedTogether(draft.places, draft.places.find((p) => p.key === key));
         if (places.length > 1) draft.together = { key, others: places.length - 1 };
         return places;
       }
@@ -552,7 +563,7 @@
           for (const name of params.names || []) if (!draft.names.some((n) => n.name === name)) draft.names.push({ name, on: true, typed: true });
         } else if (!draft.chosen.size) {
           const waiting = open.filter((p) => p.waits && (!params.certificate || p.waits === params.certificate));
-          for (const p of waiting.length ? waiting : draft.read.state !== 'failed' && logic.samePolicies(open, open[0]).length === open.length ? open : []) draft.chosen.add(p.key);
+          for (const p of waiting.length ? waiting : draft.read.state !== 'failed' && logic.renewedTogether(open, open[0]).length === open.length ? open : []) draft.chosen.add(p.key);
         }
         draft.consumerId = params.consumer || draft.consumerId || '';
         draft.link = link || draft.link;

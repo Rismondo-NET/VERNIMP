@@ -397,7 +397,7 @@ func (a Acting) setupStandingFacts(ctx context.Context, n *setupNow, r *SetupRev
 		if err != nil {
 			return err
 		}
-		kind, err := s.setupKind(conn.Adapter, b.Kind)
+		kind, err := s.setupKind(conn.Adapter, b.Kind, b.Params)
 		if err != nil {
 			kind.Kind = b.Kind
 		}

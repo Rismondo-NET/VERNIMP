@@ -336,6 +336,8 @@ func TestHTTPSysAppPlaces(t *testing.T) {
 		{"IIS host name", app("app.example.test", "443"), iis("*", "443", "app.example.test", workerchan.IISSSLModeSNI), "HTTP.sys SNI app.example.test:443"},
 		{"another application", app("0.0.0.0", "8443"), other, "HTTP.sys 0.0.0.0:8443"},
 		{"RD Gateway", app("::", "443"), adapters.Binding{Kind: "rdgw", Params: map[string]string{}}, "HTTP.sys [::]:443"},
+		{"a website on all addresses and on one", iis("*", "443", "", workerchan.IISSSLModeAuto), iis("127.0.0.1", "443", "", workerchan.IISSSLModeAuto), ""},
+		{"a website on all addresses twice", iis("*", "443", "", workerchan.IISSSLModeAuto), iis("::", "443", "", workerchan.IISSSLModeAuto), "HTTP.sys [::]:443"},
 		{"two host names", app("a.example.test", "443"), app("b.example.test", "443"), ""},
 	} {
 		if got := a.BindingOverlap(tc.first, tc.second); got != tc.want {
