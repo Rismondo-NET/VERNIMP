@@ -13,6 +13,8 @@ function Get-WorkerLocalDiagnostics($Directory, $Clock, [string] $OwnKey) {
     $context.CertificateDetails = $true
     $context.CertificateLabels = $true
     $context.ServiceCatalogue = $true
+    $context.PolicyNames = $true
+    $context.Exchange = $true
     $local = @{ id = ''; lease = ''; operation = @{ kind = 'inventory' } }
     return Invoke-WorkerOperation $context $local 90 @{} @{}
 }
@@ -243,13 +245,15 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
                     }
                 } elseif ($found.Count -gt 256) { throw 'inventory_limit' }
                 if ($wantDetails -and $Context['ServiceCatalogue'] -and $result.Contains('discovery')) {
-                    Add-WorkerInventoryServices $Lease $result (Read-WorkerServiceCatalogue $certs $clock $Deadline)
+                    Add-WorkerInventoryServices $Lease $result (Read-WorkerServiceCatalogue $certs $clock $Deadline -PolicyNames:($Context['PolicyNames'] -eq $true) -Exchange:($Context['Exchange'] -eq $true))
                 }
                 if ($wantDetails) { Add-WorkerInventoryDetails $Lease $result $leaves $clock $Deadline -IncludeLabels:($Context['CertificateLabels'] -eq $true) }
                 return $result
             }
             'read_binding' {
                 $selection = Read-WorkerBindingResult $Context $op.binding $certs $Journal
+                # The server takes this answer for a delivery that is done. The inventory reads a stopped service too.
+                if ($op.binding.kind -ceq 'nps' -and !(Test-WorkerNpsRuns)) { throw 'binding_nps_not_running' }
                 if ($op.Contains('fingerprint') -and $selection.fingerprint -cne $op.fingerprint) {
                     $leaf = Find-WorkerCertificate $certs $op.fingerprint
                     if ($null -eq $leaf) { throw 'binding_desired_key_missing' }
@@ -358,6 +362,7 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
                         if ($ldaps -and (Read-WorkerStrictLdapsFingerprint $op.binding.params.dc_fqdn $certs) -cne $op.fingerprint) {
                             throw 'binding_ldaps_selection_uncertain'
                         }
+                        if ($op.binding.kind -ceq 'nps') { Confirm-WorkerNpsSelection $op.binding (Find-WorkerCertificate $certs $op.fingerprint) $clock }
                         return @{}
                     }
                     throw 'binding_certificate_not_delivered'
@@ -383,7 +388,7 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
                     # Already selected. The RDP listener still needs its key readable by NETWORK SERVICE.
                     if ($op.binding.kind -ceq 'iis') { Assert-WorkerIisSelection $op.binding $certs $op.fingerprint }
                     if ($op.binding.kind -ceq 'rdp_listener' -and $op.fingerprint -cne '' -and !$rollback) { Grant-WorkerRdpKeyRead $desired $mayWrite }
-                    if ($serviceTarget) { Confirm-WorkerServiceSelection $Journal $Lease.id $op.binding $desired $op.fingerprint ($rollback -or $null -eq $desired) $mayWrite }
+                    if ($serviceTarget) { Confirm-WorkerServiceSelection $Journal $Lease.id $op.binding $desired $op.fingerprint ($rollback -or $null -eq $desired) $mayWrite $clock }
                     if ($ldaps -and $null -ne $desired -and !$roleRollback) {
                         Assert-WorkerLdapsName $desired $op.binding.params.dc_fqdn
                         if ((Read-WorkerStrictLdapsFingerprint $op.binding.params.dc_fqdn $certs) -cne $op.fingerprint) { throw 'binding_ldaps_selection_uncertain' }
@@ -490,6 +495,10 @@ function ConvertTo-WorkerFailure([string] $Cause, [string] $Kind, [Exception] $E
     elseif ($Cause -cmatch '\A(binding_iis_write_held):((?:\*|(?:[0-9]{1,3}\.){3}[0-9]{1,3}|\[[0-9a-f:.]+\]):[0-9]{1,5})\z') { $detail = $Matches[2]; $Cause = $Matches[1] }
     elseif ($Cause -cmatch ('\A(binding_adfs_mode_unclear):(' + $script:WorkerPlaceNames + ')\z')) { $detail = $Matches[2]; $Cause = $Matches[1] }
     elseif ($Cause -cmatch ('\A(binding_(?:service|adfs)_[a-z_]+):(' + $script:WorkerServiceNames + ')\z')) { $detail = $Matches[2]; $Cause = $Matches[1] }
+    elseif ($Cause -cmatch '\A(binding_nps_held):(.+)\z' -and (Test-WorkerPolicyName $Matches[2])) {
+        # The name of a policy can have any character, so the log does not get it. Status-Worker.ps1 shows it.
+        return @{ Code = $Matches[1]; Detail = $Matches[2]; LogDetail = '' }
+    }
     if ($Cause -cin $script:WorkerFailureCodes) {
         return @{ Code = $Cause; Detail = $detail; LogDetail = $detail }
     }
@@ -544,7 +553,7 @@ function Invoke-WorkerLeaseUnguarded($Context, $Journal, $Lease, [double] $Sent)
 }
 function New-WorkerLeaseReport($Context, $Journal, $Lease, [double] $Deadline) {
     # Both entry points hold operation.lock from before intent through the last report attempt.
-    if ($Lease.operation.kind -ceq 'bind' -and $Lease.operation.binding.kind -cin $script:WorkerSecondChangeKinds) { Register-WorkerSecondJournal $Journal }
+    if ($Lease.operation.kind -ceq 'bind') { Register-WorkerServiceRecord $Journal $Lease.operation.binding.kind }
     Add-WorkerJournal $Journal @{ phase = 'intent'; id = $Lease.id }
     [void]$Journal.Seen.Add($Lease.id)
     $report = [ordered]@{ id = $Lease.id; lease = $Lease.lease; status = 'failed'; result = @{} }
@@ -744,6 +753,8 @@ function Invoke-WorkerCycle($Context, $Identity, $Journal) {
     $Context.CertificateDetails = $lease['CertificateDetails'] -eq $true
     $Context.CertificateLabels = $lease['CertificateLabels'] -eq $true
     $Context.ServiceCatalogue = $lease['ServiceCatalogue'] -eq $true
+    $Context.PolicyNames = $lease['PolicyNames'] -eq $true
+    $Context.Exchange = $lease['Exchange'] -eq $true
     $Context.BindingInitialization = $lease['BindingInitialization'] -eq $true
     $Context.LdapsServedNames = $lease['LdapsServedNames'] -eq $true
     $Context.LdapsSelectServed = $lease['LdapsSelectServed'] -eq $true

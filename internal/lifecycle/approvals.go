@@ -12,6 +12,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/deploy"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/issuingca"
+	"github.com/Rismondo-NET/VERNIMP/internal/monitor"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
@@ -136,7 +137,11 @@ func (s *Service) actionScope(ctx context.Context, q ApprovalQuestion) (approval
 		return s.expiredKeyScope(ctx, s.DB.SQL(), q.CertificateID)
 	}
 	if q.Action == approval.ActionExportKey {
-		return s.Monitor.ExportScope(ctx, s.DB.SQL(), q.CertificateID, q.VersionID)
+		sc, err := s.Monitor.ExportScope(ctx, s.DB.SQL(), q.CertificateID, q.VersionID)
+		if errors.Is(err, monitor.ErrInvalid) {
+			err = invalid("%s", strings.TrimPrefix(err.Error(), monitor.ErrInvalid.Error()+": "))
+		}
+		return sc, err
 	}
 	var sc approval.Scope
 	if q.Action == approval.ActionTemplateAssign {
@@ -220,21 +225,26 @@ func (s *Service) actionScope(ctx context.Context, q ApprovalQuestion) (approval
 		if err != nil {
 			return sc, err
 		}
+		// The preview refuses as the confirmation would, with the reason.
+		stored := h
+		if h, err = s.adoptionPlace(h, q.AdoptionEnvironment); err != nil {
+			return sc, err
+		}
 		if h.Unassigned {
-			// A network configured since the request decides the environment:
-			// the preview refuses as the confirmation would, with the reason.
-			if err := s.adoptionNetworkClaimed(h); err != nil {
-				return sc, err
-			}
 			if err := checkEnvironment(q.AdoptionEnvironment); err != nil {
 				return sc, invalid("choose the environment for the host requesting adoption from an unassigned network")
 			}
 			h.Environment = q.AdoptionEnvironment
-		} else if q.AdoptionEnvironment != "" {
+		} else if q.AdoptionEnvironment != "" && !stored.Unassigned {
 			return sc, invalid("only a host requesting adoption from an unassigned network takes an environment")
 		}
-		// The same scope the confirmation itself is admitted under.
-		return WorkerConfirmScope(h), nil
+		// The same scope the confirmation itself is admitted under. It stores
+		// the environment of the address first; the preview only says it.
+		sc = WorkerConfirmScope(h)
+		if !h.Unassigned && (stored.Unassigned || stored.Environment != h.Environment) {
+			sc.NetworkEnvironment = h.Environment
+		}
+		return sc, nil
 	case approval.ActionEnableWorkerDelivery:
 		h, err := workerchan.GetHost(ctx, db, q.WorkerHostID)
 		if err != nil {
@@ -257,7 +267,7 @@ func (s *Service) actionScope(ctx context.Context, q ApprovalQuestion) (approval
 			return sc, err
 		}
 		if q.Action == approval.ActionPair {
-			if err := s.allowEnrollmentPairing(ctx, c.ID); err != nil {
+			if err := allowPairing(ctx, db, c.ID); err != nil {
 				return sc, err
 			}
 		}
@@ -294,6 +304,9 @@ func (s *Service) actionScope(ctx context.Context, q ApprovalQuestion) (approval
 			sc.Bindings = nil
 			if a, aerr := s.Adapters.Get(cn.Adapter); aerr == nil {
 				sc.ForcePair = a.Manifest().Capabilities.ReceivesPrivateKey
+			}
+			if err == nil && sc.ForcePair {
+				err = checkKeyReaches(ctx, db, c.ID, cn.ConnectionProfileID)
 			}
 			if err == nil {
 				err = s.workerPairScope(ctx, &sc)

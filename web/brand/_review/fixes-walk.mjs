@@ -517,8 +517,8 @@ export async function hostWalk(c) {
   check('host holds: the page distinguishes missing delivery alerts from the actual local holds',
     /No delivery alert currently reports a local hold/.test(none) &&
     /The console cannot tell whether a hold is still active/.test(none) &&
-    /An administrator of the computer can run Clear-WorkerHold\.ps1 on this computer to review the affected addresses/.test(none) &&
-    /Status-Worker\.ps1 also lists holds/.test(none), none);
+    /agent-code\\Clear-WorkerHold\.ps1"/.test(none) &&
+    /agent-code\\Status-Worker\.ps1"/.test(none), none);
   const place = 'iis?hostname=&ip=%2A&port=443&site=Test+Site';
   const consumer = { id: 'cns_walk', name: 'Walk web server', adapterType: 'walk', connection: 'walk.example.test:0', environment: 'production' };
   const holding = (n, evidence) => ({ id: `alt_walk${n}`, condition: `deploy_failed:crt_walk${n}`, title: 'Delivery failed', objectType: 'consumer', objectId: consumer.id, objectName: consumer.name, state: 'open', severity: 'error', message: 'The host refused the change.', occurrences: 1, openedAt: new Date().toISOString(), cause: { code: 'worker_refused_by_host', summary: 'The host refused the change.', severity: 'error', evidence } });

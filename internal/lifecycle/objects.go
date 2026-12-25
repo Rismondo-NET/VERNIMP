@@ -48,6 +48,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/remote"
 	"github.com/Rismondo-NET/VERNIMP/internal/scep"
 	"github.com/Rismondo-NET/VERNIMP/internal/scep/intune"
+	"github.com/Rismondo-NET/VERNIMP/internal/secretstore"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/updates"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
@@ -72,17 +73,24 @@ func conflictf(format string, args ...any) error {
 type Service struct {
 	issuanceSettings *issuancePolicy
 	approvalSchedule approvalSchedule
-	expiryScan       expiryScan
-	nextHostWatch    time.Time
-	nextFoundWatch   time.Time
-	foundWatch       sync.Mutex   // one comparison of the alerts about found certificates at a time
-	heldExpiryAt     atomic.Int64 // Last complete local expiry pass, in ms. Read without the scheduler mutex.
-	deviceCodes      deviceCodeCache
-	setupLocks       sync.Map // system setup ID to the gate of its one runner
+	// refusedDeliveries are the first deliveries that the last scheduler pass left
+	// to a person, with the version. It is nil before the first pass.
+	refusedDeliveries atomic.Pointer[map[DeliveryPair]string]
+	expiryScan        expiryScan
+	nextHostWatch     time.Time
+	nextStoreCheck    time.Time
+	storeAsked        map[string]time.Time // when the store was asked about the refused credential of a DNS provider or connection
+	ordersSeen        int64                // the stopped order that the last look at the stores ended with
+	nextFoundWatch    time.Time
+	foundWatch        sync.Mutex   // one comparison of the alerts about found certificates at a time
+	heldExpiryAt      atomic.Int64 // Last complete local expiry pass, in ms. Read without the scheduler mutex.
+	deviceCodes       deviceCodeCache
+	setupLocks        sync.Map // system setup ID to the gate of its one runner
 
 	DB            *store.DB
 	Clock         clock.Clock
 	Keys          *keystore.Keystore
+	SecretStores  *secretstore.Reader
 	Engine        *engine.Engine
 	Issuer        *acme.Issuer
 	IssuingCA     *issuingca.Authority
@@ -388,7 +396,7 @@ func (s *Service) doSetCAProfileEAB(ctx context.Context, actor, id, kid string, 
 type DNSProfileInput struct {
 	Name, Provider, Environment string
 	Zones                       []string
-	Credential                  vault.Secret
+	Credential                  Credential
 	AllowLoopback               bool
 }
 
@@ -441,7 +449,7 @@ func (s *Service) checkDNSCredential(ctx context.Context, tx *sql.Tx, p store.DN
 		if p.CredentialSecretID != "" {
 			// Compare inside the same writer transaction as the replacement.
 			// No gap between looking for open work and accepting a new intent.
-			old, err := s.Keys.Get(ctx, tx, p.CredentialSecretID, p.ID, keystore.PurposeDNSCredential)
+			old, err := s.Keys.Local(ctx, tx, p.CredentialSecretID, p.ID, keystore.PurposeDNSCredential)
 			if err != nil {
 				return conflictf("the stored credential of %s can't be opened, so VERNIMP can't confirm that the new one leads to the same destination. Add a new DNS provider, then choose Retire profile… for %s. The dialog moves its certificates to the new provider first", p.Name, p.Name)
 			}
@@ -502,14 +510,18 @@ func (s *Service) doCreateDNSProfile(ctx context.Context, actor string, in DNSPr
 	if err := errors.Join(checkName(in.Name), checkLoopback(in.Environment, in.AllowLoopback)); err != nil {
 		return p, err
 	}
+	credential, err := s.resolve(ctx, in.Credential, s.dnsStoreFields(in.Provider), false)
+	if err != nil {
+		return p, err
+	}
 	p = store.DNSProfile{ID: store.NewID("dns"), Name: in.Name, Provider: in.Provider, Zones: in.Zones, Environment: in.Environment,
 		AllowLoopback: in.AllowLoopback, Status: store.StatusOK, Created: s.Clock.Now()}
 	err = s.created(ctx, actor, "dns_profile", p.ID, map[string]any{"name": p.Name, "provider": p.Provider, "environment": p.Environment, "zones": p.Zones},
 		func(tx *sql.Tx) error {
-			if err := s.checkDNSCredential(ctx, tx, p, in.Credential); err != nil {
+			if err := s.checkDNSCredential(ctx, tx, p, credential.value); err != nil {
 				return err
 			}
-			id, err := s.Keys.Put(ctx, tx, p.ID, keystore.PurposeDNSCredential, in.Credential)
+			id, err := s.put(ctx, tx, p.ID, keystore.PurposeDNSCredential, credential)
 			if err != nil {
 				return err
 			}
@@ -534,7 +546,13 @@ func (s *Service) changed(ctx context.Context, actor, objectType, id, action str
 }
 
 // doSetDNSCredential replaces a DNS credential.
-func (s *Service) doSetDNSCredential(ctx context.Context, actor, id string, credential vault.Secret) error {
+func (s *Service) doSetDNSCredential(ctx context.Context, actor, id string, given Credential) error {
+	var credential resolved
+	if profile, err := store.GetDNSProfile(ctx, s.DB.SQL(), id); err != nil {
+		return err
+	} else if credential, err = s.resolve(ctx, given, s.dnsStoreFields(profile.Provider), false); err != nil {
+		return err
+	}
 	return s.changed(ctx, actor, "dns_profile", id, "dns_profile.credential_replaced", func(tx *sql.Tx) error {
 		p, err := store.GetDNSProfile(ctx, tx, id)
 		if err != nil {
@@ -543,10 +561,10 @@ func (s *Service) doSetDNSCredential(ctx context.Context, actor, id string, cred
 		if err := refuseRetired(p.Name, p.Retired); err != nil {
 			return err
 		}
-		if err := s.checkDNSCredential(ctx, tx, p, credential); err != nil {
+		if err := s.checkDNSCredential(ctx, tx, p, credential.value); err != nil {
 			return err
 		}
-		secretID, err := s.Keys.Put(ctx, tx, id, keystore.PurposeDNSCredential, credential)
+		secretID, err := s.put(ctx, tx, id, keystore.PurposeDNSCredential, credential)
 		if err != nil {
 			return err
 		}
@@ -583,7 +601,7 @@ type ConnectionProfileInput struct {
 	Name, Adapter, Host, Environment, TrustedRootsPEM string
 	Port                                              int
 	Pins                                              []string
-	Token                                             vault.Secret
+	Token                                             Credential
 	AllowLoopback                                     bool
 	Config                                            map[string]string
 }
@@ -633,7 +651,11 @@ func (s *Service) doCreateConnectionProfile(ctx context.Context, actor string, i
 	if err := checkDeviceTrust(a.Manifest(), in.Pins, in.TrustedRootsPEM); err != nil {
 		return p, err
 	}
-	if in.Token.IsZero() {
+	token, err := s.resolveConnection(ctx, a, in.Token)
+	if err != nil {
+		return p, err
+	}
+	if token.value.IsZero() {
 		return p, invalid("token is required")
 	}
 	p = store.ConnectionProfile{ID: store.NewID("con"), Name: in.Name, Adapter: in.Adapter, Host: in.Host, Port: in.Port, Pins: in.Pins,
@@ -644,7 +666,7 @@ func (s *Service) doCreateConnectionProfile(ctx context.Context, actor string, i
 			if err := s.Environments.CheckDevice(ctx, &netguard.Guard{Resolver: checkedAnswer(answers)}, in.Environment, in.Host, in.AllowLoopback); err != nil {
 				return err
 			}
-			id, err := s.Keys.Put(ctx, tx, p.ID, keystore.PurposeDeviceToken, in.Token)
+			id, err := s.put(ctx, tx, p.ID, keystore.PurposeDeviceToken, token)
 			if err != nil {
 				return err
 			}
@@ -677,7 +699,7 @@ func checkDeviceTrust(m adapters.Manifest, pins []string, rootsPEM string) error
 // is at most one per adapter type (the unique key is adapter, host and port).
 func (s *Service) createInProcessConnection(ctx context.Context, actor string, in ConnectionProfileInput) (store.ConnectionProfile, error) {
 	var p store.ConnectionProfile
-	if in.Host != "" || in.Port != 0 || len(in.Pins) != 0 || in.TrustedRootsPEM != "" || !in.Token.IsZero() || len(in.Config) != 0 {
+	if in.Host != "" || in.Port != 0 || len(in.Pins) != 0 || in.TrustedRootsPEM != "" || !in.Token.Typed.IsZero() || in.Token.From != nil || len(in.Config) != 0 {
 		return p, invalid("this target is the server itself: it takes a name and an environment, no host, port, pins, roots, token or configuration")
 	}
 	if in.Environment == "" {
@@ -751,12 +773,16 @@ func (s *Service) checkOneProfilePerDevice(ctx context.Context, own, adapter, ho
 }
 
 // doSetConnectionCredential replaces a device token and allows calls again.
-func (s *Service) doSetConnectionCredential(ctx context.Context, actor, id string, token vault.Secret) error {
+func (s *Service) doSetConnectionCredential(ctx context.Context, actor, id string, given Credential) error {
 	profile, err := store.GetConnectionProfile(ctx, s.DB.SQL(), id)
 	if err != nil {
 		return err
 	}
 	a, err := s.Adapters.Get(profile.Adapter)
+	if err != nil {
+		return err
+	}
+	token, err := s.resolveConnection(ctx, a, given)
 	if err != nil {
 		return err
 	}
@@ -767,12 +793,12 @@ func (s *Service) doSetConnectionCredential(ctx context.Context, actor, id strin
 			return invalid("%v", err)
 		}
 		if kind == adapters.CertificateAssertion {
-			if !token.IsZero() {
+			if !token.value.IsZero() {
 				return invalid("omit token to generate a replacement certificate credential")
 			}
 			return s.replaceAssertionCertificate(ctx, actor, profile, kind)
 		}
-		if err := checkFixedSecret(a, profile.Config, token); err != nil {
+		if err := checkFixedSecret(a, profile.Config, token.value); err != nil {
 			return err
 		}
 		purpose = kind
@@ -780,7 +806,7 @@ func (s *Service) doSetConnectionCredential(ctx context.Context, actor, id strin
 	if a.Manifest().Capabilities.InProcess {
 		return invalid("this target is the server itself and has no credential")
 	}
-	if token.IsZero() {
+	if token.value.IsZero() {
 		return invalid("token is required")
 	}
 	return s.changed(ctx, actor, "connection_profile", id, "connection_profile.credential_replaced", func(tx *sql.Tx) error {
@@ -798,7 +824,7 @@ func (s *Service) doSetConnectionCredential(ctx context.Context, actor, id strin
 		if _, err := s.Approvals.Admit(ctx, tx, sc, actor, id); err != nil {
 			return err
 		}
-		secretID, err := s.Keys.Put(ctx, tx, id, purpose, token)
+		secretID, err := s.put(ctx, tx, id, purpose, token)
 		if err != nil {
 			return err
 		}
@@ -957,10 +983,13 @@ type CertificateInput struct {
 	ACMEPreauthorizedOnly bool
 	Names                 []string
 	RenewBeforeDays       int
-	setupID               string // the system setup this certificate is made for
-	externalID            string
-	externalCSR           []byte
-	changes               bool // it describes an existing certificate, see ChangeCertificate
+	// KeyConnectionID is the computer that makes every private key of the
+	// certificate and never sends one. Without it VERNIMP makes them.
+	KeyConnectionID string
+	setupID         string // the system setup this certificate is made for
+	externalID      string
+	externalCSR     []byte
+	changes         bool // it describes an existing certificate, see ChangeCertificate
 }
 
 // maxDNSProfiles bounds the profiles one certificate may use.
@@ -1065,7 +1094,7 @@ func (s *Service) DNSCheck(ctx context.Context, a dnsplan.Assignment) (mode stri
 	}
 	var prov dnsprovider.Provider
 	if p, err := store.GetDNSProfile(ctx, s.DB.SQL(), a.Profile.ID); err == nil {
-		if built, err := s.Issuer.Provider(ctx, p); err == nil {
+		if built, err := s.Issuer.LocalProvider(ctx, p); err == nil {
 			prov = built
 		}
 	}
@@ -1174,6 +1203,9 @@ func (s *Service) prepareCertificate(ctx context.Context, actor, actingTeam stri
 		}
 		return c, invalid("keyPolicy must be one of %s", strings.Join(choices, ", "))
 	}
+	if err := s.checkKeyConnection(ctx, s.DB.SQL(), actingTeam, in); err != nil {
+		return c, err
+	}
 	if in.RenewBeforeDays != 0 && !UnissuedRenewalRange().allows(in.RenewBeforeDays) {
 		return c, invalid("renewBeforeDays must be zero for automatic timing or 1 to %d days before expiry", maxRenewBeforeDays)
 	}
@@ -1190,6 +1222,9 @@ func (s *Service) prepareCertificate(ctx context.Context, actor, actingTeam stri
 	}
 	// Refuse locally before following any DNS challenge CNAMEs.
 	if err := checkCertificateIdentity(ctx, s.DB.SQL(), ca, &c, false); err != nil {
+		return c, err
+	}
+	if err := s.checkIssuerNames(ctx, s.DB.SQL(), ca, c); err != nil {
 		return c, err
 	}
 	// For DNS-01 every name needs a matching profile now. The CA decides
@@ -1216,6 +1251,9 @@ func (s *Service) prepareCertificate(ctx context.Context, actor, actingTeam stri
 	if actingTeam != "" {
 		detail["actingTeamId"] = actingTeam
 	}
+	if in.KeyConnectionID != "" {
+		detail["key_made_on"] = in.KeyConnectionID
+	}
 	err = save(ctx, actor, "certificate", c.ID, detail, func(tx *sql.Tx) error {
 		if err := checkPlannedZones(ctx, tx, plannedZones); err != nil {
 			return err
@@ -1229,11 +1267,22 @@ func (s *Service) prepareCertificate(ctx context.Context, actor, actingTeam stri
 		if err := checkCertificateIdentity(ctx, tx, ca, &c, false); err != nil {
 			return err
 		}
+		if err := s.checkIssuerNames(ctx, tx, ca, c); err != nil {
+			return err
+		}
 		if in.changes {
 			return nil
 		}
 		if err := store.CreateCertificate(ctx, tx, c); err != nil {
 			return err
+		}
+		if in.KeyConnectionID != "" {
+			if err := s.checkKeyConnection(ctx, tx, actingTeam, in); err != nil {
+				return err
+			}
+			if err := store.SetCertificateLocalKey(ctx, tx, c.ID, in.KeyConnectionID, c.Created); err != nil {
+				return err
+			}
 		}
 		if in.setupID != "" {
 			return store.SetSetupCertificate(ctx, tx, in.setupID, c.ID)
@@ -1384,7 +1433,7 @@ func (s *Service) doCreateBinding(ctx context.Context, actor string, in BindingI
 	if cert.Archived {
 		return b, conflictf("restore the archived certificate before adding a binding")
 	}
-	if err := s.allowEnrollmentPairing(ctx, cert.ID); err != nil {
+	if err := allowPairing(ctx, s.DB.SQL(), cert.ID); err != nil {
 		return b, err
 	}
 	adapter, err := s.Adapters.Get(consumer.Adapter)
@@ -1392,13 +1441,11 @@ func (s *Service) doCreateBinding(ctx context.Context, actor string, in BindingI
 		return b, err
 	}
 	if adapter.Manifest().Capabilities.ReceivesPrivateKey {
-		if _, err := store.CertificatePublicCSR(ctx, s.DB.SQL(), cert.ID); err == nil {
-			return b, invalid("this certificate uses a private key held outside VERNIMP")
-		} else if !errors.Is(err, store.ErrNotFound) {
+		if err := checkKeyReaches(ctx, s.DB.SQL(), cert.ID, consumer.ConnectionProfileID); err != nil {
 			return b, err
 		}
 	}
-	kind, ok := adapter.Manifest().BindingKind(in.Kind)
+	kind, ok := adapter.Manifest().KindAt(in.Kind, in.Params)
 	if !ok {
 		return b, invalid("unknown binding kind %q", in.Kind)
 	}
@@ -1519,6 +1566,10 @@ func (s *Service) doCreateBinding(ctx context.Context, actor string, in BindingI
 				return conflictf("the consumer changed. Reload it and review the destination before adding this binding")
 			}
 			if err := requireUnarchived(ctx, tx, cert.ID); err != nil {
+				return err
+			}
+			// A SCEP profile may have taken it since.
+			if err := allowPairing(ctx, tx, cert.ID); err != nil {
 				return err
 			}
 			if err := checkHold(tx); err != nil {
@@ -1646,7 +1697,15 @@ func (s *Service) doSetPaused(ctx context.Context, actor, objectType, id string,
 		if _, err := tx.ExecContext(ctx, `UPDATE `+table+` SET paused=? WHERE id=?`, v, id); err != nil {
 			return err
 		}
-		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: objectType + ".paused_set", ObjectType: objectType, ObjectID: id, Detail: map[string]any{"paused": paused}})
+		if err := s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: objectType + ".paused_set", ObjectType: objectType, ObjectID: id, Detail: map[string]any{"paused": paused}}); err != nil {
+			return err
+		}
+		if objectType != "certificate" || paused || s.checkRestoreIn(ctx, tx) != nil {
+			return nil
+		}
+		// The credential of its DNS provider can have changed during the pause.
+		_, err := s.continueOrders(ctx, tx, id, 0)
+		return err
 	})
 }
 

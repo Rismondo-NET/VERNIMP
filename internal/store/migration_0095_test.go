@@ -143,6 +143,9 @@ func checkPlatformUpgrade94(t *testing.T, interrupt bool) {
 		if table == "ca_profiles" || table == "dns_profiles" { // migration 0133
 			before.columns, added = append(before.columns, "retired_ms"), []any{nil}
 		}
+		if table == "ca_profiles" { // migration 0152
+			before.columns, added = append(before.columns, "replace_failures"), append(added, int64(0))
+		}
 		if table == "scep_profiles" { // migration 0123
 			before.columns, added = append(before.columns, "stopped_ms"), []any{nil}
 		}
@@ -158,7 +161,7 @@ func checkPlatformUpgrade94(t *testing.T, interrupt bool) {
 		case "jobs":
 			before.columns, added = append(before.columns, "yielded"), []any{int64(0)}
 		case "worker_hosts":
-			before.columns, added = append(before.columns, "certificates_in_use", "trust_roots"), append(added, "", "") // and 0149
+			before.columns, added = append(before.columns, "certificates_in_use", "trust_roots", "local_keys"), append(added, "", "", int64(0)) // and 0149, 0153
 		}
 		for i := range before.rows {
 			before.rows[i] = append(before.rows[i], added...)

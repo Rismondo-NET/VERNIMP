@@ -260,7 +260,7 @@ test('only an administrator of a real installation is offered the page, and not 
   assert.equal(page(null, { sample: true }).V.caReissue.button(CAS[0]), false);
 });
 
-const LIMITS = { orders: { atOnce: 300, seconds: 36 }, domain: { atOnce: 2, seconds: 86400 }, exact: { atOnce: 1, seconds: 3 * 86400 } };
+const LIMITS = { directory: 'new', account: 'new', orders: { atOnce: 300, seconds: 36 }, domain: { atOnce: 2, seconds: 86400 }, exact: { atOnce: 1, seconds: 3 * 86400 } };
 const choice = (options) => page(null, { name: 'certificates-replace', ...options });
 
 test('an open replacement of a CA is shown instead of a list', async () => {
@@ -363,6 +363,31 @@ test('the waiting time says only what is known', async () => {
     /^At least 24 h 0 min New CA publishes a limit for new certificates for 192\.0\.2\.1, and 3 are for it/);
   assert.match(await waiting([{ limit: counts(['a.test']) }, { limit: counts(['b.test']) }, { limit: counts(['c.test']) }], { new: { ...LIMITS, orders: { atOnce: 1, seconds: 86400 } } }),
     /^At least 2 days New CA publishes a limit for new orders\./);
+});
+
+test('CA profiles with the same directory or account share its limits', async () => {
+  const at = (ca, ...domains) => ({ targetCaProfileId: ca, limit: counts(domains) });
+  const both = (account, more) => ({ new: { ...LIMITS, ...more }, old: { ...LIMITS, account, ...more } });
+  // Two at once for a domain: neither profile alone is over it.
+  const domain = [at('new', 'a.test'), at('new', 'a.test'), at('old', 'a.test'), at('old', 'a.test')];
+  assert.match(await waiting(domain, both('old')), /^At least 2 days New CA and Old CA share a limit for new certificates for a\.test, and 4 are for it\./);
+  assert.match(await waiting(domain, { new: LIMITS, old: { ...LIMITS, directory: 'old', account: 'old' } }), /^Can take longer/, 'two CAs count on their own');
+  // Exactly the same names, also with different accounts.
+  const same = [{ ...at('new', 'a.test'), names: ['a.test'] }, { ...at('old', 'a.test'), names: ['A.test'] }];
+  assert.match(await waiting(same, both('old')), /^At least 3 days New CA and Old CA share a limit for new certificates for exactly the same names, and 2 have them\./);
+  // New orders count for the account.
+  const orders = [at('new', 'a.test'), at('old', 'b.test')], one = { orders: { atOnce: 1, seconds: 86400 } };
+  assert.match(await waiting(orders, both('new', one)), /^At least 24 h 0 min New CA and Old CA share a limit for new orders\./);
+  assert.match(await waiting(orders, both('old', one)), /^Can take longer/);
+});
+
+test('a certificate that waits for a rate limit says until when', () => {
+  const text = (fields, state = 'running') => page(running({ state, items: [step('d', 'waiting', fields)] })).text();
+  assert.match(text({ opensAt: '2027-03-01T08:00:00Z' }), /Waiting<[^]*The CA accepts no new orders before [^.]*2027[^]*It goes on by itself then\./);
+  assert.doesNotMatch(text({ opensAt: null }), /no new orders before/);
+  // Nothing goes on in a paused replacement before somebody resumes it.
+  assert.match(text({ opensAt: '2027-03-01T08:00:00Z' }, 'paused'), /Waiting<[^]*The CA accepts no new orders before [^.]*2027/);
+  assert.doesNotMatch(text({ opensAt: '2027-03-01T08:00:00Z' }, 'paused'), /goes on by itself/);
 });
 
 /** The chips of a page: [tone, words]. */

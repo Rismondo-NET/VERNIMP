@@ -148,6 +148,8 @@ type ReissueChoice struct {
 	ApprovalID string `json:"approvalId"`
 	// item is the item of a CA reissue that the approval was given for.
 	item string
+	// yields says that the order lets all other work of the server go first.
+	yields bool
 	// change is what the order changes about its certificate.
 	change store.CertificateChange
 }
@@ -512,7 +514,7 @@ func (a Acting) CreateDNSProfile(ctx context.Context, in DNSProfileInput) (store
 }
 
 // SetDNSCredential replaces the credential of a DNS profile.
-func (a Acting) SetDNSCredential(ctx context.Context, id string, credential vault.Secret) error {
+func (a Acting) SetDNSCredential(ctx context.Context, id string, credential Credential) error {
 	if err := a.allow(authz.Manage); err != nil {
 		return err
 	}
@@ -536,7 +538,7 @@ func (a Acting) CreateConnectionProfile(ctx context.Context, in ConnectionProfil
 }
 
 // SetConnectionCredential replaces a device token.
-func (a Acting) SetConnectionCredential(ctx context.Context, id string, token vault.Secret) error {
+func (a Acting) SetConnectionCredential(ctx context.Context, id string, token Credential) error {
 	if err := a.allow(authz.Manage); err != nil {
 		return err
 	}

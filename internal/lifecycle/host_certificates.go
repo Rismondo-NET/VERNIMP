@@ -120,6 +120,13 @@ func (s *Service) unmanagedExpiry(ctx context.Context, tx *sql.Tx, policy store.
 			}
 			warnings[hostCondition{h.id, unmanagedExpiring + u.Fingerprint}] = w
 		}
+		if u, service, err := check.unseenRenewal(ctx, h, rules); err != nil {
+			return err
+		} else if service != "" {
+			end, ended := u.NotAfter.UTC().Format(time.RFC3339), !u.NotAfter.After(now)
+			warnings[hostCondition{h.id, cause.RenewalUnseen}] = warning{cause.RenewalUnseenSentence(service, h.hostname, end, ended),
+				map[string]any{"expires_at": end, "ended": ended}}
+		}
 	}
 	for k, a := range check.open {
 		if w, ok := warnings[k]; !ok {

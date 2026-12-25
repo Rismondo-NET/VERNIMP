@@ -6,7 +6,7 @@ import vm from 'node:vm';
 function consoleViews() {
   const actions = new Map();
   const V = {
-    api: { isSample: () => false }, views: {}, actions: { register: (name, fn) => actions.set(name, fn), run: (name, el) => actions.get(name)(el) }, app: { session: { user: { role: 'admin' } } },
+    api: { isSample: () => false }, views: {}, serverSettings: { allowed: () => false }, actions: { register: (name, fn) => actions.set(name, fn), run: (name, el) => actions.get(name)(el) }, app: { session: { user: { role: 'admin' } } },
     settingsTitle() {},
   };
   const ctx = vm.createContext({ window: { Vernimp: V } });
@@ -371,7 +371,7 @@ test('host inspection distinguishes service candidates, local results and server
     alerts: [], connectionProfiles: [], consumers: [],
   }).text;
   for (const phrase of ['NTDS candidate', 'Local TLS dc.example.test:636', 'Tomcat port 8443', 'No leaf identified',
-    'Incomplete inspection', 'SMTP connector matches are candidates', 'token signing and decryption', 'separate server probe']) {
+    'Incomplete inspection', 'SMTP connector matches there are candidates', 'token signing and decryption', 'separate server probe']) {
     assert.ok(page.includes(phrase), `missing ${phrase}`);
   }
 });

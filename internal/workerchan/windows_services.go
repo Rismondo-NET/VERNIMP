@@ -8,6 +8,9 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/internalca"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -28,6 +31,14 @@ const (
 	FederationNodesParam = "nodes"
 	// FederationProxyBinding is the TLS certificate of one Web Application Proxy.
 	FederationProxyBinding = "wap"
+	// NPSBinding is the certificate for Protected EAP in one network policy of
+	// this Network Policy Server.
+	NPSBinding = "nps"
+	// NPSPolicyParam is the exact name of the policy.
+	NPSPolicyParam = "policy"
+	// npsPolicyPlace begins the place of a network policy. A connection request
+	// policy with EAP is reported without it.
+	npsPolicyPlace = "Network policy "
 
 	// ServiceWindowsRolesHeader carries the granted roles of the services
 	// below. A server before worker 1.1.41 ignores it.
@@ -40,6 +51,7 @@ const (
 
 	serviceTargetPayload = "1.1.41"
 	federationPayload    = "1.1.43"
+	npsPayload           = "1.1.46"
 	maxFederationNodes   = 32
 	maxFederationParam   = 2048
 	restartRole          = "_restart"
@@ -59,6 +71,7 @@ func serviceTargets() map[string]serviceTarget {
 	return map[string]serviceTarget{
 		FederationBinding:        {legacyKey: true, payload: federationPayload},
 		SQLServerBinding:         {restarts: true, legacyKey: true},
+		NPSBinding:               {payload: npsPayload},
 		ReportingServicesBinding: {},
 		ManagementServiceBinding: {},
 		FederationProxyBinding:   {},
@@ -204,6 +217,34 @@ func (f FarmServers) Refuses() bool { return len(f.Restricted)+len(f.ShortNamed)
 // passed over: its record says nothing about the server any more.
 func (c *Channel) FarmServers(ctx context.Context, h Host, nodes []string) (FarmServers, error) {
 	return farmServers(ctx, c.DB.SQL(), h, nodes)
+}
+
+// policyName reports whether the name of a network policy or connector can be sent, kept and
+// shown exactly: 1 to 256 UTF-16 units that a person can see, with no space at
+// the ends. The agent has the same rule (Test-WorkerPolicyName in Wire.ps1).
+func policyName(name string) bool {
+	if name == "" || !utf8.ValidString(name) || len(utf16.Encode([]rune(name))) > 256 || strings.TrimSpace(name) != name {
+		return false
+	}
+	return !strings.ContainsFunc(name, func(r rune) bool {
+		return r == utf8.RuneError || unicode.In(r, unicode.Cc, unicode.Cf, unicode.Co, unicode.Zl, unicode.Zp)
+	})
+}
+
+// IssuerInUse is the name of the issuer of a certificate that a service of the
+// host uses, as its inspections said it. It is empty if none did.
+func (c *Channel) IssuerInUse(ctx context.Context, h Host, fingerprint string) (string, error) {
+	var raw string
+	if err := c.DB.SQL().QueryRowContext(ctx, `SELECT certificates_in_use FROM worker_hosts WHERE id=?`, h.ID).Scan(&raw); err != nil {
+		return "", err
+	}
+	list, err := ParseCertificatesInUse(raw)
+	for _, used := range list {
+		if used.Fingerprint == fingerprint {
+			return used.Issuer, nil
+		}
+	}
+	return "", err
 }
 
 func farmServers(ctx context.Context, q store.Querier, h Host, nodes []string) (FarmServers, error) {

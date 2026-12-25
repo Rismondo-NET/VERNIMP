@@ -49,6 +49,7 @@ type fleet struct {
 	host         map[string]fleetHost // by system
 	connection   map[string]store.ConnectionProfile
 	work         []activeWork
+	atCA         map[string]bool // certificates whose newest order waits for an approval at the CA
 	changes      map[string]bool // certificates whose last order was to change them and stopped, if they renew without it
 	incidents    []*incidentView
 	single       []*incidentView // the same, with a row for each computer that is silent, see joinSilent
@@ -85,6 +86,8 @@ type activeWork struct {
 	late bool
 	// decision is an order that waits for a person at the CA.
 	decision bool
+	// key is the connection of the computer that has to make the key first.
+	key string
 }
 
 // recentCheck is how old a live check may be for the console to say "seen live".
@@ -687,7 +690,7 @@ func (f *fleet) sees(w activeWork) bool {
 func (f *fleet) readWork(ctx context.Context, q store.Querier) (held bool, err error) {
 	rows, err := q.QueryContext(ctx, `SELECT j.state='queued',j.state='needs_attention',j.next_run_ms,COALESCE(d.certificate_id,j.subject_id),COALESCE(d.consumer_id,''),
 		COALESCE(d.version_id,''),COALESCE(d.rollback_job_id=j.id,0),j.cause_code=?1,COALESCE(json_extract(j.cause_evidence,'$.opensAt'),''),j.cause_code=?2,
-		CASE WHEN j.state IN ('needs_attention','failed') AND j.kind='issue' AND json_extract(j.params,?4)<>'' THEN j.id ELSE '' END
+		CASE WHEN j.state IN ('needs_attention','failed') AND j.kind='issue' AND json_extract(j.params,?4)<>'' THEN j.id ELSE '' END,`+lifecycle.KeyWaitSQL+`
 		FROM jobs j LEFT JOIN deployments d ON j.subject_type='deployment' AND d.id=j.subject_id
 		WHERE (j.state IN ('queued','running') OR j.state='needs_attention' AND j.cause_code IN (SELECT value FROM json_each(?3)))
 			AND j.subject_type IN ('certificate','deployment')
@@ -704,7 +707,7 @@ func (f *fleet) readWork(ctx context.Context, q store.Querier) (held bool, err e
 		var queued, stopped, window bool
 		var next int64
 		var opens, change string
-		if err := rows.Scan(&queued, &stopped, &next, &w.certificate, &w.consumer, &w.version, &w.back, &window, &opens, &w.decision, &change); err != nil {
+		if err := rows.Scan(&queued, &stopped, &next, &w.certificate, &w.consumer, &w.version, &w.back, &window, &opens, &w.decision, &change, &w.key); err != nil {
 			return false, err
 		}
 		if change != "" {
@@ -748,7 +751,32 @@ func (f *fleet) readWork(ctx context.Context, q store.Querier) (held bool, err e
 		}
 		f.changes[certificate] = collect == "" && !request.Open && !request.Answered
 	}
-	return held, nil
+	return held, f.readAtCA(ctx, q)
+}
+
+// readAtCA finds the certificates whose newest order waits until somebody at
+// the CA approves it. An order that stopped for any other reason is none: what
+// stopped it has to be repaired first.
+func (f *fleet) readAtCA(ctx context.Context, q store.Querier) error {
+	rows, err := q.QueryContext(ctx, `SELECT j.subject_id FROM jobs j JOIN adcs_requests r ON r.job_id=j.id
+		WHERE j.kind='issue' AND j.subject_type='certificate' AND r.state='pending'
+			AND (j.state IN ('queued','running') OR j.state='needs_attention' AND j.cause_code=?)
+			AND NOT EXISTS(SELECT 1 FROM jobs later WHERE later.kind=j.kind AND later.subject_id=j.subject_id AND later.rowid>j.rowid)`, cause.ADCSPending)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	f.atCA = map[string]bool{}
+	for rows.Next() {
+		var certificate string
+		if err := rows.Scan(&certificate); err != nil {
+			return err
+		}
+		if _, visible := f.certificates[certificate]; visible {
+			f.atCA[certificate] = true
+		}
+	}
+	return rows.Err()
 }
 
 // renewsUnchanged reports whether the last order of a certificate was to change
@@ -900,6 +928,7 @@ type condition struct {
 	failed, leaked, act, running, paused bool
 	decision                             bool // what waits is for a person to decide
 	planned                              bool // VERNIMP replaces it in time, and nobody has to do anything
+	atCA                                 bool // its newest order waits for an approval at the CA
 	ends                                 time.Time
 	places                               []int
 }
@@ -945,6 +974,8 @@ func (f *fleet) status(c condition) statusView {
 		return statusView{levelAmber, "not_right"}
 	case person && refused:
 		return statusView{levelAmber, "not_accepted"}
+	case c.atCA:
+		return statusView{levelAmber, needsCA}
 	case c.act && unknown && !c.decision:
 		return statusView{levelAmber, "not_seen"}
 	case c.act:
@@ -1008,7 +1039,7 @@ func (f *fleet) statusAndNext(v certificateView) (statusView, nextView) {
 	places := f.placesOf[v.ID]
 	// Its client renews it. It is stored as paused because VERNIMP never does.
 	held := v.InventorySource.Source != ""
-	c := condition{ends: f.ends(v.ID, places), leaked: f.leaks(v.ID, places), paused: v.Paused && !held, planned: f.planned[v.ID], places: places}
+	c := condition{ends: f.ends(v.ID, places), leaked: f.leaks(v.ID, places), paused: v.Paused && !held, planned: f.planned[v.ID], atCA: f.atCA[v.ID], places: places}
 	f.trouble(&c, v.ID)
 	var work activeWork // the earliest, an order before a delivery
 	blocked := false
@@ -1043,6 +1074,11 @@ func (f *fleet) statusAndNext(v certificateView) (statusView, nextView) {
 		status = statusView{levelGrey, "not_issued"}
 	}
 	switch {
+	case c.atCA && !c.failed && (!c.running || work.consumer == ""):
+		return status, nextView{Kind: needsCA, At: stamp(work.attempt), About: about(false)}
+	case c.running && work.key != "" && !v.Paused:
+		// Nothing failed: it looks again every minute, and goes on when the computer answers.
+		return status, nextView{Kind: "running", About: about(false), WaitsFor: f.systemRef(work.key).Name}
 	case c.running && work.attempt.IsZero():
 		return status, nextView{Kind: "running", About: about(work.consumer != "")}
 	case c.running:
@@ -1191,6 +1227,9 @@ type nextView struct {
 	// Early says of an approval that nobody has to give it yet: the days of
 	// notice that the administrator has set have not begun.
 	Early bool `json:"early,omitempty"`
+	// WaitsFor is the computer that has to make the private key before
+	// anything is ordered. Nothing failed.
+	WaitsFor string `json:"waitsFor,omitempty"`
 	// Deliver says that a person has to start a first delivery, whatever else
 	// comes next. A paused certificate can be delivered too.
 	Deliver bool `json:"deliver,omitempty"`

@@ -27,6 +27,19 @@ func UnmanagedSentence(services, computer, name, end string, ended bool) string 
 	return services + " on " + computer + " " + verb + " " + what + " " + ends + " on " + end + ". VERNIMP does not manage it."
 }
 
+// RenewalUnseen: a service renews its certificate by itself, the agent cannot
+// tell which one it uses now, and the last one it saw ends soon or has ended.
+const RenewalUnseen = "renewal_unseen"
+
+// RenewalUnseenSentence says what is not known, never that the renewal failed.
+func RenewalUnseenSentence(service, computer, end string, ended bool) string {
+	ends := "ends"
+	if ended {
+		ends = "ended"
+	}
+	return "VERNIMP cannot see whether the " + service + " on " + computer + " renewed its certificate. The last one it saw " + ends + " on " + end + "."
+}
+
 // FoundExpiring: places on the network served a certificate at their last check
 // that VERNIMP does not manage, and it ends soon or has ended.
 const FoundExpiring = "found_expiring"

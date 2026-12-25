@@ -16,6 +16,7 @@ namespace VernimpTest.CompletedConnect {
         }
 
         public TcpClient(AddressFamily family) : base(family) { }
+        public TcpClient(IPEndPoint local) : base(local) { }
         public new Task ConnectAsync(IPAddress address, int port) {
             if (!IPAddress.Loopback.Equals(address)) throw new InvalidOperationException();
             base.Connect(address, port);

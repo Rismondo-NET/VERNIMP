@@ -14,7 +14,7 @@
 
   // ---- routes ---------------------------------------------------------------------------------
   const TOP = ['overview', 'certificates', 'consumers', 'hosts', 'deployments', 'jobs', 'alerts', 'approvals', 'history', 'requests'];
-  const SETTINGS = ['ca', 'acme', 'scep', 'dns', 'policy', 'blackouts', 'users', 'teams', 'signin', 'trust', 'backup', 'monitoring', 'notifications', 'reports', 'address', 'server', 'devices', 'updates', 'mcp', 'cleanup'];
+  const SETTINGS = ['ca', 'acme', 'scep', 'dns', 'policy', 'blackouts', 'secret-stores', 'users', 'teams', 'signin', 'trust', 'backup', 'monitoring', 'notifications', 'reports', 'address', 'server', 'devices', 'updates', 'mcp', 'cleanup'];
 
   const requestId = /^(?:drq|req)_[0-9a-f]{24}$/;
   const requestedDestination = /^[a-z_]{1,32}$/;
@@ -1236,15 +1236,71 @@
     if (!form.hidden) $('#signin-username').focus();
   });
 
+  // The window for the sign-in knows by this mark that it is no console. The mark belongs to that window alone, stays
+  // while the directory has it, and decides only what is drawn: who is signed in is up to the server. It counts for one
+  // return, so that a window that stays open is a console again after a reload.
+  const SIGN_IN_WINDOW = 'vernimp-sign-in-window';
+  function markSignInWindow(win) {
+    try {
+      win.sessionStorage.setItem(SIGN_IN_WINDOW, '1');
+    } catch { /* no window, or no storage: it opens the console, as the link does */ }
+  }
+  function isSignInWindow() {
+    try {
+      const marked = sessionStorage.getItem(SIGN_IN_WINDOW) === '1';
+      sessionStorage.removeItem(SIGN_IN_WINDOW);
+      return marked;
+    } catch {
+      return false;
+    }
+  }
+  /** What the window for the sign-in shows when the directory sends it back. The page that waits asks the server itself. */
+  async function showSignedIn(problem) {
+    const say = (heading, body) => showGate(html`<div class="gate-panel" id="signed-in"><h1>${heading}</h1>${body}</div>`);
+    const close = (tone) => html`<button class="${tone}" type="button" data-action="close-window" ${tone && html`autofocus`}>Close</button>`;
+    say('Signing in…', '');
+    let failure = null;
+    if (!problem) {
+      try {
+        await api.call('session');
+      } catch (error) {
+        failure = error;
+      }
+    }
+    if (!problem && !failure) {
+      say('You are signed in', html`<p>This window closes by itself.</p>`);
+      return setTimeout(() => {
+        window.close();
+        // Still here a moment later: the browser does not let the page close it.
+        setTimeout(() => say('You are signed in', html`<p>This window could not close itself. Close it and go on in the console.</p>${close('primary')}`), 500);
+      }, 1200);
+    }
+    const options = await api.call('authOptions', { params: { problem, directory: '' } }).catch(() => null);
+    const why = options?.problem?.message || (failure && failure.status !== 401 ? V.forms.explain(failure, { write: false }) : 'The sign-in was not completed.');
+    say('Not signed in', html`<p id="sign-in-problem" role="alert">${why}</p><p>The console in the other window still waits.</p>
+      <div class="actions">${options?.startUrl && html`<a class="button primary" href="${options.startUrl}" autofocus>Try again</a>`}${close(options?.startUrl ? '' : 'primary')}</div>`);
+    const again = $('#signed-in a');
+    if (again) again.onclick = () => markSignInWindow(window);
+  }
+
   /**
    * A Microsoft user whose session ended signs in again in a window of its own, so that what was typed on
    * the page stays: this page waits until the server knows the session.
    */
   function signInInAWindow(url) {
-    const win = window.open('', '_blank', 'popup,width=520,height=720');
-    const sent = V.confirm.sendWindow(win, url);
+    let win;
+    const send = () => {
+      const opened = window.open('', '_blank', 'popup,width=520,height=720');
+      markSignInWindow(opened);
+      if (!V.confirm.sendWindow(opened, url)) return false;
+      win = opened;
+      return true;
+    };
+    const sent = send();
     const status = $('#sign-in-wait');
     put(status, html`${sent ? 'A window has opened for the sign-in.' : 'Your browser did not open a window.'} This page waits and carries on by itself. <a href="${url}" target="_blank" rel="noopener">Open the sign-in page</a>`);
+    // The link opens the same window again. Where the browser allows none, it stays a link.
+    status.querySelector('a').onclick = (event) => { if (send()) event.preventDefault(); };
     clearInterval(signInWait);
     const mine = gateShown;
     let asking = false;
@@ -1875,6 +1931,7 @@
     const problem = query.get('problem') || '';
     if (flow || problem) history.replaceState(null, '', location.pathname + location.hash);
     if (flow) return showReturned(flow);
+    if (isSignInWindow()) return showSignedIn(problem);
     let health;
     try {
       health = await api.call('health');

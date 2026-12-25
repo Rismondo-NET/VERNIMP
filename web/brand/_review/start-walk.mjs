@@ -322,7 +322,7 @@ export async function startWalk(c) {
   await page.clickText('Review', '#main');
   await page.wait(`document.querySelector('#secure-confirm')`, 'the review');
   const pairing = await page.text('#main');
-  check('review: names the certificate, the system, its address and place, and that nothing has changed yet', /Nothing has changed yet/.test(pairing) && pairing.includes(`*.lab.${server.zone}`) && /Lab firewall/.test(pairing) && pairing.includes(`${server.device.host}:${server.device.port}`), pairing);
+  check('review: names the certificate, the system, its address and place, and that nothing is ordered yet', /Nothing is ordered or delivered yet/.test(pairing) && pairing.includes(`*.lab.${server.zone}`) && /Lab firewall/.test(pairing) && pairing.includes(`${server.device.host}:${server.device.port}`), pairing);
   check('review: says what happens during the change, how it is checked afterwards, and whether production is affected', /During the change/.test(pairing) && /checks that the new certificate is served/.test(pairing) && /Nothing here is marked as production/.test(pairing), pairing);
   check('review: what is approved names the private key and the place', /With this you approve/.test(pairing) && /Put Lab wildcard and its private key on Lab firewall/.test(pairing), pairing);
   check('review: the password is asked for again, masked, never filled in', await page.eval(`(() => { const p = document.querySelector('#secure-password'); return p.type === 'password' && p.value === '' && p.autocomplete === 'current-password'; })()`));

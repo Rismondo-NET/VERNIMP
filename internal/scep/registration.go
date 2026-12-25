@@ -302,7 +302,8 @@ func (s *Server) RegistrationCertificates(ctx context.Context, id string) ([]Reg
 	}
 	// The key of a certificate with an external CSR is not here.
 	rows, err := s.db().QueryContext(ctx, `SELECT c.id FROM certificates c JOIN ca_profiles ca ON ca.id=c.ca_profile_id AND ca.source=?
-		WHERE c.archived=0 AND NOT EXISTS(SELECT 1 FROM certificate_public_csrs WHERE certificate_id=c.id) ORDER BY c.name`, store.CASourceADCS)
+		WHERE c.archived=0 AND NOT EXISTS(SELECT 1 FROM certificate_public_csrs WHERE certificate_id=c.id)
+		AND NOT EXISTS(SELECT 1 FROM certificate_local_keys WHERE certificate_id=c.id) ORDER BY c.name`, store.CASourceADCS)
 	if err != nil {
 		return nil, err
 	}

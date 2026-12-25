@@ -38,10 +38,13 @@ func (s *Service) issuers() issueSources {
 		}
 		return s.SCEP
 	}
-	return issueSources{store.CASourceACME: s.Issuer, store.CASourceVernimp: s.IssuingCA, store.CASourceADCS: agent}
+	return issueSources{first: s.keySteps, handlers: map[string]engine.Handler{store.CASourceACME: s.Issuer, store.CASourceVernimp: s.IssuingCA, store.CASourceADCS: agent}}
 }
 
-type issueSources map[string]engine.Handler
+type issueSources struct {
+	first    func(engine.Job) []engine.Step // what comes before the steps of the issuer
+	handlers map[string]engine.Handler
+}
 
 func (sources issueSources) forJob(j engine.Job) engine.Handler {
 	return sources.bySource(j.Params[issueSourceParam])
@@ -51,14 +54,14 @@ func (sources issueSources) bySource(source string) engine.Handler {
 	if source == "" {
 		source = store.CASourceACME // issue jobs created before source selection
 	}
-	if h := sources[source]; h != nil {
+	if h := sources.handlers[source]; h != nil {
 		return h
 	}
 	return unknownIssuer{}
 }
 
 func (sources issueSources) Steps(j engine.Job) []engine.Step {
-	return sources.forJob(j).Steps(j)
+	return append(sources.first(j), sources.forJob(j).Steps(j)...)
 }
 
 // SlowRecovery applies within one scheduled renewal, never to a new order
@@ -80,6 +83,9 @@ func (sources issueSources) Finished(ctx context.Context, j engine.Job, step str
 }
 
 func (sources issueSources) Retrying(ctx context.Context, tx *sql.Tx, j engine.Job) ([]string, error) {
+	if err := checkKeyNotReplaced(ctx, tx, j); err != nil {
+		return nil, err
+	}
 	return sources.forJob(j).Retrying(ctx, tx, j)
 }
 
@@ -142,6 +148,13 @@ func (s *Service) issueParams(ctx context.Context, c store.Certificate, action s
 	params := map[string]string{acme.ParamCertificate: c.ID, "action": action, issueSourceParam: ca.Source}
 	if c.TemplateVersionID != "" {
 		params[templates.JobVersionParam] = c.TemplateVersionID
+	}
+	custody, err := store.CertificateKeyCustody(ctx, s.DB.SQL(), c.ID)
+	if err != nil {
+		return nil, err
+	}
+	if custody.ConnectionID != "" {
+		params[keyConnectionParam] = custody.ConnectionID
 	}
 	return params, nil
 }

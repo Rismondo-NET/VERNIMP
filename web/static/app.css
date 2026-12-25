@@ -214,7 +214,7 @@ label.check {
 label.dependent {
   margin-inline-start: calc(18px + var(--space-2));
 }
-label.dependent small {
+label.check:has(> [name=service-role]) small {
   display: block;
   color: var(--muted);
 }
@@ -1765,7 +1765,7 @@ td .installed-fingerprint {
 .track-copy {
   min-width: 0;
 }
-.track-copy strong {
+.track-copy > strong {
   display: block;
   font-size: var(--type-supporting);
 }
@@ -2369,7 +2369,7 @@ dialog:not(.editor-dialog) .dialog-footer {
   overflow: hidden;
   padding: 0;
 }
-.editor-dialog :is(.editor, #form-host, .form) {
+.editor-dialog :is(.editor, #form-host, .form, .form-here) {
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -2384,7 +2384,7 @@ dialog:not(.editor-dialog) .dialog-footer {
 .editor-description {
   margin-bottom: 0;
 }
-.editor-dialog #form-host > :not(.form),
+.editor-dialog #form-host > :not(.form, .form-here),
 .editor-discard {
   margin-inline: var(--editor-inset);
 }
@@ -2460,6 +2460,7 @@ dialog:not(.editor-dialog) .dialog-footer {
 }
 .editor-field-group > .hint {
   margin-top: 0;
+  margin-bottom: var(--space-3);
 }
 .device-trust {
   overflow-wrap: anywhere;
@@ -2516,6 +2517,27 @@ textarea:not([hidden]) + .device-trust {
     min-height: 28px;
   }
 }
+/* Each choice has a line of its own below its name. */
+.radio-choices.stacked {
+  flex-direction: column;
+  row-gap: var(--space-1);
+  margin-top: var(--space-2);
+}
+.radio-choices.stacked .check {
+  align-items: flex-start;
+}
+/* The two addresses of a CA: name and download on one line, the address below. */
+.ca-address {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: var(--space-3);
+}
+.ca-address small {
+  flex-basis: 100%;
+}
+.ca-address + .ca-address {
+  margin-top: var(--space-3);
+}
 .period-days {
   display: flex;
   flex-wrap: wrap;
@@ -2538,7 +2560,6 @@ textarea:not([hidden]) + .device-trust {
 }
 .retention-periods .editor-field-group > .hint {
   grid-column: 1 / -1;
-  margin-bottom: var(--space-3);
 }
 .retention-periods .field {
   margin-bottom: var(--space-3);
@@ -2767,6 +2788,10 @@ dialog:has(#root-trust) {
 .field:has(+ .field:not([hidden]) > .field-fold) {
   margin-bottom: var(--space-1);
 }
+/* A closed fold at the end is one line. The next one follows as closely as the one before it. */
+.field:has(> .field-fold:not([open])):not(:has(~ .field:not([hidden]))) {
+  margin-bottom: 0;
+}
 .field-fold > summary {
   padding-block: var(--space-1);
   cursor: pointer;
@@ -2778,6 +2803,9 @@ dialog:has(#root-trust) {
   .field-fold > summary {
     padding-block: var(--space-3);
   }
+}
+[data-test-access] {
+  margin-top: var(--space-2);
 }
 .editor-dialog input[readonly] {
   background-color: var(--surface);
@@ -2918,7 +2946,8 @@ dialog:has(#root-trust) {
   line-height: 1.15;
   letter-spacing: -1.2px;
 }
-.gate-panel button {
+.gate-panel button,
+#signed-in .button {
   width: 100%;
 }
 .noscript {

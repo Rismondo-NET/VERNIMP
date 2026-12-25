@@ -79,6 +79,8 @@ var otherSecretColumns = map[secretColumn]string{
 	{"tenant_ldap_sign_in", "bind_secret_id"}:          "LDAP bind credential of one tenant (ldap-bind, internal/authn)",
 	{"notification_secrets", "secret_id"}:              "notification channel secret (notification_<field>, internal/notify)",
 	{"pending_connection_certificates", "secret_id"}:   "assertion key of a connection being replaced (the adapter's credential kind, internal/lifecycle/connection_certificate.go)",
+	{"secret_stores", "credential_secret_id"}:          "secret ID that signs in to a secret store (secret-store-sign-in, internal/lifecycle/secret_stores.go)",
+	{"secret_store_credentials", "secret_id"}:          "the typed part of a DNS or device credential that is read from a secret store (internal/lifecycle/secret_stores.go)",
 	{"platform_updates", "token_id"}:                   "release source token (platform-update-token, internal/updates)",
 	{"sign_in_settings", "pending_secret_id"}:          "sign-in certificate key (sign_in_certificate, internal/authn/federation.go)",
 	{"sign_in_settings", "secret_id"}:                  "sign-in certificate key (sign_in_certificate)",

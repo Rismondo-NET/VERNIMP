@@ -8,9 +8,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsplan"
+	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -61,13 +63,15 @@ type SetupCA struct {
 // SetupCertificate is a certificate of a setup or one that would fit. ID is
 // empty for one that is not made yet.
 type SetupCertificate struct {
-	ID                string    `json:"id"`
-	Name              string    `json:"name"`
-	Names             []string  `json:"names"`
-	Environment       string    `json:"environment"`
-	Issuer            string    `json:"issuer"`
-	IssuerEnvironment string    `json:"issuerEnvironment"`
-	NotAfter          time.Time `json:"notAfter,omitzero"`
+	ID                string   `json:"id"`
+	Name              string   `json:"name"`
+	Names             []string `json:"names"`
+	Environment       string   `json:"environment"`
+	Issuer            string   `json:"issuer"`
+	IssuerEnvironment string   `json:"issuerEnvironment"`
+	// IssuerName is the issuer in the current version, only for one that would fit.
+	IssuerName string    `json:"issuerName,omitempty"`
+	NotAfter   time.Time `json:"notAfter,omitzero"`
 	// SignedByHand means that a person requests and uploads every new version.
 	SignedByHand bool `json:"signedByHand"`
 }
@@ -85,6 +89,14 @@ type SetupCheck struct {
 	CAProfileID   string               `json:"caProfileId"`
 	DNSProfileIDs []string             `json:"dnsProfileIds"`
 	Problems      []store.SetupProblem `json:"problems"` // per place
+	// KeyChoice says whether the computer can make the private key itself.
+	KeyChoice SetupKeyChoice `json:"keyChoice"`
+}
+
+// SetupKeyChoice has the reason if it is not possible.
+type SetupKeyChoice struct {
+	Possible bool   `json:"possible"`
+	Reason   string `json:"reason,omitempty"`
 }
 
 // SetupConnection is the system as far as the caller may see it.
@@ -127,6 +139,10 @@ func (a Acting) CheckSystemSetup(ctx context.Context, in SetupInput) (SetupCheck
 		return out, err
 	}
 	out.Connection = SetupConnection{ID: conn.ID, Name: conn.Name, Adapter: conn.Adapter, Host: conn.Host, Port: conn.Port, Environment: conn.Environment, HostID: host.ID, HostMode: host.Mode}
+	if out.KeyChoice.Reason, err = noKeyOn(ctx, s.DB.SQL(), conn.ID); err != nil {
+		return out, err
+	}
+	out.KeyChoice.Possible = out.KeyChoice.Reason == ""
 	bounded, cancel := clock.WithTimeout(ctx, setupCheckTime)
 	defer cancel()
 	if err := s.setupCertificateChoices(bounded, &out, team, conn, in); err != nil {
@@ -264,8 +280,8 @@ func (s *Service) setupCertificateChoices(ctx context.Context, out *SetupCheck, 
 			out.Names = append(out.Names, SetupName{Name: one[0], Reason: reason, BeyondTeam: true})
 			continue
 		}
-		if len(usable) == 0 {
-			// Nothing says yet who would validate it. The missing authority comes first.
+		if len(usable) == 0 || ca.ID == "" && slices.ContainsFunc(usable, func(p store.CAProfile) bool { return p.Source != store.CASourceACME }) {
+			// Nothing says yet who would validate it, or whether anybody has to. The authority comes first.
 			out.Names = append(out.Names, SetupName{Name: one[0], Unchecked: true})
 			continue
 		}
@@ -399,13 +415,13 @@ func (s *Service) setupExisting(ctx context.Context, owner string, conn store.Co
 		if err != nil {
 			return nil, err
 		}
-		if s.allowEnrollmentPairing(ctx, c.ID) != nil {
+		if allowPairing(ctx, db, c.ID) != nil {
 			continue
 		}
-		if _, err := store.CertificatePublicCSR(ctx, db, c.ID); err == nil {
-			continue // its key is not here
-		} else if !errors.Is(err, store.ErrNotFound) {
+		if custody, err := store.CertificateKeyCustody(ctx, db, c.ID); err != nil {
 			return nil, err
+		} else if !custody.DeliversTo(conn.ID) {
+			continue // its key does not get there
 		}
 		// Only one that is in order now. A failed or expired one needs its own
 		// repair first.
@@ -425,7 +441,11 @@ func (s *Service) setupExisting(ctx context.Context, owner string, conn store.Co
 				continue
 			}
 		}
-		out = append(out, SetupCertificate{ID: c.ID, Name: c.Name, Names: c.Names, Environment: c.Environment, Issuer: ca.Name, IssuerEnvironment: ca.Environment, NotAfter: v.NotAfter, SignedByHand: ca.Source == store.CASourceManual})
+		var issuerName string
+		if leaf, err := pki.ParseCertificatesPEM([]byte(v.LeafPEM)); err == nil && len(leaf) != 0 {
+			issuerName = adapters.IssuerName(leaf[0])
+		}
+		out = append(out, SetupCertificate{ID: c.ID, Name: c.Name, Names: c.Names, Environment: c.Environment, Issuer: ca.Name, IssuerEnvironment: ca.Environment, IssuerName: issuerName, NotAfter: v.NotAfter, SignedByHand: ca.Source == store.CASourceManual})
 	}
 	// One that renews by itself first, then the environment of the system, then
 	// the one with just these names.

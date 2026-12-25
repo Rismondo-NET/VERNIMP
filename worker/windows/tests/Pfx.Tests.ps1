@@ -332,6 +332,14 @@ try {
             $link.Provider | Should -BeExactly 'Microsoft RSA SChannel Cryptographic Provider'
             $link.KeySpec | Should -Be 1
             Test-WorkerLegacyKeyLink $link | Should -BeTrue
+            # Windows can hand out this key as a CNG key. Its file is still the one of a classic key.
+            $opened = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($leaf)
+            try { $name = if ($opened -is [Security.Cryptography.RSACng]) { $opened.Key.UniqueName } else { $opened.CspKeyContainerInfo.UniqueKeyContainerName } } finally { $opened.Dispose() }
+            Get-WorkerKeyFile $leaf $false | Should -BeLike "*\Microsoft\Crypto\RSA\MachineKeys\$name"
+            # The agent gives a right only on a key of the computer.
+            { Get-WorkerKeyFile $leaf } | Should -Throw 'binding_rdp_key_provider'
+            Get-WorkerKeyFolder 'Microsoft Software Key Storage Provider' | Should -BeExactly 'Microsoft\Crypto\Keys'
+            { Get-WorkerKeyFolder 'Microsoft Platform Crypto Provider' } | Should -Throw 'binding_rdp_key_provider'
             Test-WorkerDeliveryKey $leaf $j.Import.key $false | Should -BeTrue
             Test-WorkerDeliveryKey $leaf 'VernimpDelivery-other' $false | Should -BeFalse
             Assert-WorkerKeyMatch $leaf

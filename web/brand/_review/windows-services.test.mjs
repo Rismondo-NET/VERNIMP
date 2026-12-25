@@ -78,11 +78,62 @@ test('a host offers SQL Server only for a system that takes it', () => {
   assert.match(offer({ id: 'other', name: 'Other', bindings: [{ id: 'b', kind: 'sql_server' }] }), add, 'a second instance needs another one');
 });
 
+test('a network policy is offered only when the agent can change it', () => {
+  const services = [{ service: 'nps', state: 'read', uses: [
+    { place: 'Network policy B_ro _ Gast:443:', policy: 'Büro & Gast:443:', fingerprint: sql }, { place: 'Network policy Smart card VPN', policy: 'Smart card VPN', manual: 'form', fingerprint: ftp },
+    { place: 'Network policy Wi_Fi', manual: 'name', note: 'missing' }] }];
+  const offer = (version) => V.hostInventory.usageReport({ ...base, services }, { id: 'h', state: 'active', connection_profile_id: 'p', windows_payload_version: version }).text;
+  const now = offer('1.1.46');
+  assert.match(now, /Network policy Büro &amp; Gast:443:[\s\S]*Renews when this policy is a place in VERNIMP\.[\s\S]*place=nps[\s\S]*Smart card VPN/);
+  assert.match(now, /Smart card VPN[\s\S]*Select the certificate of this policy in nps\.msc\./);
+  assert.match(now, /Wi_Fi[\s\S]*cannot use the name of this policy/, 'a name that cannot be used does not vanish');
+  assert.equal(now.match(/place=nps/g).length, 1);
+  const older = offer('1.1.44');
+  assert.match(older, /Update the Windows agent to 1\.1\.46 or later/);
+  assert.doesNotMatch(older, /place=nps/);
+});
+
+test('the computer page names each mail connector, and the website of Exchange once', () => {
+  const [mail, relay, own] = ['ab'.repeat(32), 'cd'.repeat(32), 'ef'.repeat(32)];
+  const site = (place, fingerprint) => [{ provider: 'iis', place, fingerprint }, { provider: 'exchange', place: 'IIS ' + place, fingerprint }];
+  const discovery = { coverage: { iis: 'read', exchange: 'partial' },
+    uses: [...site('Default Web Site *:443:', mail), ...site('Exchange Back End *:444:', own), { provider: 'exchange', place: 'Exchange SMTP send Old', fingerprint: relay }],
+    services: [{ service: 'exchange', state: 'partial', uses: [{ place: 'Receive connector on port 25: B_ro', policy: 'Büro $1', fingerprint: mail }, { place: 'Receive connector on port 587: Client', policy: 'Client' },
+      { place: 'Receive connector between servers on port 2525: Default', fingerprint: own }, { place: 'Receive connector on port 25: Scanner', policy: 'Scanner', note: 'automatic' }, { place: 'POP', note: 'no_tls' },
+      { place: 'Receive connector on port 25: Printer', policy: 'Printer', names: '<I>CN=Example CA<S>CN=<b>mail</b>' }, { place: 'Send connector: B_ro', policy: 'Büro', names: '<I>CN=Example CA<S>CN=mail.example.test' }] }] };
+  const host = { id: 'h', hostname: 'ex1.example.test', state: 'active', mode: 'deliver', windows_payload_version: '1.1.46', windows_role_report: 'managed:iis' };
+  const inventory = { job_id: 'j', result: { certificates: [mail, relay, own].map((fingerprint) => ({ fingerprint, not_after: '2027-06-01T00:00:00Z' })), discovery } };
+  const page = V.hostInventory.usageReport(discovery, { ...host, observations: { inventory } }).text;
+  const row = (place) => page.split('<tr role="row">').find((r) => r.includes(place));
+  assert.equal(page.match(/Default Web Site/g).length, 1);
+  assert.match(row('Default Web Site'), /Default Web Site \*:443<\/span><small>Website of Exchange<\/small>[^]*Manage with VERNIMP/, 'the website is a place of IIS');
+  assert.match(row('Exchange Back End'), /Normally it keeps its own certificate/);
+  for (const place of ['SMTP, connector Büro $1, port 25', 'SMTP between servers, connector Default, port 2525', 'POP</span>', 'Send connector: Büro', 'Exchange SMTP send Old']) {
+    assert.match(row(place), /VERNIMP only shows this\. Change it in Exchange\./, place);
+    assert.doesNotMatch(row(place), /<a |Manage with VERNIMP/, place);
+  }
+  assert.match(row('SMTP, connector Client, port 587'), /The agent could not read a certificate\./);
+  assert.match(row('SMTP, connector Scanner, port 25'), /names no certificate, and the agent cannot ask its port/);
+  assert.match(row('POP</span>'), /STARTTLS was not advertised to this agent\./);
+  assert.match(row('connector Printer, port 25'), /Names CN=&lt;b&gt;mail&lt;\/b&gt; of issuer CN=Example CA; its port cannot be asked\./);
+  assert.match(row('Send connector: Büro'), /Names CN=mail\.example\.test of issuer CN=Example CA\./);
+  const gone = V.hostInventory.usageReport({ ...discovery, uses: [], services: [{ service: 'exchange', state: 'absent', uses: [] }] }, { ...host, observations: { inventory } }).text;
+  assert.match(gone, /found none of the other services/);
+  assert.doesNotMatch(gone, /IMAP/);
+  const website = V.hostInventory.usageReport({ ...discovery, coverage: { exchange: 'read', adfs: 'read' }, uses: site('Default Web Site *:443:', mail) }, { ...host, observations: { inventory } }).text;
+  assert.equal(website.match(/Read · no references/g).length, 1, 'the website is a reference of Exchange, although it stands under IIS');
+  // The list of certificates and the services that the agent may change.
+  const whole = V.views.host.render({ host: { ...host, observations: { bindings: [], inventory } }, services: [], alerts: [], connectionProfiles: [], consumers: [] }).text;
+  assert.match(whole, /Exchange · SMTP, connector Büro \$1, port 25/);
+  assert.doesNotMatch(whole, /value="exchange"|Exchange · IIS Default/);
+});
+
 test('a restart is chosen separately and says what it does', () => {
   const page = (version, report) => V.views.host.render({ host: { id: 'h', hostname: 'server.example.test', state: 'active', mode: 'deliver', agent_version: '0.1.32',
     windows_payload_version: version, windows_role_report: report, windows_roles: report.split(':')[1], observations: { bindings: [] } }, services: [], alerts: [], connectionProfiles: [], consumers: [] }).text;
   const current = page('1.1.41', 'managed:sql_server');
   assert.match(current, /Windows agent 1\.1\.43 or later is needed for: AD FS\./);
+  assert.match(current, /Windows agent 1\.1\.46 or later is needed for: Network Policy Server\./);
   assert.doesNotMatch(current, /value="adfs"/);
   assert.match(current, /value="sql_server" checked/);
   assert.match(current, /<label class="check dependent"><input type="checkbox" name="service-role" value="sql_server_restart"\s*\/>/);
@@ -94,7 +145,11 @@ test('a restart is chosen separately and says what it does', () => {
   const farm = page('1.1.43', 'managed:adfs');
   assert.match(farm, /value="adfs" checked[^>]*><span>AD FS<small>Lets the agent on the primary server change the certificate on every server of the farm/);
   assert.match(farm, /Only this selection can allow AD FS, Report server/);
-  assert.doesNotMatch(farm, /or later is needed for/);
+  assert.match(farm, /Windows agent 1\.1\.46 or later is needed for: Network Policy Server\./);
+  const radius = page('1.1.46', 'managed:adfs');
+  assert.doesNotMatch(radius, /or later is needed for/);
+  assert.match(radius, /value="nps"\s*\/><span>Network Policy Server<small>[^<]*shared secrets of the RADIUS clients[^<]*only SYSTEM can read it/);
+  assert.doesNotMatch(radius, /nps_restart/, 'the agent never restarts this service');
 });
 
 test('the role is offered only for an agent that knows it', () => {

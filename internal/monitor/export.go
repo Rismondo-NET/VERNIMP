@@ -49,6 +49,9 @@ func (a *Artifact) Zero() {
 }
 
 func (s *Service) ExportScope(ctx context.Context, q store.Querier, certificateID, versionID string) (approval.Scope, error) {
+	if err := checkExportable(ctx, q, certificateID); err != nil {
+		return approval.Scope{}, err // before anybody approves it
+	}
 	_, scope, err := s.exportScope(ctx, q, certificateID, versionID)
 	return scope, err
 }
@@ -93,6 +96,9 @@ func (s *Service) Export(ctx context.Context, actor, certificateID, versionID st
 		if approval.IsMCP(ctx) {
 			return out, approval.ErrExportKeyMCP
 		}
+		if err := checkExportable(ctx, s.DB.SQL(), certificateID); err != nil {
+			return out, err // before anybody confirms it
+		}
 		if confirm == nil {
 			return out, errors.New("key export requires re-authentication")
 		}
@@ -121,6 +127,9 @@ func (s *Service) Export(ctx context.Context, actor, certificateID, versionID st
 			if err := checkExportUser(ctx, tx, actor); err != nil {
 				return err
 			}
+			if err := checkExportable(ctx, tx, certificateID); err != nil {
+				return err
+			}
 			grant, err = s.Approvals.Admit(ctx, tx, sc, actor, id)
 			if err != nil {
 				return err
@@ -139,6 +148,26 @@ func (s *Service) Export(ctx context.Context, actor, certificateID, versionID st
 		return Artifact{}, err
 	}
 	return out, nil
+}
+
+// checkExportable refuses the download of a private key that is not here, or
+// that devices enroll with.
+func checkExportable(ctx context.Context, q store.Querier, certificateID string) error {
+	custody, err := store.CertificateKeyCustody(ctx, q, certificateID)
+	if err != nil {
+		return err
+	}
+	if custody.Here() {
+		why, err := store.RegistrationKeyStays(ctx, q, certificateID)
+		if err == nil && why != "" {
+			err = invalid(why)
+		}
+		return err
+	}
+	if custody.ConnectionID != "" {
+		return invalid("the private key was made on the computer that uses it and cannot be downloaded")
+	}
+	return invalid("whoever requested this certificate has its private key. It cannot be downloaded here")
 }
 
 func checkExportUser(ctx context.Context, tx *sql.Tx, id string) error {

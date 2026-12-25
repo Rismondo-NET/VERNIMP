@@ -155,9 +155,11 @@ test('change a certificate', () => runConsoleWalk('change a certificate', async 
   const names = [name('refused')];
   const job = { ...changed.latestIssueJob, state: 'needs_attention', canClose: true,
     cause: { code: 'ca_name_refused', severity: 'warning', summary: 'The CA refused a name of this certificate.', evidence: {} }, error: 'The CA refused a name.' };
+  // The approval of later renewals is carried over after the delivery. Until then the next step is not the renewal.
+  const { next } = await until('the next renewal', (c) => c.next?.kind === 'renew');
   const whole = await must('GET', `certificates/${cert}?include=destinations`);
   await page.rules([{ match: (url, method) => method === 'GET' && new URL(url).pathname.endsWith('/certificates/' + cert), fulfill: { body: { ...whole, latestIssueJob: job,
-    status: { level: 'amber', code: 'act' }, trouble: { kind: 'change', code: 'ca_name_refused', title: 'The CA refused a name of this certificate' }, next: changed.next,
+    status: { level: 'amber', code: 'act' }, trouble: { kind: 'change', code: 'ca_name_refused', title: 'The CA refused a name of this certificate' }, next,
     pendingChange: { jobId: job.id, state: job.state, names, caProfileId, dnsProfileIds: [dnsProfileId], keyPolicy: 'rsa-3072' } } } }]);
   await page.goto(`${info.url}/?stopped#certificates/${cert}`);
   await seen(`document.querySelector('#pending-change')`, 'the change that stopped');

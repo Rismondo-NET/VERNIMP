@@ -274,7 +274,7 @@ func (a Acting) checkSetupPlan(ctx context.Context, setup *store.SystemSetup) er
 		if place.Params == nil {
 			place.Params = map[string]string{}
 		}
-		if _, err := s.setupKind(conn.Adapter, place.Kind); err != nil {
+		if _, err := s.setupKind(conn.Adapter, place.Kind, place.Params); err != nil {
 			return err
 		}
 		if len(place.Params) > 16 || len(place.Endpoints) > 8 {
@@ -288,10 +288,13 @@ func (a Acting) checkSetupPlan(ctx context.Context, setup *store.SystemSetup) er
 	}
 	if p.CertificateID != "" {
 		// The names stay for the review: it says which of them are not covered.
-		p.CAProfileID, p.DNSProfileIDs = "", nil
+		p.CAProfileID, p.DNSProfileIDs, p.KeyOn = "", nil, ""
 		p.Names = slices.DeleteFunc(p.Names[:min(len(p.Names), 100)], func(n string) bool { _, err := certificateNames([]string{n}); return err != nil })
 		_, err := s.setupCertificate(ctx, *setup)
 		return err
+	}
+	if p.KeyOn != "" && p.KeyOn != store.KeyOnComputer {
+		return invalid("keyOn is computer or empty")
 	}
 	if p.Names, err = certificateNames(p.Names); err != nil {
 		return err
@@ -563,6 +566,8 @@ func namesOf[T any](all []T, name func(T) string) []string {
 // freeName is the wanted name in the form names have here, or the first numbered
 // one that is not taken. Creation still refuses a name somebody took in between.
 func freeName(want string, used []string) string {
+	// German letters are written out, as in a host name.
+	want = strings.NewReplacer("ä", "ae", "ö", "oe", "ü", "ue", "Ä", "Ae", "Ö", "Oe", "Ü", "Ue", "ß", "ss").Replace(want)
 	want = strings.Trim(notInName.ReplaceAllString(want, " "), " ._-")
 	if want == "" {
 		want = "System"
@@ -609,7 +614,7 @@ func (a Acting) pairSetupPlace(ctx context.Context, now *setupNow, i int) error 
 	}
 	place := &setup.Plan.Places[i]
 	b, err := a.CreateBinding(ctx, BindingInput{FirstDelivery: store.FirstDeliveryAutomatic, ConsumerID: p.consumer, CertificateID: now.cert.ID,
-		Kind: place.Kind, Params: place.Params, Endpoints: place.Endpoints, Names: setup.Plan.Names, Replaced: place.Replaced})
+		Kind: place.Kind, Params: place.Params, Endpoints: p.want.Endpoints, Names: setup.Plan.Names, Replaced: place.Replaced})
 	if err != nil {
 		return err
 	}
@@ -631,12 +636,12 @@ func truncate(s string, n int) string {
 	return s
 }
 
-func (s *Service) setupKind(adapterType, kind string) (adapters.BindingKind, error) {
+func (s *Service) setupKind(adapterType, kind string, params map[string]string) (adapters.BindingKind, error) {
 	adapter, err := s.Adapters.Get(adapterType)
 	if err != nil {
 		return adapters.BindingKind{}, invalid("%v", err)
 	}
-	k, ok := adapter.Manifest().BindingKind(kind)
+	k, ok := adapter.Manifest().KindAt(kind, params)
 	if !ok {
 		return k, invalid("unknown binding kind %q", kind)
 	}
@@ -667,7 +672,7 @@ func (s *Service) reusableConsumer(ctx context.Context, setup store.SystemSetup,
 			continue
 		}
 		if slices.ContainsFunc(bindings, func(b store.Binding) bool {
-			other, err := s.setupKind(c.Adapter, b.Kind)
+			other, err := s.setupKind(c.Adapter, b.Kind, b.Params)
 			return err != nil || other.OwnConsumer
 		}) {
 			continue
@@ -679,15 +684,20 @@ func (s *Service) reusableConsumer(ctx context.Context, setup store.SystemSetup,
 
 // setupHost is the enrolled host behind a connection. Devices have none.
 func (s *Service) setupHost(ctx context.Context, connectionID string) (workerchan.Host, error) {
+	return agentOf(ctx, s.DB.SQL(), connectionID)
+}
+
+// agentOf is the computer behind a connection, or none for any other system.
+func agentOf(ctx context.Context, q store.Querier, connectionID string) (workerchan.Host, error) {
 	var id string
-	err := s.DB.SQL().QueryRowContext(ctx, `SELECT id FROM worker_hosts WHERE connection_id=? AND deleted_ms IS NULL`, connectionID).Scan(&id)
+	err := q.QueryRowContext(ctx, `SELECT id FROM worker_hosts WHERE connection_id=? AND deleted_ms IS NULL`, connectionID).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return workerchan.Host{}, nil
 	}
 	if err != nil {
 		return workerchan.Host{}, err
 	}
-	return workerchan.GetHost(ctx, s.DB.SQL(), id)
+	return workerchan.GetHost(ctx, q, id)
 }
 
 // standingCovers says whether a standing approval allows renewal and delivery

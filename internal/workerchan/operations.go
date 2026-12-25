@@ -329,6 +329,10 @@ func (c *Channel) call(ctx context.Context, connectionID string, o Operation, ca
 				return err
 			}
 		}
+		if o.needsLocalKeys() && !h.LocalKeys {
+			later = h.localKeyWait()
+			return nil
+		}
 		if err = c.expire(ctx, tx); err != nil {
 			return err
 		}
@@ -376,6 +380,12 @@ func (c *Channel) call(ctx context.Context, connectionID string, o Operation, ca
 		var delivery any
 		switch j.SubjectType {
 		case dnsCertificateSubject, dnsCleanupSubject:
+			if o.Kind == CreateRequest {
+				if err := c.authorizeKey(ctx, tx, j, h, o); err != nil {
+					return err
+				}
+				break
+			}
 			if o.Kind != DNSChallenge {
 				return ErrInvalid
 			}
@@ -398,7 +408,7 @@ func (c *Channel) call(ctx context.Context, connectionID string, o Operation, ca
 			// A preflight is its own explicit job, or the read that admits the
 			// import of a first setup; initialize_binding belongs only to a job
 			// admitted for exactly that first setup.
-			if o.Kind == DNSChallenge || (initializationKind(o.Kind) && j.Params["action"] != approval.ActionInitializeBinding) {
+			if o.Kind == DNSChallenge || o.Kind == CreateRequest || (initializationKind(o.Kind) && j.Params["action"] != approval.ActionInitializeBinding) {
 				return ErrInvalid
 			}
 			var id, ownConnection, mode string
@@ -458,6 +468,9 @@ func (c *Channel) call(ctx context.Context, connectionID string, o Operation, ca
 		if o.Root != nil {
 			return nil, remote.Errorf(remote.Terminal, "the computer or its root no longer matches this job")
 		}
+		if o.Kind == CreateRequest {
+			return nil, remote.Errorf(remote.Terminal, "the key of this certificate cannot be made on the computer now")
+		}
 		return nil, remote.Errorf(remote.Terminal, "worker delivery does not identify an approved binding")
 	case err != nil:
 		return nil, remote.Errorf(remote.Retryable, "the worker operation could not be journaled")
@@ -467,20 +480,32 @@ func (c *Channel) call(ctx context.Context, connectionID string, o Operation, ca
 		if r.status == "ok" {
 			return json.RawMessage(r.result), nil
 		}
+		if o.Kind == CreateRequest {
+			return nil, keyRequestFailure(r.state, r.result, h.Host)
+		}
 		return nil, reportedOperationFailure(o.Kind, r.result)
 	case "unknown":
+		if o.Kind == CreateRequest {
+			return nil, keyRequestFailure(r.state, "", h.Host)
+		}
 		if o.Kind == DNSChallenge {
 			return nil, cause.With(remote.Errorf(remote.Unknown, "The Windows DNS lease ended without a confirmed result"), cause.DNSWriteUnknown, nil)
 		}
 		return nil, remote.Errorf(remote.Unknown, "the worker lease outcome is unknown; read back before repeating a change")
 	}
 	reason := "waiting for the worker operation report"
+	if o.Kind == CreateRequest {
+		reason = "Waiting for " + h.Label() + " to make the key."
+	}
 	if ahead {
 		reason = "waiting for an earlier worker lease to end before read-back"
 	}
 	after := 2 * time.Second
 	if c.silent(h.Host) {
 		reason = "the host is not answering; waiting for it to poll"
+		if o.Kind == CreateRequest {
+			reason = "Waiting for " + h.Label() + " to make the key. Its agent does not answer."
+		}
 		after = 10 * time.Second
 	}
 	return nil, &engine.Wait{After: after, Reason: reason, Free: o.Kind != DNSChallenge}
@@ -581,6 +606,12 @@ func (c *Channel) authorize(ctx context.Context, tx *sql.Tx, r record, h identit
 		}
 		return err
 	}
+	if o.Kind == CreateRequest {
+		if r.delivery != "" {
+			return ErrConflict
+		}
+		return c.authorizeKey(ctx, tx, j, h, o)
+	}
 	if o.Kind == DNSChallenge {
 		if r.delivery != "" {
 			return ErrConflict
@@ -640,6 +671,15 @@ func (c *Channel) authorize(ctx context.Context, tx *sql.Tx, r record, h identit
 	bindings, err := store.ListBindings(ctx, tx, cn.ID, crt.ID)
 	if err != nil {
 		return err
+	}
+	if o.Kind == ImportPFX {
+		custody, err := store.CertificateKeyCustody(ctx, tx, crt.ID)
+		if err != nil {
+			return err
+		}
+		if o.LocalKey != (custody.ConnectionID != "") || o.LocalKey && custody.ConnectionID != h.ConnectionID {
+			return ErrConflict
+		}
 	}
 	sc := approval.Scope{Certificate: crt.ID, CAProfile: crt.CAProfileID, Consumer: cn.ID, Connection: h.ConnectionID, WorkerHost: h.ID}
 	for _, b := range bindings {
@@ -783,8 +823,8 @@ func (c *Channel) PollBinary(ctx context.Context, p Peer, version, legacyMode st
 			agentPoll.WindowsRoleReport = rolesBlocked
 		}
 		now := c.Clock.Now()
-		if _, err = tx.ExecContext(ctx, `UPDATE worker_hosts SET last_seen_ms=?,agent_version=?,receipt_digest=NULL,agent_update_supported=?,windows_payload_version=?,windows_role_report=?,adcs_permission=?,agent_root=?,clock_off_ms=?,trust_roots=? WHERE id=?`,
-			store.Ms(now), version, agentPoll.Supported, agentPoll.WindowsPayloadVersion, agentPoll.WindowsRoleReport, agentPoll.ADCSPermission, agentPoll.Root, clockOffMS(agentPoll.Time, now), agentPoll.TrustRoots, h.ID); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE worker_hosts SET last_seen_ms=?,agent_version=?,receipt_digest=NULL,agent_update_supported=?,windows_payload_version=?,windows_role_report=?,adcs_permission=?,agent_root=?,clock_off_ms=?,trust_roots=?,local_keys=? WHERE id=?`,
+			store.Ms(now), version, agentPoll.Supported, agentPoll.WindowsPayloadVersion, agentPoll.WindowsRoleReport, agentPoll.ADCSPermission, agentPoll.Root, clockOffMS(agentPoll.Time, now), agentPoll.TrustRoots, agentPoll.LocalKeys, h.ID); err != nil {
 			return err
 		}
 		// From its first use the current identity is the only one.
@@ -794,7 +834,7 @@ func (c *Channel) PollBinary(ctx context.Context, p Peer, version, legacyMode st
 			}
 		}
 		out.AgentRoot = c.offerRoot(p, agentPoll.Root)
-		h.WindowsRoleReport, h.TrustRoots = agentPoll.WindowsRoleReport, agentPoll.TrustRoots
+		h.WindowsRoleReport, h.TrustRoots, h.LocalKeys = agentPoll.WindowsRoleReport, agentPoll.TrustRoots, agentPoll.LocalKeys
 		if h.WindowsRoles != "" && h.roleCapable() {
 			if !validWindowsRoles(h.WindowsRoles) {
 				return ErrConflict
@@ -874,8 +914,9 @@ func (c *Channel) PollBinary(ctx context.Context, p Peer, version, legacyMode st
 			AND (? OR json_extract(operation,'$.kind')<>?)
 			AND (? OR json_extract(operation,'$.kind')<>?)
 			AND (json_extract(operation,'$.root') IS NULL OR ? AND offered_ms>?)
+			AND (? OR json_extract(operation,'$.kind')<>? AND json_extract(operation,'$.local_key') IS NULL)
 			AND NOT EXISTS(SELECT 1 FROM worker_operations WHERE host_id=? AND `+openLease+`) ORDER BY offered_ms,id LIMIT 1`,
-			h.ID, agentPoll.Enrollment, agentPoll.EnrollmentRecovery, agentPoll.DNSChallenge, DNSChallenge, agentPoll.ADCSPermission != "", ADCSDirectory, agentPoll.TrustRoots != "", store.Ms(now.Add(-trustRootWait)), h.ID, store.Ms(now)))
+			h.ID, agentPoll.Enrollment, agentPoll.EnrollmentRecovery, agentPoll.DNSChallenge, DNSChallenge, agentPoll.ADCSPermission != "", ADCSDirectory, agentPoll.TrustRoots != "", store.Ms(now.Add(-trustRootWait)), agentPoll.LocalKeys, CreateRequest, h.ID, store.Ms(now)))
 		if errors.Is(err, sql.ErrNoRows) {
 			return c.offerAgentUpdate(ctx, tx, h, version, agentPoll, &out)
 		}
@@ -947,18 +988,20 @@ func (c *Channel) PollBinary(ctx context.Context, p Peer, version, legacyMode st
 		out.BindingPasswords = c.linuxBindingPasswords(ctx, tx, h, o)
 		var td, sid any
 		if o.Kind == ImportPFX {
-			if out.LegacyKey, err = needsLegacyKey(ctx, tx, r.delivery); err != nil {
-				return err
-			}
 			out.ArtifactToken, err = secret()
 			if err != nil {
+				return err
+			}
+			td, _ = digest(out.ArtifactToken)
+		}
+		if o.Kind == ImportPFX && !o.LocalKey {
+			if out.LegacyKey, err = needsLegacyKey(ctx, tx, r.delivery); err != nil {
 				return err
 			}
 			out.Password, err = secret()
 			if err != nil {
 				return err
 			}
-			td, _ = digest(out.ArtifactToken)
 			sid, err = c.Keys.Put(ctx, tx, r.id, passwordPurpose, out.Password)
 			if err != nil {
 				return err
@@ -1045,19 +1088,19 @@ func (c *Channel) Report(ctx context.Context, p Peer, report Report) (err error)
 				return err
 			}
 		}
-		if o.Enrollment != nil {
-			// The device waits. Read the answer now and not at the next check.
+		if o.Enrollment != nil || o.Kind == CreateRequest {
+			// The device or the order waits. Read the answer now and not at the next check.
 			now := store.Ms(c.Clock.Now())
 			for _, wake := range []string{
 				`UPDATE steps SET next_run_ms=?1 WHERE job_id=?2 AND state='waiting' AND next_run_ms>?1`,
 				`UPDATE jobs SET next_run_ms=?1 WHERE id=?2 AND state='queued' AND next_run_ms>?1`,
 			} {
-				if _, err = tx.ExecContext(ctx, wake, now, o.Enrollment.Intent); err != nil {
+				if _, err = tx.ExecContext(ctx, wake, now, r.job); err != nil {
 					return err
 				}
 			}
 		}
-		if readOnly(o.Kind) || o.Enrollment != nil || o.Kind == DNSChallenge {
+		if readOnly(o.Kind) || o.Enrollment != nil || o.Kind == DNSChallenge || o.Kind == CreateRequest {
 			if report.Status == "ok" {
 				if err = c.Audit.CloseAlert(ctx, tx, "worker_host", h.ID, LeaseCondition); err != nil {
 					return err
@@ -1119,12 +1162,12 @@ func (c *Channel) Artifact(ctx context.Context, p Peer, id, lease string, token 
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if err != nil || !valid || !r.artifact.Valid || r.artifact.String != d || !r.password.Valid || r.state != "leased" || r.expires <= store.Ms(c.Clock.Now()) {
+		if err != nil || !valid || !r.artifact.Valid || r.artifact.String != d || r.state != "leased" || r.expires <= store.Ms(c.Clock.Now()) {
 			denied = true
 			return nil
 		}
 		o, err := r.operation()
-		if err != nil || o.Kind != ImportPFX {
+		if err != nil || o.Kind != ImportPFX || o.LocalKey == r.password.Valid {
 			return ErrUnavailable
 		}
 		if err := c.authorize(ctx, tx, r, h, o); err != nil {
@@ -1166,6 +1209,20 @@ func (c *Channel) Artifact(ctx context.Context, p Peer, id, lease string, token 
 		if err != nil {
 			return err
 		}
+		fetched := func() error {
+			if err := c.erase(ctx, tx, r); err != nil {
+				return err
+			}
+			return c.Audit.AppendTx(ctx, tx, audit.Event{Actor: h.ID, Action: "worker.artifact_fetched", ObjectType: "worker_host", ObjectID: h.ID,
+				Detail: map[string]any{"operation": r.id, "delivery": r.delivery, "job": r.job}})
+		}
+		if o.LocalKey {
+			// The key is there. What is sent is public.
+			if result = bundle.PEM(); len(result) > MaxArtifact {
+				return ErrUnavailable
+			}
+			return fetched()
+		}
 		var bindings []string
 		for _, p := range places {
 			bindings = append(bindings, p.BindingID)
@@ -1191,11 +1248,7 @@ func (c *Channel) Artifact(ctx context.Context, p Peer, id, lease string, token 
 		if err != nil || len(result) > MaxArtifact {
 			return ErrUnavailable
 		}
-		if err = c.erase(ctx, tx, r); err != nil {
-			return err
-		}
-		return c.Audit.AppendTx(ctx, tx, audit.Event{Actor: h.ID, Action: "worker.artifact_fetched", ObjectType: "worker_host", ObjectID: h.ID,
-			Detail: map[string]any{"operation": r.id, "delivery": r.delivery, "job": r.job}})
+		return fetched()
 	})
 	if err != nil {
 		clear(result)

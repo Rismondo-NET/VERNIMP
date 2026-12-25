@@ -98,6 +98,20 @@ var reasonDetails = map[string]*regexp.Regexp{
 	"binding_adfs_node_unchanged":              serviceNames,
 	"binding_adfs_out_of_time":                 nil,
 	"binding_adfs_record_missing":              nil,
+	"binding_nps_missing":                      nil,
+	"binding_nps_not_running":                  nil,
+	"binding_nps_policy_missing":               nil,
+	"binding_nps_unsupported":                  nil,
+	"binding_nps_unreadable":                   nil,
+	"binding_nps_files":                        nil,
+	"binding_nps_subject":                      nil,
+	"binding_nps_not_applied":                  nil,
+	"binding_nps_stopped":                      nil,
+	"binding_nps_replaced":                     nil,
+	"binding_nps_differs":                      nil,
+	"binding_nps_changed":                      nil,
+	"binding_nps_held":                         policyDetail,
+	"binding_nps_record_missing":               nil,
 	"binding_certificate_names":                nil,
 	"binding_http_sys_extended_unreadable":     nil,
 	"binding_http_sys_extended_changed":        nil,
@@ -217,6 +231,9 @@ var (
 	exceptionType    = regexp.MustCompile(`^(System|Microsoft)\.[A-Za-z0-9_.+]{0,170}Exception$`)
 )
 
+// policyDetail is the name of a network policy, by the rule of policyName.
+var policyDetail = regexp.MustCompile(`^[^\p{Cc}\p{Cf}\p{Co}\p{Zl}\p{Zp}\x{FFFD}]{1,256}$`)
+
 // maxReasonDetail bounds what is stored of a detail, whatever its pattern
 // allows. A longer one is left out; the log on the host has it in full.
 const maxReasonDetail = 2048
@@ -224,8 +241,9 @@ const maxReasonDetail = 2048
 // KnownReason reports whether the server has a name for the code.
 func KnownReason(code string) bool {
 	switch code {
-	case "path_not_allowed", "unit_not_allowed", "linux_config_test_failed", "linux_activation_unknown", "linux_activation_failed", "linux_file_set_changed", "linux_password_unavailable",
+	case "path_not_allowed", "unit_not_allowed", "linux_config_test_failed", "linux_activation_unknown", "linux_activation_failed", "linux_file_set_changed", "linux_first_certificate_is_ca", "linux_previous_files_not_restorable", "linux_password_unavailable",
 		"linux_file_owner_not_allowed", "linux_chain_not_allowed", "linux_container_not_ready",
+		cause.LocalKeyMissing, "local_key_unreadable",
 		cause.TrustPermissionOff, cause.TrustUnsupported, cause.TrustRecordUnclear:
 		return true
 	}

@@ -772,8 +772,9 @@ Describe 'Request status from a binary poll' {
         { Assert-WorkerRequestTags ('a' * 31) 'poll' } | Should -Throw
         $expected = "$a=approved,$b=pending"
         Get-WorkerRequestDecisions @($expected) "$a,$b" | Should -BeExactly $expected
+        Get-WorkerRequestDecisions @("$a=verified,$b=readback") "$a,$b" | Should -BeExactly "$a=verified,$b=readback"
         Get-WorkerRequestDecisions @($expected,$expected) "$a,$b" | Should -BeExactly ''
-        foreach ($bad in @("$a=approved","$a=approved,$a=declined","$b=approved,$a=pending","$a=Approved,$b=pending","$a=none,$b=unknown")) {
+        foreach ($bad in @("$a=approved","$a=approved,$a=declined","$b=approved,$a=pending","$a=Approved,$b=pending","$a=somewhere,$b=unknown","$a=,$b=unknown","$a=approved,$b=pending`n")) {
             Get-WorkerRequestDecisions @($bad) "$a,$b" | Should -BeExactly ''
         }
     }

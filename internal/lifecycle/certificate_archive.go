@@ -74,11 +74,11 @@ func (s *Service) checkArchive(ctx context.Context, tx *sql.Tx, id string) error
 	if err != nil {
 		return err
 	}
-	externalKey, err := store.HasCertificatePublicCSR(ctx, tx, id)
+	custody, err := store.CertificateKeyCustody(ctx, tx, id)
 	if err != nil {
 		return err
 	}
-	if source.Source != "" || externalKey {
+	if source.Source != "" || custody.Elsewhere {
 		// Its key is not in VERNIMP, so the record here is the only place that
 		// shows it and can revoke it. It stays until the certificate has ended.
 		until, err := store.CertificateValidUntil(ctx, tx, id, s.Clock.Now())

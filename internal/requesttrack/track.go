@@ -4,6 +4,7 @@ package requesttrack
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -29,8 +30,16 @@ func Tags(raw string) []string {
 	return tags
 }
 
+// States are the words for the progress of a request. A newer server may send
+// one that is not here. No word is longer than eight letters: the Windows
+// payload between server and agent passes on only that shape.
+const States = "pending approved declined unknown defined issuing issued paired sending bound readback verified blocked changed"
+
+var statePattern = regexp.MustCompile(`\A[a-z]{1,8}\z`)
+
 // Decisions requires the exact sequence queried. A missing, extra or
-// malformed pair invalidates the whole observation, never the work lease.
+// malformed pair invalidates the whole observation, never the work lease. A
+// word this version does not know leaves only its own request unknown.
 func Decisions(query, raw string) map[string]string {
 	tags := Tags(query)
 	if tags == nil || len(raw) > Limit*42-1 {
@@ -43,15 +52,13 @@ func Decisions(query, raw string) map[string]string {
 	states := make(map[string]string, len(tags))
 	for i, pair := range pairs {
 		tag, state, _ := strings.Cut(pair, "=")
-		if tag != tags[i] {
+		if tag != tags[i] || !statePattern.MatchString(state) {
 			return nil
 		}
-		switch state {
-		case "pending", "approved", "declined", "unknown", "defined", "issuing", "issued", "paired", "sending", "bound", "readback", "verified", "blocked", "changed":
-			states[tag] = state
-		default:
-			return nil
+		if !slices.Contains(strings.Fields(States), state) {
+			state = "unknown"
 		}
+		states[tag] = state
 	}
 	return states
 }

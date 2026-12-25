@@ -19,7 +19,7 @@ function consoleFor(role, document) {
   const location = { origin: 'https://console.example.test', hash: '' };
   V.secure ??= { href: (id, { place, certificate, consumer } = {}) => `#secure/system/${id}?${new URLSearchParams({ ...(place && { place }), ...(certificate && { certificate }), ...(consumer && { consumer }) })}`.replace(/\?$/, '') };
   const ctx = vm.createContext({ window: { Vernimp: V, CSS: document?.css }, document, location, URL, URLSearchParams, Intl });
-  for (const script of ['ui', 'tables', 'causes', 'causes/binding', 'model', 'pieces', 'views-certs', 'views-teams', 'views-hosts', 'views-settings', ...SYSTEM_SCRIPTS]) {
+  for (const script of ['ui', 'tables', 'causes', 'causes/binding', 'model', 'pieces', 'views-certs', 'views-teams', 'views-hosts', 'views-settings', 'views-secret-stores', ...SYSTEM_SCRIPTS]) {
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
     if (script !== 'ui') continue;
     V.ui.openModal = (markup) => { V.modal = markup.text; return { querySelector: () => ({}) }; };

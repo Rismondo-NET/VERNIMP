@@ -36,6 +36,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/remote"
+	"github.com/Rismondo-NET/VERNIMP/internal/secretstore"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/templates"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
@@ -415,7 +416,16 @@ func (s *Issuer) provider(ctx context.Context, p store.DNSProfile) (dnsprovider.
 	if err := usable(p); err != nil {
 		return nil, err
 	}
-	return s.buildProvider(ctx, p)
+	return s.buildProvider(ctx, p, s.Keys.Credential)
+}
+
+// LocalProvider describes the provider of a DNS profile without calling a secret
+// store its credential may be in. Nothing may be sent with it.
+func (s *Issuer) LocalProvider(ctx context.Context, p store.DNSProfile) (dnsprovider.Provider, error) {
+	if err := usable(p); err != nil {
+		return nil, err
+	}
+	return s.buildProvider(ctx, p, s.Keys.Local)
 }
 
 // DNSPlanProfile describes local provider configuration, including its delegation
@@ -425,13 +435,13 @@ func (s *Issuer) DNSPlanProfile(ctx context.Context, p store.DNSProfile) dnsplan
 	if def, err := s.DNS.Lookup(p.Provider); err == nil {
 		out.CheckRecord, out.Method = def.CheckRecord, def.Challenge
 	}
-	if prov, err := s.buildProvider(ctx, p); err == nil {
+	if prov, err := s.buildProvider(ctx, p, s.Keys.Local); err == nil {
 		out.Delegation = dnsprovider.DelegationOf(prov)
 	}
 	return out
 }
 
-func (s *Issuer) buildProvider(ctx context.Context, p store.DNSProfile) (dnsprovider.Provider, error) {
+func (s *Issuer) buildProvider(ctx context.Context, p store.DNSProfile, open func(context.Context, store.Querier, string, string, string) (vault.Secret, error)) (dnsprovider.Provider, error) {
 	def, err := s.DNS.Lookup(p.Provider)
 	if err != nil {
 		return nil, remote.New(remote.Terminal, "DNS provider", err)
@@ -440,7 +450,10 @@ func (s *Issuer) buildProvider(ctx context.Context, p store.DNSProfile) (dnsprov
 	if err := s.Environments.CheckDNS(p.Environment, def.LabOnly, p.Zones); err != nil {
 		return nil, remote.New(remote.Terminal, "refused", err)
 	}
-	cred, err := s.Keys.Get(ctx, s.DB.SQL(), p.CredentialSecretID, p.ID, keystore.PurposeDNSCredential)
+	cred, err := open(ctx, s.DB.SQL(), p.CredentialSecretID, p.ID, keystore.PurposeDNSCredential)
+	if _, ok := remote.As(err); ok {
+		return nil, err // a secret store says itself what is wrong
+	}
 	if err != nil {
 		return nil, remote.New(remote.Terminal, "open DNS credential", err)
 	}
@@ -780,7 +793,7 @@ func (s *Issuer) order(ctx context.Context, job engine.Job) error {
 		}
 	}
 	var sec vault.Secret
-	_, err = store.CertificatePublicCSR(ctx, s.DB.SQL(), sub.cert.ID)
+	_, err = store.CertificateRequestForOrder(ctx, s.DB.SQL(), sub.cert.ID, job.ID)
 	if errors.Is(err, store.ErrNotFound) {
 		key, err := pki.GenerateKey(pki.KeyPolicy(sub.cert.KeyPolicy))
 		if err != nil {
@@ -1000,7 +1013,7 @@ func (s *Issuer) authorize(ctx context.Context, job engine.Job) error {
 		return err
 	}
 	defer release()
-	providers := map[string]dnsprovider.Provider{}
+	local := map[string]dnsprovider.Provider{} // to plan with, nothing is sent
 	type answer struct {
 		target  dnsplan.Assignment
 		value   string
@@ -1040,12 +1053,12 @@ func (s *Issuer) authorize(ctx context.Context, job engine.Job) error {
 			return err
 		}
 		fqdn := target.Record
-		prov, ok := providers[profile.ID]
+		prov, ok := local[profile.ID]
 		if !ok {
-			if prov, err = s.provider(ctx, profile); err != nil {
+			if prov, err = s.LocalProvider(ctx, profile); err != nil {
 				return err
 			}
-			providers[profile.ID] = prov
+			local[profile.ID] = prov
 		}
 		// A record lies in a zone of the profile, or is where the CNAME of a provider
 		// that answers through one of its own leads.
@@ -1060,8 +1073,9 @@ func (s *Issuer) authorize(ctx context.Context, job engine.Job) error {
 	if err := listening.hold(ctx, sub.cert.ID); err != nil {
 		return err
 	}
+	providers := typedProviders{}
 	for _, a := range answers {
-		if err := s.presentRecord(ctx, o.ID, a.target, a.value, a.profile, providers[a.profile.ID]); err != nil {
+		if err := s.presentRecord(ctx, o.ID, a.target, a.value, a.profile, providers); err != nil {
 			return err
 		}
 	}
@@ -1126,13 +1140,23 @@ func (s *Issuer) callDNS(ctx context.Context, change func(ctx context.Context, n
 	return err
 }
 
-func (s *Issuer) presentRecord(ctx context.Context, orderID string, target dnsplan.Assignment, value string, profile store.DNSProfile, prov dnsprovider.Provider) error {
+func (s *Issuer) presentRecord(ctx context.Context, orderID string, target dnsplan.Assignment, value string, profile store.DNSProfile, providers typedProviders) error {
+	ctx = remote.TrackCredentials(ctx)
 	fqdn := target.Record
 	release, err := s.reserveTXT(profile.ID, fqdn, value)
 	if err != nil {
 		return err
 	}
 	defer release()
+	changed := &engine.Wait{After: s.spread(), Reason: "DNS settings changed before publication"}
+	prov, err := s.recordProvider(ctx, profile, providers)
+	if err != nil {
+		// The credential it was planned with can be gone by now.
+		if current, readErr := store.GetDNSProfile(ctx, s.DB.SQL(), profile.ID); readErr == nil && current.CredentialSecretID != profile.CredentialSecretID {
+			return changed
+		}
+		return err
+	}
 	// Credential changes and DNS intent both take the same writer lock. If
 	// the profile changed since planning, let authorize rebuild its provider.
 	// In particular, never journal a challenge against a replaced DNS agent.
@@ -1143,7 +1167,7 @@ func (s *Issuer) presentRecord(ctx context.Context, orderID string, target dnspl
 				return remote.New(remote.Retryable, "read DNS profile before publication", err)
 			}
 			if current.CredentialSecretID != profile.CredentialSecretID {
-				return &engine.Wait{After: s.spread(), Reason: "DNS settings changed before publication"}
+				return changed
 			}
 			if err := usable(current); err != nil {
 				return err
@@ -1292,7 +1316,7 @@ func (s *Issuer) finalize(ctx context.Context, job engine.Job) error {
 	default:
 		return s.orderRefusal(ctx, cl, o, so)
 	}
-	csr, err := s.finalizeCSR(ctx, o, sub.cert)
+	csr, err := s.finalizeCSR(ctx, job.ID, o, sub.cert)
 	if err != nil {
 		return err
 	}
@@ -1328,12 +1352,16 @@ func (s *Issuer) finalize(ctx context.Context, job engine.Job) error {
 	return cl.finalize(o.FinalizeURL, csr)
 }
 
-func (s *Issuer) finalizeCSR(ctx context.Context, o orderRow, cert store.Certificate) ([]byte, error) {
+func (s *Issuer) finalizeCSR(ctx context.Context, jobID string, o orderRow, cert store.Certificate) ([]byte, error) {
 	if o.KeySecretID == "" {
-		if cert.TemplateID != "" {
+		custody, err := store.CertificateKeyCustody(ctx, s.DB.SQL(), cert.ID)
+		if err != nil {
+			return nil, err
+		}
+		if cert.TemplateID != "" && custody.ConnectionID == "" {
 			return nil, remote.Errorf(remote.Terminal, "a named certificate template requires managed issuance")
 		}
-		return store.CertificatePublicCSR(ctx, s.DB.SQL(), cert.ID)
+		return store.CertificateRequestForOrder(ctx, s.DB.SQL(), cert.ID, jobID)
 	}
 	key, err := s.orderKey(ctx, o)
 	if err != nil {
@@ -1351,12 +1379,16 @@ func (s *Issuer) finalizeCSR(ctx context.Context, o orderRow, cert store.Certifi
 	return csr, nil
 }
 
-func (s *Issuer) checkIssuedKey(ctx context.Context, o orderRow, certID string, leaf *x509.Certificate) error {
+func (s *Issuer) checkIssuedKey(ctx context.Context, jobID string, o orderRow, certID string, leaf *x509.Certificate) error {
 	if o.KeySecretID == "" {
-		if leaf.IsCA || len(leaf.IPAddresses)+len(leaf.EmailAddresses)+len(leaf.URIs) != 0 {
+		custody, err := store.CertificateKeyCustody(ctx, s.DB.SQL(), certID)
+		if err != nil {
+			return err
+		}
+		if custody.ConnectionID == "" && (leaf.IsCA || len(leaf.IPAddresses)+len(leaf.EmailAddresses)+len(leaf.URIs) != 0) {
 			return remote.Errorf(remote.Terminal, "the CA returned a certificate outside the request's TLS leaf policy")
 		}
-		der, err := store.CertificatePublicCSR(ctx, s.DB.SQL(), certID)
+		der, err := store.CertificateRequestForOrder(ctx, s.DB.SQL(), certID, jobID)
 		if err != nil {
 			return err
 		}
@@ -1468,7 +1500,7 @@ func (s *Issuer) download(ctx context.Context, job engine.Job) error {
 	if err != nil {
 		return remote.New(remote.Retryable, "read the issued certificate", err)
 	}
-	if err := s.checkIssuedKey(ctx, o, sub.cert.ID, b.Leaf); err != nil {
+	if err := s.checkIssuedKey(ctx, job.ID, o, sub.cert.ID, b.Leaf); err != nil {
 		return err
 	}
 	if sub.ca.PrivateDirectory {
@@ -1509,6 +1541,31 @@ type record struct{ id, profile, name, value string }
 
 type providerKey struct{ profile, credential string }
 
+// typedProviders are the providers that are reused for several records. One whose
+// credential is in a secret store is never among them.
+type typedProviders map[providerKey]dnsprovider.Provider
+
+// recordProvider is the provider for the change of one record. Credentials can be
+// replaced between two records of the same profile, and one in a secret store is
+// read again for each.
+func (s *Issuer) recordProvider(ctx context.Context, p store.DNSProfile, known typedProviders) (dnsprovider.Provider, error) {
+	key := providerKey{p.ID, p.CredentialSecretID}
+	if prov, ok := known[key]; ok {
+		return prov, nil
+	}
+	prov, err := s.provider(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	switch _, err := store.GetStoreCredential(ctx, s.DB.SQL(), p.CredentialSecretID); {
+	case errors.Is(err, store.ErrNotFound):
+		known[key] = prov
+	case err != nil:
+		return nil, remote.New(remote.Retryable, "load DNS credential", err)
+	}
+	return prov, nil
+}
+
 // removeRecords deletes the unremoved records of an order, through the profile
 // each was written with; only is a profile id to limit it to ("" for all). A
 // profile that fails does not stop the others from being cleaned.
@@ -1535,7 +1592,7 @@ func (s *Issuer) removeRecords(ctx context.Context, orderID, only string) error 
 	}
 	var first error
 	failed := map[string]bool{}
-	providers := map[providerKey]dnsprovider.Provider{}
+	providers := typedProviders{}
 	for _, r := range recs {
 		if failed[r.profile] {
 			continue
@@ -1557,7 +1614,8 @@ func (s *Issuer) removeRecords(ctx context.Context, orderID, only string) error 
 	return first
 }
 
-func (s *Issuer) removeRecord(ctx context.Context, r record, orderID string, providers map[providerKey]dnsprovider.Provider) error {
+func (s *Issuer) removeRecord(ctx context.Context, r record, orderID string, providers typedProviders) error {
+	ctx = remote.TrackCredentials(ctx)
 	release, err := s.reserveTXT(r.profile, r.name, r.value)
 	if err != nil {
 		return err
@@ -1590,14 +1648,9 @@ func (s *Issuer) removeRecord(ctx context.Context, r record, orderID string, pro
 	if err := usable(profile); err != nil {
 		return err
 	}
-	// Credentials can be replaced between two records of the same profile.
-	key := providerKey{profile.ID, profile.CredentialSecretID}
-	prov, ok := providers[key]
-	if !ok {
-		if prov, err = s.provider(ctx, profile); err != nil {
-			return err
-		}
-		providers[key] = prov
+	prov, err := s.recordProvider(ctx, profile, providers)
+	if err != nil {
+		return err
 	}
 	if until, err := s.DNSPausedUntil(ctx, prov); err != nil {
 		return err
@@ -1768,6 +1821,9 @@ func (s *Issuer) reject(ctx context.Context, objectType, id string, cause *remot
 		if objectType == "dns_profile" {
 			p, err := store.GetDNSProfile(ctx, tx, id)
 			if err != nil || p.Status == store.StatusCredentialRejected || cause.Subject != p.CredentialSecretID {
+				return err
+			}
+			if sent, err := secretstore.Refused(ctx, tx, p.CredentialSecretID); err != nil || !sent {
 				return err
 			}
 			set = store.SetDNSStatus

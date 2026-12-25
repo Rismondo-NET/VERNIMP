@@ -136,6 +136,23 @@ func TestWindowsTargetSelectors(t *testing.T) {
 		{"adfs", map[string]string{"nodes": "fs1.lab.example", "host": "sts.lab.example"}, false},
 		{"adfs", map[string]string{"nodes": farmOf(32)}, true},
 		{"adfs", map[string]string{"nodes": farmOf(33)}, false},
+		{"nps", map[string]string{"policy": "VERNIMP lab Büro & Gast"}, true},
+		{"nps", map[string]string{"policy": `<"Wi-Fi"> 100% \ 'Büro' = 東京 📶`}, true},
+		{"nps", map[string]string{"policy": strings.Repeat("ü", 256)}, true},
+		{"nps", map[string]string{"policy": strings.Repeat("ü", 257)}, false},
+		{"nps", map[string]string{"policy": strings.Repeat("📶", 129)}, false},
+		{"nps", map[string]string{"policy": "Wi-Fi "}, false},
+		{"nps", map[string]string{"policy": "\u00a0Wi-Fi"}, false},
+		{"nps", map[string]string{"policy": "Wi\tFi"}, false},
+		{"nps", map[string]string{"policy": "Wi\u200bFi"}, false},
+		{"nps", map[string]string{"policy": "Wi\u202eFi"}, false},
+		{"nps", map[string]string{"policy": "Wi\u2028Fi"}, false},
+		{"nps", map[string]string{"policy": "Wi\ue000Fi"}, false},
+		{"nps", map[string]string{"policy": "Wi\ufffdFi"}, false},
+		{"nps", map[string]string{"policy": "Wi\xffFi"}, false},
+		{"nps", map[string]string{"policy": ""}, false},
+		{"nps", map[string]string{"policy": "Wi-Fi", "service": "x"}, false},
+		{"nps", map[string]string{}, false},
 	}
 	for _, tc := range cases {
 		b := Binding{Kind: tc.kind, Params: tc.params}
@@ -198,5 +215,27 @@ func TestLegacyKeyFollowsTheFarmsCertificate(t *testing.T) {
 	}
 	if !needed() {
 		t.Error("the farm's certificate was offered with a newer key")
+	}
+}
+
+func TestIssuerInUse(t *testing.T) {
+	c, _, p := newTestChannel(t)
+	ask := func(fingerprint string) string {
+		t.Helper()
+		got, err := c.IssuerInUse(t.Context(), Host{ID: p.id}, fingerprint)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if got := ask("a"); got != "" {
+		t.Fatalf("no inspection yet: %q", got)
+	}
+	if _, err := c.DB.SQL().ExecContext(t.Context(), `UPDATE worker_hosts SET certificates_in_use=? WHERE id=?`,
+		store.JSONString([]CertificateInUse{{Fingerprint: "a", Issuer: "Example CA"}}), p.id); err != nil {
+		t.Fatal(err)
+	}
+	if ask("a") != "Example CA" || ask("b") != "" {
+		t.Fatal("wrong issuer")
 	}
 }

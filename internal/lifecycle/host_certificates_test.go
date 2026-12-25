@@ -1,13 +1,17 @@
 package lifecycle
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
@@ -106,6 +110,55 @@ func TestUnmanagedCertificateWarning(t *testing.T) {
 	expiryAlert(f, condition, false)
 }
 
+// An agent that cannot tell which certificate the connector uses leads to one
+// alert for the computer, and it closes when an inspection can tell.
+func TestConnectorWhoseRenewalCannotBeSeen(t *testing.T) {
+	f := newInitFixture(t)
+	end := f.clk.Now().Add(30 * 24 * time.Hour)
+	inventory := func(place string, ends map[string]time.Time) workerchan.InventoryResult {
+		r := workerchan.InventoryResult{Discovery: &workerchan.Discovery{Coverage: map[string]string{"iis": "read"}}}
+		s := workerchan.ServiceCertificates{Service: "entra_connector", State: "read"}
+		for leaf, end := range ends {
+			r.Certificates = append(r.Certificates, workerchan.Installed{Fingerprint: leaf, NotAfter: end})
+			s.Uses = append(s.Uses, workerchan.ServiceUseSeen{Place: place, Fingerprint: leaf, NotAfter: &end})
+		}
+		r.Discovery.Services = []workerchan.ServiceCertificates{s}
+		return r
+	}
+	const unsure, inUse = "Connector identity", "Connector certificate"
+	// The earlier of two says nothing: the later one can be in use.
+	seenAt(f, "one", inventory(unsure, map[string]time.Time{npsLeaf: end, otherLeaf: end.AddDate(0, 0, -29)}))
+	f.watch()
+	expiryAlert(f, cause.RenewalUnseen, false)
+	f.clk.Set(end.Add(-13 * 24 * time.Hour))
+	f.watch()
+	a := expiryAlert(f, cause.RenewalUnseen, true)
+	if !strings.Contains(a.Message, "cannot see whether the Microsoft Entra private network connector on ") || !strings.Contains(a.Message, end.UTC().Format(time.RFC3339)) {
+		t.Fatal(a.Message)
+	}
+	f.watch()
+	expiryCount(f, "alerts WHERE state='open'", 1)
+	expiryCount(f, "audit_log WHERE action LIKE 'alert%' AND object_id='host'", 1)
+
+	// The service is handled elsewhere.
+	admin := f.s.As(Actor{ID: "admin", Role: authz.Admin})
+	service := store.HostCertificateChoice{HostID: "host", Covers: store.CoversService, Value: "entra_connector"}
+	f.must(admin.SetCertificateWarnings(t.Context(), service, true))
+	expiryAlert(f, cause.RenewalUnseen, false)
+	f.must(admin.SetCertificateWarnings(t.Context(), service, false))
+	expiryAlert(f, cause.RenewalUnseen, true)
+
+	// The agent reads the settings now. A renewed certificate ends the alert, and
+	// one that was not renewed has the warning that names it.
+	seenAt(f, "two", inventory(inUse, map[string]time.Time{npsLeaf: end}))
+	f.watch()
+	expiryAlert(f, cause.RenewalUnseen, false)
+	expiryAlert(f, unmanagedExpiring+npsLeaf, true)
+	seenAt(f, "three", inventory(inUse, map[string]time.Time{otherLeaf: end.AddDate(0, 6, 0)}))
+	f.watch()
+	expiryCount(f, "alerts WHERE state='open'", 0)
+}
+
 func TestUnmanagedWarningOnlyOnce(t *testing.T) {
 	soon := func(f *initFixture) time.Time { return f.clk.Now().Add(5 * 24 * time.Hour) }
 	for name, c := range map[string]struct {
@@ -200,6 +253,66 @@ func TestUnreadServiceKeepsItsWarning(t *testing.T) {
 	seenAt(f, "gone", unread("read"))
 	f.watch()
 	expiryAlert(f, condition, false)
+}
+
+// Two inspections of Exchange, as the agent reports them, and whether the
+// warning about the first certificate is open after the second. The test of
+// the agent (Exchange.Tests.ps1) makes the same reports from its settings.
+func TestExchangeWarningOverTwoInspections(t *testing.T) {
+	raw, err := os.ReadFile("../../worker/windows/tests/fixtures/exchange-reports.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reports map[string]*workerchan.ServiceCertificates
+	if err := json.Unmarshal(raw, &reports); err != nil {
+		t.Fatal(err)
+	}
+	leaf := fmt.Sprintf("%x", sha256.Sum256([]byte{0x80}))
+	for _, c := range []struct {
+		first, second string
+		open          bool
+		why           string
+	}{
+		{"Relay", "Relay", true, "nothing changed"},
+		{"Relay", "a lower port", true, "the port still presents it, whatever other ports the connector has"},
+		{"Relay", "a lower port, no answer", true, "nobody saw what the port presents now"},
+		{"a lower port", "Relay", true, "the port still presents it"},
+		{"Relay", "a higher port", true, "the port still presents it"},
+		{"Relay", "another port", false, "the connector does not listen there any more"},
+		{"Relay", "renamed", true, "the port presents it under the new name"},
+		{"Relay", "renamed, no answer", true, "it is the same connector, and nobody saw what the port presents now"},
+		{"Relay", "between servers, no answer", true, "the same with another role"},
+		{"Relay", "another takes its name", true, "the connector has a new name and gave no answer; the certificate seen is that of the other one"},
+		{"Relay", "removed, another on its port", false, "the list is complete and the connector is not in it, whatever another one on this port says"},
+		{"Relay", "another connector on its port", true, "the port cannot be asked for this connector now"},
+		{"Relay", "removed, another port fails", false, "the list is complete and the connector is not in it"},
+		{"Relay", "removed, list cut", true, "the connector can be behind the end of the list"},
+		{"Relay", "refused", true, "a refusal does not say what the port has"},
+		{"Relay", "no STARTTLS", false, "the port says that it has no TLS"},
+		{"Relay", "replaced", false, "the port presents another one"},
+		{"IMAP", "IMAP stopped", false, "a stopped service presents nothing"},
+		{"Relay", "unavailable", true, "the agent could not read Exchange"},
+		{"Relay", "no Exchange", false, "Exchange is gone"},
+		{"Relay", "", true, "an agent that does not look at Exchange says nothing about it"},
+	} {
+		t.Run(c.first+", then "+c.second, func(t *testing.T) {
+			f := newInitFixture(t)
+			inspect := func(name string) {
+				d := &workerchan.Discovery{Coverage: map[string]string{"exchange": "read"}, Services: []workerchan.ServiceCertificates{}}
+				if name != "" {
+					d.Services = append(d.Services, *reports[name])
+				}
+				seenAt(f, name+f.clk.Now().String(), workerchan.InventoryResult{Certificates: []workerchan.Installed{}, Discovery: d})
+				f.watch()
+			}
+			f.clk.Set(reports["Relay"].Uses[0].NotAfter.AddDate(0, 0, -5))
+			inspect(c.first)
+			expiryAlert(f, unmanagedExpiring+leaf, true)
+			inspect(c.second)
+			t.Log(c.why)
+			expiryAlert(f, unmanagedExpiring+leaf, c.open)
+		})
+	}
 }
 
 // A host with many certificates does not fill the list of alerts.

@@ -218,7 +218,7 @@
     const id = encodeURIComponent(c.id);
     return V.ui.rowMenu(`certificate-actions-${c.id}`, c.name, '', html`
       ${linkButton('Open certificate', '#certificates/' + id)}
-      ${linkButton('Add a destination', '#secure?certificate=' + id)}
+      ${linkButton('Add a destination', addPlaceHref(c))}
       ${archiveAction(c)}`);
   }
 
@@ -1136,11 +1136,11 @@
     }) : empty('No delivery destinations', c.requesterKey ? 'The requester holds the private key and installs this certificate.' : may('manage') || c.teamManaged
       ? 'Choose the system that will use this certificate.'
       : 'Ask the owner to choose a system for this certificate.',
-    (may('manage') || c.teamManaged) && !c.requesterKey && linkButton('Add a destination', `#secure?certificate=${encodeURIComponent(c.id)}`, c.versions.length ? 'primary' : '')), {
+    (may('manage') || c.teamManaged) && !c.requesterKey && linkButton('Add a destination', addPlaceHref(c), c.versions.length ? 'primary' : '')), {
       count: groups.size,
       actions: groups.size > 0 && html`${mayChange(c) && !versionPlan(c) && c.versions.length > 1 &&
         button('Change version…', { action: 'plan-version-change', data: { id: c.id } })}
-        ${(may('manage') || c.teamManaged) && linkButton('Add a destination', `#secure?certificate=${encodeURIComponent(c.id)}`)}`,
+        ${(may('manage') || c.teamManaged) && linkButton('Add a destination', addPlaceHref(c))}`,
     });
   }
 
@@ -1257,6 +1257,8 @@
 
   views.certificate = {
     renewalTiming,
+    /** Orders a new certificate from a form that was its confirmation. The dialog opens only if an approval is missing. */
+    order: (c) => pieces.confirmAction({ ...issueSpec(c, null), silentWhenFree: true }),
     section: 'certificates',
     parent: ['certificates', 'Certificates'],
     title: (c) => c.name,
@@ -1400,7 +1402,7 @@
                 html`${date(v.notAfter)}${Date.parse(v.notAfter) <= V.ui.clock.now() && html`<small>Expired</small>`}`,
                 html`${fingerprint(v.fingerprint)}${V.monitor.versionTrust(c, v)}`,
                 ...(showRevocation ? [revocationCell(c, v)] : []),
-                ...(canDownloadBundle ? [v.acmeRevocation || v.keyLeaked ? 'Delivery blocked' : button(c.platformAdminNeeded ? 'Public certificate…' : 'Delivery bundle…', { action: 'certificate-bundle', data: { id: c.id, version: v.id } })] : []),
+                ...(canDownloadBundle ? [v.acmeRevocation || v.keyLeaked ? 'Delivery blocked' : button(c.platformAdminNeeded || c.keyComputer ? 'Public certificate…' : 'Delivery bundle…', { action: 'certificate-bundle', data: { id: c.id, version: v.id } })] : []),
               ]), `Versions of ${c.name}`)
           : empty('No version yet', 'The first version appears once the CA has issued the certificate.'), { count: c.versions.length, actions: !leaked && V.leakedKey?.button(c) })}
         <details class="destination"><summary>Names, issuer and renewal settings</summary>
@@ -1506,16 +1508,31 @@
         <p>For internal signing, <a href="#settings/ca/adcs/new?${resume.toString()}">connect Microsoft AD CS</a> or <a href="#settings/ca/vernimp/new?${resume.toString()}">create a VERNIMP CA</a>.</p>
         <p>If your CA needs an uploaded request, <a href="${route.name ? V.consoleTLS.manualLink(route.name, route.consumer) : '#certificates/manual/new' + views['certificate-new'].pairing(route)}">create a manual CSR</a>. VERNIMP prepares the next request before expiry. You return the signed certificate each time.</p>`;
     },
-    bind(root, { caProfiles, dnsProfiles, agentName, agentTarget, consoleNames = [] }, route = {}, { host = $('#form-host', root), labelledBy, onSaved, onCancel, test = false, consoleName = '', suggestedNames = [], brief, suggestedDnsProfileIds, beforeSave } = {}) {
+    bind(root, { caProfiles, dnsProfiles, agentName, agentTarget, consoleNames = [] }, route = {}, { host = $('#form-host', root), labelledBy, onSaved, onCancel, test = false, consoleName = '', suggestedNames = [], brief, suggestedDnsProfileIds, beforeSave, registration } = {}) {
       if (!host) return;
       const profileOption = (p) => ({ value: p.id, label: `${p.name} (${V.ui.ENVIRONMENTS[p.environment] || p.environment})` });
       if (test) dnsProfiles = dnsProfiles.filter((p) => p.environment !== 'production');
       const admin = V.ui.role() === 'admin';
+      // Devices of a SCEP profile will enroll with it: the CA of the profile signs it, with an RSA key and the name of this server.
+      if (registration) {
+        caProfiles = caProfiles.filter((p) => p.environment === registration.environment && p.adcs?.caConfig.toLowerCase() === registration.adcs.caConfig.toLowerCase());
+        suggestedNames = consoleNames.filter((name) => V.hostIssuers.adcsAllows(registration.adcs, name)).slice(0, 1);
+      }
       const choices = caProfiles.filter((p) => (!test || p.environment !== 'production')
         && p.source !== 'manual' && (p.source !== 'acme' || dnsProfiles.length || admin));
       const identity = V.templates.renderCertificateNameFields(choices, host);
       const suggestedName = consoleName || suggestedNames[0]?.replace(/^\*\./, '') || agentName || '';
       const isACME = (v) => choices.some((p) => p.id === v.caProfileId && p.source === 'acme');
+      const adcsOf = (v) => {
+        const { adcs } = choices.find((p) => p.id === v.caProfileId && p.source === 'adcs-agent') || {};
+        return adcs?.template ? adcs : null;
+      };
+      // The server refuses these names too. Here the person learns it at the field, before anything is sent.
+      const outsideAdcs = (names, v) => {
+        const adcs = adcsOf(v);
+        const outside = adcs ? (names || []).filter((name) => name && !V.hostIssuers.adcsAllows(adcs, name.toLowerCase().replace(/\.$/, ''))) : [];
+        return outside.length ? `This CA does not allow ${outside.join(', ')}.` : '';
+      };
       const existingOnly = (v) => admin && isACME(v) && !!v.acmePreauthorizedOnly;
       const withoutDNS = (v) => existingOnly(v) || choices.some((p) => p.id === v.caProfileId && p.source !== 'acme');
       const proof = (v) => existingOnly(v) ? { acmePreauthorizedOnly: true } : withoutDNS(v) ? {} : { dnsProfileIds: v.dnsProfileIds };
@@ -1525,6 +1542,10 @@
         const existing = $('#certificate-form-acmePreauthorizedOnly', host);
         if (existing) existing.checked = false;
       }, true);
+      const keyField = (v) => {
+        const field = identity.key(v), options = field.options.filter((o) => o.value.startsWith('rsa'));
+        return registration ? { ...field, options, value: options[0]?.value || '', hint: 'SCEP needs an RSA key.' } : field;
+      };
       const order = ['lab', 'staging', 'production'];
       let chosenEnvironment;
       const environmentField = (v) => {
@@ -1543,9 +1564,10 @@
         brief: brief && ['names'],
         intro: route.request ? html`${agentName && agentIntro(agentName, agentTarget, route)}
           <p class="next-step">Saving links this certificate to request <code>${route.request}</code>. <a href="#requests">Review requests</a></p>`
+          : registration ? html`<p class="notice">The template of the CA has to allow digital signature and key encipherment with an RSA key.${registration.environment === 'production' && ' The order needs an approval.'}</p>`
           : agentName && agentIntro(agentName, agentTarget, route),
         labelledBy,
-        submit: 'Create certificate',
+        submit: test ? 'Create and issue' : 'Create certificate',
         onCancel,
         columns: !!onCancel,
         summaryAt: 'left',
@@ -1554,10 +1576,13 @@
         fields(v) {
           const [template, ...nameFields] = identity.fields(v);
           return [
-            { name: 'name', section: 'Names', value: suggestedName.slice(0, 64), label: 'Display name', type: 'text', required: true, hint: 'How VERNIMP lists it: 1 to 64 letters, digits, spaces, dots, hyphens or underscores.', validate: (v) => (/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/.test(v) ? '' : 'Use 1 to 64 letters, digits, spaces, dots, hyphens or underscores, starting with a letter or digit.') },
-            { name: 'caProfileId', column: 'right', section: 'Issuer and proof', label: 'Certificate authority', type: 'select', required: true, half: template.showWhen(v), options: choices.map(profileOption), value: choices.length === 1 ? choices[0].id : '' },
+            { name: 'name', section: 'Names', value: `${registration && suggestedName ? 'SCEP registration ' : ''}${suggestedName}`.slice(0, 64), label: 'Display name', type: 'text', required: true, hint: 'How VERNIMP lists it: 1 to 64 letters, digits, spaces, dots, hyphens or underscores.', validate: (v) => (/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/.test(v) ? '' : 'Use 1 to 64 letters, digits, spaces, dots, hyphens or underscores, starting with a letter or digit.') },
+            { name: 'caProfileId', column: 'right', section: 'Issuer and proof', label: 'Certificate authority', type: 'select', required: true, half: template.showWhen(v), options: choices.map(profileOption), value: choices.length === 1 ? choices[0].id : registration?.id || '' },
             { ...template, half: true },
-            ...nameFields.map(f => suggestedName && f.name === 'names' ? { ...f, value: suggestedNames.length ? suggestedNames : [suggestedName] } : f),
+            ...nameFields.map(f => f.name !== 'names' ? f : {
+              ...f, validate: (names, all) => f.validate(names, all) || outsideAdcs(names, all),
+              ...(suggestedName && { value: suggestedNames.length ? suggestedNames : [suggestedName] }),
+            }),
             { name: 'acmePreauthorizedOnly', type: 'checkbox', value: false,
               label: 'Use only names already validated by the CA',
               showWhen: (v) => admin && isACME(v),
@@ -1568,7 +1593,7 @@
               value: suggestedDnsProfileIds ?? (dnsProfiles.length === 1 ? [dnsProfiles[0].id] : []),
               showWhen: (v) => !!dnsProfiles.length && !withoutDNS(v),
               hint: `For each name, VERNIMP uses the selected provider with the closest matching zone.${dnsProfiles.some((p) => p.challenge) ? ' Wildcards need a provider that writes DNS records.' : ''}` },
-            { ...identity.key(v), column: 'right', section: 'Key and renewal', half: true },
+            { ...keyField(v), column: 'right', section: 'Key and renewal', half: true },
             { name: 'renewalMode', column: 'right', label: 'When to renew', type: 'select', required: true, half: true, value: 'auto', noPlaceholder: true,
               options: RENEWAL_MODES,
               hint: 'VERNIMP uses the certificate’s lifetime when the CA supplies no renewal window.' },
@@ -1590,14 +1615,15 @@
             return await api.call('createCertificate', { body, idempotencyKey: keyFor(body) });
           } catch (error) {
             if (error.cause?.code === 'certificate_environment_too_low') error.field = 'environment';
+            else if (error.cause?.code === 'ca_names_not_allowed') error.field = 'names';
             else error.field = identity.errorField(error, v) || error.field;
             if (v.renewalMode === 'override' && /renewBeforeDays|does not fit.*lifetime/i.test(error.message)) error.field = 'renewBeforeDays';
             throw error;
           }
         },
-        onSuccess: (r, _values, submitter) => {
-          V.forms.created(r, consoleName || route?.consumer ? 'Certificate defined. Review the place before issuing.' : 'Certificate defined. The next step is to issue it.');
-          if (onSaved) return onSaved(r, submitter);
+        onSuccess: (r, values, submitter) => {
+          if (!test) V.forms.created(r, consoleName || route?.consumer ? 'Certificate defined. Review the place before issuing.' : 'Certificate defined. The next step is to issue it.');
+          if (onSaved) return onSaved(r, submitter, values);
           else location.hash = `#certificates/${r.id}`;
         },
       });
@@ -1629,9 +1655,13 @@
           return put(preview, html`<p>${existingProof}</p>`);
         }
         if (withoutDNS(v)) {
-          const vernimpCA = choices.some((p) => p.id === v.caProfileId && p.source === 'vernimp');
-          preview.hidden = !vernimpCA;
-          return vernimpCA ? put(preview, html`<p>The selected VERNIMP CA checks the names against its issuance policy when you issue the certificate.</p>`) : undefined;
+          const adcs = adcsOf(v);
+          preview.hidden = !adcs && !choices.some((p) => p.id === v.caProfileId && p.source === 'vernimp');
+          if (adcs) {
+            const allowed = [...(adcs.allowedNames || []), ...(adcs.allowedSuffixes || []).map((s) => 'names under ' + s)];
+            return put(preview, html`<p class="break">This CA allows ${allowed.slice(0, 6).join(', ')}${allowed.length > 6 && ` and ${allowed.length - 6} more`}.</p>`);
+          }
+          return preview.hidden ? undefined : put(preview, html`<p>VERNIMP checks the names against the issuance policy of this CA when you create the certificate.</p>`);
         }
         preview.hidden = false;
         if (!dnsProfiles.length) {
@@ -2016,7 +2046,7 @@
     return V.approvals.perform({
       heading: `Pair ${certificate.name} with ${consumer.name}`,
       body: html`${review ? html`<p>${description}. After delivery, VERNIMP checks <strong class="break">${body.endpoints[0].host}:${body.endpoints[0].port}</strong> using the server name <strong class="break">${body.endpoints[0].sni}</strong>. The key stays on this server. HTTPS changes only on delivery.</p>`
-        : html`<p>Creates the place <strong>${description}</strong> on <strong>${consumer.name}</strong> for <strong>${certificate.name}</strong>. From then on VERNIMP may put this certificate, and its <strong>private key</strong>, on that system.</p>`}
+        : html`<p>Creates the place <strong>${description}</strong> on <strong>${consumer.name}</strong> for <strong>${certificate.name}</strong>. ${certificate.keyComputer ? 'From then on VERNIMP may put this certificate on that system. Its private key is made there and never sent.' : html`From then on VERNIMP may put this certificate, and its <strong>private key</strong>, on that system.`}</p>`}
         ${body.firstDelivery === 'hold'
           ? html`<p><strong>Save only.</strong> This place stays on hold until you explicitly deliver the certificate. You can preview it first.</p>`
           : html`<p><strong>${firstDeliveryLabel(body.firstDelivery, issue)}.</strong> ${issue ? `VERNIMP orders the certificate next and then delivers it to ${consumer.name}.` : `VERNIMP delivers the latest version to ${consumer.name}.`} This approves the first delivery too.</p>`}
@@ -2028,6 +2058,7 @@
         { type: 'consumer', id: consumer.id, name: consumer.name, environment: consumer.environment },
         { type: 'binding_place', name: description },
         ...(host?.id && host.hostname ? [{ type: 'worker_host', id: host.id, name: host.hostname }] : []),
+        ...(certificate.keyComputer ? [{ type: 'key_computer', ...certificate.keyComputer }] : []),
       ],
       confirmObject: { type: 'consumer', id: consumer.id },
       // Next to what the approval covers, where nobody scrolls past it.
@@ -2041,8 +2072,12 @@
 
   V.certificateActions = { firstDeliveryField, pairBinding, checkButton, bindingHref, bindingIdentity, managesInventory, archiveAction, deleteAction, confirmRedeploy, reissueLater, reissueSpec, certificateRowActions, reissueAndDeliver, revokeACMEVersion };
 
+  /** Where a certificate gets another place. One whose key a computer made can only be used there. */
+  const addPlaceHref = (c) => (c.keyComputer?.id ? `#secure/system/${encodeURIComponent(c.keyComputer.id)}?` : '#secure?') + 'certificate=' + encodeURIComponent(c.id);
+  const keyMade = (c) => `Made on ${c.keyComputer.name || 'the computer that uses it'}.`;
+
   // What the page of one certificate (views-certificates.js) shows as it is here.
-  V.certificateParts = { adcsFacts, adcsActions, changePanel, versionPlan, mayChange, dependencyPanel, dnsPlanPanel, inspectOnlyNotice, hostHref,
+  V.certificateParts = { addPlaceHref, keyMade, adcsFacts, adcsActions, changePanel, versionPlan, mayChange, dependencyPanel, dnsPlanPanel, inspectOnlyNotice, hostHref,
     windowState, revocationColumn, revocationCell, priorIssuer, versionMatch, certificateRenameAction, managesCertificate, keptUntilEnd, manualSigning, acmeOutcomes };
 
   // The certificate list's own way to define a new certificate. Never a certificate id.
@@ -2057,7 +2092,8 @@
   const serviceFields = { http_sys_app: httpSysFields,
     sql_server: { instance: { label: 'Instance name', hint: 'As SQL Server Configuration Manager shows it, in the same case. The default instance is MSSQLSERVER.' } },
     adfs: { nodes: { label: 'Servers of the farm', hint: 'Every AD FS server by its complete DNS name, separated by commas. Get-AdfsFarmInformation on the primary server lists them. The agent changes the certificate on all of them and refuses if the farm has other servers.' } },
-    reporting_services: { instance: { label: 'Report server instance', hint: 'As Report Server Configuration Manager shows it, for example SSRS or PBIRS. One place covers the web service and the web portal.' } } };
+    reporting_services: { instance: { label: 'Report server instance', hint: 'As Report Server Configuration Manager shows it, for example SSRS or PBIRS. One place covers the web service and the web portal.' } },
+    nps: { policy: { label: 'Network policy', hint: 'Exactly as nps.msc shows it, in the same case. The policy needs one certificate for Protected EAP (PEAP). A renamed policy needs a new place.' } } };
   const endpointNotes = {
     adfs: ' Enter every server of the farm by its own address, with the name of the federation service as SNI. The address of a load balancer shows only one of them.',
     wap: ' Enter this proxy by its own address, with the name of the federation service as SNI.',
@@ -2137,7 +2173,7 @@
         location.replace(V.secure.href(consumer.connectionProfileId, { place: place || kind, certificate, consumer: consumer.id, team: consumer.ownerTeamId }));
         return new Promise(() => {});
       }
-      const certificates = certs.certificates.filter((c) => !c.source);
+      const certificates = certs.certificates.filter((c) => !c.source && (!c.keyComputer || model.keyReaches(c, consumer.connectionProfileId)));
       const draft = observed?.claim?.draft;
       const adapter = adapters.adapters.find((a) => a.type === consumer.adapterType);
       if (adapter?.capabilities?.in_process) {
@@ -2348,6 +2384,7 @@
         const c = !onSaved && !route.request && certificates.find((item) => item.id === id);
         return !!c && c.currentVersion === 0 && !c.source && !c.paused && c.renewalSource !== 'manual' && may('manage');
       };
+      const ownAddress = (kind) => (v) => model.readBackOnly(kind, { [kind.address_param]: v['param.' + kind.address_param] ?? (kind === prefill ? prefillParams.get(kind.address_param) : '') });
       const listed = {}; // what the target listed, kept while the form is redrawn
       const fieldsFor = (values) => {
         const certificateId = values.certificateId ?? (route.certificate ? certificates.find((c) => c.id === route.certificate)?.id || '' : certificates.length === 1 ? certificates[0].id : '');
@@ -2432,7 +2469,8 @@
           }),
           // Options are choices about how to deliver to the place, not part of which place it is.
           ...kindOptions.map((opt, index) => ({ ...beside(false, index === kindOptions.length - 1), name: choiceField(opt), label: opt.label, type: 'select', required: true, value: values[choiceField(opt)] ?? opt.default, options: opt.values.map((value) => ({ value, label: opt.words?.[value] || value })) })),
-          ...(model.isStore(kind) || kind.endpoint_from_target || kind.read_back_only ? [] : [{ name: 'endpoints', label: 'Endpoints to check', type: 'endpoints', required: !kind.endpoint_optional,
+          ...(model.isStore(kind) || kind.endpoint_from_target || kind.read_back_only ? [] : [...(kind.address_param ? [{ name: 'ownAddress', type: 'display', flag: false, label: 'Live check', showWhen: ownAddress(kind), value: 'Only the computer itself reaches this address, so there is no live check. The agent reads the certificate back after a delivery.' }] : []),
+          { name: 'endpoints', label: 'Endpoints to check', type: 'endpoints', required: !kind.endpoint_optional, ...(kind.address_param && { showWhen: (v) => !ownAddress(kind)(v) }),
             value: adoption?.endpoints || (kind === prefill && draft) ? values.endpoints ?? adoption?.endpoints ?? (draft?.protocol === 'tls' ? [{ host: draft.host, port: draft.port }] : undefined)
               : foundEndpoint(route) ? values.endpoints ?? [foundEndpoint(route)] : endpointValue(kind, certificateId, values),
             hint: gateway ? 'Use the TLS address and port of the gateway itself (usually 18789). VERNIMP must reach it directly to verify the certificate.'
@@ -2490,7 +2528,7 @@
             // netsh shows the ID in braces and IPv6 in brackets.
             if (kind.kind === 'http_sys_app') for (const k of Object.keys(params)) params[k] = params[k].trim().toLowerCase().replace(/^[{[](.*)[}\]]$/, '$1');
           }
-          const endpoints = kind.read_back_only ? [] : setup ? setup.endpoints : v.endpoints || [];
+          const endpoints = model.readBackOnly(kind, params) ? [] : setup ? setup.endpoints : v.endpoints || [];
           const body = { certificateId: v.certificateId, kind: v.kind, firstDelivery: v.firstDelivery, params, endpoints: endpoints.map((e) => ({ host: e.host, port: Number(e.port), ...(e.sni ? { sni: e.sni } : {}) })) };
           const certificate = certificates.find((c) => c.id === v.certificateId);
           if (route.request) {
@@ -2541,7 +2579,7 @@
   };
 
   function endpointAccess(consumer, b, kind) {
-    if (!kind || !mayRemove(consumer, b) || kind.read_back_only || model.isStore(kind)) return null;
+    if (!kind || !mayRemove(consumer, b) || model.readBackOnly(kind, b.params) || model.isStore(kind)) return null;
     if (kind.endpoint_from_target) return { allowed: false, reason: 'The target supplies the verification endpoint.' };
     if (model.isActive(model.bindingDelivery(b))) return { allowed: false, reason: 'Wait for this delivery to finish, then edit its endpoints.' };
     return { allowed: true };
@@ -2825,7 +2863,7 @@
     const c = context ? context.data.testCertificates.find((certificate) => certificate.id === button.dataset.id)
       : V.current.name === 'settings-address' ? current()?.rows.find(row => row.order?.id === button.dataset.id)?.order : current();
     if (!c) return;
-    return pieces.confirmAction(issueSpec(c, context?.reload || refresh));
+    return pieces.confirmAction(issueSpec(c, context?.ordered || refresh));
   });
   function issueSpec(c, after) {
     const delivers = deliversAfterIssue(c);
@@ -2845,11 +2883,12 @@
       hasKey: false,
     };
   }
+  const newKeyMade = (c) => c.keyComputer && html`<p>${c.keyComputer.name ? html`<strong>${c.keyComputer.name}</strong> makes the new private key` : 'The computer that uses it makes the new private key'} and never sends it.</p>`;
   function reissueLater(c, issueText) {
     return {
       label: 'Renew only, deliver later',
       heading: `Renew ${c.name} now`,
-      body: html`<p>${issueText} Deliver the new version when you are ready.</p>`,
+      body: html`<p>${issueText} Deliver the new version when you are ready.</p>${newKeyMade(c)}`,
       confirm: 'Renew only',
       question: { action: 'force_renew', certificateId: c.id },
       declaredNeed: null,
@@ -2939,6 +2978,7 @@
     const spec = targets.length ? {
       heading: `Renew ${c.name} now`,
       body: html`<p>${issueText} VERNIMP then delivers the new version to <strong>${names}</strong> (${count} ${count === 1 ? 'place' : 'places'}) and checks what is served there.</p>
+        ${newKeyMade(c)}
         ${plan.mode === 'standing' && html`<p>Standing approval covers delivery. This confirmation covers the order.</p>`}`,
       confirm: 'Renew and deliver',
       question: combined ? previewQuestion : later.question,
@@ -2949,7 +2989,7 @@
     return {
       ...spec,
       done: 'Renewal started.',
-      subjects: [...subjectsOf({ certificate: c }), ...(c.rows || []).map(({ consumer, binding }) => ({ type: 'binding', id: binding.id, name: `${consumer.name} · ${binding.label}` }))],
+      subjects: [...subjectsOf({ certificate: c }), ...(c.keyComputer ? [{ type: 'key_computer', ...c.keyComputer }] : []), ...(c.rows || []).map(({ consumer, binding }) => ({ type: 'binding', id: binding.id, name: `${consumer.name} · ${binding.label}` }))],
       after: refresh,
     };
   }
@@ -3133,9 +3173,11 @@
     const question = setup ? null : button.dataset.question || job?.approvalQuestion;
     const collect = issue && (button.dataset.recovery || job?.issueRecovery) === 'collect';
     if (question?.action === 'standing' && question.certificateId) return V.approvals.standingDialog(question.certificateId);
+    const sent = issue && current()?.adcsRequest;
+    const waits = sent && sent.jobId === button.dataset.job && sent.state === 'pending';
     return pieces.confirmAction({
       heading,
-      body: collect ? html`<p>VERNIMP resumes the submitted order to collect its certificate. No new order is placed.</p>` : issue
+      body: waits ? html`<p>VERNIMP asks the CA about ${sent.requestId ? `request ${sent.requestId}` : 'the request'} again. If it is approved there, VERNIMP collects the certificate. No new request is sent.</p>` : collect ? html`<p>VERNIMP resumes the submitted order to collect its certificate. No new order is placed.</p>` : issue
         ? html`<p>Resumes the order where it stopped. If the CA has already issued the certificate, nothing is ordered again. If the order never reached that point, a new order may be created at the CA, which counts against its rate limits.</p>`
         : html`<p>${detail} Nothing is ordered from the CA.</p>`,
       confirm: again ? 'Check again' : 'Retry',
@@ -3503,7 +3545,7 @@
     const page = current();
     const { certificates } = await load('certificates');
     if (page !== current()) return;
-    const choices = certificates.filter(c => c.id !== binding.certificateId && !c.source && !c.keyDeliveryRestricted &&
+    const choices = certificates.filter(c => c.id !== binding.certificateId && V.model.keyReaches(c, consumer.connectionProfileId) &&
       !c.paused && !c.archived && c.currentVersion > 0 && c.environment === consumer.environment && !['expired', 'revoked'].includes(c.state))
       .sort((a, b) => a.name.localeCompare(b.name));
     const params = { id: consumer.id, bindingId: binding.id };
@@ -3539,6 +3581,7 @@
           confirm: 'Switch certificate', hasKey: false, question,
           subjects: [...subjectsOf({ certificate: to, consumer, binding }),
             { type: 'certificate', id: binding.certificateId, name: binding.certificateName },
+            ...(to.keyComputer ? [{ type: 'key_computer', ...to.keyComputer }] : []),
             { type: 'binding_place', name: binding.label }],
           confirmObject: { type: 'consumer', id: consumer.id },
           request: () => ['switchBinding', { params, body: { certificateId: to.id, reviewToken: review.reviewToken } }],

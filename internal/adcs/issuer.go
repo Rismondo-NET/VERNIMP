@@ -171,6 +171,22 @@ func (s *Issuer) prepare(ctx context.Context, job engine.Job) error {
 	if _, err := requestOf(ctx, s.DB.SQL(), job.ID); !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
+	custody, err := store.CertificateKeyCustody(ctx, s.DB.SQL(), sub.certificate.ID)
+	if err != nil {
+		return err
+	}
+	if custody.ConnectionID != "" { // the computer has the key and made this request for the job
+		csr, err := store.CertificateRequestForOrder(ctx, s.DB.SQL(), sub.certificate.ID, job.ID)
+		if err != nil {
+			return err
+		}
+		return s.DB.Tx(ctx, func(tx *sql.Tx) error {
+			if err := noneOpen(ctx, tx, job); err != nil {
+				return err
+			}
+			return s.record(ctx, tx, job, sub, "", csr)
+		})
+	}
 	key, err := pki.GenerateKey(pki.KeyPolicy(sub.certificate.KeyPolicy))
 	if err != nil {
 		return err
@@ -621,16 +637,20 @@ func (s *Issuer) verify(ctx context.Context, job engine.Job, sub subject, r requ
 	}) {
 		return bad("AD CS returned identities different from the CSR")
 	}
-	sealed, err := s.Keys.Get(keyuse.Here(ctx), s.DB.SQL(), r.keyID, job.ID, keystore.PurposeCertificateKey)
-	if err != nil {
-		return nil, nil, err
+	public := csr.PublicKey
+	if r.keyID != "" {
+		sealed, err := s.Keys.Get(keyuse.Here(ctx), s.DB.SQL(), r.keyID, job.ID, keystore.PurposeCertificateKey)
+		if err != nil {
+			return nil, nil, err
+		}
+		defer sealed.Zero()
+		key, err := pki.ParsePKCS8(sealed)
+		if err != nil {
+			return nil, nil, err
+		}
+		public = key.Public()
 	}
-	defer sealed.Zero()
-	key, err := pki.ParsePKCS8(sealed)
-	if err != nil {
-		return nil, nil, err
-	}
-	if pki.KeyMatchesCertificate(key, leaf) != nil {
+	if pki.PublicKeyMatchesCertificate(public, leaf) != nil {
 		return bad("AD CS returned a certificate for a different key")
 	}
 	if !slices.ContainsFunc(leaf.Extensions, func(ext pkix.Extension) bool { return ext.Id.Equal(asn1.ObjectIdentifier{2, 5, 29, 15}) }) {

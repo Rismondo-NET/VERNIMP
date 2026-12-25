@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"slices"
@@ -116,6 +117,10 @@ type BindingKind struct {
 	PublicEndpoint bool `json:"public_endpoint,omitempty"` // public DNS view and public addresses only
 	// ReadBackOnly places cannot be observed by a TLS probe.
 	ReadBackOnly bool `json:"read_back_only,omitempty"`
+	// AddressParam names the parameter with the address a place listens on. A
+	// place on a loopback address answers only the computer itself, so it is
+	// ReadBackOnly although the others of its kind are not (KindAt).
+	AddressParam string `json:"address_param,omitempty"`
 	// CertificateStore: the place is a certificate store on the target, and
 	// the import with its read-back is the whole delivery. Nothing is selected
 	// or replaced there and the other certificates stay, so several
@@ -136,6 +141,12 @@ type BindingKind struct {
 	// together, so one that cannot be read stops the others. This place can be
 	// held on the target for longer. Its consumer has no other binding.
 	OwnConsumer bool `json:"own_consumer,omitempty"`
+	// WrittenOnce: a delivery or rollback writes the place once until a person
+	// starts it again, whatever the target reported about the write, and stops
+	// at the first answer after it that only a person can settle. It is the
+	// cause when the target reported it done and the place shows another
+	// certificate afterwards. Empty: only a refused write is not repeated.
+	WrittenOnce string `json:"-"`
 	// Effect says in one sentence what a delivery does to the users of the
 	// service, for a review before anything is created. Empty: the adapter
 	// changes the selection and asks for no restart or reload.
@@ -438,6 +449,19 @@ func (m Manifest) BindingKind(kind string) (BindingKind, bool) {
 	return BindingKind{}, false
 }
 
+// KindAt is BindingKind for one place: what holds for it because of what its
+// parameters select.
+func (m Manifest) KindAt(kind string, params map[string]string) (BindingKind, bool) {
+	k, ok := m.BindingKind(kind)
+	k.ReadBackOnly = k.ReadBackOnly || k.AddressParam != "" && loopback(params[k.AddressParam])
+	return k, ok
+}
+
+func loopback(address string) bool {
+	ip, err := netip.ParseAddr(strings.Trim(address, "[]"))
+	return err == nil && ip.Unmap().IsLoopback()
+}
+
 // Target is a connected management endpoint. HTTP is already guarded and
 // verifies the device against its pinned key or supplied chain.
 type Target struct {
@@ -464,6 +488,7 @@ type Request struct {
 	Fingerprint string // lower-case hex SHA-256 of the leaf
 	Bundle      pki.Bundle
 	Key         vault.Secret // PKCS#8 PEM, for a write that needs the key
+	LocalKey    bool         // the computer made the key and has it
 	Endpoint    *Endpoint    // planned external endpoint for an atomic binding write
 	// Supersedes are the leaf fingerprints of earlier versions of the same
 	// certificate, which this one may take the place of.
@@ -816,6 +841,7 @@ type Adapter interface {
 type Registry struct {
 	byType       map[string]Adapter
 	readBackOnly map[[2]string]bool
+	addressParam map[[2]string]string
 	readBackJSON string
 }
 
@@ -827,7 +853,7 @@ func NewRegistry(list ...Adapter) *Registry {
 // With creates a registry with additional adapters without modifying the
 // caller's registry.
 func (r *Registry) With(list ...Adapter) *Registry {
-	out := &Registry{byType: map[string]Adapter{}, readBackOnly: map[[2]string]bool{}}
+	out := &Registry{byType: map[string]Adapter{}, readBackOnly: map[[2]string]bool{}, addressParam: map[[2]string]string{}}
 	if r != nil {
 		for kind, a := range r.byType {
 			out.byType[kind] = a
@@ -841,8 +867,9 @@ func (r *Registry) With(list ...Adapter) *Registry {
 	kinds := [][2]string{}
 	for _, m := range out.Manifests() {
 		for _, k := range m.BindingKinds {
+			key := [2]string{m.Type, k.Kind}
+			out.addressParam[key] = k.AddressParam
 			if k.ReadBackOnly {
-				key := [2]string{m.Type, k.Kind}
 				out.readBackOnly[key] = true
 				kinds = append(kinds, key)
 			}
@@ -903,8 +930,12 @@ func (r *Registry) Get(t string) (Adapter, error) {
 }
 
 // ReadBackOnly reports whether a saved listener is ineligible as proof.
-func (r *Registry) ReadBackOnly(adapter, kind string) bool {
-	return r != nil && r.readBackOnly[[2]string{adapter, kind}]
+func (r *Registry) ReadBackOnly(adapter, kind string, params map[string]string) bool {
+	if r == nil {
+		return false
+	}
+	key := [2]string{adapter, kind}
+	return r.readBackOnly[key] || r.addressParam[key] != "" && loopback(params[r.addressParam[key]])
 }
 
 // PlaceName is how a sentence names one place of an adapter: its own words when

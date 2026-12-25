@@ -48,10 +48,12 @@ func GetIssuingCARequest(ctx context.Context, q Querier, id string) (IssuingCARe
 	return request, notFound(err)
 }
 
+// IssuingCARequestGeneration is zero for a CA without a request, for example
+// after its renewal was discarded.
 func IssuingCARequestGeneration(ctx context.Context, q Querier, id string) (int, error) {
 	var generation int
-	err := q.QueryRowContext(ctx, `SELECT generation FROM issuing_ca_requests WHERE ca_profile_id=?`, id).Scan(&generation)
-	return generation, notFound(err)
+	err := q.QueryRowContext(ctx, `SELECT COALESCE(MAX(generation),0) FROM issuing_ca_requests WHERE ca_profile_id=?`, id).Scan(&generation)
+	return generation, err
 }
 
 func IssuingCAPolicy(ctx context.Context, q Querier, id string) (string, error) {
@@ -332,7 +334,13 @@ func RecordIssuingCAVersion(ctx context.Context, q Querier, g IssuingCAGeneratio
 		v.ID, g.ID, g.KeySecretID, v.Serial); err != nil {
 		return mapUnique(err)
 	}
+	return KeepIssuingCRL(ctx, q, g.ID, v.NotAfter)
+}
+
+// KeepIssuingCRL keeps the revocation list of a generation alive until the
+// certificate it has just signed ends.
+func KeepIssuingCRL(ctx context.Context, q Querier, generationID string, until time.Time) error {
 	_, err := q.ExecContext(ctx, `UPDATE issuing_ca_generations SET last_leaf_expiry_ms=MAX(COALESCE(last_leaf_expiry_ms,0),?) WHERE id=?`,
-		Ms(v.NotAfter), g.ID)
+		Ms(until), generationID)
 	return err
 }

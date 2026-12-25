@@ -1,6 +1,9 @@
 package cause
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // DeliveryWindowClosed: the maintenance window of the consumer closed, or a
 // blackout period began, before the service was changed.
@@ -38,10 +41,16 @@ func HeldNext(continues bool) string {
 	return "Repair the service on the computer as the cause says. Then open the delivery and choose Check again."
 }
 
+// NeedsPerson reports a reason of a host that only a person ends. After a change
+// was sent, it is not asked again and again.
+func NeedsPerson(reason string) bool { return strings.HasPrefix(reason, "binding_nps_") }
+
 // HeldServices are the causes with which a host holds one service, or waits for
 // something about it, until a person has repaired it there. Asking again reads
 // first and writes only when the cause is gone. A write that the host refused for
-// a reason in the certificate or in the binding is not among them.
+// a reason in the certificate or in the binding is not among them, and neither is
+// any reason of Network Policy Server: somebody can have selected the former
+// certificate by hand to let people sign in, so only a person continues there.
 func HeldServices() []string {
 	return []string{
 		"binding_service_unreadable", "binding_service_changed", "binding_service_not_restored", "binding_service_stop_uncertain",

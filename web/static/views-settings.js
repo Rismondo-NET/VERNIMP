@@ -33,6 +33,7 @@
     ['Certificates', [
       ['ca', 'Certificate authorities', 'Issuers, signing templates, CA keys and machine TLS certificates'],
       ['dns', 'DNS providers', 'DNS-01 challenges and zone access'],
+      ['secret-stores', 'Secret stores', 'Credentials that stay in OpenBao or HashiCorp Vault'],
       ['policy', 'Renewal policy', 'Renewal timing, retries and rollback'],
       ['acme', 'ACME enrollment', 'Client profiles, accounts and grants'],
       ['scep', 'SCEP and EST', 'Certificates for printers, network devices and managed clients'],
@@ -79,7 +80,7 @@
     if (key === 'installation') return V.ui.canManageTenants();
     if (key === 'server') return !!V.serverSettings?.allowed();
     if (['setup', 'teams', 'address', 'devices', 'cleanup'].includes(key)) return may('manage') && !api.isSample();
-    if (['users', 'signin'].includes(key)) return may('manage');
+    if (['users', 'signin', 'secret-stores'].includes(key)) return may('manage');
     return true;
   }
   /** Name, content and address of every setting this person sees, for the search. */
@@ -619,7 +620,7 @@
                 'VERNIMP CA',
                 environment(p.environment),
                 'See CA details',
-                caRow(p, '', [V.templates.templateButton(p), V.caReissue?.button(p), V.rootTrust?.button(p)]),
+                caRow(p, '', [V.templates.templateButton(p), V.caReissue?.button(p), V.rootTrust?.button(p), V.caDiscard?.button(p)]),
               ] : p.adcs ? [
                 html`<strong>${p.name}</strong>`,
                 html`Microsoft AD CS<small><code class="break">${p.adcs.caConfig}</code> · ${p.adcs.template}</small>`,
@@ -646,7 +647,7 @@
         <details class="destination">
           <summary>Choosing a CA for machine TLS certificates</summary>
           <p>Open a VERNIMP CA to check its client authentication policy and ACME enrollment profiles.
-            For a dedicated staging CA, choose <strong>TLS client</strong> under <strong>Issued certificate use</strong> and limit the allowed DNS names.</p>
+            For a dedicated staging CA, choose <strong>Devices and people</strong> under <strong>What is it for?</strong> and limit the allowed DNS names.</p>
           <p>Microsoft AD CS always requires server authentication here. The template determines whether a certificate also includes client authentication.
             Devices that request certificates themselves use a <a href="#settings/scep">SCEP or EST profile</a>.</p>
         </details>`;
@@ -802,7 +803,7 @@
               search: (p) => [p.name, providerName(providers, p.provider), p.zones],
               filters: [V.tables.environmentFilter],
               columns: [
-                { id: 'name', label: 'Name', locked: true, value: (p) => p.name, cell: (p) => html`<strong>${p.name}</strong>` },
+                { id: 'name', label: 'Name', locked: true, value: (p) => p.name, cell: (p) => html`<strong>${p.name}</strong>${V.stores.place(p)}` },
                 { id: 'provider', label: 'Provider', value: (p) => providerName(providers, p.provider), cell: (p) => html`${providerName(providers, p.provider)}${providers.find((x) => x.id === p.provider)?.labOnly && html`<small>Lab only</small>`}${providers.find((x) => x.id === p.provider)?.journaledOnly && html`<small>${dnsTestHelp}</small>`}` },
                 { id: 'zones', label: 'Zones or names', value: (p) => p.zones[0], cell: (p) => p.zones.join(', ') },
                 V.tables.environmentColumn(),
@@ -838,6 +839,10 @@
     }));
   }
 
+  /** The secrets of a provider can come from a secret store. Addresses and options are always entered here. */
+  const dnsParts = (chosen) => chosen?.id === 'acme-dns' ? [] : (chosen?.fields || []).map((f, i) => ({ f, form: dnsFields(chosen)[i] })).filter(({ f }) => f.secret)
+    .map(({ f, form }) => ({ name: f.name, label: form.label, typed: form.name, required: form.required, showWhen: form.showWhen }));
+
   function dnsCredential(chosen, v) {
     const credential = {};
     for (const f of chosen?.fields || []) {
@@ -871,6 +876,7 @@
     bind(root, { providers }, _route, { host = $('#form-host', root), labelledBy, onSaved, onCancel, brief, taken } = {}) {
       if (!host) return;
       const plainName = (id) => providers.find((x) => x.id === id)?.displayName.replace(/[^\w .-]/g, '');
+      const source = V.stores.choice();
       V.forms.mount(host, {
         id: 'dns-form',
         brief: brief && ['provider'],
@@ -894,14 +900,14 @@
             chosen?.challenge ? namesField() : chosen?.singleZone ? singleZoneField() : { name: 'zones', label: 'Zones', type: 'list', required: true, rows: 3, hint: brief ? 'One per line, for example example.net. VERNIMP can prove every name inside them.' : chosen?.labOnly
                 ? 'One zone per line, for example example.net. Only names inside these zones can be proven with this provider.'
                 : 'One zone per line, for example example.net. Only names inside these zones can be proven with this provider. The server decides the environment from the zones: staging when every zone is one the server lists as a staging zone, production otherwise. In production nothing is ordered, delivered or changed until an administrator has named it in an approval.' },
-            ...dnsFields(chosen),
+            ...source.wrap(dnsFields(chosen), dnsParts(chosen)),
             { name: 'allowLoopback', label: 'Allow this provider at a loopback address (lab only)', type: 'checkbox', showWhen: (v) => !!providers.find((x) => x.id === v.provider)?.labOnly, hint: 'For a DNS server running on this same computer.' },
           ];
         },
         async onSubmit(v, { keyFor }) {
           const chosen = providers.find((x) => x.id === v.provider);
           const credential = dnsCredential(chosen, v);
-          const body = { name: v.name, provider: v.provider, zones: zoneList(v.zones), credential, allowLoopback: !!v.allowLoopback };
+          const body = { name: v.name, provider: v.provider, zones: zoneList(v.zones), credential, fromStore: source.read(v, dnsParts(chosen)), allowLoopback: !!v.allowLoopback };
           try {
             return await api.call('createDnsProfile', { body, idempotencyKey: keyFor(body) });
           } catch (error) {
@@ -963,13 +969,14 @@
     const profile = dnsProfiles.find((p) => p.id === el.dataset.id);
     const provider = providers.find((p) => p.id === profile?.provider);
     if (!profile || !provider?.fields?.length) return toast('Provider settings unavailable. Refresh DNS providers and try again.');
+    const source = V.stores.choice(profile.fromStore), parts = dnsParts(provider);
     settingsDialog({
       heading: `Replace the credential of ${profile.name}`,
       intro: `${provider.displayName} · ${profile.zones.join(', ')}. Enter all credential settings again. Saving replaces the stored settings for every certificate using this profile.`,
-      fields: dnsFields(provider),
+      fields: source.wrap(dnsFields(provider), parts),
       submit: 'Replace credential',
       done: 'Credential replaced.',
-      request: (v) => api.call('setDnsCredential', { params: { id: profile.id }, body: { credential: dnsCredential(provider, v) } }),
+      request: (v) => api.call('setDnsCredential', { params: { id: profile.id }, body: { credential: dnsCredential(provider, v), fromStore: source.read(v, parts) } }),
     });
   });
 
@@ -1056,7 +1063,7 @@
   const setupHelp = (adapter) => adapter?.setup?.length > 0 && html`<details class="access-help">
     <summary>${adapter.sign_in ? 'How do I get it?' : 'Prepare the system'}</summary><ol>${adapter.setup.map((step) => html`<li>${step}</li>`)}</ol>${adapter.snippets && V.snippets.markup(adapter.snippets)}</details>`;
   // The repair dialog asks for the same things.
-  V.credentialForms = { dnsFields, dnsCredential, eabFields, parseCredential, setupHelp };
+  V.credentialForms = { dnsFields, dnsParts, dnsCredential, eabFields, parseCredential, setupHelp };
   const identitySummary = (p) => p?.config?.tenant_id && html`<small class="break">Tenant · <code>${p.config.tenant_id}</code></small>
     <small class="break">Client · <code>${p.config.client_id}</code></small>`;
   const connectionAddress = (p, adapter) => adapter?.capabilities.async_external_actor ? 'Computer asks for work'
@@ -1731,17 +1738,21 @@
     ];
   }
 
+  /** Fields of a connection, with the choice of a secret store where the credential is entered. */
+  const withStore = (source, adapter, fields) => source.wrap(fields, fields.some((f) => f.name === 'token') ? V.stores.connectionParts(adapter) : [], 'right');
+
   async function createConnection(adapter, name, v, keyFor) {
     const body = { name, adapter: adapter.type };
     if (adapter.connection) {
       body.config = Object.fromEntries(Object.entries(v).filter(([k, value]) => k.startsWith('config_') && value).map(([k, value]) => [k.slice(7), value]));
-      if (v.token) body.token = parseCredential(v.token);
+      if (v.fromStore) body.fromStore = v.fromStore;
+      else if (v.token) body.token = parseCredential(v.token);
     } else {
       body.environment = v.environment;
       if (!adapter.capabilities.in_process) {
         const pins = v.pins || []; // a target verified by its CA has no field for them
         if (!pins.length && !v.trustedRootsPem) throw new api.ApiError('Enter a pinned key or a trusted chain.', { field: 'pins' });
-        Object.assign(body, { host: v.host, port: v.port, pins: pins.map((p) => p.toLowerCase()), trustedRootsPem: v.trustedRootsPem, allowLoopback: !!v.allowLoopback, token: v.token });
+        Object.assign(body, { host: v.host, port: v.port, pins: pins.map((p) => p.toLowerCase()), trustedRootsPem: v.trustedRootsPem, allowLoopback: !!v.allowLoopback, ...(v.fromStore ? { fromStore: v.fromStore } : { token: v.token }) });
       }
     }
     const result = await api.call('createConnectionProfile', { body, idempotencyKey: keyFor(body, 'connection') })
@@ -1750,7 +1761,7 @@
       environment: adapter.connection?.environment || body.environment, config: body.config, certificateCredential: isCertificateCredential(adapter, body.config) };
   }
 
-  V.connections = { status: connectionStatus, nameField: connectionName, fields: connectionFields, create: createConnection, address: connectionAddress, form: connectionForm, kindName, identitySummary, confirmAddresses: reviewDeviceChange, addressRefusal, explainAddressRefusal };
+  V.connections = { status: connectionStatus, nameField: connectionName, fields: connectionFields, withStore, create: createConnection, address: connectionAddress, form: connectionForm, kindName, identitySummary, confirmAddresses: reviewDeviceChange, reviewAddress: reviewDeviceHost, addressRefusal, explainAddressRefusal };
 
   Object.assign(V.connections, { stopped: stoppedDeliveries, ownCredential: isCertificateCredential });
 
@@ -1777,6 +1788,7 @@
     const isServer = (v) => (v.adapter || only) === SERVER;
     // Read once: a repeated attempt must ask for the same name, or it could add the system twice.
     let connections;
+    const source = V.stores.choice();
     const spec = {
       clearSecrets: true, ...rest,
       redrawOn: ['adapter', 'config_credential_kind'],
@@ -1787,7 +1799,7 @@
         const adapter = adapterFor(v);
         return [
           { name: 'adapter', label: 'Kind of system', type: 'select', required: true, value: only, options: kinds },
-          ...connectionFields(adapter, v),
+          ...withStore(source, adapter, connectionFields(adapter, v)),
           ...(adapter ? [{ ...connectionName(), required: false, advanced: true, flag: false, hint: 'Leave blank to use the address.' }] : []),
         ];
       },
@@ -1806,7 +1818,7 @@
           toast(`${known.name} has this address already, so it was opened. The credential you entered was not used.`, { carry: true });
           return known;
         }
-        return createConnection(adapter, v.name || freeName(v.host || kindName(adapter), connections), v, keyFor);
+        return createConnection(adapter, v.name || freeName(v.host || kindName(adapter), connections), { ...v, fromStore: source.read(v, V.stores.connectionParts(adapter)) }, keyFor);
       },
     };
     return V.forms.mount(host, spec);
@@ -1840,14 +1852,16 @@
     const host = $('#form-host', root);
     put(host, html`<p role="status">Checking whether this needs an approval…</p>`);
     V.ui.focusEditor(root);
-    let need, consumers, waits;
+    let need, consumers, waits, source, parts;
     try {
-      // A cause on another page names only the connection.
-      const [{ connectionProfiles }, { adapters }] = format ? [{}, {}] : await Promise.all([load('connectionProfiles'), load('adapters')]);
+      const [{ connectionProfiles }, { adapters }] = await Promise.all([load('connectionProfiles'), load('adapters')]);
       if (!V.ui.stillOpen(root)) return;
+      const p = connectionProfiles.find((x) => x.id === id);
+      const adapter = adapters.find((a) => a.type === p?.adapter);
+      source = V.stores.choice(p?.fromStore);
+      parts = V.stores.connectionParts(adapter, 'secret');
+      // A cause on another page names only the connection.
       if (!format) {
-        const p = connectionProfiles.find((x) => x.id === id);
-        const adapter = adapters.find((a) => a.type === p?.adapter);
         if (!p || isCertificateCredential(adapter, p.config)) {
           closeModal();
           location.hash = connectionHref(id);
@@ -1884,21 +1898,22 @@
       intro: html`${needsApproval && html`<p><strong>This needs a single-use approval.</strong> ${why} Review the approval on the next step.</p>`}
         ${portChange ? html`<p>Current address <strong>${V.model.addressOf({ host: portChange.host, port: portChange.current })}</strong></p>
           <p>Enter the token for the new port. VERNIMP checks the certificate and device identity before saving. All systems keep their places. Saved check addresses stay the same. Checks that use the management address follow the new port on the next delivery.</p>`
-          : html`<p>VERNIMP stores the new credential encrypted and checks it with one sign-in to ${name}.</p>`}`,
+          : html`<p>VERNIMP checks the new credential with one sign-in to ${name}.</p>`}`,
       submit: needsApproval ? 'Continue to approval' : portChange ? 'Check and save port' : 'Replace and check',
       onCancel: () => stored ? (closeModal(), V.app.reload()) : V.ui.requestModalClose(),
       fields: [...(portChange ? [{ name: 'port', label: 'New management port', type: 'number', required: true, min: 1, max: 65535,
         validate: (v) => Number(v) === portChange.current ? 'Enter a different port.' : '' }] : []),
-        { name: 'secret', label: format === 'json' ? 'New credential' : portChange ? 'API token for the new port' : 'New API token', type: 'secret', required: true,
-        hint: format === 'json' ? 'Enter the credential value or JSON object required by this service.' : 'Use a token scoped to certificate management.' }],
+        ...source.wrap([{ name: 'secret', label: format === 'json' ? 'New credential' : portChange ? 'API token for the new port' : 'New API token', type: 'secret', required: true,
+        hint: format === 'json' ? 'Stored encrypted. Enter the credential value or JSON object required by this service.' : 'Stored encrypted. Use a token scoped to certificate management.' }], parts)],
       async onSubmit(v) {
-        let token = format === 'json' ? parseCredential(v.secret) : v.secret;
+        const fromStore = source.read(v, parts);
+        let token = format === 'json' && !fromStore ? parseCredential(v.secret) : v.secret;
         proceed = V.resume.proceeds(root);
         v.secret = '';
         $('#secret-form-secret', root).value = '';
         const discard = () => { token = ''; };
         const request = () => {
-          const body = { token };
+          const body = fromStore ? { fromStore } : { token };
           if (portChange) body.portChange = { ...portChange, port: Number(v.port) };
           discard();
           return ['setConnectionCredential', { params: { id }, body }];
@@ -1924,7 +1939,7 @@
           if (error.unreachable) throw new api.ApiError('No answer from the server. The credential may have changed. Check the connection before trying again.');
           throw error;
         } finally {
-          options.body.token = '';
+          if (!fromStore) options.body.token = '';
         }
       },
       onSuccess(result) {
@@ -2233,7 +2248,7 @@
           { name: 'autoRollback', label: 'Roll back by itself when a delivery cannot be verified live', type: 'checkbox', value: policy.autoRollback, hint: 'Recommended. If the new certificate is not served after a delivery, the previous selection is restored and checked again, without waiting for a person.' },
           { name: 'redelivery', label: 'Deliver again after a rollback', type: 'checkbox', value: policy.redelivery !== false, hint: 'Repeats an automatic delivery after about 1, 6 and 24 hours, then once a day, and sooner when the served certificate is about to expire. No new certificate is ordered. Attempts wait while delivery is paused, unapproved or its outcome is unknown.' },
           { name: 'redeliveryAttempts', label: 'Attempts to deliver again', type: 'number', required: true, min: 1, max: 30, value: policy.redeliveryAttempts ?? 10, hint: '1 to 30 for each version and system. After the last one the alert asks for a person.' },
-          { name: 'continueHeld', label: 'Continue a held delivery by itself', type: 'checkbox', value: policy.continueHeld !== false, hint: 'Recommended. VERNIMP asks the computer again after 15 minutes, then less often, up to every 4 hours. The delivery continues when the service is free. Turn this off to continue only with Check again.' },
+          { name: 'continueHeld', label: 'Continue a held delivery by itself', type: 'checkbox', value: policy.continueHeld !== false, hint: 'Recommended. VERNIMP asks the computer again after 15 minutes, then less often, up to every 4 hours. The delivery continues when the service is free. Turn this off to continue only with Check again. Network Policy Server always waits for Check again.' },
           { name: 'expiryAlertDays', label: 'Warn this many days before a certificate expires', type: 'number', required: true, min: 1, max: 365, value: policy.expiryAlertDays ?? 14, hint: '1 to 365. Short-lived certificates warn later: when a sixth of their lifetime is left, or a third if VERNIMP does not renew them. Discovery uses the same number of days.' },
           { name: 'inspectDays', label: 'Inspect each computer again after this many days', type: 'number', required: true, min: 0, max: 90, value: policy.inspectDays ?? 7, hint: '0 to 90. An inspection only reads. It finds certificates that services use and VERNIMP does not manage, so that it can warn before they expire. Set to 0 to inspect only with Inspect now.' },
           { name: 'approvalNoticeDays', label: 'Days of notice for a renewal that needs approval', type: 'number', required: true, min: 1, max: 30, value: policy.approvalNoticeDays, hint: 'VERNIMP warns this many days before an unattended renewal would stop for approval.' },
@@ -2643,7 +2658,7 @@
           ],
         })}${retired.length > 0 && html`<details class="destination" data-detail="retired-users"><summary>Retired accounts (${retired.length})</summary>
             ${table(['Name', roleLabel, ''], retired.map((u) => [html`<strong>${u.name}</strong>`, ROLE_WORDS[u.role] || u.role, userActions(u)]), 'Retired accounts')}</details>`}`, { count: users.length, only: true })}
-        <p class="muted">Directory users appear after their first sign-in. Disable an account to block the person. Delete a disabled account that is no longer needed. ${tenant ? 'Change their passwords and group assignments in the directory.' : html`Change their passwords in the directory and their role mappings under <a href="#settings/signin">Sign-in</a>.`} Manage team access under <a href="#settings/teams">Teams</a>.</p>
+        <p class="muted">Directory users appear after their first sign-in. Disable an account to block the person. Delete a disabled account that is no longer needed. ${tenant ? 'Change their passwords and group assignments in the directory.' : html`Change their passwords in the directory and their role mappings under <a href="#settings/signin">Sign-in</a>.`}${!api.isSample() && html` Manage team access under <a href="#settings/teams">Teams</a>.`}</p>
         ${accessPanel(data.policy)}
         ${windowsGroupPanel(data.policy)}
         ${tenant && platformPanel(data.platformEntries)}

@@ -32,7 +32,7 @@ var _ adapters.Adapter = (*Adapter)(nil)
 func (*Adapter) Manifest() adapters.Manifest {
 	kinds := []adapters.BindingKind{
 		{Kind: "rdgw", DefaultPort: 443, Description: "RD Gateway listener (Windows Server 2019, build 17763, or later)"},
-		{Kind: "iis", Description: "IIS HTTPS site binding (Windows Server 2019, build 17763, or later)", Params: []string{"site", "ip", "port", "hostname"}, Options: []adapters.BindingOption{{
+		{Kind: "iis", Description: "IIS HTTPS site binding (Windows Server 2019, build 17763, or later)", Params: []string{"site", "ip", "port", "hostname"}, AddressParam: "ip", Options: []adapters.BindingOption{{
 			Name: workerchan.IISSSLModeOption, Label: "IIS HTTPS binding mode", Default: workerchan.IISSSLModeAuto,
 			Values: []string{workerchan.IISSSLModeAuto, workerchan.IISSSLModeIP, workerchan.IISSSLModeSNI}, Unlisted: true,
 		}}},
@@ -50,6 +50,7 @@ func (*Adapter) Manifest() adapters.Manifest {
 		{Kind: workerchan.FederationBinding, DefaultPort: 443, Description: "AD FS farm: TLS certificate of every server, given to the primary one (Windows Server 2019, build 17763, or later)", Params: []string{workerchan.FederationNodesParam}, OwnConsumer: true},
 		{Kind: workerchan.FederationProxyBinding, DefaultPort: 443, Description: "Web Application Proxy: TLS certificate for AD FS sign-in (Windows Server 2019, build 17763, or later)", Params: []string{}, OwnConsumer: true},
 		{Kind: workerchan.ReportingServicesBinding, DefaultPort: 443, Description: "SQL Server Reporting Services or Power BI Report Server (Windows Server 2019, build 17763, or later)", Params: []string{"instance"}, OwnConsumer: true},
+		{Kind: workerchan.NPSBinding, Description: "Network Policy Server (certificate for Protected EAP in one network policy, Windows Server 2019, build 17763, or later)", Params: []string{workerchan.NPSPolicyParam}, OwnConsumer: true, ReadBackOnly: true, WrittenOnce: cause.NetworkPolicyServerReplaced},
 		storeKind(),
 	}
 	for _, profile := range []struct{ kind, description string }{
@@ -119,6 +120,8 @@ func effect(kind string) string {
 		return "SQL Server uses the new certificate after its next restart. The agent restarts it only if the host allows that."
 	case workerchan.ReportingServicesBinding:
 		return "The report server does not restart. New connections fail for a moment while its addresses are set again."
+	case workerchan.NPSBinding:
+		return "Only the certificate of the policy changes. Network Policy Server does not restart and uses the new certificate for new sign-ins within seconds. Devices must trust its authority and accept its name. Otherwise they lose Wi-Fi, VPN or wired access."
 	case "rdgw":
 		return "Usually nothing is interrupted. If the gateway keeps the previous certificate, it needs a restart, which VERNIMP does not do."
 	}
@@ -382,12 +385,12 @@ func (a *Adapter) Plan(ctx context.Context, t adapters.Target, r adapters.Reques
 				}
 				p, err := planPlaces(r, b, inv, managed)
 				p.ObjectExists = managed
-				return a.withServiceEffects(ctx, t, p, b, err)
+				return a.withServiceEffects(ctx, t, r, p, b, err)
 			}
 		}
 	}
 	p, err := planSelections(r, b, inv)
-	return a.withServiceEffects(ctx, t, p, b, err)
+	return a.withServiceEffects(ctx, t, r, p, b, err)
 }
 
 // readable leaves out the bindings that the host holds. For one binding the
@@ -459,7 +462,7 @@ func (*Adapter) Stage(_ context.Context, _ adapters.Target, r adapters.Request) 
 }
 
 func (*Adapter) Import(ctx context.Context, t adapters.Target, r adapters.Request, _ string) error {
-	return call(ctx, t, workerchan.Operation{Kind: workerchan.ImportPFX, Fingerprint: r.Fingerprint}, nil)
+	return call(ctx, t, workerchan.Operation{Kind: workerchan.ImportPFX, Fingerprint: r.Fingerprint, LocalKey: r.LocalKey}, nil)
 }
 
 // ImportWithOrigin records the worker's managed import, which may reuse a key

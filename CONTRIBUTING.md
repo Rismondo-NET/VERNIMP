@@ -34,6 +34,8 @@ Both PowerShell editions split the worker tests into groups with separate tempor
 
 Unset the variable to disable these runner options. In both modes, tests can copy a freshly initialized database or archive into their own temporary directories. Each run executes the tests again.
 
+The scripts compile with `-trimpath`, so that all checkouts on a computer share the compiled packages. Without it, every new worktree compiles all packages again. For Go commands of your own, add it with `go env -w GOFLAGS=-trimpath`, or keep the flags you already have there and add this one.
+
 The console tests share a fresh development server build and wait for the page itself, not for a fixed time. Each test file starts its own server. With `VERNIMP_LOCAL_QA_FAST=0`, every file builds its own server and waits for fixed times.
 
 ### Checking a view while editing

@@ -10,7 +10,7 @@ function consoleFor(role, scripts, origin = 'https://console.example.test') {
     views: {}, current: { data: {} }, api: { isSample: () => false, keyed: () => ({}) },
     actions: { register: (key, fn) => handlers.set(key, fn) },
     app: { session: { user: { role } } }, settingsTitle: () => '',
-    confirm: { note: () => '' }, handlers,
+    confirm: { note: () => '' }, handlers, serverSettings: { allowed: () => false },
   };
   V.secure ??= { href: (id, { place, certificate, consumer } = {}) => `#secure/system/${id}?${new URLSearchParams({ ...(place && { place }), ...(certificate && { certificate }), ...(consumer && { consumer }) })}`.replace(/\?$/, '') };
   const ctx = vm.createContext({ window: { Vernimp: V }, location: { origin }, URL, URLSearchParams, Intl });
@@ -246,6 +246,20 @@ test('a stalled first order can be resumed before any version exists, even after
   assert.doesNotMatch(fresh, /data-action="retry-job"/);
 });
 
+test('getting a request that waits at the CA says that nothing new is sent', async () => {
+  const { V, detail } = renewalConsole();
+  const job = { ...renewalJob, cause: { code: 'adcs_request_pending' } };
+  let dialog;
+  V.pieces.confirmAction = (spec) => { dialog = spec; };
+  await detail({ latestIssueJob: job, adcsRequest: { jobId: 'order', state: 'pending', requestId: 4711 } });
+  V.actions.run('retry-job', { dataset: { job: 'order', kind: 'issue' } });
+  assert.match(dialog.body.text, /about request 4711 again.*No new request is sent/);
+  assert.doesNotMatch(dialog.body.text, /new order|rate limits/);
+  await detail({ latestIssueJob: job, adcsRequest: { jobId: 'older', state: 'pending', requestId: 4711 } });
+  V.actions.run('retry-job', { dataset: { job: 'order', kind: 'issue' } });
+  assert.match(dialog.body.text, /a new order may be created/, 'the request of another order says nothing about this one');
+});
+
 test('a parked order uses its named approval, preserves role limits, and keeps recovery separate from reissue', async () => {
   const { V, detail } = renewalConsole();
   const retry = { ...renewalJob, approvalQuestion: { action: 'retry', jobId: 'order' }, cause: { code: 'approval_missing' } };
@@ -313,6 +327,11 @@ test('job retry follows the certificate permission across all destinations and r
   answers.job.cause = { code: 'clock_offset', summary: 'Clock held.' };
   assert.doesNotMatch(await jobPage(), /data-action="retry-job"/);
   delete answers.job.cause;
+  for (const kind of ['acme_validate', 'read_back_delivery', 'trust_root']) { // the server refuses these always
+    answers.job.kind = kind;
+    assert.doesNotMatch(await jobPage(), /data-action="retry-job"/, kind);
+  }
+  answers.job.kind = renewalJob.kind;
   for (const state of ['denied', 'refused', 'failed']) {
     const adcsRequest = { state, jobId: 'order' };
     answers.certificate = { ...renewalCertificate, adcsRequest };
@@ -573,7 +592,7 @@ test('manual file replacement clears old consent and stale data, including an ou
 });
 
 test('CA setup separates HTTPS trust from issuer trust and handles a withheld key ID', () => {
-  const V = consoleFor('admin', ['model', 'pieces', 'views-settings']);
+  const V = consoleFor('admin', ['model', 'pieces', 'views-settings', 'views-secret-stores']);
   V.templates = { templateButton: () => '' };
   const profile = { id: 'ca', name: 'External CA', status: 'ok', eabConfigured: true, accountRegistered: true };
   const list = (eabKid) => V.views['settings-ca'].render({ caProfiles: [{ ...profile, eabKid }], entries: [] }).text;
@@ -597,7 +616,7 @@ test('CA setup separates HTTPS trust from issuer trust and handles a withheld ke
 });
 
 test('AD CS only offers confirmed Windows agents able to deliver and keeps the agents of a profile', () => {
-  const V = consoleFor('admin', ['model', 'views-settings', 'views-adcs']);
+  const V = consoleFor('admin', ['model', 'views-settings', 'views-secret-stores', 'views-adcs']);
   const base = { state: 'active', mode: 'deliver', connection_profile_id: 'p', agent_version: '1', environment: 'lab', not_after: '2027-01-01T00:00:00Z' };
   V.ui.clock.sync('2026-04-04T00:00:00Z');
   const hosts = [{}, { linux: {} }, { mode: 'inspect' }, { state: 'suspended' }, { agent_version: '' },
@@ -606,12 +625,18 @@ test('AD CS only offers confirmed Windows agents able to deliver and keeps the a
   assert.deepEqual(Array.from(V.adcs.agentList({ hosts, chosen: ['h3', 'h0'] }).agents(), (a) => a.name), ['host3', 'host0']);
   hosts.shift();
   const host = { innerHTML: '' };
-  V.views['settings-ca-adcs'].bind(null, { hosts }, {}, { host });
-  assert.match(host.innerHTML, /allow delivery.*check-in/);
+  const says = (list) => { V.views['settings-ca-adcs'].bind(null, { hosts: list }, {}, { host }); return host.innerHTML; };
+  // Only the computer that lacks nothing but the permission is named, with its page.
+  assert.match(says(hosts), /<a href="#hosts\/h2">host2<\/a> only inspects.*Allow delivery on its page first/);
+  assert.doesNotMatch(says(hosts), /host[13456]/);
+  assert.match(says(hosts.filter((h) => h.mode !== 'inspect')), /allow delivery.*check-in/);
+  const many = says(Array.from({ length: 5 }, (_, i) => ({ ...base, id: 'r' + i, hostname: 'reader' + i, mode: 'inspect' })));
+  assert.match(many, /5 computers only inspect.*reader0.*reader2<\/a> or another one under <a href="#agents">Agents/);
+  assert.doesNotMatch(many, /reader3/);
 });
 
 test('DNS credential replacement uses the provider schema and sends only the chosen fields', async () => {
-  const V = consoleFor('admin', ['model', 'views-settings']);
+  const V = consoleFor('admin', ['model', 'views-settings', 'views-secret-stores']);
   let form, call;
   V.ui.openEditor = () => ({ querySelector: () => ({ querySelector: () => null }) });
   V.ui.focusEditor = () => {};
@@ -1286,22 +1311,26 @@ test('delivery job recovery follows the original action, team and approval role'
   }
 });
 
-test('the host page says whether the computer allows AD CS requests, and a certificate names the agent that sent one', async () => {
-  const V = consoleFor('viewer', ['model', 'pieces', 'views-hosts', 'views-adcs']);
-  const page = (permission) => V.views.host.render({ host: { id: 'host', hostname: 'server.test', state: 'active', mode: 'deliver', adcs_permission: permission },
-    alerts: [], connectionProfiles: [], consumers: [], services: [] }).text;
-  assert.match(page('on'), /AD CS certificate requests[^]*Allowed on this computer/);
-  assert.match(page('file'), /Limited by a local file[^]*adcs-operations\.json/);
-  assert.match(page('off'), /Not allowed on this computer/);
-  assert.match(page('invalid'), /Local file cannot be used/);
-  assert.doesNotMatch(page(undefined), /AD CS certificate requests/);
+test('the page of a computer says whether it allows AD CS requests and how, and a certificate names the agent that sent one', async () => {
+  const says = (permission, role = 'admin') => {
+    const V = consoleFor(role, ['model', 'pieces', 'causes', 'views-hosts', 'views-adcs']);
+    return String(V.adcs.permission({ id: 'host', hostname: 'server.test', state: 'active', mode: 'deliver', adcs_permission: permission })?.text || '');
+  };
+  assert.match(says('on'), /^Allowed/);
+  assert.match(says('file'), /Limited by a local file[^]*adcs-operations\.json/);
+  assert.match(says('invalid'), /Local file cannot be used/);
+  assert.match(says('off'), /^Not allowed[^]*local administrator runs <code>VERNIMP-Setup\.exe<\/code>[^]*Allow requests[^]*data-action="agent-downloads" data-id="host"/);
+  // Only the setup on the computer allows it. The console offers the file and nothing that switches.
+  for (const state of ['on', 'file', 'invalid']) assert.doesNotMatch(says(state), /<button/);
+  assert.doesNotMatch(says('off', 'viewer'), /<button/);
+  assert.equal(says(undefined), '');
   const { detail } = renewalConsole();
   assert.match(await detail({ latestIssueJob: renewalJob, adcsRequest: { jobId: 'order', state: 'pending', hostId: 'h2', hostName: 'two.example.test' } }),
     /Windows agent<\/dt><dd><a href="#hosts\/h2">two\.example\.test/);
 });
 
 test('the technical details of a computer name the version of its Windows scripts', () => {
-  const V = consoleFor('viewer', ['model', 'pieces', 'views-hosts']);
+  const V = consoleFor('viewer', ['model', 'pieces', 'causes', 'views-hosts']);
   const binding = { id: 'b', label: 'Site', certificateId: 'site', certificateName: 'Web', endpoints: [{ host: 'web.test', port: 444 }],
     deployment: { id: 'd', mode: 'deploy', state: 'failed', bindings: [{ bindingId: 'b' }], versionNumber: 3 } };
   const data = {
@@ -1470,7 +1499,7 @@ test('an expired Microsoft sign-in certificate points to the right recovery step
 });
 
 test('DNS tests distinguish visibility, changed credentials and confirmed cleanup', () => {
-  const V = consoleFor('admin', ['model', 'views-settings']);
+  const V = consoleFor('admin', ['model', 'views-settings', 'views-secret-stores']);
   V.actions.context = () => null;
   V.approvals = { perform: (opts) => opts };
   const dialog = V.handlers.get('test-dns')({ dataset: { zones: 'example.test', name: 'Lab' } });

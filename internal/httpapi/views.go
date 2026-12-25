@@ -186,7 +186,9 @@ type certificateView struct {
 	ACMEPreauthorizedOnly bool `json:"acmePreauthorizedOnly,omitempty"`
 	acmeserver.InventorySource
 	KeyDeliveryRestricted     bool               `json:"keyDeliveryRestricted,omitempty"`
-	RemovableAfter            *string            `json:"removableAfter,omitempty"` // while a certificate for an outside key is valid
+	KeyComputer               *nameRef           `json:"keyComputer,omitempty"`     // makes every private key and keeps it
+	RegistrationFor           []registrationView `json:"registrationFor,omitempty"` // devices of these profiles enroll with it
+	RemovableAfter            *string            `json:"removableAfter,omitempty"`  // while a certificate for an outside key is valid
 	ID                        string             `json:"id"`
 	OwnerTeamID               string             `json:"ownerTeamId,omitempty"`
 	OwnerTeamName             string             `json:"ownerTeamName,omitempty"` // list only
@@ -222,6 +224,7 @@ type certificateView struct {
 	ApprovalGap               string             `json:"approvalGap,omitempty"`
 	Archived                  bool               `json:"archived,omitempty"`
 	Deleted                   bool               `json:"deleted,omitempty"`
+	CreatedAt                 *string            `json:"createdAt"`
 	CurrentVersion            int                `json:"currentVersion"`
 	IssuedAt                  *string            `json:"issuedAt"` // of the current version
 	// LeakedKeyValid: the private key of a version leaked, and that version is
@@ -530,7 +533,7 @@ func (s *Server) deploymentView(ctx context.Context, sn *snapshot, d store.Deplo
 	}
 	for _, p := range places {
 		v.PreviousBinding[p.Key] = strings.Join(p.Previous, ", ")
-		kind, _ := manifest.BindingKind(p.Kind)
+		kind, _ := manifest.KindAt(p.Kind, p.Params)
 		// An old delivery may have reached "verified" on unrelated listeners.
 		if kind.ReadBackOnly && v.Stage == "verified" {
 			v.Stage, v.VerifiedAt = "bound", nil
@@ -569,7 +572,7 @@ func (s *Server) deploymentView(ctx context.Context, sn *snapshot, d store.Deplo
 			if b.FirstDelivery != "" || own != nil && own.BindingID != b.ID {
 				continue
 			}
-			if k, _ := manifest.BindingKind(b.Kind); !k.ReadBackOnly {
+			if k, _ := manifest.KindAt(b.Kind, b.Params); !k.ReadBackOnly {
 				v.Endpoints = append(v.Endpoints, endpoints(b.ID, b.Endpoints, nil, "deploy", nil)...)
 			}
 		}
@@ -593,7 +596,7 @@ func (s *Server) certificateView(ctx context.Context, sn *snapshot, c store.Cert
 	q := s.Service.DB.SQL()
 	v := certificateView{ID: c.ID, OwnerTeamID: c.OwnerTeamID, Name: c.Name, Names: list(c.Names), Environment: c.Environment, KeyPolicy: c.KeyPolicy,
 		ACMEPreauthorizedOnly: c.ACMEPreauthorizedOnly,
-		RenewBeforeDays:       c.RenewBeforeDays, Paused: c.Paused, Archived: c.Archived, Deleted: c.Deleted}
+		RenewBeforeDays:       c.RenewBeforeDays, Paused: c.Paused, Archived: c.Archived, Deleted: c.Deleted, CreatedAt: stamp(c.Created)}
 	var err error
 	source := sn.facts.sources[c.ID]
 	v.InventorySource = source
@@ -647,6 +650,9 @@ func (s *Server) certificateView(ctx context.Context, sn *snapshot, c store.Cert
 		}
 	}
 	_, v.LeakedKeyValid = sn.leaked[c.ID]
+	if computer, ok := sn.facts.keyComputers[c.ID]; ok {
+		v.KeyComputer = &computer
+	}
 	head := sn.heads[c.ID]
 	var expiry, renewal *time.Time
 	var revoked bool
@@ -659,7 +665,10 @@ func (s *Server) certificateView(ctx context.Context, sn *snapshot, c store.Cert
 		v.NotAfter = stamp(version.NotAfter)
 		v.KeyDeliveryRestricted = version.KeySecretID == "" || version.ImportRestriction != "" || source.Source != ""
 	} else {
-		v.KeyDeliveryRestricted = source.Source != "" || sn.facts.requested[c.ID]
+		v.KeyDeliveryRestricted = source.Source != "" || sn.facts.requested[c.ID] || v.KeyComputer != nil
+	}
+	if v.RegistrationFor = sn.facts.registrations[c.ID]; len(v.RegistrationFor) > 0 {
+		v.KeyDeliveryRestricted = true
 	}
 	if head.Number > 0 && head.Version.KeySecretID == "" && !c.Archived {
 		if sn.keyless == nil {

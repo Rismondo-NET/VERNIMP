@@ -11,7 +11,7 @@ function consoleFor(role, scripts) {
   const handlers = new Map();
   const V = {
     views: {}, current: { data: {} }, api: { isSample: () => false, keyed: () => Object.assign(() => 'key', { forget() {} }) },
-    actions: { register: (key, fn) => handlers.set(key, fn) },
+    serverSettings: { allowed: () => false }, actions: { register: (key, fn) => handlers.set(key, fn) },
     app: { session: { user: { role } }, reload() {} }, settingsTitle: () => '', confirm: { note: () => '' }, handlers,
     secure: { href: (id, { place }) => `#secure/system/${id}?place=${place}` },
   };
@@ -544,7 +544,7 @@ test('an undone first LDAPS setup that does not read as before offers no retry a
   assert.match(unknown.text, /Open the place to check its LDAPS setup\.$/, 'without the binding, the way there is named');
   assert.doesNotMatch(changed.text + unknown.text, /verified|try again later|retry the job/i);
   // The earlier unfinished setup names the administrator's way out once its job has ended.
-  assert.match(CODES.binding_ldaps_initialize_pending.step().text, /Clear-WorkerHold\.ps1 -LdapsSetup/);
+  assert.match(CODES.binding_ldaps_initialize_pending.step().commands[0].text, /^powershell .*\\agent-code\\Clear-WorkerHold\.ps1" -LdapsSetup$/);
 });
 
 test('reviewing service roles lists direct and shared bindings and keeps the editor open', () => {
@@ -578,7 +578,7 @@ test('reviewing service roles lists direct and shared bindings and keeps the edi
 });
 
 test('Windows service changes distinguish the last report from a saved policy and require review', () => {
-  const V = consoleFor('admin', ['model', 'pieces', 'views-hosts']);
+  const V = consoleFor('admin', ['model', 'pieces', 'causes', 'views-hosts']);
   const host = { id: 'one', hostname: 'gateway.example.test', state: 'active', mode: 'deliver', agent_version: '0.1.32',
     windows_role_report: 'local:iis+rdgw+rdp_listener', connection_profile_id: 'p' };
   const data = { host, alerts: [], connectionProfiles: [], consumers: [] };
@@ -635,12 +635,12 @@ test('Windows service changes distinguish the last report from a saved policy an
   host.windows_roles = 'ldaps';
   assert.ok(!offered().includes('adfs'));
   host.windows_role_report = 'managed:ldaps';
-  const viewer = consoleFor('viewer', ['model', 'pieces', 'views-hosts']);
+  const viewer = consoleFor('viewer', ['model', 'pieces', 'causes', 'views-hosts']);
   assert.doesNotMatch(viewer.views.host.render(data).text, /Edit service roles/);
 });
 
 test('a discovered Windows service opens the binding editor without submitting a request', () => {
-  const V = consoleFor('admin', ['model', 'pieces', 'views-hosts']);
+  const V = consoleFor('admin', ['model', 'pieces', 'causes', 'views-hosts']);
   const host = { id: 'one', hostname: 'gateway.example.test', state: 'active', mode: 'inspect', agent_version: '0.1.32',
     connection_profile_id: 'p', observations: { inventory: { result: { certificates: [],
       discovery: { coverage: { rdgw: 'read' }, uses: [{ provider: 'rdgw', place: 'Listener', fingerprint: 'a'.repeat(64) }] } } } } };

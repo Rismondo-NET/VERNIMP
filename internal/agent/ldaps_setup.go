@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"strconv"
 	"unicode/utf8"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 )
 
 // The Windows payload keeps the first setup of the LDAPS binding in its own
@@ -20,7 +22,15 @@ import (
 // the record survives an uninstall. Warn before interrupting recovery.
 
 const ldapsSetupJournal = "ldaps-initialize.jsonl"
-const unreadableSetup = "\n\nThe LDAPS setup record cannot be read. Check Status-Worker.ps1 before you uninstall."
+
+// Kept in one sentence for both records: how to look before the agent is gone.
+func checkBeforeUninstall() string {
+	return " Before you uninstall, run this in an elevated console:\n" + cause.HostScript("Status-Worker")
+}
+
+func unreadableSetup() string {
+	return "\n\nThe LDAPS setup record cannot be read." + checkBeforeUninstall()
+}
 
 var ldapsSetupFingerprint = regexp.MustCompile(`^[a-f0-9]{64}$`)
 var ldapsOperationID = regexp.MustCompile(`^[a-z0-9_]{1,80}$`)
@@ -203,7 +213,7 @@ func ldapsSetupNotice(state string) string {
 		_ = f.Close()
 	}
 	if err != nil || !recordedSetupIntents(state, intents) {
-		return unreadableSetup
+		return unreadableSetup()
 	}
 	if fingerprint == "" {
 		return ""

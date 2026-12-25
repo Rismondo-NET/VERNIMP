@@ -121,6 +121,13 @@ func (s *Service) PlanReissueOf(ctx context.Context, q store.Querier, c store.Ce
 	for _, agent := range agents {
 		plan.Objects = append(plan.Objects, Ref{Type: workerHostType, ID: agent})
 	}
+	custody, err := store.CertificateKeyCustody(ctx, q, id)
+	if err != nil {
+		return plan, err
+	}
+	if custody.ConnectionID != "" {
+		plan.Objects = append(plan.Objects, Ref{Type: KeyComputerType, ID: custody.ConnectionID})
+	}
 	digest, err := standingScope(ctx, q, c)
 	if err != nil {
 		return plan, err
@@ -255,19 +262,39 @@ func (s *Service) KeepStanding(ctx context.Context, v store.Version) error {
 	})
 }
 
-// ReissueHolds says whether an approval from GrantReissue can still be spent:
-// it is active, and the person who gave it is still an active administrator. It
-// has no end date, so nothing else limits what somebody without the role left.
+// ReissueHolds says whether an approval from GrantReissue can still be spent.
 func (s *Service) ReissueHolds(ctx context.Context, q store.Querier, id string) (bool, error) {
-	a, err := s.Get(ctx, q, id)
-	if errors.Is(err, store.ErrNotFound) || err == nil && a.Status(s.Clock.Now()) != StateActive {
-		return false, nil
-	}
+	held, err := s.ReissuesHold(ctx, q, []string{id})
+	return held[id], err
+}
+
+// ReissuesHold names those of the approvals from GrantReissue that can still be
+// spent: they are active, and the person who gave them is still an active
+// administrator. They have no end date, so nothing else limits what somebody
+// without the role left.
+func (s *Service) ReissuesHold(ctx context.Context, q store.Querier, ids []string) (map[string]bool, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+cols+` FROM approvals WHERE id IN (SELECT value FROM json_each(?))`, store.JSONString(ids))
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	disabled, err := a.approverDisabled(ctx, q)
-	return !disabled && err == nil, err
+	all, err := collect(rows)
+	if err != nil {
+		return nil, err
+	}
+	out, disabled := map[string]bool{}, map[string]bool{}
+	for _, a := range all {
+		if a.Status(s.Clock.Now()) != StateActive {
+			continue
+		}
+		who := a.approver()
+		if _, known := disabled[who]; !known {
+			if disabled[who], err = a.approverDisabled(ctx, q); err != nil {
+				return nil, err
+			}
+		}
+		out[a.ID] = !disabled[who]
+	}
+	return out, nil
 }
 
 // WithdrawReissue revokes an approval from GrantReissue if it was not used.

@@ -121,12 +121,25 @@ func parkWritten(p store.DeploymentBinding, out workerchan.BindOutcome, restore 
 		evidence["restore"] = true
 	}
 	why := cause.Cause{Code: cause.WorkerBindSideEffect, Evidence: evidence}
+	if cause.SaysWritten(out.Reason) {
+		why.Code = out.Reason
+	}
 	return &configuredMismatchParked{&engine.Parked{Reason: cause.Sentence(why, false), Code: why.Code, Evidence: why.Evidence}}
 }
 
 func (d *Deployer) parkWorkerWrite(ctx context.Context, s subject, job engine.Job, step, kind, code string, limit int, said ...workerchan.BindOutcome) error {
 	if !s.adapter.Manifest().Capabilities.AsyncExternalActor || d.Workers == nil {
 		return nil
+	}
+	if kind == workerchan.ImportPFX {
+		// Another attempt cannot bring the key back.
+		last, err := d.Workers.LastFailure(ctx, job.ID, job.Attempt, step, kind)
+		if err != nil {
+			return remote.New(remote.Retryable, "read worker report history", err)
+		}
+		if last.Reason == cause.LocalKeyMissing {
+			return d.parkKeyMissing(ctx, s)
+		}
 	}
 	count, err := d.Workers.FailedWrites(ctx, job.ID, job.Attempt, step, kind)
 	if err != nil {
@@ -145,6 +158,76 @@ func (d *Deployer) parkWorkerWrite(ctx context.Context, s subject, job engine.Jo
 	}
 	why := workerWriteFailure(code, count, step == stepRestore, said)
 	return &configuredMismatchParked{&engine.Parked{Reason: cause.Sentence(why, false), Code: why.Code, Evidence: why.Evidence}}
+}
+
+// parkKeyMissing stops a delivery whose key was made on the computer and is not
+// there any more. A delivery never orders again by itself.
+func (d *Deployer) parkKeyMissing(ctx context.Context, s subject) error {
+	why := cause.Cause{Code: cause.LocalKeyMissing, Evidence: map[string]any{"computer": s.conn.Name, "certificateId": s.cert.ID}}
+	versions, err := store.ListVersions(ctx, d.DB.SQL(), s.cert.ID)
+	if err != nil {
+		return remote.New(remote.Retryable, "read the versions", err)
+	}
+	for _, v := range versions {
+		if v.ID == s.ver.ID {
+			why.Evidence["version"] = v.Number
+		}
+	}
+	return &configuredMismatchParked{&engine.Parked{Reason: cause.Sentence(why, false), Code: why.Code, Evidence: why.Evidence}}
+}
+
+// writtenOnce stops before a write that a person has to ask for again. It is for
+// kinds with WrittenOnce: there one report of this attempt is enough, done or
+// failed. Somebody can have selected the former certificate by hand since. The
+// agent says lease_expired only before its write, so that one does not count.
+func (d *Deployer) writtenOnce(ctx context.Context, s subject, job engine.Job, step string, p store.DeploymentBinding, object string) error {
+	kind, _ := s.adapter.Manifest().BindingKind(p.Kind)
+	if kind.WrittenOnce == "" || !d.asksHost(s) {
+		return nil
+	}
+	// The usual first write is settled by the job alone, without the host's history.
+	if s.dep.SeparatedFrom == "" {
+		wrote, err := d.Workers.HasWrite(ctx, job.ID, workerchan.Bind)
+		if err != nil {
+			return remote.New(remote.Retryable, "read worker report history", err)
+		}
+		if !wrote {
+			return nil
+		}
+	}
+	out, err := d.hostBind(ctx, s, job, step, p, object)
+	if err != nil || !out.Current || out.Lost || out.Reason == cause.AgentLeaseExpired || out.StepAttempt == engine.StepAttempt(ctx) {
+		return err // The last: this is the answer to the write that the step waited for.
+	}
+	if !out.Failed {
+		out.Reason = kind.WrittenOnce
+	}
+	return parkRefused(step, out)
+}
+
+func parkRefused(step string, out workerchan.BindOutcome) error {
+	why := workerWriteFailure(cause.WorkerBindRefused, 1, step == stepRestore, []workerchan.BindOutcome{out})
+	return &configuredMismatchParked{&engine.Parked{Reason: cause.Sentence(why, false), Code: why.Code, Evidence: why.Evidence}}
+}
+
+// refusedAfterWrite stops a delivery of a kind with WrittenOnce whose host has
+// answered a change, or the read after it, with a reason that only a person ends.
+// The answer is in the journal, so the host is not asked again.
+func (d *Deployer) refusedAfterWrite(ctx context.Context, s subject, job engine.Job, step string, places []store.DeploymentBinding) error {
+	for _, p := range places {
+		if kind, _ := s.adapter.Manifest().BindingKind(p.Kind); kind.WrittenOnce == "" || !d.asksHost(s) {
+			continue
+		}
+		sel := selection(p)
+		why, err := d.Workers.RefusedAfterWrite(ctx, workerchan.Binding{Kind: sel.Kind, Params: sel.Params}, job.ID, job.Attempt, step)
+		if err != nil {
+			return remote.New(remote.Retryable, "read worker report history", err)
+		}
+		if cause.NeedsPerson(why.Reason) {
+			return parkRefused(step, workerchan.BindOutcome{Failed: true, Current: true, FailureReason: why})
+		}
+	}
+	return nil
 }
 
 func workerWriteFailure(code string, count int, restore bool, said []workerchan.BindOutcome) cause.Cause {

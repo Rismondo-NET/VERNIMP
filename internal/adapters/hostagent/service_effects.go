@@ -2,6 +2,7 @@ package hostagent
 
 import (
 	"context"
+	"crypto/x509"
 	"slices"
 	"strings"
 
@@ -11,7 +12,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
 
-func (*Adapter) withServiceEffects(ctx context.Context, t adapters.Target, p adapters.Plan, bindings []adapters.Binding, err error) (adapters.Plan, error) {
+func (*Adapter) withServiceEffects(ctx context.Context, t adapters.Target, r adapters.Request, p adapters.Plan, bindings []adapters.Binding, err error) (adapters.Plan, error) {
 	if err != nil || !slices.ContainsFunc(bindings, func(b adapters.Binding) bool { return workerchan.ServiceTarget(b.Kind) }) {
 		return p, err
 	}
@@ -23,22 +24,43 @@ func (*Adapter) withServiceEffects(ctx context.Context, t adapters.Target, p ada
 	if err != nil {
 		return p, err
 	}
-	return p, nameServiceEffects(ctx, c, &p, h, bindings)
+	return p, nameServiceEffects(ctx, c, &p, h, r.Bundle.Leaf, bindings)
+}
+
+// issuerTransport says who issued a certificate that a host uses now.
+type issuerTransport interface {
+	IssuerInUse(context.Context, workerchan.Host, string) (string, error)
+}
+
+// nameNewIssuer warns before a network policy gets a certificate of another
+// issuer: the devices that sign in decide whether they trust it. It says nothing
+// if no inspection named the present one.
+func nameNewIssuer(ctx context.Context, c any, p *adapters.Plan, h workerchan.Host, leaf *x509.Certificate, bindings []adapters.Binding) error {
+	issuers, ok := c.(issuerTransport)
+	if !ok || leaf == nil {
+		return nil
+	}
+	after := adapters.IssuerName(leaf)
+	for _, b := range bindings {
+		i := slices.IndexFunc(p.Places, func(place adapters.Place) bool { return place.Key == b.Key() })
+		if b.Kind != workerchan.NPSBinding || i < 0 || !slices.Contains(p.Changes, b.Key()) {
+			continue
+		}
+		before, err := issuers.IssuerInUse(ctx, h, p.Places[i].ReplacesFingerprint)
+		if err != nil {
+			return err
+		}
+		if before != "" && after != "" && before != after {
+			p.Changes = append(p.Changes, "The issuer changes from "+before+" to "+after+". Devices that do not trust the new issuer can no longer sign in. Give them its root certificate first.")
+		}
+	}
+	return nil
 }
 
 // serviceName is how a sentence names the service behind a binding.
 func serviceName(b adapters.Binding) string {
-	switch b.Kind {
-	case workerchan.SQLServerBinding:
-		return "SQL Server instance " + b.Params["instance"]
-	case workerchan.ReportingServicesBinding:
-		return "Report server " + b.Params["instance"]
-	case workerchan.FederationBinding:
-		return "The AD FS farm"
-	case workerchan.FederationProxyBinding:
-		return "Web Application Proxy"
-	case workerchan.ManagementServiceBinding:
-		return "The IIS Management Service"
+	if workerchan.ServiceTarget(b.Kind) {
+		return workerchan.ServiceName(b.Kind, b.Params)
 	}
 	name := adapters.KindName((&Adapter{}).Manifest(), b.Kind)
 	if site := b.Params["site"]; site != "" {
@@ -68,8 +90,9 @@ func sqlServiceIdentity(instance string) string {
 }
 
 // nameServiceEffects adds what a change does to the users of a service, so that
-// the preview says it before anybody approves the delivery.
-func nameServiceEffects(ctx context.Context, c any, p *adapters.Plan, h workerchan.Host, bindings []adapters.Binding) error {
+// the preview says it before anybody approves the delivery. The preview from an
+// inspection and the plan of the delivery both take their words from here.
+func nameServiceEffects(ctx context.Context, c any, p *adapters.Plan, h workerchan.Host, leaf *x509.Certificate, bindings []adapters.Binding) error {
 	for _, b := range bindings {
 		if err := p.Held[b.Key()]; err != nil {
 			p.Changes = append(p.Changes, serviceName(b)+" is not changed now. "+cause.Sentence(cause.Of(err), false)+
@@ -97,6 +120,10 @@ func nameServiceEffects(ctx context.Context, c any, p *adapters.Plan, h workerch
 			}
 		case workerchan.FederationProxyBinding:
 			p.Changes = append(p.Changes, "Change the sign-in certificate of this Web Application Proxy only. Published applications keep the certificates selected for them. The AD FS servers and every other proxy need the same new certificate. Deliver to AD FS first: a proxy with another certificate than AD FS loses its trust.")
+		case workerchan.NPSBinding:
+			p.Changes = append(p.Changes, "Change the certificate of the network policy "+b.Params[workerchan.NPSPolicyParam]+" on this Network Policy Server. Every other setting stays. The service is not restarted and uses the new certificate for new sign-ins within about 15 seconds. Another Network Policy Server needs a delivery of its own.",
+				"Devices that expect a certain server name or root certificate must accept the new certificate. Otherwise they cannot connect to Wi-Fi, VPN or the wired network. VERNIMP cannot check a sign-in: the agent reads the setting back after 20 seconds and looks whether the service still runs.",
+				"If this server logs to SQL Server, check that setting after the first delivery. Windows does not include it in the configuration that the agent exports and imports.")
 		case workerchan.SQLServerBinding:
 			name := "SQL Server instance " + b.Params["instance"]
 			p.Changes = append(p.Changes, "Give "+sqlServiceIdentity(b.Params["instance"])+" read access to the private key of the new certificate. Only this instance has that identity. The agent takes the access back when the instance no longer uses the certificate.")
@@ -107,5 +134,5 @@ func nameServiceEffects(ctx context.Context, c any, p *adapters.Plan, h workerch
 			}
 		}
 	}
-	return nil
+	return nameNewIssuer(ctx, c, p, h, leaf, bindings)
 }

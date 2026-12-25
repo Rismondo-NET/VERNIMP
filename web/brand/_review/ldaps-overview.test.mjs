@@ -63,7 +63,7 @@ function consoleFor(rows, role = 'admin', overrides = {}) {
     calls.push({ name, params });
     return structuredClone(await fixtures[name](params));
   } };
-  const V = { views: {}, api, actions: { register() {} }, secure: { href: (id, { place }) => `#secure/system/${id}?place=${place}` } };
+  const V = { views: {}, api, serverSettings: { allowed: () => false }, actions: { register() {} }, secure: { href: (id, { place }) => `#secure/system/${id}?place=${place}` } };
   const ctx = vm.createContext({ window: { Vernimp: V, matchMedia: () => ({}) }, document: { addEventListener() {} }, URLSearchParams, Intl });
   for (const name of ['ui', 'tables', 'model', 'first-setup', 'parts', 'views-hosts', 'views-systems', 'views-ldaps', 'app']) {
     vm.runInContext(script(name).replace('async function enter(session)', 'V.parseRoute = parseRoute; async function enter(session)'), ctx);

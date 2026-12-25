@@ -145,7 +145,13 @@ func (d *Deployer) readInitSubject(ctx context.Context, q store.Querier, r Initi
 			"baseline": r.Initialization.Baseline, "target": r.Initialization.Target})
 	}
 	if s.adapter.Manifest().Capabilities.ReceivesPrivateKey && r.Initialization.Mode != approval.InitializeAdoptServed && s.version.KeySecretID == "" {
-		return s, fmt.Errorf("%w: this certificate version uses a private key held outside VERNIMP", approval.ErrInvalid)
+		custody, err := store.CertificateKeyCustody(ctx, q, s.cert.ID)
+		if err != nil {
+			return s, err
+		}
+		if custody.ConnectionID == "" || !custody.DeliversTo(s.consumer.ConnectionProfileID) {
+			return s, fmt.Errorf("%w: this certificate version uses a private key held outside VERNIMP", approval.ErrInvalid)
+		}
 	}
 	if revoked, err := store.VersionDeliveryBlocked(ctx, q, s.version.ID); err != nil || revoked {
 		if err != nil {

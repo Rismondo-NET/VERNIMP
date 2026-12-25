@@ -126,6 +126,7 @@ type Scope struct {
 	portalRequestID   string
 	chosenAgent       string
 	agents            []string
+	keyComputer       string // see withTemplatePin
 	Action            string
 	Certificate       string
 	Certificates      []string
@@ -188,6 +189,12 @@ type Scope struct {
 	// is the environment of that host for the production gate, and a
 	// single-use approval for the adoption names it.
 	AdoptionEnvironment string
+	// NetworkEnvironment is for the preview of a confirm_worker: the
+	// environment that the device addresses give WorkerHost now, while another
+	// one, or a placeholder, is still recorded. The server alone sets it. The
+	// confirmation records the environment before it is admitted and leaves
+	// this empty.
+	NetworkEnvironment string
 	// WindowsRoles are the Windows service roles a host gains by the change. A
 	// single-use approval names each of them, so that it allows no other
 	// service and no other restart.
@@ -264,6 +271,7 @@ func (s Scope) Named() []Ref {
 	case ActionIssue, ActionForceRenew, ActionRenew:
 		add("certificate", s.Certificate)
 		add(TemplateVersionType, s.TemplateVersionID)
+		add(KeyComputerType, s.keyComputer)
 		for _, id := range s.agents {
 			add(workerHostType, id)
 		}
@@ -360,6 +368,7 @@ func (s Scope) Named() []Ref {
 			r := PairRef(s.PairKind, s.PairParams)
 			add(r.Type, r.ID)
 		}
+		add(KeyComputerType, s.keyComputer)
 		add(firstDeliveryType, s.FirstDelivery)
 	case ActionRollback, ActionRollbackCompensating:
 		add("deployment", s.Deployment)
@@ -589,10 +598,17 @@ func environment(ctx context.Context, q store.Querier, table, id string) (string
 
 // ProductionObjects returns the objects of the scope that are production.
 func ProductionObjects(ctx context.Context, q store.Querier, sc Scope) ([]string, error) {
-	return productionObjects(ctx, q, sc, func(table, id string) (string, error) { return environment(ctx, q, table, id) })
+	var computers keyComputers
+	if certificates := sc.certificates(); len(certificates) != 0 {
+		var err error
+		if computers, err = readKeyComputers(ctx, q, certificates); err != nil {
+			return nil, err
+		}
+	}
+	return productionObjects(ctx, q, sc, computers, func(table, id string) (string, error) { return environment(ctx, q, table, id) })
 }
 
-func productionObjects(ctx context.Context, q store.Querier, sc Scope, environment func(table, id string) (string, error)) ([]string, error) {
+func productionObjects(ctx context.Context, q store.Querier, sc Scope, computers keyComputers, environment func(table, id string) (string, error)) ([]string, error) {
 	var out []string
 	check := func(table, label, id string) error {
 		if id == "" {
@@ -618,6 +634,13 @@ func productionObjects(ctx context.Context, q store.Querier, sc Scope, environme
 			return nil, err
 		}
 	}
+	for _, id := range sc.certificates() {
+		for _, object := range computers[id] {
+			if !slices.Contains(out, object) {
+				out = append(out, object)
+			}
+		}
+	}
 	if err := check("acmes_profiles", "ACME profile", sc.ACMEProfile); err != nil {
 		return nil, err
 	}
@@ -632,8 +655,10 @@ func productionObjects(ctx context.Context, q store.Querier, sc Scope, environme
 	if err := check("consumers", "consumer", sc.Consumer); err != nil {
 		return nil, err
 	}
-	if err := check("connection_profiles", "connection profile", sc.Connection); err != nil {
-		return nil, err
+	if !slices.Contains(out, "connection profile "+sc.Connection) {
+		if err := check("connection_profiles", "connection profile", sc.Connection); err != nil {
+			return nil, err
+		}
 	}
 	if sc.AdoptionEnvironment != "" {
 		// The stored environment of a host still requesting adoption from no
@@ -647,8 +672,14 @@ func productionObjects(ctx context.Context, q store.Querier, sc Scope, environme
 		if sc.AdoptionEnvironment == store.EnvProduction {
 			out = append(out, "worker host "+sc.WorkerHost)
 		}
-	} else if err := check("worker_hosts", "worker host", sc.WorkerHost); err != nil {
-		return nil, err
+	} else if sc.Action == ActionConfirmWorker && sc.NetworkEnvironment != "" {
+		if sc.NetworkEnvironment == store.EnvProduction {
+			out = append(out, "worker host "+sc.WorkerHost)
+		}
+	} else if !slices.Contains(out, "worker host "+sc.WorkerHost) {
+		if err := check("worker_hosts", "worker host", sc.WorkerHost); err != nil {
+			return nil, err
+		}
 	}
 	for _, id := range sc.WorkerHosts {
 		if err := check("worker_hosts", "worker host", id); err != nil {
@@ -864,13 +895,15 @@ func (s *Service) Need(ctx context.Context, q store.Querier, sc Scope) (Need, er
 		} else if sc.Action == ActionConfirmWorker {
 			why = "adopting a host from a network in no configured environment requires approval in every environment"
 		} else if sc.Action == ActionDeviceReplace {
-			why = "a replaced device gets the certificates and private keys of the recorded one, so it is named in an approval in every environment"
+			why = "the new device can receive the certificates and private keys of the recorded one, so it is named in an approval in every environment"
 		} else if sc.Action == ActionTrustRoot {
 			why = "a computer that trusts a root accepts every certificate of its CA, so it is named in an approval in every environment"
 		} else if sc.Action == ActionInitializeBinding {
 			why = "the first setup of a service binding requires its own approval in every environment"
-		} else {
+		} else if sc.Action == ActionCAActivate {
 			why = "activating a subordinate CA requires an approval in every environment"
+		} else {
+			why = "this action requires its own approval in every environment"
 		}
 	}
 	list, err := s.active(ctx, q)
@@ -1333,6 +1366,7 @@ var objectTables = map[string]string{
 	"worker_host": "worker_hosts", "version": "versions", "acme_profile": "acmes_profiles", "acme_account": "acmes_accounts",
 	"scep_profile":      "scep_profiles",
 	TemplateVersionType: "certificate_template_versions",
+	KeyComputerType:     "connection_profiles",
 }
 
 var allActions = []string{ActionIssue, ActionForceRenew, ActionReissueDeliver, ActionRenew, ActionDeliver, ActionRetry, ActionRollback, ActionRollbackCompensating,

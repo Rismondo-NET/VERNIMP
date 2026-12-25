@@ -88,6 +88,7 @@ type setupNow struct {
 	cert    store.Certificate // without an ID until it is made
 	ca      store.CAProfile
 	dns     []store.DNSProfile
+	keyHere bool // the computer makes the private key and keeps it
 	version store.Version
 	valid   bool // the version can be delivered
 	job     engine.Job
@@ -171,8 +172,12 @@ func setupReplaced(plan store.SetupPlan) []string {
 }
 
 func (n *setupNow) newCertificate() CertificateInput {
-	return CertificateInput{Name: n.cert.Name, Names: n.cert.Names, CAProfileID: n.cert.CAProfileID, DNSProfileIDs: n.cert.DNSProfileIDs,
+	in := CertificateInput{Name: n.cert.Name, Names: n.cert.Names, CAProfileID: n.cert.CAProfileID, DNSProfileIDs: n.cert.DNSProfileIDs,
 		KeyPolicy: n.cert.KeyPolicy, OwnerTeamID: n.setup.OwnerTeamID, setupID: n.setup.ID}
+	if n.setup.Plan.KeyOn == store.KeyOnComputer {
+		in.KeyConnectionID = n.conn.ID
+	}
+	return in
 }
 
 // setupGone is the refusal for something that was there and is not any more.
@@ -185,6 +190,7 @@ func setupGone(object string) error {
 // taken as the one of the plan.
 func (s *Service) setupNow(ctx context.Context, setup store.SystemSetup) (*setupNow, error) {
 	db := s.DB.SQL()
+	ctx = ownerView(ctx, setup.OwnerTeamID)
 	setup.Plan.Places = slices.Clone(setup.Plan.Places)
 	n := &setupNow{setup: setup}
 	var err error
@@ -235,6 +241,14 @@ func (s *Service) setupCertificateNow(ctx context.Context, n *setupNow) error {
 		return nil
 	} else if err != nil {
 		return err
+	}
+	n.keyHere = n.setup.Plan.KeyOn == store.KeyOnComputer
+	if n.cert.ID != "" {
+		custody, err := store.CertificateKeyCustody(ctx, db, n.cert.ID)
+		if err != nil {
+			return err
+		}
+		n.keyHere = custody.ConnectionID == n.conn.ID
 	}
 	if n.ca, err = store.GetCAProfile(ctx, db, n.cert.CAProfileID); err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
@@ -329,7 +343,7 @@ func (s *Service) setupPlaceNow(ctx context.Context, n *setupNow, plan store.Set
 	db := s.DB.SQL()
 	p := setupPlace{want: plan, lost: plan.Replaced, keeps: pki.KeyPolicy(plan.KeepsKey)}
 	var ok bool
-	if p.kind, ok = n.adapter.Manifest().BindingKind(plan.Kind); !ok {
+	if p.kind, ok = n.adapter.Manifest().KindAt(plan.Kind, plan.Params); !ok {
 		p.err = setupGone("kind")
 		return p, nil
 	}
@@ -353,7 +367,7 @@ func (s *Service) setupPlaceNow(ctx context.Context, n *setupNow, plan store.Set
 		p.consumer = consumer.ID
 		return p, err
 	}
-	conflict := pairingConflict(ownerView(ctx, n.setup.OwnerTeamID), db, found, overlap)
+	conflict := pairingConflict(ctx, db, found, overlap)
 	if !errors.Is(conflict, ErrConflict) {
 		return p, conflict
 	}
@@ -500,6 +514,14 @@ func (s *Service) setupTodo(ctx context.Context, n *setupNow) ([]setupTodo, erro
 		case p.binding.ID == "":
 			var q *ApprovalQuestion
 			if p.consumer != "" && n.cert.ID != "" {
+				// Without the key there is no approval to ask for. The step says why.
+				if err := checkKeyReaches(ownerView(ctx, n.setup.OwnerTeamID), s.DB.SQL(), n.cert.ID, n.conn.ID); err != nil {
+					if !refusedStep(err) {
+						return out, err
+					}
+					out = append(out, setupTodo{step: SetupStepPlace, place: i, err: err})
+					continue
+				}
 				q = &ApprovalQuestion{CertificateID: n.cert.ID, ConsumerID: p.consumer, BindingKind: p.want.Kind, BindingParams: n.setup.Plan.Places[i].Params, FirstDelivery: true}
 			}
 			if err := add(SetupStepPlace, i, approval.ActionPair, production || n.adapter.Manifest().Capabilities.ReceivesPrivateKey, q); err != nil {
@@ -555,7 +577,8 @@ func (s *Service) setupTodo(ctx context.Context, n *setupNow) ([]setupTodo, erro
 		if n.cert.ID != "" {
 			q = &ApprovalQuestion{CertificateID: n.cert.ID}
 		}
-		needed := slices.Contains([]string{n.cert.Environment, n.ca.Environment}, store.EnvProduction)
+		needed := slices.Contains([]string{n.cert.Environment, n.ca.Environment}, store.EnvProduction) ||
+			n.setup.Plan.KeyOn != "" && slices.Contains([]string{n.conn.Environment, n.host.Environment}, store.EnvProduction)
 		return out, add(SetupStepIssue, -1, approval.ActionIssue, needed, q)
 	}
 	return out, nil
@@ -744,5 +767,5 @@ func (s *Service) setupPlaceStep(ctx context.Context, n *setupNow, p setupPlace,
 		st.person("confirm", causes.FirstDeliveryApproval, map[string]any{"consumerId": consumer.ID, "certificateId": n.cert.ID})
 		return nil
 	}
-	return s.firstDeliveryStep(ctx, n.cert, consumer, p.binding, n.version, n.setup.Updated, false, st)
+	return s.firstDeliveryStep(ctx, n.cert, consumer, p.binding, n.version, n.setup.Updated, st)
 }

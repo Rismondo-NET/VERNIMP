@@ -10,7 +10,8 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
-// StoppedDelivery is a suggestion, never a request to resume automatically.
+// StoppedDelivery is a suggestion. Only a credential that changed in a secret
+// store resumes one automatically.
 type StoppedDelivery struct {
 	ID              string `json:"id"`
 	JobID           string `json:"jobId"`
@@ -25,7 +26,9 @@ type StoppedDelivery struct {
 // older job might otherwise put back a certificate that has been replaced.
 // RetryWith has already marked the delivery pending inside its transaction,
 // so the job and its original cause are authoritative until admission.
-const credentialRecoveryFrom = ` FROM jobs j
+const credentialRecoveryFrom = credentialStoppedFrom + ` AND p.status='ok'`
+
+const credentialStoppedFrom = ` FROM jobs j
 	JOIN deployments d ON j.subject_id=d.id AND d.job_id=j.id
 	JOIN active_consumers c ON c.id=d.consumer_id
 	JOIN connection_profiles p ON p.id=c.connection_profile_id
@@ -33,7 +36,7 @@ const credentialRecoveryFrom = ` FROM jobs j
 	WHERE j.kind='deploy' AND j.subject_type='deployment'
 	AND j.state IN ('failed','needs_attention') AND j.cause_code='credential_rejected'
 	AND d.failure_code='credential_rejected' AND d.mode='deploy' AND d.superseded_by='' AND d.rollback_job_id=''
-	AND p.status='ok' AND c.paused=0 AND cert.paused=0 AND cert.archived=0
+	AND c.paused=0 AND cert.paused=0 AND cert.archived=0
 	AND EXISTS (SELECT 1 FROM bindings b WHERE b.consumer_id=c.id AND b.certificate_id=cert.id)
 	AND d.version_id=(SELECT id FROM versions WHERE certificate_id=cert.id ORDER BY created_ms DESC,rowid DESC LIMIT 1)
 	AND d.id=(SELECT id FROM deployments WHERE consumer_id=c.id AND certificate_id=cert.id ORDER BY created_ms DESC,rowid DESC LIMIT 1)`
@@ -61,8 +64,10 @@ func StoppedDeliveries(ctx context.Context, q store.Querier) (map[string][]Stopp
 }
 
 func (s *Service) reviewCredentialRetry(ctx context.Context, tx *sql.Tx, job engine.Job, actor string, options *RetryOptions) error {
-	if err := requireGlobalAdministrator(ctx, tx, actor); err != nil {
-		return err
+	if actor != "system" {
+		if err := requireGlobalAdministrator(ctx, tx, actor); err != nil {
+			return err
+		}
 	}
 	var eligible bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1`+credentialRecoveryFrom+` AND j.id=? AND p.id=?)`,

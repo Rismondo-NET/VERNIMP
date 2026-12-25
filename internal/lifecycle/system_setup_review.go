@@ -31,6 +31,8 @@ type SetupFacts struct {
 	Environment string           `json:"environment"`
 	OwnerTeam   string           `json:"ownerTeam"`
 	Certificate SetupCertificate `json:"certificate"`
+	// KeyOnComputer: the computer makes the private key and never sends it.
+	KeyOnComputer bool `json:"keyOnComputer,omitempty"`
 	// MissingNames are in use on the system and not in the chosen certificate.
 	MissingNames []string `json:"missingNames"`
 	// ValidatedBy are the DNS providers that validate a new certificate.
@@ -146,7 +148,7 @@ func (a Acting) setupReview(ctx context.Context, n *setupNow) (*SetupReview, err
 		r.Host, r.Port = "", 0 // An agent calls in. What is stored for it is no address.
 	}
 	r.Unattended, r.MissingNames, r.Places, r.BeyondTeam = n.setup.Plan.Unattended, []string{}, []SetupPlaceFacts{}, []string{}
-	r.ValidatedBy = []string{}
+	r.ValidatedBy, r.KeyOnComputer = []string{}, n.keyHere
 	if n.setup.Plan.CertificateID == "" {
 		for _, d := range n.dns {
 			r.ValidatedBy = append(r.ValidatedBy, d.Name)
@@ -397,7 +399,7 @@ func (a Acting) setupStandingFacts(ctx context.Context, n *setupNow, r *SetupRev
 		if err != nil {
 			return err
 		}
-		kind, err := s.setupKind(conn.Adapter, b.Kind)
+		kind, err := s.setupKind(conn.Adapter, b.Kind, b.Params)
 		if err != nil {
 			kind.Kind = b.Kind
 		}
@@ -435,6 +437,11 @@ func (a Acting) checkSetupDraft(ctx context.Context, n *setupNow, r *SetupReview
 			err = nil // a person who only reads learns the rest from the facts
 		}
 		if err := refused(SetupStepCertificate, -1, err); err != nil {
+			return err
+		}
+	}
+	if n.cert.ID != "" {
+		if err := refused(SetupStepCertificate, -1, checkKeyReaches(ownerView(ctx, n.setup.OwnerTeamID), db, n.cert.ID, n.conn.ID)); err != nil {
 			return err
 		}
 	}

@@ -36,6 +36,7 @@ func caReissue(t *testing.T, count int) reissueFixture {
 	f := reissueFixture{defaultFixture(t)}
 	ctx, q, now := t.Context(), f.db.SQL(), f.clk.Now()
 	f.s.Issuer.DNS = dnsprovider.NewRegistry()
+	f.s.Engine.Register(acme.Kind, f.s.Issuer)
 	f.exec(`DELETE FROM bindings`)
 	f.exec(`DELETE FROM certificates`)
 	f.must(store.CreateCAProfile(ctx, q, store.CAProfile{ID: "next", Name: "Next CA", Environment: store.EnvLab, Created: now}))
@@ -197,6 +198,18 @@ func TestCAReissueReviewNamesWhatPreventsIt(t *testing.T) {
 	}
 	if f.orders() != 0 {
 		t.Error("the review ordered something")
+	}
+}
+
+func TestCAReissueReviewFindsNamesTheNewCARefuses(t *testing.T) {
+	t.Parallel()
+	f := caReissue(t, 1)
+	f.certificate(store.Certificate{ID: "outside", Names: []string{"www.example.org"}})
+	f.adcsTarget()
+	f.exec(`UPDATE certificates SET environment='production'`)
+	got := f.review(CAReissueInput{TargetCAProfileID: "next"})
+	if blocker := got["outside"].Blocker; got["c0"].Blocker != "" || !strings.Contains(blocker, "Next CA does not allow www.example.org.") {
+		t.Errorf("move to a CA with a name list: %q and %q", got["c0"].Blocker, blocker)
 	}
 }
 
@@ -701,7 +714,7 @@ func TestCAReissueOldPassLeavesTheNextRunAlone(t *testing.T) {
 	f.must(second.SetCAReissueState(t.Context(), view.ID, "paused"))
 	f.must(second.SetCAReissueState(t.Context(), view.ID, "running"))
 	f.exec(`UPDATE users SET role='operator' WHERE id='admin'`)
-	f.must(f.s.runCAReissue(t.Context(), old, map[string]int{}, map[string]int{}))
+	f.must(f.s.runCAReissue(t.Context(), old))
 	if state, _ := f.statesAs(second); state != "running" {
 		t.Fatalf("the old pass left the reissue %s", state)
 	}

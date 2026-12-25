@@ -25,6 +25,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/requesttrack"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
+	"golang.org/x/sys/windows/svc"
 )
 
 func TestStatusPipeDescriptorAllowsInteractiveReadOnly(t *testing.T) {
@@ -579,7 +580,7 @@ func TestTrayServiceConditionNeedsAnAnswer(t *testing.T) {
 			t.Errorf("state %d is %q, want %q", state, got, want)
 		}
 	}
-	if state := serviceState("VERNIMP no such service"); state != 0 {
+	if state, _ := serviceState("VERNIMP no such service"); state != 0 {
 		t.Errorf("a service that doesn't exist has the state %d", state)
 	}
 	text := describeTray(Status{Condition: conditionUnknown}, "", time.Unix(100, 0)).detail
@@ -3425,7 +3426,7 @@ func TestInventoryRequestTrayReviewAndHistory(t *testing.T) {
 		return sendAccepted
 	}
 	submit(sendAccepted)
-	if w.history.entries[0].draft != review.draft || w.history.entries[1] != previous.entries[0] || trayText(p.state) != "Decision unknown" {
+	if w.history.entries[0].draft != review.draft || w.history.entries[1] != previous.entries[0] || trayText(p.state) != "Sent" {
 		t.Fatal("accepted request lost local context or inherited an old decision")
 	}
 }
@@ -3771,10 +3772,7 @@ func inventoryScreens() []inventoryScreen {
 	}
 	services := func(v *inventoryView) {
 		v.inventory.Discovery.Services = []localService{{Service: "sql_server", State: "partial"}, {Service: "nps", State: "present"}, {Service: "iis_ftp", State: "read"}}
-		type use = struct {
-			Place, Fingerprint, Note string
-			Expires                  time.Time `json:"not_after"`
-		}
+		type use = localUse
 		v.inventory.Discovery.Services[0].Uses = append(v.inventory.Discovery.Services[0].Uses,
 			use{Place: "MSSQLSERVER", Fingerprint: v.inventory.Certificates[2].Fingerprint},
 			use{Place: "REPORTS", Fingerprint: strings.Repeat("5e", 32), Expires: v.at.AddDate(0, 4, 0)},
@@ -4343,10 +4341,50 @@ func TestInventoryShowsEveryPlace(t *testing.T) {
 	})
 }
 
+// The mail ports of Exchange have their own result, exact names and notes.
+func TestInventoryMailServicesOfExchange(t *testing.T) {
+	r, err := decodeInventory([]byte(`{"certificates":[],"bindings":[],"discovery":{"coverage":{"personal_store":"read","exchange":"read"},"uses":[],"services":[{"service":"exchange","state":"unavailable","uses":[]}]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	states := func() (got []string) {
+		for _, s := range (&inventoryControls{view: inventoryView{inventory: r}}).checkedServices() {
+			got = append(got, inventoryService(s.key)+": "+inventoryCoverage(s.state))
+		}
+		return got
+	}
+	if got := strings.Join(states(), ", "); got != "Personal certificate store: Read, Exchange: Read, Exchange mail services: Could not read" {
+		t.Error(got)
+	}
+	r.Discovery.Services[0].State = "absent"
+	if got := strings.Join(states(), ", "); strings.Contains(got, "mail") {
+		t.Error(got)
+	}
+	r, err = decodeInventory([]byte(`{"certificates":[],"bindings":[],"discovery":{"coverage":{"personal_store":"read"},"uses":[],"services":[{"service":"exchange","state":"read","uses":[
+		{"place":"Receive connector on port 25: B_ro","policy":"Büro"},{"place":"Receive connector on port 26: B_ro","policy":"B_ro","note":"no_tls"},{"place":"Receive connector on port 27: B_ro","policy":"Büro","note":"automatic"},
+		{"place":"Send connector: B_ro","policy":"Büro","names":"<I>CN=Example CA<S>CN=mail.example.test"}]}]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `Receive connector on port 25: Büro
+The agent could not read a certificate.
+Receive connector on port 26: B_ro
+STARTTLS was not advertised to this agent.
+Receive connector on port 27: Büro
+The connector names no certificate, and the agent can’t ask its port.
+Send connector: Büro
+Names CN=mail.example.test of issuer CN=Example CA. The agent saw no certificate.`
+	all := (&inventoryControls{view: inventoryView{inventory: r}}).checkedServices()
+	i := slices.IndexFunc(all, func(s checkedService) bool { return s.key == inventoryMail })
+	if got := strings.Join(all[i].places, "\n"); got != want {
+		t.Error(got)
+	}
+}
+
 // Two certificates can have one name, and a name can read like one of the
 // window's own notes. A place shows which certificate it has all the same.
 func TestInventoryPlaceNamesItsCertificate(t *testing.T) {
-	note := inventoryNote("no_tls")
+	note := inventoryNote("sql_server", localUse{Note: "no_tls"})
 	digests := []string{strings.Repeat("1a", 32), strings.Repeat("2b", 32), strings.Repeat("3c", 32)}
 	screen := inventoryScreen{name: "places", view: func(v *inventoryView) {
 		list := v.inventory.Certificates[:3:3]
@@ -4356,10 +4394,7 @@ func TestInventoryPlaceNamesItsCertificate(t *testing.T) {
 		v.inventory.Certificates, v.choices = list, nil
 		v.inventory.Discovery.Uses = nil
 		service := localService{Service: "sql_server", State: "read"}
-		type use = struct {
-			Place, Fingerprint, Note string
-			Expires                  time.Time `json:"not_after"`
-		}
+		type use = localUse
 		for i, place := range []string{"FIRST", "SECOND", "THIRD"} {
 			service.Uses = append(service.Uses, use{Place: place, Fingerprint: digests[i]})
 		}
@@ -4684,7 +4719,8 @@ func TestInventoryResizePreservesPreview(t *testing.T) {
 // A separate test process owns the original submission. Once it exits,
 // the only remaining state is the fake service and its disposable local pipe.
 func TestTrayHistoryAfterProcessExit(t *testing.T) {
-	ctx, cancel := clock.WithTimeout(t.Context(), 15*time.Second)
+	// The first start of this program on a busy computer can take most of it.
+	ctx, cancel := clock.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	if len(os.Args) == 4 && os.Args[2] == "--" {
 		name := os.Args[3]
@@ -5827,6 +5863,9 @@ func trayScreens() []trayScreen {
 		{name: "status-not-connected", setup: func(w *trayWindow) { w.status.LastContact = w.clock.Now().Add(-2 * time.Hour) }},
 		{name: "status-reading", setup: service(conditionReading)},
 		{name: "status-service-stopped", setup: service(conditionStopped)},
+		{name: "status-service-stopped-reason", setup: func(w *trayWindow) {
+			w.status = Status{Hostname: w.status.Hostname, Condition: conditionStopped, StopExit: stopRecords}
+		}},
 		{name: "status-service-silent", setup: service(conditionSilent)},
 		{name: "status-service-unknown", setup: service(conditionUnknown)},
 		{name: "status-all-warnings", setup: func(w *trayWindow) {
@@ -6302,11 +6341,18 @@ func TestTrayRequestList(t *testing.T) {
 	if trayText(p.state) != "Declined" {
 		t.Fatalf("a click shows %q", trayText(p.state))
 	}
-	// Another sign-in or server has its own list.
+	// Until the agent told what this sign-in requested, the window does not
+	// claim that it was nothing.
 	w.history = trayHistory{}
 	w.outcome = sendReady
 	w.updateStatus()
-	if len(p.requests) != 0 || trayStyle(p.list, 0x10000000) || !strings.Contains(trayText(p.summary), "not requested") {
+	if len(p.requests) != 0 || !strings.Contains(trayText(p.summary), "does not know") {
+		t.Fatal("an unread list looks like an empty one: ", trayText(p.summary))
+	}
+	// Another sign-in or server has its own list.
+	w.historyLoaded = true
+	w.updateStatus()
+	if len(p.requests) != 0 || trayStyle(p.list, 0x10000000) || !strings.Contains(trayText(p.summary), "No requests are saved") {
 		t.Fatal("an empty list has to say so")
 	}
 }
@@ -7894,6 +7940,72 @@ func ownDialog() uintptr {
 		owner.Call(window, uintptr(unsafe.Pointer(&pid)))
 		if pid == windows.GetCurrentProcessId() {
 			return window
+		}
+	}
+}
+
+// The first answer of the operation process decides the exit code that
+// Windows shows. Before, every reason ended with 1.
+func TestServiceEndsWithTheReasonOfTheWorker(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		reply Reply
+		err   error
+		exit  uint32
+	}{
+		"records refused":  {reply: Reply{Failure: "operation_state"}, exit: 20001},
+		"no identity":      {reply: Reply{Hostname: "win.lab.example"}, exit: 20001},
+		"journal refused":  {reply: Reply{Failure: "journal_incomplete"}, exit: 20002},
+		"no answer at all": {err: errors.New("invented"), exit: 20004},
+		"unknown failure":  {reply: Reply{Failure: "invented"}, exit: 20000},
+	} {
+		updates := make(chan svc.Status, 8)
+		specific, exit := serviceControl(clock.NewFake(time.Unix(0, 0)), func(context.Context, chan<- struct{}) error {
+			return initialStop(tt.reply, tt.err)
+		}, make(chan svc.ChangeRequest), updates)
+		if !specific || exit != tt.exit {
+			t.Errorf("%s: exit %v %d, want %d", name, specific, exit, tt.exit)
+		}
+	}
+	if err := initialStop(Reply{Hostname: "win.lab.example", Server: "vernimp.lab.example:8444"}, nil); err != nil {
+		t.Errorf("a good first answer stops the service: %v", err)
+	}
+}
+
+// While Windows starts the service again after it stopped by itself, the tray
+// keeps the reason instead of changing to a state that says nothing.
+func TestTrayKeepsTheReasonBetweenStarts(t *testing.T) {
+	t.Parallel()
+	s := Status{Hostname: "win.lab.example", Condition: "connected"}.withoutAnswer(windows.SERVICE_STOPPED, 20001)
+	if s.Condition != conditionStopped || s.StopExit != 20001 {
+		t.Fatalf("stopped: %+v", s)
+	}
+	if again := s.withoutAnswer(windows.SERVICE_START_PENDING, 0); again != s {
+		t.Fatalf("starting again: %+v", again)
+	}
+	if runs := s.withoutAnswer(windows.SERVICE_RUNNING, 0); runs.Condition != conditionSilent || runs.StopExit != 0 {
+		t.Fatalf("running: %+v", runs)
+	}
+	stopped := Status{}.withoutAnswer(windows.SERVICE_STOPPED, 0) // by an administrator
+	if starts := stopped.withoutAnswer(windows.SERVICE_START_PENDING, 0); starts.Condition != conditionUnknown {
+		t.Fatalf("a first start: %+v", starts)
+	}
+}
+
+// F93: the text promises checks only while the service offers them.
+func TestTrayPromisesChecksOnlyWithTracking(t *testing.T) {
+	t.Parallel()
+	const promise = "checks its state at each contact"
+	sent := trayAttempt{tag: newTrayTag(), receipt: sendAccepted}
+	if _, text := sent.guidance(true); !strings.Contains(text, promise) {
+		t.Errorf("with tracking: %q", text)
+	}
+	for _, receipt := range []sendResult{sendAccepted, sendUnknown} {
+		sent.receipt = receipt
+		with, _ := sent.guidance(true)
+		without, text := sent.guidance(false)
+		if with != without || strings.Contains(text, promise) || !strings.Contains(text, "checks again when it does") {
+			t.Errorf("without tracking: %q %q", without, text)
 		}
 	}
 }

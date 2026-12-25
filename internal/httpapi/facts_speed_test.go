@@ -12,7 +12,7 @@ import (
 
 // largeServer adds certificates and systems to the 8 of factServer, with five
 // deliveries of each certificate and two checks of each delivery, orders stopped
-// by one provider and other failures.
+// by one provider and other failures. The systems make the keys.
 func largeServer(t testing.TB, certificates, systems, stopped, failed int) *Server {
 	t.Helper()
 	s := factServer(t)
@@ -23,6 +23,7 @@ func largeServer(t testing.TB, certificates, systems, stopped, failed int) *Serv
 	run(t, s, count+`INSERT INTO consumers(id,name,adapter,connection_profile_id,environment,config,created_ms) SELECT 'l'||i,'Gerät '||i,'sample','l'||i,'production','{}',0 FROM n`, systems)
 	run(t, s, count+`INSERT INTO certificates(id,name,names,ca_profile_id,environment,key_policy,renew_before_days,created_ms) SELECT 'l'||i,'sehr-langer-name-für-prüfungen-'||i||'.example.test','[]','ca','production','ecdsa-p256',30,0 FROM n`, certificates)
 	run(t, s, count+`INSERT INTO bindings(id,certificate_id,consumer_id,connection_profile_id,kind,params,endpoints,created_ms) SELECT 'l'||i,'l'||i,'l'||(100+(i-100)%?2),'l'||(100+(i-100)%?2),'sample',json_object('site',i),json_array(json_object('host','h'||i||'.example.test','port',443,'sni','')),0 FROM n`, certificates, systems)
+	run(t, s, count+`INSERT INTO certificate_local_keys(certificate_id,connection_profile_id,created_ms) SELECT 'l'||i,'l'||(100+(i-100)%?2),0 FROM n`, certificates, systems)
 	for v := range 5 {
 		at := now - int64(5-v)*30*24*3600*1000
 		run(t, s, count+`INSERT INTO versions(id,leaf_pem,chain_pem,key_secret_id,serial,certificate_id,order_id,fingerprint,not_before_ms,not_after_ms,created_ms) SELECT 'l'||i||'-'||?2,'','','','','l'||i,'l'||i||'-'||?2,'l'||i||'-'||?2,?3,?3+90*24*3600000,?3 FROM n`, certificates, v, at)

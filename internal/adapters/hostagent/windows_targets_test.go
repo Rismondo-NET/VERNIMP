@@ -1,8 +1,14 @@
 package hostagent
 
 import (
+	"context"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
@@ -152,7 +158,7 @@ func TestServiceTargetsSayWhatADeliveryDoes(t *testing.T) {
 	host := workerchan.Host{WindowsPayloadVersion: "1.1.41", AgentUpdateSupported: true, WindowsRoles: "sql_server", WindowsRoleReport: "managed:sql_server"}
 	note := func(h workerchan.Host, changes ...string) string {
 		p := adapters.Plan{Changes: changes}
-		if err := nameServiceEffects(t.Context(), nil, &p, h, []adapters.Binding{sql("PROD01")}); err != nil {
+		if err := nameServiceEffects(t.Context(), nil, &p, h, nil, []adapters.Binding{sql("PROD01")}); err != nil {
 			t.Fatal(err)
 		}
 		return strings.Join(p.Changes[len(changes):], "\n")
@@ -167,6 +173,109 @@ func TestServiceTargetsSayWhatADeliveryDoes(t *testing.T) {
 	}
 	if got := note(host); got != "" {
 		t.Errorf("no change, but a note: %q", got)
+	}
+}
+
+type issuers map[string]string
+
+func (i issuers) IssuerInUse(_ context.Context, _ workerchan.Host, fingerprint string) (string, error) {
+	return i[fingerprint], nil
+}
+
+func TestNetworkPolicies(t *testing.T) {
+	t.Parallel()
+	a := New()
+	policy := func(name string) adapters.Binding {
+		return adapters.Binding{Kind: workerchan.NPSBinding, Params: map[string]string{"policy": name}}
+	}
+	b := policy("Büro & Gast")
+	if err := a.CheckBinding(b); err != nil {
+		t.Fatal(err)
+	}
+	if a.BindingOverlap(b, policy("Büro & Gast")) == "" || a.BindingOverlap(b, policy("B_ro _ Gast")) != "" || a.BindingOverlap(b, policy("büro & gast")) != "" {
+		t.Error("each policy is a place of its own")
+	}
+	if a.PreviousStillServedCause(b) != "" || a.CheckPlaceKey(b, pki.ECDSAP256) != nil {
+		t.Error("no restart, and no classic key")
+	}
+	kind, _ := a.Manifest().BindingKind(workerchan.NPSBinding)
+	if !kind.ReadBackOnly || !kind.OwnConsumer {
+		t.Errorf("a sign-in cannot be checked over the network: %+v", kind)
+	}
+	leaf := func(issuer string) *x509.Certificate {
+		return &x509.Certificate{Issuer: pkix.Name{CommonName: issuer}}
+	}
+	unnamed := func(unit []string, organization string) *x509.Certificate {
+		return &x509.Certificate{Issuer: pkix.Name{OrganizationalUnit: unit, Organization: []string{organization}}}
+	}
+	for name, c := range map[string]struct {
+		leaf    *x509.Certificate
+		seen    issuers
+		changes bool
+		warns   bool
+	}{
+		"another issuer":              {leaf("Example CA 2"), issuers{"old": "Example CA 1"}, true, true},
+		"the same issuer":             {leaf("Example CA 1"), issuers{"old": "Example CA 1"}, true, false},
+		"no inspection named it":      {leaf("Example CA 2"), issuers{}, true, false},
+		"nothing changes":             {leaf("Example CA 2"), issuers{"old": "Example CA 1"}, false, false},
+		"an issuer without a name":    {leaf(""), issuers{"old": "Example CA 1"}, true, false},
+		"another, organization only":  {unnamed(nil, "Example CA 2"), issuers{"old": "Example CA 1"}, true, true},
+		"the same, organization only": {unnamed(nil, "Example CA 1"), issuers{"old": "Example CA 1"}, true, false},
+		"the same, named by its unit": {unnamed([]string{"Example CA 1"}, "Example Ltd"), issuers{"old": "Example CA 1"}, true, false},
+		"no certificate to compare":   {nil, issuers{"old": "Example CA 1"}, true, false},
+	} {
+		p := adapters.Plan{Places: []adapters.Place{{Key: b.Key(), ReplacesFingerprint: "old"}}}
+		if c.changes {
+			p.Changes = []string{b.Key()}
+		}
+		if err := nameServiceEffects(t.Context(), c.seen, &p, workerchan.Host{}, c.leaf, []adapters.Binding{b}); err != nil {
+			t.Fatal(err)
+		}
+		got := strings.Join(p.Changes, "\n")
+		if strings.Contains(got, "The issuer changes from Example CA 1 to Example CA 2") != c.warns {
+			t.Errorf("%s: %q", name, got)
+		}
+		for _, words := range []string{"network policy Büro & Gast", "is not restarted", "must accept the new certificate", "cannot check a sign-in", "SQL Server"} {
+			if strings.Contains(got, words) != c.changes {
+				t.Errorf("%s: %q, %q", name, words, got)
+			}
+		}
+	}
+}
+
+// policyHost is a host whose inspections named the issuer of what it uses.
+type policyHost struct {
+	*storeHost
+	issuers
+}
+
+// Nobody may approve a delivery on a preview that hides what the plan then says.
+func TestPreviewWarnsAboutANewIssuerAsThePlanDoes(t *testing.T) {
+	t.Parallel()
+	h, target := newStoreHost(t)
+	before, after := strings.Repeat("1", 64), strings.Repeat("2", 64)
+	h.host = workerchan.Host{ID: "wrk", WindowsPayloadVersion: "1.1.99", AgentUpdateSupported: true, WindowsRoles: "nps", WindowsRoleReport: "managed:nps"}
+	target.External = policyHost{h, issuers{before: "Example CA 1"}}
+	b := adapters.Binding{Kind: workerchan.NPSBinding, Params: map[string]string{workerchan.NPSPolicyParam: "Wi-Fi"}}
+	h.selected[b.Kind] = before
+	inventory, _ := json.Marshal(workerchan.InventoryResult{Certificates: []workerchan.Installed{{Fingerprint: before}}, Bindings: []workerchan.Selection{}})
+	read, _ := json.Marshal(workerchan.ReadResult{Fingerprint: &before})
+	selected := selection(b)
+	at := time.Date(2026, 12, 13, 8, 0, 0, 0, time.UTC)
+	h.views = workerchan.InspectionView{Inventory: &workerchan.Observation{JobID: "inspect", ObservedAt: at, Result: inventory},
+		Bindings: []workerchan.Observation{{JobID: "inspect", ObservedAt: at, Binding: &selected, Result: read}}}
+	req := adapters.Request{Fingerprint: after, Bundle: pki.Bundle{Leaf: &x509.Certificate{Issuer: pkix.Name{CommonName: "Example CA 2"}}}}
+
+	preview, _, _, err := New().PreviewFromInspection(t.Context(), target, req, []adapters.Binding{b})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := New().Plan(t.Context(), target, req, []adapters.Binding{b})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(preview.Changes, "\n"), "The issuer changes from Example CA 1 to Example CA 2") || !slices.Equal(preview.Changes, plan.Changes) {
+		t.Errorf("the preview says %q, the plan %q", preview.Changes, plan.Changes)
 	}
 }
 
@@ -187,7 +296,7 @@ func TestReportServerPreview(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := adapters.Plan{Changes: []string{b.Key()}}
-	if err := nameServiceEffects(t.Context(), nil, &p, workerchan.Host{}, []adapters.Binding{b}); err != nil {
+	if err := nameServiceEffects(t.Context(), nil, &p, workerchan.Host{}, nil, []adapters.Binding{b}); err != nil {
 		t.Fatal(err)
 	}
 	if len(p.Changes) != 2 || !strings.Contains(p.Changes[1], "New HTTPS connections fail for that moment") {
@@ -229,7 +338,7 @@ func TestWebApplicationProxyNamesTheServersThatHaveToFollow(t *testing.T) {
 		t.Error("a delivery needs a live check")
 	}
 	p := adapters.Plan{Changes: []string{b.Key()}}
-	if err := nameServiceEffects(t.Context(), nil, &p, workerchan.Host{}, []adapters.Binding{b}); err != nil {
+	if err := nameServiceEffects(t.Context(), nil, &p, workerchan.Host{}, nil, []adapters.Binding{b}); err != nil {
 		t.Fatal(err)
 	}
 	if len(p.Changes) != 2 || !strings.Contains(p.Changes[1], "of this Web Application Proxy only") || !strings.Contains(p.Changes[1], "Deliver to AD FS first") {
@@ -265,6 +374,8 @@ func TestHTTPSysAppPlaces(t *testing.T) {
 		{"IIS host name", app("app.example.test", "443"), iis("*", "443", "app.example.test", workerchan.IISSSLModeSNI), "HTTP.sys SNI app.example.test:443"},
 		{"another application", app("0.0.0.0", "8443"), other, "HTTP.sys 0.0.0.0:8443"},
 		{"RD Gateway", app("::", "443"), adapters.Binding{Kind: "rdgw", Params: map[string]string{}}, "HTTP.sys [::]:443"},
+		{"a website on all addresses and on one", iis("*", "443", "", workerchan.IISSSLModeAuto), iis("127.0.0.1", "443", "", workerchan.IISSSLModeAuto), ""},
+		{"a website on all addresses twice", iis("*", "443", "", workerchan.IISSSLModeAuto), iis("::", "443", "", workerchan.IISSSLModeAuto), "HTTP.sys [::]:443"},
 		{"two host names", app("a.example.test", "443"), app("b.example.test", "443"), ""},
 	} {
 		if got := a.BindingOverlap(tc.first, tc.second); got != tc.want {

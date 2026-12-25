@@ -212,6 +212,23 @@ a.secure-row:focus-visible {
   padding: var(--space-4) 0;
   color: var(--muted);
 }
+.secure-grant {
+  margin-top: var(--space-2);
+}
+.secure-grant > p,
+#secure-follow > p {
+  margin: 0;
+}
+.secure-grant > * + p,
+#secure-follow > .actions {
+  margin-top: var(--space-2);
+}
+.secure-allow {
+  margin-top: var(--space-3);
+}
+.secure-allow > * + * {
+  margin-top: var(--space-2);
+}
 .secure-note {
   margin: 0;
   padding: var(--space-2) 0 var(--space-3);
@@ -226,6 +243,17 @@ a.secure-row:focus-visible {
 }
 .secure-options > .secure-more {
   margin: 0;
+}
+/* Where the key is made: two answers without a second column. */
+[data-detail="secure-key"] .secure-name {
+  grid-column: 2 / -1;
+}
+[data-detail="secure-key"] legend {
+  padding: 0;
+}
+.secure-option:has(:disabled) {
+  color: var(--muted);
+  cursor: default;
 }
 .secure-new {
   max-width: 46rem;
@@ -319,10 +347,6 @@ a.secure-row:focus-visible {
   display: list-item;
   padding: 0;
   border: 0;
-  font-size: inherit;
-}
-.track .secure-approvals strong {
-  display: inline;
   font-size: inherit;
 }
 .secure-password {

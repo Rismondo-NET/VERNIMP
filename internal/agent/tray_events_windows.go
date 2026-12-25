@@ -7,26 +7,41 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// silentCondition names the local reason when the service gives no status.
-func silentCondition() string { return serviceCondition(serviceState(ServiceName)) }
+// withoutAnswer is the last status with the local reason why the service gives
+// none. A service that Windows starts again after it stopped by itself has not
+// recovered yet, so its reason stays until Windows says that it runs.
+func (s Status) withoutAnswer(state, exit uint32) Status {
+	if state == windows.SERVICE_START_PENDING && s.Condition == conditionStopped && s.StopExit != 0 {
+		return s
+	}
+	s.Condition, s.StopExit = serviceCondition(state), 0
+	if state == windows.SERVICE_STOPPED {
+		s.StopExit = exit
+	}
+	return s
+}
 
-// serviceState asks Windows, and returns 0 if Windows gives no answer.
-func serviceState(name string) uint32 {
+// serviceState asks Windows for the state and the exit code that the service
+// gave itself. It returns 0 if Windows gives no answer.
+func serviceState(name string) (state, exit uint32) {
 	m, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
 	if err != nil {
-		return 0
+		return 0, 0
 	}
 	defer windows.CloseServiceHandle(m)
 	s, err := windows.OpenService(m, windows.StringToUTF16Ptr(name), windows.SERVICE_QUERY_STATUS)
 	if err != nil {
-		return 0
+		return 0, 0
 	}
 	defer windows.CloseServiceHandle(s)
 	var status windows.SERVICE_STATUS
 	if windows.QueryServiceStatus(s, &status) != nil {
-		return 0
+		return 0, 0
 	}
-	return status.CurrentState
+	if status.Win32ExitCode == uint32(windows.ERROR_SERVICE_SPECIFIC_ERROR) {
+		exit = status.ServiceSpecificExitCode
+	}
+	return status.CurrentState, exit
 }
 
 // serviceCondition says that the service runs or is stopped only when Windows

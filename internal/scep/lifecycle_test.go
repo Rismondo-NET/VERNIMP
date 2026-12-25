@@ -396,6 +396,43 @@ func TestRegistrationAuthorityRenewal(t *testing.T) {
 	}
 }
 
+// The list of a former CA certificate is signed until the registration
+// authority that it signed ends, also after its renewal and without any device.
+func TestRegistrationAuthorityKeepsTheRevocationList(t *testing.T) {
+	t.Parallel()
+	w := newWorldAt(t, 800, store.EnvLab, func(p *issuingca.Policy) { p.CAValidityDays = 3000 })
+	p, _ := w.profile("No device", AuthStatic, nil)
+	w.clk.Advance(340 * 24 * time.Hour)
+	w.ok(w.s.Sweep(w.ctx))
+	renewed := w.caCerts(p)[0]
+	policy, err := w.s.ca.Policy(w.ctx, w.ca)
+	w.ok(err)
+	key, err := w.s.ca.PrepareCAKey(policy.KeyPolicy)
+	w.ok(err)
+	w.ok(w.s.ca.DB.Tx(w.ctx, func(tx *sql.Tx) error {
+		_, err := w.s.ca.Renew(w.ctx, tx, w.ca, issuingca.Renewal{ExpectedGeneration: 1}, key, func() error { return nil })
+		return err
+	}))
+	number := func() int {
+		w.t.Helper()
+		w.ok(w.s.ca.RefreshCRLs(w.ctx))
+		return w.count("SELECT crl_number FROM issuing_ca_generations WHERE id=?", w.ca+"-g1")
+	}
+	first := number()
+	w.clk.Set(renewed.NotAfter.Add(-time.Hour))
+	last := number()
+	if last <= first {
+		t.Fatal("the list ended while the certificate was valid")
+	}
+	w.clk.Set(renewed.NotAfter.Add(6 * 24 * time.Hour))
+	if number() != last {
+		t.Fatal("the list goes on although every certificate has ended")
+	}
+	if served := w.count("SELECT count(*) FROM issuing_ca_generations WHERE id=? AND active=0 AND serve_until_ms>?", w.ca+"-g1", store.Ms(w.clk.Now())); served != 1 {
+		t.Fatal("the last list is not served until it ends")
+	}
+}
+
 func TestDeleteOnlyUnusedProfiles(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t, store.EnvLab, nil)

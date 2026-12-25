@@ -604,8 +604,13 @@ func (e *Engine) PauseHost(ctx context.Context, host string, until time.Time, re
 
 // PausedUntil returns the end of a host's pause, or the zero time.
 func (e *Engine) PausedUntil(ctx context.Context, host string) (time.Time, error) {
+	return e.PausedUntilIn(ctx, e.DB.SQL(), host)
+}
+
+// PausedUntilIn is PausedUntil inside a transaction of the caller.
+func (e *Engine) PausedUntilIn(ctx context.Context, q store.Querier, host string) (time.Time, error) {
 	var ms int64
-	err := e.DB.SQL().QueryRowContext(ctx, `SELECT until_ms FROM host_pauses WHERE host=?`, host).Scan(&ms)
+	err := q.QueryRowContext(ctx, `SELECT until_ms FROM host_pauses WHERE host=?`, host).Scan(&ms)
 	if errors.Is(err, sql.ErrNoRows) {
 		return time.Time{}, nil
 	}
@@ -1008,6 +1013,7 @@ func (e *Engine) run(ctx context.Context, job Job) error {
 		ctx = context.WithValue(ctx, requesterKey{}, actor)
 	}
 	for seq, step := range h.Steps(job) {
+		ctx := remote.TrackCredentials(ctx)
 		rec, err := e.step(ctx, job, seq, step.Name)
 		if err != nil {
 			return err

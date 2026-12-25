@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
@@ -72,6 +73,8 @@ type BindOutcome struct {
 	Failed, Lost bool
 	// Current: the bind belongs to the job, operator attempt and step asked about.
 	Current bool
+	// StepAttempt is the attempt of that step which asked for it, if Current.
+	StepAttempt int
 	// Job is the job that gave the host this bind.
 	Job string
 	FailureReason
@@ -115,6 +118,10 @@ func (c *Channel) LastBind(ctx context.Context, connectionID string, binding Bin
 		prefix := fmt.Sprintf("%s/%d/%s/", jobID, attempt, step)
 		out.Job, _, _ = strings.Cut(key, "/")
 		out.Current = len(key) >= len(prefix) && key[:len(prefix)] == prefix
+		if out.Current {
+			n, _, _ := strings.Cut(key[len(prefix):], "/")
+			out.StepAttempt, _ = strconv.Atoi(n) // Call writes a number
+		}
 		if out.Failed {
 			if err := json.Unmarshal([]byte(result), &out.FailureReason); err != nil {
 				return out, ErrUnavailable
@@ -123,6 +130,54 @@ func (c *Channel) LastBind(ctx context.Context, connectionID string, binding Bin
 		return out, nil
 	}
 	return out, rows.Err()
+}
+
+// RefusedAfterWrite is the reason of the last answer of the host about a binding
+// in this operator attempt and step, if it was a refusal and the job has sent a
+// change of the binding before. It is zero otherwise.
+func (c *Channel) RefusedAfterWrite(ctx context.Context, binding Binding, jobID string, attempt int, step string) (FailureReason, error) {
+	var why FailureReason
+	selector, prefix := bindingKey(binding.AgentSelection()), fmt.Sprintf("%s/%d/%s/", jobID, attempt, step)
+	rows, err := c.DB.SQL().QueryContext(ctx, `SELECT call_key,state,reported_status,operation,result FROM worker_operations
+		WHERE job_id=? AND lease<>'' AND json_extract(operation,'$.kind') IN (?,?) ORDER BY rowid DESC`, jobID, Bind, ReadBinding)
+	if err != nil {
+		return why, err
+	}
+	defer rows.Close()
+	answered := false
+	for rows.Next() {
+		var key, state, status, raw, result string
+		if err := rows.Scan(&key, &state, &status, &raw, &result); err != nil {
+			return FailureReason{}, err
+		}
+		var o Operation
+		if json.Unmarshal([]byte(raw), &o) != nil || o.Binding == nil {
+			return FailureReason{}, ErrUnavailable
+		}
+		if bindingKey(*o.Binding) != selector {
+			continue
+		}
+		if !answered && state == "reported" {
+			if answered = true; status != "failed" || !strings.HasPrefix(key, prefix) {
+				return FailureReason{}, nil
+			}
+			if json.Unmarshal([]byte(result), &why) != nil {
+				return FailureReason{}, ErrUnavailable
+			}
+		}
+		if answered && o.Kind == Bind {
+			return why, nil
+		}
+	}
+	return FailureReason{}, rows.Err()
+}
+
+// HasWrite reports whether the host has received a write of this kind from the job.
+func (c *Channel) HasWrite(ctx context.Context, jobID, kind string) (bool, error) {
+	var found bool
+	err := c.DB.SQL().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM worker_operations WHERE job_id=?
+		AND lease<>'' AND json_extract(operation,'$.kind')=?)`, jobID, kind).Scan(&found)
+	return found, err
 }
 
 // HasInvalidatedWrite uses the durable lease journal. A delivery may park at

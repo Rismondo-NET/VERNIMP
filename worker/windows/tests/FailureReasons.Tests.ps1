@@ -2,6 +2,7 @@ BeforeAll {
     $base = Split-Path -Parent $PSScriptRoot
     . "$base/Clock.ps1"
     . "$base/State.ps1"
+    . "$base/ServiceTargets.ps1"
     . "$base/Agent.ps1"
 }
 

@@ -316,15 +316,19 @@ func (s *scan) mounts(name, config string, mounts []Mount, port int, container *
 				continue
 			}
 			m, info := s.files.readMaterial(file)
-			if m.leaf == nil || m.state != StateRead {
-				continue // CA bundles and keys are not server certificates
+			if m.leaf == nil {
+				continue
 			}
-			u := Use{Config: config, Layout: m.layout, State: m.state, Cert: file, Leaf: m.leaf, CertFile: info, Port: port, Container: shownContainer(name), Origin: container}
+			u := Use{Config: config, Layout: m.layout, Cert: file, Leaf: m.leaf, CertFile: info, Port: port, Container: shownContainer(name), Origin: container}
 			// A key that the container does not see is not its key.
 			if key := strings.TrimSuffix(file, path.Ext(file)) + ".key"; m.layout == LayoutPEM && Mounted(key, mounts) {
 				if file, err := s.files.resolve(key); err == nil && !file.Dir {
 					u.Key, u.KeyFile = key, &file
 				}
+			}
+			m.keyed(u)
+			if u.State = m.state; u.State != StateRead {
+				continue // CA bundles and keys are not server certificates
 			}
 			s.append(u)
 		}

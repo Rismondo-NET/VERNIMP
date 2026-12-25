@@ -413,6 +413,28 @@ func TestTrayLaunchOnlyHidesConsole(t *testing.T) {
 	}
 }
 
+func TestServiceProgramOpensInstalledTray(t *testing.T) {
+	t.Parallel()
+	p := agentPaths{program: filepath.Join(t.TempDir(), "VERNIMP Agent")}
+	if err := os.MkdirAll(p.trayDir(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if cmd := p.trayInstead(p.executable()); cmd == nil || cmd.Start() == nil {
+		t.Fatal("a missing tray must be reported, not replaced by a window that can't send")
+	}
+	if err := os.WriteFile(p.trayExecutable(), []byte("tray"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if cmd := p.trayInstead(strings.ToUpper(p.executable())); cmd == nil || cmd.Path != p.trayExecutable() {
+		t.Fatal("the program of the service must open the installed tray")
+	}
+	for _, own := range []string{p.trayExecutable(), filepath.Join(t.TempDir(), "vernimp-agent.exe")} {
+		if p.trayInstead(own) != nil {
+			t.Fatal("handed over from", own)
+		}
+	}
+}
+
 func TestTrayReloadWaitsForInstalledImage(t *testing.T) {
 	t.Parallel()
 	p := agentPaths{program: t.TempDir()}
@@ -1224,6 +1246,79 @@ func TestUpdateTempCleanupDefersWhileTheInstallLockIsHeld(t *testing.T) {
 	for _, path := range temps {
 		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("the later pass left %s: %v", path, err)
+		}
+	}
+}
+
+// The copies of the setup get the version of the running agent, but never under a
+// scheduled task that may still run from them.
+func TestSetupCopiesFollowTheRunningService(t *testing.T) {
+	t.Parallel()
+	p := agentPaths{state: t.TempDir()}
+	write := func(name, text string) {
+		if err := os.WriteFile(filepath.Join(p.state, name), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(name string) string {
+		raw, err := os.ReadFile(filepath.Join(p.state, name))
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	names := []string{"State.ps1", "Clear-WorkerHold.ps1", "Status-Worker.ps1", "Uninstall-Worker.ps1", "Start-Worker.ps1"}
+	for _, name := range names {
+		write(name, "of the setup")
+	}
+	write("journal.jsonl", "a record")
+
+	if err := refreshSetupCopies(p); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		if read(name) != "of the setup" {
+			t.Errorf("%s was changed while the task may run", name)
+		}
+	}
+
+	write(agentActive, "active\n")
+	// A folder in the way stops the refresh halfway. The next one completes it.
+	blocked := filepath.Join(p.state, "Windows.ps1")
+	if err := os.Mkdir(blocked, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := refreshSetupCopies(p); err == nil {
+		t.Error("a refresh that stopped halfway reported success")
+	}
+	if err := os.Remove(blocked); err != nil {
+		t.Fatal(err)
+	}
+	if err := refreshSetupCopies(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := workerFiles(func(name string, data []byte) error {
+		if name == bridgeEntry {
+			if read(name) != "" {
+				t.Errorf("%s does not belong into the folder of the setup", name)
+			}
+		} else if read(name) != string(data) {
+			t.Errorf("%s is not the one of this agent", name)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if read("Start-Worker.ps1") == "of the setup" || read("journal.jsonl") != "a record" {
+		t.Error("the set is incomplete, or a record was changed")
+	}
+	entries, err := os.ReadDir(p.state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if updateTempName(entry.Name()) {
+			t.Errorf("%s was left", entry.Name())
 		}
 	}
 }

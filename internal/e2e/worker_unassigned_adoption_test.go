@@ -1,6 +1,8 @@
 package e2e_test
 
 import (
+	"database/sql"
+	"errors"
 	"strings"
 	"testing"
 
@@ -224,4 +226,74 @@ func TestReviewedAddressYieldsToAConfiguredNetwork(t *testing.T) {
 	d.URL = s.URL
 	_, status, err = d.Poll(w.ctx)
 	wantWorkerStatus(t, 403, status, err)
+}
+
+// The device addresses decide where a waiting computer belongs, also when they
+// change after it asked and between the dialog and the confirmation.
+func TestAWaitingComputerIsConfirmedWhereItsAddressIsListedNow(t *testing.T) {
+	w := unassignedWorld(t)
+	s := workerServer(t, w)
+	d := newWorkerDouble(t, w, s, "later.lab.test")
+	d.Source = unassignedSource
+	status, err := d.Adopt(w.ctx)
+	wantWorkerStatus(t, 202, status, err)
+	path := "/api/v1/hosts/" + d.ID + "/confirm"
+	in := func(env string) map[string]string {
+		return map[string]string{"fingerprint": d.Fingerprint(), "environment": env}
+	}
+	is := func(when, env string, unassigned bool) {
+		t.Helper()
+		if h := hostView(t, w, d.ID); h["environment"] != env || (h["unassigned"] == true) != unassigned || h["state"] != "pending" {
+			t.Fatalf("%s: %v", when, h)
+		}
+	}
+
+	// Production lists the address: it is shown so and needs an approval.
+	w.cfg.DeviceAllowCIDRs = []string{"127.0.0.2/32", unassignedSource + "/32"}
+	w.restart()
+	workerServer(t, w)
+	admin := w.admin()
+	is("in production", "production", false)
+	w.refusedFor(admin, "POST", path, in("production"), "production")
+
+	// The dialog said production, and then no environment lists the address:
+	// this is a choice again, which the approval for the computer alone does
+	// not allow.
+	w.singleUse(admin, approval.ActionConfirmWorker, [2]string{"worker_host", d.ID})
+	w.cfg.DeviceAllowCIDRs = []string{"127.0.0.2/32"}
+	w.restart()
+	workerServer(t, w)
+	admin = w.admin()
+	is("in no environment", "", true)
+	w.refusedFor(admin, "POST", path, in("production"), "adoption_environment")
+
+	// The dialog let a person choose, and then lab lists the address. The
+	// channel decides in its transaction, whatever was read before it.
+	w.cfg.LabNetworks = append(w.cfg.LabNetworks, unassignedSource+"/32")
+	w.restart()
+	s = workerServer(t, w)
+	admin = w.admin()
+	is("in lab", "lab", false)
+	admin.must(409, "POST", path, in("staging"))
+	workers := w.app.Service.Workers
+	if _, err := workers.Confirm(w.ctx, "admin", d.ID, d.Fingerprint(), "worker", "staging", func(*sql.Tx, workerchan.Host) error {
+		t.Error("a stale choice was offered for admission")
+		return nil
+	}); !errors.Is(err, workerchan.ErrSource) {
+		t.Fatalf("a stale choice in the transaction: %v", err)
+	}
+	is("after the refusals", "lab", false)
+
+	h := admin.must(200, "POST", path, in("lab"))
+	if h["environment"] != "lab" || h["state"] != "active" || h["mode"] != "inspect" || h["unassigned"] == true || str(h["reviewedAddress"]) != "" {
+		t.Fatalf("confirmed where the address is listed: %v", h)
+	}
+	if w.count(`SELECT COUNT(*) FROM worker_hosts WHERE id=? AND environment='lab' AND environment_unassigned=0`, d.ID) != 1 ||
+		w.count(`SELECT COUNT(*) FROM audit_log WHERE action='worker.confirmed' AND object_id=? AND json_extract(detail,'$.environment')='lab'`, d.ID) != 1 {
+		t.Fatal("the environment of the address is not recorded")
+	}
+	d.URL = s.URL
+	refillBootstrap(w)
+	status, err = d.Claim(w.ctx)
+	wantWorkerStatus(t, 200, status, err)
 }

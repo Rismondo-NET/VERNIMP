@@ -888,6 +888,19 @@ func TestNextSaysWhetherItOrdersOrDelivers(t *testing.T) {
 	check("it runs, the order waits", nextView{Kind: "running", About: "delivery"})
 	run(t, s, `UPDATE jobs SET state=CASE id WHEN 'order' THEN 'running' ELSE 'queued' END`)
 	check("the order runs, it waits", nextView{Kind: "running", About: "order"})
+	// A computer that has not made the key yet is no failed attempt.
+	run(t, s, `UPDATE jobs SET state='queued', params='{"key_connection":"0"}' WHERE id='order'`)
+	run(t, s, `INSERT INTO steps(job_id,name,idempotency_key,seq,state,outcome) VALUES('order','key','order/key',0,'waiting','waiting')`)
+	run(t, s, `UPDATE jobs SET next_run_ms=? WHERE id='put'`, store.Ms(later.Add(time.Hour)))
+	check("the computer makes the key", nextView{Kind: "running", About: "order"})
+	if next := certificatesOf(t, s, t.Context(), everybody)["0"].Next; next.WaitsFor == "" {
+		t.Errorf("the computer is not named: %+v", next)
+	}
+	run(t, s, `UPDATE steps SET outcome='retryable' WHERE job_id='order'`)
+	check("asking the computer failed", nextView{Kind: "attempt", At: stamp(later), About: "order"})
+	run(t, s, `DELETE FROM steps WHERE job_id='order'`)
+	run(t, s, `UPDATE jobs SET state='running' WHERE id='order'`)
+	run(t, s, `UPDATE jobs SET next_run_ms=? WHERE id='put'`, store.Ms(soon))
 	// The database gives the work in no order.
 	f, err := s.loadFleet(factCall(t.Context(), everybody, ""))
 	if err != nil {

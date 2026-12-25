@@ -64,6 +64,7 @@ func readEnvironments(ctx context.Context, q store.Querier, certs []store.Certif
 type Forecast struct {
 	environments environments
 	agents       map[string]enrollment
+	computers    keyComputers
 }
 
 // ReadForecast reads it. The scopes it is asked about may name only these
@@ -72,11 +73,14 @@ type Forecast struct {
 // known here and would count as one that is not production.
 func ReadForecast(ctx context.Context, q store.Querier, certs []store.Certificate) (Forecast, error) {
 	var f Forecast
-	cas := map[string]bool{}
-	for _, c := range certs {
-		cas[c.CAProfileID] = true
+	cas, ids := map[string]bool{}, make([]string, len(certs))
+	for i, c := range certs {
+		cas[c.CAProfileID], ids[i] = true, c.ID
 	}
 	var err error
+	if f.computers, err = readKeyComputers(ctx, q, ids); err != nil {
+		return f, err
+	}
 	if f.environments, err = readEnvironments(ctx, q, certs, true); err != nil {
 		return f, err
 	}
@@ -91,6 +95,6 @@ func (f Forecast) Needs(ctx context.Context, q store.Querier, sc Scope) (Scope, 
 	if templateBoundAction(sc.Action) && sc.CAProfile != "" {
 		sc.chosenAgent, sc.agents = f.agents[sc.CAProfile].chosen, f.agents[sc.CAProfile].named
 	}
-	production, err := productionObjects(ctx, q, sc, f.environments.of)
+	production, err := productionObjects(ctx, q, sc, f.computers, f.environments.of)
 	return sc, len(production) > 0, err
 }

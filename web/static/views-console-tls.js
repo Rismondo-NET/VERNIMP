@@ -215,6 +215,7 @@
 
   function restriction(c) {
     if (c.archived) return 'This certificate is archived.';
+    if (c.registrationFor?.length) return 'Devices enroll with it, so its private key goes to no system.';
     if (c.source || c.keyDeliveryRestricted) return 'VERNIMP cannot use this private key for console HTTPS.';
     if (c.paused || c.state === 'paused') return 'This certificate is paused.';
     if (c.state === 'revoked') return 'The certificate has been revoked.';

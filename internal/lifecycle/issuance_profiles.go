@@ -211,7 +211,9 @@ func (a Acting) SetDNSZones(ctx context.Context, id string, expected, requested 
 		if err := s.Environments.CheckDNS(p.Environment, def.LabOnly, zones); err != nil {
 			return fmt.Errorf("%w. Create a separate profile for that environment", err)
 		}
-		credential, err := s.Keys.Get(ctx, tx, p.CredentialSecretID, id, keystore.PurposeDNSCredential)
+		// What is typed decides whether the credential serves the zones. A secret
+		// store is not asked.
+		credential, err := s.Keys.Local(ctx, tx, p.CredentialSecretID, id, keystore.PurposeDNSCredential)
 		if err != nil {
 			return err
 		}

@@ -7,8 +7,8 @@
   const { html, title, put, chip, environment, linkButton, dateTime, button: actionButton, $ } = ui;
   const steps = [
     { id: 'platform', label: 'Backup', heading: 'Make a first backup', href: '#settings/backup', reads: ['health', 'backupStatus'] },
-    { id: 'sources', label: 'Certificate source', heading: 'Where do your certificates come from?', href: '#settings/ca', reads: ['caProfiles', 'caCatalogue', 'dnsProfiles', 'certificates', 'jobs', 'hosts'] },
-    { id: 'dns', label: 'Domain proof', heading: 'How does VERNIMP prove that a name is yours?', href: '#settings/dns', reads: ['dnsProfiles', 'dnsProviders', 'caProfiles', 'certificates', 'jobs'] },
+    { id: 'sources', label: 'Certificate source', heading: 'Where do your certificates come from?', href: '#settings/ca', reads: ['caProfiles', 'caCatalogue', 'dnsProfiles', 'certificates', 'hosts'] },
+    { id: 'dns', label: 'Domain proof', heading: 'How does VERNIMP prove that a name is yours?', href: '#settings/dns', reads: ['dnsProfiles', 'dnsProviders', 'caProfiles', 'certificates'] },
     { id: 'targets', label: 'First delivery', heading: 'Where should the first certificate go?', href: '#secure', reads: ['adapters', 'discoveryScanJobs', 'discoverySources', 'certificates'] },
     { id: 'notifications', label: 'Alerts', heading: 'Who is told when something needs attention?', href: '#settings/notifications', reads: ['notificationChannels', 'notificationKinds', 'notificationRules', 'notificationOutbox', 'certificates', 'teams'] },
     { id: 'signin', label: 'Sign-in', heading: 'Who signs in?', href: '#settings/signin', reads: ['signInConfig', 'ldapConfig', 'tenantLDAPConfig'] },
@@ -35,7 +35,18 @@
   };
 
   const read = (name, params) => api.call(name, { params }).catch(() => null);
-  async function load(state, selection = {}) {
+  /** A certificate as its own page has it, with its order. `unknown`: the server did not say, and what it confirmed last stays. */
+  async function readTest(c, made) {
+    try {
+      const confirmed = await api.call('certificateWithDestinations', { params: { id: c.id } });
+      if (made?.certificate.id === c.id) made.certificate = confirmed; // a newer one may have been made meanwhile
+      return confirmed;
+    } catch (problem) {
+      return problem.status === 404 ? null : { ...c, unknown: true };
+    }
+  }
+  /** `made`: the test certificate that this visit of the guide made, and why its order was refused. */
+  async function load(state, selection = {}, made = null) {
     const active = steps.find((step) => state.step === step.id);
     const reads = active.reads.filter((name) => ui.inTenant() ? !['backupStatus', 'signInConfig', 'ldapConfig'].includes(name) : name !== 'tenantLDAPConfig');
     if (!reads.includes('caProfiles')) reads.push('caProfiles');
@@ -44,9 +55,12 @@
     if (active.id === 'sources' || active.id === 'dns') {
       const locals = values.caProfiles?.caProfiles.filter((profile) => profile.source === 'vernimp') || [];
       values.issuingCAs = new Map(await Promise.all(locals.map(async ({ id }) => [id, await read('issuingCa', { id })])));
+      // The list was read just now, so it may know more than what this visit remembers.
+      const c = made ? { ...made.certificate, ...values.certificates?.certificates.find((listed) => listed.id === made.certificate.id) } : lastWithoutSystem(values);
+      values.testCertificate = c && await readTest(c, made);
     }
     if (active.id === 'targets') values.secure = await V.views.secure.load().catch(() => null);
-    return { state, values, selection, dnsResults: new Map(), testCertificates: new Set() };
+    return { state, values, selection, made, dnsResults: new Map() };
   }
 
   // Whether the current settings already show what a step is for. `met` stays undefined where only a person can
@@ -167,31 +181,57 @@
     )) || [];
     return { caProfiles, dnsProfiles };
   }
-  const testCertificates = (data) => data.values.certificates?.certificates
-    .filter((certificate) => data.testCertificates.has(certificate.id) && nonProduction(certificate))
-    .map((certificate) => ({
-      ...certificate,
-      issuingCa: data.values.caProfiles?.caProfiles.some((ca) => ca.name === certificate.caProfile && ca.source === 'vernimp'),
-    })) || [];
-  function issuanceList(data) {
-    return list(testCertificates(data), '', (certificate) => {
-      const job = data.values.jobs?.jobs.find((j) => j.kind === 'issue' && j.subjectType === 'certificate' && j.subjectId === certificate.id);
-      return html`<p>${certificate.caProfile} · ${certificate.currentVersion ? 'Certificate issued' : job ? `Order ${job.state.replaceAll('_', ' ')}` : 'Not ordered'}</p>
-        <div class="actions">
-          ${!certificate.currentVersion && !certificate.totalBindings && !job && data.values.jobs &&
-            actionButton('Issue test certificate…', { action: 'issue', data: { id: certificate.id } })}
-          ${linkButton('Certificate details', `#certificates/${encodeURIComponent(certificate.id)}`)}
-          ${job && linkButton('Review order', `#jobs/${encodeURIComponent(job.id)}`)}
-        </div>`;
-    });
+  // After a reload nobody knows which certificate the guide made. The newest one of a CA for tests that goes to no
+  // system may be it, so the guide names it as that and orders nothing for it.
+  function lastWithoutSystem(values) {
+    const cas = testProfiles(values).caProfiles;
+    return (values.certificates?.certificates || []).filter((c) => nonProduction(c) && !c.source && !c.totalBindings && !c.registrationFor?.length
+      && !(c.notAfter && Date.parse(c.notAfter) <= ui.clock.now()) && cas.some((p) => p.id === c.caProfileId))
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0];
+  }
+  const ordering = (job) => ['queued', 'running'].includes(job?.state);
+  /** How far it is: its state, what that means, and what a person does about it. `refused`: why the order was not taken. */
+  function progress(c, refused) {
+    const job = c.latestIssueJob, request = c.adcsRequest?.jobId === job?.id && c.adcsRequest;
+    const reason = job && V.causes.sentence(job.cause, job.error);
+    const issue = actionButton('Issue…', { action: 'issue', data: { id: c.id } });
+    if (c.unknown) {
+      const { level, words } = c.currentVersion || job ? progress({ ...c, unknown: false }) : { level: 'grey', words: 'Status unavailable' };
+      // Good news counts only while the server confirms it.
+      return { level: level === 'green' ? 'grey' : level, words, text: html`${!job && !c.currentVersion && refused} Couldn’t check the ${c.currentVersion ? 'certificate' : 'order'}. Trying again.` };
+    }
+    if (c.currentVersion) {
+      const [tone, words] = ui.certificateState(c);
+      return tone === 'error' ? { level: 'red', words, text: 'It was issued, but must not be used. Open it to see why.' }
+        : { level: 'green', words: 'Issued', text: html`Valid until ${ui.date(c.notAfter)}. It stays in VERNIMP until you deliver it.` };
+    }
+    if (job && request?.state === 'pending') return { level: 'waiting', words: 'Waits for approval at the CA', text: 'Somebody who manages the CA has to issue the request there. VERNIMP then fetches the certificate by itself.' };
+    if (ordering(job)) return V.repair.waits(job)
+      ? { level: 'amber', words: 'Not issued yet', text: html`${reason} VERNIMP tries again ${V.parts.moment(job.nextRunAt)}.`, act: V.repair.control(V.repair.order(job), '') }
+      : { level: 'running', words: 'Being issued…', text: 'This can take a few minutes. This line follows by itself.' };
+    if (job?.approvalQuestion) return { level: 'amber', words: 'Waits for approval', text: 'Approve the order on the page of the certificate.' };
+    if (job && job.state !== 'succeeded') {
+      const fix = V.repair.order(job);
+      return { level: 'red', words: 'Not issued', text: reason, act: fix?.label ? V.repair.control(fix, '') : job.state === 'cancelled' ? issue
+        : V.model.canRetryJob(job, null, c.adcsRequest) && c.actions?.retryOrder?.allowed && actionButton('Retry issuing', { action: 'retry-job', data: { job: job.id, kind: job.kind, label: `Order for ${c.name}` } }) };
+    }
+    return { level: refused ? 'red' : 'grey', words: 'Not ordered', text: refused || 'The certificate is defined. Nothing was asked of the CA yet.', act: issue };
+  }
+  const withIssuer = (c, values) => ({ ...c, issuerSource: values.caProfiles?.caProfiles.find((p) => p.id === c.caProfileId)?.source });
+  function issuance({ values, made }) {
+    const c = values.testCertificate;
+    if (!c) return '';
+    const { level, words, text, act } = progress(c, made?.refused);
+    return html`<ul class="plain setup-rows"><li><div>${!made && 'Last certificate without a system: '}<strong class="break">${c.name}</strong> ${environment(c.environment)}</div>
+      <p>${ui.state(level, words)}</p><p class="break">${text}</p>
+      <div class="actions">${made && act}${linkButton('Open certificate', `#certificates/${encodeURIComponent(c.id)}`)}</div></li></ul>`;
   }
   // A test certificate proves the source before anything is delivered.
   function testIssuance(data, first) {
-    const made = testCertificates(data).length > 0;
-    const body = html`${listHost('issuance', issuanceList(data))}
-      ${made && html`<div class="actions setup-recheck">${actionButton('Refresh issuance status', { action: 'setup-refresh' })}</div>`}
-      ${now(editor('test-certificate', 'Define a test certificate'), !made)}`;
-    return first || made ? section('Try it with a test certificate', made ? '' : 'It stays in VERNIMP until you deliver it.', body)
+    const shown = !!data.values.testCertificate;
+    const body = html`<div data-setup-list="issuance" role="status" tabindex="-1">${issuance(data)}</div>
+      ${now(editor('test-certificate', data.made ? 'Make another test certificate' : 'Make a test certificate'), !shown)}`;
+    return first || shown ? section('Try it with a test certificate', shown ? '' : 'It stays in VERNIMP until you deliver it.', body)
       : another('Try it with a test certificate', body);
   }
   function scanList(values, runs = new Map()) {
@@ -274,7 +314,7 @@
     const internal = testProfiles(values).caProfiles.some((p) => p.source !== 'acme');
     return html`${!values.caProfiles && html`<p class="notice">Could not load the certificate authorities.</p>`}
       ${profiles.length > 0 && section('Your sources', '', listHost('sources', sourceList(values)))}
-      ${(internal || testCertificates(data).length > 0) && testIssuance(data, !values.certificates?.certificates.length && profiles.length <= SHOWN)}
+      ${(internal || values.testCertificate) && testIssuance(data, !values.certificates?.certificates.length && profiles.length <= SHOWN)}
       ${needsDNS(values) && signs(values) && !values.dnsProfiles?.dnsProfiles.length && html`<p class="next-step"><strong>Next.</strong> The CA asks for proof that the names are yours.</p>`}
       ${profiles.length ? another('Add another source', pick) : pick}
       ${more(
@@ -532,7 +572,8 @@
       }
       const activeForm = [...layout.querySelectorAll('[data-setup-editor][open] form')].find(shown);
       // A directory still needs its test after saving, so this step is never left by saving.
-      const saves = activeForm && data.state.step !== 'signin';
+      // A test certificate has a result to wait for, so its own button makes it.
+      const saves = activeForm && data.state.step !== 'signin' && !activeForm.closest('[data-setup-editor-host="test-certificate"]');
       nextButton.type = saves ? 'submit' : 'button';
       nextButton.textContent = saves ? 'Save & continue' : activeForm ? 'Continue without it' : label;
       // The form in view has the main button.
@@ -581,11 +622,41 @@
     const certificateHost = $('[data-setup-editor-host="test-certificate"]', layout);
     if (certificateHost) V.views['certificate-new'].bind(root, testProfiles(data.values), {}, {
       host: certificateHost, labelledBy: 'setup-test-certificate-title', test: true, brief: true,
-      onSaved(result, submitter) {
-        data.testCertificates.add(result.id);
-        return onSaved(result, submitter);
+      async onSaved({ id }, _submitter, { name, environment, caProfileId }) {
+        const certificate = { id, name, environment, caProfileId };
+        // The form is the confirmation. If the server asks for an approval, the usual dialog opens.
+        data.made = { certificate };
+        try {
+          await V.views.certificate.order(withIssuer(certificate, data.values));
+        } catch (problem) {
+          if (problem.status === 401) return;
+          data.made.refused = V.forms.explain(problem);
+        }
+        if (layout.isConnected && !V.app.expired) await showTest();
       },
     });
+    const showTest = () => redraw(data.state, { focus: '[data-setup-list="issuance"]' });
+    /** Reads the test certificate again while its order runs, less often after each failure. A dialog is left alone. */
+    async function follow() {
+      const current = () => data.values.testCertificate;
+      let failures = 0;
+      while (current() && (current().unknown || (!current().currentVersion && ordering(current().latestIssueJob)))) {
+        await new Promise((done) => setTimeout(done, 2000 * 2 ** Math.min(failures, 5)));
+        if (!layout.isConnected) return;
+        if (V.app.expired || $('#modal').open) continue;
+        const next = await readTest(current(), data.made);
+        // The form made another one meanwhile. Its order draws the page anew.
+        if (!layout.isConnected || (data.made && data.made.certificate.id !== current().id)) return;
+        if (V.app.expired || $('#modal').open) continue;
+        failures = next?.unknown ? failures + 1 : 0;
+        data.values.testCertificate = next;
+        const line = issuance(data);
+        if (line.text !== shownLine) redrawList('issuance', line);
+        shownLine = line.text;
+      }
+    }
+    let shownLine = issuance(data).text;
+    follow();
     function bindSignIn() {
       const { signInConfig, ldapConfig, tenantLDAPConfig } = data.values;
       if (data.state.step === 'signin' && (signInConfig || tenantLDAPConfig)) V.views['settings-signin'].bind(layout, { ...signInConfig, ldapConfig, tenantLDAPConfig }, {}, { onSaved, brief: true });
@@ -624,9 +695,10 @@
         return {
           ...notificationData(data.values), signInConfig: data.values.signInConfig, ldapConfig: data.values.ldapConfig, tenantLDAPConfig: data.values.tenantLDAPConfig,
           scans: data.values.discoveryScanJobs?.items || [], allowlist: data.values.discoverySources?.scanAllowlist, policy: data.values.discoveryPolicy,
-          testCertificates: testCertificates(data),
+          testCertificates: data.values.testCertificate ? [withIssuer(data.values.testCertificate, data.values)] : [],
         };
       },
+      ordered: () => showTest(),
       tested(id, result) {
         data.dnsResults.set(id, result);
         const output = $(`[data-dns-result="${CSS.escape(id)}"]`, layout);
@@ -640,9 +712,18 @@
     });
     const services = $('#setup-services', layout);
     if (services) bindServiceSearch(services);
+    /** Draws a list again. The focus stays on the same button or link of it. */
+    function redrawList(name, markup) {
+      const host = $(`[data-setup-list="${name}"]`, layout);
+      if (!host) return;
+      const focused = host.contains(document.activeElement) && document.activeElement !== host && document.activeElement;
+      const same = (el) => focused.dataset.action ? el.dataset.action === focused.dataset.action && el.dataset.id === focused.dataset.id : focused.href && el.href === focused.href;
+      put(host, markup);
+      if (focused && (focused.dataset.action || focused.href)) ([...host.querySelectorAll('[data-action], a')].find(same) || (host.hasAttribute('tabindex') ? host : nextButton))?.focus();
+    }
     async function refresh() {
       const version = ++refreshVersion;
-      const { values } = await load(data.state, data.selection);
+      const { values } = await load(data.state, data.selection, data.made);
       if (!layout.isConnected || V.app.expired || version !== refreshVersion) return;
       markAdded(values, data.values);
       if (shape(values) !== shape(data.values)) return redraw(data.state, { focus: '#setup-heading' });
@@ -651,14 +732,7 @@
         ['signin', (values) => signIn(values, data.selection)], ['sources', sourceList],
         ['scans', (values) => scanList(values, scanRuns)], ['notifications', notificationsList],
       ]) {
-        const host = $(`[data-setup-list="${name}"]`, layout);
-        if (!host) continue;
-        const focusedButton = host.contains(document.activeElement) && document.activeElement.matches('button') ? document.activeElement.dataset : null;
-        put(host, render(values));
-        if (focusedButton?.action) {
-          const replacement = [...host.querySelectorAll('[data-action]')].find((button) => button.dataset.action === focusedButton.action && button.dataset.id === focusedButton.id);
-          (replacement || nextButton)?.focus();
-        }
+        redrawList(name, render(values));
       }
       bindSignIn();
       if (data.state.step === 'signin') openBranch();
@@ -670,11 +744,10 @@
       error.focus();
     }
     async function redraw(state, { focus = '#setup-heading', success = '', conflict = '' } = {}) {
-      const next = await load(state, data.selection);
+      const next = await load(state, data.selection, data.made);
       if (!layout.isConnected || V.app.expired) return;
       markAdded(next.values, data.values);
       next.dnsResults = data.dnsResults;
-      next.testCertificates = data.testCertificates;
       V.current.data = next;
       put(root, page(next));
       bind(root, next);
@@ -739,7 +812,6 @@
     };
   }
 
-  V.actions.register('setup-refresh', (el) => V.actions.context(el)?.reload());
   V.actions.register('setup-backup', (el) => V.actions.context(el)?.backup(el));
 
   V.views['settings-setup'] = {
@@ -747,7 +819,8 @@
     section: 'settings',
     parent: ['settings/ca', 'Settings'],
     form: true,
-    load: async () => available() ? load(await api.call('setupGuide')) : null,
+    // A step retried on this page reads the page again. It is still the same visit.
+    load: async () => available() ? load(await api.call('setupGuide'), {}, V.current.name === 'settings-setup' ? V.current.data?.made : null) : null,
     render: (data) => data ? page(data)
       : title('Setup guide', api.isSample() ? 'Open the live console to run the setup guide.' : 'Only administrators can run the setup guide.'),
     bind,

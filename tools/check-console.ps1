@@ -33,7 +33,7 @@ try {
         $env:TEMP = $env:TMP = $buildDir.FullName
         $env:VERNIMP_TEST_SERVER = Join-Path $buildDir.FullName 'vernimp-devserver.exe'
         Invoke-ConsolePhase 'shared devserver build' {
-            go -C $root build -o $env:VERNIMP_TEST_SERVER ./cmd/vernimp-devserver
+            go -C $root build -trimpath -o $env:VERNIMP_TEST_SERVER ./cmd/vernimp-devserver
             if ($LASTEXITCODE -ne 0) { throw 'Could not build the console test server.' }
         }
     }

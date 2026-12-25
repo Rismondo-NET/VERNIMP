@@ -344,7 +344,7 @@ func (d linuxDelivery) serviceReport(ctx context.Context) (*workerchan.LinuxServ
 					}
 				}
 			}
-			if u.Leaf != nil && !u.Leaf.IsCA && x.Certificate != "" {
+			if u.Leaf != nil && u.State == linuxservices.StateRead && x.Certificate != "" {
 				x.Fingerprint = linuxFingerprint(u.Leaf)
 				leaves = append(leaves, linuxServiceLeaf{u.Leaf, x.Certificate})
 			}
@@ -528,10 +528,14 @@ func linuxServicesCommand(ctx context.Context, d linuxDelivery, args []string, o
 	if *asJSON {
 		return linuxPrintJSON(out, report)
 	}
-	return linuxPrintServices(out, report)
+	return linuxPrintServicesWithScope(out, report, d.files.scope, d.units)
 }
 
 func linuxPrintServices(out io.Writer, report *workerchan.LinuxServices) error {
+	return linuxPrintServicesWithScope(out, report, linuxScope{}, nil)
+}
+
+func linuxPrintServicesWithScope(out io.Writer, report *workerchan.LinuxServices, scope linuxScope, units map[string]linuxUnit) error {
 	var b strings.Builder
 	if len(report.Services) == 0 {
 		b.WriteString("No known service or service configuration was found.\n")
@@ -584,13 +588,23 @@ func linuxPrintServices(out io.Writer, report *workerchan.LinuxServices) error {
 			for _, blocker := range u.Blockers {
 				switch blocker {
 				case "path_not_allowed":
-					for _, command := range linuxPathCommands(u) {
+					for _, command := range linuxPathCommandsForScope(u, scope) {
 						if !granted[command] {
 							granted[command] = true
 							fmt.Fprintf(&b, "    To allow   sudo %s\n", command)
 						}
 					}
 				case "unit_not_allowed", linuxservices.BlockContainerGrant:
+					unitName := u.Unit
+					if unitName == "" && u.Container == "" {
+						unitName = s.Unit
+					}
+					if blocker == "unit_not_allowed" && unitName != "" {
+						if _, exists := units[unitName]; exists {
+							fmt.Fprintf(&b, "    %s is already allowed for another use. Run sudo vernimp-agent status, then add --replace if you want to replace it.\n", unitName)
+							continue
+						}
+					}
 					command := "vernimp-agent allow --service " + s.ID + " --unit " + s.Unit
 					if u.Container != "" {
 						command = linuxContainerCommand(u.Unit)
@@ -633,7 +647,11 @@ func linuxContainerCommand(unit string) string {
 	return "vernimp-agent allow --quadlet " + unit
 }
 
-func linuxPathCommands(u workerchan.LinuxServiceUse) (commands []string) {
+func linuxPathCommands(u workerchan.LinuxServiceUse) []string {
+	return linuxPathCommandsForScope(u, linuxScope{})
+}
+
+func linuxPathCommandsForScope(u workerchan.LinuxServiceUse, scope linuxScope) (commands []string) {
 	type owners struct{ uids, gids []int }
 	dirs := map[string]owners{}
 	var order []string
@@ -642,6 +660,9 @@ func linuxPathCommands(u workerchan.LinuxServiceUse) (commands []string) {
 		file *workerchan.LinuxFileOwner
 	}{{u.Certificate, u.CertFile}, {u.Key, u.KeyFile}, {u.Chain, nil}} {
 		if f.name == "" || !linuxbinding.Path(f.name) {
+			continue
+		}
+		if _, allowed := scope.rule(f.name); allowed {
 			continue
 		}
 		dir := path.Dir(f.name)
@@ -770,7 +791,10 @@ type linuxServiceOptions struct {
 	id, unit, profile, action string
 }
 
-func (o linuxServiceOptions) grant(ctx context.Context, show func(context.Context, []string) ([]byte, error)) (string, linuxUnit, error) {
+func (o linuxServiceOptions) grant(ctx context.Context, show func(context.Context, []string) ([]byte, error), installed func([]string) bool) (string, linuxUnit, error) {
+	if installed == nil {
+		installed = linuxInstalled
+	}
 	row := linuxservices.Lookup(o.id)
 	name := o.unit
 	if row != nil && row.Refusal("") == "" && name == "" {
@@ -779,7 +803,7 @@ func (o linuxServiceOptions) grant(ctx context.Context, show func(context.Contex
 			return "", linuxUnit{}, err
 		}
 	}
-	unit, err := linuxServiceGrant(row, name, o.profile, o.action, linuxInstalled)
+	unit, err := linuxServiceGrant(row, name, o.profile, o.action, installed)
 	return name, unit, err
 }
 

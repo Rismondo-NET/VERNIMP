@@ -96,6 +96,8 @@ type Server struct {
 	Limits     Limits
 	Enrollment http.Handler // RFC 8555 listener on the console TLS port
 	SCEP       *scep.Server // RFC 8894 on the same port, and RFC 7030 on the EST listener
+	// CAFiles answers the public /pki/ files of the issuing CAs.
+	CAFiles func(*http.Request) *http.Response
 	// InternalCA is the installation's own CA, when it has one: its certificate
 	// is public (GET /api/v1/internal-ca) and its fingerprint is in the health
 	// answer. Nothing of its key is reachable through this interface.
@@ -375,6 +377,8 @@ func (s *Server) routes() []route {
 		{post, "/api/v1/issuing-cas", false, authz.Manage, s.createIssuingRoot, scopeTenant, viaSession},
 		{post, "/api/v1/issuing-cas/subordinate", false, authz.Manage, s.createIssuingSubordinate, scopeTenant, viaSession},
 		{get, "/api/v1/issuing-cas/{id}", false, authz.Read, s.issuingCA, scopeTenant, viaSession},
+		{get, "/api/v1/issuing-cas/{id}/draft", false, authz.Manage, s.reviewIssuingDraft, scopeTenant, viaSession},
+		{del, "/api/v1/issuing-cas/{id}/draft", false, authz.Manage, s.discardIssuingDraft, scopeTenant, viaSession},
 		{get, "/api/v1/issuing-cas/{id}/change-plan", false, authz.Read, s.caChangePlan, scopeTenant, viaSession},
 		{get, "/api/v1/issuing-cas/{id}/csr", false, authz.Read, s.issuingCACSR, scopeTenant, viaSession},
 		{get, "/api/v1/issuing-cas/{id}/publications/{file}", false, authz.Read, s.downloadIssuingPublication, scopeTenant, viaSession},
@@ -477,6 +481,12 @@ func (s *Server) routes() []route {
 		{put, "/api/v1/consumers/{id}/name", false, authz.Manage, s.renameConsumer, scopeTenant, viaSession},
 		{get, "/api/v1/consumers/{id}/delivery-window", false, authz.Manage, s.previewDeliveryWindow, scopeTenant, viaSession},
 		{put, "/api/v1/consumers/{id}/delivery-window", false, authz.Manage, s.setDeliveryWindow, scopeTenant, viaSession},
+		{get, "/api/v1/secret-stores", false, authz.Manage, s.listSecretStores, scopeTenant, viaSession},
+		{post, "/api/v1/secret-stores", false, authz.Manage, s.createSecretStore, scopeTenant, viaSession},
+		{put, "/api/v1/secret-stores/{id}", false, authz.Manage, s.changeSecretStore, scopeTenant, viaSession},
+		{del, "/api/v1/secret-stores/{id}", false, authz.Manage, s.deleteSecretStore, scopeTenant, viaSession},
+		{post, "/api/v1/secret-stores/{id}/test", false, authz.Manage, s.testSecretStore, scopeTenant, viaSession},
+		{post, "/api/v1/secret-stores/{id}/reauth", false, authz.Manage, s.reauthSecretStore, scopeTenant, viaSession},
 		{get, "/api/v1/blackouts", false, authz.Read, s.listBlackouts, scopeTenant, viaSession},
 		{post, "/api/v1/blackouts", false, authz.Manage, s.createBlackout, scopeTenant, viaSession},
 		{post, "/api/v1/blackouts/preview", false, authz.Manage, s.previewBlackout, scopeTenant, viaSession},
@@ -651,6 +661,10 @@ func (s *Server) consoleHandler() http.Handler {
 		// Never expose a child listener or an unbound platform service.
 		if s.CellID != "" || (s.Auth != nil && s.Auth.PlatformOnly() && s.SessionCell == nil) {
 			http.NotFound(w, r)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/pki/") && s.CAFiles != nil {
+			s.serveCAFiles(w, r)
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/acme/") && (s.SessionCell != nil || s.Enrollment != nil) {

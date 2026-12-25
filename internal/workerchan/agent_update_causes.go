@@ -35,7 +35,7 @@ const (
 )
 
 var updateCauseSentences = map[string]string{
-	updateLeaseExpired:                "The agent did not request the executable before its download lease expired.",
+	updateLeaseExpired:                "The agent did not fetch the update in time. On Windows an unfinished certificate import or service change can hold it back. An unfinished service change is shown by this command, run there as administrator: " + cause.HostScript("Status-Worker"),
 	updateDownloadRefused:             "The server refused the download, could not provide the expected executable before the lease ended, or the connection ended before the whole file was sent.",
 	updateRetryWaiting:                "The server is waiting before retrying the software update.",
 	updateSlotWaiting:                 "Waiting for a production update slot.",
@@ -50,6 +50,9 @@ var updateCauseSentences = map[string]string{
 	updateReleaseHalted:               "A production computer rolled back this agent release. An administrator can clear the halt under Settings, Agent updates, after reviewing the rollback.",
 	updateRolledBack:                  "The agent reported restoring its previous executable after the trial.",
 	updateOutcomeUnknown:              "The server has not received a trial outcome from the agent. Check the computer before requesting another update.",
+	updateWaiting:                     "The agent gets this update when it next asks for work and nothing else comes first.",
+	updateNoSupport:                   "This agent has not reported that it can be updated from the console, so the update waits. Run the current setup on the computer first.",
+	updateSetupOpen:                   "The first LDAPS setup on this computer may be unfinished, and the agent fetches no update until it is over. Finish it with its job under Jobs. If that job can no longer run, an administrator of the computer closes the record there, and then you check the LDAPS setup again. The command for an elevated console there: " + cause.HostScript("Clear-WorkerHold", "-LdapsSetup"),
 	updateReleaseChanged:              "The server's installed agent release has a different version or SHA-256 from the one reviewed for this update. Reload the page of the computer and give a new approval for the installed release.",
 	updatePublisherProofMissing:       "The agent requires a publisher signature, but the server's installed release has none. Install a signed release on the server, then request the update again.",
 	"agent_update_cancelled_legacy":   "The update was cancelled before this server recorded cancellation reasons.",

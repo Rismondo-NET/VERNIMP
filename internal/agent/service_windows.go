@@ -66,7 +66,7 @@ func serviceControl(c clock.Clock, run func(context.Context, chan<- struct{}) er
 			}
 		case err := <-done:
 			if err != nil && ctx.Err() == nil {
-				return true, 1
+				return true, stopExit(err)
 			}
 			return false, 0
 		case change := <-controls:
@@ -94,7 +94,7 @@ func requireSystem() error {
 	return nil
 }
 
-func (s windowsService) run(ctx context.Context, ready chan<- struct{}) error {
+func (s windowsService) run(ctx context.Context, ready chan<- struct{}) (err error) {
 	if err := requireSystem(); err != nil {
 		return err
 	}
@@ -106,24 +106,28 @@ func (s windowsService) run(ctx context.Context, ready chan<- struct{}) error {
 	if err := startState(paths, checkState, openMigrationLock, func(code string) {
 		_ = appendTaskOutcome(paths.state, s.clock.Now(), "service_start", code)
 	}); err != nil {
-		return err
+		return serviceStop{stopFolder, "state_refused"} // Nothing is written into a folder that is not trusted.
 	}
+	defer func() {
+		if err != nil && ctx.Err() == nil {
+			_ = recordStop(paths.state, s.clock.Now(), err)
+		}
+	}()
 	// Discard an interrupted history save before waiting for activation.
 	store := newHistoryStore(paths, func(code string) {
 		_ = appendTaskOutcome(paths.state, s.clock.Now(), "request_history", code)
 	})
 	if err := prepareCode(paths); err != nil {
-		return err
+		return serviceStop{stopFiles, "agent_code_failed"}
 	}
 	worker, err := startBridge(paths.code())
 	if err != nil {
-		_ = appendTaskOutcome(paths.state, s.clock.Now(), "service_start", bridgeStartFailure(err))
-		return err
+		return serviceStop{stopScripts, bridgeStartFailure(err)}
 	}
 	defer worker.close()
 	initial, err := worker.exchange(Request{Action: "init"}, 30*time.Second)
-	if err != nil || initial.Failure != "" || initial.Hostname == "" || initial.Server == "" {
-		return errors.New("VERNIMP could not open worker identity or journal")
+	if err := initialStop(initial, err); err != nil {
+		return err
 	}
 	loop := newServiceLoop(s.clock, worker.exchange, s.version, initial)
 	allowTray := allowRequestClient(paths.trayExecutable())
@@ -137,6 +141,9 @@ func (s windowsService) run(ctx context.Context, ready chan<- struct{}) error {
 	work := func(runCtx context.Context) error {
 		if err := waitForActivation(runCtx, s.clock, paths.active()); err != nil {
 			return err
+		}
+		if err := refreshSetupCopies(paths); err != nil {
+			_ = appendTaskOutcome(paths.state, s.clock.Now(), "service_start", "setup_scripts_refresh_failed")
 		}
 		entryCtx, stopEntry := context.WithCancel(runCtx)
 		entryDone := make(chan struct{})
@@ -159,6 +166,20 @@ func (s windowsService) run(ctx context.Context, ready chan<- struct{}) error {
 	return withStatusPublisher(ctx, s.clock, startStatusPipe, status, func(statusCtx context.Context) error {
 		return withRequestPublisher(statusCtx, s.clock, startRequestPipe, allowCode, loop.RequestCode, work)
 	})
+}
+
+// initialStop is why the service can't work with the first answer of its
+// operation process, or nil.
+func initialStop(initial Reply, err error) error {
+	switch {
+	case err != nil:
+		return serviceStop{stopScripts, "worker_bridge_reply_unknown"}
+	case initial.Failure != "":
+		return workerStop(initial.Failure)
+	case initial.Hostname == "" || initial.Server == "":
+		return serviceStop{stopRecords, "identity_incomplete"}
+	}
+	return nil
 }
 
 // newServiceLoop is the loop of a backend that can change to the root of the

@@ -250,6 +250,25 @@ func TestPublicOnlyRefusesInternalAnswersEvenForAnAllowedName(t *testing.T) {
 	}
 }
 
+// A client on a dual-stack socket has a mapped address. A person knows it as IPv4.
+func TestARefusalShowsAnIPv4AddressAsIPv4(t *testing.T) {
+	within, reviewed := AddressList{Prefixes: []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16")}}, netip.MustParseAddr("::ffff:172.20.5.9")
+	other := AddressList{Prefixes: []netip.Prefix{netip.MustParsePrefix("172.20.5.0/24")}}
+	for name, err := range map[string]error{
+		"outside the device networks": Policy{Within: &within}.Check("app01.example.test", netip.MustParseAddr("::ffff:192.0.2.1")),
+		"link-local":                  Policy{}.Check("app01.example.test", netip.MustParseAddr("::ffff:169.254.1.1")),
+		"public for a lab object":     Policy{PrivateOnly: true}.Check("app01.example.test", netip.MustParseAddr("::ffff:93.184.216.34")),
+		"reviewed but claimed":        Policy{Within: &within}.CheckReviewed("app01.example.test", reviewed, reviewed, &other),
+	} {
+		if err == nil || strings.Contains(err.Error(), "::ffff:") || !strings.Contains(err.Error(), "(1") && !strings.Contains(err.Error(), "(93.") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if err := (Policy{Within: &within}).Check("app01.example.test", netip.MustParseAddr("2001:db8::1")); err == nil || !strings.Contains(err.Error(), "(2001:db8::1)") {
+		t.Errorf("an IPv6 address: %v", err)
+	}
+}
+
 // Finding 2: the environment's address list binds loopback too, and a name
 // entry is exact.
 func TestWithinBindsEveryAddress(t *testing.T) {

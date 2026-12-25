@@ -18,7 +18,7 @@ const shared = () => process.env.VERNIMP_CHECK_SERVER || (process.env.VERNIMP_LO
 export async function buildDevServer({ root, go, outDir }) {
   mkdirSync(outDir, { recursive: true });
   const exe = join(outDir, name);
-  const build = spawn(go, ['build', '-o', exe, './cmd/vernimp-devserver'], { cwd: root, stdio: 'inherit' });
+  const build = spawn(go, ['build', '-trimpath', '-o', exe, './cmd/vernimp-devserver'], { cwd: root, stdio: 'inherit' });
   const code = await new Promise((done) => build.on('exit', done));
   if (code !== 0) throw new Error('go build of the development server failed');
   return exe;

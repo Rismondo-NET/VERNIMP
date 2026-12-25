@@ -67,6 +67,9 @@ func (a Acting) RecoverADCSRequest(ctx context.Context, jobID string, in ADCSRec
 		if err := h.Recover(ctx, tx, job, a.who.ID, requestID); err != nil {
 			return "", err
 		}
+		if err := takeReissuePlace(ctx, tx, job); err != nil {
+			return "", err
+		}
 		return a.s.admitRetry(ctx, tx, job, scope, a.who.ID)
 	})
 	if errors.Is(err, adcs.ErrDeviceOnce) || errors.Is(err, adcs.ErrOtherOrder) {

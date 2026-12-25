@@ -38,6 +38,7 @@ func TestSplitACMECustody(t *testing.T) {
 		{name: "valid public csr", keyless: true},
 		{name: "foreign issuer"},
 		{name: "foreign csr", keyless: true, lost: true},
+		{name: "keys made on a computer", keyless: true},
 		{name: "names", mutate: `UPDATE certificates SET names='["other.example.test"]'`},
 		{name: "abandoned order", mutate: `UPDATE acme_orders SET state='abandoned'`},
 		{name: "no account url", mutate: `UPDATE ca_profiles SET account_url=''`},
@@ -55,7 +56,15 @@ func TestSplitACMECustody(t *testing.T) {
 			db, err := store.OpenExisting(ctx, s.cfg.Database)
 			splitCheck(t, err)
 			syntheticACMEInventory(t, ctx, db, keys, s.clk.Now().Truncate(time.Second), tc.keyless,
-				tc.name == "foreign issuer", tc.name == "foreign csr")
+				tc.name == "foreign issuer", tc.name == "foreign csr" || tc.name == "keys made on a computer")
+			if tc.name == "keys made on a computer" {
+				// The stored request is the one of the newest order only.
+				var cert string
+				splitCheck(t, db.SQL().QueryRowContext(ctx, `SELECT id FROM certificates WHERE name='Sample'`).Scan(&cert))
+				computer := store.ConnectionProfile{ID: store.NewID("conn"), Name: "web01", Adapter: "agent", Environment: store.EnvProduction, Created: s.clk.Now()}
+				splitCheck(t, store.CreateConnectionProfile(ctx, db.SQL(), computer))
+				splitCheck(t, store.SetCertificateLocalKey(ctx, db.SQL(), cert, computer.ID, s.clk.Now()))
+			}
 			if tc.mutate != "" {
 				_, err = db.SQL().ExecContext(ctx, tc.mutate)
 				splitCheck(t, err)

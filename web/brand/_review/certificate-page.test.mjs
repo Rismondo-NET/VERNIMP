@@ -98,6 +98,8 @@ for (const [what, retry, more, page] of [
   assert.match(pageOf(page('dns_provider_authentication_failed', { credentialReplaced: true, dnsProfileId: 'd' })).primary[0].words, /^(Continue|Retry) (order|delivery)…?$/);
 });
 
+const atCA = { status: { level: 'amber', code: 'ca_decides' }, trouble: undefined, next: { kind: 'ca_decides', at: at(0.2) } };
+
 const CASES = {
   'paused': [certificate({ paused: true, status: { level: 'grey', code: 'paused' }, next: { kind: 'paused', at: null } }), 'Renewal is paused. The certificate ends on 21 Feb 2027.', 'pause-certificate'],
   'on no system': [certificate({ ...SPARE, status: { level: 'grey', code: 'unused' } }), 'It is valid until 21 Feb 2027, but on no system.', '#secure?certificate=c1'],
@@ -105,7 +107,8 @@ const CASES = {
   'manual, CSR ready': [manual(), 'The renewal waits for your CA.', 'manual-csr-upload'],
   'manual, CSR cancelled': [manual({ status: { level: 'green', code: 'ok' }, trouble: undefined }, { pending: null, renewalCSRCancelled: true }), 'Load balancer serves the right certificate, until 21 Feb 2027.', 'manual-csr-generate'],
   'AD CS, result unknown': [adcs('parked', 'adcs_request_unknown', { canRecover: true }), 'The renewal fails. The certificate ends on 21 Feb 2027.', 'adcs-read-back'],
-  'AD CS, waits for its administrator': [adcs('pending', '', { requestId: 4711 }, { status: { level: 'running', code: 'running' }, trouble: undefined, next: { kind: 'attempt', at: at(0.2) }, issueJob: order({ state: 'queued', nextRunAt: at(0.2) }) }), 'The renewal waits for the administrator of the CA.', null],
+  'AD CS, waits for its administrator': [adcs('pending', '', { requestId: 4711 }, { ...atCA, issueJob: order({ state: 'queued', nextRunAt: at(0.2) }) }), 'The renewal waits for the administrator of the CA.', null],
+  'AD CS, waits longer than a day': [adcs('pending', 'adcs_request_pending', { requestId: 4711 }, { ...atCA, next: { kind: 'ca_decides', at: null } }), 'The renewal waits for the administrator of the CA.', 'retry-job'],
   'AD CS, denied': [adcs('denied', 'adcs_request_denied', { requestId: 4711 }), 'The renewal fails. The certificate ends on 21 Feb 2027.', 'reissue-deliver'],
   'AD CS, request of a device': [clientHeld('scep', { adcsRequest: { jobId: 'j9', device: true, state: 'unknown', closeCase: 'outcome_unknown', canRecover: true } }), 'It is valid until 21 Feb 2027.', 'adcs-read-back'],
   'chain incomplete': [certificate({ status: { level: 'amber', code: 'not_accepted' }, trouble: { kind: 'not_accepted', code: 'incomplete' }, places: [place({ chainResult: 'incomplete', nameMatch: true })] }), 'Clients can refuse the certificate on Load balancer.', 'redeploy'],
@@ -125,6 +128,12 @@ test('what is folded away does not contradict the head', () => {
   assert.match(words, /Unattended renewal paused/);
   assert.doesNotMatch(words, /renews by itself/);
   assert.doesNotMatch(pageOf(CASES['AD CS, result unknown'][0]).words, /AD CS request panel/);
+});
+
+test('an order that waits at the CA says who acts and what comes next', () => {
+  const waits = pageOf(CASES['AD CS, waits for its administrator'][0]);
+  assert.match(waits.next, /The administrator of the CA has to approve request 4711\. VERNIMP asks again/);
+  assert.match(pageOf(CASES['AD CS, waits longer than a day'][0]).next, /Once it is approved, retry the order to get the certificate\./);
 });
 
 // ---- the list ---------------------------------------------------------------------------------
@@ -148,18 +157,17 @@ test('a row says what is wrong and what helps', () => {
   const words = Object.fromEntries(listOf(ALL).rows.map((cells) => [byName.get(cells[0].split(' ')[0]).seed, `${cells[2]} > ${cells[4]}`]));
   assert.deepEqual(words, {
     paused: 'Paused > Does not renew', 'on no system': 'On no system > Renews 22 Jan 2027', 'needs an approval': 'Waits for approval > Approve by 1 Jan 2027', 'manual, CSR ready': 'Waits for the CA > Upload signed certificate…',
-    'manual, CSR cancelled': 'Right certificate > Renew by hand', 'AD CS, result unknown': 'Cannot renew > Enter CA request ID…', 'AD CS, waits for its administrator': words['AD CS, waits for its administrator'], 'AD CS, denied': 'Cannot renew > Renew now…',
+    'manual, CSR cancelled': 'Right certificate > Renew by hand', 'AD CS, result unknown': 'Cannot renew > Enter CA request ID…', 'AD CS, waits for its administrator': 'Waits for approval at the CA > Ask the CA to approve it', 'AD CS, waits longer than a day': 'Waits for approval at the CA > Ask the CA to approve it', 'AD CS, denied': 'Cannot renew > Renew now…',
     'AD CS, request of a device': 'Valid > Its device renews it', 'chain incomplete': 'Clients can refuse it > Deliver again…', 'own root unknown': 'Clients can refuse it > Open the CA settings', 'leaked key in use': 'Key leaked > Renew now…',
     'ended tablet': 'Ended > Not renewed by its device', 'revoked tablet': 'Revoked > Needs a new request', healthy: 'Right certificate > Renews 22 Jan 2027', soon: 'Right certificate > Renews 26 Dec 2026',
     'ACME client, ended': 'Ended > Not renewed by its ACME client', 'signed CSR, ended': 'Ended > Not renewed by its requester', 'EST device': 'Valid > Its device renews it', ended: 'Ended > Renew now…', 'not issued': 'Not issued > Approve renewal…', 'leaked key replaced': 'Leaked key still valid > Revoke the old version…',
   });
-  assert.match(words['AD CS, waits for its administrator'], /^In progress > Tries again today/);
 });
 
 test('each filter shows the rows that belong to it', () => {
   const show = (state) => listOf(ALL, { state }).rows.map((cells) => byName.get(cells[0].split(' ')[0]).seed).sort();
   const want = {
-    open: ['AD CS, denied', 'AD CS, result unknown', 'chain incomplete', 'ended', 'leaked key in use', 'leaked key replaced', 'manual, CSR cancelled', 'manual, CSR ready', 'needs an approval', 'not issued', 'own root unknown'],
+    open: ['AD CS, denied', 'AD CS, result unknown', 'AD CS, waits for its administrator', 'AD CS, waits longer than a day', 'chain incomplete', 'ended', 'leaked key in use', 'leaked key replaced', 'manual, CSR cancelled', 'manual, CSR ready', 'needs an approval', 'not issued', 'own root unknown'],
     soon: ['healthy', 'on no system', 'soon'], unused: ['not issued', 'on no system'], paused: ['paused'],
     ended: ['ACME client, ended', 'ended', 'ended tablet', 'signed CSR, ended'],
   };
@@ -185,7 +193,7 @@ test('a step that the reader may not take is no link', () => {
 test('what needs a person comes first, and what its client let end comes last', () => {
   const order_ = listOf(ALL).rows.map((cells) => byName.get(cells[0].split(' ')[0]));
   const level = (c) => (c.status.level === 'red' ? 0 : c.status.level === 'amber' ? 1 : 2);
-  assert.deepEqual(order_.map(level).filter((x) => x < 2), order_.slice(0, 10).map(level).filter((x) => x < 2).sort(), 'red before amber');
+  assert.deepEqual(order_.map(level).filter((x) => x < 2), order_.map(level).filter((x) => x < 2).sort(), 'red before amber');
   assert.deepEqual(order_.slice(-3).map((c) => c.seed).sort(), ['ACME client, ended', 'ended tablet', 'signed CSR, ended']);
 });
 
@@ -219,6 +227,17 @@ test('a date is said once, and a team member hears of the systems of their own t
   assert.match(member, /on no system of your teams/);
   assert.doesNotMatch(member, /on no system(?! of your teams)|Choose where it is used/);
   assert.match(pageOf(certificate(SPARE)).words, /Choose where it is used/);
+});
+
+test('a certificate whose key a computer made says where it is, and offers no key and no other system', () => {
+  const c = certificate({ keyDeliveryRestricted: true, keyComputer: { id: 'con1', name: 'web01.example.test' } });
+  const page = pageOf(c);
+  assert.match(page.words, /Made on web01\.example\.test\. VERNIMP does not have it\./);
+  assert.match(page.words, /Public certificate…/);
+  assert.doesNotMatch(page.words, /Delivery bundle…/);
+  assert.ok(has(page, '#secure/system/con1?certificate=c1'), 'another place on the same computer');
+  assert.equal(page.controls.some((x) => x.href?.startsWith('#secure?')), false);
+  assert.match(pageOf({ ...c, keyComputer: { id: '', name: '' } }).words, /Made on the computer that uses it\./, 'a team that may not see the system');
 });
 
 test('an empty list says how to begin', () => {
@@ -518,6 +537,24 @@ test('both controls that renew obey the same answer of the server, and ask again
   assert.deepEqual(confirmed, ['Renewal started.', 'Renewal started.']);
 });
 
+test('renewing says which computer makes the new private key, and the approval names it', async () => {
+  const console_ = consoleOf(), keyComputer = { id: 'con1', name: 'web01.example.test' };
+  const dialogOf = async (c) => {
+    console_.api.call = async () => c;
+    console_.approvals.need = async () => ({ production: true, reissue: { mode: 'after_reissue', targets: [{ consumerName: 'web01', bindingIds: ['b1'] }] } });
+    const spec = await console_.certificateActions.reissueSpec(c);
+    return [spec, plain(spec.body), plain(spec.alternative.body)];
+  };
+  const [spec, both, later] = await dialogOf(certificate({ keyComputer }));
+  for (const words of [both, later]) assert.match(words, /web01\.example\.test makes the new private key and never sends it\./);
+  assert.deepEqual(JSON.parse(JSON.stringify(spec.subjects.filter((x) => x.type === 'key_computer'))), [{ type: 'key_computer', ...keyComputer }]);
+  const [, hidden] = await dialogOf(certificate({ keyComputer: { id: '', name: '' } }));
+  assert.match(hidden, /The computer that uses it makes the new private key/, 'a team that may not see the system');
+  const [ours, words] = await dialogOf(certificate());
+  assert.doesNotMatch(words, /private key/);
+  assert.equal(ours.subjects.some((x) => x.type === 'key_computer'), false);
+});
+
 test('a link to one environment stays true when the list has only another', () => {
   const only = Array.from({ length: 3 }, () => listed(certificate()));
   const { rows, text } = listOf(only, { environment: 'staging' });
@@ -545,6 +582,21 @@ test('a paused certificate that a person orders by hand does not promise to rene
   const p = pageOf(manual({ paused: true, trouble: undefined, status: { level: 'grey', code: 'paused' }, next: { kind: 'paused', at: null } }, { pending: null }));
   assert.match(p.next, /VERNIMP prepares the next CSR once you resume\. Your CA signs it, and you upload the certificate\./);
   assert.doesNotMatch(p.words, /renews and delivers it again/);
+});
+
+test('a system that serves the version delivered last is not said to be changed by somebody while another order runs', () => {
+  const versions = [version(3, 0, 90), version(2, -30, 60)];
+  const c = (more, deliveriesHeld) => certificate({ currentVersion: 3, versions, trouble: { kind: 'old_served', code: 'old_served', title: 'x' }, status: { level: 'amber', code: 'not_right' },
+    next: { kind: 'running', about: 'order', at: null }, issueJob: { id: 'j1', kind: 'issue', state: 'running', createdAt: at(0) }, places: [place({ seen: 'old', currentVersion: 3, ...more })],
+    rows: [row({ binding: { versions }, consumer: { deliveriesHeld } })] });
+  assert.match(pageOf(c({ installedVersion: 3 })).next, /Somebody changed it on the system/);
+  for (const held of [undefined, { until: at(5), blackout: { name: 'Year end' } }]) {
+    for (const installedVersion of [2, 0]) {
+      const waits = pageOf(c({ installedVersion }, held));
+      assert.doesNotMatch(waits.words, /Somebody changed it|Deliver the right one/);
+      assert.match(waits.next, /The order is being processed/);
+    }
+  }
 });
 
 test('several places open in their own rows, and one button looks at all of them', () => {

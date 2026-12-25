@@ -7,8 +7,19 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
+// CheckKeyComputer refuses the orders of a certificate whose private keys are
+// made on a computer that its team may not use.
+func CheckKeyComputer(ctx context.Context, q store.Querier, teamID, certificateID string) error {
+	custody, err := store.CertificateKeyCustody(ctx, q, certificateID)
+	if err != nil || custody.ConnectionID == "" {
+		return err
+	}
+	return CheckTeamConnection(ctx, q, teamID, custody.ConnectionID)
+}
+
 // AuthorizeCertificateOrder accounts for the consumers that the scheduler
-// would deliver a newly issued version to.
+// would deliver a newly issued version to, and for the computer that makes the
+// private key of every order.
 func (s Scope) AuthorizeCertificateOrder(ctx context.Context, q store.Querier, action Action, certificateID string) (string, error) {
 	if Allow(s.Global, action) {
 		return "", nil
@@ -16,6 +27,9 @@ func (s Scope) AuthorizeCertificateOrder(ctx context.Context, q store.Querier, a
 	certificate := OwnedResource{Type: "certificate", ID: certificateID}
 	team, err := s.AuthorizeResources(ctx, q, action, certificate)
 	if err != nil {
+		return "", err
+	}
+	if err := CheckKeyComputer(ctx, q, team, certificateID); err != nil {
 		return "", err
 	}
 	bindings, err := store.ListCertificateBindings(ctx, q, certificateID)

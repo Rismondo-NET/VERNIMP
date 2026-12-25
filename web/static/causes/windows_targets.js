@@ -70,6 +70,20 @@
     binding_adfs_node_restricted: "An AD FS server may not be changed through this computer",
     delivery_window_closed: "Nothing new is delivered at this time",
     binding_adfs_node_short_name: "A computer with a short name may be an AD FS server",
+    binding_nps_missing: "Network Policy Server is not installed on this computer",
+    binding_nps_not_running: "Network Policy Server does not run",
+    binding_nps_policy_missing: "Network Policy Server has no such network policy",
+    binding_nps_unsupported: "The agent cannot change this network policy",
+    binding_nps_unreadable: "The configuration of Network Policy Server cannot be read",
+    binding_nps_files: "A temporary export of Network Policy Server could not be deleted",
+    binding_nps_subject: "The subject of the certificate is empty",
+    binding_nps_not_applied: "Network Policy Server did not take the change",
+    binding_nps_stopped: "Network Policy Server did not run after the change",
+    binding_nps_replaced: "Somebody else changed the network policy afterwards",
+    binding_nps_differs: "The configuration of Network Policy Server is not the expected one",
+    binding_nps_changed: "Somebody changed Network Policy Server at the same moment",
+    binding_nps_held: "A change of a network policy is not settled",
+    binding_nps_record_missing: "The record of changes to Network Policy Server is missing on the computer",
     binding_certificate_names: "The certificate lacks a name of the service",
     binding_sstp_unavailable: "The RRAS SSTP configuration is unavailable",
     binding_sstp_selection_uncertain: "RRAS and HTTP.sys report different SSTP selections",
@@ -87,14 +101,14 @@
   // (which domain controller, what NTDS Personal holds, which certificate the role selects, local
   // consent), the next step says what has to change first and no Retry is offered. The delivery can
   // be started again once that is done.
-  const fixed = (text) => ({ retry: false, step: () => ({ text }) });
+  const fixed = (text, commands) => ({ retry: false, step: () => ({ text, commands }) });
   // The names a refusal carries: servers of an AD FS farm, places with a certificate, or services.
   const named = (c) => String(c?.evidence?.hostDetail || '').split('+').filter(Boolean);
   const list = (names) => names.length < 3 ? names.join(' and ') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
   // A name goes into a command only when it cannot mean anything else there.
   const server = (name) => /^[a-z0-9._-]+(?::[0-9]+)?$/i.test(name);
   const service = (name) => /^[\w$.@ -]+$/.test(name);
-  const script = 'Run it in an elevated console, in the folder of the agent.';
+  const { hostScript, HOST_SCRIPT_HINT: script, releaseCommand } = window.Vernimp.causes;
   // Indented by six: internal/cause reads the lines with four as labels.
   const PLACES = {
       host: (ctx, label) => ctx.host?.href && { href: ctx.host.href, label: label || `Open ${ctx.host.hostname}` },
@@ -106,9 +120,10 @@
    * A Windows service that a person has to repair. `say` finishes the sentence "AD FS on fs1.example.test: …",
    * `text` is the repair. `main` names the page where VERNIMP offers it ('binding' is the page's own button).
    * `commands` are the ones for the host. `again` false: a retry of the same delivery can never succeed.
+   * `keep` says how to keep what a person selected on the host, where Check again would change it.
    */
   const tooShort = 'The maintenance window is shorter than 15 minutes, so this change does not fit. Make it longer.';
-  const repair = (say, text, { again = true, main = '', label = '', commands, compare, advice, waits } = {}) => ({
+  const repair = (say, text, { again = true, main = '', label = '', commands, compare, advice, waits, keep } = {}) => ({
       retry: false, again, waits, names: true,
       say: (c) => typeof say === 'function' ? say(named(c), c) : say,
       step: (c, ctx = {}) => {
@@ -117,7 +132,7 @@
         return {
           text: words, advice: advice?.(names),
           after: again && !(waits && ctx.queued) ? window.Vernimp.ui.html`Then check again. VERNIMP reads first and continues the delivery if the cause is gone.${c.evidence?.opensAt
-            ? window.Vernimp.ui.html` It does not check by itself before the ${c.evidence.blackout ? 'blackout period ends' : 'maintenance window opens'}, ${window.Vernimp.ui.when(c.evidence.opensAt)}.` : c.evidence?.windowTooShort && !waits ? ` It does not check by itself. ${tooShort}` : ''}` : '',
+            ? window.Vernimp.ui.html` It does not check by itself before the ${c.evidence.blackout ? 'blackout period ends' : 'maintenance window opens'}, ${window.Vernimp.ui.when(c.evidence.opensAt)}.` : c.evidence?.windowTooShort && !waits ? ` It does not check by itself. ${tooShort}` : ''}` : '', keep: keep?.(c) || '',
           commands: commands?.(names, ctx) || [], compare: compare?.(names), main: main === 'binding', want: '', primary: true,
           ...(PLACES[main] ? { want: 'link', ...PLACES[main](ctx, label) } : {}),
         };
@@ -133,12 +148,19 @@
   }, { ...more, commands: (names) => [
     ...(commands || []),
     ...(names.length && names.every(service) ? [{ title: names.length > 1 ? 'Start the services' : 'Start the service', text: names.map((name) => `Start-Service -Name '${name}'`).join('\n') }] : []),
-    { title: 'Compare the state before and after the change', text: '.\\Status-Worker.ps1', hint: script, folded: true },
-    { title: 'Keep the present state instead', text: '.\\Clear-WorkerHold.ps1 -ServiceChange', hint: `Releases the change without another check. Make sure that every service runs. ${script}`, folded: true },
+    { title: 'Compare the state before and after the change', text: hostScript('Status-Worker'), hint: script, folded: true },
+    releaseCommand('Keep the present state instead', '-ServiceChange', { hint: `Releases the change without another check. Make sure that every service runs. ${script}`, folded: true }),
   ] });
   const remoting = (names) => names.filter(server).map((name) => ({ title: `Check PowerShell remoting to ${name}`, text: `Test-WSMan -ComputerName ${name}` }));
   const certificates = { title: 'Show the certificate places of AD FS', text: 'Get-AdfsSslCertificate' };
   const registrations = { title: 'Show the certificate registrations', text: 'netsh http show sslcert' };
+  const exports = "Get-ChildItem \"$env:SystemRoot\\System32\\config\\systemprofile\" -Directory -Force -Filter 'VERNIMP-Worker-NPS-*'";
+  // Somebody can have selected the former certificate to let people sign in. Check again repeats the delivery.
+  const former = (c) => c.evidence?.restore || c.evidence?.deliveryCode !== undefined ? ''
+    : 'If you selected the former certificate in nps.msc, Check again selects the new one. To keep the former one, choose Roll back. To keep it at the next renewal too, then choose Remove this place… on the page of the system.';
+  const startNPS = () => [{ title: 'Start the service', text: "Start-Service -Name 'IAS'" }];
+  // The import of one policy replaces the configuration of all of them.
+  const policyHeld = (c) => c.evidence?.hostDetail ? `“${c.evidence.hostDetail}”` : 'a network policy';
   const elsewhere = 'Set this certificate with the configuration tool of the service. VERNIMP cannot change it here.';
   /**
    * What the agent read about user sign-in with certificates. AD FS keeps it on certauth and port 443, or on another
@@ -214,9 +236,9 @@
     ['binding_http_sys_app_payload_required', fixed('Nothing was changed. Update the agent on this computer, wait for it to check in, then deliver again.')],
     ['binding_http_sys_app_missing', fixed('Nothing was changed. Compare the place with netsh http show sslcert on the computer. VERNIMP replaces an existing registration and never creates one.')],
     ['binding_http_sys_app_reserved', fixed('Nothing was changed. Use the type of place of the role that owns this registration.')],
-    ['binding_http_sys_app_unsettled', fixed('Nothing further was written. Compare netsh http show sslcert on the computer and repair the port, or run Clear-WorkerHold.ps1 -HttpSysApp there after checking. Then read the place again.')],
-    ['binding_http_sys_extended_changed', fixed('The new certificate is in place. Compare the settings of the registrations on this port with netsh http show sslcert and restore them. Then release the hold on the computer with Clear-WorkerHold.ps1, with -HttpSysApp for an HTTP.sys application.')],
-    ['binding_service_payload_required', repair('the agent is too old for this service', (_n, _c, ctx) => `Nothing was changed. Update the agent to ${ctx.kind === 'adfs' ? '1.1.43' : '1.1.41'} or later and wait until it checks in.`, { main: 'host', label: 'Update the Windows agent' })],
+    ['binding_http_sys_app_unsettled', fixed('Nothing further was written. Compare the registrations on the computer and repair the port. If the port is right as it is, release the change. Then read the place again.', [registrations, releaseCommand('Release the change', '-HttpSysApp')])],
+    ['binding_http_sys_extended_changed', fixed('The new certificate is in place. Compare the settings of the registrations on this port and restore them. Then release the hold on the computer.', [registrations, releaseCommand('Release the hold of an IIS website'), releaseCommand('Release the hold of an HTTP.sys application', '-HttpSysApp', { hint: '' })])],
+    ['binding_service_payload_required', repair('the agent is too old for this service', (_n, _c, ctx) => `Nothing was changed. Update the agent to ${ctx.kind === 'nps' ? '1.1.46' : ctx.kind === 'adfs' ? '1.1.43' : '1.1.41'} or later and wait until it checks in.`, { main: 'host', label: 'Update the Windows agent' })],
     ['binding_service_restored', repair('the service did not run with the new certificate', 'The previous certificate is back and the service runs. Its event log says why it refused the new one. When the delivery continues, the service restarts again.')],
     ['binding_service_down', held('the service does not run', (names) => `${names.length ? '' : 'Start it now. '}Its event log says why it stopped. If it does not start, select the previous certificate first.`)],
     ['binding_service_dependents', held('a service that depends on it did not start again', 'Start the stopped service.')],
@@ -277,11 +299,28 @@
     ['binding_adfs_out_of_time', repair('the farm took too long to change', 'The previous certificate is back on every server. Check why a server answers slowly.')],
     ['binding_adfs_record_missing', repair('the record of its changes is missing', 'A change may have stopped halfway. Restore service-changes-2.jsonl in the state folder of the agent. If you do not have it, compare the certificates on every server, set the one you want, and release the change.', { commands: () => [certificates,
       { title: 'Show the service communications certificate', text: 'Get-AdfsCertificate -CertificateType Service-Communications' },
-      { title: 'Release the change without the record', text: '.\\Clear-WorkerHold.ps1 -ServiceChange', hint: script, folded: true }] })],
+      releaseCommand('Release the change without the record', '-ServiceChange', { folded: true })] })],
     ['binding_adfs_key_access', repair((names) => `the service cannot read the new private key${names.length ? ` on ${list(names)}` : ''}`, 'Give NT SERVICE\\adfssrv read access to the key there.')],
     ['binding_adfs_host_missing', repair('its list of servers does not contain this computer', (_n, c) => `Nothing was changed. Remove this place and add it again with every server of the farm, ${c.evidence?.enrolledHost || 'this one'} included. If this computer joined with a short name, let it join with its complete one first.`, { again: false, main: 'binding' })],
     ['binding_adfs_node_restricted', repair((_n, c) => `${c.evidence?.servers || 'a server of the farm'} may not be changed through this computer`, (_n, c) => `${unchanged(c)} Allow delivery there, on the page of that computer or in the local settings of the agent. If one is a production server, this computer has to join as production too.`, { main: 'hosts' })],
     ['binding_adfs_node_short_name', repair((_n, c) => `a computer that joined with a short name may be ${c.evidence?.servers || 'a server of the farm'}`, (_n, c) => `${unchanged(c)} Let that computer join again with its complete DNS name, so that its settings count. If it no longer exists, remove it.`, { main: 'hosts' })],
+    ['binding_nps_missing', repair('Network Policy Server is not installed here', 'Nothing was changed. Remove this place if the service moved to another computer, and add it there.', { again: false, main: 'binding' })],
+    ['binding_nps_not_running', repair('the service does not run', 'VERNIMP cannot confirm or change the certificate until it runs, and the agent never starts it. Start it. If it does not keep running, read its event log.', { waits: true, commands: startNPS, keep: former })],
+    ['binding_nps_policy_missing', repair('there is no such network policy with an EAP certificate', (_n, _c, ctx) => `Nothing was changed. Somebody renamed or deleted ${ctx.policy ? `“${ctx.policy}”` : 'it'}, or it no longer uses EAP. Give it its former name in nps.msc, or remove this place and add the present policy.`, { waits: true, main: 'binding' })],
+    ['binding_nps_unsupported', repair('the policy has another sign-in method than the agent can change', 'Nothing was changed. The policy needs exactly one certificate for Protected EAP (PEAP), and no other policy may have the same name. Otherwise select the certificate in nps.msc and remove this place.', { waits: true, main: 'binding' })],
+    ['binding_nps_unreadable', repair('Windows did not export or import the configuration', 'Open nps.msc on the computer and check that it shows the policies. Until the agent can read the configuration, it changes no policy here.', { waits: true })],
+    ['binding_nps_files', repair('the temporary export could not be created or deleted', 'The agent makes only folders named VERNIMP-Worker-NPS- and 32 hexadecimal digits, each with only the file configuration.xml. It holds the shared secrets of the RADIUS clients in clear text. A virus scanner can hold it for a moment, or something else is there. Look at anything else before you remove it. Only SYSTEM can read the file. An administrator can list and delete the folder.', { waits: true, commands: () => [
+      { title: 'Show the folders and what is in them, in an elevated console', text: `${exports} | Get-ChildItem -Force` }] })],
+    ['binding_nps_subject', repair('the certificate has no common name', 'Nothing was changed. Clients do not accept a certificate with an empty subject here. Issue it with a common name, then deliver the new version.', { again: false, main: 'certificate' })],
+    ['binding_nps_not_applied', repair('the service did not take the change', 'Its configuration is the one from before. Check the policy in nps.msc.')],
+    ['binding_nps_stopped', repair('the agent selected the certificate, but then the service did not run', 'Nobody can sign in through it while it does not run, and the agent never starts it. If it does not keep running, read its event log.', { waits: true, commands: startNPS, keep: former })],
+    ['binding_nps_replaced', repair('the agent selected the certificate, but then somebody else changed the policy', 'It has another certificate now, or it is gone. Check it in nps.msc and decide which certificate belongs there.', { keep: former })],
+    ['binding_nps_differs', repair('the configuration of Network Policy Server is not the expected one', 'It is neither the one from before the change nor exactly the one that the agent wrote. Somebody edited it during the delivery, or the import changed more than the certificate. Until this is released, the agent changes no policy on this computer. In nps.msc compare the network policies, RADIUS clients and connection request policies with your documentation or a backup, and select the certificate you want in the policy. Then release the change.', { keep: former, commands: () => [releaseCommand('Release the change', '-ServiceChange')] })],
+    ['binding_nps_changed', repair('somebody changed the configuration at the same moment', 'The agent changed nothing. Finish the work in nps.msc first.')],
+    ['binding_nps_held', repair((_n, c) => `the change of ${policyHeld(c)} is not settled`, (_n, c) => `Each import replaces the configuration of all policies, so the agent changes none until then. In nps.msc check ${policyHeld(c)} and select the certificate you want there. Then release the change.`, { commands: () => [
+      { title: 'Show the change and why it is open', text: hostScript('Status-Worker'), hint: script },
+      releaseCommand('Release the change', '-ServiceChange', { hint: '' })] })],
+    ['binding_nps_record_missing', repair('the record of changes to Network Policy Server is missing', 'A change may have stopped halfway. Restore service-changes-3.jsonl in the state folder of the agent. If you do not have it, check in nps.msc that each network policy has the certificate you want, and release the change.', { commands: () => [releaseCommand('Release the change without the record', '-ServiceChange', { folded: true })] })],
     ['delivery_window_closed', repair((_n, c) => c.evidence?.windowTooShort ? 'the maintenance window is too short' : c.evidence?.blackout ? `the blackout period “${c.evidence.blackout}” began before the change` : 'the maintenance window closed before the change', (_n, c) => c.evidence?.windowTooShort ? tooShort : c.evidence?.opensAt
       ? window.Vernimp.ui.html`Nothing was changed. The ${c.evidence.removal ? 'removal' : 'delivery'} continues by itself ${window.Vernimp.ui.when(c.evidence.opensAt)}.${c.evidence.removal ? '' : ` To deliver earlier, ${!c.evidence.started ? 'choose Deliver now' : c.evidence.blackout ? 'end the blackout period' : 'change the maintenance window of the system'}.`}`
       : 'Nothing was changed. The maintenance window cannot be read. Set it again on the system.', { waits: true, main: 'consumer' })],

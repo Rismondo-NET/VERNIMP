@@ -85,8 +85,10 @@ func ListCAReissues(ctx context.Context, q Querier, ended int) ([]CAReissue, err
 
 // CAReissueStanding is how the certificate and the order of an item stand now.
 type CAReissueStanding struct {
-	Name, Environment, CAName string
-	JobState, JobError        string
+	Name, Environment string
+	// CAProfileID and CAName are the CA of the certificate.
+	CAProfileID, CAName string
+	JobState, JobError  string
 	// IssuedVersionID is what the order issued, LatestVersionID the newest version.
 	IssuedVersionID, LatestVersionID string
 }
@@ -94,7 +96,7 @@ type CAReissueStanding struct {
 // CAReissueStandings reads the standing of every item of a replacement by the ID
 // of the item.
 func CAReissueStandings(ctx context.Context, q Querier, id string) (map[string]CAReissueStanding, error) {
-	rows, err := q.QueryContext(ctx, `SELECT i.id,c.name,c.environment,ca.name,COALESCE(j.state,''),COALESCE(j.last_error,''),
+	rows, err := q.QueryContext(ctx, `SELECT i.id,c.name,c.environment,ca.id,ca.name,COALESCE(j.state,''),COALESCE(j.last_error,''),
 		COALESCE((SELECT v.id FROM versions v WHERE v.certificate_id=c.id AND i.job_id IN (v.order_id,(SELECT job_id FROM acme_orders WHERE id=v.order_id)) ORDER BY v.rowid DESC LIMIT 1),''),
 		COALESCE((SELECT v.id FROM versions v WHERE v.certificate_id=c.id ORDER BY v.created_ms DESC,v.rowid DESC LIMIT 1),'')
 		FROM ca_reissue_items i JOIN certificates c ON c.id=i.certificate_id JOIN ca_profiles ca ON ca.id=c.ca_profile_id
@@ -107,7 +109,7 @@ func CAReissueStandings(ctx context.Context, q Querier, id string) (map[string]C
 	for rows.Next() {
 		var item string
 		var s CAReissueStanding
-		if err := rows.Scan(&item, &s.Name, &s.Environment, &s.CAName, &s.JobState, &s.JobError, &s.IssuedVersionID, &s.LatestVersionID); err != nil {
+		if err := rows.Scan(&item, &s.Name, &s.Environment, &s.CAProfileID, &s.CAName, &s.JobState, &s.JobError, &s.IssuedVersionID, &s.LatestVersionID); err != nil {
 			return nil, err
 		}
 		out[item] = s
@@ -162,41 +164,43 @@ func CAReissueCAs(ctx context.Context, q Querier, id string) (map[string]string,
 	return pairsOf[string](ctx, q, `SELECT c.id,c.ca_profile_id FROM ca_reissue_items i JOIN certificates c ON c.id=i.certificate_id WHERE i.reissue_id=?`, id)
 }
 
-// ReissueOrdersByCA counts the orders of all replacements that are open at each CA.
-func ReissueOrdersByCA(ctx context.Context, q Querier) (map[string]int, error) {
-	return pairsOf[int](ctx, q, `SELECT i.ca_profile_id,COUNT(*) FROM ca_reissue_items i JOIN jobs j ON j.id=i.job_id
-		WHERE i.state='ordered' AND j.state IN ('queued','running') GROUP BY 1`)
+// OpenOrders counts the open orders at a CA other than except, whoever asked
+// for them. An order that moves its certificate to another CA counts there from
+// the start, although the certificate changes only with its new version.
+func OpenOrders(ctx context.Context, q Querier, caProfileID, except string) (n int, err error) {
+	err = q.QueryRowContext(ctx, `SELECT COUNT(*) FROM jobs j JOIN certificates c ON c.id=j.subject_id LEFT JOIN ca_reissue_items i ON i.job_id=j.id
+		WHERE j.kind='issue' AND j.state IN ('queued','running') AND j.id<>? AND COALESCE(i.ca_profile_id,json_extract(NULLIF(json_extract(j.params,'$.`+ChangeParam+`'),''),'$.caProfileId'),c.ca_profile_id)=?`, except, caProfileID).Scan(&n)
+	return n, err
 }
 
-// ReissueFailuresByCA counts how many orders of all replacements failed in a
-// row at each CA, in the order in which they ended.
-func ReissueFailuresByCA(ctx context.Context, q Querier) (map[string]int, error) {
-	rows, err := q.QueryContext(ctx, `SELECT i.ca_profile_id,j.state='succeeded' FROM ca_reissue_items i JOIN jobs j ON j.id=i.job_id
-		WHERE i.state='ordered' AND i.forgiven=0 AND j.state NOT IN ('queued','running','cancelled') ORDER BY j.updated_ms,j.rowid`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := map[string]int{}
-	for rows.Next() {
-		var ca string
-		var succeeded bool
-		if err := rows.Scan(&ca, &succeeded); err != nil {
-			return nil, err
-		}
-		if out[ca]++; succeeded {
-			out[ca] = 0
-		}
-	}
-	return out, rows.Err()
+// ReissueFailures counts how many orders of all replacements failed in a row
+// at a CA. A trigger on jobs keeps the count (migration 0152): a success
+// ends the row, but not one of ReissueHoldsAt failures.
+func ReissueFailures(ctx context.Context, q Querier, caProfileID string) (n int, err error) {
+	err = q.QueryRowContext(ctx, `SELECT replace_failures FROM ca_profiles WHERE id=?`, caProfileID).Scan(&n)
+	return n, notFound(err)
 }
+
+// ReissueHoldsAt failures in a row hold the orders of replacements at a CA back
+// until ForgiveReissueFailures. The trigger has the same number.
+const ReissueHoldsAt = 5
 
 // ForgiveReissueFailures lets the count start again at one CA, or at every CA
 // without one.
 func ForgiveReissueFailures(ctx context.Context, tx *sql.Tx, caProfileID string) error {
-	_, err := tx.ExecContext(ctx, `UPDATE ca_reissue_items SET forgiven=1 WHERE state='ordered' AND forgiven=0 AND ?1 IN ('',ca_profile_id)
-		AND job_id IN (SELECT id FROM jobs WHERE state NOT IN ('queued','running'))`, caProfileID)
+	_, err := tx.ExecContext(ctx, `UPDATE ca_profiles SET replace_failures=0 WHERE replace_failures>0 AND ?1 IN ('',id)`, caProfileID)
 	return err
+}
+
+// ReissueOrderCA is the CA that has the order of a replacement, or empty for the
+// job of any other order.
+func ReissueOrderCA(ctx context.Context, q Querier, job string) (string, error) {
+	var ca string
+	err := q.QueryRowContext(ctx, `SELECT ca_profile_id FROM ca_reissue_items WHERE job_id=? AND state='ordered'`, job).Scan(&ca)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return ca, err
 }
 
 func pairsOf[V any](ctx context.Context, q Querier, query string, args ...any) (map[string]V, error) {
@@ -217,24 +221,45 @@ func pairsOf[V any](ctx context.Context, q Querier, query string, args ...any) (
 	return out, rows.Err()
 }
 
-// ConsumersWithoutDelivery are the systems of a certificate that no delivery of
-// this version was started for.
-func ConsumersWithoutDelivery(ctx context.Context, q Querier, certificateID, versionID string) ([]string, error) {
-	rows, err := q.QueryContext(ctx, `SELECT DISTINCT consumer_id FROM bindings b WHERE certificate_id=?
-		AND NOT EXISTS(SELECT 1 FROM deployments d WHERE d.version_id=? AND d.consumer_id=b.consumer_id) ORDER BY 1`, certificateID, versionID)
+// UnstartedDelivery is a system that no delivery of a version was started for.
+type UnstartedDelivery struct {
+	CertificateID, ConsumerID string
+	Places                    int
+	// Held says that a person starts the first delivery to each of these places,
+	// Paused that the certificate is paused.
+	Held, Paused bool
+	// Since is when the version, the last of the places or the last approval of
+	// the certificate came.
+	Since time.Time
+}
+
+// UnstartedDeliveries finds them for the version of each certificate.
+func UnstartedDeliveries(ctx context.Context, q Querier, versions map[string]string) (map[string][]UnstartedDelivery, error) {
+	rows, err := q.QueryContext(ctx, `SELECT b.certificate_id,b.consumer_id,COUNT(*),MIN(b.first_delivery=?),c.paused,MAX(v.created_ms,MAX(b.created_ms),COALESCE(a.at,0))
+		FROM json_each(?) wanted CROSS JOIN bindings b ON b.certificate_id=wanted.key JOIN certificates c ON c.id=b.certificate_id JOIN versions v ON v.id=wanted.value
+		LEFT JOIN (SELECT certificate_id,MAX(created_ms) AS at FROM approvals WHERE state='active' GROUP BY 1) a ON a.certificate_id=c.id
+		WHERE NOT EXISTS(SELECT 1 FROM deployments d WHERE d.certificate_id=b.certificate_id AND d.consumer_id=b.consumer_id AND d.version_id=v.id)
+		GROUP BY 1,2 ORDER BY 1,2`, FirstDeliveryHold, jsonString(versions))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []string
+	out := map[string][]UnstartedDelivery{}
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var d UnstartedDelivery
+		var since int64
+		if err := rows.Scan(&d.CertificateID, &d.ConsumerID, &d.Places, &d.Held, &d.Paused, &since); err != nil {
 			return nil, err
 		}
-		out = append(out, id)
+		d.Since = T(since)
+		out[d.CertificateID] = append(out[d.CertificateID], d)
 	}
 	return out, rows.Err()
+}
+
+// CertificatesOnOrder have an open order.
+func CertificatesOnOrder(ctx context.Context, q Querier) (map[string]bool, error) {
+	return pairsOf[bool](ctx, q, `SELECT DISTINCT subject_id,1 FROM jobs WHERE kind='issue' AND state IN ('queued','running')`)
 }
 
 // WaitsInCAReissue says whether a certificate still waits for its turn in an

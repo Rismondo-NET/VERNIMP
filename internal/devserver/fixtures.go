@@ -3,11 +3,14 @@ package devserver
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -15,17 +18,21 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
 	"github.com/Rismondo-NET/VERNIMP/internal/app"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/backup"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
+	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/acmednsdouble"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/pebbletest"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/rfc2136double"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/workerdouble"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
+	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
+	"github.com/Rismondo-NET/VERNIMP/internal/workerchan/linuxbinding"
 )
 
 type dnsFixtures struct {
@@ -75,7 +82,7 @@ func (s *Server) seedDNS(ctx context.Context) error {
 		secret := vault.NewSecret(body)
 		clear(body)
 		defer secret.Zero()
-		_, err = actor.CreateDNSProfile(ctx, lifecycle.DNSProfileInput{Name: name, Provider: provider, Zones: []string{"example.test"}, AllowLoopback: true, Credential: secret})
+		_, err = actor.CreateDNSProfile(ctx, lifecycle.DNSProfileInput{Name: name, Provider: provider, Zones: []string{"example.test"}, AllowLoopback: true, Credential: lifecycle.Typed(secret)})
 		return err
 	}
 	if err := makeProfile("Lab RFC 2136", "rfc2136", map[string]string{"server": d.update.Addr, "key_name": d.update.KeyName, "algorithm": d.update.Algorithm, "secret": d.update.Secret}); err != nil {
@@ -203,6 +210,59 @@ func (s *Server) reportHost(ctx context.Context) error {
 		return fmt.Errorf("worker poll answered %d: %v", status, err)
 	}
 	return nil
+}
+
+// workAsLinux is one contact of that computer after somebody confirmed it, as a Linux agent with one nginx. allowed says whether an administrator
+// ran the commands there that open the certificate and the service to VERNIMP. harbor also reports Harbor reading files under the recursive grant.
+// A waiting operation is done as well.
+func (s *Server) workAsLinux(ctx context.Context, allowed, harbor bool) error {
+	d := s.asking
+	if d == nil {
+		return errors.New("no computer asked to join")
+	}
+	if d.Linux == nil {
+		if status, err := d.Claim(ctx); err != nil || status != http.StatusOK {
+			return fmt.Errorf("worker claim answered %d: %v", status, err)
+		}
+		// What it serves today signed itself, as after a new installation.
+		now := s.clk.Now()
+		leaf := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: d.Name}, DNSNames: []string{d.Name}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(20 * 24 * time.Hour)}
+		der, err := x509.CreateCertificate(rand.Reader, leaf, leaf, d.Key.Public(), d.Key)
+		if err != nil {
+			return err
+		}
+		if leaf, err = x509.ParseCertificate(der); err != nil {
+			return err
+		}
+		cert := tls.Certificate{Certificate: [][]byte{der}, PrivateKey: d.Key, Leaf: leaf}
+		d.CertificateDetails = true
+		d.Seed(adapters.Binding{}, cert)
+		d.LinuxServices = &workerchan.LinuxServices{Status: "read", Services: []workerchan.LinuxService{{
+			ID: "nginx", Label: "nginx", Unit: "nginx.service", State: "running", Action: "reload", ConfigTest: true, Check: "tls", Port: 443,
+			Uses: []workerchan.LinuxServiceUse{{Config: "/etc/nginx/nginx.conf", Line: 12, Layout: "separate", State: "read", Kind: "nginx",
+				Certificate: "/etc/nginx/tls/fullchain.pem", Key: "/etc/nginx/tls/key.pem", Fingerprint: pki.Fingerprint(cert.Leaf), Names: []string{d.Name}, Port: 443,
+				CertFile: &workerchan.LinuxFileOwner{Mode: "0644"}, KeyFile: &workerchan.LinuxFileOwner{Mode: "0600"}}},
+		}}}
+	}
+	use := &d.LinuxServices.Services[0].Uses[0]
+	d.Linux, use.Blockers = &linuxbinding.HostScope{Arch: "amd64", Paths: []string{}, Units: []string{}}, []string{"path_not_allowed", "unit_not_allowed"}
+	if allowed {
+		d.Linux.Paths, d.Linux.Units, use.Blockers = []string{"/etc/nginx/tls"}, []string{"nginx.service"}, nil
+	}
+	d.LinuxServices.Services = d.LinuxServices.Services[:1]
+	if harbor {
+		blockers := []string{"container"}
+		if !allowed {
+			blockers = append(blockers, "path_not_allowed")
+		}
+		d.LinuxServices.Services = append(d.LinuxServices.Services, workerchan.LinuxService{
+			ID: "harbor", Label: "Harbor", State: "absent",
+			Uses: []workerchan.LinuxServiceUse{{Config: "/opt/harbor/harbor.yml", Line: 20, Layout: "separate", State: "read",
+				Certificate: "/etc/nginx/tls/harbor/hub.crt", Key: "/etc/nginx/tls/harbor/hub.key", Fingerprint: use.Fingerprint, Names: []string{d.Name}, Port: 443,
+				CertFile: &workerchan.LinuxFileOwner{Mode: "0644"}, KeyFile: &workerchan.LinuxFileOwner{GID: 10000, Mode: "0640"}, Blockers: blockers}},
+		})
+	}
+	return d.Once(ctx)
 }
 
 func (s *Server) markSilent(ctx context.Context, id string) error {

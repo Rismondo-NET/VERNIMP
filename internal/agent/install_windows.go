@@ -233,6 +233,9 @@ func waitService(c clock.Clock, s *mgr.Service, desired svc.State, budget time.D
 			return err
 		}
 		if desired == svc.Running && status.State == svc.Stopped {
+			if reason, ok := stopReasonOf(status.ServiceSpecificExitCode); ok {
+				return fmt.Errorf("VERNIMPAgent stopped during startup because %s. %s (service exit %d)", reason.cause, reason.step, status.ServiceSpecificExitCode)
+			}
 			return fmt.Errorf("VERNIMPAgent stopped during startup (service exit %d)", status.ServiceSpecificExitCode)
 		}
 		if c.Sleep(ctx, 250*time.Millisecond) != nil {

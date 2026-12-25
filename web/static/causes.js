@@ -56,6 +56,7 @@
   /** The service of a binding on a Windows host, by the name an administrator knows; '' for any other binding. */
   function serviceName(kind, params) {
     if (!WORKER_KINDS[kind] || kind === 'iis') return '';
+    if (params?.policy) return `Network policy “${params.policy}”`;
     if (kind === 'http_sys_app' || !params?.instance) return WORKER_KINDS[kind];
     return `${WORKER_KINDS[kind]} ${params.instance}`;
   }
@@ -116,7 +117,7 @@
   };
   /** Whether the host said that it holds the place: further IIS writes there are refused until released on the host. */
   const holds = (cause) => cause?.evidence?.held === true || cause?.evidence?.hostReason === 'binding_iis_write_held';
-  const WORKER_KINDS = { iis: 'IIS', rdgw: 'Remote Desktop Gateway', rdp_listener: 'Remote Desktop listener', http_sys_app: 'HTTP.sys application', sql_server: 'SQL Server', reporting_services: 'Report server', wmsvc: 'IIS Management Service', adfs: 'AD FS', wap: 'Web Application Proxy' };
+  const WORKER_KINDS = { iis: 'IIS', rdgw: 'Remote Desktop Gateway', rdp_listener: 'Remote Desktop listener', http_sys_app: 'HTTP.sys application', sql_server: 'SQL Server', reporting_services: 'Report server', wmsvc: 'IIS Management Service', adfs: 'AD FS', wap: 'Web Application Proxy', nps: 'Network Policy Server' };
   /** The server's name for a place on a worker host (kind?name=value&…), as words; any other name as it is. */
   const placeWords = (key) => {
     const [kind, query] = String(key).split('?');
@@ -276,12 +277,23 @@
         <div><dt>Expires</dt><dd>${p.expires ? V.ui.dateTime(p.expires).split(',')[0] : 'Not read'}</dd></div>
       </dl></li>`)}</ul>`;
 
+  /**
+   * The complete command for one of the agent's scripts for administrators, as cause.HostScript builds it on the
+   * server. The agent service keeps the scripts of its own version in this folder.
+   */
+  const hostScript = (name, option = '') => `powershell -ExecutionPolicy Bypass -File "C:\\ProgramData\\VERNIMP-Worker\\agent-code\\${name}.ps1"${option && ` ${option}`}`;
+  const HOST_SCRIPT_HINT = 'Run it on the computer in an elevated console.';
+  /** Said once below the commands: an agent before this folder existed, and the scheduled task that never has it. */
+  const missingScript = (key) => html`<details class="snippet" ${key && html`data-detail="command-${key}-missing"`}><summary>If the file is missing</summary><p class="hint">The agent there is older. ${V.ui.may('manage') ? html`Download the setup with <a href="#hosts?show=downloads">Install an agent…</a>` : 'Ask an administrator for the current VERNIMP setup'}, run it on the computer and choose <strong>Update agent</strong>. That works while a change is held. An update from the console may not. If the agent runs as a scheduled task, leave out <code>agent-code\\</code> in the path instead.</p></details>`;
+  /** The command that releases what the agent holds, as an item for commands(). */
+  const releaseCommand = (title, option = '', more = {}) => ({ title, text: hostScript('Clear-WorkerHold', option), hint: HOST_SCRIPT_HINT, ...more });
+
   /** Commands for the host, each copied with one click. A folded one is for a case that the person decides. */
   function commands(items, key) {
     const line = (item) => html`<div class="host-command"><pre class="update-command">${item.text}</pre><button type="button" data-action="copy-snippet">Copy<span class="visually-hidden"> ${item.title}</span></button></div>`;
     return items?.length > 0 && html`<div class="cause-commands">${items.map((item, i) => item.folded
       ? html`<details class="snippet" ${key && html`data-detail="command-${key}-${i}"`}><summary>${item.title}</summary>${item.hint && html`<p class="hint">${item.hint}</p>`}${line(item)}</details>`
-      : html`<div><p class="cause-command-title">${item.title}</p>${line(item)}</div>`)}</div>`;
+      : html`<div><p class="cause-command-title">${item.title}</p>${item.hint && html`<p class="hint">${item.hint}</p>`}${line(item)}</div>`)}${items.some((item) => item.text.includes('\\agent-code\\')) && missingScript(key)}</div>`;
   }
 
   // ---- the block -------------------------------------------------------------------------------
@@ -373,7 +385,7 @@
         ${ctx.extra}
         ${!named && details(system, ctx.key)}
         ${(next?.text || button) && html`<div class="cause-step">${next?.text && html`<p><strong>${waits ? 'Waiting.' : 'Next step.'}</strong> ${ctx.repair || next.text}</p>`}
-          ${waits && waitLine(ctx)}${compared(next.compare)}${next.advice && html`<p><strong>${next.advice.title}</strong> ${next.advice.text}</p><p>${next.advice.open}</p>`}${commands(next.commands, ctx.key)}${next.after && again && html`<p>${next.after}</p>`}${(button || again) && html`<div class="actions">${button}${again}</div>`}</div>`}
+          ${waits && waitLine(ctx)}${compared(next.compare)}${next.advice && html`<p><strong>${next.advice.title}</strong> ${next.advice.text}</p><p>${next.advice.open}</p>`}${commands(next.commands, ctx.key)}${next.after && again && html`<p>${next.after}</p>`}${next.keep && again && html`<p>${next.keep}</p>`}${(button || again) && html`<div class="actions">${button}${again}</div>`}</div>`}
         ${named && details(system, ctx.key)}
       </div>
     </div>`;
@@ -469,5 +481,5 @@
     return { text, want: 'link', href: (dns ? '#settings/dns' : '#settings/ca') + (id ? '?profile=' + encodeURIComponent(id) : ''), label: 'Open ' + profile };
   }
 
-  V.causes = { register, plain, serverSummary, approvalDueSentence, identityExplainer, CODES, ICONS, block, nextOf, stepButton, sentence, tone, known, of, facts, icon, wants, repairFirst, repairedOutside, earlier, retryable, retryRestriction, waitsForCredential, serviceName, holds, placeWords, profileStep };
+  V.causes = { register, plain, commands, hostScript, HOST_SCRIPT_HINT, releaseCommand, serverSummary, approvalDueSentence, identityExplainer, CODES, ICONS, block, nextOf, stepButton, sentence, tone, known, of, facts, icon, wants, repairFirst, repairedOutside, earlier, retryable, retryRestriction, waitsForCredential, serviceName, holds, placeWords, profileStep };
 })();

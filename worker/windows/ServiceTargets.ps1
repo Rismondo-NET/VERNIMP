@@ -1,8 +1,8 @@
 # Services that keep their own certificate selection, and that can need a restart to use a new one.
 #
-# All of them share one sequence. The record of a change (service-changes.jsonl, for AD FS
-# service-changes-2.jsonl) holds the exact state
-# of the service before and after it, as facts of the form "place=value":
+# All of them share one sequence. The record of a change (service-changes.jsonl, or the file of
+# $script:WorkerLaterRecords) holds the exact state of the service before and after it, as facts of the
+# form "place=value":
 #
 #   service_intent    the change is recorded: both states, settings of its HTTP.sys registrations that
 #                     must stay, new read rights, services to restart, and the stamp (service_selected)
@@ -634,6 +634,306 @@ function Assert-WorkerFederationNames($State, $Certificate, $Certificates) {
         if (!$name.StartsWith('enterpriseregistration.') -or (Test-WorkerNameCovered $before $name)) { throw 'binding_certificate_names' }
     }
 }
+# Network Policy Server. A place is one network policy, and its certificate is 20 bytes in the middle of the
+# EAP configuration of its profile. Windows has no command for them: netsh nps set np replaces the whole
+# profile without a message. So the agent exports the configuration, changes these bytes in the text and
+# imports it. The export has every shared secret in clear text. It is a file only while a command or the agent
+# reads it, in a folder that only SYSTEM can read. Its text is kept in a table and never handed over as a
+# string, which a log could show. The service takes the new certificate by itself within seconds. It is never
+# restarted: the Remote Desktop Gateway depends on it and would stop too.
+$script:WorkerNpsFile = 'configuration.xml'
+function Get-WorkerNpsParent { return [IO.Path]::Combine([Environment]::SystemDirectory, 'config\systemprofile') }
+function Remove-WorkerNpsFiles {
+    # Every folder that an agent made for an export, also one that a cut-off agent left. Only the file that
+    # the agent itself names is deleted, and the folder only if it is empty then. Whatever else is there
+    # stays, and so does a link: binding_nps_files says so. A virus scanner can hold a file for a moment.
+    $left = $false; $parent = Get-WorkerNpsParent
+    if (![IO.Directory]::Exists($parent)) { return }
+    foreach ($folder in [IO.Directory]::GetDirectories($parent, 'VERNIMP-Worker-NPS-*')) {
+        if ([IO.Path]::GetFileName($folder) -cnotmatch '\AVERNIMP-Worker-NPS-[0-9a-f]{32}\z') { continue }
+        for ($i = 0; [IO.Directory]::Exists($folder); $i++) {
+            try {
+                if ([IO.File]::GetAttributes($folder) -band [IO.FileAttributes]::ReparsePoint) { $left = $true; break }
+                [IO.File]::Delete([IO.Path]::Combine($folder, $script:WorkerNpsFile))
+                if ([IO.Directory]::GetFileSystemEntries($folder).Length) { $left = $true; break }
+                [IO.Directory]::Delete($folder)
+                continue
+            } catch { }
+            if ($i -ge 5) { $left = $true; break }
+            & (New-WorkerClock).Wait 1
+        }
+    }
+    if ($left) { throw 'binding_nps_files' }
+}
+function Clear-WorkerNpsFiles([string] $Directory, $Clock) {
+    # At every start, before the agent reads its identity or its journal: nothing that is wrong with those
+    # keeps the shared secrets on the disk.
+    try { Remove-WorkerNpsFiles } catch { try { Write-WorkerLog @{ Directory = $Directory; Clock = $Clock } 'binding_nps_files' } catch { } }
+}
+function New-WorkerNpsFolder {
+    # Windows creates the folder with these rights at once, under a name that nobody can know before. An
+    # administrator can remove it, not read the files. Nothing is written before all of that is read back.
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try { $own = $identity.User } finally { $identity.Dispose() }
+    $acl = [Security.AccessControl.DirectorySecurity]::new()
+    $acl.SetAccessRuleProtection($true, $false)
+    $acl.SetOwner($own)
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($own, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'), 'ListDirectory, ReadAttributes, ReadPermissions, Delete, DeleteSubdirectoriesAndFiles, Synchronize', 'None', 'None', 'Allow'))
+    $folder = [IO.DirectoryInfo]::new([IO.Path]::Combine((Get-WorkerNpsParent), 'VERNIMP-Worker-NPS-' + [Guid]::NewGuid().ToString('N')))
+    if ($folder.Exists) { throw 'operation_failed' }
+    if ($PSVersionTable.PSEdition -eq 'Desktop') { $folder.Create($acl) } else { [void][IO.FileSystemAclExtensions]::Create($folder, $acl) }
+    Assert-WorkerNpsFolder $folder.FullName $acl
+    return $folder.FullName
+}
+function Assert-WorkerNpsFolder([string] $Folder, $Wanted) {
+    # An empty folder of its own, with this owner and these rights and no others.
+    $sid = [Security.Principal.SecurityIdentifier]
+    $rules = { param($acl) @($acl.GetAccessRules($true, $true, $sid) | ForEach-Object { '{0} {1} {2} {3} {4} {5}' -f $_.IdentityReference.Value, [int]$_.FileSystemRights, $_.AccessControlType, $_.InheritanceFlags, $_.PropagationFlags, $_.IsInherited } | Sort-Object -CaseSensitive) -join "`n" }
+    $now = Get-Acl -LiteralPath $Folder -ErrorAction Stop
+    if (([IO.File]::GetAttributes($Folder) -band [IO.FileAttributes]::ReparsePoint) -or [IO.Directory]::GetFileSystemEntries($Folder).Length -or
+        !$now.AreAccessRulesProtected -or $now.GetOwner($sid).Value -cne $Wanted.GetOwner($sid).Value -or (& $rules $now) -cne (& $rules $Wanted)) { throw 'operation_failed' }
+}
+function Invoke-WorkerNpsCommand([ValidateSet('Export-NpsConfiguration','Import-NpsConfiguration')] [string] $Name, [string] $Path) {
+    $null = & (Get-WorkerSystemCommand 'NPS' $Name) -Path $Path -ErrorAction Stop -WarningAction SilentlyContinue
+}
+function Use-WorkerNpsFile([scriptblock] $Work) {
+    # The only place where the configuration is a file. It is gone afterwards, however the work ended.
+    Remove-WorkerNpsFiles
+    try {
+        try { $folder = New-WorkerNpsFolder } catch { throw 'binding_nps_files' }
+        try { & $Work ([IO.Path]::Combine($folder, $script:WorkerNpsFile)) } catch { throw 'binding_nps_unreadable' }
+    } finally { Remove-WorkerNpsFiles }
+}
+function Export-WorkerNpsConfiguration {
+    $read = @{}
+    Use-WorkerNpsFile {
+        param([string] $Path)
+        Invoke-WorkerNpsCommand 'Export-NpsConfiguration' $Path
+        if ([IO.FileInfo]::new($Path).Length -gt 67108864) { throw 'operation_failed' }
+        $read.Config = ConvertTo-WorkerNpsConfig ([IO.File]::ReadAllBytes($Path))
+    }
+    return $read.Config
+}
+function Import-WorkerNpsConfiguration($Config) {
+    Use-WorkerNpsFile {
+        param([string] $Path)
+        $bytes = ConvertFrom-WorkerNpsConfig $Config
+        $stream = [IO.FileStream]::new($Path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+        try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+        Invoke-WorkerNpsCommand 'Import-NpsConfiguration' $Path
+    }
+}
+function Get-WorkerNpsDigest($Config) { return (Get-WorkerSha256 (ConvertFrom-WorkerNpsConfig $Config)) }
+function Read-WorkerNpsState($Params, [switch] $Local) {
+    # -Local: from the file of the service, as the inventory reads it, so that a look writes no secrets.
+    if ($null -eq (Get-WorkerLocalService 'IAS')) { throw 'binding_nps_missing' }
+    $config = if ($Local) { @{} } else { Export-WorkerNpsConfiguration }
+    try { $policies = @(if ($Local) { Get-WorkerNpsPolicies } else { Find-WorkerNpsPolicies $config }) } catch { throw 'binding_nps_unreadable' }
+    # Character by character. -ceq takes some different names for the same one.
+    $found = @($policies | Where-Object { $_.network -and [string]::Equals($_.name, $Params.policy, [StringComparison]::Ordinal) })
+    if (!$found.Count) { throw 'binding_nps_policy_missing' }
+    if ($found.Count -gt 1 -or !$found[0].hash) { throw 'binding_nps_unsupported' }
+    return @{
+        Hash = ConvertFrom-WorkerThumbprint $found[0].hash; Topology = 'single'; Config = $config; Policy = $found[0]
+        Facts = @(('certificate=' + $found[0].hash.ToLowerInvariant()), ('configuration=' + $(if ($Local) { 'unread' } else { Get-WorkerNpsDigest $config })))
+    }
+}
+function Assert-WorkerNpsCertificate($Certificate) {
+    # What Microsoft asks of a server certificate for PEAP beyond the checks of every service.
+    if ($null -eq $Certificate.Extensions['2.5.29.37']) { throw 'binding_certificate_usage' }
+    if (!$Certificate.Subject) { throw 'binding_nps_subject' }
+}
+function Test-WorkerNpsRuns { $run = Get-WorkerServiceRun 'IAS'; return ($null -ne $run -and $run.State -ceq 'Running') }
+function Assert-WorkerNpsChange($State, $Change) {
+    $run = Get-WorkerServiceRun 'IAS'
+    if ($null -eq $run -or $run.State -cne 'Running') { throw 'binding_nps_not_running' }
+    $State.Goal = Get-WorkerNpsGoal $State (ConvertTo-WorkerHex $Change.Certificate.GetCertHash())
+    if ($Change.Rollback) { return }
+    Assert-WorkerNpsCertificate $Change.Certificate
+    # Windows runs it as LocalSystem, which reads every machine key. The agent gives no rights to another account.
+    if ($run.Account -inotin @('LocalSystem','NT AUTHORITY\SYSTEM')) { throw 'binding_service_key' }
+}
+function Get-WorkerNpsWanted($State, [string] $Hash) {
+    # The configuration that was read, with only the 40 characters of the hash changed, in the case they have.
+    $at = $State.Policy.at; $old = $State.Config.Text.Substring($at, 40)
+    $hash = if ($old -ceq $old.ToLowerInvariant()) { $Hash.ToLowerInvariant() } else { $Hash.ToUpperInvariant() }
+    return @{ Text = $State.Config.Text.Remove($at, 40).Insert($at, $hash); Encoding = $State.Config.Encoding }
+}
+function Get-WorkerNpsGoal($State, [string] $Hash) {
+    # The digest is the one of the exact export that has to result.
+    return @(('certificate=' + $Hash.ToLowerInvariant()), ('configuration=' + (Get-WorkerNpsDigest (Get-WorkerNpsWanted $State $Hash))))
+}
+function Write-WorkerNpsState($State, [string[]] $Goal, [scriptblock] $TimeLeft) {
+    # $State was read directly before, so whatever somebody changed until then is in it. A change of
+    # somebody else between that export and this import is lost: Windows has no way to exclude it.
+    $table = Get-WorkerFactTable $Goal
+    $wanted = Get-WorkerNpsWanted $State $table.certificate
+    if ((Get-WorkerNpsDigest $wanted) -cne $table.configuration) { throw 'binding_nps_changed' }
+    Assert-WorkerServiceTime $TimeLeft (Get-WorkerServiceWriteTime $State)
+    try { Import-WorkerNpsConfiguration $wanted } catch { throw $(if ($_.TargetObject -ceq 'binding_nps_files') { 'binding_nps_files' } else { 'binding_nps_not_applied' }) }
+}
+function Read-WorkerNpsPolicy($Binding, $Clock) {
+    # What the policy has now. Hash is '' if there is no such policy that the agent can change any more.
+    # Fault: it could not be read, also not when it was tried again.
+    for ($i = 0; ; $i++) {
+        try {
+            $state = Read-WorkerServiceState $Binding
+            $table = Get-WorkerFactTable $state.Facts
+            return @{ State = $state; Hash = $table.certificate; Digest = $table.configuration; Fault = '' }
+        } catch { $fault = [string]$_.TargetObject }
+        if ($fault -cin @('binding_nps_missing','binding_nps_policy_missing','binding_nps_unsupported')) { return @{ Hash = ''; Digest = ''; Fault = '' } }
+        if ($i -ge 2) { return @{ Hash = ''; Digest = ''; Fault = $(if ($fault -ceq 'binding_nps_files') { $fault } else { 'binding_nps_unreadable' }) } }
+        & $Clock.Wait 2
+    }
+}
+function Test-WorkerNpsClosing($Binding, $Clock) {
+    # The one closing check, before everything that ends with ok: after a change, after an interruption, and
+    # for a policy that has the certificate already. The service uses a new certificate within about 15
+    # seconds, and after a start of Windows it can still be starting. So all waiting comes first. Then the
+    # configuration is read, and last whether the service runs, at once.
+    & $Clock.Wait 20
+    $run = try { Get-WorkerServiceRun 'IAS' } catch { $null }
+    $null = Wait-WorkerServiceState 'IAS' 'Running' $(if ($null -ne $run -and $run.State -ceq 'Start Pending') { 60 } else { 5 }) $Clock
+    $now = Read-WorkerNpsPolicy $Binding $Clock
+    $now.Runs = Wait-WorkerServiceState 'IAS' 'Running' 0 $Clock
+    return $now
+}
+function Confirm-WorkerNpsSelection($Binding, $Certificate, $Clock) {
+    # The policy has this certificate and nothing is written, so only the policy counts.
+    $now = Test-WorkerNpsClosing $Binding $Clock
+    if ($now.Fault) { throw $now.Fault }
+    if ($now.Hash -ine (ConvertTo-WorkerHex $Certificate.GetCertHash())) { throw 'binding_nps_replaced' }
+    if (!$now.Runs) { throw 'binding_nps_stopped' }
+}
+function Complete-WorkerNpsChange($Journal, $Intent, $Clock, [bool] $Wrote) {
+    # Complete-WorkerServiceChange for a network policy, with the same answers. It only reads: one change is
+    # one import, and the way back is a change of its own. The agent never starts or stops the service. What
+    # the journal has from before the import says how it ended:
+    #   the exact result   over, also when the service does not run. That is said, and nothing is undone
+    #   the exact source   nothing happened
+    #   anything else      held, because more than our certificate can differ. Only when everything else is
+    #                      the exact result and somebody chose another certificate, it is over as well
+    # After an interruption ($Wrote is false) the first look decides whether the closing check is worth it.
+    $binding = $Intent.binding; $from = Get-WorkerFactTable $Intent.from; $to = Get-WorkerFactTable $Intent.to
+    $now = if ($Wrote) { $null } else { Read-WorkerNpsPolicy $binding $Clock }
+    $closing = $Wrote -or $now.Digest -ceq $to.configuration
+    if ($closing) { $now = Test-WorkerNpsClosing $binding $Clock }
+    $reason = $(
+        if ($now.Fault) { $now.Fault }
+        elseif ($now.Digest -ceq $to.configuration) { if (!$now.Runs) { 'binding_nps_stopped' } }
+        elseif ($now.Digest -ceq $from.configuration) { 'binding_nps_not_applied' }
+        elseif ($closing -and $now.Hash -and (Get-WorkerNpsDigest (Get-WorkerNpsWanted $now.State $to.certificate)) -ceq $to.configuration) { 'binding_nps_replaced' }
+        else { 'binding_nps_differs' })
+    if ($reason -and $reason -cnotin @('binding_nps_stopped','binding_nps_not_applied','binding_nps_replaced')) {
+        Set-WorkerServiceHold $Journal $Intent $Clock $reason @()
+        return Get-WorkerServiceHoldReason $Intent
+    }
+    Add-WorkerServiceEvent $Journal @{ phase = 'service_closed'; id = $Intent.id; binding = $binding; outcome = $(if ($now.Digest -ceq $to.configuration) { 'applied' } else { 'unapplied' }) }
+    return [string]$reason
+}
+
+# Exchange Server 2019 and Subscription Edition, only to read: which certificate each mail port of this server presents.
+# Which one Exchange takes cannot be told from its settings: a connector names only an issuer and a subject, or nothing.
+# So the agent asks the port, and shows a certificate only if a port presented it.
+#
+# The commands come from the snap-in of Exchange on this server. Microsoft does not support that way in, but the
+# remote shell refuses SYSTEM on the server itself. The snap-in runs in a process of its own, because it loads files
+# of Exchange that would otherwise stay in use in the agent during an Exchange update. It answers once and ends.
+$script:WorkerExchangeWait = 30  # seconds for the snap-in and its answer
+$script:WorkerExchangeSize = 4MB # characters of the answer
+function Start-WorkerExchangeHost([int] $Parent, [string] $Load = 'Add-PSSnapin', [string] $From = 'Microsoft.Exchange.Management.PowerShell.SnapIn') {
+    # The other process. Its answer is one line in Base64, because the names of connectors and in certificates can hold
+    # any character. After an error it ends without one.
+    $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
+    # A command of Exchange can hang. This process ends with the agent all the same.
+    $null = [PowerShell]::Create().AddScript('param($Agent) $Agent.WaitForExit(); [Diagnostics.Process]::GetCurrentProcess().Kill()').AddArgument([Diagnostics.Process]::GetProcessById($Parent)).BeginInvoke()
+    $server = [Environment]::MachineName
+    $run = { param([string] $Name, [hashtable] $Parameters) & $Name @Parameters -ErrorAction Stop -WarningAction SilentlyContinue }
+    $connector = {
+        param($Row)
+        @{ id = ([Guid][string]$Row.Guid).ToString(); label = [string]$Row.Name; name = [string]$Row.TlsCertificateName
+            tls = [string]$Row.AuthMechanism -match '\bTls\b'; front = [string]$Row.TransportRole -match 'Frontend'; bindings = @($Row.Bindings | ForEach-Object { [string]$_ })
+            # A range that is written with a mask names its two ends as well.
+            ranges = @($Row.RemoteIPRanges | ForEach-Object { if ([string]$_ -match '\A[^-/(]+(?:-[^-/(]+)?\z') { [string]$_ } else { [string]$_.LowerBound + '-' + [string]$_.UpperBound } }) }
+    }
+    $mail = { param($Rows) , @($Rows[0].SSLBindings | ForEach-Object { [string]$_ }) }
+    try {
+        & $run $Load @{ Name = $From } | Out-Null
+        $value = @{ imap = & $mail @(& $run 'Get-ImapSettings' @{ Server = $server })
+            pop = & $mail @(& $run 'Get-PopSettings' @{ Server = $server })
+            receive = @(& $run 'Get-ReceiveConnector' @{ Server = $server } | Where-Object { $_.Enabled } | ForEach-Object { & $connector $_ })
+            send = @(& $run 'Get-SendConnector' @{} | Where-Object { [string]$_.TlsCertificateName -and @($_.SourceTransportServers | ForEach-Object { [string]$_.Name }) -contains $server } |
+                ForEach-Object { @{ id = ([Guid][string]$_.Guid).ToString(); label = [string]$_.Name; name = [string]$_.TlsCertificateName } }) }
+        [Console]::Out.WriteLine('VERNIMP ' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $value -Compress -Depth 6)))); [Console]::Out.Flush()
+    } catch { }
+    # The watch above would keep the process open.
+    [Environment]::Exit(0)
+}
+function Test-WorkerExchange {
+    # A mailbox server of 2019 or Subscription Edition (15.2). An Edge server has no such service.
+    $key = 'SOFTWARE\Microsoft\ExchangeServer\v15\Setup'
+    return ($null -ne (Get-WorkerLocalService 'MSExchangeFrontEndTransport') -and (Get-WorkerRegistryValue $key 'MsiProductMajor') -eq 15 -and (Get-WorkerRegistryValue $key 'MsiProductMinor') -eq 2)
+}
+function Open-WorkerExchange {
+    $start = [Diagnostics.ProcessStartInfo]::new([IO.Path]::Combine([Environment]::SystemDirectory, 'WindowsPowerShell\v1.0\powershell.exe'),
+        ('-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ". ''' + [IO.Path]::Combine($PSScriptRoot, 'ServiceTargets.ps1').Replace("'", "''") + '''; Start-WorkerExchangeHost ' + $PID + '"'))
+    $start.UseShellExecute = $false; $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    return [Diagnostics.Process]::Start($start)
+}
+function Read-WorkerExchange {
+    # What Exchange has set now. One limit of time and one of size for everything that the process writes.
+    $shell = Open-WorkerExchange; $wait = 0
+    try {
+        $watch = [Diagnostics.Stopwatch]::StartNew(); $text = [Text.StringBuilder]::new(); $part = [char[]]::new(65536)
+        do {
+            $read = $shell.StandardOutput.ReadAsync($part, 0, $part.Length); $left = 1000 * $script:WorkerExchangeWait - $watch.ElapsedMilliseconds
+            if ($left -le 0 -or !$read.Wait([int]$left) -or !$read.Result -or $text.Length + $read.Result -gt $script:WorkerExchangeSize) { throw 'operation_failed' }
+            [void]$text.Append($part, 0, $read.Result)
+        } until ([Array]::IndexOf($part, [char]10, 0, $read.Result) -ge 0 -and $text.ToString() -cmatch '(?m)^VERNIMP ([A-Za-z0-9+/=]+)\r?$')
+        # It ends by itself after its answer, in what is left of the time. After anything else it has no more time.
+        $wait = [int][Math]::Min(2000, [Math]::Max(0, 1000 * $script:WorkerExchangeWait - $watch.ElapsedMilliseconds))
+        return (ConvertFrom-Json -InputObject ($script:WorkerUtf8.GetString([Convert]::FromBase64String($Matches[1]))))
+    } finally {
+        try { if (!$shell.WaitForExit($wait)) { $shell.Kill() } } catch { }
+        $shell.Dispose()
+    }
+}
+function Get-WorkerExchangeListener([string] $Binding) {
+    # Where the agent reaches this binding of Exchange. All addresses: the one of this computer itself.
+    if ($Binding -cnotmatch '\A\[?([0-9A-Fa-f:.%]+?)\]?:([0-9]{1,5})\z') { throw 'operation_failed' }
+    $address = [Net.IPAddress]::Parse($Matches[1]); $all = $address.Equals([Net.IPAddress]::Any) -or $address.Equals([Net.IPAddress]::IPv6Any)
+    if ($all) { $address = if ($address.AddressFamily -eq 'InterNetwork') { [Net.IPAddress]::Loopback } else { [Net.IPAddress]::IPv6Loopback } }
+    return @{ Address = $address; Port = [int]$Matches[2]; All = $all }
+}
+function Test-WorkerRange([string] $Range, [Net.IPAddress] $Address) {
+    # One that cannot be read may hold the address.
+    try { $low, $high = $Range.Split('-') | ForEach-Object { [Net.IPAddress]::Parse($_) } } catch { return $true }
+    if (!$high) { $high = $low }
+    if ($low.AddressFamily -ne $Address.AddressFamily) { return $false }
+    $low, $own, $high = foreach ($ip in $low, $Address, $high) { $bytes = $ip.GetAddressBytes(); [Array]::Reverse($bytes); [bigint]::new([byte[]]($bytes + [byte]0)) }
+    return ($own -ge $low -and $own -le $high)
+}
+function Find-WorkerExchangeListener($Connectors, $Row, [scriptblock] $Check) {
+    # Where only this connector can answer the agent, or nothing. Which one of several takes a call depends on the
+    # address of the caller (Microsoft: Receive connectors in Exchange Server). The agent calls from the address that it
+    # connects to. A connector on all addresses is a candidate at each of them.
+    foreach ($at in $Row.At) {
+        $able = @(foreach ($other in $Connectors) {
+            & $Check
+            if (!@($other.At | Where-Object { $_.Port -eq $at.Port -and ($_.All -or $_.Address.Equals($at.Address)) }).Count) { continue }
+            foreach ($range in $other.User.ranges) { & $Check; if (Test-WorkerRange $range $at.Address) { $other; break } }
+        })
+        if ($able.Count -eq 1 -and $able[0].User.id -ceq $Row.User.id) { return @{ Address = $at.Address; Port = $at.Port; Smtp = $true } }
+    }
+}
+function Read-WorkerMailPort($At) {
+    # The certificate that this port presents now, or nothing if it does not name STARTTLS. No answer throws.
+    $raw = [Vernimp.Windows.DirectoryCertificate]::ReadMailLeaf($At.Address, $At.Port, $At['Smtp'] -eq $true)
+    if ($null -ne $raw) { return [Security.Cryptography.X509Certificates.X509Certificate2]::new($raw) }
+}
+
 function Get-WorkerServiceWriteTime($State) {
     # The seconds that a lease must still have for the first write, so that it does not start a command
     # that ends long after it. The AD FS command took 2 seconds on one server, and 14 when it restarted
@@ -641,7 +941,7 @@ function Get-WorkerServiceWriteTime($State) {
     # larger farm can still end later. The server then reads the result back.
     switch -CaseSensitive ($State.Kind) {
         'adfs' { return [Math]::Min(60, 15 * (1 + @($State.Nodes).Count) + $(if ($State.Communications) { 10 })) }
-        'reporting_services' { return 30 }
+        { $_ -cin @('reporting_services','nps') } { return 30 }
         'wap' { return 15 }
         default { return 5 }
     }
@@ -687,6 +987,7 @@ function Read-WorkerServiceState($Binding, [string[]] $Recorded = @(), [switch] 
         'wmsvc' { Read-WorkerManagementServiceState -Local:$Local }
         'sql_server' { Read-WorkerSqlState $Binding.params }
         { $_ -cin @('adfs','wap') } { Read-WorkerFederationState $_ $Binding.params $Recorded }
+        'nps' { Read-WorkerNpsState $Binding.params -Local:$Local }
         default { throw 'binding_unknown' }
     }
     $state.Kind = $Binding.kind
@@ -702,7 +1003,7 @@ function Get-WorkerServiceHash($Binding) {
 function Read-WorkerExpectedState($Binding, [string[]] $Expected, [string[]] $Recorded) {
     # The last look before a write. Windows has no compare-and-set for any of these places.
     $state = Read-WorkerServiceState $Binding $Recorded
-    if (($state.Facts -join "`n") -ine ($Expected -join "`n")) { throw 'binding_service_changed' }
+    if (($state.Facts -join "`n") -ine ($Expected -join "`n")) { throw $(if ($Binding.kind -ceq 'nps') { 'binding_nps_changed' } else { 'binding_service_changed' }) }
     return $state
 }
 function Write-WorkerServiceState($State, [string[]] $Goal, [switch] $Return, [scriptblock] $TimeLeft) {
@@ -732,6 +1033,7 @@ function Write-WorkerServiceState($State, [string[]] $Goal, [switch] $Return, [s
                 Set-WorkerAdfsCommunications $table.comm $TimeLeft
             }
         }
+        'nps' { Write-WorkerNpsState $State $Goal $TimeLeft }
         default { throw 'binding_unknown' }
     }
 }
@@ -968,6 +1270,7 @@ function Complete-WorkerServiceChange($Journal, $Intent, $Clock, [bool] $MayStop
     # is decided in one place at the end. Without $MayStop no running service is stopped. A selection is
     # written only if $Context allows it at that moment. Starting what the agent stopped needs no permission.
     # $Wrote: the new selection was written in this run.
+    if ($Intent.binding.kind -ceq 'nps') { return (Complete-WorkerNpsChange $Journal $Intent $Clock $Wrote) }
     $services = @($Intent.services)
     $asked = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $look = { try { $now = Read-WorkerServiceState $Intent.binding $Intent.from; @{ Is = Compare-WorkerServiceState $Intent $now.Facts; State = $now } } catch { @{ Is = 'unreadable' } } }
@@ -1050,13 +1353,20 @@ function Resume-WorkerServiceChanges($Journal, $Context) {
 }
 function Assert-WorkerServiceSettled($Journal, $Binding, [switch] $Complete, [bool] $MayStop = $false, $Context = $null) {
     # An open change of this service blocks it with its reason. Only a delivery (-Complete) tries again.
+    # An import of Network Policy Server replaces the whole configuration, so there the open change of one
+    # policy blocks a delivery to every other one too.
     Assert-WorkerServiceRecord $Journal $Binding
     Sync-WorkerServiceIntents $Journal
     $key = Get-WorkerBindingKey $Binding
-    if (!$Journal.RoleBindIntents.ContainsKey($key)) { return }
-    $intent = $Journal.RoleBindIntents[$key]
-    if ($Complete) { [void](Complete-WorkerServiceChange $Journal $intent $Context.Clock $MayStop $Context) }
-    if ($Journal.RoleBindIntents.ContainsKey($key)) { throw $(if ($intent['held']) { Get-WorkerServiceHoldReason $intent } else { 'binding_service_unfinished' }) }
+    $nps = $Binding.kind -ceq 'nps'
+    if ($Journal.RoleBindIntents.ContainsKey($key)) {
+        $intent = $Journal.RoleBindIntents[$key]
+        if ($Complete) { [void](Complete-WorkerServiceChange $Journal $intent $Context.Clock $MayStop $Context) }
+        if ($Journal.RoleBindIntents.ContainsKey($key)) { throw $(if ($intent['held']) { Get-WorkerServiceHoldReason $intent } elseif ($nps) { 'binding_nps_held:' + $Binding.params.policy } else { 'binding_service_unfinished' }) }
+    }
+    if ($Complete -and $nps) {
+        foreach ($open in @(Get-WorkerServiceIntents $Journal -Kind service)) { if ($open.binding.kind -ceq 'nps') { throw ('binding_nps_held:' + $open.binding.params.policy) } }
+    }
 }
 function Get-WorkerMissingReader($State, $Certificate) {
     # The identity that has no right on this key yet, else ''. Only a right that the agent gives can be
@@ -1065,9 +1375,14 @@ function Get-WorkerMissingReader($State, $Certificate) {
     try { if ($reader -cne '' -and @(Get-WorkerKeyFileRules (Get-WorkerKeyFile $Certificate) $reader).Count) { return '' } } catch { throw 'binding_service_key' }
     return $reader
 }
-function Confirm-WorkerServiceSelection($Journal, [string] $Id, $Binding, $Certificate, [string] $Fingerprint, [bool] $Rollback, [scriptblock] $MayWrite) {
+function Confirm-WorkerServiceSelection($Journal, [string] $Id, $Binding, $Certificate, [string] $Fingerprint, [bool] $Rollback, [scriptblock] $MayWrite, $Clock) {
     # The certificate is selected already. All places show it, and the service can read its key. Somebody
     # else can have selected it, so it has to meet the same requirements as a new selection.
+    if ($Binding.kind -ceq 'nps') {
+        if (!$Rollback) { Assert-WorkerNpsCertificate $Certificate }
+        Confirm-WorkerNpsSelection $Binding $Certificate $Clock
+        return
+    }
     $state = Read-WorkerServiceState $Binding
     if ($state['Problem']) { throw $state.Problem }
     if ($Rollback) { return }
@@ -1106,6 +1421,7 @@ function Assert-WorkerServiceChange($State, $Change, [scriptblock] $TimeLeft) {
             if ($State.Communications -and !$Change.Rollback) { Assert-WorkerAdfsCommunications $State $thumbprint }
             else { $null = Assert-WorkerAdfsReady $State.Nodes $thumbprint }
         }
+        'nps' { Assert-WorkerNpsChange $State $Change }
     }
 }
 function Invoke-WorkerServiceChange($Journal, $Change, [scriptblock] $MayWrite, [scriptblock] $TimeLeft, $Context) {
@@ -1119,7 +1435,7 @@ function Invoke-WorkerServiceChange($Journal, $Change, [scriptblock] $MayWrite, 
     $services = @(if ($Change.MayRestart -and $state['Service'] -and $state.Topology -ceq 'single') { Get-WorkerRestartPlan $state.Service })
     $reader = if ($Change.Rollback) { '' } else { Get-WorkerServiceReader $state }
     $grant = if ($Change.Rollback) { '' } else { Get-WorkerMissingReader $state $certificate }
-    $goal = [string[]]@(Get-WorkerServiceGoal $state.Facts (ConvertTo-WorkerHex $certificate.GetCertHash()))
+    $goal = [string[]]@(if ($state['Goal']) { $state.Goal } else { Get-WorkerServiceGoal $state.Facts (ConvertTo-WorkerHex $certificate.GetCertHash()) })
     & $MayWrite
     Save-WorkerServiceSettings $Journal $Change.Id $binding $state
     Add-WorkerServiceEvent $Journal @{ phase = 'service_intent'; id = $Change.Id; binding = $binding; previous = $Change.Previous; written = $Change.Written
@@ -1146,8 +1462,8 @@ function Invoke-WorkerServiceChange($Journal, $Change, [scriptblock] $MayWrite, 
     # Only what the service shows afterwards counts, not how the call ended. A cause that the agent
     # found itself replaces the general one when nothing is left of the change.
     $cause = ''
-    try { Write-WorkerServiceState $state $goal -Return:$Change.Rollback -TimeLeft $TimeLeft } catch { if ($_.TargetObject -is [string] -and $_.TargetObject -cmatch '\A(?:binding_adfs_.+|binding_service_key_type|lease_expired)\z') { $cause = $_.TargetObject } }
+    try { Write-WorkerServiceState $state $goal -Return:$Change.Rollback -TimeLeft $TimeLeft } catch { if ($_.TargetObject -is [string] -and $_.TargetObject -cmatch '\A(?:binding_(?:adfs|nps)_.+|binding_service_key_type|lease_expired)\z') { $cause = $_.TargetObject } }
     $reason = Complete-WorkerServiceChange $Journal $intent $clock $true $Context $true
-    if ($reason -ceq 'binding_service_set_failed' -and $cause) { throw $cause }
+    if ($reason -cin @('binding_service_set_failed','binding_nps_not_applied') -and $cause) { throw $cause }
     if ($reason) { throw $reason }
 }

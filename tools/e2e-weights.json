@@ -150,6 +150,7 @@
   "TestWindowsWorkerTargetsHeldServiceStopsOnlyItself": 25,
   "TestWindowsWorkerTargetsIISModeNeedsPayload": 3,
   "TestWindowsWorkerTargetsInspectAndReconcile": 12,
+  "TestWindowsWorkerTargetsNetworkPolicy": 6,
   "TestWindowsWorkerTargetsOverlap": 13,
   "TestWindowsWorkerTargetsSQLServer": 8,
   "TestWindowsWorkerTargetsSlowServiceStops": 10,

@@ -3,6 +3,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -436,21 +437,9 @@ func (s linuxFiles) receiptMayBeActive(tx linuxTransaction) bool {
 	if err != nil {
 		return true
 	}
-	first := selected.Files[0]
-	current, err := s.snapshot(first.Path)
-	defer clear(current.Data)
-	if err != nil {
-		return true
-	}
-	if current.Digest == "" {
-		return false
-	}
-	if first.Role == "pkcs12" {
-		// The receipt sweep has no binding password.
-		return true
-	}
-	cert, err := linuxParseLeaf(first.Role, current.Data, vault.Secret{})
-	return err != nil || linuxFingerprint(cert) == tx.To
+	// The receipt sweep has no binding password, so a PKCS#12 file is an error.
+	cert, err := linuxCertificateAt(selected.Files, s.snapshot, vault.Secret{})
+	return err != nil || cert != nil && linuxFingerprint(cert) == tx.To
 }
 
 func (s linuxFiles) quarantineReceipt(path string) {
@@ -605,6 +594,7 @@ func (s linuxFiles) reconcile() error {
 // A watching gateway can adopt a new pair as soon as the second file is
 // published. Check both files, their expected identity and read permissions
 // before changing either one. The same check applies to a retained pair.
+// A pair from before the first delivery can have a key without write access.
 func (tx linuxTransaction) checkGateway(unit linuxUnit) error {
 	if len(tx.Changes) != 2 || (unit.Action != "watch" && unit.Action != "restart") || len(unit.Test) != 0 {
 		return errLinuxUnit
@@ -619,9 +609,18 @@ func (tx linuxTransaction) checkGateway(unit linuxUnit) error {
 			return errLinuxOwnership
 		}
 	}
-	leaf, err := linuxParseLeaf("fullchain", chain.Data, vault.Secret{})
+	// The files that a rollback restores can hold what the service started with.
+	leaf, err := linuxCertificateAt([]linuxbinding.File{{Role: "fullchain", Path: tx.Changes[0].Path}, {Role: "key", Path: tx.Changes[1].Path}},
+		func(path string) (linuxSnapshot, error) {
+			file := chain
+			if path == tx.Changes[1].Path {
+				file = key
+			}
+			file.Data = bytes.Clone(file.Data) // the reader clears what it got
+			return file, nil
+		}, vault.Secret{})
 	if err != nil || linuxFingerprint(leaf) != tx.To || !linuxMatchesPEM("fullchain", chain.Data, leaf) ||
-		!linuxMatchesPEM("key", key.Data, leaf) || key.Mode != 0600 && key.Mode != 0640 {
+		!linuxMatchesPEM("key", key.Data, leaf) || !slices.Contains([]uint32{0600, 0640, 0400, 0440}, key.Mode) {
 		return errLinuxConfigTest
 	}
 	return nil

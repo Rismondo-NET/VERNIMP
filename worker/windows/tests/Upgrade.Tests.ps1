@@ -409,7 +409,8 @@ function Get-WorkerLdapsInitStatus {}
             $text.Trim() | Should -BeExactly 'Worker state is missing or unreadable, or directory permissions are unsafe.'
         } else {
             $text | Should -Match 'Local state: enrolled'
-            $text | Should -Match 'Local mode: read-only'
+            $text | Should -Match $(if ($scenario -ceq 'service') { 'Local mode: set in VERNIMP' } else { 'Local mode: read-only' })
+            $text | Should -Match ('Certificate requests to AD CS: not allowed\. ' + $(if ($scenario -ceq 'service') { 'VERNIMP-Setup\.exe allows them' } else { 'Install-Worker\.ps1' }))
             $text | Should -Match 'IIS writes held: 127\.0\.0\.1:443'
             $text | Should -Match 'Public key SHA-256: fixture'
             $text | Should -Not -Match 'directory permissions are unsafe'

@@ -92,7 +92,7 @@ func UninstallInteractive(c clock.Clock) int {
 func UninstallNotice() string {
 	p, err := windowsPaths()
 	if err != nil || p.state == "" {
-		return unreadableSetup
+		return unreadableSetup()
 	}
 	return ldapsSetupNotice(p.state) + serviceBindingNotice(p.state)
 }

@@ -459,6 +459,18 @@ func (r *trayReload) start() error {
 	return nil
 }
 
+// trayInstead is the installed tray, for a tray started from the program of
+// the service beside it. The service tells only the installed tray what this
+// Windows sign-in requested, so any other window would look empty.
+// It is returned even if it is missing: starting it then says why, and no
+// window that can't send takes the place of the installed one.
+func (p agentPaths) trayInstead(exe string) *exec.Cmd {
+	if !strings.EqualFold(filepath.Clean(exe), p.executable()) {
+		return nil
+	}
+	return p.trayCommand()
+}
+
 func (p agentPaths) trayCommand() *exec.Cmd {
 	// No shell, inherited credentials, or arguments from the status pipe.
 	cmd := exec.Command(p.trayExecutable(), "tray")

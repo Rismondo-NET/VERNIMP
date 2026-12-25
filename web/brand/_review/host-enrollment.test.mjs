@@ -25,7 +25,7 @@ function hostsConsole(role = 'admin', { sample = false, answers = {} } = {}) {
     api: { isSample: () => sample, keyed: () => () => '' },
     actions: { register: (key, fn) => handlers.set(key, fn), scope() {} },
     app: { session: { user: { role } }, reload() {} }, settingsTitle: () => '',
-    approvals: { perform: (spec) => V.performed.push(spec) },
+    approvals: { perform: (spec) => V.performed.push(spec) }, serverSettings: { allowed: () => role === 'admin' },
     settingsFields: { environment: () => ({ name: 'environment', label: 'Environment', type: 'select', value: 'staging' }) },
   };
   V.api.call = async (name, options) => {
@@ -68,9 +68,8 @@ test('every new computer is compared and confirmed, each with its own check, and
   const V = hostsConsole('admin');
   const hosts = [pendingHost(), pendingHost({ id: 'h2', enrollmentMethod: 'adoption' }), pendingHost({ id: 'h3', enrollmentMethod: 'bulk', bulkCodeName: 'Vienna rollout' })];
   const list = listOf(V, hosts);
-  // The row leads to the page, which has the check. The link starts nothing.
-  for (const id of ['h1', 'h2', 'h3']) assert.match(list, new RegExp(`<a class="next" href="#systems/${id}">Compare and confirm…`));
-  assert.doesNotMatch(list, /data-action="(?:adopt|review)-host"/);
+  // The row opens the check itself. Nothing is confirmed without it.
+  for (const [id, action] of [['h1', 'review'], ['h2', 'adopt'], ['h3', 'review']]) assert.match(list, new RegExp(`<button[^>]*data-action="${action}-host"[^>]*data-id="${id}"[^>]*>Compare and confirm…`));
   assert.match(list, /data-table-scope="you"[^>]*>Needs you <span>3</);
   assert.equal(list.match(/<span class="state is-amber">[^]*?New computer/g).length >= 3, true);
   for (const [i, check] of [[0, /key fingerprint with the one its own screen shows/], [1, /name and match code with what its own screen shows/]]) {
@@ -271,11 +270,16 @@ test('Windows: one download that knows the server, for each kind of address', as
     assert.doesNotMatch(steps.replace(/<\/?code[^>]*>|Source code/g, ''), /code/i, 'no word about codes where none is needed');
   }
   // Without an address or a port there is nothing to download, only what is missing.
-  for (const missing of [{ workerNames: [] }, { workerPort: '' }]) {
-    const { all } = await setupDialog(missing);
-    assert.match(all, /class="notice"/);
-    assert.doesNotMatch(all, /<a [^>]*download/);
-  }
+  const nameless = (await setupDialog({ workerNames: [] })).all;
+  assert.match(nameless, /names no address that agents can use/);
+  // The server names no address either while it has no port, so the port is said first.
+  const closed = await setupDialog({ workerPort: '', workerNames: [] });
+  assert.match(closed.steps, /no port is set for them\.<[^]*data-action="agent-port"/);
+  assert.doesNotMatch(closed.all, /names no address/);
+  const operator = await setupDialog({ workerPort: '', workerNames: [] }, { V: Object.assign(hostsConsole('admin'), { serverSettings: { allowed: () => false } }) });
+  assert.match(operator.steps, /Ask a platform administrator to turn it on\./);
+  assert.doesNotMatch(operator.steps, /agent-port/);
+  for (const all of [nameless, closed.all, operator.all]) assert.doesNotMatch(all, /<a [^>]*download/);
   assert.match((await setupDialog({ packages: [] })).all, /no agent for Windows/);
 });
 
@@ -339,6 +343,8 @@ test('only an agent that works is green: list, filter and page say what is wrong
     // The first thing on the page is what is wrong, once, with the one main button.
     assert.match(answer(detail), next);
     assert.deepEqual(mains(answer(detail)), main);
+    // The row starts the same step itself. The page is for what has to be read first.
+    if (main[0]) assert.match(rows, new RegExp(`<button[^>]*data-action="${main[0]}"[^>]*data-id="h1"`));
     if (host.identity_ended || host.state === 'suspended') {
       assert.doesNotMatch(rows + detail, /inspect-host|data-mode="deliver"|is-green/);
       for (const page of [rows, detail]) assert.match(page, /data-action="host-mode"[^>]*data-mode="inspect"/, 'taking the permission back needs no agent');

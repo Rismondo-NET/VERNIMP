@@ -71,7 +71,7 @@ const (
 
 var agentFailureSentences = map[string]string{
 	// The first setup of a binding (binding_initialization.go).
-	InitializePending:                         "The domain controller has an unfinished LDAPS setup. Resume the original job. If it can no longer run and NTDS Personal is empty, ask an administrator of the computer to run Clear-WorkerHold.ps1 -LdapsSetup to check the store and port 636 before closing the record.",
+	InitializePending:                         "The domain controller has an unfinished LDAPS setup. Resume the original job. If it can no longer run and NTDS Personal is empty, ask an administrator of the computer to run this in an elevated console there. It checks the store and port 636 before closing the record: " + HostScript("Clear-WorkerHold", "-LdapsSetup"),
 	InitializeReturnUnproven:                  "The agent removed its entry from NTDS Personal but could not confirm that LDAPS returned to its previous state. Check the store and the certificate served on port 636, then run the first setup check again.",
 	InitializeReverted:                        "The agent removed its own entry from NTDS Personal and confirmed the previous state on port 636. Check LDAPS setup again before starting over.",
 	InitializeRecoveryUnproven:                "The agent could not confirm that it removed the entry it had added to the NTDS Personal store. Inspect the store and port 636 on the domain controller before retrying the same first setup.",
@@ -81,7 +81,7 @@ var agentFailureSentences = map[string]string{
 	InitializeConsentRequired:                 "The computer needs local consent for first setup. On the domain controller, open VERNIMP Setup and allow first setup, then check again.",
 	"binding_ldaps_restored":                  "LDAPS could not serve the requested certificate. The worker restored the previous NTDS certificate and confirmed it on port 636.",
 	"binding_ldaps_restore_not_serving":       "The worker could not confirm the previous LDAPS certificate on port 636. Check the NTDS store and LDAPS listener before retrying.",
-	"worker_role_consent_required":            "This Windows service role is not allowed. Open the computer under Agents and review Windows service roles on the affected computer.",
+	"worker_role_consent_required":            "This service may not be changed on the computer yet. Open the computer under Systems and allow the role of the service in Services the agent may change.",
 	"binding_ldaps_dc_unavailable":            "The NTDS service is unavailable or the selected DNS name does not identify this domain controller. Check NTDS and the place’s DC FQDN.",
 	"binding_ldaps_probe_unavailable":         "The worker could not read the leaf on the domain controller’s local LDAPS listener. Check TCP 636 and the current LDAPS certificate.",
 	"binding_ldaps_store_unavailable":         "The worker could not open the NTDS Personal store. Check the AD DS role and access to the service store.",
@@ -113,8 +113,8 @@ var agentFailureSentences = map[string]string{
 	"binding_http_sys_app_reserved":           "IIS, RD Gateway or another Windows role uses this HTTP.sys registration or keeps its own copy of the selection. Renew the certificate through that role.",
 	"binding_http_sys_app_set_failed":         "HTTP.sys did not accept the new certificate for this registration. Check the registration and the application on the computer before retrying.",
 	"binding_http_sys_app_not_applied":        "HTTP.sys does not show exactly the requested change on this port. Compare all registrations of the port with netsh http show sslcert before retrying.",
-	"binding_http_sys_app_unsettled":          "An earlier change on this port is unfinished, and the port does not show the registrations recorded before it. Compare netsh http show sslcert on the computer and repair the port, or run Clear-WorkerHold.ps1 -HttpSysApp there after checking. Then read the place again.",
-	"binding_http_sys_extended_changed":       "HTTP.sys has the new certificate, but extended settings of a registration on this port, such as HTTP/2 limits, are different or could not be read back. Compare netsh http show sslcert with the intended settings and restore them. Then release the hold on the computer with Clear-WorkerHold.ps1, with -HttpSysApp for an HTTP.sys application.",
+	"binding_http_sys_app_unsettled":          "An earlier change on this port is unfinished, and the port does not show the registrations recorded before it. Compare netsh http show sslcert on the computer and repair the port, or release the change after checking. Then read the place again. To release it, run in an elevated console there: " + HostScript("Clear-WorkerHold", "-HttpSysApp"),
+	"binding_http_sys_extended_changed":       "HTTP.sys has the new certificate, but extended settings of a registration on this port, such as HTTP/2 limits, are different or could not be read back. Compare netsh http show sslcert with the intended settings and restore them. Then release the hold in an elevated console there. For IIS: " + HostScript("Clear-WorkerHold") + " For an HTTP.sys application: " + HostScript("Clear-WorkerHold", "-HttpSysApp"),
 	"binding_service_set_failed":              "The change did not complete. The configuration of the service shows the same state as before. Check the service on the computer before retrying.",
 	"binding_service_restored":                "The service did not keep running with the new certificate. The agent put the previous selection back, and the service runs. Check the event log of the service before retrying.",
 	"binding_service_down":                    "The service does not run. Check the event log on the computer and start the service now. If it does not start with the selected certificate, select the previous one.",
@@ -150,7 +150,21 @@ var agentFailureSentences = map[string]string{
 	federationModeUnclear:                     "The places of AD FS do not show how users sign in with a certificate: on certauth and port 443, or on another port such as 49443. Nothing was changed, because the wrong command would switch the whole farm and restart AD FS. If both are there, one is left over from an earlier switch, usually the one with the older certificate. Remove it on every server with netsh http delete sslcert hostnameport=<name>:<port>, check Get-AdfsSslCertificate, and deliver again. If neither is there, set the certificate once yourself.",
 	"binding_adfs_node_unchanged":             "The AD FS command ended without an error, but a server of the farm did not take the new certificate. The previous certificate is back on every server. Check the AD FS event log and PowerShell remoting on the server that did not follow, then deliver again.",
 	"binding_adfs_out_of_time":                "The farm took too long to change, and the time of the operation was over before the service communications certificate could follow. The previous certificate is back on every server. Check why a server answers slowly, then deliver again.",
-	"binding_adfs_record_missing":             "The record of AD FS changes is missing on this computer, for example after an incomplete restore, so a change may have stopped halfway. Restore service-changes-2.jsonl, or check the certificate on every server of the farm and run Clear-WorkerHold.ps1 -ServiceChange on this computer.",
+	"binding_adfs_record_missing":             "The record of AD FS changes is missing on this computer, for example after an incomplete restore, so a change may have stopped halfway. Restore service-changes-2.jsonl, or check the certificate on every server of the farm and release the change. To release it, run in an elevated console on this computer: " + HostScript("Clear-WorkerHold", "-ServiceChange"),
+	"binding_nps_missing":                     "Network Policy Server is not installed on this computer.",
+	NetworkPolicyServerNotRunning:             "Network Policy Server does not run on this computer, so the agent can neither confirm nor change the certificate of a policy. The agent never starts it. Start it on the computer with Start-Service -Name IAS. If it does not keep running, read its event log.",
+	"binding_nps_policy_missing":              "Network Policy Server has no network policy with this name and an EAP certificate. Somebody renamed or deleted it, or it no longer uses EAP. Read the computer again and choose the present policy.",
+	"binding_nps_unsupported":                 "The agent can change a policy only if it has exactly one certificate for Protected EAP (PEAP). This one uses another EAP type or several, or another policy has the same name. Select its certificate in the console nps.msc.",
+	"binding_nps_unreadable":                  "Windows did not export or import the configuration of Network Policy Server, or the agent could not read the export. Open nps.msc on the computer and check that it shows the policies. Until the agent can read the configuration, it changes no policy.",
+	"binding_nps_files":                       "The agent could not create or delete its temporary export of Network Policy Server, which holds the shared secrets of RADIUS clients, or something else lies in its folder. The agent makes only folders with the name VERNIMP-Worker-NPS- and 32 hexadecimal digits in System32\\config\\systemprofile in the Windows folder of the computer, each with only the file configuration.xml. Look at anything else there before you remove it. Only SYSTEM can read the file. An administrator of the computer can list and delete the folder. A virus scanner can hold the file for a moment.",
+	"binding_nps_subject":                     "The subject of this certificate is empty. Network Policy Server needs a certificate with a common name. Issue it with one, then deliver the new version.",
+	"binding_nps_not_applied":                 "Network Policy Server did not take the change. Its configuration is the one from before. Check the policy in nps.msc.",
+	NetworkPolicyServerStopped:                "The agent selected the certificate in the network policy, but Network Policy Server did not run afterwards, and then nobody can sign in through it. The agent never starts it. Start it on the computer with Start-Service -Name IAS. If it does not keep running, read its event log.",
+	NetworkPolicyServerReplaced:               "The agent selected the certificate, but afterwards the network policy had another one or was gone. Somebody else changed it. Check the policy in nps.msc and decide which certificate belongs there.",
+	"binding_nps_differs":                     "The configuration of Network Policy Server is not the one from before the change and not exactly the one that the agent wrote. Somebody edited it during the delivery, or the import changed more than the certificate. The agent changes no policy on this computer until this is released. In nps.msc compare the network policies, RADIUS clients and connection request policies with your documentation or a backup, and select the certificate you want in the policy. Then run " + HostScript("Clear-WorkerHold", "-ServiceChange") + " in an elevated console on this computer.",
+	"binding_nps_changed":                     "Somebody changed the configuration of Network Policy Server directly before the import. The agent changed nothing. Finish the work in nps.msc first.",
+	"binding_nps_held":                        "A change of a network policy on this computer is not settled. Each import replaces the whole configuration, so the agent changes no policy until then. To see the change and why it is open, run " + HostScript("Status-Worker") + " in an elevated console on the computer. Compare the policy in nps.msc, then run " + HostScript("Clear-WorkerHold", "-ServiceChange") + " there to release the change.",
+	"binding_nps_record_missing":              "The record of changes to Network Policy Server is missing on this computer, for example after an incomplete restore, so a change may have stopped halfway. Restore service-changes-3.jsonl, or check in nps.msc that each network policy has the certificate you want, and run " + HostScript("Clear-WorkerHold", "-ServiceChange") + " in an elevated console on this computer.",
 	"binding_certificate_names":               "The certificate lacks a host name that the service uses now. Renew it with every name of the service, then deliver the new version.",
 	AgentArtifactUnavailable:                  "The Windows agent could not download the certificate. Check the worker connection and artifact response, then retry the delivery to get a new artifact lease.",
 	AgentBindingCertificateMissingOrAmbiguous: "The selected certificate is missing or ambiguous. Check the selected thumbprint against LocalMachine\\My. Restore the matching certificate or correct the selection on the computer.",
@@ -218,12 +232,16 @@ var agentFailureSentences = map[string]string{
 
 func init() {
 	registerSentence(AgentOperationFailed, func(c Cause, _ bool) string {
-		return "The Windows worker could not complete its read. Inspect the computer’s certificate stores and role configuration before retrying." + hostReported(c.Evidence)
+		next := " Check the reason and the computer before retrying."
+		if refusal, ok := hostRefusals[text(c.Evidence, "hostReason")]; ok {
+			next = " " + refusal.next
+		}
+		return "The agent could not read what this step needs on the computer." + hostReported(c.Evidence) + next
 	})
 	for code, sentence := range agentFailureSentences {
 		registerSentence(code, func(c Cause, _ bool) string {
 			s := sentence
-			if restore, _ := c.Evidence["restore"].(bool); restore {
+			if restore, _ := c.Evidence["restore"].(bool); restore && !SaysWritten(code) && code != NetworkPolicyServerReplaced {
 				s = "The worker could not restore the previous certificate. " + s
 			}
 			// The agent sends names with these reasons only.
@@ -231,6 +249,8 @@ func init() {
 				s += " Places found: " + strings.ReplaceAll(names, "+", ", ") + "."
 			} else if names != "" && strings.HasPrefix(code, "binding_adfs_") {
 				s += " Servers: " + strings.ReplaceAll(names, "+", ", ") + "."
+			} else if names != "" && code == "binding_nps_held" {
+				s = strings.Replace(s, "a network policy", "the network policy “"+text(c.Evidence, "hostDetail")+"”", 1)
 			} else if names != "" && strings.HasPrefix(code, "binding_service_") {
 				s += " These services ran before the change and did not run when the agent checked: " + strings.ReplaceAll(names, "+", ", ") + ". Start them in this order before you release the change on the computer."
 			}

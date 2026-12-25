@@ -205,6 +205,7 @@ test('approval dialog checks the list before a new grant and again before dispat
     const order = [];
     const modal = get('#modal');
     Object.assign(modal, { addEventListener() {}, removeEventListener() {} });
+    get('#action-form').isConnected = true;
     const selectors = new Set(['#modal', '#modal-body', '#action-cancel', '#action-form', '#action-submit', '#action-error', '[data-confirmed]']);
     Object.assign(V.ui, { $: selector => selectors.has(selector) ? get(selector) : null,
       openModal() { modal.open = true; }, closeModal() { modal.open = false; } });

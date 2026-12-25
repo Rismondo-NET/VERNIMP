@@ -40,6 +40,9 @@ type PlaceInUse struct {
 	Place   string `json:"place,omitempty"`
 	// Kind is the binding kind that can change this place, empty if none can.
 	Kind string `json:"kind,omitempty"`
+	// Connector is the receive connector of Exchange and its port. Place has only
+	// its name, which can change or go to another connector.
+	Connector string `json:"connector,omitempty"`
 }
 
 const (
@@ -176,8 +179,8 @@ func certificatesInUse(last []CertificateInUse, r InventoryResult, now time.Time
 					replacedBy[u.Fingerprint] = s.Service
 					continue
 				}
-				p := PlaceInUse{Service: s.Service, Label: ServiceLabel(s.Service), Place: u.Place}
-				if windowsPlace(s.Service) {
+				p := PlaceInUse{Service: s.Service, Label: ServiceLabel(s.Service), Place: PolicyPlace(u.Place, u.Policy), Connector: u.connectorPort()}
+				if windowsPlace(s.Service) && (s.Service != NPSBinding || u.changeable()) {
 					p.Kind = s.Service
 				}
 				use(u.Fingerprint, u.NotAfter, p)
@@ -241,6 +244,9 @@ func (r InventoryResult) complete(p PlaceInUse, named bool) bool {
 	if named && (strings.HasPrefix(p.Place, "/") || p.listener(nil) != "") {
 		return true
 	}
+	if p.exchangeMail() {
+		return r.mailComplete(p)
+	}
 	state := r.reading(p)
 	switch {
 	case p.Unsure() && r.namesConnector():
@@ -296,7 +302,7 @@ func (r InventoryResult) reading(p PlaceInUse) string {
 	if p.Place == ldapsCandidate && d.servesLDAPS() {
 		return "read"
 	}
-	if !KnownService(p.Service) {
+	if !KnownService(p.Service) || p.Service == exchange {
 		return d.Coverage[p.Service]
 	}
 	if d.Services == nil {
@@ -307,10 +313,43 @@ func (r InventoryResult) reading(p PlaceInUse) string {
 		return "absent"
 	}
 	// The service names a certificate at this place that the host does not have.
-	if slices.Contains(d.Services[i].Uses, ServiceUseSeen{Place: p.Place, Note: "missing"}) {
+	if slices.ContainsFunc(d.Services[i].Uses, func(u ServiceUseSeen) bool {
+		return u.Note == "missing" && PolicyPlace(u.Place, u.Policy) == p.Place
+	}) {
 		return "partial"
 	}
 	return d.Services[i].State
+}
+
+const exchange = "exchange"
+
+// exchangeMail reports whether the place is a connector, IMAP or POP of Exchange.
+// Its website, and what an inspection file names, have other words.
+func (p PlaceInUse) exchangeMail() bool {
+	return p.Service == exchange && (p.Place == "IMAP" || p.Place == "POP" || mailConnector.MatchString(p.Place))
+}
+
+// mailComplete reports whether the inventory ends what was known at a mail place
+// of Exchange, which is a connector and one of its ports, IMAP or POP: its row has
+// a certificate or says that the port has none, or the list is complete and has no
+// such row. A report without the entry is from an agent that did not look.
+func (r InventoryResult) mailComplete(p PlaceInUse) bool {
+	if r.Discovery == nil {
+		return false
+	}
+	for _, s := range r.Discovery.Services {
+		if s.Service != exchange {
+			continue
+		}
+		i := slices.IndexFunc(s.Uses, func(u ServiceUseSeen) bool {
+			return u.connectorPort() == p.Connector && (p.Connector != "" || PolicyPlace(u.Place, u.Policy) == p.Place)
+		})
+		if i >= 0 {
+			return s.Uses[i].Fingerprint != "" || s.Uses[i].Note == "no_tls"
+		}
+		return s.State == "read" || s.State == "absent"
+	}
+	return false
 }
 
 // UnmanagedPlaces leaves the places that none of the bindings delivers to. What
@@ -362,6 +401,8 @@ func (b Binding) changes(p PlaceInUse) bool {
 		return strings.EqualFold(rest, b.Params["instance"])
 	case ReportingServicesBinding:
 		return strings.EqualFold(first, b.Params["instance"])
+	case NPSBinding:
+		return p.Place == npsPolicyPlace+b.Params[NPSPolicyParam]
 	}
 	return true
 }
@@ -405,6 +446,8 @@ func (b Binding) listener() string {
 // tell whether an IIS site with a host name has one of its own.
 func (p PlaceInUse) listener(registered []string) string {
 	switch {
+	case p.Service == NPSBinding || p.exchangeMail():
+		// The name of a policy or connector is free text and can read like an address.
 	case p.Service == "iis" || ThroughIIS(p.Service):
 		if m := iisPlace.FindStringSubmatch(p.Place); m != nil {
 			if name := listenerOf(m[4], m[3]); slices.Contains(registered, name) {
@@ -499,7 +542,7 @@ func ServiceLabel(service string) string {
 		return "Citrix StoreFront"
 	case "direct_access":
 		return "DirectAccess"
-	case "nps":
+	case NPSBinding:
 		return "Network Policy Server"
 	case "hyperv_replica":
 		return "Hyper-V Replica"

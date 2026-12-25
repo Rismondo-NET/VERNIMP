@@ -43,6 +43,7 @@
     wmsvc: 'IIS Management Service (Web Deploy)',
     adfs: 'AD FS farm',
     wap: 'Web Application Proxy',
+    nps: 'Network Policy Server',
     pem_files: 'PEM certificate and key files',
     pkcs12_file: 'PKCS#12 file',
     pkcs12_unit: 'Service that reads a PKCS#12 file',
@@ -62,7 +63,7 @@
   const isUnchecked = (kind) => kind?.kind === 'unchecked_unit';
   // The agent can hold a change of these services, which would stop a delivery to their neighbours.
   // A binding carries no flag, so its kind decides, for each kind with own_consumer in the manifest.
-  const OWN_CONSUMER = { sql_server: 'SQL Server', reporting_services: 'Report server', wmsvc: 'IIS Management Service', adfs: 'AD FS', wap: 'Web Application Proxy' };
+  const OWN_CONSUMER = { sql_server: 'SQL Server', reporting_services: 'Report server', wmsvc: 'IIS Management Service', adfs: 'AD FS', wap: 'Web Application Proxy', nps: 'Network Policy Server' };
   const ownConsumer = (kind) => !!kind && (kind.own_consumer === true || !!OWN_CONSUMER[kind.kind]);
   const ownConsumerName = (kind) => OWN_CONSUMER[kind?.kind] || placeLabel(kind);
   /** Why this consumer cannot take a binding of the kind: reserved | shared | '' */
@@ -83,7 +84,7 @@
     return beside.length > 1 ? [...new Set(beside.filter(ownConsumer).map(ownConsumerName))] : [];
   }
   // Services that the inspection reports in its service catalogue, under the name of their binding kind.
-  const CATALOGUE_KINDS = ['http_sys_app', 'reporting_services', 'sql_server', 'wap', 'wmsvc'];
+  const CATALOGUE_KINDS = ['http_sys_app', 'nps', 'reporting_services', 'sql_server', 'wap', 'wmsvc'];
   // The inspection source that tells whether each Windows service exists on the host.
   const WINDOWS_SOURCES = { iis: 'iis', rdgw: 'rdgw', rdp_listener: 'rdp_listener', ldaps: 'ldaps', winrm_https: 'winrm_https', sstp: 'sstp', rds_role: 'rds_role', adfs: 'adfs' };
 
@@ -289,7 +290,9 @@
    * A binding that has no live TLS check: the Windows store, or a place the server marks as read back
    * only. It is never called verified (only a live probe sets that); once delivered it is installed.
    */
-  const noLiveCheck = (b, manifestKind) => !!b && (isStore(manifestKind || { kind: b.kind }) || !!manifestKind?.read_back_only || b.verification === 'none');
+  const noLiveCheck = (b, manifestKind) => !!b && (isStore(manifestKind || { kind: b.kind }) || readBackOnly(manifestKind, b.params) || b.verification === 'none');
+  /** Whether a place of this kind is out of reach of the live check: always, or because it answers on a loopback address, which only the computer itself reaches. */
+  const readBackOnly = (kind, params) => !!kind?.read_back_only || !!kind?.address_param && /^\[?(127\.|::1\]?$)/.test(params?.[kind.address_param] || '');
   const storeInstalled = (b) => {
     const d = bindingDelivery(b);
     return !!d && d.state === 'succeeded' && d.mode === 'deploy' && !superseded(d);
@@ -530,8 +533,9 @@
   };
   function canRetryJob(job, delivery, request) {
     if (job?.cause?.code === 'clock_offset' || !['', 'collect'].includes(issueRecovery(job, request))) return false;
-    // A change of trusted roots starts again at its CA (views-root-trust.js).
-    if (!isParked(job) || ['read_back_delivery', 'trust_root'].includes(job.kind) || job.cause?.code === 'service_apply_unknown' ||
+    // A change of trusted roots starts again at its CA (views-root-trust.js). An ACME client whose name was not
+    // confirmed has to order again.
+    if (!isParked(job) || ['read_back_delivery', 'trust_root', 'acme_validate'].includes(job.kind) || job.cause?.code === 'service_apply_unknown' ||
         !V.causes.retryable(job.cause) || V.causes.waitsForCredential(job.cause)) return false;
     if (job.kind !== 'deploy' && job.kind !== 'rollback') return true;
     if (job.subjectType !== 'deployment') return job.kind === 'deploy' && job.subjectType === 'consumer';
@@ -917,7 +921,7 @@
   // The renewal rule of enrollment profiles (internal/scep checkSuccessors).
   const deviceRevocation = (c) => c.scepProfileId && V.ui.html`<p>A device enrolled this certificate and cannot renew with it any more. Certificates that it already renewed from this one stay valid, but cannot renew again unless you choose “Superseded” or Intune confirms the device. After a theft, revoke those too and also revoke open enrollment secrets of the device.</p>`;
 
-  V.model = { objectWord, DEVICE_REPLACED, ENTRIES, entryOf, listHash, closing, finishedDelivery, deviceRevocation, versionTargets, versionProgress, noLiveCheck, storeInstalled, deliveryHold, bindingKinds, PLACE_LABELS, CATALOGUE_KINDS, STORE_KIND, isStore, isUnchecked, ownConsumer, ownConsumerName, consumerConflict, consumerConflictText, sharedOwnConsumers, placeLabel, windowsInspection, placePresence, bindingPlaces, whyText, STAGES, ACTIVE, PARKED, placeOf, bindingDelivery, dependencyEvidence, bindingVerified, bindingLabel, revokedVersions, afterReadBack, superseded, retryRestriction, nameBlockedBinding, issueRecovery, issueGuidance, canRetryJob, isActive, isParked, drifted, hasNoEndpoint, restoredUnverified, stages, deliveryLabel, openParts, redeliveryText, startsSoon, nextStep, heldStep, heldText, waitsForTime, latestDeliveries, CREDENTIAL_PARAM, canonicalHash, addressOf, connectionFor, setupDelivery, setupSteps };
+  V.model = { objectWord, readBackOnly, DEVICE_REPLACED, ENTRIES, entryOf, listHash, closing, finishedDelivery, deviceRevocation, versionTargets, versionProgress, noLiveCheck, storeInstalled, deliveryHold, bindingKinds, PLACE_LABELS, CATALOGUE_KINDS, STORE_KIND, isStore, isUnchecked, ownConsumer, ownConsumerName, consumerConflict, consumerConflictText, sharedOwnConsumers, placeLabel, windowsInspection, placePresence, bindingPlaces, whyText, STAGES, ACTIVE, PARKED, placeOf, bindingDelivery, dependencyEvidence, bindingVerified, bindingLabel, revokedVersions, afterReadBack, superseded, retryRestriction, nameBlockedBinding, issueRecovery, issueGuidance, canRetryJob, isActive, isParked, drifted, hasNoEndpoint, restoredUnverified, stages, deliveryLabel, openParts, redeliveryText, startsSoon, nextStep, heldStep, heldText, waitsForTime, latestDeliveries, CREDENTIAL_PARAM, canonicalHash, addressOf, connectionFor, setupDelivery, setupSteps };
   V.model.versionRollback = versionRollback;
   /** A delivery of the first version, or of one that replaced another. Imports select nothing. */
   const versionWords = V.model.versionWords = (d) => d.mode === 'import' ? '' : d.versionNumber > 1 ? 'Renewed version' : 'First version';
@@ -969,6 +973,8 @@
     }
     return count;
   };
+  /** Whether the private key can get to the system behind a connection. One that a computer made stays there. */
+  V.model.keyReaches = (c, connectionId) => !c.source && (!c.keyDeliveryRestricted || (!!c.keyComputer?.id && c.keyComputer.id === connectionId));
   // The VERNIMP CA that issued a version. It stays the same when the certificate moves to another CA.
   V.model.versionIssuer = (c, v) => (v.caProfileId ? c.priorCAs?.find((p) => p.id === v.caProfileId) : c.issuingCa);
 })();

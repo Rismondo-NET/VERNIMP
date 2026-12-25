@@ -45,7 +45,7 @@ func TestEveryValidReportGetsCompleteSteps(t *testing.T) {
 								}
 							}
 							name := fmt.Sprintf("%s unit %q config %q layout %s key %q chain %q", s.ID, unit, u.Config, layout, key, chain)
-							for _, p := range Build(workerchan.InventoryResult{LinuxServices: report}) {
+							for _, p := range Build(workerchan.InventoryResult{LinuxServices: report}, nil) {
 								if (p.Unavailable == "") != (len(p.Steps) > 0) {
 									t.Errorf("%s: %+v", name, p)
 								}

@@ -5,6 +5,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -181,6 +182,16 @@ func RunTray(c clock.Clock, version string) error {
 	if session == 0 {
 		return errors.New("the VERNIMP tray requires an interactive Windows session")
 	}
+	if p, err := windowsPaths(); err == nil {
+		if exe, err := os.Executable(); err == nil {
+			if cmd := p.trayInstead(exe); cmd != nil {
+				if err := cmd.Start(); err != nil {
+					return fmt.Errorf("the installed VERNIMP tray did not start: %w. Run the VERNIMP setup again to repair it", err)
+				}
+				return cmd.Process.Release()
+			}
+		}
+	}
 	leaveProgramFolder()
 	useTrayDPI() // Before the first window or metric of this process.
 	// The same executable also serves console commands. Release its console
@@ -292,7 +303,7 @@ func (w *trayWindow) poll(ctx context.Context, instance *trayInstance) {
 		if err == nil {
 			status = got
 		} else {
-			status.Condition = silentCondition()
+			status = status.withoutAnswer(serviceState(ServiceName))
 			if w.reload.removed(agentServiceRemoved) {
 				// Uninstall moved this tray's image aside for deletion at
 				// restart. Leave instead of reporting a missing service.
@@ -695,7 +706,7 @@ func (w *trayWindow) updateStatus() {
 	w.stateMu.Lock()
 	s := w.status
 	outcome, submitted, submittedAt := w.outcome, w.submittedDestination, w.submittedAt
-	history := w.history
+	history, known := w.history, w.historyLoaded
 	w.stateMu.Unlock()
 	now := w.clock.Now()
 	v := describeTray(s, w.trayVersion, now)
@@ -737,7 +748,7 @@ func (w *trayWindow) updateStatus() {
 	}
 	code, validity := w.requestCodeView()
 	if p.drawn && p.last == v && p.origin == origin && p.canRequest == (err == nil) &&
-		p.code == code && p.validity == validity && p.outcome == outcome && p.availability == availability && p.offer == offer && p.gap == gap && p.latest == latest && p.history == history {
+		p.code == code && p.validity == validity && p.outcome == outcome && p.availability == availability && p.offer == offer && p.gap == gap && p.latest == latest && p.history == history && p.historyKnown == known && p.checks == s.RequestTracking {
 		return
 	}
 	if !p.drawn || p.icon == 0 || p.last.glyph != v.glyph {
@@ -751,7 +762,7 @@ func (w *trayWindow) updateStatus() {
 	p.drawn = true
 	p.last, p.origin, p.canRequest = v, origin, err == nil
 	p.outcome, p.availability = outcome, availability
-	p.latest, p.gap = latest, gap
+	p.latest, p.gap, p.historyKnown, p.checks = latest, gap, known, s.RequestTracking
 	p.setHistory(history, now)
 	if _, waiting := p.waitingRequest(); waiting && outcome == sendReady {
 		p.compose = false // The list says why no new request is possible.

@@ -968,6 +968,92 @@ func TestContainersAreIdentified(t *testing.T) {
 	}
 }
 
+// "openssl req -x509" marks the first certificate of a service as a CA. It is
+// named as the one of the service if a key belongs to it, and other CAs are not.
+func TestOwnCertificateOfAServiceIsNamed(t *testing.T) {
+	t.Parallel()
+	m := &maker{t: t, made: map[string]issued{}}
+	const separate, combined = "server { ssl_certificate /srv/a/a.crt; ssl_certificate_key /srv/a/a.key; }", "frontend a\n  bind :443 ssl crt /srv/a/a.crt\n"
+	const mount = "[Container]\nVolume=/srv/a:/tls\n"
+	for label, tt := range map[string]struct {
+		id, file, text, cert, key, state string
+	}{
+		"nginx":                                {"nginx", "/etc/nginx/nginx.conf", separate, "@cert:ca", "@key:ca", StateRead},
+		"nginx before its chain":               {"nginx", "/etc/nginx/nginx.conf", separate, "@cert:ca+@cert:a", "@key:ca", StateIssuer},
+		"nginx without the key":                {"nginx", "/etc/nginx/nginx.conf", separate, "@cert:ca", "", StateIssuer},
+		"haproxy":                              {"haproxy", "/etc/haproxy/haproxy.cfg", combined, "@cert:ca+@key:ca", "", StateRead},
+		"haproxy before its chain":             {"haproxy", "/etc/haproxy/haproxy.cfg", combined, "@cert:ca+@key:ca+@cert:a", "", StateIssuer},
+		"haproxy without the key":              {"haproxy", "/etc/haproxy/haproxy.cfg", combined, "@cert:ca", "", StateIssuer},
+		"container":                            {"containers", "/etc/containers/systemd/web.container", mount, "@cert:ca", "@key:ca", StateRead},
+		"nginx with a missing separate key":    {"nginx", "/etc/nginx/nginx.conf", separate, "@cert:ca+@key:ca", "", StateIssuer},
+		"nginx with a directory as its key":    {"nginx", "/etc/nginx/nginx.conf", separate, "@cert:ca", "directory", StateIssuer},
+		"a directory beside a key in the file": {"nginx", "/etc/nginx/nginx.conf", separate, "@cert:ca+@key:ca", "directory", StateIssuer},
+		"nginx with a key in a token":          {"nginx", "/etc/nginx/nginx.conf", strings.Replace(separate, "/srv/a/a.key", "engine:pkcs11:invented", 1), "@cert:ca+@key:ca", "", StateIssuer},
+		"nginx with both in one file":          {"nginx", "/etc/nginx/nginx.conf", strings.Replace(separate, "a.key", "a.crt", 1), "@cert:ca+@key:ca", "", StateRead},
+		"trusted root in container":            {"containers", "/etc/containers/systemd/web.container", mount, "@cert:ca", "", ""},
+	} {
+		files := map[string]string{tt.file: tt.text, "/srv/a/a.crt": tt.cert}
+		if tt.key == "directory" {
+			files["/srv/a/a.key/x"] = "x"
+		} else if tt.key != "" {
+			files["/srv/a/a.key"] = tt.key
+		}
+		found, _ := inspect(t.Context(), &Reader{Root: hostRoot(t, m, files)}, Lookup(tt.id), nil)
+		if tt.state == "" {
+			if len(found.Uses) != 0 {
+				t.Errorf("%s: %+v", label, found.Uses)
+			}
+		} else if len(found.Uses) != 1 || found.Uses[0].State != tt.state || found.Uses[0].Leaf == nil {
+			t.Errorf("%s: %+v", label, found.Uses)
+		}
+	}
+	if got, _ := (&Reader{Root: hostRoot(t, m, map[string]string{"/a.jks": "@jks:ca"})}).readMaterial("/a.jks"); !got.own || !got.hasKey {
+		t.Errorf("Java keystore: %+v", got)
+	}
+}
+
+// A key usage, if there is one, has to fit a TLS service and no CA.
+func TestSelfSignedNeedsAUsageForAService(t *testing.T) {
+	t.Parallel()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name string
+		use  x509.KeyUsage
+		none bool // the extension exists and names no use
+		want bool
+	}{
+		{"no extension", 0, false, true},
+		{"empty extension", 0, true, false},
+		{"signature", x509.KeyUsageDigitalSignature, false, true},
+		{"key encipherment", x509.KeyUsageKeyEncipherment, false, true},
+		{"key agreement", x509.KeyUsageKeyAgreement, false, true},
+		{"content commitment", x509.KeyUsageContentCommitment, false, false},
+		{"data encipherment", x509.KeyUsageDataEncipherment, false, false},
+		{"certificates", x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, false, false},
+		{"revocation lists", x509.KeyUsageDigitalSignature | x509.KeyUsageCRLSign, false, false},
+	} {
+		template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "own.example.test"}, NotBefore: time.Unix(1790000000, 0),
+			NotAfter: time.Unix(1800000000, 0), IsCA: true, BasicConstraintsValid: true, KeyUsage: tt.use}
+		if tt.none {
+			template.ExtraExtensions = []pkix.Extension{{Id: []int{2, 5, 29, 15}, Critical: true, Value: []byte{3, 2, 7, 0}}}
+		}
+		der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cert, err := x509.ParseCertificate(der)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := SelfSigned(cert); got != tt.want {
+			t.Errorf("%s: %t", tt.name, got)
+		}
+	}
+}
+
 func TestMountedFollowsTheDeepestMount(t *testing.T) {
 	t.Parallel()
 	for label, tt := range map[string]struct {

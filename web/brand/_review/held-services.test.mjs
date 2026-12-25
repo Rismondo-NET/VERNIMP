@@ -48,7 +48,8 @@ test('a certificate outside VERNIMP has one main button where VERNIMP can manage
   assert.doesNotMatch(buttons, /Let VERNIMP manage/, 'nothing is offered that cannot work');
   const steps = V.hostCertificates.alertExtra(nps).text;
   assert.equal(steps.match(/<summary>Replace it in Network Policy Server<\/summary>/g).length, 1, 'two policies are one service');
-  assert.match(steps, /<details[^>]* open>[^]*nps\.msc[^]*Restart-Service -Name IAS[^]*Inspect now/);
+  assert.match(steps, /<details[^>]* open>[^]*nps\.msc[^]*Test a sign-in[^]*also stops Remote Desktop Gateway[^]*Inspect now/);
+  assert.doesNotMatch(steps, /Restart-Service/, 'a restart takes Remote Desktop Gateway with it');
   assert.match(steps, /href="#secure\/system\/cp_1\?place=windows_store"/);
   // Another service that VERNIMP only sees keeps the sentence of the computer page.
   assert.match(V.hostCertificates.alertExtra(alert({ canManage: false, places: [{ service: 'hyperv_replica', label: 'Hyper-V Replica', place: 'x' }] })).text, /replication settings/);
@@ -201,4 +202,56 @@ test('an alert about a found certificate opens it, and the choice there covers n
   await act('host-certificate-watch', { id: '', covers: 'issuer', value: 'Example CA', quiet: 'still' });
   await act('host-certificate-watch', { id: '', covers: 'certificate', value: FP });
   assert.deepEqual(toasts.slice(1), ['Choice removed. The other choice still keeps this certificate quiet.', 'VERNIMP warns again.']);
+});
+
+test('whoever has to run a script of the agent gets the complete command to copy', () => {
+  const { V } = consoleFor('admin', [...SCRIPTS.filter((s) => !s.startsWith('views-')), 'causes/worker', 'causes/binding_initialization', 'views-hosts']);
+  const start = 'powershell -ExecutionPolicy Bypass -File "C:\\ProgramData\\VERNIMP-Worker\\agent-code\\';
+  const cases = {
+    binding_service_down: '-ServiceChange', binding_adfs_record_missing: '-ServiceChange', binding_http_sys_app_unsettled: '-HttpSysApp',
+    binding_http_sys_extended_changed: '-HttpSysApp', binding_ldaps_initialize_pending: '-LdapsSetup',
+    binding_nps_differs: '-ServiceChange', binding_nps_held: '-ServiceChange', binding_nps_record_missing: '-ServiceChange',
+  };
+  for (const [code, option] of Object.entries(cases)) {
+    const cause = { code, summary: 'Server words.', severity: 'error', evidence: {} };
+    const block = V.causes.block(cause, {}).text.replaceAll('&quot;', '"');
+    assert.ok(block.includes(`${start}Clear-WorkerHold.ps1" ${option}</pre><button type="button" data-action="copy-snippet">`), code);
+    assert.match(plain(block), /elevated console/, code);
+  }
+  const held = V.causes.block({ code: 'worker_refused_by_host', summary: 'Server words.', severity: 'error', evidence: { hostReason: 'binding_iis_write_held' } }, {}).text.replaceAll('&quot;', '"');
+  assert.ok(held.includes(`${start}Clear-WorkerHold.ps1"</pre>`));
+  assert.doesNotMatch(V.causes.block({ code: 'worker_refused_by_host', summary: 'Server words.', severity: 'error', evidence: { hostReason: 'binding_shared' } }, {}).text, /Clear-WorkerHold/);
+  // Without the file, only the setup helps: the console refuses its update while a change is held. It does not update a scheduled task.
+  const missing = V.causes.commands([V.causes.releaseCommand('Release', '-ServiceChange'), V.causes.releaseCommand('Release', '-HttpSysApp')], 'k').text;
+  const hint = plain(missing);
+  assert.equal(hint.split('If the file is missing').length, 2, 'said once for all commands');
+  assert.match(missing, /href="#hosts\?show=downloads"/);
+  assert.match(hint, /run it on the computer and choose Update agent\s?\. That works while a change is held\. An update from the console may not/);
+  assert.match(hint, /scheduled task, leave out agent-code\\ in the path/);
+  // Only an administrator can open the download.
+  for (const role of ['operator', 'viewer']) {
+    const other = consoleFor(role, SCRIPTS.filter((s) => !s.startsWith('views-'))).V;
+    const words = other.causes.commands([other.causes.releaseCommand('Release')], 'k').text;
+    assert.doesNotMatch(words, /href=/, role);
+    assert.match(plain(words), /Ask an administrator for the current VERNIMP setup, run it on the computer and choose Update agent/, role);
+  }
+  assert.doesNotMatch(V.causes.commands([{ title: 'Other', text: 'netsh http show sslcert' }]).text, /file is missing/);
+  assert.doesNotMatch(hint, /update the agent first/);
+  // No cause names a script outside such a command.
+  for (const [code, entry] of Object.entries(V.causes.CODES)) {
+    let step;
+    try { step = entry.step?.({ code, evidence: {} }, {}); } catch { continue; } // needs parts of a page that this test does not load
+    if (!step) continue;
+    assert.doesNotMatch(String(step.text?.text ?? step.text ?? ''), /-Worker(Hold)?\.ps1/, code);
+    for (const { text } of step.commands || []) if (/-Worker(Hold)?\.ps1/.test(text)) assert.ok(text.startsWith(start), `${code}: ${text}`);
+  }
+  // The page of a computer: a scheduled task runs from the folder of the setup, and is told apart by its version.
+  const host = (more) => V.views.host.render({ host: { id: 'h', hostname: 'app01.example.test', state: 'active', mode: 'deliver', connection_profile_id: 'p', ...more },
+    alerts: [], connectionProfiles: [{ id: 'p' }], consumers: [], services: [] }).text.replaceAll('&quot;', '"');
+  const service = host({ agent_version: '0.1.46', windows_payload_version: '1.1.46' }), task = host({ agent_version: '1.1.46+0a1b2c3d' });
+  for (const name of ['Status-Worker', 'Clear-WorkerHold']) {
+    assert.ok(service.includes(`<pre class="update-command">${start}${name}.ps1"</pre>`), name);
+    assert.ok(task.includes(`<pre class="update-command">${start.replace('agent-code\\', '')}${name}.ps1"</pre>`), name);
+    assert.doesNotMatch(task, /If the file is missing/);
+  }
 });

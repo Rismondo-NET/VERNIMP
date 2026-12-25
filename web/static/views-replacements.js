@@ -15,7 +15,8 @@
   function changeAction(c, tone = '') {
     if (!admin() || !managed(c)) return '';
     const renew = c.actions?.forceRenew;
-    const reason = c.paused ? 'Resume renewal first.' : c.requesterKey ? 'The requester holds the key. Submit a new CSR with the names it needs.'
+    const reason = c.paused ? 'Resume renewal first.' : c.keyComputer ? 'Its private key is made on the computer that uses it. Add a new certificate with the names it needs.'
+      : c.requesterKey ? 'The requester holds the key. Submit a new CSR with the names it needs.'
       : c.acmePreauthorizedOnly ? 'This certificate relies on authorizations its CA already has. Create a new certificate for other names.'
         : renew && !renew.allowed ? renew.reason : '';
     return button(CHANGE, { action: 'change-certificate', data: { id: c.id }, tone, allowed: !reason, reason });
@@ -87,6 +88,7 @@
     const heading = `${p.anotherDeviceAnswers ? 'Replace the device' : 'Change the address or device'} of ${p.name}`;
     const root = ui.openEditor(heading, { owner: null,
       description: 'The system keeps its places, certificates and history. VERNIMP first shows which device answers and changes nothing until you confirm it.' });
+    const source = V.stores.choice(p.fromStore), parts = V.stores.connectionParts(adapter);
     const fields = V.connections.fields(adapter, { environment: p.environment }).map((f) => {
       if (f.name === 'environment') return { ...f, type: 'text', hidden: true };
       if (f.name === 'host') return { ...f, value: p.host };
@@ -100,11 +102,12 @@
     const uses = (now, identity, address) => now?.deviceIdentity === `${adapter.type}:${identity}` && V.model.addressOf(now) === address;
     edit(root, {
       id: 'change-device', submit: 'Check the device', clearSecrets: true,
-      fields: [{ name: 'adapter', label: 'System type', type: 'text', showWhen: () => false, readOnly: true, value: adapter.type }, ...fields],
+      fields: [{ name: 'adapter', label: 'System type', type: 'text', showWhen: () => false, readOnly: true, value: adapter.type }, ...V.connections.withStore(source, adapter, fields)],
       async onSubmit(v) {
         const target = { host: v.host, port: v.port, pins: (v.pins || []).map((x) => x.toLowerCase()), trustedRootsPem: v.trustedRootsPem || '' };
         let token = v.token;
-        const call = (more) => ['replaceDevice', { params: { id: p.id }, body: { ...target, token, ...more } }];
+        const fromStore = source.read(v, parts);
+        const call = (more) => ['replaceDevice', { params: { id: p.id }, body: { ...target, ...(fromStore ? { fromStore } : { token }), ...more } }];
         let found;
         try {
           found = await api.call(...call());
@@ -182,6 +185,7 @@
       owner: null,
       description: `${V.model.addressOf(p)} stays available. Save a separate ${V.ui.ENVIRONMENTS[p.environment]} connection with its own credential, then choose which system to move.`,
     });
+    const source = V.stores.choice(p.fromStore), parts = V.stores.connectionParts(adapter);
     const fields = V.connections.fields(adapter, { environment: p.environment }).map((f) => {
       if (f.name === 'environment') return { ...f, type: 'text', hidden: true };
       if (f.name === 'host') return { ...f, value: p.host };
@@ -195,9 +199,9 @@
       fields: [
         { ...V.connections.nameField('name', 'New connection name'), value: nameFor(p.name), advanced: true },
         { name: 'adapter', label: 'System type', type: 'text', showWhen: () => false, readOnly: true, value: adapter.type },
-        ...fields,
+        ...V.connections.withStore(source, adapter, fields),
       ],
-      onSubmit: (v, { keyFor }) => V.connections.create(adapter, v.name, { ...v, environment: p.environment }, keyFor),
+      onSubmit: (v, { keyFor }) => V.connections.create(adapter, v.name, { ...v, environment: p.environment, fromStore: source.read(v, parts) }, keyFor),
       async onSuccess(result) {
         const href = `#consumers/connections/${encodeURIComponent(result.id)}`;
         if (data.connectionProfileId === p.id) return move(data, adapter, result.id);

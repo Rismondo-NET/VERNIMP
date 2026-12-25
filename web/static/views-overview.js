@@ -632,8 +632,9 @@
   function eventOf(c, now) {
     const end = c.servedNotAfter || c.notAfter, ends = end && !past(end, now) && date(end), { kind, at } = c.next, on = at && !past(at, now) && date(at), delivery = c.next.about === 'delivery';
     const event = (time, sort, says, note) => ({ at: time, kind: sort, says, note, end });
-    if (kind === 'running') return event('', 'work', 'Now', delivery ? 'is being delivered' : 'a new version is on order');
+    if (kind === 'running') return event('', 'work', 'Now', c.next.waitsFor ? `waits for ${c.next.waitsFor} to make the key` : delivery ? 'is being delivered' : 'a new version is on order');
     if (kind === 'attempt') return event(on ? at : '', 'work', on ? `Tries again ${on}` : 'Tries again now', delivery ? 'to deliver it' : 'to get a new version');
+    if (kind === 'ca_decides') return event('', 'wait', 'Waits for approval at the CA', ends && `ends ${ends}`);
     if (renewsItself(c)) return event(on ? at : '', 'own', on ? `Renews ${on}` : 'Renews now', ends && `would end ${ends}`);
     // The list above has it, or its client renews it.
     if (kind === 'repair' || kind === 'by_client') return null;
@@ -650,7 +651,7 @@
     const time = (e) => e.at ? Date.parse(e.at) : now;
     // An overdue approval with a row above does not stand here again.
     const asked = new Set(incidents.filter((i) => !i.hidden && forApproval(i)).map((i) => i.object.id)), above = (c) => c.next.kind === 'approve' && (!c.next.at || past(c.next.at, now)) && asked.has(c.id);
-    const events = certificates.filter((c) => !above(c)).map((c) => { const e = eventOf(c, now); return e && { ...e, name: c.name, href: certificateLink(c.id), place: !c.systems.length ? 'No system yet' : c.systems.length === 1 ? c.systems[0].name : `${c.systems.length} systems` }; }).filter(Boolean)
+    const events = certificates.filter((c) => !above(c)).map((c) => { const e = eventOf(c, now); return e && { ...e, name: c.name, href: certificateLink(c.id), place: !c.systems.length ? (c.registrationFor?.length ? `${c.registrationFor[0].protocol.toUpperCase()} profile${c.registrationFor[0].name && ` ${c.registrationFor[0].name}`}` : 'No system yet') : c.systems.length === 1 ? c.systems[0].name : `${c.systems.length} systems` }; }).filter(Boolean)
       .sort((a, b) => time(a) - time(b) || a.name.localeCompare(b.name)), rows = events.slice(0, COMING), counts = renewalCounts(certificates);
     if (!rows.length && !counts) return '';
     const more = events.slice(COMING).filter((e) => time(e) <= now + 30 * DAY).length;

@@ -230,6 +230,11 @@ func trayState(s Status, now time.Time) trayView {
 	case conditionReading:
 		return waiting("Reading the status", "Asking the VERNIMP service on this computer.", wayNone)
 	case conditionStopped:
+		if reason, ok := stopReasonOf(s.StopExit); ok {
+			// Windows starts the service again by itself, so the repair is the only step.
+			return trayView{glyph: trayAttention, tone: toneRefused, state: "Service stopped", way: wayNone,
+				summary: "The VERNIMP service on this computer stopped because " + reason.cause + ". Certificates stay in use, but nothing is renewed here. " + reason.step + " Windows then starts the service by itself."}
+		}
 		return trayView{glyph: trayAttention, tone: toneRefused, state: "Service stopped", way: wayServices,
 			summary: "The VERNIMP service on this computer is not running, so nothing is renewed here. Certificates stay in use. Start “VERNIMP Agent” in Windows services."}
 	case conditionSilent:

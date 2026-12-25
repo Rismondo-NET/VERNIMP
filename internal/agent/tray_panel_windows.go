@@ -125,6 +125,7 @@ type statusWindow struct {
 
 	tone           trayTone
 	history        trayHistory
+	historyKnown   bool // the agent said what this Windows sign-in requested
 	requests       []requestRow
 	compose        bool // the form is open
 	offer          string
@@ -134,6 +135,7 @@ type statusWindow struct {
 	latest         string
 	browser        bool
 	outcome        sendResult
+	checks         bool // the service offers to read the state of requests
 	availability   sendResult
 	icon           windows.Handle
 	code, validity string

@@ -979,6 +979,8 @@ Describe 'Services with their own certificate selection' {
             Test-Selected $script:old | Should -BeTrue
             (Read-Target).result.reason | Should -BeExactly 'binding_service_down'
             (Get-Content -Raw (Join-Path $directory 'worker.log')) | Should -Match 'service_change_held:binding_service_down'
+            Get-WorkerEventText 'service_change_held:binding_service_down' | Should -Match '\AHeld: the service does not run\..*select the previous one\. An unfinished certificate change'
+            Get-WorkerEventText 'service_change_held:not_a_code' | Should -Not -Match 'Set on this binding'
             @(Get-WorkerServiceHoldLines @(Get-OpenChange)[0]) -join "`n" | Should -Match '(?s)SQL Server PROD01.*Held: the service does not run.*certificate  before .*Stopped by the agent and not started again\. Check and start: MSSQL\$PROD01, SQLAgent\$PROD01, ExampleReport'
             # The next start tries once more, with the previous selection, and does not repeat the row.
             $rows = [IO.File]::ReadAllLines((Join-Path $directory 'service-changes.jsonl')).Count

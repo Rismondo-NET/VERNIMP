@@ -103,7 +103,7 @@ func (a *Authority) issue(ctx context.Context, job engine.Job) error {
 	}
 	var key crypto.Signer
 	var publicKey crypto.PublicKey
-	der, err := store.CertificatePublicCSR(ctx, q, cert.ID)
+	der, err := store.CertificateRequestForOrder(ctx, q, cert.ID, job.ID)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		key, err = a.generateSigner(keyPolicy)
@@ -114,9 +114,9 @@ func (a *Authority) issue(ctx context.Context, job engine.Job) error {
 	case err != nil:
 		return err
 	default:
-		var policy pki.KeyPolicy
-		publicKey, policy, err = pki.CSRPublicKey(der)
-		if err != nil || policy != keyPolicy {
+		// The names were checked with the request. Only its key is used here.
+		publicKey, err = pki.RequestedKey(der)
+		if err != nil || pki.KeyPolicyOf(publicKey) != keyPolicy {
 			return remote.Errorf(remote.Terminal, "the CSR public key does not match the certificate key policy")
 		}
 	}
@@ -160,7 +160,13 @@ func (a *Authority) issue(ctx context.Context, job engine.Job) error {
 
 func (a *Authority) signLeaf(ctx context.Context, tx *sql.Tx, job engine.Job, c store.Certificate, g store.IssuingCAGeneration, p Policy, public crypto.PublicKey, key crypto.Signer, csr *CSRLeaf) error {
 	if key == nil && c.TemplateID != "" {
-		return fmt.Errorf("%w: a named certificate template requires managed issuance", ErrCSRPolicy)
+		custody, err := store.CertificateKeyCustody(ctx, tx, c.ID)
+		if err != nil {
+			return err
+		}
+		if custody.ConnectionID == "" {
+			return fmt.Errorf("%w: a named certificate template requires managed issuance", ErrCSRPolicy)
+		}
 	}
 	policy, err := store.CheckCertificateTemplate(ctx, tx, c)
 	if err != nil {

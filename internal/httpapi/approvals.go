@@ -390,6 +390,13 @@ func (s *Server) previewApproval(c *call) (int, any, error) {
 	if err := s.checkTeamApprovalQuestion(c, question); err != nil {
 		return failed(err)
 	}
+	switch in.Action {
+	case approval.ActionIssue, approval.ActionForceRenew, approval.ActionReissueDeliver:
+		// Nobody approves an order that the CA profile is known to refuse.
+		if err := s.Service.CheckOrderNames(c.r.Context(), in.CertificateID); err != nil {
+			return failed(err)
+		}
+	}
 	if in.Action == approval.Standing {
 		p, err := s.Service.PreviewStanding(c.r.Context(), in.CertificateID)
 		if err != nil {

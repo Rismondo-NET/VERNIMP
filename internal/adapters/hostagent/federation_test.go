@@ -203,7 +203,7 @@ func TestFarmPreviewNamesEveryServer(t *testing.T) {
 	t.Parallel()
 	b := farm("fs1.example.test,fs2.example.test")
 	p := adapters.Plan{Changes: []string{b.Key()}}
-	if err := nameServiceEffects(t.Context(), nil, &p, workerchan.Host{}, []adapters.Binding{b}); err != nil {
+	if err := nameServiceEffects(t.Context(), nil, &p, workerchan.Host{}, nil, []adapters.Binding{b}); err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.Join(p.Changes[1:], " "); !strings.Contains(got, "fs1.example.test, fs2.example.test") ||

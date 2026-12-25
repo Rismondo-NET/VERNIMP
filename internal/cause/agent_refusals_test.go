@@ -34,6 +34,10 @@ func TestAgentFailureSentencesExplainWhatToCheck(t *testing.T) {
 		{AgentBindingReadbackMismatch, "certificate served on the wire", nil},
 		{AgentBindingClearRequiresOperator, "could not restore the previous certificate", map[string]any{"restore": true}},
 		{AgentBindingReadbackMismatch, "holds further IIS writes", map[string]any{"held": true}},
+		{AgentOperationFailed, "the first certificate in the file at this place is a CA, so the agent does not replace it (linux_first_certificate_is_ca). Put the certificate of the service first",
+			map[string]any{"hostReason": "linux_first_certificate_is_ca"}},
+		{AgentOperationFailed, "is not marked for signing certificates", map[string]any{"hostReason": "linux_first_certificate_is_ca"}},
+		{AgentOperationFailed, "Check the reason and the computer before retrying.", map[string]any{"hostReason": "linux_activation_unknown"}},
 		{WorkerImportRefused, "System.Security.Cryptography.CryptographicException", map[string]any{
 			"hostReason": "pfx_failed", "hostDetail": "System.Security.Cryptography.CryptographicException",
 		}},
@@ -42,5 +46,26 @@ func TestAgentFailureSentencesExplainWhatToCheck(t *testing.T) {
 		if !strings.Contains(got, tc.words) {
 			t.Errorf("%s: %q lacks %q", tc.code, got, tc.words)
 		}
+	}
+}
+
+// VERNIMP never continues a delivery to Network Policy Server by itself, and
+// names the policy whose change holds the others.
+func TestNetworkPolicyServerWaitsForAPerson(t *testing.T) {
+	t.Parallel()
+	for _, code := range HeldServices() {
+		if strings.HasPrefix(code, "binding_nps_") {
+			t.Errorf("%s is continued by itself", code)
+		}
+	}
+	said := Sentence(Cause{Code: "binding_nps_held", Evidence: map[string]any{"hostDetail": "Büro =a & Gast"}}, false)
+	// The open change can be the one of this very policy, so no other delivery is named.
+	if !strings.HasPrefix(said, "A change of the network policy “Büro =a & Gast” on this computer is not settled.") ||
+		!strings.Contains(said, HostScript("Status-Worker")) || !strings.Contains(said, HostScript("Clear-WorkerHold", "-ServiceChange")) || strings.Contains(said, "delivery") {
+		t.Error(said)
+	}
+	said = Sentence(Cause{Code: NetworkPolicyServerReplaced, Evidence: map[string]any{"restore": true}}, false)
+	if strings.Contains(said, "could not restore") || strings.Contains(said, "20 seconds") {
+		t.Error(said)
 	}
 }

@@ -211,6 +211,7 @@ var crossings = map[string]crossing{
 	"PUT /api/v1/certificates/{id}/name":                                     {scopePlatform, confirmationUse},
 	"PUT /api/v1/settings/device-addresses":                                  {scopePlatform, confirmationUse},
 	"PUT /api/v1/settings/mcp":                                               {scopePlatform, confirmationUse},
+	"PUT /api/v1/secret-stores/{id}":                                         {scopePlatform, confirmationUse},
 	"PUT /api/v1/cleanup":                                                    {scopePlatform, confirmationUse},
 	"POST /api/v1/mcp/tokens":                                                {scopePlatform, confirmationUse},
 	"POST /api/v1/certificates/{id}/versions/{versionId}/bundle":             {scopePlatform, confirmationUse},
@@ -223,6 +224,7 @@ var crossings = map[string]crossing{
 	"POST /api/v1/consumers/{id}/bindings/{bindingId}/initialization/reauth": {scopePlatform, reauthFlow},
 	"POST /api/v1/settings/device-addresses/reauth":                          {scopePlatform, reauthFlow},
 	"POST /api/v1/settings/mcp/reauth":                                       {scopePlatform, reauthFlow},
+	"POST /api/v1/secret-stores/{id}/reauth":                                 {scopePlatform, reauthFlow},
 	"POST /api/v1/cleanup/reauth":                                            {scopePlatform, reauthFlow},
 	"POST /api/v1/mcp/tokens/reauth":                                         {scopePlatform, reauthFlow},
 	"POST /api/v1/certificates/{id}/versions/{versionId}/bundle/reauth":      {scopePlatform, reauthFlow},
@@ -247,6 +249,7 @@ var tenantHandled = map[string]string{
 	"PUT /api/v1/certificates/{id}/name":                                     tenantProof,
 	"PUT /api/v1/settings/device-addresses":                                  tenantProof,
 	"PUT /api/v1/settings/mcp":                                               tenantProof,
+	"PUT /api/v1/secret-stores/{id}":                                         tenantProof,
 	"PUT /api/v1/cleanup":                                                    tenantProof,
 	"POST /api/v1/mcp/tokens":                                                tenantProof,
 	"POST /api/v1/certificates/{id}/versions/{versionId}/bundle":             tenantProof,
@@ -256,6 +259,7 @@ var tenantHandled = map[string]string{
 	"POST /api/v1/consumers/{id}/bindings/{bindingId}/initialization/reauth": tenantReauth,
 	"POST /api/v1/settings/device-addresses/reauth":                          tenantReauth,
 	"POST /api/v1/settings/mcp/reauth":                                       tenantReauth,
+	"POST /api/v1/secret-stores/{id}/reauth":                                 tenantReauth,
 	"POST /api/v1/cleanup/reauth":                                            tenantReauth,
 	"POST /api/v1/mcp/tokens/reauth":                                         tenantReauth,
 	"POST /api/v1/certificates/{id}/versions/{versionId}/bundle/reauth":      tenantReauth,
@@ -279,7 +283,7 @@ const (
 // not-found answer and the console files (Server.muxes), and the plain HTTP
 // listener of internal/app (consolelistener.go, issuingca.go plainPKI), which
 // answers /pki/ files and the /scep/ profiles that allow it (both listeners share
-// the entries in Routes), and redirects everything else to HTTPS. The method "*"
+// the entries), and redirects everything else to HTTPS. The method "*"
 // is a pattern without a method. GET patterns also answer HEAD.
 func nonAPIRoutes() []Route {
 	return []Route{
@@ -293,7 +297,7 @@ func nonAPIRoutes() []Route {
 		{http.MethodGet, "/pki/ca_{id}-g{generation}.crt", scopeTenant, viaIssuingCA},
 		{http.MethodHead, "/pki/ca_{id}-g{generation}.crt", scopeTenant, viaIssuingCA},
 		{"*", "/.well-known/acme-challenge/", scopePublic, viaNone}, // HTTP-01 listener of internal/app (internal/challenge): answers held in memory, one 404 for the rest
-		{"*", "/pki/", scopePublic, viaNone},                        // plain listener: any other /pki/ path, 404 without a lookup
+		{"*", "/pki/", scopePublic, viaNone},                        // both listeners: any other /pki/ path, 404 without a lookup
 		{"*", "/", scopePublic, viaNone},                            // plain listener: everything else, redirect to HTTPS
 	}
 }

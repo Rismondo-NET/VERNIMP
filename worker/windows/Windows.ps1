@@ -7,6 +7,11 @@
 . "$PSScriptRoot/ServiceTargets.ps1"
 . "$PSScriptRoot/Dns.ps1"
 
+# The complete command for a script of the agent, to copy. Without a folder, for the script beside this file.
+function Get-WorkerScriptCommand([string] $Name, [string] $Option = '', [string] $Folder = $PSScriptRoot) {
+    return 'powershell -ExecutionPolicy Bypass -File "' + (Join-Path $Folder ($Name + '.ps1')) + '"' + $(if ($Option) { ' ' + $Option })
+}
+
 function Assert-WorkerRuntime {
     if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -or ![Environment]::Is64BitProcess) { throw 'VERNIMP requires 64-bit PowerShell on Windows.' }
     Assert-WorkerBuild ([Environment]::OSVersion.Version.Build)
@@ -566,7 +571,7 @@ function Get-WorkerLocalService([string] $Name) {
 }
 
 function Get-WorkerAdfsCommand([ValidateSet('Get-AdfsSslCertificate','Get-AdfsCertificate')] [string] $Name) { return (Get-WorkerSystemCommand 'ADFS' $Name) }
-function Get-WorkerSystemCommand([ValidateSet('ADFS','WebApplicationProxy')] [string] $ModuleName, [string] $Name) {
+function Get-WorkerSystemCommand([ValidateSet('ADFS','WebApplicationProxy','NPS')] [string] $ModuleName, [string] $Name) {
     # Resolve exclusively from the built-in system module. Do not select a
     # command by name on PSModulePath or load a supplied script or snap-in.
     $base = [IO.Path]::Combine([Environment]::SystemDirectory,"WindowsPowerShell\v1.0\Modules\$ModuleName")
@@ -1239,19 +1244,25 @@ function Grant-WorkerRdpKeyRead($Certificate, [scriptblock] $MayWrite) {
     Grant-WorkerKeyRead $Certificate 'S-1-5-20' $MayWrite
 }
 function Grant-WorkerKeyRead($Certificate, [string] $Sid, [scriptblock] $MayWrite) { Grant-WorkerRdpKeyFileRead (Get-WorkerKeyFile $Certificate) $MayWrite $Sid }
-function Get-WorkerKeyFile($Certificate) {
+function Get-WorkerKeyFolder([string] $Provider) {
+    # .NET can open a key of a classic provider as a CNG key too. The provider decides where its file is, not the class.
+    if ($Provider -ceq 'Microsoft Software Key Storage Provider') { return 'Microsoft\Crypto\Keys' }
+    if ($Provider -in @('Microsoft Enhanced Cryptographic Provider v1.0','Microsoft Strong Cryptographic Provider','Microsoft Base Cryptographic Provider v1.0','Microsoft Enhanced RSA and AES Cryptographic Provider','Microsoft RSA SChannel Cryptographic Provider')) { return 'Microsoft\Crypto\RSA\MachineKeys' }
+    throw 'binding_rdp_key_provider'
+}
+function Get-WorkerKeyFile($Certificate, [bool] $Machine = $true) {
     $key = $null
     try {
         $key = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($Certificate)
         if ($null -eq $key) { $key = [Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::GetECDsaPrivateKey($Certificate) }
         if ($key -is [Security.Cryptography.RSACng] -or $key -is [Security.Cryptography.ECDsaCng]) {
-            if (!$key.Key.IsMachineKey -or $key.Key.Provider.Provider -cne 'Microsoft Software Key Storage Provider') { throw 'binding_rdp_key_provider' }
-            $directory = 'Microsoft\Crypto\Keys'
+            if ($key.Key.IsMachineKey -ne $Machine) { throw 'binding_rdp_key_provider' }
+            $directory = Get-WorkerKeyFolder $key.Key.Provider.Provider
             $name = $key.Key.UniqueName
         } elseif ($key -is [Security.Cryptography.RSACryptoServiceProvider]) {
             $info = $key.CspKeyContainerInfo
-            if (!$info.MachineKeyStore -or $info.HardwareDevice -or $info.ProviderName -notin @('Microsoft Enhanced Cryptographic Provider v1.0','Microsoft Strong Cryptographic Provider','Microsoft Base Cryptographic Provider v1.0','Microsoft Enhanced RSA and AES Cryptographic Provider','Microsoft RSA SChannel Cryptographic Provider')) { throw 'binding_rdp_key_provider' }
-            $directory = 'Microsoft\Crypto\RSA\MachineKeys'
+            if ($info.MachineKeyStore -ne $Machine -or $info.HardwareDevice) { throw 'binding_rdp_key_provider' }
+            $directory = Get-WorkerKeyFolder $info.ProviderName
             $name = $info.UniqueKeyContainerName
         } else { throw 'binding_rdp_key_provider' }
         return Get-WorkerRdpKeyPath $directory $name
@@ -1262,7 +1273,8 @@ function Test-WorkerOtherIisBinding($Site, $Binding, $Params, $Target) {
 }
 function Test-WorkerSharedIisEndpoint($Params, $Binding, [switch] $IncludeWildcardOverlap) {
     # The SNI bit, not the presence of a host header, identifies an IP:port
-    # endpoint. The write guard also treats wildcard overlap conservatively.
+    # endpoint. -IncludeWildcardOverlap also counts one address and "all addresses" of a port, which
+    # may share an entry. Get-WorkerIisNeighborEntry tells for IIS writes. Every other caller refuses.
     if (([int]$Binding.SslFlags -band 1) -ne 0 -or (!$IncludeWildcardOverlap -and ([int]$Binding.SslFlags -band 2) -ne 0)) { return $false }
     if ($Binding.BindingInformation -cnotmatch '\A(\[[^\]]+\]|[^:]+):([0-9]+):[^:]*\z') { throw 'binding_iis_endpoint_invalid' }
     $ip = $Matches[1].Trim('[', ']')
@@ -1271,6 +1283,25 @@ function Test-WorkerSharedIisEndpoint($Params, $Binding, [switch] $IncludeWildca
     $otherAddress = [Net.IPAddress]::Parse($(if ($ip -eq '*') { '0.0.0.0' } else { $ip }))
     $targetAddress = [Net.IPAddress]::Parse($(if ($Params.ip -eq '*') { '0.0.0.0' } else { $Params.ip }))
     return ($targetAddress.Equals($otherAddress) -or ($IncludeWildcardOverlap -and ($ip -in @('*','0.0.0.0','::') -or $Params.ip -in @('*','0.0.0.0','::'))))
+}
+function Get-WorkerIisNeighborEntry($Params, $Neighbor) {
+    # What HTTP.sys holds for a binding that overlaps the target of a write without SNI, or '' if the
+    # write would change its certificate too. Measured on Exchange Server SE, whose website has both
+    # *:443 and 127.0.0.1:443: each has its own entry, and changing one left the other as it was. An
+    # address without its own entry is served by the one for all addresses. The central store
+    # has one entry for the whole port. Any other single address beside all addresses stays refused:
+    # the live check of the one could be answered by the other.
+    if (([int]$Neighbor.SslFlags -band 2) -ne 0) { return '' }
+    $all = @('0.0.0.0','::')
+    $address = @(foreach ($ip in $Params.ip, ($Neighbor.BindingInformation -creplace ':[0-9]+:[^:]*\z', '').Trim('[', ']')) {
+        if ($ip -eq '*') { '0.0.0.0' } else { [Net.IPAddress]::Parse($ip).ToString() }
+    })
+    # A write for all addresses changes the [::] entry with 0.0.0.0.
+    if (@($address | Where-Object { $_ -cin $all }).Count -ne 1 -or !@($address | Where-Object { [Net.IPAddress]::IsLoopback([Net.IPAddress]::Parse($_)) })) { return '' }
+    $state = Get-WorkerHttpSysState (Read-WorkerHttpSysEntry $address[1] ([int]$Params.port))
+    # Whether a target with an address has its own entry is up to Assert-WorkerHttpSysOwner.
+    if ($address[0] -cin $all -and $state.Length -ne 40) { return '' }
+    return $state
 }
 function Test-WorkerSharedSniEntry($Params, $Binding) {
     # HTTP.sys keeps one entry per host name and port, whatever the IP. Two SNI
@@ -1285,11 +1316,15 @@ function Get-WorkerIisSnapshot($Manager, $Params) {
     foreach ($site in $Manager.Sites) {
         foreach ($b in $site.Bindings) {
             if (!(Test-WorkerOtherIisBinding $site $b $Params $target)) { continue }
-            if (([int]$target.SslFlags -band 1) -eq 0 -and (Test-WorkerSharedIisEndpoint $Params $b -IncludeWildcardOverlap)) { throw 'binding_shared_iis_endpoint' }
+            $entry = ''
+            if (([int]$target.SslFlags -band 1) -eq 0 -and (Test-WorkerSharedIisEndpoint $Params $b -IncludeWildcardOverlap)) {
+                $entry = Get-WorkerIisNeighborEntry $Params $b
+                if ($entry -ceq '') { throw 'binding_shared_iis_endpoint' }
+            }
             if (([int]$target.SslFlags -band 1) -ne 0 -and (Test-WorkerSharedSniEntry $Params $b)) { throw 'binding_shared_iis_endpoint' }
             $key = $site.Name + [char]0 + $b.BindingInformation
             if ($snapshot.ContainsKey($key)) { throw 'binding_place_missing_or_ambiguous' }
-            $snapshot.Add($key, ([Convert]::ToBase64String([byte[]]@($b.CertificateHash | Where-Object { $null -ne $_ })) + '|' + $b.CertificateStoreName + '|' + [int]$b.SslFlags))
+            $snapshot.Add($key, ([Convert]::ToBase64String([byte[]]@($b.CertificateHash | Where-Object { $null -ne $_ })) + '|' + $b.CertificateStoreName + '|' + [int]$b.SslFlags + '|' + $entry))
         }
     }
     return ,$snapshot

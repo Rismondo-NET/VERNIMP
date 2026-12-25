@@ -4,9 +4,11 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/asn1"
+	"fmt"
 	"net"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -236,5 +238,49 @@ func TestADCSTemplateStoresIssuerNameAndLocalPolicy(t *testing.T) {
 	if err != nil || saved.ADCSTemplate != "WebServer" || saved.ValidityDays != 45 ||
 		saved.SubjectFields["O"] != "required" || !slices.Equal(saved.AllowedNamePatterns, []string{"*.example.test"}) {
 		t.Fatalf("AD CS template policy: %+v, %v", saved, err)
+	}
+}
+
+// The early check asks what the signature will ask: a CA without rules signs
+// addresses, a CA with a list of allowed names signs none.
+func TestEarlyNameCheckAgreesWithTheCAAboutAddresses(t *testing.T) {
+	w := newWorld(t)
+	w.configure(options{noBinding: true})
+	admin := w.admin()
+	type san = map[string]string
+	type sans = []san
+	v6, v4 := san{"type": "ip", "value": "2001:db8::10"}, san{"type": "ip", "value": "192.0.2.10"}
+	name, other := san{"type": "dns", "value": "node.example.test"}, san{"type": "dns", "value": "node.elsewhere.test"}
+	for _, ca := range []struct {
+		name     string
+		patterns []string
+		signed   []sans
+		refused  map[string]sans
+	}{
+		{name: "Open lab CA", patterns: []string{}, signed: []sans{{v6}, {name, v6, v4}}},
+		{name: "Named lab CA", patterns: []string{"*.example.test"}, signed: []sans{{name}}, refused: map[string]sans{
+			"does not allow 2001:db8::10.":                      {name, v6},
+			"does not allow node.elsewhere.test, 2001:db8::10.": {v6, other, name},
+		}},
+	} {
+		caID := id(w, admin.must(201, "POST", issuingCAsPath, map[string]any{"name": ca.name, "environment": "lab", "allowedNamePatterns": ca.patterns}))
+		template := id(w, admin.must(201, "POST", "/api/v1/ca-profiles/"+caID+"/templates", map[string]any{"name": "With addresses",
+			"extendedKeyUsages": []string{"server_auth"}, "keyUsages": []string{"digital_signature"}, "keyPolicies": []string{"ecdsa-p256"}, "sanTypes": []string{"dns", "ip"}, "validityDays": 45}))
+		body := func(s sans) map[string]any {
+			return map[string]any{"name": fmt.Sprint(ca.name, " ", len(s)), "caProfileId": caID, "templateId": template, "environment": "lab", "keyPolicy": "ecdsa-p256", "sans": s}
+		}
+		for _, s := range ca.signed {
+			path := "/api/v1/certificates/" + id(w, admin.must(201, "POST", "/api/v1/certificates", body(s)))
+			job := admin.must(202, "POST", path+"/issue", nil)["jobId"].(string)
+			w.drive()
+			if got, err := w.app.Engine.Job(w.ctx, job); err != nil || got.State != engine.JobSucceeded {
+				t.Fatalf("%s, %v: %+v, %v", ca.name, s, got, err)
+			}
+		}
+		for text, s := range ca.refused {
+			if got := admin.must(400, "POST", "/api/v1/certificates", body(s)); !strings.Contains(fmt.Sprint(got["error"]), ca.name+" "+text) {
+				t.Fatalf("%s, %v: %v", ca.name, s, got)
+			}
+		}
 	}
 }

@@ -40,6 +40,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/processwork"
 	"github.com/Rismondo-NET/VERNIMP/internal/remote"
+	"github.com/Rismondo-NET/VERNIMP/internal/secretstore"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
@@ -231,7 +232,7 @@ func (d *Deployer) load(ctx context.Context, job engine.Job) (subject, error) {
 func ApplyProbePolicy(registry *adapters.Registry, adapter string, places []store.DeploymentBinding) {
 	for i := range places {
 		p := &places[i]
-		if registry.ReadBackOnly(adapter, p.Kind) {
+		if registry.ReadBackOnly(adapter, p.Kind, p.Params) {
 			p.Endpoints = nil
 			if p.State == store.BindVerified {
 				p.State = store.BindBound
@@ -245,7 +246,9 @@ func (s subject) request() (adapters.Request, error) {
 	if err != nil {
 		return adapters.Request{}, remote.New(remote.Terminal, "stored certificate", err)
 	}
-	return adapters.Request{Fingerprint: s.ver.Fingerprint, Bundle: b, Roots: issuerRoots(s.ca)}, nil
+	// Only a computer that made the key gets a version without one: admission
+	// and the agent channel both check which computer that is.
+	return adapters.Request{Fingerprint: s.ver.Fingerprint, Bundle: b, Roots: issuerRoots(s.ca), LocalKey: s.ver.KeySecretID == ""}, nil
 }
 
 func selection(p store.DeploymentBinding) adapters.Binding {
@@ -304,7 +307,7 @@ func Restorable(m adapters.Manifest, dep store.Deployment, places []store.Deploy
 
 func restorable(m adapters.Manifest, places []store.DeploymentBinding) []store.DeploymentBinding {
 	return slices.DeleteFunc(places, func(p store.DeploymentBinding) bool {
-		kind, _ := m.BindingKind(p.Kind)
+		kind, _ := m.KindAt(p.Kind, p.Params)
 		return kind.CertificateStore
 	})
 }
@@ -387,7 +390,10 @@ func (d *Deployer) targetForProfile(ctx context.Context, conn store.ConnectionPr
 		}
 		return t, nil
 	}
-	token, err := d.Keys.Get(ctx, d.DB.SQL(), conn.AuthSecretID, conn.ID, keystore.PurposeDeviceToken)
+	token, err := d.Keys.Credential(ctx, d.DB.SQL(), conn.AuthSecretID, conn.ID, keystore.PurposeDeviceToken)
+	if _, ok := remote.As(err); ok {
+		return adapters.Target{}, err // a secret store says itself what is wrong
+	}
 	if err != nil {
 		return adapters.Target{}, remote.New(remote.Terminal, "open device credential", err)
 	}
@@ -426,6 +432,7 @@ func (d *Deployer) deviceTargetOver(conn store.ConnectionProfile, token vault.Se
 // CheckDeviceCredential stops after the normal authenticated identity read.
 // Keep the credential generation that was actually sent for rejection handling.
 func (d *Deployer) CheckDeviceCredential(ctx context.Context, p store.ConnectionProfile) error {
+	ctx = remote.TrackCredentials(ctx)
 	host := net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
 	until, err := d.Pauses.PausedUntil(ctx, host)
 	if err != nil {
@@ -485,7 +492,7 @@ func (d *Deployer) CheckDeviceTrust(ctx context.Context, conn store.ConnectionPr
 	if err != nil {
 		return "", err
 	}
-	token, err := d.Keys.Get(ctx, d.DB.SQL(), conn.AuthSecretID, conn.ID, keystore.PurposeDeviceToken)
+	token, err := d.Keys.Credential(ctx, d.DB.SQL(), conn.AuthSecretID, conn.ID, keystore.PurposeDeviceToken)
 	if err != nil {
 		return "", err
 	}
@@ -889,7 +896,7 @@ func (d *Deployer) pairing(ctx context.Context, s subject, review, targets strin
 	var out []adapters.Binding
 	for i, b := range bindings {
 		sel := adapters.Binding{Kind: b.Kind, Params: b.Params}
-		kind, ok := m.BindingKind(b.Kind)
+		kind, ok := m.KindAt(b.Kind, b.Params)
 		if !ok {
 			return nil, nil, remote.Errorf(remote.Terminal, "unknown binding kind %q", b.Kind)
 		}
@@ -997,7 +1004,7 @@ func (d *Deployer) plan(ctx context.Context, job engine.Job) error {
 	}
 	var held []separated
 	for i, b := range bindings {
-		kind, _ := m.BindingKind(b.Kind)
+		kind, _ := m.KindAt(b.Kind, b.Params)
 		place, ok := places[wanted[i].Key()]
 		if why := plan.Held[wanted[i].Key()]; !ok && why != nil && kind.OwnConsumer {
 			held = append(held, separated{binding: b.ID, why: why})
@@ -1487,16 +1494,19 @@ func (d *Deployer) reconcileBind(ctx context.Context, job engine.Job, control bo
 		return false, err
 	}
 	places := s.phase(control)
+	step := stepBind
+	if control {
+		step = stepBindControl
+	}
+	if err := d.refusedAfterWrite(ctx, s, job, step, places); err != nil {
+		return false, err
+	}
 	st, stuck, err := d.readPlaces(ctx, s, t, places)
 	if err != nil {
 		return false, err
 	}
 	if err := d.recordConfigured(ctx, s.dep.ID, places, st); err != nil {
 		return false, err
-	}
-	step := stepBind
-	if control {
-		step = stepBindControl
 	}
 	// What the host reported counts beside what it shows as selected.
 	var refused []workerchan.BindOutcome
@@ -1598,6 +1608,8 @@ func (d *Deployer) bind(ctx context.Context, job engine.Job, control bool) (err 
 			}
 			// The selection is in place but the host did not report that bind done.
 			// Asking again writes nothing; a host that holds the binding refuses.
+		} else if err := d.writtenOnce(ctx, s, job, step, p, s.dep.ObjectName); err != nil {
+			return err
 		}
 		change := adapters.Change{From: p.Replaces, To: s.dep.ObjectName, FromFingerprint: p.ReplacesFingerprint, ToFingerprint: s.ver.Fingerprint}
 		err := checkWrite(ctx, s.adapter, t, p, change)
@@ -1744,7 +1756,7 @@ func (d *Deployer) observe(ctx context.Context, s subject, places []store.Deploy
 	var mismatch []problem
 	for _, p := range places {
 		want := expected(p)
-		binding, _ := s.adapter.Manifest().BindingKind(p.Kind)
+		binding, _ := s.adapter.Manifest().KindAt(p.Kind, p.Params)
 		for _, ep := range p.Endpoints {
 			res := d.probe(ctx, s, ep, want, binding, p.Params)
 			if _, err := d.record(ctx, s, p.BindingID, ep, res, purpose, want); err != nil {
@@ -1865,6 +1877,9 @@ func (d *Deployer) reject(ctx context.Context, connectionID string, cause *remot
 		}
 		if p.Status == store.StatusCredentialRejected || (cause.Subject != "" && p.AuthSecretID != cause.Subject) {
 			return nil
+		}
+		if sent, err := secretstore.Refused(ctx, tx, p.AuthSecretID); err != nil || !sent {
+			return err
 		}
 		if err := store.SetConnectionStatus(ctx, tx, connectionID, store.StatusCredentialRejected, cause.Error()); err != nil {
 			return err
@@ -2135,7 +2150,7 @@ func (d *Deployer) Retrying(ctx context.Context, tx *sql.Tx, job engine.Job) ([]
 			}
 		}
 		if err := checkNewerPlaces(ctx, tx, dep, places); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w, so this delivery can no longer be retried", err)
 		}
 	}
 	if openApply || job.CauseCode == causes.ServiceApplyUnknown {
@@ -2176,6 +2191,7 @@ type Preview struct {
 
 // Preview plans from live read-back or a stored host inspection.
 func (d *Deployer) Preview(ctx context.Context, actor, consumerID, versionID string) (Preview, error) {
+	ctx = remote.TrackCredentials(ctx)
 	var out Preview
 	dep := store.Deployment{ConsumerID: consumerID, VersionID: versionID}
 	q := d.DB.SQL()

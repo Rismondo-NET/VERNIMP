@@ -3,7 +3,7 @@
 # must never become PowerShell strings.
 $script:WorkerUtf8 = [Text.UTF8Encoding]::new($false, $true)
 $script:WorkerV1 = @{
-    Version = '1'; Agent = '1.1.46'; Lease = 120; Claim = 15; Idle = 30; IdleJitter = 5
+    Version = '1'; Agent = '1.1.47'; Lease = 120; Claim = 15; Idle = 30; IdleJitter = 5
     RenewDays = 20; RenewSpacing = 3600; Suspended = 300; AuthFailures = 3
 }
 
@@ -66,12 +66,23 @@ function Test-WorkerIpSelector($Value) {
     # An address has a colon, or only digits and dots. Everything else has to be a DNS name.
     return ($Value -is [string] -and $Value -cmatch '\A(?:[0-9.]+|[0-9a-f.]*:[0-9a-f:.]*)\z')
 }
+function Test-WorkerPolicyName([string] $Name) {
+    # A name of a network policy or a connector that can be sent, kept and shown exactly: 1 to 256 characters that a
+    # person can see, no space at the ends. The server has the same rule (policyName in windows_services.go).
+    if ($Name.Length -lt 1 -or $Name.Length -gt 256 -or [char]::IsWhiteSpace($Name[0]) -or [char]::IsWhiteSpace($Name[$Name.Length - 1])) { return $false }
+    for ($i = 0; $i -lt $Name.Length; $i++) {
+        # Half of a surrogate pair is a Surrogate here. U+FFFD stands for something that could not be read.
+        if ($Name[$i] -eq [char]0xFFFD -or [Globalization.CharUnicodeInfo]::GetUnicodeCategory($Name, $i) -in @('Control','Format','PrivateUse','Surrogate','LineSeparator','ParagraphSeparator')) { return $false }
+        if ([char]::IsHighSurrogate($Name[$i])) { $i++ }
+    }
+    return $true
+}
 # Services with their own certificate selection (ServiceTargets.ps1).
-$script:WorkerServiceTargetKinds = @('adfs','reporting_services','sql_server','wap','wmsvc')
+$script:WorkerServiceTargetKinds = @('adfs','nps','reporting_services','sql_server','wap','wmsvc')
 function Test-WorkerServiceTarget([string] $Kind) { return ($Kind -cin $script:WorkerServiceTargetKinds) }
 function Assert-WorkerBinding($Binding) {
     Assert-WorkerShape $Binding @('kind','params')
-    Assert-WorkerPattern $Binding.kind '\A(?:rdgw|rdp_listener|iis|ldaps|winrm_https|sstp|rds_role|http_sys_app|adfs|reporting_services|sql_server|wap|wmsvc)\z'
+    Assert-WorkerPattern $Binding.kind '\A(?:rdgw|rdp_listener|iis|ldaps|winrm_https|sstp|rds_role|http_sys_app|adfs|nps|reporting_services|sql_server|wap|wmsvc)\z'
     $p = $Binding.params
     switch -CaseSensitive ($Binding.kind) {
         'ldaps' {
@@ -102,6 +113,12 @@ function Assert-WorkerBinding($Binding) {
         'sql_server' {
             Assert-WorkerShape $p @('instance')
             Assert-WorkerPattern $p.instance '\A[A-Za-z_#][A-Za-z0-9_#$]{0,15}\z'
+            return
+        }
+        'nps' {
+            # The exact name of the policy. Nothing shortens or compares it in another form.
+            Assert-WorkerShape $p @('policy')
+            if ($p.policy -isnot [string] -or !(Test-WorkerPolicyName $p.policy)) { throw 'protocol_value' }
             return
         }
         'reporting_services' {
@@ -330,13 +347,14 @@ function Assert-WorkerRequestTags($Tags, [string] $Route) {
         $seen[$tag] = $true
     }
 }
+# Checks the shape only. The agent knows the words (internal/requesttrack).
 function Get-WorkerRequestDecisions([string[]] $Values, [string] $Tags) {
     if (!$Tags -or $null -eq $Values -or $Values.Count -ne 1 -or !$Values[0] -or $Values[0].Length -gt 335) { return '' }
     $keys = $Tags.Split(',')
     $pairs = $Values[0].Split(',')
     if ($keys.Count -ne $pairs.Count) { return '' }
     for ($i = 0; $i -lt $keys.Count; $i++) {
-        if ($pairs[$i] -cnotmatch '\A([0-9a-f]{32})=(?:pending|approved|declined|unknown)\z' -or
+        if ($pairs[$i] -cnotmatch '\A([0-9a-f]{32})=[a-z]{1,8}\z' -or
             $Matches[1] -cne $keys[$i]) { return '' }
     }
     return $Values[0]
@@ -507,7 +525,7 @@ function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $Report
             $retry = [int]$delay
         }
         $sharedBinding = $false; $failureReason = $false; $failureDetail = $false; $bindingDiscovery = $false; $extendedDiscovery = $false
-        $certificateDetails = $false; $certificateLabels = $false; $serviceCatalogue = $false; $bindingInitialization = $false; $ldapsServedNames = $false; $ldapsSelectServed = $false; $legacyKey = $false; $heldBindings = $false
+        $certificateDetails = $false; $certificateLabels = $false; $serviceCatalogue = $false; $policyNames = $false; $exchangeMail = $false; $bindingInitialization = $false; $ldapsServedNames = $false; $ldapsSelectServed = $false; $legacyKey = $false; $heldBindings = $false
         if ($Route -ceq 'poll' -and $response.Headers.Contains('Vernimp-Worker-Features')) {
             foreach ($features in $response.Headers.GetValues('Vernimp-Worker-Features')) {
                 $names = @($features.Split(',') | ForEach-Object { $_.Trim() })
@@ -518,6 +536,8 @@ function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $Report
                 if ('certificate-details' -cin $names) { $certificateDetails = $true }
                 if ('certificate-labels' -cin $names) { $certificateLabels = $true }
                 if ('service-catalogue' -cin $names) { $serviceCatalogue = $true }
+                if ('service-policy-names' -cin $names) { $policyNames = $true }
+                if ('service-exchange' -cin $names) { $exchangeMail = $true }
                 # Offered only with the lease of a preflight_binding or initialize_binding.
                 if ('binding-initialization' -cin $names) { $bindingInitialization = $true }
                 if ('ldaps-served-names' -cin $names) { $ldapsServedNames = $true }
@@ -532,7 +552,7 @@ function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $Report
         }
         $answer = @{ Status = $status; RetryAfter = $retry; Value = $null; SharedBinding = $sharedBinding; FailureReason = $failureReason; FailureDetail = $failureDetail
             BindingDiscovery = $bindingDiscovery; ExtendedDiscovery = $extendedDiscovery; CertificateDetails = $certificateDetails; BindingInitialization = $bindingInitialization; Mode = ''; ConsoleUrl = ''; UpdatePolicy = ''; UpdateAck = ''; AgentSha256 = ''; RollbackOverrideSha256 = ''
-            CertificateLabels = $certificateLabels; ServiceCatalogue = $serviceCatalogue; LdapsServedNames = $ldapsServedNames; LdapsSelectServed = $ldapsSelectServed; LegacyKey = $legacyKey; HeldBindings = $heldBindings; RequestCode = '' }
+            CertificateLabels = $certificateLabels; ServiceCatalogue = $serviceCatalogue; PolicyNames = $policyNames; Exchange = $exchangeMail; LdapsServedNames = $ldapsServedNames; LdapsSelectServed = $ldapsSelectServed; LegacyKey = $legacyKey; HeldBindings = $heldBindings; RequestCode = '' }
         if ($Route -ceq 'poll' -and $status -in @(200,204)) {
             if ($RequestTags -and $response.Headers.Contains('Vernimp-Request-Decisions')) {
                 $answer.RequestDecisions = Get-WorkerRequestDecisions @($response.Headers.GetValues('Vernimp-Request-Decisions')) $RequestTags
