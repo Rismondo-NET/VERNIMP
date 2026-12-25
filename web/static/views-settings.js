@@ -647,7 +647,7 @@
         <details class="destination">
           <summary>Choosing a CA for machine TLS certificates</summary>
           <p>Open a VERNIMP CA to check its client authentication policy and ACME enrollment profiles.
-            For a dedicated staging CA, choose <strong>TLS client</strong> under <strong>Issued certificate use</strong> and limit the allowed DNS names.</p>
+            For a dedicated staging CA, choose <strong>Devices and people</strong> under <strong>What is it for?</strong> and limit the allowed DNS names.</p>
           <p>Microsoft AD CS always requires server authentication here. The template determines whether a certificate also includes client authentication.
             Devices that request certificates themselves use a <a href="#settings/scep">SCEP or EST profile</a>.</p>
         </details>`;

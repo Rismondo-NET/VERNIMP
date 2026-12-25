@@ -316,7 +316,7 @@ export async function dialogsWalk({ page, get, check, hash, server, dev, selectL
   await hash(page, 'settings/ca/vernimp/new');
   const { publicationOrigin } = await get('/api/v1/ca-catalogue');
   const caFields = () => page.eval(`[...document.querySelectorAll('#issuing-ca-form .field')].filter((f) => f.checkVisibility()).map((f) => f.dataset.field).join()`);
-  check('the VERNIMP CA dialog asks for six things and keeps the rest closed', await caFields() === 'kind,environment,name,ekuTemplate,leafValidityDays,allowedNamePatterns');
+  check('the VERNIMP CA dialog asks for six things and keeps the rest closed', await caFields() === 'ekuTemplate,name,kind,environment,allowedNamePatterns,leafValidityDays');
   await layouts('vernimp-ca-new');
   await page.click('#issuing-ca-form .form-advanced > summary');
   const publicationBase = JSON.stringify(publicationOrigin + '/pki/<generation>');

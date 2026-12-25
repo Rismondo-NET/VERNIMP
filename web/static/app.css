@@ -2517,6 +2517,27 @@ textarea:not([hidden]) + .device-trust {
     min-height: 28px;
   }
 }
+/* Each choice has a line of its own below its name. */
+.radio-choices.stacked {
+  flex-direction: column;
+  row-gap: var(--space-1);
+  margin-top: var(--space-2);
+}
+.radio-choices.stacked .check {
+  align-items: flex-start;
+}
+/* The two addresses of a CA: name and download on one line, the address below. */
+.ca-address {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: var(--space-3);
+}
+.ca-address small {
+  flex-basis: 100%;
+}
+.ca-address + .ca-address {
+  margin-top: var(--space-3);
+}
 .period-days {
   display: flex;
   flex-wrap: wrap;

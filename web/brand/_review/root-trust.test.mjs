@@ -80,7 +80,7 @@ test('trust on computers', () => runConsoleWalk('root trust', async ({ page, dev
   const home = 'settings/ca/vernimp/' + ca.id;
   await signIn(admin, home);
   await seen(`document.querySelector('#main [data-action=trust-root]')`, 'the button on the page of the CA');
-  assert.equal(await page.eval(`[...document.querySelectorAll('#main .page-title :is(button, .button):not([popover] *, [popovertarget])')].length`), 1, 'one button in the head, the others behind it');
+  assert.equal(await page.eval(`[...document.querySelectorAll('#main .page-title :is(button, .button):not([popover] *, [popovertarget])')].length`), 0, 'nothing is due, so the head has only the menu; renewing stands beside what it renews');
   assert.equal(await page.eval(`[...document.querySelectorAll('#main .page-title [popover] :is(button, .button)')].map((e) => e.textContent).join('|')`), 'Trust on computers…|Replace certificates…|Plan CA change');
   await page.click('#main .page-title [popovertarget]');
   await looks('root-trust-head');

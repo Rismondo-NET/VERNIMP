@@ -20701,6 +20701,7 @@ components:
           minimum: 0
           maximum: 255
           default: 0
+          description: How many levels of CAs may stand below this one. VERNIMP signs none, so the console does not ask and uses 0.
         caValidityDays:
           type: integer
           description: Root CA validity. The signing CA sets subordinate validity.
@@ -20719,21 +20720,24 @@ components:
           default: 7
         allowedNamePatterns:
           type: array
-          description: Exact names or a wildcard matching one DNS label.
+          description: Exact DNS names or a wildcard matching one DNS label. With any, the CA issues for no other identity, so no IP addresses, user names or device names that are not DNS names. Without any, every name the CA certificate permits is allowed.
           items:
             type: string
         permittedDNSDomains:
           type: array
+          description: Limit on DNS names in the CA certificate itself. DNS names outside these domains are never valid under this CA. It applies together with allowedNamePatterns and excludedDNSDomains and does not limit IP addresses or other identities, such as device and person names. A signing CA can narrow it for a subordinate.
           items:
             type: string
         excludedDNSDomains:
           type: array
+          description: Limit on DNS names in the CA certificate itself. DNS names within these domains are never valid under this CA, even if allowedNamePatterns or permittedDNSDomains contain them. It does not limit IP addresses or other identities. A signing CA can add more for a subordinate.
           items:
             type: string
         ekuTemplate:
           type: string
           enum: [tls_server, tls_client, tls_both]
           default: tls_server
+          description: What the CA is for. The console calls these Servers, Devices and people, and Both.
         keyUsages:
           type: array
           description: Key encipherment applies only to RSA leaves.

@@ -88,12 +88,12 @@ export async function issuingCaWalk({ page, get, check, hash, submitForm, select
     && generated.issuerUrl.endsWith('-g1.crt') && generated.crlUrl === generated.issuerUrl.replace(/\.crt$/, '.crl'));
 
   await hash(page, 'settings/ca/vernimp/new?for=console&name=console.example.test');
-  await selectLabel(page, '#issuing-ca-form-kind', 'Subordinate CA');
-  check('Subordinate wizard: root-only fields are hidden', !(await page.visible('#issuing-ca-form-environment')) && !(await page.visible('#issuing-ca-form-caValidityDays')));
+  await selectLabel(page, '#issuing-ca-form-kind', 'Another CA');
+  check('Subordinate wizard: what the parent decides cannot be chosen', await page.eval("['environment', 'caValidityDays'].every((name) => document.querySelector('#issuing-ca-form-' + name).disabled)"));
   await page.fill('#issuing-ca-form-name', 'Console subordinate request');
   await submitForm(page, 'issuing-ca-form');
   check('Subordinate CA: waits for signature and offers the CSR', /Waiting for signed certificate/.test(await page.text('#main')) && await page.eval("!!document.querySelector('a[href$=\"/csr\"]')"));
-  await page.clickText('Review signed certificate', '#main');
+  await page.clickText('Upload signed certificate', '#main');
   await page.wait("document.querySelector('#issuing-upload-form')", 'the signed certificate upload');
   check('Subordinate upload retains the console name on the way back',
     await page.exists('#main a[href*="?name=console.example.test&for=console"]'));
