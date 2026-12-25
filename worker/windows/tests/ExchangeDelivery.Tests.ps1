@@ -121,7 +121,7 @@ Describe 'The delivery to Exchange' {
         function Answer-Port($At) {
             Use-Host
             $script:asked++; $script:elapsed += $script:slow
-            if ($At.Port -in $script:silent -or ($At.Port -eq 993 -and 'MSExchangeIMAP4' -cin $script:down)) { throw [TimeoutException]::new() }
+            if ($At.Port -in $script:silent -or ($At.Port -eq 993 -and 'MSExchangeIMAP4' -cin $script:down) -or ($At.Port -eq 995 -and 'MSExchangePOP3' -cin $script:down)) { throw [TimeoutException]::new() }
             $what = switch ($At.Port) { 993 { 'IMAP' }; 995 { 'POP' }; default { ($script:receive | Where-Object { $_.ports -contains $At.Port }).label } }
             $thumb = if ($script:lies.ContainsKey("$($At.Port)")) { $script:lies["$($At.Port)"] } elseif ($script:lies.ContainsKey($what)) { $script:lies[$what] } else { Get-Thumb $what }
             if ($thumb -cne 'none') { return [pscustomobject]@{ Thumbprint = $thumb + '0' * 38; RawData = [byte[]]@([Convert]::ToByte($thumb, 16)); NotAfter = [DateTime]::Parse('2027-06-15Z').ToUniversalTime() } | Add-Member ScriptMethod Dispose {} -PassThru }
@@ -178,7 +178,8 @@ Describe 'The delivery to Exchange' {
         Mock Assert-WorkerKeyMatch {}
         Mock Get-WorkerSanDnsNames { $Certificate.Names }
         Mock Test-WorkerExchange { $true }
-        Mock Get-WorkerLocalService { @{ Status = $(if ($Name -cin $script:down) { 'Stopped' } else { 'Running' }) } }
+        $script:disabled = @()
+        Mock Get-WorkerLocalService { @{ Status = $(if ($Name -cin $script:down) { 'Stopped' } else { 'Running' }); StartType = $(if ($Name -cin $script:disabled) { 'Disabled' } else { 'Automatic' }) } }
         Mock Get-WorkerExchangeTrust { if ($Certificate.Trusted) { '' } else { 'Example Root / 1' } }
         Mock Test-WorkerNetworkServiceRead { if (!$script:noRights) { $Certificate.Read } }
         Mock Grant-WorkerServiceKeyRead { Use-Host; $Sid | Should -BeExactly 'S-1-5-20'; if ('refuse grant' -cin $script:stuck) { throw 'binding_service_key' }; if ('grant' -cnotin $script:stuck) { $Certificate.Read = $true }; Add-Step 'grant' }
@@ -650,6 +651,139 @@ Describe 'The delivery to Exchange' {
             $script:down = @(); $script:lies.IMAP = '80'; $script:elapsed += 120
             Resume-WorkerServiceChanges $script:journal $ctx
             Get-Ends | Should -BeExactly 'unapplied'; Get-Exchange | Should -BeExactly $script:first
+        }
+        It 'waits for the recorded ports after a cut at <step> (F136)' -ForEach @(
+            @{ at = 1; step = 'grant'; down = @('MSExchangeIMAP4') }
+            @{ at = 2; step = 'show 90'; down = @('MSExchangeIMAP4','MSExchangePOP3') }
+            @{ at = 3; step = 'hide 80'; down = @('MSExchangePOP3') }
+            @{ at = 4; step = 'show 80'; down = @('MSExchangePOP3') }
+            @{ at = 5; step = 'hide 90'; down = @('MSExchangeIMAP4') }
+        ) {
+            # A wrong answer after the hide starts the way back. Cut after either write on that path too.
+            if ($at -gt 3) { $script:onStep = { param($Name) if ($Name -ceq 'hide 80') { $script:lies.POP = '20' } } }
+            $script:dieAt = $at
+            { Invoke-ExchangeBind 'op_cut' $script:old $script:new } | Should -Throw
+            $script:steps[-1] | Should -BeExactly $step
+            $script:steps.Clear(); $script:onStep = {}; $script:lies.Clear(); $script:down = $down
+            Restart-Agent; Resume-WorkerServiceChanges $script:journal $ctx
+            $script:steps.Count | Should -Be 0
+            $intent = Get-Open
+            $intent.held | Should -BeExactly 'binding_exchange_unreadable'
+            # A hidden required certificate rules that state out even while the port is down.
+            (Test-WorkerExchangeHolds $intent $intent.from $ctx.Clock @{}).Is | Should -BeExactly $(if ($at -eq 3) { 'no' } else { 'unknown' })
+            (Test-WorkerExchangeHolds $intent $intent.to $ctx.Clock @{}).Is | Should -BeExactly $(if ($at -in 1,5) { 'no' } else { 'unknown' })
+            if ($down.Count -eq 2) {
+                $script:down = @('MSExchangePOP3'); $script:elapsed += 120
+                Resume-WorkerServiceChanges $script:journal $ctx
+                (Get-Open).down | Should -BeExactly 'POP'
+                $script:steps.Count | Should -Be 0
+                $script:down = @(); $script:silent = @(995); $script:elapsed += 120
+                Mock Get-WorkerLocalService { @{ Status = 'StartPending'; StartType = 'Automatic' } } -ParameterFilter { $Name -ceq 'MSExchangePOP3' -and $script:starting }
+                $script:starting = $true
+                Resume-WorkerServiceChanges $script:journal $ctx
+                (Get-Open).held | Should -BeExactly 'binding_exchange_unreadable'
+                $script:steps.Count | Should -Be 0
+                # Windows says Running. Roll back now, but keep the record until POP answers.
+                $script:starting = $false; $script:elapsed += 120
+                Resume-WorkerServiceChanges $script:journal $ctx
+                $script:steps -join ', ' | Should -BeExactly 'hide 90'
+                (Get-Open).held | Should -BeExactly 'binding_exchange_not_back'
+                (Get-Open).down | Should -BeExactly 'POP'
+            }
+            $script:down = @(); $script:silent = @(); $script:elapsed += 120
+            Resume-WorkerServiceChanges $script:journal $ctx
+            @(Get-Open).Count | Should -Be 0
+            if ($at -eq 3) { Get-Ends | Should -BeExactly 'applied'; Read-Exchange | Should -BeExactly '90' }
+            else { Get-Ends | Should -BeExactly 'unapplied'; Get-Exchange | Should -BeExactly $script:first }
+            $script:steps -join ', ' | Should -BeExactly $(if ($at -in 2,4) { 'hide 90' } else { '' })
+        }
+        It 'restores mail when POP cannot use 90 and <what> (H1)' -ForEach @(
+            @{ what = 'interrupted after show 90'; at = 2 }
+            @{ what = 'interrupted after hide 80'; at = 3 }
+            @{ what = 'interrupted on return after show 80'; at = 4 }
+            @{ what = 'the lease expires before hide 80'; at = 0 }
+        ) {
+            # POP is running. TLS fails only while Exchange chooses the new certificate.
+            Mock Read-WorkerMailPort { throw [TimeoutException]::new() } -ParameterFilter { $At.Port -eq 995 -and (Get-Thumb 'POP') -ceq '90' }
+            if ($at) {
+                $script:dieAt = $at
+                { Invoke-ExchangeBind 'op_cut' $script:old $script:new } | Should -Throw
+                $script:steps.Count | Should -Be $at
+                Restart-Agent; Resume-WorkerServiceChanges $script:journal $ctx
+            } else {
+                $script:onStep = { param($Name) if ($Name -ceq 'show 90') { $script:elapsed += 105 } }
+                Invoke-ExchangeBind 'op_expired' $script:old $script:new | Should -BeExactly 'lease_expired'
+            }
+            $script:steps[-1] | Should -BeExactly 'hide 90'
+            Get-Thumb 'POP' | Should -BeExactly '80'
+            Get-Exchange | Should -BeExactly $script:first
+            Get-Ends | Should -BeExactly 'unapplied'
+            @(Get-Open).Count | Should -Be 0
+        }
+        It 'restores the old certificate before waiting for IMAP when the new key is gone (M2)' {
+            $script:dieAt = 3
+            { Invoke-ExchangeBind 'op_cut' $script:old $script:new } | Should -Throw
+            $script:new.HasPrivateKey = $false; $script:down = @('MSExchangeIMAP4')
+            Restart-Agent
+            $intent = Get-Open; $script:asked = 0
+            (Test-WorkerExchangeHolds $intent $intent.to $ctx.Clock @{}).Is | Should -BeExactly 'no'
+            $script:asked | Should -Be 0
+            Resume-WorkerServiceChanges $script:journal $ctx
+            Get-Thumb 'Frontend' | Should -BeExactly '80'
+            (Get-Open).down | Should -BeExactly 'IMAP'
+            $script:down = @(); $script:elapsed += 120
+            Resume-WorkerServiceChanges $script:journal $ctx
+            Get-Ends | Should -BeExactly 'unapplied'
+            Get-Exchange | Should -BeExactly $script:first
+        }
+        It 'omits disabled IMAP on a repeat but still requires stopped POP (M1)' {
+            Invoke-ExchangeBind 'op_first' $script:old $script:new | Should -BeExactly 'ok'
+            $script:steps.Clear(); $script:disabled = @('MSExchangeIMAP4'); $script:down = @('MSExchangeIMAP4','MSExchangePOP3')
+            Invoke-ExchangeBind 'op_wait' $script:new $script:new | Should -BeExactly 'binding_exchange_unreadable: POP'
+            Restart-Agent; $script:down = $script:disabled
+            Invoke-ExchangeBind 'op_repeat' $script:new $script:new | Should -BeExactly 'ok'
+            Should -Invoke Read-WorkerMailPort -ParameterFilter { $At.Port -eq 993 } -Exactly -Times 2
+            $script:disabled = @()
+            Invoke-ExchangeBind 'op_enabled' $script:new $script:new | Should -BeExactly 'binding_exchange_unreadable: IMAP'
+            $script:steps.Count | Should -Be 0
+            Get-Ends | Should -BeExactly 'applied'
+        }
+        It 'still asks a disabled service that runs on a repeat (N1)' {
+            Invoke-ExchangeBind 'op_first' $script:old $script:new | Should -BeExactly 'ok'
+            $script:disabled = @('MSExchangeIMAP4'); $script:lies.IMAP = '80'
+            Invoke-ExchangeBind 'op_repeat' $script:new $script:new | Should -BeLike 'binding_exchange_*IMAP*'
+        }
+        It 'keeps the last record on a repeat while <what> (F137)' -ForEach @(
+            @{ what = 'IMAP is down'; wait = { $script:down = @('MSExchangeIMAP4') }; why = 'binding_exchange_unreadable: IMAP'; back = $false }
+            @{ what = 'POP is down after a rollback'; wait = { $script:down = @('MSExchangePOP3') }; why = 'binding_exchange_unreadable: POP'; back = $true }
+            @{ what = 'a connector is missing'; wait = { $script:unnamed = 'Client' }; why = 'binding_exchange_unreadable: Client (port 587)'; back = $false }
+            @{ what = 'IMAP is silent and POP shows the old one'; wait = { $script:silent = @(993); $script:lies.POP = '80' }; why = 'binding_exchange_no_answer: IMAP'; back = $false }
+        ) {
+            Invoke-ExchangeBind 'op_first' $script:old $script:new | Should -BeExactly 'ok'
+            if ($back) { Invoke-ExchangeBind 'op_back' $script:new $script:old | Should -BeExactly 'ok' }
+            $target = if ($back) { $script:old } else { $script:new }
+            $record = Join-Path $directory 'service-changes-4.jsonl'
+            $before = [IO.File]::ReadAllText($record)
+            $script:steps.Clear(); . $wait
+            Invoke-ExchangeBind 'op_repeat' $target $target | Should -BeExactly $why
+            $last = $script:journal.ExchangeLast
+            # A wrong POP certificate is a definite mismatch. The new plan still needs IMAP before any write.
+            (Test-WorkerExchangeHolds $last $last.to $ctx.Clock @{}).Is | Should -BeExactly $(if ($script:lies.Count) { 'no' } else { 'unknown' })
+            Restart-Agent
+            Invoke-ExchangeBind 'op_still_waiting' $target $target | Should -BeExactly $why
+            $missing = $script:unnamed
+            $script:down = @(); $script:unnamed = ''; $script:silent = @(); $script:lies.Clear()
+            Invoke-ExchangeBind 'op_retry' $target $target | Should -BeExactly 'ok'
+            $script:steps.Count | Should -Be 0
+            [IO.File]::ReadAllText($record) | Should -BeExactly $before
+            if ($missing) {
+                # The same incomplete read can also mean permanent removal. A different version uses the current list.
+                $script:receive = @($script:receive | Where-Object { $_.label -cne $missing })
+                Invoke-ExchangeBind 'op_removed' $target $target | Should -BeExactly $why
+                @(Get-Open).Count | Should -Be 0
+                Invoke-ExchangeBind 'op_next' $target $script:other | Should -BeExactly 'ok'
+                Read-Exchange | Should -BeExactly '70'
+            }
         }
         It 'leaves the access to the key when Exchange took the certificate for the servers meanwhile (High 2)' {
             $script:other.NotBefore = [DateTime]::Parse('2025-12-01Z').ToUniversalTime()

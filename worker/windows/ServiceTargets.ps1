@@ -1051,7 +1051,7 @@ function Get-WorkerExchangeUsers($Seen) {
     #   host     the name that Exchange looks for if no certificate is named. name: the TlsCertificateName
     #   title    what people call it. label: that with its port, in the characters that a reason can have
     #   stopped  IMAP or POP that does not run. Its settings count, but it presents nothing and takes a certificate only
-    #            when it starts. late: it does not run or is about to start, so no answer says nothing about a certificate
+    #            when it starts. Keep the service for its status and start type on a repeat.
     $own = Get-WorkerLocalFqdn
     $users = @(foreach ($row in $Seen.receive) {
         if (!$row.tls) { continue }
@@ -1068,7 +1068,7 @@ function Get-WorkerExchangeUsers($Seen) {
     foreach ($mail in @(@('IMAP','MSExchangeIMAP4',$Seen.imap), @('POP','MSExchangePOP3',$Seen.pop))) {
         $service = Get-WorkerLocalService $mail[1]
         if ($null -eq $service) { continue }
-        $users += @{ id = $mail[0]; kind = 'mail'; host = $(if ($mail[2].host) { $mail[2].host } else { $own }); name = ''; title = $mail[0]; numbers = @(); label = $mail[0]; stopped = $service.Status -eq 'Stopped'; late = $service.Status -ne 'Running'; ports = @() }
+        $users += @{ id = $mail[0]; kind = 'mail'; host = $(if ($mail[2].host) { $mail[2].host } else { $own }); name = ''; title = $mail[0]; numbers = @(); label = $mail[0]; stopped = $service.Status -eq 'Stopped'; service = $service; ports = @() }
     }
     return $users
 }
@@ -1212,7 +1212,7 @@ function Read-WorkerExchangeChange($Intent, $Clock, [hashtable] $Trust, [switch]
     if (@($state.Leaves | Where-Object { $_.id -cin $needed -and $null -eq $_.reads }).Count) { throw 'binding_exchange_unreadable:access to the key' }
     return $state
 }
-function Test-WorkerExchangeHolds($Intent, [string[]] $Facts, $Clock, [hashtable] $Trust, [int] $Seconds = 15) {
+function Test-WorkerExchangeHolds($Intent, [string[]] $Facts, $Clock, [hashtable] $Trust, [int] $Seconds = 15, [switch] $Repeat) {
     # The one question about a change: is this state of its record ($Facts) in place now? Everything is read again.
     # Is: yes, no or unknown. What: what cannot be read. Port: the service that shows a wrong certificate (no), or that runs
     # and does not answer (unknown).
@@ -1223,16 +1223,26 @@ function Test-WorkerExchangeHolds($Intent, [string[]] $Facts, $Clock, [hashtable
     # A port that the record does not have, for example because its service did not run then, may show every certificate but
     # the one that has to be out of sight.
     try { $state = Read-WorkerExchangeChange $Intent $Clock $Trust -Ports } catch { return @{ Is = 'unknown'; What = ([string]$_.TargetObject).Split(':')[-1]; Port = '' } }
-    $no = $false; $never = @(); $want = @{}; $late = @()
-    foreach ($user in $state.Users) { if ($user['late']) { $late += @($user.ports | ForEach-Object { $_.id }) }; if (!$user['stopped']) { foreach ($port in $user.ports) { if ($null -ne $port.at) { $want[$port.id] = $null } } } }
+    $stillVisible = $false; $never = @(); $want = @{}; $late = @()
+    foreach ($user in $state.Users) {
+        if ($user.kind -ceq 'mail') {
+            # Only a repeat of a finished delivery can omit a retired service. Leave the journal intact for rollback.
+            if ($Repeat -and $user.service.StartType -eq 'Disabled' -and $user['stopped']) { $user.ports = @(); continue }
+            if ($user.service.Status -ne 'Running') { $late += @($user.ports | ForEach-Object { $_.id }) }
+        }
+        if (!$user['stopped']) { foreach ($port in $user.ports) { if ($null -ne $port.at) { $want[$port.id] = $null } } }
+    }
     foreach ($fact in $Facts) {
         $place, $value = Split-WorkerServiceFact $fact
         if ($place -cmatch '\Acertificate ([0-9A-F]{40}) (in sight|read by NETWORK SERVICE)\z') {
             $leaf = $state.Leaves | Where-Object { $_.id -ceq $Matches[1] }
             if ($value -ceq 'any') { continue }
-            if ($value -ceq 'no') { $never += $Matches[1]; $holds = $null -eq $leaf -or !$leaf.seen -or $leaf.id -ceq $state.Internal }
-            else { $holds = $null -ne $leaf -and $leaf.key -and $(if ($Matches[2] -ceq 'in sight') { $leaf.seen } else { $leaf.reads }) }
-            if (!$holds) { $no = $true }
+            if ($value -ceq 'no') {
+                $never += $Matches[1]
+                if ($null -ne $leaf -and $leaf.seen -and $leaf.id -cne $state.Internal) { $stillVisible = $true }
+            } elseif ($null -eq $leaf -or !$leaf.key -or $(if ($Matches[2] -ceq 'in sight') { !$leaf.seen } else { !$leaf.reads })) {
+                return @{ Is = 'no'; What = ''; Port = '' }
+            }
         } elseif ($place -cmatch '\Aport of (.+) \[(([^\]/]+)/[0-9-]+)\]\z' -and $value -cnotlike '* assumed') {
             # A port that its connector no longer has is gone. A connector that Exchange does not name can be there all the
             # same: it does not name everything for a while after a start of the computer.
@@ -1241,9 +1251,11 @@ function Test-WorkerExchangeHolds($Intent, [string[]] $Facts, $Clock, [hashtable
             if ($Matches[2] -cin @($user.ports | ForEach-Object { $_.id })) { $want[$Matches[2]] = @($value.Split('/') -creplace '\Anone\z', '') }
         }
     }
-    if ($no) { return @{ Is = 'no'; What = ''; Port = '' } }
+    # Wait for stopped or starting services even when both certificates are visible. A running service may be
+    # silent precisely because it chose the new certificate, so it must not prevent the way back.
     $asked = Read-WorkerExchangePorts $state $want $Seconds $Clock -Never $never
     foreach ($port in $asked.Left) { if ($port.id -cin $late -and !$asked.Shown.ContainsKey($port.id)) { return @{ Is = 'unknown'; What = $port.label; Port = '' } } }
+    if ($stillVisible) { return @{ Is = 'no'; What = ''; Port = '' } }
     foreach ($port in $asked.Left) { if ($asked.Shown.ContainsKey($port.id)) { return @{ Is = 'no'; What = ''; Port = $port.label } } }
     return $(if ($asked.Left.Count) { @{ Is = 'unknown'; What = ''; Port = $asked.Left[0].label } } else { @{ Is = 'yes'; What = ''; Port = '' } })
 }
@@ -1399,7 +1411,15 @@ function Confirm-WorkerExchangeSelection($Journal, $Change, [scriptblock] $MayWr
     # example because IIS got the certificate first, it is recorded as a delivery now, and the one that it replaces goes out
     # of sight, or a later delivery would meet it.
     $last = $Journal['ExchangeLast']
-    if ($null -ne $last -and $last.written -ceq $Change.Written -and (Test-WorkerExchangeHolds $last $last.to $Context.Clock @{} 2).Is -ceq 'yes') { return }
+    if ($null -ne $last -and $last.written -ceq $Change.Written) {
+        $check = Test-WorkerExchangeHolds $last $last.to $Context.Clock @{} 2 -Repeat
+        if ($check.Is -ceq 'yes') { return }
+        # A new plan would forget a service that is still starting. Keep the last record for the next check.
+        if ($check.Is -ceq 'unknown') {
+            if ($check.What) { throw ('binding_exchange_unreadable:' + $check.What) }
+            throw ('binding_exchange_no_answer:' + $check.Port)
+        }
+    }
     $Change.Previous = '' + (@($Journal.Written['exchange'], $Journal.Previous['exchange'], $Change.Binding.params['option.replaces']) | Where-Object { $_ -and $_ -cne $Change.Written } | Select-Object -First 1)
     $Change.Adopt = $true
     Invoke-WorkerExchangeChange $Journal $Change $MayWrite $TimeLeft $Context
