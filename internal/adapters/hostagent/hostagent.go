@@ -103,7 +103,7 @@ func (*Adapter) Manifest() adapters.Manifest {
 			}
 		}
 	}
-	return adapters.Manifest{Type: Type, DisplayName: "Host agent", BindingKinds: kinds, Capabilities: adapters.Capabilities{AsyncExternalActor: true, ReceivesPrivateKey: true, CanRollback: true, SupportsDryRun: true}}
+	return adapters.Manifest{Type: Type, DisplayName: "VERNIMP agent", BindingKinds: kinds, Capabilities: adapters.Capabilities{AsyncExternalActor: true, ReceivesPrivateKey: true, CanRollback: true, SupportsDryRun: true}}
 }
 
 // effect says what a delivery does to the users of the service.

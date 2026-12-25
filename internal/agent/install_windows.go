@@ -351,13 +351,19 @@ func stopPinnedAgent(ctx context.Context, c clock.Clock, pid uint32, query func(
 	return errors.New("SCM has not confirmed the agent stopped")
 }
 
+// ErrStartRefused: Windows did not let the service control manager start the
+// agent. Microsoft Defender does that to a program that its rules block.
+var ErrStartRefused = errors.New("Windows refused to start the VERNIMP Agent: access denied")
+
 func startInstalledService(c clock.Clock, s *mgr.Service) error {
 	status, err := s.Query()
 	if err != nil {
 		return err
 	}
 	if status.State == svc.Stopped {
-		if err := s.Start(); err != nil && !errors.Is(err, windows.ERROR_SERVICE_ALREADY_RUNNING) {
+		if err := s.Start(); errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+			return ErrStartRefused
+		} else if err != nil && !errors.Is(err, windows.ERROR_SERVICE_ALREADY_RUNNING) {
 			return err
 		}
 	}

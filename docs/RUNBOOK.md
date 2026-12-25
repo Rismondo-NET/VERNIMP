@@ -51,6 +51,27 @@ The report answers one question for its reader: were the certificates in order? 
 - An address outside the names of the certificate appears as an internal address. System names appear only in the CSV file, and only with **Name the systems in the CSV file** under **Advanced**.
 - Global readers can read and download reports. Administrators change and send them. Accounts limited to teams have no access, because a report has its own selection. The audit log records `customer_report.created`, `.updated`, `.deleted`, `.explained`, `.send` with the SHA-256 of the files, `.provider.updated`, `.retention.changed`, and `report.export.requested` for each download.
 
+## Get one mail a week that says whether anything needs you
+
+Open **Reports → Weekly mail**. The page shows the mail as it would be now, when the next one goes out, and whether the mail server accepted the last one.
+
+**Turn it on.** If a mail server is set up, choose **Turn on…**, check the day and time and confirm. Without one, choose **Set up mail and turn on…**, enter the server and the recipients once, and the mail goes out every Monday at 07:00 in the time zone of your browser. The first notification channel has always come with a weekly summary. That summary is this mail, so on most installations it is already on. Turning on makes a rule of its own and leaves the summaries of other channels as they are.
+
+**What it says.** The first sentence and the subject say how many things need you, with the same number as the Overview. Then follow the certificates that end without a planned renewal, what was solved or cleared, what was renewed and delivered, and what is due before the next mail, including approvals that end. **Done** has every renewal that is complete and every delivery that was seen live. It adds **started by a person** where that is so. A renewal is complete once it is delivered everywhere it is required, and only the mail of that period calls it renewed. A mail covers the time from the last accepted mail to the moment it is written, so a late one has the current state and the next one continues from there. The last line has the head of the audit log. If all is well, it says **Nothing needs you.** and stays short. If a part could not be read, the mail names that part and does not say that all is well. It never quotes text from a device or a CA. The mail has text and HTML, no attachment, no pictures and no tracking.
+
+- **Every week → Change…** offers every day, every week or every month, with the hour and the time zone. The next mail still has everything since the last one. Other events or another channel start afresh. **Recipients → Change…** opens the mail server. Its recipients get the alerts too. For other recipients, add another mail channel under **Settings → Notifications** and select it here.
+- **Send one now to me…** sends the mail as it is now to one address. Nobody else gets it, and the schedule stays.
+- **Turn off…** ends the mail. One that still waits for another attempt is cancelled, also when you delete the rule under **Settings → Notifications**. Alerts are not affected. If other summaries go out by mail, the page names them and leaves them on. Turning it on again starts with Monday at 07:00.
+- **The last mail was not sent** means that VERNIMP gave up on it, with the cause below. It writes one new mail six hours later, or soon after a mail to you or a test message got through. It does not send the old one as well. If the regular time comes first, the regular mail takes its place. An alert stays open until the channel works.
+- After a mail that was not sent, **Send one now to me…** says for the chosen mail server whether VERNIMP then also sends the mail that it could not send through it.
+- **It is not known whether the last mail arrived** means that the mail server broke off after it had the message. VERNIMP repeats that message at most once, with the same Message-ID. It writes no new one, even if the repeat is refused. Use **Send one now to me…** to see whether mail gets through, or ask a recipient.
+- Teams, Slack, ntfy, Gotify and syslog channels of the same rule get the same text. A webhook gets it in `overview`, next to `summary`.
+- A summary rule with an owner team, an environment or selected certificates is not this mail. It keeps its list of events.
+- Links in the mail need the server address under **Settings → Server**.
+- Each tenant has its own mail with its own data. Global readers see the page, administrators change it. Accounts limited to teams have no access.
+
+**After the update to 0.1.44**, every weekly or monthly summary without a filter is this mail. The day, the time and the recipients stay as they were.
+
 ## Save a compliance or live check report as PDF
 
 In **Reports → All certificates → Downloads**, choose **Print / PDF** for **Certificate compliance** or **Live check history**. The report opens in a new tab. Check the UTC snapshot or period and the totals. Select **Print or save PDF…** or use the browser’s Print command. Choose a local PDF destination, landscape orientation and all pages. Turn off browser headers and footers to keep the console URL out of the page margins. Check the preview for repeated column headings and **End of report** on the last page. If the report is incomplete, reopen it before printing. For a large history, try a shorter period.
@@ -157,7 +178,7 @@ An agent trusts one root certificate and accepts only a server that shows a cert
 | Was refused | Open **Alerts** for the host and look for a second computer with its key. |
 | Is not known yet | The host was confirmed, but its agent has not asked for work yet. Start it. |
 
-**Setup.** The configured installer in **Agents** holds the root of that tenant only, and shows its SHA-256. For a setup by hand, **Download the root certificate (.pem)** gives the same root. The root of the installation is available to platform administrators only.
+**Setup.** The download and the Linux line in **Agents → Install an agent…** hold the root of that tenant only, and the dialog shows its SHA-256. For a setup by hand, **Certificate file (.pem)** under **Other ways** gives the same root. The agent address serves the script and the agent for the Linux line to everybody who knows the SHA-256 of a root. Both are public, and a suspended tenant gets neither. The root of the installation is available to platform administrators only.
 
 **The key of the installation CA is the most valuable key of this server.** The roots of all tenants are calculated from it, so nothing about them has to be backed up or restored. Whoever has a backup together with its key can calculate them too and pose as this server to every agent. Protect both accordingly, and also copies from before the conversion to tenants: they hold the same key.
 
@@ -193,7 +214,7 @@ An agent that was switched off, cut off, restored or updated comes back by itsel
 
 On Windows, run `VERNIMP-Setup.exe` and choose **Update agent**. It replaces the program, and the service goes on with the key, the identity and what the computer allows. If the new version does not start, setup puts the previous one back. If it starts too late and has already changed the identity of the computer, it stays installed; run setup again. An older setup never replaces a newer agent. `/S` changes nothing on a host that has an agent.
 
-If the server does not know the key any more, or the key or configuration on the host is lost, the Linux setup says so and asks whether to start again with a new key. The server also refuses the key while the tenant is suspended. Do not start again then: the agent goes on when the tenant is active. After `yes` it keeps the previous state beside the new one, under a name that ends in `.before-` and the time, and the host has to be confirmed in **Agents** again. Remove the old entry there. Delete the previous state when the host works. On Windows, setup asks **Connect this computer again?** and removes the old key after **Connect again**. A package of another server asks **Connect this computer to another server?** first. See [Install with the wizard](agents/README.md#install-with-the-wizard).
+If the server does not know the key any more, or the key or configuration on the host is lost, the Linux setup says so and asks whether to start again with a new key. The server also refuses the key while the tenant is suspended. Do not start again then: the agent goes on when the tenant is active. After `yes` it keeps the previous state beside the new one, under a name that ends in `.before-` and the time, and the host has to be confirmed in **Agents** again. Remove the old entry there. Delete the previous state when the host works. On Windows, setup asks **Connect this computer again?** and removes the old key after **Connect again**. If the agent trusts another root certificate than the setup, nothing is changed and setup says what to do. See [Install with the wizard](agents/README.md#install-with-the-wizard).
 
 This applies when:
 
@@ -603,12 +624,12 @@ Combined installations keep their current listener, enrollment codes, installed 
 
 ## Pause requests or enrollment without a code
 
-Open **Settings → Users → Requests and host enrollment** as a global administrator. Confirm each change separately. The server applies the restriction immediately and keeps it across restarts. If another administrator changes a setting while you review it, reload Users first.
+Open **Settings → Users → Requests and computer enrollment** as a global administrator. Confirm each change separately. The server applies the restriction immediately and keeps it across restarts. If another administrator changes a setting while you review it, reload Users first.
 
 - **Certificate requests** controls portal and agent submissions, request codes and approvals. While paused, **Requests** still lets you **Decline** a computer request or **Reject** a portal request with a reason. A pause or inactive host can prevent approval while the request stays pending. Check the host in **Agents** or resume requests and refresh the list before approving.
 - **Windows tray suggestions** sets the default for new requests from Windows computers. It starts on, so a local Windows administrator can suggest a destination in the tray. When it is off, a console administrator chooses unless the computer or its group allows suggestions. Every request still needs review. See [Windows request destinations](#windows-request-destinations).
 - **Automatic review** only permits the exact nonproduction rules listed under **Settings → Server settings → Certificate requests**. Turning it off requires a person to review new requests. A previously approved request that loses its required authorization before execution can fail. Check the request status before resubmitting.
-- **Enrollment without a code** controls both new and pending adoptions. **Hosts outside known networks** also requires enrollment without a code to be on. These settings leave existing enrolled agents and code-based enrollment alone.
+- **Enrollment without a code** controls both new and pending adoptions. **Computers outside known networks** also requires enrollment without a code to be on. These settings leave existing enrolled agents and code-based enrollment alone.
 
 Turn the same setting back on to restore access. Reopening a parent restores its previous subordinate choice within server limits. What is off under [Server settings](#change-server-settings) (certificate requests, enrollment without a code, hosts outside known networks or the agent listener) cannot be turned on here. The exact rules for automatic review with requester, reviewer, team, template, destination and name are also changed there. Production approvals always apply separately.
 
@@ -1059,7 +1080,7 @@ Add trusted DNS servers, name servers of a zone and staging zones under [Server 
 
 ## A previous destination is no longer available
 
-When replacing a standing approval, compare the current destinations and actions. **Show previous binding IDs** lists old entries that are no longer available to select. Recreating a binding gives it a new ID even when its host and service look the same. The old permission cannot transfer to it. Select the new destination only if you intend to authorize it. If the approval allows delivery, check which systems will receive the private key.
+When replacing a standing approval, compare the current destinations and actions. **Show the IDs of previous places** lists old entries that are no longer available to select. Recreating a binding gives it a new ID even when its host and service look the same. The old permission cannot transfer to it. Select the new destination only if you intend to authorize it. If the approval allows delivery, check which systems will receive the private key.
 
 The confirmation box lists current destinations or actions you are removing and any earlier end date. A historical ID alone needs no removal confirmation. If some destinations on a system remain unchecked, the dialog explains that automatic delivery to that system still needs approval. An approval that allows delivery needs at least one destination. A standing approval cannot authorize first-time LDAPS setup or unblock a platform update.
 
@@ -1077,14 +1098,15 @@ Servers running 0.1.26 or 0.1.27 can report all of these conditions as a leased 
 
 ## The host does not appear after setup
 
-1. Open **Systems → Agents** and look for the computer before sending a second request. If it is pending, compare its public key fingerprint with setup and review it there. Do not enroll it again.
-2. If the Windows wizard reports **HTTP 403**, check the source address in **History** for the refused enrollment. Adoption refuses an address that matches more than one environment, and an address in no environment while **Hosts outside known networks** is not allowed under [Server settings](#change-server-settings). While it is allowed, such a request appears as **Unassigned**; a refused one may also hit the limit of 4 outstanding unassigned requests per address (HTTP 409). A source on a loopback address or in the shared address space (100.64.0.0/10) that matches no environment is refused before it is recorded, so it never appears as a waiting **Unassigned** request. Enroll such a host from an address in its environment's network list. A one-use code requires the specified address. A bulk code requires the address to belong to the code's environment. A missing address assignment prevents a pending host from appearing. In tenant mode, see also [Networks of added tenants](#networks-of-added-tenants).
-3. Review the production, staging and lab networks under [Server settings](#change-server-settings) → **Device networks**. Preserve existing entries and add only the intended addresses. Saving restarts the service. For **HTTP 401**, check whether adoption is enabled or the supplied code is still valid.
-4. Retry after a definite refusal and successful cleanup. If the outcome is uncertain or state remains, use [agent recovery](agents/README.md) before retrying. Never paste the code into a command line or support message.
+1. Open **Systems → Agents** and look for the computer before sending a second request. If it is pending, compare it there with what setup shows. Do not enroll it again. A computer that already had an agent for this server is updated and sends no request.
+2. If setup reports that it does not reach the server, test the connection on the computer. **Nothing arrives?** in **Install an agent…** shows the command with the address and port of this server. On Windows, `TcpTestSucceeded` must be `True`. On Linux, every number other than `000` is good. Otherwise correct the name in DNS or allow the port in the firewall.
+3. If the Windows wizard reports **HTTP 403**, check the source address in **History** for the refused enrollment. Adoption refuses an address that matches more than one environment, and an address in no environment while **Computers outside known networks** is not allowed under [Server settings](#change-server-settings). While it is allowed, such a request appears as **Unassigned**; a refused one may also hit the limit of 4 outstanding unassigned requests per address (HTTP 409). A source on a loopback address or in the shared address space (100.64.0.0/10) that matches no environment is refused before it is recorded, so it never appears as a waiting **Unassigned** request. Enroll such a host from an address in its environment's network list. A one-use code requires the specified address. A bulk code requires the address to belong to the code's environment. A missing address assignment prevents a pending host from appearing. In tenant mode, see also [Networks of added tenants](#networks-of-added-tenants).
+4. Review the production, staging and lab networks under [Server settings](#change-server-settings) → **Device networks**. Preserve existing entries and add only the intended addresses. Saving restarts the service. For **HTTP 401**, check whether adoption is enabled or the supplied code is still valid.
+5. Retry after a definite refusal and successful cleanup. If the outcome is uncertain or state remains, use [agent recovery](agents/README.md) before retrying. Never paste the code into a command line or support message.
 
 ## Retire a bulk enrollment code
 
-Open **Systems → Agents** and choose **Manage…** beside **Codes for many computers**. Expand the device count to see current states and open each host. **Revoke…** blocks further use and rejects pending requests. **Delete…** does the same and removes the code for good. Both preserve confirmed host identities and the audit history. A host that used a deleted code still names it under **Enrollment** on its own page. Revoke a host separately if it should lose access. A deleted code cannot be reactivated. For a new rollout, create a new code and replace the protected file in your deployment tool.
+Open **Systems → Agents** and choose **Manage…** beside **Codes for many computers**. The entry appears once there is a code. Expand the device count to see current states and open each host. **Revoke…** blocks further use and rejects pending requests. **Delete…** does the same and removes the code for good. Both preserve confirmed host identities and the audit history. A host that used a deleted code still names it under **Enrollment** on its own page. Revoke a host separately if it should lose access. A deleted code cannot be reactivated. For a new rollout, create a new code and replace the protected file in your deployment tool.
 
 Going back to an earlier release does not keep this history. An earlier server refuses to open a database that a later release has migrated, so it never shows newer records. To go back, restore the backup taken just before the update, using the release that wrote it. Follow [Restore an archive](#restore-an-archive) and the rollback limits under [A platform update stopped](#a-platform-update-stopped). The restored data knows nothing that happened after the backup: deleted codes, adoptions, device requests, renamed or removed consumers and deliveries are back in their earlier state or missing. A restore revokes every bulk code. Create fresh codes for any installations still to come, and review the hosts and requests before resuming work.
 
@@ -1174,8 +1196,8 @@ Opening the review only reads saved information. It does not retrieve the instal
 
 An explicit host choice takes precedence over its group. The group takes precedence over the system default. Pausing certificate requests suspends all three settings. Resuming restores the saved choices.
 
-1. **Windows tray suggestions** starts on for new installations: local Windows administrators can suggest a destination in the tray. On upgrade, an audited choice of the system default, a host override, a group membership or even an empty destination group preserves the previous default. To change the default, open **Settings → Users → Requests and host enrollment** as a global administrator, set **Windows tray suggestions** and confirm.
-2. To set a default for several computers, go to **Windows host groups** on the same page. Choose **Add group…**, enter a unique name, choose who selects the destination and select the computers. Choose **Review group…** and compare the enrollment IDs and individual exceptions. Even in the same environment, two computers can have the same hostname. Confirm your identity and choose **Save group**. Groups are configured after setup and have no connection to user teams.
+1. **Windows tray suggestions** starts on for new installations: local Windows administrators can suggest a destination in the tray. On upgrade, an audited choice of the system default, a host override, a group membership or even an empty destination group preserves the previous default. To change the default, open **Settings → Users → Requests and computer enrollment** as a global administrator, set **Windows tray suggestions** and confirm.
+2. To set a default for several computers, go to **Windows computer groups** on the same page. Choose **Add group…**, enter a unique name, choose who selects the destination and select the computers. Choose **Review group…** and compare the enrollment IDs and individual exceptions. Even in the same environment, two computers can have the same hostname. Confirm your identity and choose **Save group**. Groups are configured after setup and have no connection to user teams.
 3. To make an exception, open **Systems**, choose an active Windows computer and expand **The agent on this computer → Technical details**. Under **This host**, expand **Certificate requests**. Choose **Console administrator chooses** or **Local Windows administrator can suggest a destination**. To remove an exception, choose **Use group default** or **Use system default**. Check the displayed default, choose **Review setting…**, confirm your identity and choose **Save setting**.
 4. At the next successful check-in, a compatible tray lists the services the latest inspection could read, marked **found here**, then the Windows certificate store, then **An administrator chooses**. Nothing is chosen in advance, and **Send request** stays unavailable until the person chooses. If no destination or no service is listed, the tray says why and what helps. Use **Inspect now** to refresh that list. A stale selection can be refused, so check the current setting and inspection before trying again. A Windows browser code always leaves the destination to the console administrator. Linux scope and signed-in console permissions are unchanged.
 
@@ -1183,7 +1205,7 @@ Only active Windows hosts that have checked in and whose enrollment is still val
 
 Choose **Edit…** to rename a group, change its default or update membership. A host can belong to one group. Delete a group only after removing all members. Membership follows the enrollment ID. A new enrollment with the same hostname starts without a group.
 
-To move an active member, enable certificate requests and make sure both groups exist. Under **Settings → Users → Windows host groups**, expand the current group's host count. Check the enrollment ID and choose **Move host…** beside that computer. Select **New group** and choose **Review move…**. Compare **Before** and **After** for new tray requests. An individual setting stays in effect even if the group defaults differ. Confirm your identity and choose **Move host**. The server changes membership in one transaction without falling back to the system default. Other members stay in place.
+To move an active member, enable certificate requests and make sure both groups exist. Under **Settings → Users → Windows computer groups**, expand the current group's host count. Check the enrollment ID and choose **Move computer…** beside that computer. Select **New group** and choose **Review move…**. Compare **Before** and **After** for new tray requests. An individual setting stays in effect even if the group defaults differ. Confirm your identity and choose **Move computer**. The server changes membership in one transaction without falling back to the system default. Other members stay in place.
 
 If the selection is stale, refresh the page and review the current membership and settings again. If the result is uncertain, check both groups and the host's `access.configure` audit event (`moveWindowsHost`, source and destination IDs, revision) before retrying. To undo a move, review and confirm a move back to the original group while it still exists.
 
@@ -1270,6 +1292,8 @@ Credential, identity, address and trust change in one step. For a connection wit
 - **Certificates that cannot be brought back.** An agreement to replace one counted for the old device only. If the new device holds such a certificate, its first delivery asks again.
 - **Copies on the old device.** VERNIMP does not reach them any more. Versions that were delivered to the old device are not cleaned up automatically on the new one.
 - **Tenants.** The new device is claimed for this tenant, and the claim of the old one stays.
+
+If the old device is back at its address instead, for example after a wrong cable or address was corrected, open the stopped delivery and choose **Check again**. VERNIMP reads the identity first and delivers only to the recorded device.
 
 If the recorded device itself answers at the new address, the dialog says **This is the same device at a new address**. Then only its address, credential and trust change. Deliveries, approvals and rollbacks stay, nothing is delivered again, and only production needs the approval.
 
@@ -1386,7 +1410,7 @@ Do not widen a list beyond the addresses you reviewed.
 
 ## Findings for certificates in inventory
 
-Open **Discovery → Managed certificates** to review the newest version of each active certificate. Entries with findings appear first. Open the certificate to see its destinations. To find out what clients actually receive, check the service live.
+Open **Discovery → Managed certificates** to review the newest version of each active certificate. Entries with findings appear first. Each entry shows the name of the certificate with its DNS names below. **Columns** adds the SHA-256 fingerprint. Open the certificate to see its destinations. To find out what clients actually receive, check the service live.
 
 ## Plan a managed CA change
 
@@ -1485,7 +1509,18 @@ One host opens at most 20 of these alerts, for the certificates that expire firs
 
 - **Let VERNIMP manage it…** opens the review of this certificate on the host. It is there when VERNIMP can deliver to at least one of the services.
 - **Replace it in …** has the steps for a service that VERNIMP cannot change, such as Network Policy Server. After the last step choose **Inspect now**. The alert closes when no service uses the old certificate.
-- **Handled elsewhere…** stops the warning for this certificate. **Turn off for this host…** under **Agent diagnostics** on the host page stops it for every certificate there that VERNIMP does not manage. The host page shows who chose this and when, and **Warn again** takes it back. A new certificate gets its own warning.
+- **Handled elsewhere…** asks what somebody else renews: each certificate of the service, each certificate from the issuer, or only this one, on this computer or on all of them. Before saving it says how many warnings end now, and which service on this computer uses the same certificate and still warns. What is quiet already is not offered. A choice about a service or an issuer also covers the certificates that come later, so nobody is warned if their renewal fails. VERNIMP 0.1.44 and later know the issuer after the next inspection. After a choice about one certificate, its replacement gets its own warning.
+- **Turn off for this computer…** under **Agent diagnostics** on the host page stops the warning for every certificate there that VERNIMP does not manage.
+
+**Settings → Renewal policy → Certificates VERNIMP does not warn about** lists every choice with who made it, when, and how many certificates it covers now. **Warn again** takes it back.
+
+### The certificate of the Microsoft Entra private network connector
+
+The connector renews its certificate itself. VERNIMP still warns before the one in use ends. If you do not want that, choose **Handled elsewhere…** and each certificate of this service.
+
+**The connector keeps its first certificate.** After its first renewal the Microsoft Entra private network connector uses a certificate in the store of its account, Network Service. The first one stays in the store of the computer until it has ended, and longer. From Windows payload 1.1.44 the agent reads in `TrustSettings.xml` of the connector which one is in use. The host page says about the first one: **The connector does not use it any more.** No alert opens for it, unless another service uses it. An older agent, or one that cannot read these settings, cannot tell them apart. The host page then says **Unknown whether it is still used** and no alert opens. Update the agent and choose **Inspect now**. An alert that was open before stays until an inspection sees another certificate in use. Update VERNIMP before the agents: an older VERNIMP takes the replaced certificate for one in use.
+
+If the connector did not renew its certificate, check that the service `WAPCSvc` runs and reaches Microsoft. If the certificate has ended, run `Import-Module MicrosoftEntraPrivateNetworkConnectorPSModule` and `Register-MicrosoftEntraPrivateNetworkConnector` as administrator, restart the service and choose **Inspect now**. See [Microsoft: Troubleshoot connectors](https://learn.microsoft.com/entra/global-secure-access/troubleshoot-connectors#verify-machine-and-backend-component-certificate-support).
 
 VERNIMP inspects each host again after 7 days so that these dates stay current. An inspection only reads. Change the number of days under **Settings → Renewal policy → Inspect each host again after this many days**. With 0, VERNIMP inspects a host only when you choose **Inspect now**.
 
@@ -2072,6 +2107,8 @@ For watches with more than 20 unknown issuances, use **Discovery → Public logs
 
 ### Review a discovery result
 
+**Expired, still in use** under **Show** lists certificates that a network scan still found at a server or device after their end. While there are some, Overview has a quiet line that leads there. Certificates that were replaced since, entries of public logs and an installation without an active scan do not count. VERNIMP does not manage these certificates, so nothing is renewed: replace them, or choose **Let VERNIMP manage it…**.
+
 An inventory match identifies a certificate. An IP check separately tests whether the certificate covers that address. For a service used by DNS name, check the intended name under **Watched services**.
 
 On **Discovery → Public logs**, choose **New log source** for crt.sh or Cert Spotter. An administrator selects a saved **Primary log source** for each domain. **Fallback log source** defaults to **Off**, including on existing watches. To allow automatic fallback, save a second source, check its HTTPS endpoint and select it on that watch. Only choose providers authorized to receive the domain. This choice belongs to the individual watch after setup because every additional recipient needs authorization.
@@ -2254,7 +2291,7 @@ VERNIMP always asks again, whatever you chose, for these actions:
 | Sign out everybody else | Everybody who is signed in loses unsaved work. |
 | Add or enable a user, change a role, reset or change a password | It gives access that lasts longer than the session. |
 | Retire or delete a user | A retired account never comes back. |
-| Change **Requests and host enrollment** or the Windows request destinations under **Settings → Users** | It decides who can send requests and which hosts can ask to join. |
+| Change **Requests and computer enrollment** or the Windows request destinations under **Settings → Users** | It decides who can send requests and which hosts can ask to join. |
 | Switch on an ACME profile, create an EAB credential, renew an ACME grant, approve enrollment for SCEP or EST | Devices get certificates with it long after your session. |
 | Allow a certificate template for Windows logon | Whoever gets such a certificate can sign in to Windows with it. |
 | In **Server settings**: allow public addresses, hosts without a code or hosts outside known networks, add rules for certificate requests, add something as staging or lab, change the source of updates | It lets somebody in for good, or VERNIMP then acts without a person who approves. Other server settings, and taking one of these back, need no new confirmation. |
@@ -2563,7 +2600,7 @@ A person with a limited view sees only the computers they may see, without a com
 
 **Agent identity expires soon** and **Agent identity expired** are explained under [Agent identity](#agent-identity).
 
-In **Settings → Notifications → Rules** or the **Notifications** step of setup, add or edit a rule. Choose **At once** for up to seven events. **In a summary** also offers Summary. **Expiry digest** has a separate daily or weekly schedule. Changing the delivery mode or channel kind keeps **Cancel** available.
+In **Settings → Notifications → Rules** or the **Notifications** step of setup, add or edit a rule. Choose **At once** for up to seven events. **In a summary** also offers Summary, daily, weekly or monthly. Without a filter it is the [weekly mail](#get-one-mail-a-week-that-says-whether-anything-needs-you). **Expiry digest** has a separate daily or weekly schedule. Another name, day or time keeps what a summary has collected. Changing the delivery mode or channel kind keeps **Cancel** available.
 
 **Owner team**, **Environment** and **Only these certificates** narrow the same rule. A message must match all three filters that you set. Every certificate named in a shared alert must match. A delivery must also match the consumer. Requests use the requesting team and environment even before a new certificate exists.
 
@@ -2579,7 +2616,7 @@ Turn on **Also send alerts about VERNIMP and shared systems** to add them to the
 
 **After the upgrade**, existing rules keep their filters and the option is off. A rule limited to an environment starts to receive alerts about agents, CAs, DNS providers and ACME profiles of that environment. A rule limited to a team starts to receive alerts about the agents and connections that only this team uses. If every rule has a filter, nobody received backup, update or sign-in failures before the upgrade, and nobody does until you turn on the option or add a rule without filters. Check **Settings → Notifications** for the warning after the upgrade. The rule that sends these failures needs **Failures** among its events. A summary that is still waiting to be sent during the upgrade can be cancelled. The next one follows as scheduled.
 
-Review **every rule** listed for a channel before sending it to a team. Rules are additive. The first channel starts with two unrestricted rules. Restrict or remove both if that destination should receive only team messages. For a new audience, create a separate channel. Previously queued messages can still arrive after a rule is deleted. The server rechecks the scope recorded on new messages before each attempt, including a scheduled replay after an uncertain result. If the message no longer qualifies, **Outcome unknown** remains visible with no further attempt scheduled. A change in the matching inventory, including agents, connections, CAs, DNS providers and ACME profiles, can cancel a queued digest. The next scheduled digest uses the new inventory.
+Review **every rule** listed for a channel before sending it to a team. Rules are additive. The first channel starts with two unrestricted rules. Restrict or remove both if that destination should receive only team messages. For a new audience, create a separate channel. Previously queued alerts can still arrive after a rule is deleted. A summary that still waits is cancelled. The server rechecks the scope recorded on new messages before each attempt, including a scheduled replay after an uncertain result. If the message no longer qualifies, **Outcome unknown** remains visible with no further attempt scheduled. A change in the matching inventory, including agents, connections, CAs, DNS providers and ACME profiles, can cancel a queued digest. The next scheduled digest uses the new inventory.
 
 For **At once → Failures**, set **Repeat open errors (hours)** to 1–168 or leave it blank to turn reminders off. Each channel needs an accepted failure for that open condition. Repeated rules use the shortest matching interval, measured from the last acceptance. A restart or missed interval produces at most one reminder per condition and channel. Reminders use the latest safe alert details. Closing or reclassifying the alert ends the series. Warnings, expiry errors, unconfirmed messages and failures from before this upgrade do not start a series.
 
@@ -2639,7 +2676,7 @@ VERNIMP can take over the renewal of a certificate that a server already uses. I
 3. Choose **Set up certificate**. The dialog then leads to the system that receives the new certificate. The address and port where the old one was found are filled in on the new connection and as the address to check after delivery.
 4. Issue the certificate and deliver it. **Verified** appears only after VERNIMP has seen the new certificate on that address.
 
-The environment follows the CA, the DNS providers and the system, and can be raised but not lowered. For a CA that VERNIMP cannot reach, choose **Create manual CSR** on the monitored endpoint.
+The environment follows the CA, the DNS providers and the system, and can be raised but not lowered. For a CA that VERNIMP cannot reach, choose **Create a manual CSR** on the monitored endpoint.
 
 **Drop a plan.** If a system was chosen in the dialog, the certificate has a draft of the delivery. The draft keeps that system from being removed. Choose **Remove draft…** on the certificate in **Discovery**. The certificate itself stays. To start over, remove it from inventory. The one found on the server can then be taken over again.
 
@@ -2822,7 +2859,9 @@ Lists share one set of controls. Type in the search field, where every word has 
 
 Choose a column heading to sort by it, and choose it again to reverse the order. The arrow marks the sorted column. With the keyboard, press **Tab** to the heading and **Enter** or **Space**. On a narrow screen, use the **Sort by** list. Rows without a value come last in both directions. IP addresses sort by number, and names such as `web2` come before `web10`.
 
-**Columns** shows or hides columns, for example the issuer, the key type or the agent version. **Reset columns** restores the standard set. This browser remembers the columns and the last order for each list, person and tenant. If it keeps no storage, the choice lasts until the page is reloaded.
+**Columns** shows or hides columns, for example the issuer, the key type or the agent version. **Reset columns** restores the standard set. This browser remembers the columns, their widths and the last order for each list, person and tenant. If it keeps no storage, the choice lasts until the page is reloaded.
+
+To change the width of a column, drag the line at the right edge of its heading, or press **Tab** to the line and use **Left** and **Right**. Double-click the line, or press **Enter** on it, to fit the column to its content. **Columns → Reset columns** also restores the widths. The last column takes the remaining space and has no line. A narrow window shows labelled cards without widths.
 
 The address holds search, filters and order. Copy it to send someone the same view, or use Back to return to it. An address without any of them opens the list in the order that the other person used last. The link gives no access: the other person sees only what their own rights allow. Search text therefore also appears in the browser history.
 

@@ -128,7 +128,7 @@
         ${key(s.configuredFingerprint) && !configured && identity('Read-back SHA-256', s.configuredFingerprint)}
         ${key(s.fingerprint) && identity('Last observed SHA-256', s.fingerprint)}`;
       add(risk ? 0 : gap ? 1 : 2, expiry,
-        html`<strong class="break">${s.name}</strong><small class="break">${monitor ? 'Monitor' : 'Binding'}${s.host && ' · ' + s.host + ':' + s.port}</small>
+        html`<strong class="break">${s.name}</strong><small class="break">${monitor ? 'Monitor' : 'Place'}${s.host && ' · ' + s.host + ':' + s.port}</small>
           ${s.sni && html`<small class="break">SNI ${s.sni}</small>`}`,
         risk || gap || 'Test the replacement with clients', evidence, link(target, monitor ? 'Review endpoint' : 'Review binding'));
     }

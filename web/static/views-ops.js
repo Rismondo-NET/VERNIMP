@@ -26,11 +26,11 @@
   const partName = (p) => V.causes.serviceName(p.kind, p.params) || model.placeLabel({ kind: p.kind, description: p.label });
   /** The other side of a delivery that a held service left, or that such a service has. */
   function partNote(d) {
-    if (d.separatedFrom) return html`<div class="notice" role="note"><p>The host held <strong>${partName(d.separatedService)}</strong>, so it continues here on its own.
+    if (d.separatedFrom) return html`<div class="notice" role="note"><p>The computer held <strong>${partName(d.separatedService)}</strong>, so it continues here on its own.
       <a href="#deployments/${d.separatedFrom}">Open the delivery to the other services</a></p></div>`;
     const parts = (d.separated || []).filter((p) => !p.supersededBy);
     if (!parts.length) return '';
-    return html`<div class="notice" role="note">${parts.map((p) => html`<p><strong>${partName(p)}</strong> was held on the host and continues in a delivery of its own: ${V.parts.toned(model.deliveryLabel(p, p.state === 'succeeded' ? { state: 'verified' } : null))}
+    return html`<div class="notice" role="note">${parts.map((p) => html`<p><strong>${partName(p)}</strong> was held on the computer and continues in a delivery of its own: ${V.parts.toned(model.deliveryLabel(p, p.state === 'succeeded' ? { state: 'verified' } : null))}
       <a href="#deployments/${p.deliveryId}">Open delivery<span class="visually-hidden"> to ${partName(p)}</span></a></p>`)}</div>`;
   }
   const labelOf = (d) => model.deliveryLabel(d, deliveryPlace(d));
@@ -212,7 +212,7 @@
           ...(d.objectName ? [['Certificate object on the system', html`<code>${d.objectName}</code>`]] : []),
           ['Certificate', html`<a href="#certificates/${d.certificateId}">${d.certificateName}</a>`, `Version ${d.versionNumber}`],
           ['System', systemLink(d)],
-          ...(d.worker ? [['Host', html`<a href="#hosts/${d.worker.id}">${d.worker.hostname}</a>`]] : []),
+          ...(d.worker ? [['Computer', html`<a href="#hosts/${d.worker.id}">${d.worker.hostname}</a>`]] : []),
           ['Job', d.jobUnavailable ? 'Details unavailable' : html`<a href="#jobs/${d.jobId}">Open the job and its steps</a>`, d.rollbackJobId ? html`Rollback job: <a href="#jobs/${d.rollbackJobId}">open</a>` : ''],
           ['Last change', when(d.updatedAt, { utc: true })],
         ])}
@@ -645,7 +645,7 @@
         ].filter(Boolean))}
         ${selection(j) && html`<p class="notice" role="status">This job only selects the current certificate.
           ${j.state === 'succeeded' ? html`Check LDAPS again before reviewing delivery. ${setupHref(j) && html`<a href="${setupHref(j)}">Open binding</a>`}`
-            : expired ? 'The 24-hour retry period has ended. Ask the host administrator to check the agent journal and LDAPS selection before a new review.'
+            : expired ? 'The 24-hour retry period has ended. Ask the administrator of the computer to check the agent journal and LDAPS selection before a new review.'
               : showRetry ? 'You can resume this job for 24 hours after approval. Delivery needs a separate review.' : 'Delivery needs a separate review.'}</p>`}
         ${j.kind === 'discovery_ct_poll' && j.cause?.code === 'discovery_ct_poll_stopped' && html`<p class="notice">This attempt cannot resume.
           <a href="#discovery/ct-watches">Open domain watches</a>, check that the watch is active and start a new check with the current settings.</p>`}

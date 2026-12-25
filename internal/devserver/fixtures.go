@@ -172,6 +172,39 @@ func (s *Server) seedHost(ctx context.Context, mode string) error {
 	return nil
 }
 
+// askToJoin is a computer that runs the setup of the agent without a code.
+func (s *Server) askToJoin(ctx context.Context, name string) error {
+	if s.worker == nil {
+		return errors.New("worker fixture is not configured")
+	}
+	d, err := workerdouble.New(s.Info.WorkerURL, name, s.app.CA.Certificate(), s.clk.Now)
+	if err != nil {
+		return err
+	}
+	// The server limits how often one address may ask.
+	s.asked++
+	d.Source = fmt.Sprintf("127.0.1.%d", s.asked%250+1)
+	if status, err := d.Adopt(ctx); err != nil || status != http.StatusAccepted {
+		return fmt.Errorf("worker adoption answered %d: %v", status, err)
+	}
+	s.asking = d
+	return nil
+}
+
+// reportHost is the first contact of that computer after somebody confirmed it.
+func (s *Server) reportHost(ctx context.Context) error {
+	if s.asking == nil {
+		return errors.New("no computer asked to join")
+	}
+	if status, err := s.asking.Claim(ctx); err != nil || status != http.StatusOK {
+		return fmt.Errorf("worker claim answered %d: %v", status, err)
+	}
+	if _, status, err := s.asking.Poll(ctx); err != nil || status != http.StatusNoContent {
+		return fmt.Errorf("worker poll answered %d: %v", status, err)
+	}
+	return nil
+}
+
 func (s *Server) markSilent(ctx context.Context, id string) error {
 	_, err := s.app.DB.SQL().ExecContext(ctx, `UPDATE worker_hosts SET last_seen_ms=? WHERE id=?`, s.clk.Now().Add(-6*time.Minute).UnixMilli(), id)
 	if err != nil {

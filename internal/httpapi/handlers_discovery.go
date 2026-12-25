@@ -177,9 +177,9 @@ func (s *Server) discoverySightings(c *call) (int, any, error) {
 	q := c.r.URL.Query()
 	filter := discovery.SightingFilter{Finding: q.Get("finding"), Match: q.Get("match")}
 	switch filter.Match {
-	case "", "outside", "unmanaged", "candidate", "matched":
+	case "", "outside", "unmanaged", "candidate", "matched", discovery.MatchExpired:
 	default:
-		return failed(fmt.Errorf("%w: match must be outside, unmanaged, candidate or matched", errBadRequest))
+		return failed(fmt.Errorf("%w: match must be outside, unmanaged, candidate, matched or expired", errBadRequest))
 	}
 	if raw := q.Get("expiresBy"); raw != "" {
 		at, err := time.Parse(time.RFC3339, raw)

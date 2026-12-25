@@ -86,7 +86,7 @@ func combinedTables() []projectionTable {
 		{"dns_profiles", "id:t name:t provider:t credential_secret_id:t zones:t environment:t allow_loopback:i status:t status_detail:t created_ms:i retired_ms:i?", `s."id" COLLATE BINARY`, -1},
 		{"dns_records", "id:t order_id:t dns_profile_id:t name:t value:t state:t created_ms:i updated_ms:i", `s."id" COLLATE BINARY`, -1},
 		{"heartbeat_settings", "id:i enabled:i url_secret_id:t? interval_minutes:i failure_suffix:t generation:i next_attempt_ms:i last_attempt_ms:i? last_success_ms:i? result:t cause:t http_status:i private_addresses:t private_addresses_pending:i", `s."id"`, -1},
-		{"host_certificate_choices", "host_id:t fingerprint:t actor:t created_ms:i", `s."host_id" COLLATE BINARY,s."fingerprint" COLLATE BINARY`, -1},
+		{"host_certificate_choices", "id:t host_id:t? covers:t value:t actor:t created_ms:i", `s."id" COLLATE BINARY`, -1},
 		{"host_pauses", "host:t until_ms:i reason:t", `s."host" COLLATE BINARY`, -1},
 		{"idempotent_answers", "actor:t route:t key:t request_hash:t status:i response:t created_ms:i", `s."actor" COLLATE BINARY,s."route" COLLATE BINARY,s."key" COLLATE BINARY`, -1},
 		{"instance", "id:i instance_id:t created_ms:i", `s."id"`, -1},

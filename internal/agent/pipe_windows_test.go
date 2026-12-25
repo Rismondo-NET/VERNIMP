@@ -3818,6 +3818,20 @@ func checkInventoryControls(t *testing.T, name string, p *inventoryControls, win
 	}
 }
 
+// A certificate that a service has replaced is not one that it uses.
+func TestInventoryReplacedCertificateIsNotInUse(t *testing.T) {
+	fp := strings.Repeat("a", 64)
+	for place, used := range map[string]bool{"Replaced certificate": false, "Connector certificate": true} {
+		r, err := decodeInventory([]byte(`{"certificates":[{"fingerprint":"` + fp + `"}],"bindings":[],"discovery":{"coverage":{"personal_store":"read"},"uses":[],"services":[{"service":"entra_connector","state":"read","uses":[{"place":"` + place + `","fingerprint":"` + fp + `"}]}]}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := r.usedBy(0); used != strings.HasPrefix(got, "Used by ") {
+			t.Errorf("%s: %q", place, got)
+		}
+	}
+}
+
 // Two certificates of one name must look different in the list, for the eye
 // and for a screen reader.
 func TestInventoryRowsTellCertificatesApart(t *testing.T) {

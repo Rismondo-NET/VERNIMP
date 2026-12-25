@@ -293,7 +293,7 @@ func (s *Service) eligible(ctx context.Context, tx *sql.Tx, id string) (bool, er
 	r, err := ruleRow(tx.QueryRowContext(ctx, selectRule+` WHERE r.id=?`, original.ID))
 	if err == store.ErrNotFound {
 		// Deleting a rule leaves previously queued ordinary sends intact.
-		if reminder {
+		if reminder || strings.HasPrefix(eventID, "summary:") || strings.HasPrefix(eventID, ExpiryDigest+":") {
 			return false, nil
 		}
 		r = original

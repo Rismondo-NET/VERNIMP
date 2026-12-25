@@ -41,7 +41,7 @@
   // names settings that no tenant has.
   const installationMark = () => V.ui.label('Installation');
   /** What an alert about the installation says, without the general wording for its cause. */
-  const installationText = (a) => html`${a.message && a.message !== a.cause?.summary && html`<p class="worklist-context">${a.message}</p>`}<p class="worklist-context"><strong>Next step.</strong> ${a.nextStep}</p>`;
+  const installationText = (a) => html`${a.message && a.message !== a.cause?.summary && html`<p class="worklist-context">${V.ui.localTimes(a.message)}</p>`}<p class="worklist-context"><strong>Next step.</strong> ${a.nextStep}</p>`;
   /**
    * The alerts this session may see: those of the tenant and, for a platform administrator, those of the installation.
    * `missing` names the half that could not be read, so that a list never looks complete when it is not.
@@ -510,7 +510,7 @@
   /** One row per cause, as the server groups and orders them. */
   const causeRows = ({ incidents, certificates }, now) => incidents.map((i) => {
     const { title, said } = causeTitle(i);
-    const own = (i.installation ? i.summary : needsApproval(i, certificates, now) || V.causes.sentence(i.cause, i.summary))?.replace(/[^.!?…]$/, '$&.');
+    const own = (i.installation ? V.ui.localTimes(i.summary) : needsApproval(i, certificates, now) || V.causes.sentence(i.cause, i.summary))?.replace(/[^.!?…]$/, '$&.');
     const act = repairOf(i);
     return { key: i.id, level: i.level, failed: i.failed, end: i.firstEnd, hidden: i.hidden, restored: i.cause.code === 'restored',
       title: i.installation ? html`${title} ${installationMark()}` : title,
@@ -629,6 +629,7 @@
       told(installation?.channels, 'Alerts about the server', '#settings/installation'),
       told(channels, 'Alerts', '#settings/notifications'),
       discovery?.total > 0 && html`<a href="#discovery?match=outside">${count(discovery.total, 'certificate')}</a> found outside VERNIMP`,
+      discovery?.expiredInUse > 0 && html`<a href="#discovery?match=expired">${count(discovery.expiredInUse, 'certificate')}</a> outside VERNIMP ${discovery.expiredInUse === 1 ? 'has expired and is' : 'have expired and are'} still in use`,
     ].filter(Boolean);
     return parts.length > 0 && panel('Good to know', html`<ul class="feed is-note">${parts.map((part) => html`<li>${part}</li>`)}</ul>`, { id: 'panel-note', flush: true });
   }

@@ -6,8 +6,10 @@
   Formatting, module tidiness, build, vet, the repository rules (one clock, no
   skipped tests, architecture), then the Go suite with its duration. Locally,
   this runs all end-to-end shards (use -E2EParallel to run them concurrently).
-  CI uses -E2EInMatrix or the package matrix with separate E2E jobs. The race
-  detector needs cgo and runs on Linux (CI, or this script under WSL).
+  The race detector needs cgo and runs on Linux (CI, or this script under WSL).
+  CI splits this script into jobs. -Preflight runs what needs no package suite,
+  once. The jobs of -PackageSuite only test: "other" takes every package without
+  groups, "grouped" takes one part of the groups.
 #>
 [CmdletBinding(DefaultParameterSetName = 'Local')]
 param(
@@ -19,11 +21,14 @@ param(
     [Parameter(Mandatory, ParameterSetName = 'Matrix')]
     [switch] $E2EInMatrix,
     [Parameter(Mandatory, ParameterSetName = 'Hosted')]
+    [ValidateSet('other', 'grouped')]
+    [string] $PackageSuite,
+    [Parameter(ParameterSetName = 'Hosted')]
     [int] $PackageJob,
-    [Parameter(Mandatory, ParameterSetName = 'Hosted')]
+    [Parameter(ParameterSetName = 'Hosted')]
     [int] $PackageJobs,
-    [Parameter(Mandatory, ParameterSetName = 'Hosted')]
-    [string] $PackageSuite
+    [Parameter(Mandatory, ParameterSetName = 'Preflight')]
+    [switch] $Preflight
 )
 
 $ErrorActionPreference = 'Stop'
@@ -37,6 +42,20 @@ if ($IsWindows -and (Test-Path (Join-Path $bundled 'go.exe'))) {
 }
 
 $total = [System.Diagnostics.Stopwatch]::StartNew()
+
+# Show whether a runner has room for more tests at once.
+function Get-CpuTicks {
+    if (!$IsLinux) { return }
+    $ticks = [long[]]((Get-Content -LiteralPath /proc/stat -TotalCount 1) -split '\s+' | Select-Object -Skip 1 -First 8)
+    return @{ Total = ($ticks | Measure-Object -Sum).Sum; Idle = $ticks[3] + $ticks[4] }
+}
+$cpuStart = Get-CpuTicks
+function Write-CpuUse {
+    if (!$IsLinux) { return }
+    $now = Get-CpuTicks
+    $busy = 1 - ($now.Idle - $cpuStart.Idle) / [Math]::Max(1, $now.Total - $cpuStart.Total)
+    Write-Host ('CPU busy: {0:p0} of {1} processors' -f $busy, [Environment]::ProcessorCount)
+}
 
 function Invoke-Step {
     param([string] $Name, [scriptblock] $Command)
@@ -61,6 +80,9 @@ Invoke-Step 'unfiltered Go tests' {
     }
 }
 
+# In CI these steps run once, in a job of their own beside the tests.
+$hosted = $PSCmdlet.ParameterSetName -eq 'Hosted'
+if (!$hosted) {
 Invoke-Step 'format' {
     $unformatted = @(gofmt -l cmd internal worker tools/winres)
     if ($LASTEXITCODE -eq 0 -and $unformatted.Count -gt 0) {
@@ -72,7 +94,10 @@ Invoke-Step 'format' {
 Invoke-Step 'modules are tidy' { go mod tidy -diff }
 Invoke-Step 'build' { go build ./... }
 Invoke-Step 'vet' { go vet ./... }
-Invoke-Step 'repository rules (clock, no-skip, architecture)' { go test ./internal/archtest/ -count=1 }
+if (!$Preflight) {
+    # In CI the rules run once, with the race detector, among the other packages.
+    Invoke-Step 'repository rules (clock, no-skip, architecture)' { go test ./internal/archtest/ -count=1 }
+}
 Invoke-Step 'release packager bridge argument' {
     & (Join-Path $PSScriptRoot 'test-package-bridge.ps1')
     $global:LASTEXITCODE = 0
@@ -80,6 +105,11 @@ Invoke-Step 'release packager bridge argument' {
 Invoke-Step 'e2e worker coverage and failure propagation' {
     & (Join-Path $PSScriptRoot 'test-e2e-shards.ps1')
     $global:LASTEXITCODE = 0
+}
+Invoke-Step 'CI gate refuses missing, skipped and cancelled jobs' {
+    & (Join-Path $PSScriptRoot 'test-ci-gate.ps1')
+    $global:LASTEXITCODE = 0
+}
 }
 
 # Split only at top-level names. Every listed test must run exactly once.
@@ -99,20 +129,27 @@ $testGroups = [ordered]@{
         '^Test(Convert|Conversion|EveryConversion)'
         '^TestRestore'
         '^Test(InstallationBackup|InstallationCopy|TenantErasure)'
+        '^Test(Tenant|Supervised)'
     )
     splitrecovery = @('^Test\w*(Projection|Flip)')
     authn = @('^TestSplitSAMLGuestViewerSession', '^TestSplitSAMLGuestViewer', '^TestSplitSAMLGuest')
     store = @('^Test\w*Split\w*SAML', '^Test\w*Split\w*(Projection|Inactive|Access|Authority|Inventory|Users)', '^Test\w*Split')
+    # One group: about six minutes in all.
+    backup = @()
 }
 
-# Groups longest first, from their durations in a Linux race run with two
-# packages at a time. Each package is built and listed once; then two lanes
-# take the next group whenever one finishes, so large groups of one package
-# spread over both lanes instead of queueing behind each other.
-$groupQueue = @(
-    'store/3', 'authn/1', 'authn/2', 'app/11', 'app/10', 'app/9', 'app/8', 'app/6', 'app/5', 'app/7', 'app/1', 'app/4', 'app/2'
-    'store/1', 'authn/4', 'app/3', 'authn/3', 'splitrecovery/2', 'store/4', 'store/2', 'splitrecovery/1'
-)
+# Seconds of each group in a Linux race run, the median of green CI runs. They
+# decide the order and the split over the CI jobs, never which tests run. Every
+# group prints its time and its slowest tests. CONTRIBUTING.md says how to renew
+# the numbers. Two lanes take the next group whenever one finishes.
+$groupSeconds = [ordered]@{
+    'app/1' = 173; 'app/2' = 235; 'app/3' = 168; 'app/4' = 194; 'app/5' = 228; 'app/6' = 512; 'app/7' = 402; 'app/8' = 271; 'app/9' = 257; 'app/10' = 331; 'app/11' = 340; 'app/12' = 451
+    'splitrecovery/1' = 21; 'splitrecovery/2' = 71
+    'authn/1' = 256; 'authn/2' = 275; 'authn/3' = 171; 'authn/4' = 194
+    'store/1' = 188; 'store/2' = 101; 'store/3' = 210; 'store/4' = 310
+    'backup/1' = 376
+}
+$groupQueue = [string[]]@($groupSeconds.Keys | Sort-Object -Stable -Descending { $groupSeconds[$_] })
 
 # Only report a top-level name from the selected inventory. Subtest names,
 # assertion text and child output can contain private fixture values.
@@ -145,7 +182,8 @@ function Get-GoTestPlan([string] $Component) {
         # migration test's CPU time. Turn them off there. Keep the whole pattern:
         # the driver spans several modules. Race detection stays on everywhere.
         $flags += '-race', '-gcflags=modernc.org/...=-d=checkptr=0'
-        if ($env:VERNIMP_LOCAL_QA_FAST -ceq '1') { $flags += '-parallel=3' }
+        # Two groups run at once. Two tests each load a runner with four CPUs.
+        if ($env:VERNIMP_LOCAL_QA_FAST -ceq '1') { $flags += '-parallel=2' }
     }
     $package = "./internal/$Component"
     $name = go list $package 2>$null
@@ -197,6 +235,7 @@ function Invoke-GoTestGroup([hashtable] $Plan, [int] $Ordinal) {
     $passed = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $finished = $false
     $events = 0
+    $times = [Collections.Generic.List[object]]::new()
     $started = $false
     $timer = [System.Diagnostics.Stopwatch]::StartNew()
     $lines = @(go test @flags -json -run $pattern $Plan.Package 2>$null)
@@ -234,7 +273,10 @@ function Invoke-GoTestGroup([hashtable] $Plan, [int] $Ordinal) {
             }
             if ($item.Action -ceq 'pass') {
                 if (!$running.Remove($id) -or !$passed.Add($id)) { throw 'Unexpected Go PASS.' }
-                if (!$id.Contains('/') -and !$pending.Remove($id)) { throw 'Unassigned Go test.' }
+                if (!$id.Contains('/')) {
+                    if (!$pending.Remove($id)) { throw 'Unassigned Go test.' }
+                    $times.Add([pscustomobject]@{ Name = $id; Seconds = [double]$item.Elapsed })
+                }
                 $events++
             }
         } elseif ($item.Action -ceq 'pass') {
@@ -245,6 +287,9 @@ function Invoke-GoTestGroup([hashtable] $Plan, [int] $Ordinal) {
     }
     if (!$finished -or $pending.Count -or $running.Count) { throw 'Incomplete Go test group.' }
     Write-Host "$Component group $Ordinal/$count passed, $events including subtests in $($timer.ElapsedMilliseconds) ms."
+    foreach ($time in ($times | Sort-Object -Descending Seconds | Select-Object -First 20 | Where-Object Seconds -GE 2)) {
+        Write-Host ('   {0} {1:n1} s' -f $time.Name, $time.Seconds)
+    }
     $passed
 }
 
@@ -259,18 +304,22 @@ function Assert-CompletedPackages([string[]] $Expected, [object[]] $Completed) {
 
 # Each group of each package ran once, and every listed name passed in it.
 # A terminated runspace can leave its peers running, so a missing result fails.
-function Assert-GroupedCoverage([object[]] $Plans, [object[]] $Results) {
-    $keys = [Collections.Generic.List[string]]::new()
-    foreach ($plan in $Plans) {
-        for ($i = 1; $i -le $plan.Groups.Count; $i++) { $keys.Add("$($plan.Component)/$i") }
+# -Keys limits this to the groups of one CI job.
+function Assert-GroupedCoverage([object[]] $Plans, [object[]] $Results, [string[]] $Keys) {
+    if (!$Keys) {
+        $Keys = @(foreach ($plan in $Plans) {
+            for ($i = 1; $i -le $plan.Groups.Count; $i++) { "$($plan.Component)/$i" }
+        })
     }
     $done = [Collections.Generic.List[object]]::new()
     foreach ($result in $Results) { $done.Add($result.Key) }
-    Assert-CompletedPackages $keys.ToArray() $done.ToArray()
+    Assert-CompletedPackages $Keys $done.ToArray()
     foreach ($plan in $Plans) {
         $prefix = "$($plan.Component)/"
         $all = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-        foreach ($group in $plan.Groups) { foreach ($test in $group) { $null = $all.Add($test) } }
+        for ($i = 1; $i -le $plan.Groups.Count; $i++) {
+            if ("$prefix$i" -cin $Keys) { foreach ($test in $plan.Groups[$i - 1]) { $null = $all.Add($test) } }
+        }
         $passed = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         foreach ($result in $Results) {
             if (!$result.Key.StartsWith($prefix, [StringComparison]::Ordinal)) { continue }
@@ -301,21 +350,36 @@ function Assert-GroupQueue {
     catch { throw 'Invalid group queue.' }
 }
 
-# Run the synthetic checks or one hosted partition sequentially.
-function Invoke-GroupedGoTests([string] $Component, [int[]] $Ordinals) {
-    $plan = Get-GoTestPlan $Component
-    if ($Ordinals) {
-        $plan.Groups = @(foreach ($ordinal in $Ordinals) { ,$plan.Groups[$ordinal - 1] })
+# Spread the groups over the CI jobs, longest first, each to the job with the
+# least work so far. Every group belongs to exactly one job.
+function Get-HostedGroups([int] $Jobs) {
+    Assert-GroupQueue
+    if ($Jobs -lt 1 -or $Jobs -gt $groupQueue.Count) { throw 'Unexpected Go package matrix.' }
+    $parts = @(1..$Jobs | ForEach-Object { [pscustomobject]@{ Seconds = 0; Keys = [Collections.Generic.List[string]]::new() } })
+    foreach ($key in $groupQueue) {
+        $next = $parts[0]
+        foreach ($part in $parts) { if ($part.Seconds -lt $next.Seconds) { $next = $part } }
+        $next.Keys.Add($key)
+        $next.Seconds += $groupSeconds[$key]
     }
+    Assert-CompletedPackages $groupQueue @(foreach ($part in $parts) { $part.Keys })
+    return $parts
+}
+
+# Run the groups of one package in order, for the synthetic checks.
+function Invoke-GroupedGoTests([string] $Component) {
+    $plan = Get-GoTestPlan $Component
     $results = @(for ($i = 1; $i -le $plan.Groups.Count; $i++) {
         [pscustomobject]@{ Key = "$Component/$i"; Passed = [string[]]@(Invoke-GoTestGroup $plan $i) }
     })
     Assert-GroupedCoverage @($plan) $results
 }
 
-function Invoke-GoGroupBatch([string] $Root, [int] $PackageLimit) {
+# -Queue selects the groups of one CI job.
+function Invoke-GoGroupBatch([string] $Root, [int] $PackageLimit, [string[]] $Queue = $groupQueue) {
     Assert-GroupQueue
-    $components = [string[]]@($testGroups.Keys)
+    $components = [string[]]@($testGroups.Keys | Where-Object { $Queue -clike "$_/*" })
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
     $limit = [Math]::Min(2, $PackageLimit)
     # Each worker gets its own functions from this script. Only these fixed
     # function bodies are parsed, never test output or package names.
@@ -341,9 +405,11 @@ function Invoke-GoGroupBatch([string] $Root, [int] $PackageLimit) {
         $byComponent[$plan.Component] = $plan
     }
     if ($byComponent.Count -ne $components.Count) { throw 'Incomplete package plans.' }
+    Write-Host ('Phase compile and list: {0:n0} s' -f $watch.Elapsed.TotalSeconds)
+    $watch.Restart()
     # Then run the groups in queue order. A lane takes the next group as soon
     # as its previous one finishes, so both stay busy until the end.
-    $results = @($groupQueue | ForEach-Object -ThrottleLimit $limit -Parallel {
+    $results = @($Queue | ForEach-Object -ThrottleLimit $limit -Parallel {
         $ErrorActionPreference = 'Stop'
         $PSNativeCommandUseErrorActionPreference = $false
         Set-Location -LiteralPath $using:Root
@@ -354,7 +420,8 @@ function Invoke-GoGroupBatch([string] $Root, [int] $PackageLimit) {
         $plan = ($using:byComponent)[$component]
         [pscustomobject]@{ Key = $key; Passed = [string[]]@(Invoke-GoTestGroup $plan ([int]$ordinal)) }
     })
-    Assert-GroupedCoverage ([object[]]$plans) $results
+    Write-Host ('Phase tests: {0:n0} s' -f $watch.Elapsed.TotalSeconds)
+    Assert-GroupedCoverage ([object[]]$plans) $results $Queue
 }
 
 # Exercise the real parallel wrapper with local stand-ins for the Go runner.
@@ -381,6 +448,12 @@ function Test-GoGroupBatch {
     $groupQueue = @('second/2', 'first/1', 'second/1', 'first/2')
     Invoke-GoGroupBatch $root 2 6>$null
     Invoke-GoGroupBatch $root 1 6>$null
+    # One CI job runs its own groups, all of them and no others.
+    Invoke-GoGroupBatch $root 2 @('second/2', 'first/1') 6>$null
+    foreach ($bad in @(, @('first/1', 'first/1')), @('first/1', 'second/3')) {
+        try { Invoke-GoGroupBatch $root 1 $bad 6>$null } catch { continue }
+        throw 'Accepted an invalid part of the queue.'
+    }
     $expected = [ordered]@{
         'first/1 first/2 second/1' = 'Invalid group queue.'
         'first/1 first/2 second/1 second/2 first/1' = 'Invalid group queue.'
@@ -413,6 +486,28 @@ function Test-GoGroupBatch {
         }
         throw 'Accepted an invalid group result.'
     }
+    Assert-GroupedCoverage @($plan) @($two) @('first/2') 6>$null
+    try { Assert-GroupedCoverage @($plan) @($one) @('first/2') 6>$null; $accepted = $true }
+    catch { $accepted = $false }
+    if ($accepted) { throw 'Accepted the group of another job.' }
+}
+
+# For any number of CI jobs every group runs once, and long work is spread.
+function Test-HostedGroups {
+    foreach ($jobs in 1..$groupQueue.Count) {
+        $parts = @(Get-HostedGroups $jobs)
+        $keys = @(foreach ($part in $parts) { $part.Keys })
+        if ($parts.Count -ne $jobs -or $keys.Count -ne $groupQueue.Count -or
+            @($keys | Select-Object -Unique).Count -ne $keys.Count) { throw "Incomplete split over $jobs jobs." }
+    }
+    $testGroups = [ordered]@{ first = @('a', 'b') }
+    $groupSeconds = @{ 'first/1' = 5; 'first/2' = 4; 'first/3' = 3 }
+    $groupQueue = [string[]]@('first/1', 'first/2', 'first/3')
+    $parts = @(Get-HostedGroups 2)
+    if (($parts[0].Keys -join ' ') -cne 'first/1' -or ($parts[1].Keys -join ' ') -cne 'first/2 first/3') { throw 'Unbalanced split.' }
+    $groupQueue = [string[]]@('first/1', 'first/3')
+    try { $null = Get-HostedGroups 2 } catch { return }
+    throw 'Accepted a split without a group.'
 }
 
 # Test the inventory and the event checks with a synthetic Go command.
@@ -434,6 +529,7 @@ function Invoke-GroupCoverageCase([string] $Fault, [string] $Target = 'app') {
             'TestConvertSample'
             'TestRestoredSample'
             'TestInstallationBackupSample'
+            'TestTenantSample'
         }
         'TestSplitFlipWorkerExtra'
         'TestSplitSAMLGuestSample'
@@ -504,7 +600,7 @@ function Invoke-GroupCoverageCase([string] $Fault, [string] $Target = 'app') {
     }
     Invoke-GroupedGoTests $Target 6>$null
     if ($Target -eq 'app') {
-        if ($patterns.Count -ne 11 -or
+        if ($patterns.Count -ne 12 -or
             $patterns[0] -cne '^(TestSplitFlipWorker)$' -or
             $patterns[1] -cne '^(TestSplitFlipRefusals)$' -or
             $patterns[2] -cne '^(TestSplitOriginalProcessExit|TestSplitConfirmInterruption)$' -or
@@ -515,7 +611,8 @@ function Invoke-GroupCoverageCase([string] $Fault, [string] $Target = 'app') {
             $patterns[7] -cne '^(TestConvertSample)$' -or
             $patterns[8] -cne '^(TestRestoredSample)$' -or
             $patterns[9] -cne '^(TestInstallationBackupSample)$' -or
-            $patterns[10] -cne '^(TestOrdinary|ExampleServer|FuzzReader)$') {
+            $patterns[10] -cne '^(TestTenantSample)$' -or
+            $patterns[11] -cne '^(TestOrdinary|ExampleServer|FuzzReader)$') {
             throw 'Incorrect group selection.'
         }
     } elseif ($Target -eq 'store') {
@@ -532,6 +629,11 @@ function Invoke-GroupCoverageCase([string] $Fault, [string] $Target = 'app') {
             $patterns[1] -cne '^(TestSplitSAMLGuestSample|TestSplitSAMLGuestViewerSample|TestOrdinary|ExampleServer|FuzzReader)$') {
             throw 'Incorrect group selection.'
         }
+    } elseif ($Target -eq 'backup') {
+        if ($patterns.Count -ne 1 -or
+            $patterns[0] -cne '^(TestSplitFlipWorker|TestSplitFlipWorkerExtra|TestSplitSAMLGuestSample|TestSplitSAMLGuestViewerSample|TestOrdinary|ExampleServer|FuzzReader)$') {
+            throw 'Incorrect group selection.'
+        }
     } elseif ($patterns.Count -ne 4 -or
         $patterns[0] -cne '^(TestSplitSAMLGuestViewerSessionSample)$' -or
         $patterns[1] -cne '^(TestSplitSAMLGuestViewerSample)$' -or
@@ -541,9 +643,11 @@ function Invoke-GroupCoverageCase([string] $Fault, [string] $Target = 'app') {
     }
 }
 
+if (!$hosted) {
 Invoke-Step 'Go test coverage and failure propagation' {
     Assert-GroupQueue
     Test-GoGroupBatch
+    Test-HostedGroups
     $plan = @('app','authn')
     Assert-CompletedPackages $plan @('authn','app')
     foreach ($bad in @(), @('app'), @('app','app'), @('app','unknown'), @('APP','authn'), @('app','authn',1)) {
@@ -609,35 +713,19 @@ Invoke-Step 'Go test coverage and failure propagation' {
     }
     $global:LASTEXITCODE = 0
 }
+}
+if ($Preflight) {
+    Write-Host ('Total: {0:n1} s.' -f $total.Elapsed.TotalSeconds)
+    return
+}
 
-# Keep heavy app and store groups on separate runners. Check each partition
-# against the complete queue before selecting any matrix slot.
-$hosted = $PSCmdlet.ParameterSetName -eq 'Hosted'
 if ($hosted) {
     $E2EInMatrix = $true
-    $partitions = @{
-        app = @(@(2, 3, 7, 9), @(5, 1, 8), @(4, 6), @(10, 11))
-        store = @(@(3), @(1, 2, 4))
-    }
-    Assert-GroupQueue
-    $jobs = @('other')
-    foreach ($component in $testGroups.Keys) {
-        if (!$partitions.ContainsKey($component)) {
-            $jobs += $component
-            continue
-        }
-        $keys = @($groupQueue | Where-Object { $_ -clike "$component/*" })
-        $assigned = @(foreach ($part in $partitions[$component]) {
-            if (!$part.Count) { throw 'Empty package partition.' }
-            foreach ($ordinal in $part) { "$component/$ordinal" }
-        })
-        Assert-CompletedPackages $keys $assigned
-        for ($i = 1; $i -le $partitions[$component].Count; $i++) { $jobs += "$component-$i" }
-    }
-    $jobs += 'backup'
-    if (!$IsLinux -or $PackageJobs -ne $jobs.Count -or
-        $PackageJob -lt 0 -or $PackageJob -ge $jobs.Count -or $jobs[$PackageJob] -cne $PackageSuite) {
-        throw 'Unexpected Go package matrix.'
+    if (!$IsLinux) { throw 'CI runs the Go packages on Linux.' }
+    $parts = @()
+    if ($PackageSuite -ceq 'grouped') {
+        $parts = @(Get-HostedGroups $PackageJobs)
+        if ($PackageJob -lt 1 -or $PackageJob -gt $parts.Count) { throw 'Unexpected Go package matrix.' }
     }
 }
 
@@ -680,16 +768,11 @@ if ($IsLinux) {
         }
         $packages = @($packages -cnotlike $suffix)
     }
-    if ($hosted -and $PackageSuite -cmatch '^([a-z]+)-([0-9]+)$') {
-        $component = $Matches[1]
-        $ordinals = $partitions[$component][[int]$Matches[2] - 1]
-        Invoke-Step "$PackageSuite (race detector)" { Invoke-GroupedGoTests $component $ordinals }
-        return
-    }
-    if ($hosted -and $PackageSuite -notin 'other','backup') {
-        $testGroups = [ordered]@{ $PackageSuite = $testGroups[$PackageSuite] }
-        $groupQueue = @($groupQueue | Where-Object { $_ -clike "$PackageSuite/*" })
-        Invoke-Step "$PackageSuite (race detector)" { Invoke-GoGroupBatch $root $packageLimit }
+    if ($parts) {
+        $queue = [string[]]@($parts[$PackageJob - 1].Keys)
+        Write-Host "Groups of this job: $($queue -join ', ')"
+        Invoke-Step "Go groups, part $PackageJob of $($parts.Count) (race detector)" { Invoke-GoGroupBatch $root $packageLimit $queue }
+        Write-CpuUse
         return
     }
     if (!$hosted) {
@@ -698,16 +781,9 @@ if ($IsLinux) {
         }
     }
 }
-# Backup competes with the rest of the package binaries for the full
-# race time budget. Give it a dedicated runner on GitHub.
-if ($hosted) {
-    $backup = @($packages -clike '*/internal/backup')
-    if ($backup.Count -ne 1) { throw 'Expected exactly one internal/backup package.' }
-    if ($PackageSuite -ceq 'backup') { $packages = $backup }
-    else { $packages = @($packages -cnotlike '*/internal/backup') }
-}
 $testArgs = @('test', '-count=1', '-timeout', '20m') + $goFlags + $suiteFlags + ($packages -cnotlike '*/internal/e2e')
 Invoke-Step $suite { go @testArgs }
+Write-CpuUse
 if (!$E2EInMatrix) {
     $shardArgs = @{ Parallel = $E2EParallel }
     if ($PSBoundParameters.ContainsKey('E2EShardCount')) {

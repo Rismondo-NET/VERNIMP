@@ -315,15 +315,16 @@ export async function dialogsWalk({ page, get, check, hash, server, dev, selectL
 
   await hash(page, 'settings/ca/vernimp/new');
   const { publicationOrigin } = await get('/api/v1/ca-catalogue');
-  await fieldPlacement('VERNIMP CA dialog groups CA identity and policy and fits at 1280 × 900',
-    ['#issuing-ca-form-kind', '#issuing-ca-form-keyPolicy', '#issuing-ca-form-crlValidityDays'],
-    ['#issuing-ca-form-ekuTemplate', '#issuing-ca-form-issuerUrl', '#issuing-ca-form-crlUrl']);
+  const caFields = () => page.eval(`[...document.querySelectorAll('#issuing-ca-form .field')].filter((f) => f.checkVisibility()).map((f) => f.dataset.field).join()`);
+  check('the VERNIMP CA dialog asks for six things and keeps the rest closed', await caFields() === 'kind,environment,name,ekuTemplate,leafValidityDays,allowedNamePatterns');
+  await layouts('vernimp-ca-new');
+  await page.click('#issuing-ca-form .form-advanced > summary');
   const publicationBase = JSON.stringify(publicationOrigin + '/pki/<generation>');
   check('VERNIMP CA shows URL suggestions as monospaced text', await page.eval(`['issuerUrl', 'crlUrl'].every((name, i) => {
     const url = document.querySelector('output.mono#issuing-ca-form-' + name);
     return url.textContent === ${publicationBase} + (i ? '.crl' : '.crt');
   })`));
-  await layouts('vernimp-ca-new');
+  await layouts('vernimp-ca-advanced');
   await page.check('#issuing-ca-form-useCustomUrls');
   check('Use custom URLs pre-fills the suggestions', await page.eval(`['issuerUrl', 'crlUrl'].every((name, i) => {
     const url = document.querySelector('input#issuing-ca-form-' + name);

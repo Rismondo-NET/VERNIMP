@@ -42,7 +42,7 @@ func (d ExpiryWindow) text() string {
 	return b.String()
 }
 
-func (s *Service) scheduleExpiryDigest(ctx context.Context, tx *sql.Tx, r Rule, now, due, next time.Time) error {
+func (s *Service) scheduleExpiryDigest(ctx context.Context, tx *sql.Tx, r Rule, now, next time.Time) error {
 	prefix := ExpiryDigest + ":" + r.ID + ":"
 	var sending bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM notification_outbox
@@ -53,7 +53,7 @@ func (s *Service) scheduleExpiryDigest(ctx context.Context, tx *sql.Tx, r Rule, 
 	if r.ExpiryDays != nil {
 		days = *r.ExpiryDays
 	}
-	loc, err := r.Schedule.location()
+	loc, err := r.Schedule.Location()
 	if err != nil {
 		return err
 	}
@@ -68,7 +68,7 @@ func (s *Service) scheduleExpiryDigest(ctx context.Context, tx *sql.Tx, r Rule, 
 		return err
 	}
 	if r.SendEmpty || len(window.Expired)+len(window.UpcomingExpiries)+len(window.RenewalAttention) != 0 {
-		m := Message{Version: 1, Event: ExpiryDigest, EventID: prefix + fmt.Sprint(store.Ms(due)), OccurredAt: due,
+		m := Message{Version: 1, Event: ExpiryDigest, EventID: prefix + fmt.Sprint(store.Ms(now)), OccurredAt: now,
 			Subject: "VERNIMP expiry digest: " + r.Name, URL: s.consoleLink("reports"), ExpiryWindow: &window}
 		for _, channel := range r.ChannelIDs {
 			if _, err := s.queueRule(ctx, tx, r, channel, m); err != nil {

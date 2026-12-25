@@ -70,7 +70,7 @@
     discovery_upload_too_large: { icon: 'refused', short: 'the upload is too large' },
     discovery_import_invalid: { icon: 'refused', short: 'the certificate and key could not be read' },
     discovery_import_leaf: { icon: 'certificate', short: 'the leaf does not match the sighting and definition' },
-    discovery_import_restricted: { ...plain('refused', 'the imported version is restricted to its original binding', 'Renew the certificate. The new version can be delivered here.',
+    discovery_import_restricted: { ...plain('refused', 'the imported version is restricted to its original place', 'Renew the certificate. The new version can be delivered here.',
       (c) => '#certificates' + (c.evidence?.certificateId ? '/' + encodeURIComponent(c.evidence.certificateId) : ''), 'Open the certificate'), retry: false },
     discovery_claim_names: { icon: 'certificate', short: 'the current workflow cannot renew these names' },
     discovery_claim_dns: { icon: 'dns', short: 'no DNS provider covers these names' },

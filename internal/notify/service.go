@@ -23,6 +23,7 @@ type Service struct {
 	Adapters   *adapters.Registry
 	UpdateWork func() (func(), bool)
 	Reports    ReportSource
+	Overview   OverviewSource
 	db         *store.DB
 	clk        clock.Clock
 	aud        *audit.Writer

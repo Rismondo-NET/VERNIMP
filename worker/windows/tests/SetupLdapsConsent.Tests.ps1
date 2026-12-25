@@ -52,7 +52,7 @@ function Invoke-Stage($phase) {
     Complete-SetupStep
 }
 '@
-            [IO.File]::WriteAllText("$folder/UI.ps1", '$SetupFile = $null' + [Environment]::NewLine + $gui.Substring($start, $end - $start) + $helpers + $Exercises)
+            [IO.File]::WriteAllText("$folder/UI.ps1", '$Program = $null; $SetupFile = $null' + [Environment]::NewLine + $gui.Substring($start, $end - $start) + $helpers + $Exercises)
             $rs = [RunspaceFactory]::CreateRunspace()
             $ps = [PowerShell]::Create()
             try {

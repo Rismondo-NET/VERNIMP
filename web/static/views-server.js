@@ -153,13 +153,13 @@
     public_url: { label: 'Server address', words: 'url link domain port reverse proxy load balancer redirect', ...text('Not set'), help: 'Used in notification links, Microsoft sign-in, ACME directories, EST and agent links.', hint: 'The HTTPS address people open. Its name must be one of the allowed names. Leave the field empty for no address.', example: 'https://vernimp.example.org:8443',
       suggest: () => isList(valueOf('allowed_hosts')).map((name) => `https://${name.includes(':') ? `[${name}]` : name}${consolePort() === '443' ? '' : ':' + consolePort()}`) },
 
-    worker_listen: { label: 'Agents', words: 'port windows linux host worker', ...text('Off'), help: 'Windows and Linux agents connect here. While it is off, enrolled agents have no contact and deliver nothing.', hint: 'Only a private address.', example: '10.0.0.5:8444', suggest: own(8444) },
+    worker_listen: { label: 'Agents', words: 'port windows linux host computer worker', ...text('Off'), help: 'Windows and Linux agents connect here. While it is off, enrolled agents have no contact and deliver nothing.', hint: 'Only a private address.', example: '10.0.0.5:8444', suggest: own(8444) },
     http_validation_listen: { label: 'HTTP-01 checks', words: 'port 80 acme http challenge validation reverse proxy', ...text('Off'), help: 'A CA checks a name over HTTP here. Port 80 of that name must lead to this address.', example: '10.0.0.5:80', suggest: own(80) },
     tls_validation_listen: { label: 'TLS-ALPN-01 checks', words: 'port 443 acme challenge validation reverse proxy', ...text('Off'), help: 'A CA checks a name over TLS here. Port 443 of that name must lead to this address.', example: '10.0.0.5:443', suggest: own(443) },
     est_listen: { label: 'EST', words: 'port device printer iot enrollment proxy', ...text('Off'), help: 'Devices enroll and renew here through EST. They must reach it directly, without a proxy that ends TLS.', example: '10.0.0.5:8446', suggest: own(8446) },
 
-    disable_worker_adoption: { label: 'Enrollment without a code', words: 'agent adopt join register code', ...inverted('Allowed', 'Not allowed'), checkbox: 'Allow enrollment without a code', help: 'New hosts may ask to join. An administrator still approves each one.' },
-    disable_unassigned_worker_adoption: { label: 'Hosts outside known networks', words: 'agent adopt unassigned unknown network', ...inverted('Allowed', 'Not allowed'), checkbox: 'Allow hosts outside known networks', help: 'Applies to enrollment without a code from an address that is in none of the device networks.' },
+    disable_worker_adoption: { label: 'Enrollment without a code', words: 'agent adopt join register code', ...inverted('Allowed', 'Not allowed'), checkbox: 'Allow enrollment without a code', help: 'New computers may ask to join. An administrator still approves each one.' },
+    disable_unassigned_worker_adoption: { label: 'Computers outside known networks', words: 'agent adopt unassigned unknown network', ...inverted('Allowed', 'Not allowed'), checkbox: 'Allow computers outside known networks', help: 'Applies to enrollment without a code from an address that is in none of the device networks.' },
 
     device_allow_cidrs: { label: 'Production', words: 'ip range subnet cidr firewall allow list device', ...list('None'), help: 'Devices, delivery checks and agents of production.', example: '10.20.0.0/16' },
     staging_device_networks: { label: 'Staging', words: 'ip range subnet cidr allow list device test', ...list('None'), help: 'Devices, delivery checks and agents of staging.', example: '10.30.0.0/24' },
@@ -193,7 +193,7 @@
   const GROUPS = [
     ['console', 'Console access', 'How people reach the console, the API and MCP. A change is tried first and goes back unless you confirm it within 5 minutes.', 'access'],
     ['listeners', 'Listeners', 'Further addresses of this server for agents, CAs and devices.', 'listeners', `${LISTEN} Leave a field empty to turn it off. Each address is opened as a test before it is saved.`],
-    ['agents', 'Host enrollment', 'How new hosts may join without an enrollment code.', 'enrollment'],
+    ['agents', 'Computer enrollment', 'How new computers may join without an enrollment code.', 'enrollment'],
     ['devices', 'Device networks', 'Where VERNIMP may reach devices, and which environment they belong to.', 'networks',
       'One network or single address per line. An address belongs to one environment only. Host names are not possible, because a name can lead anywhere.'],
     ['discovery', 'Discovery', 'Where certificate scans may connect.', 'scan networks'],

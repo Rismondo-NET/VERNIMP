@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -53,6 +54,27 @@ func (r *AgentRoots) Tenant(name string) string {
 		return a.tenant
 	}
 	return ""
+}
+
+// TenantOf says whose agent root has a SHA-256 that starts like this, or "" if
+// none has it or more than one.
+func (r *AgentRoots) TenantOf(fingerprint string) string {
+	if r == nil || fingerprint == "" {
+		return ""
+	}
+	found := ""
+	if names := r.published.Load(); names != nil {
+		for _, a := range *names {
+			if !strings.HasPrefix(a.root.Fingerprint(), fingerprint) {
+				continue
+			}
+			if found != "" {
+				return ""
+			}
+			found = a.tenant
+		}
+	}
+	return found
 }
 
 // root is the agent root of a tenant, or nil.

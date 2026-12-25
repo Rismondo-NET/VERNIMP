@@ -473,7 +473,7 @@ main:focus,
   .tenant-registry .inventory-rows td:last-child {
     position: sticky;
     inset-inline-end: 0;
-    background: var(--paper);
+    background: var(--surface);
   }
 }
 /* Numbers of the list line up on the right, together with their headings. */
@@ -495,9 +495,6 @@ main:focus,
 @media (min-width: 1081px) and (max-width: 1399px) {
   .tenant-registry .inventory-rows :is(th, td):not(:first-child) {
     padding-inline: 6px;
-  }
-  .tenant-registry .inventory-rows :is(th, td):last-child {
-    padding-inline-end: 0;
   }
 }
 .tenant-registry .tenant-bad {
@@ -1522,7 +1519,7 @@ thead th {
   text-align: left;
 }
 td {
-  padding: var(--space-4);
+  padding: var(--space-3) var(--space-4);
   border-bottom: 1px solid var(--line-soft);
   vertical-align: middle;
   overflow-wrap: break-word;
@@ -1552,11 +1549,17 @@ tr:last-child td {
   thead th {
     white-space: nowrap;
   }
-  /* A fitted column takes only the width of its first line; the columns with names and text get the
-     rest, instead of every column getting an equal share of the spare width. */
+  /* The free width goes to all columns by the length of their content. Only the actions stay at the end. */
   :is(th, td).fit {
-    width: 1%;
     white-space: nowrap;
+  }
+  th.fit:empty {
+    width: 1%;
+  }
+  /* The button behind "…" is higher than a line of text. It does not make the row higher. */
+  :is(td, td > .row-actions) > .icon-button {
+    margin-block: calc(-1 * var(--space-2));
+    vertical-align: middle;
   }
   /* Supporting lines and a disabled button's reason wrap under the first line instead of widening it. */
   td.fit :is(small, .reason) {
@@ -2860,12 +2863,6 @@ textarea:not([hidden]) + .device-trust {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
 }
-/* Keep the certificate actions in view until the tables switch to labelled rows. */
-@media (min-width: 801px) and (max-width: 1150px) {
-  .panel[aria-labelledby='panel-all-certificates'] > .table-wrap :is(th, td) {
-    padding-inline: var(--space-2);
-  }
-}
 /* Five steps need about 640px of content; below that they stack. */
 @media (max-width: 980px) {
   .track {
@@ -3530,6 +3527,33 @@ ul.stacked li > small {
     justify-self: start;
   }
 }
+/* The last step of the agent setup: what is awaited, or what arrived. */
+.setup-status {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  min-height: 28px;
+}
+#setup-steps > .host-steps {
+  margin-bottom: 0;
+}
+#setup-steps + .host-steps {
+  margin-top: var(--space-8);
+}
+:is(#setup-steps, #setup-last, #setup-more) :is(p + .actions, .actions + p, .host-command + p, .definition + p),
+.setup-trouble :is(li + li, .host-command + p),
+#setup-others > p,
+.actions + #enrollment-expiry {
+  margin-top: var(--space-3);
+}
+:is(#setup-steps, #setup-last) p + .definition {
+  margin-top: var(--space-2);
+}
+#setup-others .work-act {
+  width: auto;
+  justify-self: end;
+}
+
 /* Adopting a host: the short match code the agent shows, compared at a glance. */
 .match-panel {
   margin: var(--space-4) 0;
@@ -3774,8 +3798,8 @@ th:is([aria-sort='ascending'], [aria-sort='descending']) .table-sort {
 .inventory-rows :is(td, td small, td a, code) {
   overflow-wrap: anywhere;
 }
-/* A label breaks between words, never inside one. */
-.inventory-rows td :is(button, .button) {
+/* A label or a state breaks between words, never inside one. */
+.inventory-rows td :is(button, .button, .state) {
   overflow-wrap: normal;
 }
 @media (min-width: 801px) {
@@ -3786,14 +3810,57 @@ th:is([aria-sort='ascending'], [aria-sort='descending']) .table-sort {
   .inventory-rows .table-wrap {
     margin-inline: calc(-1 * var(--panel-pad));
   }
-  .inventory-rows :is(th, td) {
-    padding: var(--space-2) var(--space-3);
-  }
   .inventory-rows :is(th, td):first-child {
     padding-inline-start: var(--panel-pad);
   }
   .inventory-rows :is(th, td):last-child {
     padding-inline-end: var(--panel-pad);
+  }
+}
+/* The edge of a heading changes the width of its column. It reaches 12px into both columns and shows a line. */
+.table-edge {
+  display: none;
+}
+@media (min-width: 1081px) {
+  .inventory-rows th {
+    position: relative;
+  }
+  .table-edge {
+    display: block;
+    position: absolute;
+    z-index: 1;
+    inset-block: 0;
+    inset-inline-end: -12px;
+    width: 24px;
+    cursor: col-resize;
+    touch-action: none;
+    user-select: none;
+  }
+  .table-edge::before {
+    position: absolute;
+    inset-block: 32%;
+    inset-inline-start: 11px;
+    border-inline-start: 1px solid var(--control-line);
+    content: '';
+  }
+  .table-edge:is(:hover, :focus-visible, .is-moving)::before {
+    inset-block: 0;
+    border-inline-start: 3px solid var(--focus);
+  }
+  .table-edge:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+  /* Somebody chose the widths. A long value wraps, and a table wider than its box scrolls in it. */
+  .inventory-rows table.is-sized {
+    width: var(--table-width);
+    table-layout: fixed;
+  }
+  .is-sized :is(td.fit, .state) {
+    white-space: normal;
+  }
+  .is-sized th.fit:empty {
+    width: auto;
   }
 }
 /* The sidebar still occupies 224px just above the phone breakpoint. Use labelled

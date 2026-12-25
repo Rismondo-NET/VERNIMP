@@ -125,13 +125,7 @@ func (s *Service) claim(ctx context.Context, tx *sql.Tx, id string) (attempt, pr
 	if ok, err := s.eligible(ctx, tx, id); err != nil {
 		return attempt{}, profile{}, err
 	} else if !ok {
-		// Stop a scheduled replay without claiming that the first attempt
-		// was cancelled. The receiver may already have accepted that one.
-		_, err := tx.ExecContext(ctx, `UPDATE notification_outbox SET next_ms=NULL,updated_ms=?,
-			state=CASE WHEN state='unknown' THEN state ELSE 'cancelled' END,
-			result=CASE WHEN state='unknown' THEN result ELSE
-			'{"state":"cancelled","steps":[],"cause":{"code":"notification_route_changed","severity":"info","summary":"The alert or routing scope changed before delivery."}}' END
-			WHERE id=? AND state IN ('pending','retrying','unknown')`, store.Ms(s.clk.Now()), id)
+		err := stopWaiting(ctx, tx, s.clk.Now(), "notification_route_changed", "The alert or routing scope changed before delivery.", `id=?`, id)
 		if err == nil {
 			err = s.releaseGroup(ctx, tx, id)
 		}
@@ -295,6 +289,11 @@ func (s *Service) attempt(ctx context.Context, p *profile, m *Message) (r Result
 	if m.Report != nil {
 		if r, ready := s.addReport(ctx, p, m); !ready {
 			return r // The document could not be written. Nothing was sent.
+		}
+	}
+	if m.Overview != nil {
+		if err := s.addOverview(p, m); err != nil {
+			return Result{}.failed(Parked, "message", "notification_message_invalid", "The summary could not be written and was not sent.")
 		}
 	}
 	k := s.kind(p.Kind)

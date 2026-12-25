@@ -17,47 +17,126 @@ import (
 // Bound the size of each section, keeping the complete history in the console.
 const sectionLimit = 100
 
-func (s *Service) schedule(ctx context.Context) error {
-	now := s.clk.Now()
-	var found bool
-	if err := s.db.SQL().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM notification_rules WHERE next_ms<=?)`, store.Ms(now)).Scan(&found); err != nil || !found {
-		return err
-	}
-	return s.db.Tx(ctx, func(tx *sql.Tx) error {
-		rs, err := rules(ctx, tx, ` WHERE r.next_ms<=? ORDER BY r.next_ms,r.id LIMIT 16`, store.Ms(now))
-		if err != nil {
-			return err
-		}
-		for _, r := range rs {
-			if err := s.scheduleRule(ctx, tx, r, now); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-}
+// againAfter is when a summary that no attempt could deliver is written afresh.
+const againAfter = 6 * time.Hour
 
-func (s *Service) scheduleRule(ctx context.Context, tx *sql.Tx, r Rule, now time.Time) error {
-	due := *r.NextAt
-	next, err := r.Schedule.next(due)
+// missedSummaries are the newest summaries of a rule on a channel that were
+// given up. A new one follows after a while, or as soon as a person has tested
+// the channel with success. The regular one replaces it. One that may have
+// arrived, as an attempt before the last ended without an answer, is not missed.
+const missedSummaries = `SELECT rc.rule_id,rc.channel_id FROM notification_rule_channels rc
+ JOIN notification_rules r ON r.id=rc.rule_id AND r.next_ms>?1
+ JOIN notification_channels c ON c.id=rc.channel_id AND c.deleted=0
+ JOIN notification_outbox o ON o.rowid=(` + newestSummary + `)
+ WHERE o.state='parked' AND o.unknown_repeats=0 AND o.created_ms>=r.since_ms AND (o.updated_ms<=?2 OR EXISTS(
+  SELECT 1 FROM notification_outbox t WHERE t.channel_id=rc.channel_id AND t.event='test' AND t.state='sent' AND t.updated_ms>=o.updated_ms))`
+
+// newestSummary finds the last summary of the rule rc on its channel.
+const newestSummary = `SELECT n.rowid FROM notification_outbox n WHERE n.channel_id=rc.channel_id AND n.event='summary'
+  AND n.event_id>='summary:'||rc.rule_id||':' AND n.event_id<'summary:'||rc.rule_id||';' ORDER BY n.created_ms DESC,n.rowid DESC LIMIT 1`
+
+// schedule writes the summaries whose time has come. The overview is read
+// before the transaction, which then checks that it is still the right one.
+func (s *Service) schedule(ctx context.Context) error {
+	now := s.clk.Now().Truncate(time.Millisecond) // as stored: the next one starts exactly here
+	due, err := rules(ctx, s.db.SQL(), ` WHERE r.next_ms<=? ORDER BY r.next_ms,r.id LIMIT 16`, store.Ms(now))
 	if err != nil {
 		return err
 	}
-	if !next.After(now) {
-		// Collapse missed slots into one digest. Compute future windows
-		// from the next actual slot, not a date before the service restarted.
-		due = now
-		next, err = r.Schedule.next(now)
-		if err != nil {
+	rows, err := s.db.SQL().QueryContext(ctx, missedSummaries, store.Ms(now), store.Ms(now.Add(-againAfter)))
+	if err != nil {
+		return err
+	}
+	missed, err := listRows(rows, func(r rowScanner) (m [2]string, err error) { return m, r.Scan(&m[0], &m[1]) })
+	if err != nil {
+		return err
+	}
+	for _, r := range due {
+		if err := s.scheduleSummary(ctx, r, now, r.ChannelIDs); err != nil {
 			return err
 		}
 	}
-	if slices.Contains(r.Events, ExpiryDigest) {
-		return s.scheduleExpiryDigest(ctx, tx, r, now, due, next)
+	for _, m := range missed {
+		r, err := s.Rule(ctx, m[0])
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if err := s.scheduleSummary(ctx, r, now, m[1:]); err != nil {
+			return err
+		}
 	}
+	return nil
+}
+
+// after is the time of the summary that follows one that is written now. That
+// one covers what happened until now, however late it is: missed slots
+// are one summary, and one that was given up follows between two slots.
+func (r Rule) after(now time.Time) (time.Time, error) {
+	if r.NextAt.After(now) {
+		return *r.NextAt, nil
+	}
+	return r.Schedule.next(now)
+}
+
+// summaryStart is the end of the last summary that this channel accepted.
+func summaryStart(ctx context.Context, q store.Querier, rule, channel string) (time.Time, error) {
 	var from int64
-	if err := tx.QueryRowContext(ctx, `SELECT since_ms FROM notification_rules WHERE id=?`, r.ID).Scan(&from); err != nil {
+	err := q.QueryRowContext(ctx, `SELECT max(r.since_ms,coalesce(rc.summary_through_ms,0)) FROM notification_rules r
+ JOIN notification_rule_channels rc ON rc.rule_id=r.id AND rc.channel_id=? WHERE r.id=?`, channel, rule).Scan(&from)
+	return store.T(from), notFound(err)
+}
+
+func (s *Service) scheduleSummary(ctx context.Context, r Rule, now time.Time, channels []string) error {
+	overviews := map[string]*Overview{}
+	if r.Plain() && s.Overview != nil {
+		next, err := r.after(now)
+		if err != nil {
+			return err
+		}
+		for _, channel := range channels {
+			from, err := summaryStart(ctx, s.db.SQL(), r.ID, channel)
+			if errors.Is(err, store.ErrNotFound) {
+				return nil // changed just now
+			}
+			if err != nil {
+				return err
+			}
+			if overviews[channel], err = s.readOverview(ctx, r, OverviewWindow{From: from, Through: now, Next: next, Channel: channel}); err != nil {
+				return err
+			}
+		}
+	}
+	return s.db.Tx(ctx, func(tx *sql.Tx) error {
+		current, err := ruleRow(tx.QueryRowContext(ctx, selectRule+` WHERE r.id=?`, r.ID))
+		if errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		// Somebody changed the rule while its mail was written. The next tick
+		// writes the one that they want.
+		before, err := jsonText(r)
+		if err != nil {
+			return err
+		}
+		if after, err := jsonText(current); err != nil || after != before {
+			return err
+		}
+		return s.scheduleRule(ctx, tx, r, now, channels, overviews)
+	})
+}
+
+func (s *Service) scheduleRule(ctx context.Context, tx *sql.Tx, r Rule, now time.Time, channels []string, overviews map[string]*Overview) error {
+	next, err := r.after(now)
+	if err != nil {
 		return err
+	}
+	if slices.Contains(r.Events, ExpiryDigest) {
+		return s.scheduleExpiryDigest(ctx, tx, r, now, next)
 	}
 	// Let any in-flight send record its outcome before replacing its digest.
 	var sending bool
@@ -65,35 +144,49 @@ func (s *Service) scheduleRule(ctx context.Context, tx *sql.Tx, r Rule, now time
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM notification_outbox WHERE event='summary' AND instr(event_id,?)=1 AND state='sending')`, prefix).Scan(&sending); err != nil || sending {
 		return err
 	}
-	for _, channel := range r.ChannelIDs {
-		var accepted sql.NullInt64
-		if err := tx.QueryRowContext(ctx, `SELECT summary_through_ms FROM notification_rule_channels WHERE rule_id=? AND channel_id=?`, r.ID, channel).Scan(&accepted); err != nil {
+	for _, channel := range channels {
+		start, err := summaryStart(ctx, tx, r.ID, channel)
+		if err != nil {
 			return err
-		}
-		start := from
-		if accepted.Valid {
-			start = max(start, accepted.Int64)
 		}
 		// Only the newest summary should remain eligible.
-		if _, err := tx.ExecContext(ctx, `UPDATE notification_outbox SET state='cancelled',next_ms=NULL,updated_ms=?,
- result='{"state":"cancelled","steps":[],"cause":{"code":"notification_summary_superseded","severity":"info","summary":"A newer summary covers this period."}}'
- WHERE channel_id=? AND event='summary' AND instr(event_id,?)=1 AND state IN ('pending','retrying','unknown') AND next_ms IS NOT NULL`, store.Ms(now), channel, prefix); err != nil {
+		if err := stopWaiting(ctx, tx, now, "notification_summary_superseded", "A newer summary covers this period.",
+			`channel_id=? AND event='summary' AND instr(event_id,?)=1`, channel, prefix); err != nil {
 			return err
 		}
-		d, err := s.digest(ctx, tx, r, store.T(start), due, next)
+		d, err := s.digest(ctx, tx, r, start, now, next)
 		if err != nil {
 			return err
 		}
 		d.OpenAlerts = withoutChannel(d.OpenAlerts, channel)
 		d.CollectedEvents = withoutChannel(d.CollectedEvents, channel)
-		m := Message{Version: 1, Event: Summary, EventID: eventID(r.ID, due), OccurredAt: due, Subject: "VERNIMP summary: " + r.Name,
+		m := Message{Version: 1, Event: Summary, EventID: eventID(r.ID, now), OccurredAt: now, Subject: "VERNIMP summary: " + r.Name,
 			URL: s.consoleLink("alerts"), Summary: &d}
+		if o := overviews[channel]; o != nil {
+			m.Subject, m.URL, m.Overview = o.subject(), s.consoleLink("overview"), o
+		}
 		if _, err := s.queueRule(ctx, tx, r, channel, m); err != nil {
 			return err
 		}
 	}
+	// One that was missed leaves the schedule as it is.
 	_, err = tx.ExecContext(ctx, `UPDATE notification_rules SET next_ms=? WHERE id=?`, store.Ms(next), r.ID)
 	return err
+}
+
+// stopWaiting ends the messages that still wait for an attempt. One that the
+// receiver may have accepted stays unknown, and nobody repeats it.
+func stopWaiting(ctx context.Context, tx *sql.Tx, now time.Time, code, reason, where string, args ...any) error {
+	_, err := tx.ExecContext(ctx, `UPDATE notification_outbox SET next_ms=NULL,updated_ms=?,state=CASE WHEN state='unknown' THEN state ELSE 'cancelled' END,
+ result=CASE WHEN state='unknown' THEN result ELSE json_object('state','cancelled','steps',json('[]'),'cause',json_object('code',?,'severity','info','summary',?)) END
+ WHERE state IN ('pending','retrying','unknown') AND next_ms IS NOT NULL AND `+where, append([]any{store.Ms(now), code, reason}, args...)...)
+	return err
+}
+
+// stopSummaries ends what waits of a rule for channels that it no longer has.
+func stopSummaries(ctx context.Context, tx *sql.Tx, now time.Time, rule string, channels []string) error {
+	return stopWaiting(ctx, tx, now, "notification_route_changed", "The summary was turned off before delivery.",
+		`event IN ('summary','expiry_digest') AND instr(event_id,':'||?||':')>0 AND channel_id NOT IN (SELECT value FROM json_each(?))`, rule, store.JSONString(channels))
 }
 
 func recordSummaryAccepted(ctx context.Context, tx *sql.Tx, a attempt) error {
@@ -276,7 +369,7 @@ func (s *Service) collectedDigestEvents(ctx context.Context, q store.Querier, ru
 			return nil, err
 		}
 		if ok {
-			items = append(items, DigestItem{Object: *m.Object, Detail: m.Subject, At: m.OccurredAt, URL: m.URL, Cause: m.Cause})
+			items = append(items, DigestItem{Object: *m.Object, Detail: m.Subject, At: m.OccurredAt, URL: m.URL, Cause: m.Cause, event: m.Event})
 		}
 	}
 	return items, nil

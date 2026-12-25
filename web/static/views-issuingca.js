@@ -47,7 +47,6 @@
     opener: '#settings/ca/vernimp/new',
     title: 'Create VERNIMP CA',
     description: 'VERNIMP generates the CA signing key and stores it encrypted.',
-    wide: true,
     load: (_route, { publicationOrigin }) => ({ publicationOrigin }),
     destination: (result, route) => href(result.id) + (route?.continuation || ''),
     bind(_root, { publicationOrigin } = {}, _route, { host, labelledBy, onSaved, onCancel, brief, defaultEnvironment = 'production' } = {}) {
@@ -57,10 +56,11 @@
       const publication = (v) => {
         const useDefaults = !!publicationOrigin && !v.useCustomUrls;
         return [
-          ...(publicationOrigin ? [{ name: 'useCustomUrls', column: 'right', section: 'Publication URLs', label: 'Use custom URLs', type: 'checkbox' }] : []),
+          ...(publicationOrigin ? [{ name: 'useCustomUrls', advanced: true, section: 'Publication URLs', label: 'Use custom URLs', type: 'checkbox' }] : []),
           ...publicationFields().map((field) => ({
             ...field,
-            column: 'right',
+            // Without suggestions nothing works before both are typed.
+            advanced: !!publicationOrigin,
             section: !publicationOrigin && field.name === 'issuerUrl' ? 'Publication URLs' : '',
             type: useDefaults ? 'display' : 'text',
             mono: useDefaults,
@@ -80,34 +80,34 @@
         labelledBy,
         submit: 'Create VERNIMP CA',
         onCancel,
-        columns: !!onCancel,
         intro: !publicationOrigin && html`<p class="notice" data-publication-notice>No publication origin is available. Set the ${may('manage') && !api.isSample() ? V.ui.settingLink('#settings/server/console?setting=public_url', 'server address') : 'server address'} or enter both publication URLs here.</p>`,
         redrawOn: ['kind', 'useCustomUrls'],
         fields: (v) => [
-          { name: 'kind', section: 'CA identity', label: 'CA type', type: 'select', required: true, half: v.kind !== 'subordinate', noPlaceholder: true, value: 'root',
+          { name: 'kind', label: 'CA type', type: 'select', required: true, noPlaceholder: true, value: 'root',
             options: [option('root', 'Self-signed root'), option('subordinate', 'Subordinate CA')] },
-          { ...V.settingsFields.environment(defaultEnvironment), half: true, showWhen: (v) => v.kind === 'root',
+          { ...V.settingsFields.environment(defaultEnvironment), showWhen: (v) => v.kind === 'root',
             hint: 'Production activation requires approval.' },
-          { name: 'name', label: brief ? 'Name of the CA' : 'Profile name', required: true, half: true, hint: '1 to 64 letters, digits, spaces, dots, hyphens or underscores.' },
-          { name: 'subject', label: 'Subject common name', half: true, hint: 'Defaults to the profile name.' },
-          { name: 'keyPolicy', label: 'CA signing key', type: 'select', required: true, half: true, noPlaceholder: true, value: 'ecdsa-p256',
+          { name: 'name', label: 'Name of the CA', required: true, hint: '1 to 64 letters, digits, spaces, dots, hyphens or underscores.' },
+          { name: 'ekuTemplate', label: 'Issued certificate use', type: 'select', required: true, noPlaceholder: true, value: 'tls_server', options: ekus },
+          { name: 'leafValidityDays', label: 'Issued certificate validity in days', type: 'number', required: true, min: 1, max: 10950, value: 90 },
+          { name: 'allowedNamePatterns', label: 'Allowed DNS name patterns', type: 'list', rows: 2, hint: 'One DNS name or wildcard per line.' },
+          // Closed: every one of these has a value that works.
+          { name: 'subject', advanced: true, section: 'CA certificate', label: 'Subject common name', hint: 'Defaults to the name of the CA.' },
+          { name: 'keyPolicy', advanced: true, label: 'CA signing key', type: 'select', required: true, noPlaceholder: true, value: 'ecdsa-p256',
             options: [option('ecdsa-p256', 'ECDSA P-256'), option('ecdsa-p384', 'ECDSA P-384'), option('rsa-3072', 'RSA 3072'), option('rsa-4096', 'RSA 4096')] },
-          { name: 'pathLength', label: 'Maximum subordinate CA depth', type: 'number', required: true, half: true,
-            min: 0, max: 255, value: 0, hint: 'Use 0 for a CA that signs only end certificates.' },
-          { name: 'leafValidityDays', section: 'Validity and revocation', label: 'Issued certificate validity in days', type: 'number', required: true, half: true, min: 1, max: 10950, value: 90 },
-          { name: 'caValidityDays', label: 'Root validity in days', type: 'number', required: true, half: true, min: 2, max: 10950,
+          { name: 'caValidityDays', advanced: true, label: 'Root validity in days', type: 'number', required: true, min: 2, max: 10950,
             value: 3650, showWhen: (v) => v.kind === 'root',
             validate: (days, v) => days > v.leafValidityDays ? '' : 'Root validity must be longer than the certificates it issues.' },
-          { name: 'expiryNoticeDays', label: 'Days to warn before CA expiry', type: 'number', required: true, half: true, min: 1, max: 10950, value: 30,
+          { name: 'expiryNoticeDays', advanced: true, label: 'Days to warn before CA expiry', type: 'number', required: true, min: 1, max: 10950, value: 30,
             hint: 'May warn earlier for the renewal window.' },
-          { name: 'crlValidityDays', label: 'CRL validity in days', type: 'number', required: true, half: true, min: 1, max: 30, value: 7,
+          { name: 'pathLength', advanced: true, label: 'Maximum subordinate CA depth', type: 'number', required: true,
+            min: 0, max: 255, value: 0, hint: 'Use 0 for a CA that signs only end certificates.' },
+          { name: 'encipherment', advanced: true, section: 'Limits for issued certificates', label: 'Also allow key encipherment', type: 'checkbox', hint: 'Applies to issued certificates with RSA keys.' },
+          { name: 'permittedDNSDomains', advanced: true, label: 'Permitted DNS domains', type: 'list', hint: 'One per line. A leading dot limits the constraint to subdomains.' },
+          { name: 'excludedDNSDomains', advanced: true, label: 'Excluded DNS domains', type: 'list', hint: 'One per line. The signing CA must preserve the requested restrictions.' },
+          { name: 'crlValidityDays', advanced: true, section: 'Revocation list', label: 'CRL validity in days', type: 'number', required: true, min: 1, max: 30, value: 7,
             hint: 'Refreshes halfway and after revocation.' },
-          { name: 'ekuTemplate', column: 'right', section: 'Issuance policy', label: 'Issued certificate use', type: 'select', required: true, noPlaceholder: true, value: 'tls_server', options: ekus },
-          { name: 'encipherment', column: 'right', label: 'Also allow key encipherment', type: 'checkbox', hint: 'Applies to issued certificates with RSA keys.' },
-          { name: 'allowedNamePatterns', column: 'right', label: 'Allowed DNS name patterns', type: 'list', rows: 2, hint: 'One DNS name or wildcard per line.' },
           ...publication(v),
-          { name: 'permittedDNSDomains', column: 'right', advanced: true, label: 'Permitted DNS domains', type: 'list', hint: 'One per line. A leading dot limits the constraint to subdomains.' },
-          { name: 'excludedDNSDomains', column: 'right', advanced: true, label: 'Excluded DNS domains', type: 'list', hint: 'One per line. The signing CA must preserve the requested restrictions.' },
         ],
         onSubmit({ kind, encipherment, useCustomUrls, issuerUrl, crlUrl, ...policy }, { keyFor }) {
           const keyUsages = encipherment ? ['digital_signature', 'key_encipherment'] : ['digital_signature'];
@@ -118,7 +118,7 @@
           return api.call(kind === 'root' ? 'createIssuingRoot' : 'createIssuingSubordinate', { body, idempotencyKey: keyFor(body) });
         },
         onSuccess(result, _values, submitter) {
-          V.forms.created(result, 'CA profile created.');
+          V.forms.created(result, 'CA created.');
           if (onSaved) return onSaved(result, submitter);
           else location.hash = href(result.id);
         },

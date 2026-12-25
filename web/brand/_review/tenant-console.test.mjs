@@ -17,7 +17,7 @@ async function consoleFor(initial, hash = '#overview', resolveHint, certificate)
   const node = (selector) => {
     if (!nodes.has(selector)) nodes.set(selector, {
       id: selector.slice(1), isConnected: true, open: false, innerHTML: '', textContent: '', value: '',
-      classList: { toggle() {}, remove() {} }, addEventListener() {}, setAttribute() {}, focus() {}, remove() {},
+      classList: { toggle() {}, remove() {} }, parentElement: { classList: { add() {} } }, addEventListener() {}, setAttribute() {}, focus() {}, remove() {},
       showModal() { this.open = true; }, close() { this.open = false; }, contains: () => false, closest: () => null,
       append(text) { this.textContent += text; }, querySelectorAll: () => [], querySelector: lookup,
     });
@@ -47,7 +47,7 @@ async function consoleFor(initial, hash = '#overview', resolveHint, certificate)
   };
   const files = [], revoked = [];
   const urls = { createObjectURL(blob) { files.push(blob); return 'blob:example'; }, revokeObjectURL(url) { revoked.push(url); } };
-  const ctx = vm.createContext({ window, document, location, history, fetch, crypto: webcrypto, AbortSignal, Intl, URLSearchParams, clearTimeout, clearInterval, Blob, URL: urls });
+  const ctx = vm.createContext({ window, ResizeObserver: class { observe() {} }, document, location, history, fetch, crypto: webcrypto, AbortSignal, Intl, URLSearchParams, clearTimeout, clearInterval, Blob, URL: urls });
   const scripts = ['api', 'ui', 'model', 'app'];
   if (certificate) {
     scripts.push('tables', 'parts', 'pieces', 'causes', 'views-monitor', 'views-templates', 'views-certs', 'views-certificates');
@@ -87,7 +87,7 @@ for (const admin of [false, true]) test(`directory ${admin ? 'administrator' : '
   assert.equal(f.V.ui.canManageTenants(), false);
   assert.match(main(), /Read only/);
   assert.match(main(), /href="#certificates\/crt_example"/);
-  assert.doesNotMatch(main(), /New certificate|Create manual CSR|Sign a CSR|#settings|#certificates\/sign-csr|Actions/);
+  assert.doesNotMatch(main(), /New certificate|Create a manual CSR|Sign a CSR|#settings|#certificates\/sign-csr|Actions/);
   assert.deepEqual(f.calls.map(c => c.url), ['/api/v1/session', '/api/v1/certificates']);
   f.transport.reply = () => answer(guestCertificate);
   f.location.hash = '#certificates/crt_example';
@@ -262,6 +262,7 @@ test('split exports use only typed GETs, no native report routes, fixed filename
     ['nextCredential', 'connection-profiles/example/credential-certificate/prepared', 'application/pkix-cert', 'vernimp-connection-prepared.cer'],
     ['agentZip', 'agent-packages/linux-arm64', 'application/zip', 'vernimp-agent-linux-arm64.zip'],
     ['agentInstaller', 'agent-packages/linux-arm64?format=exe', 'application/octet-stream', 'vernimp-agent-linux-arm64.exe'],
+    ['agentSetup', 'agent-packages/linux-arm64?format=setup&workerName=worker.example.test', 'application/octet-stream', 'VERNIMP-Setup-Manual.exe'],
     ['agentConfigured', 'agent-packages/linux-arm64?format=configured&workerName=worker.example.test', 'application/zip', 'vernimp-agent-linux-arm64-setup.zip'],
   ]) {
     transport.reply = () => fileAnswer(type + '; charset=utf-8');
@@ -279,6 +280,15 @@ test('split exports use only typed GETs, no native report routes, fixed filename
     assert.equal(saved.at(-1), filename.replace(/^vernimp-(?!agent-)/, 'vernimp-north-co-'));
     assert.equal(await files.at(-1).text(), 'example');
     assert.equal(revoked.length, saved.length);
+  }
+  // The name of the setup selects its server, so it comes from the server, and only in its own form.
+  const setup = `VERNIMP-Setup_worker.example.test_9443_${'e'.repeat(16)}.exe`;
+  for (const [sent, kept] of [[setup, setup], ['VERNIMP-Setup-Manual.exe', 'VERNIMP-Setup-Manual.exe'], [`../${setup}`, 'VERNIMP-Setup-Manual.exe'], ['VERNIMP-Setup_x.exe.html', 'VERNIMP-Setup-Manual.exe']]) {
+    transport.reply = () => new Response('example', { headers: {
+      'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="${sent}"`,
+    } });
+    await actions.get('tenant-file')({ dataset: { kind: 'agentSetup', platform: 'windows-amd64', workerName: 'worker.example.test' } });
+    assert.equal(saved.at(-1), kept);
   }
   const combined = await consoleFor(session(''));
   withReports(combined);

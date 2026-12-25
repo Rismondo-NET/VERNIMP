@@ -57,6 +57,8 @@ func init() {
 		// The address is refused before a connection. The route still answers with the steps.
 		channel := id(w, c.must(201, "POST", channelPath, map[string]any{"name": "Report mail", "kind": "smtp",
 			"settings": map[string]any{"host": "127.0.0.1", "port": 1, "tls_mode": "starttls", "from": "reports@example.test", "to": []string{"ops@example.test"}}}))
+		c.must(200, "GET", overviewPath, nil)
+		c.must(200, "POST", overviewPath+"/send", map[string]any{"channel_id": channel, "to": "me@example.test"})
 		c.must(200, "POST", path+"/send", map[string]any{"revision": 2, "period": period, "channelId": channel, "recipients": []string{"me@example.test"}, "test": true})
 		c.must(204, "DELETE", path, map[string]any{"revision": 2})
 	})

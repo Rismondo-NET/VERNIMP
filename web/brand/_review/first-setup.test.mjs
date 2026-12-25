@@ -399,7 +399,7 @@ test('what the agent read is told as observations, with the served leaf named by
   assert.match(unknown, /Not determined<small>The local handshake timed out or failed\. Nothing is concluded from that\.<\/small>/);
   assert.match(unknown, /<dt>NTDS Personal<\/dt><dd>Could not be read<\/dd>/);
   assert.doesNotMatch(facts + unknown, IDS);
-  assert.equal(V.firstSetup.named(flow, 'worker host wrk_0123456789abcdef only inspects; let it deliver first'), 'Host dc01.lab.example.test only inspects; let it deliver first.');
+  assert.equal(V.firstSetup.named(flow, 'worker host wrk_0123456789abcdef only inspects; let it deliver first'), 'Computer dc01.lab.example.test only inspects; let it deliver first.');
   assert.doesNotMatch(V.firstSetup.named(flow, 'version ver_newest000001 has expired; binding bnd_ldaps0000001 on op_zzzzzzzzzz'), IDS);
   // An ID without a name is left out, never replaced by a word that reads as a guess.
   assert.equal(V.firstSetup.named(flow, 'preflight job job_zzzzzzzzzzzz of the same binding is newer; review its result instead'),
@@ -424,7 +424,7 @@ test('every first-setup cause has words; settled ones offer no Retry and lead to
     assert.doesNotMatch(box, /data-action="retry/, code);
   }
   // Without a known binding the step still says where to go, and nothing is started.
-  assert.match(V.causes.CODES.binding_initialize_state_changed.step({}, {}).text, /Open the binding to check its LDAPS setup/);
+  assert.match(V.causes.CODES.binding_initialize_state_changed.step({}, {}).text, /Open the place to check its LDAPS setup/);
   const box = V.causes.block({ code: 'binding_initialize_adopt_other_leaf', summary: 'S.', evidence: { baseline: fp('b'), target: fp('c') } }, {}).text;
   assert.match(box, /<dt>Served on port 636<\/dt>/);
   assert.match(box, /<dt>Chosen version<\/dt>/);
@@ -433,7 +433,7 @@ test('every first-setup cause has words; settled ones offer no Retry and lead to
 
 test('approvals and jobs name a first setup by its intent, never by the canonical text', () => {
   const V = consoleFor('admin', ['model', 'pieces', 'causes', 'approvals', 'views-ops']);
-  assert.equal(V.approvals.ACTION_WORDS.initialize_binding, 'Set up one binding for the first time');
+  assert.equal(V.approvals.ACTION_WORDS.initialize_binding, 'Set up one place for the first time');
   const objects = V.approvals.objectsOf({ named: [{ type: 'binding_initialization', id: JSON.stringify({ observation: 'op_x', mode: 'adopt_served', baseline: fp('b'), target: fp('b') }) }] }, [], new Map());
   assert.equal(objects[0].name, 'Adopt the certificate that is served');
   const selection = V.approvals.objectsOf({ named: [{ type: 'binding_initialization', id: JSON.stringify(pinCurrent().offer) }] }, [], new Map());
@@ -491,7 +491,7 @@ test('a first setup stopped on a fact of the host keeps the way back to the chec
     const stopped = ldaps({ deployment: { id: 'dep', mode: 'deploy', state: 'needs_attention', versionNumber: 3, bindings: [{ bindingId: 'bnd_ldaps0000001' }], failure: { code } } });
     const panel = s.section(consumer(stopped), stopped).text;
     assert.match(panel, /data-action="first-setup-check"/, code);
-    assert.match(panel, /The last first setup or delivery stopped\. Check the binding again before anything else/, code);
+    assert.match(panel, /The last first setup or delivery stopped\. Check the place again before anything else/, code);
   }
   // A delivery that stopped for another reason is not wrapped in a first setup.
   const other = ldaps({ deployment: { id: 'dep', mode: 'deploy', state: 'needs_attention', versionNumber: 3, bindings: [{ bindingId: 'bnd_ldaps0000001' }], failure: { code: 'endpoint_not_observable' } } });

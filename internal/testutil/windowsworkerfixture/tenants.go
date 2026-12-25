@@ -27,9 +27,9 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
-const fixtureTenant = "alpha"
+const fixtureTenant, otherTenant = "alpha", "beta"
 
-// splitApp is a new installation with one tenant. There is no online
+// splitApp is a new installation with two tenants. There is no online
 // conversion to call, so the databases get their roles here.
 func splitApp(ctx context.Context, dir string, clk clock.Clock) *app.App {
 	first := newApp(ctx, dir, "platform.db", clk, 1)
@@ -46,19 +46,22 @@ func splitApp(ctx context.Context, dir string, clk clock.Clock) *app.App {
 	combined, preparing := store.DatabaseRole{Role: "combined"}, store.DatabaseRole{Role: "platform", Preparing: true}
 	check(store.SetDatabaseRole(ctx, p.DB.SQL(), combined, preparing))
 	check(store.CreateTenantMember(ctx, p.DB.SQL(), store.TenantMember{UserID: user.ID, Target: store.PlatformTarget, Role: user.Role, Created: clk.Now()}))
-	check(store.CreateTenant(ctx, p.DB.SQL(), store.Tenant{ID: fixtureTenant, Name: fixtureTenant, Default: true, SchemaVersion: version, Created: clk.Now()}))
-	check(p.Keys.CreateTenantKey(ctx, p.DB, fixtureTenant))
-	ring, err := p.Keys.LoadTenantVault(ctx, p.DB, fixtureTenant)
-	check(err)
 	// The databases have fixed names beside each other.
 	cfg.Database = filepath.Join(dir, "vernimp.db")
-	db, err := store.Open(ctx, cfg.Database)
-	check(err)
-	check(store.SetDatabaseRole(ctx, db.SQL(), combined, store.DatabaseRole{Role: "tenant", TenantID: fixtureTenant, PlatformInstanceID: instance}))
-	check(store.CreateInstance(ctx, db.SQL(), store.NewID("instance"), clk.Now()))
-	check((&keystore.Keystore{Vault: ring, Clock: clk}).CheckKEK(ctx, db))
-	check(db.Close())
-	ring.Zero()
+	for id, path := range map[string]string{fixtureTenant: cfg.Database, otherTenant: filepath.Join(dir, "tenants", otherTenant, "1", "cell.db")} {
+		check(store.CreateTenant(ctx, p.DB.SQL(), store.Tenant{ID: id, Name: id, Default: id == fixtureTenant, SchemaVersion: version, Created: clk.Now()}))
+		check(p.Keys.CreateTenantKey(ctx, p.DB, id))
+		ring, err := p.Keys.LoadTenantVault(ctx, p.DB, id)
+		check(err)
+		check(os.MkdirAll(filepath.Dir(path), 0o700))
+		db, err := store.Open(ctx, path)
+		check(err)
+		check(store.SetDatabaseRole(ctx, db.SQL(), combined, store.DatabaseRole{Role: "tenant", TenantID: id, PlatformInstanceID: instance}))
+		check(store.CreateInstance(ctx, db.SQL(), store.NewID("instance"), clk.Now()))
+		check((&keystore.Keystore{Vault: ring, Clock: clk}).CheckKEK(ctx, db))
+		check(db.Close())
+		ring.Zero()
+	}
 	check(store.SetDatabaseRole(ctx, p.DB.SQL(), preparing, store.DatabaseRole{Role: "platform"}))
 	check(first.Close())
 	a, err := app.New(ctx, cfg, app.Options{
@@ -94,14 +97,22 @@ func serveTenants(dir string) {
 	}, ClientAuth: tls.RequestClientCert, Time: clk.Now, MinVersion: tls.VersionTLS12}
 	server.StartTLS()
 	defer server.Close()
-	tenant, err := store.GetTenant(ctx, a.Platform.DB.SQL(), fixtureTenant)
-	check(err)
-	root, err := a.CA.AgentRoot(tenant)
-	check(err)
 	encode := base64.StdEncoding.EncodeToString
 	enc := json.NewEncoder(os.Stdout)
-	check(enc.Encode(map[string]string{"url": server.URL, "root": encode(a.CA.Certificate().Raw), "tenantroot": encode(root.Certificate().Raw)}))
-	admin := a.API.SessionCell(ctx, fixtureTenant).Service.As(lifecycle.Actor{ID: "worker-fixture", Role: authz.Admin})
+	said := map[string]string{"url": server.URL, "root": encode(a.CA.Certificate().Raw)}
+	for id, name := range map[string]string{fixtureTenant: "tenantroot", otherTenant: "otherroot"} {
+		tenant, err := store.GetTenant(ctx, a.Platform.DB.SQL(), id)
+		check(err)
+		root, err := a.CA.AgentRoot(tenant)
+		check(err)
+		said[name] = encode(root.Certificate().Raw)
+		cell := a.API.SessionCell(ctx, id)
+		cell.WorkerNames = func() []string { return []string{"127.0.0.1"} }
+		cell.WorkerPort = server.URL[strings.LastIndex(server.URL, ":")+1:]
+	}
+	check(enc.Encode(said))
+	cell := a.API.SessionCell(ctx, fixtureTenant)
+	admin := cell.Service.As(lifecycle.Actor{ID: "worker-fixture", Role: authz.Admin})
 	in := bufio.NewScanner(os.Stdin)
 	for in.Scan() {
 		v := strings.Fields(strings.TrimPrefix(in.Text(), "\ufeff"))
@@ -121,6 +132,10 @@ func serveTenants(dir string) {
 		case "reinstate":
 			_, err := admin.ReinstateWorkerHost(ctx, v[1], v[2])
 			check(err)
+		case "suspend": // the other tenant
+			check(store.ChangeTenantState(ctx, a.Platform.DB.SQL(), otherTenant, "active", "suspended", clk.Now()))
+		case "port": // that the settings for a new computer name
+			cell.WorkerPort = v[1]
 		case "advance":
 			by, err := time.ParseDuration(v[1])
 			check(err)

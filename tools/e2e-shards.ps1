@@ -7,7 +7,8 @@
   -ShardIndex runs one shard (one-based). -Parallel runs the shards in
   separate Go processes. -WorkersPerShard splits each CI job into independent
   Go processes. Linux runs with the race detector.
-  -TimingLog reads verbose Go logs from a full run and prints new weights.
+  -TimingLog reads verbose Go logs, or the logs of all E2E jobs of one CI run,
+  and prints new weights.
   -ReplayLog sums recorded durations per planned worker without running tests.
 #>
 [CmdletBinding(DefaultParameterSetName = 'All')]
@@ -49,11 +50,36 @@ if ($ShardIndex -gt $ShardCount) {
     throw "Shard $ShardIndex is outside the configured range 1..$ShardCount."
 }
 
+# A filter inherited via go env can silently omit tests. tools/check.ps1 has the
+# same check, but CI calls this script directly.
+$effective = go env GOFLAGS 2>$null
+if ($LASTEXITCODE -ne 0 -or "$effective" -cmatch '(?:^|[\s"''])--?(?:test\.)?(?:skip|run|list|short|failfast|bench|fuzz)(?:=|[\s"'']|$)') {
+    throw 'Full QA requires unfiltered Go test selection.'
+}
+
+# One fresh binary per invocation. Compiling separately in every worker
+# needlessly competes with the running tests for memory and CPU. The tests are
+# listed from the binary that runs.
+$runs = !$Plan -and !$TimingLog -and !$ReplayLog
+$buildDir = $null
+$binary = $null
+trap {
+    if ($buildDir -and (Test-Path -LiteralPath $buildDir.FullName)) { $buildDir.Delete($true) }
+    break
+}
+$phase = [Diagnostics.Stopwatch]::StartNew()
+if ($runs -and $env:VERNIMP_LOCAL_QA_FAST -ceq '1') {
+    $buildDir = [IO.Directory]::CreateTempSubdirectory('vernimp-e2e-')
+    $binary = Join-Path $buildDir.FullName 'e2e.test.exe'
+    go -C $root test -c @goFlags -o $binary $package
+    if ($LASTEXITCODE -ne 0) { throw 'Could not build the e2e test binary.' }
+    Write-Host "E2E compile: $($phase.ElapsedMilliseconds) ms"
+}
 Push-Location -LiteralPath $root
 try {
-    $listing = @(go test @goFlags -list '.*' $package)
+    $listing = if ($binary) { @(& $binary '-test.list=.*') } else { @(go test @goFlags -count=1 -list '.*' $package) }
     if ($LASTEXITCODE -ne 0) {
-        throw "Could not list e2e tests (go test exit $LASTEXITCODE)."
+        throw "Could not list e2e tests (exit $LASTEXITCODE)."
     }
 }
 finally {
@@ -61,8 +87,18 @@ finally {
 }
 
 # Include examples with output and fuzz seed tests, which also run in go test.
-# Benchmarks require -bench and are outside the regular test suite.
-$tests = @($listing | Where-Object { $_ -cmatch '^(Test|Example|Fuzz)\S*$' })
+# Benchmarks require -bench and are outside the regular test suite. Anything else
+# in the list is an error, and so is a list without the line that ends it. The
+# binary has no such line and reports by its exit code.
+$tests = [Collections.Generic.List[string]]::new()
+$complete = [bool]$binary
+foreach ($line in $listing) {
+    if ($line -cmatch '^(Benchmark\w*|E2E peak RSS: [0-9]+ KiB)$') { continue }
+    if (!$complete -and $line -cmatch '^ok\s+\S+/internal/e2e\s+[0-9.]+s$') { $complete = $true; continue }
+    if ($line -cnotmatch '^(Test|Example|Fuzz)\w*$' -or ($complete -and !$binary)) { throw "Unexpected line in the e2e test list: $line" }
+    $tests.Add($line)
+}
+if (!$complete) { throw 'Incomplete list of e2e tests.' }
 $workerCount = $ShardCount * $WorkersPerShard
 if ($tests.Count -lt $workerCount) {
     throw "Discovered $($tests.Count) e2e tests for $workerCount workers. Each worker needs at least one test."
@@ -77,6 +113,8 @@ if ($TimingLog -or $ReplayLog) {
     # in the current inventory, including the time spent in its subtests.
     $elapsed = [Collections.Generic.Dictionary[string,double]]::new([StringComparer]::Ordinal)
     foreach ($line in (Get-Content -LiteralPath ($TimingLog ?? $ReplayLog))) {
+        # GitHub puts the time before each line.
+        $line = $line -creplace '^\d{4}-\d\d-\d\dT[\d:.]+Z '
         if ($line -cmatch '^\s*--- (FAIL|SKIP): |^FAIL(?:\s|$)') { throw 'Failed or skipped e2e timings.' }
         if ($line -cmatch '^--- PASS: (\w+) \(([0-9.]+)s\)$') {
             $name = $Matches[1]
@@ -173,19 +211,12 @@ $selected = @($workers | Where-Object { !$ShardIndex -or $_.Index -eq $ShardInde
 $expected = if ($ShardIndex) { $WorkersPerShard } else { $workerCount }
 if ($selected.Count -ne $expected) { throw "Expected $expected workers, selected $($selected.Count)." }
 $throttle = if ($Parallel) { $workerCount } else { $WorkersPerShard }
-# One fresh binary per invocation. Compiling separately in every worker
-# needlessly competes with the running tests for memory and CPU.
-$buildDir = $null
-$binary = $null
+if ($IsLinux) {
+    $cpuStart = [long[]]((Get-Content -LiteralPath /proc/stat -TotalCount 1) -split '\s+' | Select-Object -Skip 1 -First 8)
+}
+Write-Host ('Phase compile and list: {0:n0} s' -f $phase.Elapsed.TotalSeconds)
+$phase.Restart()
 try {
-    if ($env:VERNIMP_LOCAL_QA_FAST -ceq '1') {
-        $buildDir = [IO.Directory]::CreateTempSubdirectory('vernimp-e2e-')
-        $binary = Join-Path $buildDir.FullName 'e2e.test.exe'
-        $compile = [Diagnostics.Stopwatch]::StartNew()
-        go -C $root test -c @goFlags -o $binary $package
-        if ($LASTEXITCODE -ne 0) { throw 'Could not build the e2e test binary.' }
-        Write-Host "E2E compile: $($compile.ElapsedMilliseconds) ms"
-    }
     $results = @($selected | ForEach-Object -ThrottleLimit $throttle -Parallel {
         $ErrorActionPreference = 'Stop'
         $PSNativeCommandUseErrorActionPreference = $false
@@ -231,9 +262,14 @@ try {
                     }
                 }
             $code = $LASTEXITCODE
-            foreach ($slow in ($durations.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 3)) {
+            $slowest = @($durations.GetEnumerator() | Sort-Object Value -Descending)
+            foreach ($slow in ($slowest | Select-Object -First 3)) {
                 Write-Host "$label slow test: $($slow.Key) $($slow.Value) s"
             }
+            # For -TimingLog: the time of every test, as go test -v prints it.
+            Write-Host (($slowest | ForEach-Object {
+                [string]::Format([Globalization.CultureInfo]::InvariantCulture, '--- PASS: {0} ({1:0.00}s)', $_.Key, $_.Value)
+            }) -join "`n")
             if ($code -ne 0 -or !$passed -or $invalid -or $pending.Count) {
                 foreach ($line in $diagnostics) { Write-Host $line }
                 Write-Host "$label incomplete or invalid. Missing: $($pending -join ', ')"
@@ -248,6 +284,13 @@ try {
         Write-Host ('   {0} finished in {1:n1} s (exit {2})' -f $label, $watch.Elapsed.TotalSeconds, $code)
         $code
     })
+    Write-Host ('Phase tests: {0:n0} s' -f $phase.Elapsed.TotalSeconds)
+    if ($IsLinux) {
+        # Show whether a runner has room for another worker.
+        $ticks = [long[]]((Get-Content -LiteralPath /proc/stat -TotalCount 1) -split '\s+' | Select-Object -Skip 1 -First 8)
+        $busy = 1 - ($ticks[3] + $ticks[4] - $cpuStart[3] - $cpuStart[4]) / [Math]::Max(1, ($ticks | Measure-Object -Sum).Sum - ($cpuStart | Measure-Object -Sum).Sum)
+        Write-Host ('CPU busy: {0:p0} of {1} processors' -f $busy, [Environment]::ProcessorCount)
+    }
 }
 finally {
     if ($buildDir) { $buildDir.Delete($true) }

@@ -39,7 +39,7 @@
     ]],
     ['Access', [
       ['signin', 'Sign-in', 'Microsoft Entra ID, callback URL, directory login and when approvals ask again'],
-      ['users', 'Users', 'Accounts, roles, certificate requests and host enrollment'],
+      ['users', 'Users', 'Accounts, roles, certificate requests and computer enrollment'],
       ['teams', 'Teams', 'Membership, permissions and resource access'],
       ['trust', 'Trust this server', 'Root certificate and fingerprint'],
     ]],
@@ -608,11 +608,9 @@
     holdRefresh: V.ui.rowMenuOpen,
     load: async () => ({ ...(await load('caProfiles')), ...(await load('caCatalogue')) }),
     render({ caProfiles, retired, entries }, { profile } = {}) {
-      const actions = html`${V.issuanceSettingsButton()}
-        ${may('manage') && linkButton('Create VERNIMP CA', '#settings/ca/vernimp/new')}
-        ${may('manage') && linkButton('Add Microsoft AD CS', '#settings/ca/adcs/new')}
-        ${addButton('Add an ACME CA', '#settings/ca/new')}`;
-      return html`${settingsTitle('ca', 'The services that sign certificates. A registered ACME account still needs an issuance and renewal test.', actions)}
+      const actions = may('manage') && V.ui.rowMenu('ca-more', 'certificate authorities', '', html`${linkButton('Create VERNIMP CA', '#settings/ca/vernimp/new')}
+        ${linkButton('Add Microsoft AD CS', '#settings/ca/adcs/new')}${V.issuanceSettingsButton()}`);
+      return html`${settingsTitle('ca', 'The services that sign certificates. A registered ACME account still needs an issuance and renewal test.', html`${actions}${addButton('Add an ACME CA', '#settings/ca/new')}`)}
         ${profileNote(caProfiles, profile, retired)}
         ${panel('Certificate authorities', caProfiles.length
           ? V.tables.list('ca-profile', profileFirst(caProfiles, profile), caSpec((p) => p.source === 'vernimp' ? [
@@ -1060,7 +1058,7 @@
   V.credentialForms = { dnsFields, dnsCredential, eabFields, parseCredential, setupHelp };
   const identitySummary = (p) => p?.config?.tenant_id && html`<small class="break">Tenant · <code>${p.config.tenant_id}</code></small>
     <small class="break">Client · <code>${p.config.client_id}</code></small>`;
-  const connectionAddress = (p, adapter) => adapter?.capabilities.async_external_actor ? 'Host asks for work'
+  const connectionAddress = (p, adapter) => adapter?.capabilities.async_external_actor ? 'Computer asks for work'
     : adapter?.capabilities.in_process ? 'This server' : adapter?.connection
       ? [...(adapter.connection.outbound_hosts || []), ...(adapter.connection.outbound_host_templates || [])
         .filter((entry) => p.config?.[entry.config_key]).map((entry) => `${entry.prefix || ''}${p.config[entry.config_key]}${entry.suffix || ''}`)].join(', ') || 'Set by the adapter'
@@ -2216,12 +2214,13 @@
   views['settings-policy'] = {
     section: 'settings',
     title: 'Renewal policy',
-    load: () => load('policy'),
+    load: async () => { const [policy, quiet] = await Promise.all([load('policy'), load('certificatesElsewhere')]); return { ...policy, quiet }; },
     render: (policy) =>
       html`${settingsTitle('policy', 'When certificates renew, and what VERNIMP does when a renewal or delivery fails.')}
         ${renewalDefaultPanel(policy)}
         ${panel('Renewal and rollback', html`<div id="form-host"></div>
-          ${!may('manage') && html`<p class="notice">${roleReason('manage')} The values are shown, not editable.</p>`}`)}`,
+          ${!may('manage') && html`<p class="notice">${roleReason('manage')} The values are shown, not editable.</p>`}`)}
+        ${policy.quiet && panel('Certificates VERNIMP does not warn about', V.hostCertificates.list(policy.quiet), { id: 'quiet' })}`,
     bind(root, policy, _route, { host = $('#form-host', root), labelledBy, onSaved } = {}) {
       const editable = may('manage');
       V.forms.mount(host, {
@@ -2233,9 +2232,9 @@
           { name: 'autoRollback', label: 'Roll back by itself when a delivery cannot be verified live', type: 'checkbox', value: policy.autoRollback, hint: 'Recommended. If the new certificate is not served after a delivery, the previous selection is restored and checked again, without waiting for a person.' },
           { name: 'redelivery', label: 'Deliver again after a rollback', type: 'checkbox', value: policy.redelivery !== false, hint: 'Repeats an automatic delivery after about 1, 6 and 24 hours, then once a day, and sooner when the served certificate is about to expire. No new certificate is ordered. Attempts wait while delivery is paused, unapproved or its outcome is unknown.' },
           { name: 'redeliveryAttempts', label: 'Attempts to deliver again', type: 'number', required: true, min: 1, max: 30, value: policy.redeliveryAttempts ?? 10, hint: '1 to 30 for each version and system. After the last one the alert asks for a person.' },
-          { name: 'continueHeld', label: 'Continue a held delivery by itself', type: 'checkbox', value: policy.continueHeld !== false, hint: 'Recommended. VERNIMP asks the host again after 15 minutes, then less often, up to every 4 hours. The delivery continues when the service is free. Turn this off to continue only with Check again.' },
+          { name: 'continueHeld', label: 'Continue a held delivery by itself', type: 'checkbox', value: policy.continueHeld !== false, hint: 'Recommended. VERNIMP asks the computer again after 15 minutes, then less often, up to every 4 hours. The delivery continues when the service is free. Turn this off to continue only with Check again.' },
           { name: 'expiryAlertDays', label: 'Warn this many days before a certificate expires', type: 'number', required: true, min: 1, max: 365, value: policy.expiryAlertDays ?? 14, hint: '1 to 365. Short-lived certificates warn later: when a sixth of their lifetime is left, or a third if VERNIMP does not renew them. Discovery uses the same number of days.' },
-          { name: 'inspectDays', label: 'Inspect each host again after this many days', type: 'number', required: true, min: 0, max: 90, value: policy.inspectDays ?? 7, hint: '0 to 90. An inspection only reads. It finds certificates that services use and VERNIMP does not manage, so that it can warn before they expire. Set to 0 to inspect only with Inspect now.' },
+          { name: 'inspectDays', label: 'Inspect each computer again after this many days', type: 'number', required: true, min: 0, max: 90, value: policy.inspectDays ?? 7, hint: '0 to 90. An inspection only reads. It finds certificates that services use and VERNIMP does not manage, so that it can warn before they expire. Set to 0 to inspect only with Inspect now.' },
           { name: 'approvalNoticeDays', label: 'Days of notice for a renewal that needs approval', type: 'number', required: true, min: 1, max: 30, value: policy.approvalNoticeDays, hint: 'VERNIMP warns this many days before an unattended renewal would stop for approval.' },
           !V.ui.inTenant() && { name: 'backupMaxAgeDays', label: 'Warn when a backup is older than this many days', type: 'number', required: true, min: 0, max: 3650, value: policy.backupMaxAgeDays, hint: 'Set to 0 to turn off the backup warning.' },
           { name: 'renewalAttempts', label: 'Attempts per renewal', type: 'number', required: true, min: 1, max: 20, value: policy.renewalAttempts, hint: '1 to 20. After the last failed attempt an alert opens. VERNIMP then tries once a day, and more often near expiry, while the certificate is valid.' },
@@ -2427,16 +2426,16 @@
 
   const accessSettings = {
     requests: ['Certificate requests', 'Allow requests from the portal and enrolled agents. Turning this off blocks new submissions and approvals.'],
-    windowsDestinations: ['Windows tray suggestions', 'Let local Windows administrators suggest a destination for new requests. Starts on. When off, a console administrator chooses. Group defaults apply before this setting. Individual host settings take precedence. All requests still need review.'],
+    windowsDestinations: ['Windows tray suggestions', 'Let local Windows administrators suggest a destination for new requests. Starts on. When off, a console administrator chooses. Group defaults apply before this setting. Individual computer settings take precedence. All requests still need review.'],
     preauthorization: ['Automatic review', 'Use exact server rules for eligible nonproduction requests. Turning this off requires a person to review new requests.'],
-    adoption: ['Enrollment without a code', 'Allow hosts to ask to join without a code. An administrator must still approve each host. Turning this off also blocks pending adoptions.'],
-    unassigned: ['Hosts outside known networks', 'Allow code-free requests from addresses outside the configured environments. Review the address and choose an environment before adoption.'],
+    adoption: ['Enrollment without a code', 'Allow computers to ask to join without a code. An administrator must still approve each computer. Turning this off also blocks pending adoptions.'],
+    unassigned: ['Computers outside known networks', 'Allow code-free requests from addresses outside the configured environments. Review the address and choose an environment before adoption.'],
   };
 
   const serverLink = () => V.ui.settingOpen('server') && html` <a href="#settings/server">Server settings</a>`;
   function accessPanel(policy) {
     if (!policy) return '';
-    return panel('Requests and host enrollment', table(['Setting', fit('State'), ''], Object.entries(accessSettings).filter(([feature]) => policy[feature]).map(([feature, [label, hint]]) => {
+    return panel('Requests and computer enrollment', table(['Setting', fit('State'), ''], Object.entries(accessSettings).filter(([feature]) => policy[feature]).map(([feature, [label, hint]]) => {
       const { enabled, locked } = policy[feature];
       const reason = feature === 'unassigned' && !policy.adoption.enabled ? 'Enrollment without a code is off.'
         : feature === 'windowsDestinations' ? 'Certificate requests are off.'
@@ -2448,7 +2447,7 @@
         locked ? html`<span class="muted">${reason}</span>` : button(enabled ? 'Turn off…' : 'Turn on…', {
           action: 'access-setting', data: { feature, revision: policy.revision, enabled: String(!enabled) },
         })];
-    }), 'Request and host enrollment settings'));
+    }), 'Request and computer enrollment settings'));
   }
 
   V.actions.register('access-setting', (el) => {
@@ -2461,7 +2460,7 @@
       body: html`<p>${hint}</p>
         ${feature === 'windowsDestinations' && html`<p>To change one computer, open <strong>Agents → the computer → Certificate requests</strong>. Browser codes on Windows always leave the choice to the console administrator.</p>`}
         ${!policy.enabled && ['requests', 'preauthorization'].includes(feature) && html`<p>Approved requests that lose permission before work starts can fail. Check their status in Requests.</p>`}
-        ${['requests', 'adoption'].includes(feature) && html`<p>Turning this back on restores the previous choice for ${feature === 'requests' ? 'automatic review and Windows tray suggestions' : 'hosts outside known networks'} within this server’s limits.</p>`}`,
+        ${['requests', 'adoption'].includes(feature) && html`<p>Turning this back on restores the previous choice for ${feature === 'requests' ? 'automatic review and Windows tray suggestions' : 'computers outside known networks'} within this server’s limits.</p>`}`,
       confirm: action,
       change: { action: 'access.configure', policy },
       send: (proof) => api.call('changeAccessPolicy', { body: { ...policy, ...proof } }),
@@ -2479,19 +2478,19 @@
     if (!may('manage') || api.isSample() || !policy?.windowsGroups) return '';
     const enabled = policy.requests.enabled;
     const groups = policy.windowsGroups;
-    return panel('Windows host groups', html`
-      <p>Set a default for new tray requests on several computers. A host setting overrides its group. Hosts outside groups use the system default unless they have an individual setting.</p>
+    return panel('Windows computer groups', html`
+      <p>Set a default for new tray requests on several computers. A computer setting overrides its group. Computers outside groups use the system default unless they have an individual setting.</p>
       ${!enabled && html`<p class="notice">Certificate requests are off. Group settings are saved and will apply when requests resume.</p>`}
       ${groups.length ? table(['Group', 'Computers', 'Group default', ''], groups.map(g => [
         html`<strong class="break">${g.name}</strong>`,
-        html`<details><summary>${count(g.hostIds.length, 'host')}</summary>${policy.windowsHosts.filter(h => g.hostIds.includes(h.id)).map(h =>
+        html`<details><summary>${count(g.hostIds.length, 'computer')}</summary>${policy.windowsHosts.filter(h => g.hostIds.includes(h.id)).map(h =>
           html`<small class="break"><a href="#hosts/${encodeURIComponent(h.id)}">${h.hostname}</a> · ${groupHostIdentity(h)}${h.choice !== 'inherit' && ' · Individual setting'}
-            ${enabled && h.eligible && groups.length > 1 && button(html`Move host…<span class="visually-hidden"> ${h.hostname} · Enrollment ID ${h.id} from ${g.name}</span>`,
+            ${enabled && h.eligible && groups.length > 1 && button(html`Move computer…<span class="visually-hidden"> ${h.hostname} · Enrollment ID ${h.id} from ${g.name}</span>`,
               { action: 'move-windows-host', data: { id: h.id, from: g.id } })}</small>`)}</details>`,
         groupChoices[g.choice],
         enabled ? V.ui.rowActions(`group-actions-${g.id}`, g.name, '', [button('Edit…', { action: 'windows-group', data: { id: g.id } }),
           !g.hostIds.length && button('Delete…', { action: 'delete-windows-group', data: { id: g.id } })]) : 'Paused',
-      ]), 'Windows host groups') : html`<p class="muted">No groups yet. A host can belong to one group. Groups grant no team access or delivery rights.</p>`}`,
+      ]), 'Windows computer groups') : html`<p class="muted">No groups yet. A computer can belong to one group. Groups grant no team access or delivery rights.</p>`}`,
     { count: groups.length, actions: enabled && button('Add group…', { action: 'windows-group' }) });
   }
 
@@ -2503,14 +2502,14 @@
     const targets = policy.windowsGroups.filter(g => g !== from);
     if (!h || !from?.hostIds.includes(h.id) || !targets.length) return;
     const identity = html`<p class="break"><strong>${h.hostname}</strong> · ${groupHostIdentity(h)}</p>`;
-    const root = V.ui.openModal(html`<h2 id="modal-title">Move Windows host</h2>
+    const root = V.ui.openModal(html`<h2 id="modal-title">Move Windows computer</h2>
       ${identity}<p class="break">Current group · <strong>${from.name}</strong></p>
       <div id="windows-move-editor"></div>`);
     const editor = root.querySelector('#windows-move-editor');
     V.forms.mount(editor, {
       id: 'windows-move-form', labelledBy: 'modal-title', submit: 'Review move…', onCancel: closeModal,
       fields: [{ name: 'toGroupId', label: 'New group', type: 'select', required: true,
-        hint: h.choice === 'inherit' ? 'The new group default will apply immediately on the server.' : 'The individual host setting will still apply.',
+        hint: h.choice === 'inherit' ? 'The new group default will apply immediately on the server.' : 'The individual computer setting will still apply.',
         options: targets.map(g => ({ value: g.id, label: g.name })) }],
       onSubmit: values => targets.find(g => g.id === values.toGroupId),
       onSuccess(to) {
@@ -2520,18 +2519,18 @@
         const before = effectiveDestination(h, from.choice);
         const after = effectiveDestination(h, to.choice);
         return V.confirm.dialog({
-          heading: 'Move Windows host?',
+          heading: 'Move Windows computer?',
           body: html`${identity}
             <p class="break"><strong>Before · ${from.name}</strong><br>${groupChoices[before]}</p>
             <p class="break"><strong>After · ${to.name}</strong><br>${groupChoices[after]}</p>
-            ${h.choice !== 'inherit' ? html`<p>The individual host setting stays in effect. It overrides both group defaults.</p>`
-              : html`<p>${before === after ? 'Both groups use the same default.' : 'The host will inherit the new group default.'}</p>`}
+            ${h.choice !== 'inherit' ? html`<p>The individual computer setting stays in effect. It overrides both group defaults.</p>`
+              : html`<p>${before === after ? 'Both groups use the same default.' : 'The computer will inherit the new group default.'}</p>`}
             <p>Only new tray requests use this setting. Pending requests, review, team access and delivery permissions stay the same.</p>`,
-          confirm: 'Move host',
+          confirm: 'Move computer',
           change: { action: 'access.configure', policy: change },
           send: proof => api.call('changeAccessPolicy', { body: { ...change, ...proof } }),
           done() {
-            toast('Host moved. Compatible hosts receive the setting at their next check-in.');
+            toast('Computer moved. Compatible computers receive the setting at their next check-in.');
             V.app.reload();
           },
         });
@@ -2549,19 +2548,19 @@
     const effect = (h, group) => effectiveDestination(h, group?.hostIds.includes(h.id) ? group.choice : system);
     return V.confirm.dialog({
       heading: deleting ? `Delete ${old.name}?` : `Save ${updated.name}?`,
-      body: deleting ? html`<p>This group has no members. Deleting it leaves host settings unchanged.</p>` : html`
+      body: deleting ? html`<p>This group has no members. Deleting it leaves computer settings unchanged.</p>` : html`
         ${old && html`<p>Current group · ${old.name} · ${groupChoices[old.choice]}</p>`}
         <p>New default · <strong>${groupChoices[updated.choice]}</strong></p>
         ${members.length ? html`<ul class="plain">${members.map(h => html`<li class="break"><strong>${h.hostname}</strong> · ${groupHostIdentity(h)} ·
           ${!updated.hostIds.includes(h.id) ? 'Leaving' : old?.hostIds.includes(h.id) ? 'Staying' : 'Joining'}
           <small>${h.choice !== 'inherit' ? 'Individual setting retained' : effect(h, old) === effect(h, updated) ? 'Unchanged' : 'New setting'} · ${groupChoices[effect(h, updated)]}</small></li>`)}</ul>`
-          : html`<p>No hosts selected.</p>`}
+          : html`<p>No computers selected.</p>`}
         <p>Only new requests are affected. Pending requests, review, team access, service roles and delivery permissions stay the same.</p>`,
       confirm: deleting ? 'Delete group' : 'Save group', danger: deleting,
       change: { action: 'access.configure', policy: change },
       send: proof => api.call('changeAccessPolicy', { body: { ...change, ...proof } }),
       done() {
-        toast(deleting ? 'Group deleted.' : 'Group saved. Compatible hosts receive the setting at their next check-in.');
+        toast(deleting ? 'Group deleted.' : 'Group saved. Compatible computers receive the setting at their next check-in.');
         V.app.reload();
       },
     });
@@ -2578,8 +2577,8 @@
     const group = policy.windowsGroups.find(g => g.id === el.dataset.id);
     if (el.dataset.id && !group) return;
     const used = new Set(policy.windowsGroups.filter(g => g !== group).flatMap(g => g.hostIds));
-    const root = V.ui.openModal(html`<h2 id="modal-title">${group ? 'Edit Windows host group' : 'Add Windows host group'}</h2>
-      <p>Host settings take precedence. Removing a member restores the system default on hosts set to inherit. To delete a group, save it without members first.</p>
+    const root = V.ui.openModal(html`<h2 id="modal-title">${group ? 'Edit Windows computer group' : 'Add Windows computer group'}</h2>
+      <p>Computer settings take precedence. Removing a member restores the system default on computers set to inherit. To delete a group, save it without members first.</p>
       <div id="windows-group-editor"></div>`);
     const host = root.querySelector('#windows-group-editor');
     V.forms.mount(host, {
@@ -2591,9 +2590,9 @@
             : policy.windowsGroups.some(g => g !== group && g.name.toLowerCase() === value.trim().toLowerCase()) ? 'Choose a unique group name.' : '' },
         { name: 'choice', type: 'radio', label: 'Destination for new tray requests', value: group?.choice || 'admin',
           options: Object.entries(groupChoices).map(([value, label]) => ({ value, label })) },
-        { name: 'hostIds', type: 'choices', label: 'Windows hosts', value: group?.hostIds || [],
-          hint: 'Each host can belong to one group. To move a host, expand its current group’s host list and choose Move host.',
-          emptyText: 'No unassigned Windows hosts. Enroll a computer and wait for its first Windows check-in.',
+        { name: 'hostIds', type: 'choices', label: 'Windows computers', value: group?.hostIds || [],
+          hint: 'Each computer can belong to one group. To move one, expand the list of its current group and choose Move computer.',
+          emptyText: 'No unassigned Windows computers. Enroll a computer and wait for its first Windows check-in.',
           options: policy.windowsHosts.filter(h => !used.has(h.id) && (h.eligible || group?.hostIds.includes(h.id))).map(h => ({ value: h.id, label: h.hostname,
             hint: html`${groupHostIdentity(h)}${h.choice !== 'inherit' && ' · Individual setting · ' + groupChoices[h.choice]}` })) },
       ],

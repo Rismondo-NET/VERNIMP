@@ -173,7 +173,7 @@ await runConsoleWalk('console-ux', async ({ page, dev, capture, phase }) => {
         await page.click('#find-task');
         await page.fill('#task-query', 'download agent');
         await page.key('Enter', 13, '\r');
-        await page.wait("location.hash === '#systems?show=agents' && document.querySelector('#modal-title')?.textContent === 'Download an agent'", 'package chooser', 5000);
+        await page.wait("location.hash === '#systems?show=agents' && document.querySelector('#modal-title')?.textContent === 'Install an agent'", 'package chooser', 5000);
         assert.equal(page.requests.some((request) => new URL(request.url).pathname.startsWith('/api/v1/agent-packages/')), false);
         await page.key('Escape', 27);
         const codePath = '/api/v1/hosts/enrollment-codes';
@@ -181,7 +181,8 @@ await runConsoleWalk('console-ux', async ({ page, dev, capture, phase }) => {
           match: (url, method) => method === 'POST' && new URL(url).pathname === codePath,
           fulfill: { code: 201, body: { id: 'bulk-test', name: 'Test batch', environment: 'staging', code: 'fixture-only', uses: 0 } },
         }]);
-        await page.click('[data-action=agent-codes]');
+        await page.click('[data-action=agent-downloads]');
+        await page.click('#setup-more details:last-child > summary');
         await page.click('#modal [data-action=new-enrollment-code]');
         await page.wait("document.querySelector('#host-enrollment-code-name')", 'bulk code form');
         await page.fill('#host-enrollment-code-name', 'Test batch');

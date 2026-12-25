@@ -45,47 +45,29 @@
           <TextBlock Name="TrayNote"/>
           <TextBox Name="TrayCommand" Visibility="Collapsed" Margin="0,8,0,0" FontFamily="Consolas" IsReadOnly="True" TextWrapping="Wrap" AutomationProperties.Name="Command that starts the VERNIMP tray"/>
         </StackPanel>
+        <StackPanel Name="Ask" Visibility="Collapsed">
+          <Label Target="{Binding ElementName=Address}">_Address of the VERNIMP server for agents</Label>
+          <TextBox Name="Address" MaxLength="512" AutomationProperties.Name="Address of the VERNIMP server for agents"/>
+          <Label Target="{Binding ElementName=Fingerprint}">Root certificate _SHA-256</Label>
+          <TextBox Name="Fingerprint" MaxLength="128" FontFamily="Consolas" TextWrapping="Wrap" AutomationProperties.Name="Root certificate SHA-256"/>
+        </StackPanel>
         <StackPanel Name="Connect" Visibility="Collapsed">
-          <StackPanel Name="Configured" Visibility="Collapsed">
-            <Label Target="{Binding ElementName=ConfiguredUrl}">Address of the VERNIMP server in this package</Label>
-            <TextBox Name="ConfiguredUrl" IsReadOnly="True" TextWrapping="Wrap" AutomationProperties.Name="Address of the VERNIMP server in this package"/>
-            <Label Target="{Binding ElementName=ConfiguredRoot}">Internal root certificate SHA-256</Label>
-            <TextBox Name="ConfiguredRoot" FontFamily="Consolas" IsReadOnly="True" TextWrapping="Wrap" AutomationProperties.Name="Internal root certificate SHA-256 from this package"/>
-            <CheckBox Name="RootConfirmed" Margin="0,12,0,0">
-              <TextBlock TextWrapping="Wrap">I compared this fingerprint with the one in VERNIMP under Agents, or an administrator confirmed it.</TextBlock>
-            </CheckBox>
-          </StackPanel>
-          <StackPanel Name="Manual">
-            <Label Target="{Binding ElementName=Address}">_Address of the VERNIMP server for agents</Label>
-            <TextBox Name="Address" MaxLength="512" AutomationProperties.Name="Address of the VERNIMP server for agents"/>
-          </StackPanel>
+          <Label Target="{Binding ElementName=ConfiguredUrl}">Address of the VERNIMP server</Label>
+          <TextBox Name="ConfiguredUrl" IsReadOnly="True" TextWrapping="Wrap" AutomationProperties.Name="Address of the VERNIMP server"/>
+          <Label Target="{Binding ElementName=ConfiguredRoot}">Internal root certificate SHA-256</Label>
+          <TextBox Name="ConfiguredRoot" FontFamily="Consolas" IsReadOnly="True" TextWrapping="Wrap" AutomationProperties.Name="Internal root certificate SHA-256 of the VERNIMP server"/>
+          <CheckBox Name="RootConfirmed" Margin="0,12,0,0">
+            <TextBlock TextWrapping="Wrap">I compared this fingerprint with the one in VERNIMP under Agents, or an administrator confirmed it.</TextBlock>
+          </CheckBox>
           <Label Target="{Binding ElementName=ServerName}">_DNS name of this computer</Label>
           <TextBox Name="ServerName" MaxLength="253" AutomationProperties.Name="DNS name of this computer"/>
-          <StackPanel Name="ManualRoot">
-            <Label Target="{Binding ElementName=RootFile}">_Root certificate from VERNIMP</Label>
-            <DockPanel>
-              <Button DockPanel.Dock="Right" Name="Browse" Content="_Browse..."/>
-              <TextBox Name="RootFile" IsReadOnly="True" AutomationProperties.Name="Internal root certificate file"/>
-            </DockPanel>
-            <Label Target="{Binding ElementName=Fingerprint}">Root _SHA-256 fingerprint</Label>
-            <TextBox Name="Fingerprint" MaxLength="128" AutomationProperties.Name="Trusted root SHA-256 fingerprint"/>
-            <TextBlock Margin="0,4,0,0" FontSize="14">Obtain the fingerprint separately from a trusted administrator. Setup compares it with the certificate.</TextBlock>
-          </StackPanel>
           <Label Target="{Binding ElementName=Code}">Enrollment _code (optional)</Label>
           <PasswordBox Name="Code" Padding="6,4" AutomationProperties.Name="Enrollment code, optional" AutomationProperties.HelpText="Leave blank to ask without a code"/>
           <TextBlock Name="CodeHint" Margin="0,4,0,0" FontSize="14">Without a code, this computer asks to join and an administrator confirms it in VERNIMP under Agents.</TextBlock>
-          <CheckBox Name="CertificateRequests" Margin="0,18,0,0" AutomationProperties.HelpText="Off unless selected. Run this setup again to change it.">
+          <CheckBox Name="CertificateRequests" Margin="0,8,0,0" AutomationProperties.HelpText="Off unless selected. Run this setup again to change it.">
             <TextBlock TextWrapping="Wrap">Allow certificate requests to Microsoft AD CS through this computer</TextBlock>
           </CheckBox>
           <TextBlock Margin="24,4,0,0" FontSize="14">Only needed if VERNIMP uses this computer for an AD CS CA. You can change it later by running this setup again.</TextBlock>
-        </StackPanel>
-        <StackPanel Name="Move" Visibility="Collapsed">
-          <Label Target="{Binding ElementName=MoveFrom}">Server now</Label>
-          <TextBox Name="MoveFrom" IsReadOnly="True" TextWrapping="Wrap" AutomationProperties.Name="Server now"/>
-          <Label Target="{Binding ElementName=MoveTo}">Server of this package</Label>
-          <TextBox Name="MoveTo" IsReadOnly="True" TextWrapping="Wrap" AutomationProperties.Name="Server of this package"/>
-          <TextBlock Margin="0,18,0,0">Certificates in use on this computer stay as they are. The former server can no longer renew or change them, and what it was allowed to do here ends.</TextBlock>
-          <TextBlock Margin="0,12,0,0">The other server starts with reading only. Delivery there needs your permission again.</TextBlock>
         </StackPanel>
         <StackPanel Name="Review" Visibility="Collapsed">
           <Label Target="{Binding ElementName=HostDetails}">Computer and server</Label>

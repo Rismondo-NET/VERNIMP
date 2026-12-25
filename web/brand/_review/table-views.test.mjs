@@ -14,7 +14,7 @@ const people = items((i) => ({ id: `usr_${i}`, name: `item${i}`, role: i === 7 ?
 const caProfile = (i) => ({ id: `ca_${i}`, name: `item${i}`, environment: 'lab', source: 'vernimp' });
 
 const answers = {
-  discoveryManaged: { items: items((i) => ({ ...facts(i), certificateId: `crt_${i}`, versionId: `ver_${i}`, findings: i === 7 ? [{ code: 'discovery_expired' }] : [] })) },
+  discoveryManaged: { items: items((i) => ({ ...facts(i), name: `item${i}`, certificateId: `crt_${i}`, versionId: `ver_${i}`, findings: i === 7 ? [{ code: 'discovery_expired' }] : [] })) },
   discoverySources: { items: [{ id: 'ct', name: 'Public log', kind: 'ct_log', settings: { baseUrl: 'https://ct.example.test' } }], scanAllowlist: ['192.0.2.0/24'] },
   discoveryScanJobs: { items: items((i) => ({ id: `scan_${i}`, name: `item${i}`, targets: [`192.0.2.${i}`], ports: [{ port: 443, protocol: 'tls' }], intervalSeconds: 3600, nextRun: at(i) })) },
   discoveryCTWatches: { items: items((i) => ({ id: `w${i}`, domain: name(i), sourceId: 'ct', intervalSeconds: 3600, nextRun: at(i) })) },
@@ -123,6 +123,16 @@ test('each list sorts by heading, searches, keeps a column and returns to its vi
       await go(route);
       assert.equal((await order()).length, count);
       assert.ok(await page.visible(`#${key}-filter`), 'the search is shown');
+      // Every list lies on the surface of a panel, never on the background of the page.
+      const [below, surface] = await page.eval(`(() => {
+        const colour = (e) => getComputedStyle(e).backgroundColor, probe = document.body.appendChild(Object.assign(document.createElement('i'), { className: 'panel' }));
+        let e = document.querySelector('[data-table="${key}"]');
+        while (colour(e) === 'rgba(0, 0, 0, 0)') e = e.parentElement;
+        const seen = [colour(e), colour(probe)];
+        probe.remove();
+        return seen;
+      })()`);
+      assert.equal(below, surface, 'the list lies in a panel');
       const up = items((i) => i), down = up.toReversed();
 
       if (key === 'alert') {

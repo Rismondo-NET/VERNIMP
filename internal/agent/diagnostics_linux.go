@@ -106,12 +106,12 @@ func linuxDiagnosticStatus(out *strings.Builder, state string) {
 	case "authentication_refused":
 		out.WriteString("The server last refused authentication. Check the enrollment under Agents.\n")
 	case "server_hold":
-		out.WriteString("The server paused this host. It goes on after an administrator chooses Compare and resume on its page under Agents.\n")
+		out.WriteString("The server paused this computer. It goes on after an administrator chooses Compare and resume on its page under Agents.\n")
 	case "local_hold":
 		out.WriteString("The agent reported a hold on file changes. Check the pending change.\n")
 	}
 	if s.ClockOffset != 0 {
-		fmt.Fprintf(out, "The clock of this host is %s the server's. Correct the time. The agent then goes on by itself.\n", clock.Off(s.ClockOff()))
+		fmt.Fprintf(out, "The clock of this computer is %s the server's. Correct the time. The agent then goes on by itself.\n", clock.Off(s.ClockOff()))
 	}
 }
 
@@ -310,7 +310,7 @@ func linuxDiagnostics(ctx context.Context, c clock.Clock, files linuxFiles, out 
 	if !readable {
 		bindings.WriteString("  Cannot check bindings safely while the pending change is unknown.\n")
 	} else if len(receipts) == 0 {
-		bindings.WriteString("  No delivery receipts found. Other certificates may exist on this host.\n")
+		bindings.WriteString("  No delivery receipts found. Other certificates may exist on this computer.\n")
 	} else {
 		for _, key := range receipts {
 			if err := ctx.Err(); err != nil {

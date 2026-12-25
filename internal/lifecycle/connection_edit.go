@@ -39,7 +39,7 @@ func (a Acting) UpdateConnectionProfile(ctx context.Context, id string, name, en
 			}
 			manifest := adapter.Manifest()
 			if manifest.Connection != nil || manifest.Capabilities.AsyncExternalActor {
-				return conflictf("this connection's environment is set by the adapter or by host enrollment")
+				return conflictf("this connection's environment is set by the adapter or by computer enrollment")
 			}
 			if err := checkLoopback(*environment, p.AllowLoopback); err != nil {
 				return err

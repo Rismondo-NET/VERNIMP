@@ -173,10 +173,10 @@ test('cause facts never show a machine word: known states are said in words, unk
   assert.doesNotMatch(text, /\b[a-z]+_[a-z_]+\b/, 'no snake_case token is visible');
   assert.match(text, /A first activation/);
   assert.match(text, /Local Computer Personal holds certificates the domain controller could pick/);
-  assert.doesNotMatch(text, /Open the binding to check its LDAPS setup/, 'inside the first-setup sheet the person is already at the check');
+  assert.doesNotMatch(text, /Open the place to check its LDAPS setup/, 'inside the first-setup sheet the person is already at the check');
   // Outside the sheet, without a link to the binding, the sentence still says where to go.
   const outside = V.causes.block(cause, {}).text;
-  assert.match(outside, /Open the binding to check its LDAPS setup/);
+  assert.match(outside, /Open the place to check its LDAPS setup/);
 });
 
 test('a start refused because a first setup already runs is recognised only from that 409', () => {

@@ -112,7 +112,7 @@
     if (!active()) return;
     put(step, html`<h3 tabindex="-1">Choose a replacement issuer</h3>
       <p class="break">Suggested names · ${names.join(', ') || 'None reported'}. Check every service and any omitted names.
-        The issuer shown on the host does not identify a configured profile.</p>
+        The issuer shown on the computer does not identify a configured profile.</p>
       ${choices.length ? table(['Issuer', 'Name and proof checks', 'Renewal', ''], choices.map((choice, i) => [
         html`<strong class="break">${choice.profile.name}</strong> · ${choice.profile.environment}<small class="break">${choice.type}</small>`,
         html`<span class="break">${choice.blocked || choice.fit}</span>`, choice.renewal,

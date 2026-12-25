@@ -78,13 +78,13 @@ var discoverySentences = map[string]string{
 	DiscoveryCTRootsMissing:  "Configure public TLS roots for this CT source before polling.",
 	DiscoveryCTStopped:       "The CT watch was paused or its source or watch settings changed after this poll was queued.",
 
-	DiscoveryDeliveredMismatch: "The endpoint served a different leaf from the version delivered to this binding.",
+	DiscoveryDeliveredMismatch: "The endpoint served a different leaf from the version delivered to this place.",
 	DiscoveryPFXPassword:       "The PFX password did not unlock the file.",
 	DiscoveryKeyMismatch:       "The private key does not match the leaf certificate.",
 	DiscoveryUploadTooLarge:    "The certificate and key upload is too large.",
 	DiscoveryImportInvalid:     "The upload could not be read as a certificate and private key.",
 	DiscoveryImportLeaf:        "The uploaded leaf does not match the sighting and certificate definition.",
-	DiscoveryImportRestricted:  "This imported version can only be delivered to the original observed binding.",
+	DiscoveryImportRestricted:  "This imported version can only be delivered to the original observed place.",
 }
 
 func init() {

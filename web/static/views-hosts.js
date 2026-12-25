@@ -11,6 +11,8 @@
   const hostOnPage = (data, id) => [data?.worker, data?.admin?.machine, ...(data?.rows || []).map((r) => r.consumer?.worker)]
     .find((h) => h?.id === id && h.hostname) || null;
   const getHost = (id) => V.current.data?.hosts?.find((h) => h.id === id) || (V.current.data?.host?.id === id && V.current.data.host.hostname ? V.current.data.host : null) || hostOnPage(V.current.data, id);
+  // The setup dialog keeps what arrived since it opened. Its buttons act on that, and it ends with the dialog.
+  const hostOf = (el) => V.actions.context(el)?.hosts?.find((h) => h.id === el.dataset.id) || getHost(el.dataset.id);
   const hostNameOK = (s) => s.length <= 253 && s.split('.').every((part) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part));
 
   const providerLabels = { personal_store: 'Machine personal store', iis: 'IIS', http_sys: 'HTTP.sys', rdgw: 'RD Gateway',
@@ -48,7 +50,7 @@
     web_hosting_store: ['Certificate store Web Hosting', 'An IIS binding that uses this store is listed under IIS.'],
     service_stores: ['Certificate store of a service', 'Detected only. Replace the certificate in the store of that service.'],
   };
-  const catalogueNotes = { automatic: 'No certificate selected. The service chooses or creates one itself.', missing: 'The selected certificate is not in a certificate store the agent can read.',
+  const catalogueNotes = { automatic: 'No certificate selected. The service chooses or creates one itself.', missing: 'The agent could not read the selected certificate, so VERNIMP cannot tell when it ends.',
     no_tls: 'No certificate configured.', central_store: 'From the IIS central certificate store.' };
   /** Uses of one leaf in the service catalogue, in the shape of the discovery uses. */
   const catalogueUses = (discovery, fp) => (discovery?.services || []).flatMap((s) => (s.uses || [])
@@ -56,43 +58,83 @@
   V.hostServiceRenewal = (key) => catalogue[key]?.[1] || '';
   const catalogueLabel = (key) => providerLabels[key] || catalogue[key]?.[0] || key;
   // Warnings about certificates that services use and VERNIMP does not manage.
-  const elsewhereOf = (h, fp = '') => (h?.certificatesElsewhere || []).find((c) => sameFingerprint(c.fingerprint || '-', fp || '-'));
+  const elsewhereOf = (h, covers = 'computer', value = '') => (h?.certificatesElsewhere || []).find((c) => c.covers === covers && c.value === value);
   const watchSwitch = (h) => ['active', 'suspended'].includes(h?.state) && may('manage') && !api.isSample();
   /** Every read of the inspection succeeded, or only services with a delivery of their own could not be read. */
   const readApartFromHeld = (job) => job.state === 'succeeded' || (job.steps?.length > 1 && job.steps.at(-1).name === 'read_services' && job.steps.slice(0, -1).every((s) => s.state === 'succeeded'));
   /** Services that the last inspection could not read. Everything else on the page was read. */
   const heldNote = (h) => h?.observations?.held?.length > 0 && html`<p class="notice" id="host-held">Could not read ${h.observations.held.map(({ binding, held }) => `${V.causes?.serviceName(binding.kind, binding.params) || binding.kind} (${V.causes?.CODES[held.reason]?.short || held.reason})`).join(', ')}. The other services are not affected.</p>`;
-  const watchAgain = (h, fp, what) => button(html`Warn again${what && html`<span class="visually-hidden"> for ${what}</span>`}`, { action: 'host-certificate-watch', data: { id: h.id, fingerprint: fp }, tone: 'link' });
+  const watchAgain = (h, covers, value, what) => button(html`Warn again${what && html`<span class="visually-hidden"> for ${what}</span>`}`, { action: 'host-certificate-watch', data: { id: h.id, covers, value }, tone: 'link' });
   const handledBy = (c, words = 'Handled elsewhere.') => html`<small>${words} ${c.by}, ${when(c.at)}</small>`;
-  /** The choice for one certificate, beside where the page shows it. */
-  function certificateWatch(h, fp, name) {
+  const certificateState = (h, fp) => (h?.certificateStates || []).find((s) => sameFingerprint(s.fingerprint, fp));
+  // The agent names a certificate this way that the connector had: its settings name another.
+  const REPLACED = 'Replaced certificate', NOT_USED = 'The connector does not use it any more.';
+  /** The end of a certificate that a service uses. Red stands only beside an end that matters. */
+  function expiryNote(h, fp, end) {
+    const state = certificateState(h, fp), expiry = ui.expiryState(end);
+    return expiry.tone !== 'success' && html` ${chip(state ? 'muted' : expiry.tone, expiry.label === 'Renewal due' ? 'Expiring soon' : expiry.label)}`;
+  }
+  /** The choice for one certificate, beside where the page shows it. `keys` are the services that use it. */
+  function certificateWatch(h, fp, name, keys = [], issuer = '') {
+    const state = certificateState(h, fp);
+    if (state?.state === 'unsure') return html`<small>${(h.windows_payload_version || '0').localeCompare('1.1.44', 'en', { numeric: true }) < 0 ? 'Unknown whether it is still used. Update the agent, then choose Inspect now.' : 'Unknown whether it is still used. The agent could not read everything about the service.'}</small>`;
     if (!Array.isArray(h?.certificatesElsewhere) || elsewhereOf(h)) return '';
-    const choice = elsewhereOf(h, fp);
-    if (choice) return html`<div>${handledBy(choice)} ${watchSwitch(h) && watchAgain(h, fp, name)}</div>`;
-    return watchSwitch(h) && html`<div>${button(html`Handled elsewhere…${name && html`<span class="visually-hidden"> for ${name}</span>`}`,
-      { action: 'host-certificate-elsewhere', data: { id: h.id, host: h.hostname, fingerprint: fp, name: name || '' }, tone: 'link' })}</div>`;
+    const choice = elsewhereOf(h, 'certificate', String(fp).toLowerCase());
+    if (choice?.hostId) return html`<div>${handledBy(choice)} ${watchSwitch(h) && watchAgain(h, 'certificate', choice.value, name)}</div>`;
+    const wider = choice || keys.map((key) => elsewhereOf(h, 'service', key)).find(Boolean) || issuer && elsewhereOf(h, 'issuer', issuer);
+    if (wider) return html`<div>${handledBy(wider)} <a href="#settings/policy">See what is quiet</a></div>`;
+    return watchSwitch(h) && html`<div>${V.hostCertificates.elsewhereButton(h, fp, name, 'link')}</div>`;
   }
   /** The choice for the whole host, above its certificates. */
   function hostWatch(h) {
     if (!Array.isArray(h?.certificatesElsewhere)) return '';
     const choice = elsewhereOf(h);
-    return choice ? html`<p class="notice" id="host-certificate-watch">No warnings about certificates that VERNIMP does not manage on this computer. ${handledBy(choice, 'Turned off.')} ${watchSwitch(h) && watchAgain(h, '')}</p>`
+    return choice ? html`<p class="notice" id="host-certificate-watch">No warnings about certificates that VERNIMP does not manage on this computer. ${handledBy(choice, 'Turned off.')} ${watchSwitch(h) && watchAgain(h, 'computer', '')}</p>`
       : html`<p id="host-certificate-watch">VERNIMP warns before a certificate expires that a service here uses and VERNIMP does not manage. ${watchSwitch(h) && button('Turn off for this computer…',
         { action: 'host-certificate-elsewhere', data: { id: h.id, host: h.hostname, fingerprint: '', name: '' }, tone: 'link' })}</p>`;
   }
-  V.actions.register('host-certificate-elsewhere', (el) => {
-    const { id, host, fingerprint, name } = el.dataset;
-    const root = openModal(html`<h2 class="break" id="modal-title">${fingerprint ? 'Handled elsewhere?' : `Turn off warnings for ${host}?`}</h2>
-      ${fingerprint ? html`<p>VERNIMP stops warning about ${name ? html`<strong class="break">${name}</strong>` : 'this certificate'} on ${host}. Its replacement is a new certificate, so VERNIMP warns about that one again.</p>`
-        : html`<p>VERNIMP stops warning about every certificate on ${host} that it does not manage, new ones included. Certificates that VERNIMP manages keep their warnings.</p>`}
-      <p>Your name and the date are shown on the computer.</p><div id="elsewhere-form"></div>`);
-    V.forms.mount($('#elsewhere-form', root), { id: 'host-elsewhere', labelledBy: 'modal-title', submit: fingerprint ? 'Stop warning' : 'Turn off warnings', onCancel: closeModal, fields: [],
-      onSubmit: () => api.call('setHostCertificatesElsewhere', { params: { id }, body: { fingerprint, elsewhere: true } }),
-      onSuccess() { closeModal(); toast(fingerprint ? 'No more warnings about this certificate.' : `Warnings turned off for ${host}.`); return V.app.reload(); } });
+  const setElsewhere = (body) => api.call('setCertificatesElsewhere', { body });
+
+  V.actions.register('host-certificate-elsewhere', async (el) => {
+    const { many, choiceWords } = V.hostCertificates;
+    const { id, host, fingerprint } = el.dataset;
+    const done = (text) => { closeModal(); toast(text); return V.app.reload(); };
+    if (!fingerprint) {
+      const root = openModal(html`<h2 class="break" id="modal-title">Turn off warnings for ${host}?</h2>
+        <p>VERNIMP stops warning about every certificate on ${host} that it does not manage, new ones included. Certificates that VERNIMP manages keep their warnings.</p><div id="elsewhere-form"></div>`);
+      return V.forms.mount($('#elsewhere-form', root), { id: 'host-elsewhere', labelledBy: 'modal-title', submit: 'Turn off warnings', onCancel: closeModal, fields: [],
+        onSubmit: () => setElsewhere({ hostId: id, covers: 'computer', value: '', elsewhere: true }), onSuccess: () => done(`Warnings turned off for ${host}.`) });
+    }
+    const { options } = await api.call('hostCertificateElsewhereOptions', { params: { id }, query: { fingerprint } });
+    if (!options.length) { toast('There is nothing to turn off. VERNIMP does not warn about this certificate.'); return V.app.reload(); }
+    const chosen = (v) => ({ o: options[Number(v.what)], everywhere: v.where === 'all' });
+    // What changes, before anything is saved.
+    const names = (list) => new Intl.ListFormat('en-GB').format(list);
+    const effect = (v) => {
+      const { o, everywhere } = chosen(v), { ends, services = [] } = everywhere ? o.everywhere : o.here, remains = o.remains || [], where = everywhere ? 'on all computers' : `on ${host}`;
+      return [ends ? `${ends === 1 ? 'One warning ends' : `${ends} warnings end`} ${where}.` : 'No open warning ends.',
+        remains.length > 0 && `${names(remains)} on ${host} ${remains.length === 1 ? 'uses' : 'use'} the same certificate and still ${remains.length === 1 ? 'warns' : 'warn'} about it.`,
+        services.length > 0 && `Quiet ${where}: ${names(services)}.`,
+        o.covers === 'certificate' ? 'Its replacement is another certificate, so VERNIMP warns about that one again.' : 'Later ones are quiet too, also when nobody renews them.'].filter(Boolean).join(' ');
+    };
+    const root = openModal(html`<h2 id="modal-title">Handled elsewhere</h2>
+      <p>Choose what somebody else renews. VERNIMP stops warning about it.</p><div id="elsewhere-form"></div>`);
+    // The first choice about a service that ends the warning here, otherwise only this certificate.
+    const ending = options.findIndex((o) => o.covers === 'service' && !o.remains?.length);
+    const first = { what: String(ending < 0 ? options.length - 1 : ending), where: 'here' };
+    V.forms.mount($('#elsewhere-form', root), { id: 'host-elsewhere', labelledBy: 'modal-title', submit: 'Stop warning', onCancel: closeModal,
+      fields: [
+        { name: 'what', label: 'Certificates', type: 'radio', required: true, flag: false, value: first.what, options: options.map((o, i) => ({ value: String(i), label: choiceWords(o) })) },
+        { name: 'where', label: 'Computers', type: 'radio', required: true, flag: false, value: first.where, options: [{ value: 'here', label: `Only ${host}` }, { value: 'all', label: 'All computers' }] },
+        { name: 'effect', label: 'What changes', type: 'display', flag: false, value: effect(first) },
+      ],
+      onChange: (v) => ui.put(root.querySelector('#host-elsewhere-effect'), effect(v)),
+      onSubmit: (v) => { const { o, everywhere } = chosen(v); return setElsewhere({ ...(!everywhere && { hostId: id }), covers: o.covers, value: o.value, elsewhere: true }); },
+      onSuccess: () => done('Warnings stopped. Settings, Renewal policy lists what is quiet.') });
   });
   V.actions.register('host-certificate-watch', async (el) => {
-    const { id, fingerprint } = el.dataset;
-    await api.call('setHostCertificatesElsewhere', { params: { id }, body: { fingerprint, elsewhere: false } });
+    const { id, covers, value } = el.dataset;
+    await setElsewhere({ ...(id && { hostId: id }), covers, value, elsewhere: false });
     toast('VERNIMP warns again.');
     return V.app.reload();
   });
@@ -107,10 +149,10 @@
       const setup = (u) => V.model.CATALOGUE_KINDS.includes(s.service) && u.fingerprint && serviceActions(h, { ...u, provider: s.service }, services);
       if (!s.uses?.length) return [{ at: Infinity, cells: [service, html`<span class="muted">No location reported</span>`, html`<span class="muted">Unknown</span>`, html`<span class="muted">Not reported</span>`, renewal] }];
       return s.uses.map((u) => {
-        const expiry = u.not_after ? ui.expiryState(u.not_after) : null;
+        const replaced = u.place === REPLACED && NOT_USED;
         return { at: Date.parse(u.not_after) || Infinity, cells: [service, html`<span class="break">${String(u.place).replace(/(:\d+):$/, '$1')}</span>`,
           u.fingerprint ? ui.leafIdentity(u.fingerprint, [], null, h) : catalogueNotes[u.note] || 'No certificate identified',
-          u.not_after ? html`${when(u.not_after)}${expiry.tone !== 'success' && html` ${chip(expiry.tone, expiry.label)}`}` : html`<span class="muted">Not reported</span>`, html`${setup(u) ? html`<p>${renewal}</p>${setup(u)}` : renewal}${u.fingerprint && !installed.some((c) => sameFingerprint(c.fingerprint, u.fingerprint)) && certificateWatch(h, u.fingerprint, catalogueLabel(s.service))}`] };
+          u.not_after ? html`${when(u.not_after)}${!replaced && expiryNote(h, u.fingerprint, u.not_after)}` : html`<span class="muted">Not reported</span>`, html`${replaced ? replaced : setup(u) ? html`<p>${renewal}</p>${setup(u)}` : renewal}${u.fingerprint && !replaced && !installed.some((c) => sameFingerprint(c.fingerprint, u.fingerprint)) && certificateWatch(h, u.fingerprint, catalogueLabel(s.service), [s.service])}`] };
       });
     }).sort((a, b) => a.at - b.at);
     return html`<h3>Other services with certificates</h3>
@@ -148,7 +190,7 @@
     const state = p.locked ? 'Paused' : effective === 'host' ? 'Tray suggestions allowed' : labels.admin;
     return html`<details class="destination" id="host-request-policy">
       <summary>Certificate requests · ${state}</summary>
-      ${p.groupId && html`<p>Windows host group · <strong>${p.groupName}</strong>. ${p.choice === 'inherit' ? 'This computer follows the group.' : 'The setting of this computer takes precedence.'}</p>`}
+      ${p.groupId && html`<p>Windows computer group · <strong>${p.groupName}</strong>. ${p.choice === 'inherit' ? 'This computer follows the group.' : 'The setting of this computer takes precedence.'}</p>`}
       <p>Use the current Windows service and tray for suggestions. Scheduled tasks cannot offer this choice. If a service is missing, choose Inspect now. A console administrator still reviews each request and authorizes delivery separately.</p>
       ${p.locked ? html`<p>Certificate requests are off. Saved setting · ${labels[p.choice]}</p>`
         : html`<fieldset><legend>Destination for new requests on ${h.hostname}</legend>
@@ -157,7 +199,7 @@
           </label>`)}
           ${button('Review setting…', { action: 'host-destination-policy', data: { id: h.id } })}
         </fieldset>`}
-      <p><a href="#settings/users">Manage Windows host groups and system settings</a></p>
+      <p><a href="#settings/users">Manage Windows computer groups and system settings</a></p>
     </details>`;
   }
 
@@ -726,145 +768,294 @@
       next: 'Check that the computer and its agent run and reach the agent address of this server. Deliveries then go on by themselves.' };
     return h.state === 'active' && returned ? { says: returned.cause.summary, next: html`If somebody switched this computer on again, hide this notice on the <a href="#overview">Overview</a>.` } : null;
   }
+  // ---- installing an agent --------------------------------------------------------------------
+  /** What the server offers for new computers, from its list of computers. */
+  const setupData = (s) => ({
+    hosts: (s.hosts || []).map((h) => ({ ...h, adoptionDisabled: s.adoptionDisabled, unassignedAdoptionDisabled: s.unassignedAdoptionDisabled })),
+    packages: s.agent_packages || [], linuxSetup: s.agent_linux_setup_sha256 || {}, setupFiles: s.agent_windows_setup_file || {}, workerPort: s.worker_port, workerNames: s.worker_names, rootSha256: s.agent_root_sha256,
+    adoptionDisabled: s.adoptionDisabled, unassignedAdoptionDisabled: s.unassignedAdoptionDisabled,
+  });
   const platforms = { 'windows-amd64': 'Windows x64', 'linux-amd64': 'Linux x64', 'linux-arm64': 'Linux ARM64' };
+  const FILE = { root: 'agentRoot', exe: 'agentInstaller', setup: 'agentSetup', configured: 'agentConfigured' };
   // In tenant mode a download names the tenant of the page in a header, which a plain link cannot.
   const packageLink = (label, platform, { format, workerName, className = '' } = {}) => V.app?.session?.activeTenantId
-    ? V.fileButton(format === 'root' ? 'agentRoot' : format === 'configured' ? 'agentConfigured' : format === 'exe' ? 'agentInstaller' : 'agentZip', label, { platform, workerName, primary: className.includes('primary') })
+    ? V.fileButton(FILE[format] || 'agentZip', label, { platform, workerName, primary: className.includes('primary') })
     : html`<a class="${className}" download href="/api/v1/agent-packages/${encodeURIComponent(platform)}${format && `?format=${format}`}${workerName && `&workerName=${encodeURIComponent(workerName)}`}">${label}</a>`;
   // The license asks for the source next to every download of the agent (AGPL-3.0, section 6).
   const packageSource = (list) => {
     const sources = [...new Map(list.filter((p) => /^https:\/\//.test(p.source || '')).map((p) => [p.source, p])).values()];
-    return html`<p class="muted agent-source">The agent is free software. ${sources.map((p) =>
+    return html`<p class="muted agent-source">Free software. ${sources.map((p) =>
       html`<a href="${p.source}" target="_blank" rel="noopener noreferrer">Source code of version ${p.version}</a> · `)}<a href="../legal/" target="_blank" rel="noopener">${sources.length ? 'License' : 'License and source'}</a></p>`;
   };
-  // The Windows wizard takes a code but does not require one. Without a code the host arrives as an
-  // adoption request; either way it gets nothing until an administrator reviews it here.
-  // Codes travel in files, never as arguments: process auditing and deployment tools can record command lines.
-  const codeFileWhy = 'Codes go in a protected file because the system and deployment tools can record command lines.';
-  function setupHelp({ packages = [], workerPort, workerNames = [], rootSha256 = '', adoptionDisabled = false } = {}) {
-    // The server can offer a host without a code to one tenant only.
-    const codeNeeded = V.ui.inTenant() ? ' A computer in a network that several tenants use, or that is assigned to none, needs a code.' : '';
-    const windowsCode = adoptionDisabled
-      ? html`Computers cannot ask to join without a code. Use a code for one computer or for many computers from <strong>Agents</strong>.`
-      : html`A code is optional in the wizard. Enter a code for one computer or for many computers from <strong>Agents</strong> if you have one. Without a code, the computer asks to join and waits here for you.${codeNeeded}`;
-    const port = Number(workerPort);
-    const linuxEnrollment = adoptionDisabled
-      ? html`Computers cannot ask to join without a code. Run <code>sudo vernimp-agent enroll</code> and enter a code at the hidden prompt.`
-      : html`Run <code>sudo vernimp-agent enroll --adopt</code> to ask without a code. If you have one, run <code>sudo vernimp-agent enroll</code> and enter it at the hidden prompt.${codeNeeded}`;
+  const commandLine = (line, tone = '') => html`<div class="host-command"><pre class="update-command">${line}</pre>${button('Copy', { action: 'copy-snippet', tone })}</div>`;
+  /** Where the agents of this page connect: the address in the browser if it is one of theirs. */
+  function agentAddress({ workerPort, workerNames }, wanted) {
     const ipv6 = (name) => /^[\da-f:]+$/.test(name) && name.includes(':');
     const names = (workerNames || []).filter((name) => typeof name === 'string' && (hostNameOK(name) || ipv6(name)));
-    const origin = (name) => `https://${ipv6(name) ? `[${name}]` : name}:${port}`;
-    const named = names.find((name) => name === location.hostname) || names[0];
-    const validPort = Number.isInteger(port) && port > 0 && port <= 65535;
-    const example = named && validPort ? origin(named) : `https://${named || 'worker.example.test'}:${validPort ? port : '<port>'}`;
-    const available = packages?.filter((p) => Object.hasOwn(platforms, p.platform)) || [];
-    const choices = available.length ? available : Object.keys(platforms).map((platform) => ({ platform }));
-    const configured = named && validPort && available.filter((p) => p.platform !== 'windows-amd64' || p.setup_sha256);
-    if (configured?.length) {
-      const downloads = (host) => configured.map((p) => packageLink(`${platforms[p.platform]} · ${p.version} (.zip)`, p.platform, { format: 'configured', workerName: host, className: 'button' }));
-      return html`<h3>1. Download a configured installer</h3>
-        <p>Ready for <strong class="break">${example}</strong>. Each ZIP includes the agent address and public root certificate. The one-use code stays separate.</p>
-        <div class="actions">${downloads(named)}</div>
-        ${packageSource(configured)}
-        ${names.length > 1 && html`<details><summary>Use another agent address</summary>${names.filter((n) => n !== named).map((n) =>
-          html`<p class="break">${origin(n)}</p><div class="actions">${downloads(n)}</div>`)}</details>`}
-        <h3>2. Connect this computer</h3>
-        <p>Extract the entire ZIP into a new administrator-only folder. Keep <code>vernimp-setup.json</code> next to the installer. Compare the agent address and root SHA-256 with a trusted administrator before continuing.</p>
-        ${rootSha256 && html`<p>Root SHA-256<br><code class="break">${rootSha256}</code></p>`}
-        ${configured.some((p) => p.platform === 'windows-amd64') && html`<p><strong>Windows</strong> · Run <code>VERNIMP-Setup.exe</code> as administrator. Check the detected DNS name. ${windowsCode}</p>`}
-        ${configured.some((p) => p.platform === 'windows-amd64') && html`<details class="destination">
-          <summary>Silent Windows installation</summary>
-          <p>Run as administrator with the setup JSON beside the installer. Replace HEX with the independently verified root SHA-256.</p>
-          <code class="break">VERNIMP-Setup.exe /S /ROOTSHA256=HEX${adoptionDisabled ? ' /CODEFILE="PATH"' : ''}</code>
-          <p>${adoptionDisabled ? 'Replace PATH with a protected local file that holds the code.' : html`To ask without a code, omit <code>/CODEFILE</code>. To use a code, add <code>/CODEFILE="PATH"</code> with a protected local file that holds the code.`} ${codeFileWhy} Remove the file after use. Reopen setup on the computer to compare its match code before you confirm it here.</p>
-          <p>${adoptionDisabled ? 'In the interactive wizard, enter the code when setup asks for it.' : 'In the interactive wizard, the code prompt is optional.'}</p>
-        </details>`}
-        ${configured.filter((p) => p.platform !== 'windows-amd64').map((p) => html`<details class="destination">
-          <summary>${platforms[p.platform]} installation</summary>
-          <p>On a systemd computer, make the binary executable. Add <code>--hostname server.example.test</code> if the local name is incomplete.</p>
-          <code class="break">sudo ./vernimp-agent-${p.platform} install --setup ./vernimp-setup.json</code>
-          <p>${linuxEnrollment} Check <code>sudo vernimp-agent status</code> after confirmation.</p>
-          <p>For silent installation, add <code>--silent --root-sha256 HEX</code> with the independently verified root fingerprint. ${adoptionDisabled ? html`Add <code>--code-file PATH</code> with a root-only file that holds the code.` : html`To ask without a code, omit <code>--code-file</code>. To use a code, add <code>--code-file PATH</code> with a root-only file that holds the code.`} ${codeFileWhy} Remove the file after setup.</p>
-          <p>${adoptionDisabled ? 'By hand, enter the code at the hidden prompt.' : 'By hand, a code is optional. Without one, use the command with <code>--adopt</code> above.'}</p>
-        </details>`)}
-        <details class="destination"><summary>Verify downloads or install manually</summary>
-          <p>Compare the executable with a trusted release record. SHA256SUMS in the ZIP detects damage only.</p>
-          ${available.map((p) => html`<p>${platforms[p.platform]} · SHA-256<br><code class="break">${p.setup_sha256 || p.binary_sha256}</code><br>
-            ${p.setup_sha256 && html`${packageLink('Download Windows installer (.exe)', 'windows-amd64', { format: 'exe' })} · `}
-            ${packageLink(`${platforms[p.platform]} support ZIP`, p.platform)}</p>`)}
-          ${packageSource(available)}
-          ${packageLink('Download the root certificate (.pem)', 'windows-amd64', { format: 'root' })}
-        </details>`;
+    const port = Number(workerPort), name = [wanted, location.hostname].find((n) => names.includes(n)) || names[0];
+    return { names, name, port, origin: name && Number.isInteger(port) && port > 0 && port <= 65535 ? `https://${ipv6(name) ? `[${name}]` : name}:${port}` : '' };
+  }
+  /** The name that the server gives the setup. Setup reads its server from it, unless the address was too long for a name. */
+  const setupFile = (data, at) => {
+    const file = data.setupFiles[at.name] || 'VERNIMP-Setup-Manual.exe';
+    return { file, named: file.startsWith('VERNIMP-Setup_') };
+  };
+  // The line trusts nothing it loads: this page names the digest of the script, and the script that of the program.
+  // Containers and small systems have no sudo, and often no curl.
+  const linuxLine = (origin, root, digest, more = '') => [
+    'r=; [ "$(id -u)" = 0 ] || r=sudo',
+    'if [ "$r" ] && ! command -v sudo >/dev/null; then echo "VERNIMP: This needs root, and this computer has no sudo. Sign in as root, for example with su -, and paste the line again." >&2; false',
+    `elif ! s=$(curl -fsSk ${origin}/worker/v1/setup/${root}); then echo "VERNIMP: The setup was not loaded. The line above has the reason. If curl is missing, install it. Nothing was installed." >&2; false`,
+    'elif ! command -v sha256sum >/dev/null; then echo "VERNIMP: sha256sum is missing. Install it, usually with the package coreutils. Nothing was installed." >&2; false',
+    `elif [ "$(printf %s "$s" | sha256sum)" = "${digest}  -" ]; then $r sh -c "$s" vernimp${more}`,
+    'else echo "VERNIMP: The setup did not match. Copy the line from VERNIMP again. Nothing was installed." >&2; false; fi',
+  ].join('; ');
+
+  /** Steps 1 and 2 of the dialog. */
+  function setupSteps({ data, platform, host, wanted }) {
+    const at = agentAddress(data, wanted), root = data.rootSha256;
+    if (!at.origin) return html`<p class="notice">${at.name ? 'Agents cannot connect yet: no port is set for them.' : 'The certificate of this server names no address that agents can use.'}
+      ${at.name ? ui.settingLink('#settings/server/listeners?setting=worker_listen', 'Turn it on', 'Ask a platform administrator to turn it on')
+        : ui.settingLink('#settings/server/console?setting=allowed_hosts', 'Review the allowed names', 'Ask a platform administrator to review the allowed names')}.</p>`;
+    const windows = platform === 'windows', packages = data.packages.filter((p) => p.platform.startsWith(platform + '-')), version = packages[0]?.version;
+    if (!packages.length) return html`<p class="notice">This server has no agent for ${windows ? 'Windows' : 'Linux'}. An installed release of VERNIMP brings it along.</p>`;
+    const code = data.adoptionDisabled && !host && html`<p>Setup asks for a code, because requests without one are off here.</p><div class="actions">${adminButton('Create a code…', 'add-host')}</div>`;
+    const compare = html`<dl class="definition"><div><dt>Address</dt><dd>${at.origin}</dd></div>
+      <div><dt>Root certificate SHA-256</dt><dd><code class="break">${root}</code></dd></div></dl>
+      <p class="muted">The comparison proves that the computer joins this server and no other.</p>`;
+    if (!windows) {
+      const digest = data.linuxSetup[at.name];
+      if (!digest) return html`<p class="notice">This server cannot offer a line for Linux now. Close this dialog and open it again.</p>`;
+      return html`<ol class="host-steps"><li><h3>Copy this line</h3>
+          ${commandLine(linuxLine(at.origin, root, digest, data.adoptionDisabled && !host ? ' --ask-code' : ''), 'primary')}
+          <p class="muted">Version ${version}. The line checks what it loads before it installs anything.</p>${packageSource(packages)}</li>
+        <li><h3>Run it on ${host?.hostname || 'the computer'}</h3>
+          <p>${host ? 'Paste it in a terminal, as root or as a user of sudo. It updates the agent. The key of the agent stays.' : 'Paste it in a terminal, as root or as a user of sudo. At the end it shows the match code of the computer.'}</p>${code}</li></ol>`;
     }
-    return html`<h3>1. Check the agent address</h3>
-      ${named && validPort ? html`<p><code class="break">${example}</code><br>Covered by the certificate for agents. Confirm the computer can reach it before setup.</p>
-        ${names.length > 1 && html`<details><summary>Other names on this certificate</summary>${names.filter((n) => n !== named).map((n) => html`<p><code class="break">${origin(n)}</code></p>`)}</details>`}`
-        : html`<p>Replace <code class="break">${example}</code> with the private HTTPS address from the server administrator. Its name must match the certificate for agents.</p>`}
-      ${!validPort && html`<p class="notice">No agent port was reported. ${V.ui.settingLink('#settings/server/listeners?setting=worker_listen', 'Turn on the agent listener', 'Ask a platform administrator to turn on the agent listener')} before creating a code.</p>`}
-      <h3>2. Prepare the computer</h3>
-      <p>Compare the SHA-256 of the root certificate through a separate trusted channel. Keep the PEM file for setup.</p>
-      <div class="actions">${packageLink('Download the root certificate (.pem)', 'windows-amd64', { format: 'root', className: 'button' })}</div>
-      ${rootSha256 && html`<p>Root SHA-256<br><code class="break">${rootSha256}</code></p>`}
-      ${!available.length && html`<p class="notice">This server has no installed agent packages. Check the installed release manifest and agent listener. A development checkout does not provide downloads.</p>`}
-      ${choices.map((p) => {
-        const windows = p.platform === 'windows-amd64';
-        const binary = windows ? 'vernimp-agent.exe' : 'vernimp-agent-' + p.platform;
-        if (windows && p.setup_sha256) return html`<div class="destination">
-          <h4>Windows x64 · ${p.version}</h4>
-          <div class="actions">${packageLink('Download Windows installer (.exe)', 'windows-amd64', { format: 'exe', className: 'button primary' })}</div>
-          ${packageSource([p])}
-          <ol class="spaced-list">
-            <li>On a new computer, verify the installer and run it as an administrator. Enter the agent address, choose the root PEM and confirm its SHA-256.</li>
-            <li>Check the proposed Windows DNS name. ${windowsCode}</li>
-            <li>Without a code, setup installs the service right away and can be closed. Compare the match code in <strong>Agents</strong> and confirm the computer. With a code, compare the public key, confirm the computer and return to the wizard to install the service. Computers start in Inspect only.</li>
-          </ol>
-          <details><summary>Verify the download and review requirements</summary>
-            <p>Installer SHA-256<br><code class="break">${p.setup_sha256}</code></p>
-            <p>Compare with the release build record. Windows PowerShell 5.1 and .NET Framework 4.8 are required. Script execution policy still applies. Update a computer that has an agent on its page, under Agent updates.</p>
-            ${packageLink('Download support ZIP', 'windows-amd64')}
-          </details></div>`;
-        return html`<details class="destination" name="agent-platform">
-          <summary>${platforms[p.platform]}${p.version ? ' · ' + p.version : ''} — ${p.version ? 'Download and install' : 'Installation steps'}</summary>
-          ${p.version && html`<div class="actions">${packageLink(`Download ${platforms[p.platform]} ZIP`, p.platform, { className: 'button' })}</div>
-            ${packageSource([p])}
-            <p>${binary} · SHA-256<br><code class="break">${p.binary_sha256}</code></p>
-            <p>After extracting, compare the SHA-256 of ${binary} with the value above${windows ? html`: <code>Get-FileHash .\\${binary}</code>` : html`: <code>sha256sum ${binary}</code>`}. SHA256SUMS in the ZIP detects damage but cannot prove who published it.</p>`}
-          ${windows ? html`<ol class="spaced-list">
-            <li>Use a new computer and elevated Windows PowerShell 5.1. Save the root PEM beside the extracted files. If your policy permits, use Properties → Unblock on the verified ZIP before extraction. Extract into a folder writable only by Administrators and SYSTEM. Keep the system execution policy in place.</li>
-            <li>Use <strong>Code for one computer</strong> to create a code. From that folder, substitute the agent address and independently verified root fingerprint.<p><code class="break">.\\Setup-Agent.ps1 -ServerUrl '${example}' -UseWindowsDnsName -RootFingerprint '&lt;verified SHA-256&gt;'</code></p>
-              Compare the displayed DNS name and suffix before entering the code at the hidden prompt. For an explicit name, replace <code>-UseWindowsDnsName</code> with <code>-HostName 'server.example.test'</code>.</li>
-            <li>Confirm the pending computer as described below. Once active, run <code>.\\vernimp-agent.exe install</code> from the same folder to switch to the Windows service. Check <code>.\\vernimp-agent.exe status</code>.</li>
-          </ol>` : html`<ol class="spaced-list">
-            <li>On a systemd computer, extract into a root-owned folder and save the root PEM there. Make the binary executable. Replace both example names, then install from that folder.<p><code class="break">sudo ./${binary} install --server ${example} --hostname server.example.test --root ./vernimp-agent-root.pem</code></p></li>
-            <li>${linuxEnrollment}</li>
-            <li>Confirm the pending computer as described below. Check <code>sudo vernimp-agent status</code>. Run <code>sudo vernimp-agent services</code> to list the services that use a certificate. Approve directories and service units locally before allowing delivery.</li>
-          </ol>`}
-        </details>`;
-      })}`;
+    if (!packages[0].setup_sha256) return html`<ol class="host-steps"><li><h3>Download two files</h3><div class="actions">${packageLink('Download the agent (.zip)', 'windows-amd64', { className: 'button primary' })}
+          ${packageLink('Download the root certificate (.pem)', 'windows-amd64', { format: 'root', className: 'button' })}</div>
+          <p class="muted">Version ${version}. This build of VERNIMP has no setup program for Windows.</p>${packageSource(packages)}</li>
+        <li><h3>Run this on the computer</h3><p>Extract the files into one folder that only administrators can change. Start Windows PowerShell as an administrator there. It asks for a code.</p><div class="actions">${adminButton('Create a code…', 'add-host')}</div>
+          ${commandLine(`.\\Setup-Agent.ps1 -ServerUrl '${at.origin}' -UseWindowsDnsName -RootFingerprint '${root}'`)}</li></ol>`;
+    const { file, named } = setupFile(data, at);
+    const values = named ? compare : html`<p>Address:</p>${commandLine(at.origin)}<p>Root certificate SHA-256:</p>${commandLine(root)}
+      <p class="muted">The SHA-256 proves that the computer joins this server and no other.</p>`;
+    return html`<ol class="host-steps"><li><h3>Download the setup</h3>
+        <div class="actions">${packageLink('Download for Windows', 'windows-amd64', { format: 'setup', workerName: at.name, className: 'button primary' })}</div>
+        <p class="muted">Version ${version}. ${named ? 'Keep the name of the file. It tells setup which server to ask:' : 'The address of this server is too long for the name of a file. Setup asks for it. The file is called'} <code class="break">${file}</code></p>${packageSource(packages)}</li>
+      <li><h3>Open it on ${host?.hostname || 'the computer'}</h3>
+        <p>${!named ? html`Windows asks for an administrator. Setup asks for these two values.${host ? ' It updates the agent. The key of the agent stays.' : data.adoptionDisabled ? '' : html` Then choose <strong>Ask to join</strong>.`}`
+          : host ? 'Windows asks for an administrator. Compare these values with what setup shows. It updates the agent. The key of the agent stays.'
+          : html`Windows asks for an administrator. Compare these values with what setup shows${data.adoptionDisabled ? '.' : html`, then choose <strong>Ask to join</strong>.`}`}</p>${values}${code}</li></ol>`;
   }
 
-  const confirmHost = html`<h3>3. Confirm the computer</h3><p>In <strong>Agents</strong>, choose <strong>Compare and confirm…</strong>. Compare its name, source IP and match code (with a code: the public key fingerprint) with what its own screen shows. Confirm only a match. A pending computer gets no work and no keys until then. Wait for <strong>Active</strong> and a recent contact, then choose <strong>Inspect now</strong>. New computers start in Inspect only.</p>`;
+  /** What to look at when a computer does not appear, with the real address and port. */
+  function setupTrouble({ data, platform, host, wanted, coded }) {
+    const { origin, name, port } = agentAddress(data, wanted), windows = platform === 'windows';
+    const program = windows && data.packages.find((p) => p.platform === 'windows-amd64' && p.setup_sha256);
+    if (!origin) return '';
+    return html`<ul class="setup-trouble">
+      <li>The computer must reach <strong class="break">${name}</strong> on TCP port ${port}. A firewall between them must allow it. Test it there:
+        ${commandLine(windows ? `Test-NetConnection ${name} -Port ${port}` : `curl -sk -o /dev/null -w '%{http_code}\\n' ${origin}/`)}
+        <p>${windows ? html`<strong>TcpTestSucceeded</strong> must be True. If the name is not found, correct it in DNS.` : 'Every number other than 000 is good. If it is 000, check the name in DNS and the firewall.'}</p></li>
+      ${windows && html`<li>If Windows warns about an unknown publisher: the setup has no publisher signature. Choose <strong>More info</strong> and <strong>Run anyway</strong> for a file that you downloaded here.</li>`}
+      ${program && html`<li>If Windows says <strong>Access is denied</strong> or that an administrator blocked it: Microsoft Defender can be the reason. Two of its rules block programs that are not signed and not widely known. If it was one of them, the administrator of Defender can allow these two files:
+        <dl class="definition"><div><dt>SHA-256 of the setup</dt><dd><code class="break">${program.setup_sha256}</code></dd></div>
+          <div><dt>SHA-256 of vernimp-agent.exe</dt><dd><code class="break">${program.binary_sha256}</code></dd></div></dl>
+        <p>Or exclude the setup and <code class="break">C:\\Program Files\\VERNIMP Agent\\vernimp-agent.exe</code> from two rules. The agent guide names the rules and all paths under <strong>Microsoft Defender blocks the setup or the agent</strong>.</p></li>`}
+      ${!host && html`${!coded && !data.adoptionDisabled && data.unassignedAdoptionDisabled && html`<li>Computers in a network that VERNIMP does not know need a code. ${ui.settingLink('#settings/server/agents', 'Change this', '')}</li>`}
+        ${!coded && !data.adoptionDisabled && ui.inTenant() && html`<li>A computer in a network that several tenants use, or that belongs to none, needs a code. ${adminButton('Create a code…', 'add-host')}</li>`}
+        <li>A computer that already has an agent for this server is updated. It sends no new request. If its agent trusts another root certificate, setup changes nothing and says what to do.</li>`}
+    </ul>`;
+  }
 
-  const installerData = () => {
-    const data = V.current.data;
-    const source = data?.values?.hosts;
-    return source ? { packages: source.agent_packages, workerPort: source.worker_port, workerNames: source.worker_names, rootSha256: source.agent_root_sha256, adoptionDisabled: source.adoptionDisabled } : data || {};
-  };
+  /** The two folds below the steps: the same setup for many computers, and everything else. */
+  function setupMore({ data, platform, host, wanted }) {
+    const at = agentAddress(data, wanted), root = data.rootSha256, windows = platform === 'windows';
+    const packages = data.packages.filter((p) => p.platform.startsWith(platform + '-'));
+    const ready = at.origin && (windows ? packages[0]?.setup_sha256 : packages.length && data.linuxSetup[at.name]);
+    const codes = html`${adminButton('Code for one computer…', 'add-host')}${adminButton('Code for many computers…', 'new-enrollment-code')}`;
+    if (host) return '';
+    const setup = setupFile(data, at), codeFile = windows ? 'C:\\VernimpDeploy\\enrollment.txt' : '/run/vernimp/enrollment';
+    return html`${ready && html`<details class="destination"><summary>Many computers</summary>
+        <p>${windows ? 'Distribute the same file with Intune, Configuration Manager, a startup script or Ansible. Run this line as an administrator:' : 'Run this line as root, for example with Ansible:'}</p>
+        ${commandLine(windows ? `${setup.file} /S${setup.named ? '' : ` /SERVER=${at.origin}`} /ROOTSHA256=${root}${data.adoptionDisabled ? ` /CODEFILE="${codeFile}"` : ''}`
+          : linuxLine(at.origin, root, data.linuxSetup[at.name], data.adoptionDisabled ? ` --code-file ${codeFile}` : ''))}
+        ${data.adoptionDisabled && html`<p>Put a code for many computers in <code>${codeFile}</code> first, readable only for administrators, and delete the file afterwards. Command lines are often recorded, so a code never belongs in the line.</p>
+          <div class="actions">${adminButton('Code for many computers…', 'new-enrollment-code')}</div>`}
+        <p>Every computer appears under Agents and waits until you confirm it. ${windows ? 'Open setup again on a computer to see its match code.' : html`The output of the line has the match code. <code>vernimp-agent enroll --adopt</code>, run as root, shows it again.`}
+          ${windows ? '' : 'The line belongs to this version of VERNIMP. Copy it again after an update.'}</p></details>`}
+      <details class="destination"><summary>Other ways</summary>
+        ${at.origin && at.names.length > 1 && html`<div class="field"><label for="setup-address">Address that the agent uses</label><select id="setup-address">${at.names.map((n) => html`<option value="${n}" ${n === at.name && html`selected`}>${n}</option>`)}</select></div>`}
+        ${ui.settingOpen('address') && html`<p>${ui.settingLink('#settings/address', 'Change the address that agents connect to', '')}</p>`}
+        <p>With a code, a computer can join from a network that needs one. You confirm it all the same.</p><div class="actions">${codes}</div>
+        ${at.origin && packages.length > 0 && html`<p>Compare these files with the release record of VERNIMP.</p>
+        <dl class="definition">${packages.map((p) => html`<div><dt>${platforms[p.platform] || p.platform}</dt><dd>
+          ${p.setup_sha256 && html`${packageLink('Setup program (.exe)', p.platform, { format: 'exe' })}<small>SHA-256 <code class="break">${p.setup_sha256}</code></small>`}
+          ${!windows && html`${packageLink('Agent with the settings of this server (.zip)', p.platform, { format: 'configured', workerName: at.name })}<br>`}
+          ${packageLink('Agent and scripts (.zip)', p.platform)}<small>SHA-256 of the agent <code class="break">${p.binary_sha256}</code></small></dd></div>`)}
+          <div><dt>Root certificate</dt><dd>${packageLink('Certificate file (.pem)', packages[0].platform, { format: 'root' })}<small>SHA-256 <code class="break">${root}</code></small></dd></div></dl>`}</details>`;
+  }
 
-  V.actions.register('agent-downloads', async () => {
-    const { token } = V.current;
-    let data = installerData();
-    if (V.current.data?.host) {
+  /** One main button at a time: the download, until a computer is there to be confirmed. */
+  const mainButton = (root, download) => root.querySelectorAll('#setup-steps :is(.primary, .was-primary)').forEach((b) => {
+    b.classList.toggle('primary', download);
+    b.classList.toggle('was-primary', !download);
+  });
+  const POLL = 3000, PATIENCE = 3 * 60 * 1000, LISTED = 5;
+  /**
+   * The last step: waits for the computer and asks for the comparison where the person already is. `view.expects` is a
+   * computer that is confirmed or updated: then it waits for its next contact.
+   */
+  function followSetup(root, view) {
+    const slot = (name) => $(`#setup-${name}`, root), status = slot('status');
+    const opened = ui.clock.now(), modal = root.closest('dialog');
+    // All dialogs share one element. After every wait, this one can be closed or be another one.
+    const mine = () => status.isConnected && modal.open && !V.app.expired;
+    const dialog = { view, hosts: [] };
+    V.actions.scope($('#setup-dialog', root), dialog);
+    const again = (h) => () => openSetup({ ...view, expects: { id: h.id, hostname: h.hostname, since: Date.parse(h.last_seen || 0) || 0 } });
+    const waits = view.host ? html`Waiting until the agent on ${view.host.hostname} reports.` : view.expects ? html`${view.expects.hostname} is confirmed. Waiting for its first contact.` : 'Waiting for the computer. It appears here by itself.';
+    let known, chosen, listed = '', said = '', helped = false, advised = '', shown = view.expects && '';
+    const say = (words, busy) => {
+      const markup = html`${busy && html`<span class="spinner" aria-hidden="true"></span>`}<span>${words}</span>`;
+      if (markup.text !== said) { said = markup.text; put(status, markup); }
+    };
+    const choose = (h, note = '') => {
+      chosen = h;
+      mainButton(root, !h);
+      if (slot('help')) slot('help').hidden = !!h;
+      if (!h) return put(slot('compare'), note);
+      if (!adoption(h)) {
+        put(slot('compare'), html`<p>It used a code. Compare its key fingerprint before you confirm it.</p><div class="actions"><button type="button" class="primary" id="setup-review">Compare and confirm…</button></div>`);
+        $('#setup-review', root).onclick = () => reviewDialog(h, 'confirm', again(h));
+      } else if (adoptionBlocked(h)) {
+        put(slot('compare'), html`<p>It needs a code, because requests ${h.adoptionDisabled ? 'without one' : 'from an unknown network'} are off.</p><div class="actions">${adminButton('Reject…', 'reject-host', h.id)}</div>`);
+      } else {
+        put(slot('compare'), adoptForm(h));
+        bindAdopt(root, h, again(h));
+      }
+      slot('compare').scrollIntoView({ block: 'nearest' });
+    };
+    const showOthers = (hosts) => {
+      const markup = hosts.length ? html`<p>${chosen ? 'Also waiting' : 'Already waiting'}</p><ul class="work-rows">${hosts.slice(0, LISTED).map((h) => V.parts.workRow({ level: 'amber', title: h.hostname, text: h.address,
+        action: html`<button type="button" data-waits="${h.id}">Compare<span class="visually-hidden"> ${h.hostname}</span></button>` }))}</ul>
+        ${hosts.length > LISTED && html`<p><a href="#systems?show=agents">${hosts.length - LISTED} more under Agents</a></p>`}` : '';
+      if (String(markup.text ?? markup) === listed) return;
+      listed = String(markup.text ?? markup);
+      put(slot('others'), markup);
+    };
+    const wait = (words) => {
+      const late = ui.clock.now() - opened > PATIENCE;
+      say(late ? html`${words} Nothing has arrived yet.${slot('help') && ' Check the points below.'}` : words, true);
+      if (late && !helped && slot('help')) { helped = true; slot('help').open = true; }
+    };
+    const expected = (hosts) => {
+      const h = hosts.find((x) => x.id === view.expects.id), name = view.expects.hostname;
+      if (!h || h.state === 'revoked') { say(html`${name} was removed or rejected.`); return ended(); }
+      const stop = h.trouble && attention(h);
+      if (stop?.does === 'resume') {
+        say(html`<strong>${name}</strong> reported, and a person has to decide.`);
+        put(slot('compare'), html`<p>${stop.says} ${stop.next}</p><div class="actions">${linkButton('Open the computer', '#systems/' + encodeURIComponent(h.id), 'primary')}</div>`);
+        return ended();
+      }
+      // With a wrong clock it is confirmed and cannot go on. Only somebody at the computer can correct that.
+      const advice = h.state === 'active' && h.clock_offset_seconds && stop ? html`<p class="notice">${stop.says} ${stop.next}</p>` : '';
+      if (String(advice.text ?? advice) !== advised) { advised = String(advice.text ?? advice); put(slot('compare'), advice); }
+      if (advice) { say(html`${name} is ${view.host ? 'known' : 'confirmed'}, but its clock is wrong. This dialog goes on when the time is right.`, true); return false; }
+      if (h.state !== 'active' || h.trouble && h.trouble !== 'silent' || !(Date.parse(h.last_seen || 0) > view.expects.since)) { wait(waits); return false; }
+      say(html`${V.parts.state('green', `${name} is connected`)}`);
+      put(slot('compare'), html`<p>${h.mode === 'deliver' ? 'It gets its certificates again.' : 'It only inspects until you allow delivery on its page.'}</p>
+        <div class="actions">${linkButton('Open the computer', '#systems/' + encodeURIComponent(h.id), 'primary')}${button('Install another agent…', { action: 'agent-downloads' })}</div>`);
+      return ended();
+    };
+    const seen = (hosts) => {
+      dialog.hosts = hosts;
+      // The list behind the dialog follows it, first after a computer was confirmed here.
+      const states = JSON.stringify(hosts.map((h) => [h.id, h.state, h.trouble, h.last_seen && true]));
+      if (shown !== undefined && shown !== states) V.app.reload({ behind: true });
+      shown = states;
+      if (view.expects) return expected(hosts);
+      const waiting = hosts.filter((h) => h.state === 'pending').sort((a, b) => String(b.created).localeCompare(String(a.created)));
+      const fresh = known && waiting.find((h) => !known.has(h.id));
+      known = new Set([...(known || []), ...waiting.map((h) => h.id)]);
+      if (chosen && !waiting.some((h) => h.id === chosen.id && h.fingerprint === chosen.fingerprint)) choose(null, html`<p>${chosen.hostname} no longer waits. Somebody confirmed or rejected it, or it asked again.</p>`);
+      if (!chosen && fresh) choose(fresh);
+      showOthers(waiting.filter((h) => h.id !== chosen?.id));
+      if (chosen) say(html`<strong>${chosen.hostname}</strong> asks to join.`);
+      else wait(waits);
+      return false;
+    };
+    const ended = () => { mainButton(root, false); if (slot('help')) slot('help').hidden = true; return true; };
+    slot('others').onclick = (event) => {
+      const h = dialog.hosts.find((x) => x.id === event.target.closest('[data-waits]')?.dataset.waits);
+      if (!h) return;
+      choose(h);
+      seen(dialog.hosts);
+      ($('#adopt-matched', root) || $('#setup-compare button', root))?.focus();
+    };
+    const poll = async () => {
+      if (!mine()) return;
       try {
-        const source = await api.call('hosts');
-        data = { packages: source.agent_packages, workerPort: source.worker_port, workerNames: source.worker_names, rootSha256: source.agent_root_sha256, adoptionDisabled: source.adoptionDisabled };
-      } catch (error) { return toast(error.message); }
-      if (V.current.token !== token) return;
+        const answer = await api.call('hosts');
+        if (!mine() || seen(setupData(answer).hosts)) return;
+      } catch (error) {
+        if (error.status === 401 || !mine()) return;
+        say('The server does not answer. This dialog keeps trying.', true);
+      }
+      setTimeout(poll, POLL);
+    };
+    say(waits, true);
+    poll();
+    // The page behind the dialog may not have followed. The event of the dialog before can still arrive here.
+    const closed = () => { if (!modal.open) { modal.removeEventListener('close', closed); V.app.reload(); } };
+    modal.addEventListener('close', closed);
+  }
+
+  const setupHelp = (trouble) => trouble && html`<details class="destination" id="setup-help"><summary>Nothing arrives?</summary>${trouble}</details>`;
+  const setupWait = html`<div id="setup-status" class="setup-status" role="status"></div><div id="setup-compare"></div><div id="setup-others"></div>`;
+  /** `host` is a computer whose agent is updated with the same setup. */
+  function openSetup(view) {
+    const { host, expects } = view;
+    if (expects && !host) {
+      const root = openModal(html`<div id="setup-dialog"><h2 id="modal-title" tabindex="-1">Install an agent</h2>${setupWait}${setupHelp(setupTrouble(view))}</div>`);
+      $('#modal-title', root).focus();
+      return followSetup(root, view);
     }
-    openModal(html`<h2 id="modal-title">Download an agent</h2>
-      <p>Choose your platform. Every new computer waits for your confirmation before it can receive work.</p>
-      ${setupHelp(data)}${confirmHost}
-      <div class="dialog-footer">${adminButton('Code for one computer…', 'add-host', '', 'primary')}</div>`);
+    const root = openModal(html`<div id="setup-dialog"><h2 id="modal-title">Install an agent${host && html` on ${host.hostname}`}</h2>
+      ${!host && html`<div class="table-scope"><div class="segmented" role="group" aria-label="Operating system of the computer">${[['windows', 'Windows'], ['linux', 'Linux']].map(([key, name]) =>
+        html`<button type="button" data-setup-platform="${key}">${name}</button>`)}</div></div>`}
+      <div id="setup-steps"></div><ol class="host-steps" id="setup-last" start="3"><li><h3>${host ? 'Wait for its contact' : 'Confirm the computer'}</h3>${setupWait}
+        ${setupHelp(html`<div id="setup-trouble"></div>`)}</li></ol><div id="setup-more"></div></div>`);
+    const draw = () => {
+      put($('#setup-steps', root), setupSteps(view));
+      put($('#setup-trouble', root), setupTrouble(view));
+      put($('#setup-more', root), setupMore(view));
+      $('#setup-last', root).hidden = !agentAddress(view.data, view.wanted).origin;
+      for (const b of root.querySelectorAll('[data-setup-platform]')) {
+        b.setAttribute('aria-pressed', String(b.dataset.setupPlatform === view.platform));
+        b.onclick = () => { view.platform = b.dataset.setupPlatform; draw(); };
+      }
+      mainButton(root, !$('#adopt-confirm, #setup-review', root));
+      const address = $('#setup-address', root);
+      if (address) address.onchange = () => { view.wanted = address.value; draw(); $('#setup-address', root).closest('details').open = true; $('#setup-address', root).focus(); };
+    };
+    draw();
+    followSetup(root, view);
+  }
+
+  V.actions.register('agent-downloads', async (el) => {
+    if (!may('manage') || api.isSample()) return;
+    const { token } = V.current;
+    const page = V.current.data, modal = $('#modal'), before = modal.open && $('#modal-body').firstElementChild;
+    const moved = () => V.current.token !== token || (modal.open && $('#modal-body').firstElementChild) !== before;
+    let data = page?.packages ? page : page?.values?.hosts && setupData(page.values.hosts);
+    if (!data) {
+      try { data = setupData(await api.call('hosts')); } catch (error) { return moved() || toast(error.message); }
+      if (moved()) return;
+    }
+    const host = el?.dataset?.id && getHost(el.dataset.id);
+    openSetup({ data, platform: host?.linux ? 'linux' : 'windows', ...(host && { host, expects: { id: host.id, hostname: host.hostname, since: Date.parse(host.last_seen || 0) || 0 } }) });
   });
 
   // ---- bulk enrollment codes ------------------------------------------------------------------
@@ -1031,9 +1222,9 @@
             return { error: error.message };
           })
         : null;
-      const [{ hosts, agent_updates, agent_packages, worker_port, worker_names, agent_root_sha256, adoptionDisabled, unassignedAdoptionDisabled }, { alerts }, { connectionProfiles }, enrollmentCodes] =
+      const [source, { alerts }, { connectionProfiles }, enrollmentCodes] =
         await Promise.all([...['hosts', 'alerts', 'connectionProfiles'].map((n) => api.call(n)), codes]);
-      return { hosts: (hosts || []).map(h => ({ ...h, adoptionDisabled, unassignedAdoptionDisabled })), adoptionDisabled, updates: agent_updates, alerts, connectionProfiles, packages: agent_packages || [], workerPort: worker_port, workerNames: worker_names, rootSha256: agent_root_sha256, enrollmentCodes };
+      return { ...setupData(source), updates: source.agent_updates, alerts, connectionProfiles, enrollmentCodes };
     },
   };
 
@@ -1120,12 +1311,13 @@
   function installedCertificates(h, inventory, certs, knownVersions) {
     const discovery = inventory.result?.discovery;
     const reported = certs.map((c) => ({ c, d: reportedDetails(c) }));
+    const issuer = ui.issuers(reported.map(({ d }) => d?.issuer));
     const noneNamed = reported.length > 0 && reported.every(({ d }) => d === null);
     const rows = [...reported].sort((x, y) => byExpiry(x.c, y.c)).map(({ c, d }) => {
       const known = knownVersions.get(String(c.fingerprint || '').toLowerCase());
-      const expiry = c.not_after ? ui.expiryState(c.not_after) : null;
       // Where the same inspection saw this certificate in use, so nobody compares fingerprints by eye.
-      const uses = (discovery?.uses || []).filter((u) => sameFingerprint(u.fingerprint, c.fingerprint)).concat(catalogueUses(discovery, c.fingerprint));
+      const uses = (discovery?.uses || []).filter((u) => sameFingerprint(u.fingerprint, c.fingerprint)).concat(catalogueUses(discovery, c.fingerprint)).filter((u) => u.place !== REPLACED);
+      const replaced = catalogueUses(discovery, c.fingerprint).some((u) => u.place === REPLACED) && NOT_USED;
       const units = h.linux ? (h.observations?.bindings || []).filter(({ binding, result, job_id }) =>
         inventory.job_id && job_id === inventory.job_id && binding?.params?.unit && sameFingerprint(result?.fingerprint, c.fingerprint) &&
         c.paths?.includes(certificatePath(binding.params))) : [];
@@ -1137,7 +1329,7 @@
           ? html`<span class="muted">No name to show</span><small>The computer found no name it may show for this certificate.</small>`
           : html`${d.friendly && html`<strong class="break">${d.friendly}</strong><small>Windows friendly name</small>`}
             ${d.cn ? html`<div class="break">CN ${d.cn}</div>` : d.name ? html`<strong class="break">${d.name}</strong>` : html`<span class="muted">No subject name</span>`}
-            ${d.issuer && html`<small class="break">Issuer: ${d.issuer}</small>`}
+            ${d.issuer && html`<small>Issuer: ${issuer(d.issuer)}</small>`}
             ${d.dns.length > 0 && html`<small class="break">DNS: ${d.dns.join(', ')}${d.more && html` <span title="The certificate has more DNS names than the computer reports.">+ more</span>`}</small>`}`;
       const record = known
         ? html`<small class="installed-record">VERNIMP certificate: <a href="#certificates/${encodeURIComponent(known.id)}">${known.name}</a>, version ${known.number}</small>`
@@ -1150,9 +1342,9 @@
         html`${units.map((b) => html`<span class="break">${b.binding.params.unit}</span><small>Read ${when(b.observed_at)}</small>`)}
           ${uses.map((u) => html`${placeWords(u)}<br>`)}${configured.map(({ s, u }) => html`<div class="break">${s.label}${!linuxNoUnit(u) && (!u.container && u.unit || s.unit) && ` · ${!u.container && u.unit || s.unit}`}</div>`)}
           ${!uses.length && !units.length && !configured.length && (h.linux ? html`<span class="muted">No service reference reported</span>`
-            : discovery ? html`<span class="muted">Not seen at a service</span>` : html`<span class="muted">Not reported</span>`)}${paired}
-          ${h.id && inventory.job_id && /^[a-f0-9]{64}$/i.test(c.fingerprint) && may('read') && !api.isSample() && html`<div><a href="${reviewHref(h, c.fingerprint)}">${may('manage') ? 'Manage with VERNIMP' : 'See dependencies'}<span class="visually-hidden"> for ${partial(c.fingerprint)}</span></a></div>`}${!known && (uses.length > 0 || configured.length > 0) && certificateWatch(h, c.fingerprint, d?.cn || d?.name || partial(c.fingerprint))}`,
-        c.not_after ? html`${when(c.not_after)}${expiry && expiry.tone !== 'success' && html` ${chip(expiry.tone, expiry.label === 'Renewal due' ? 'Expiring soon' : expiry.label)}`}`
+            : discovery ? html`<span class="muted">Not seen at a service</span>` : html`<span class="muted">Not reported</span>`)}${replaced && html`<small>${replaced}</small>`}${paired}
+          ${h.id && inventory.job_id && /^[a-f0-9]{64}$/i.test(c.fingerprint) && may('read') && !api.isSample() && html`<div><a href="${reviewHref(h, c.fingerprint)}">${may('manage') ? 'Manage with VERNIMP' : 'See dependencies'}<span class="visually-hidden"> for ${partial(c.fingerprint)}</span></a></div>`}${!known && (uses.length > 0 || configured.length > 0 || certificateState(h, c.fingerprint)?.state === 'unsure') && certificateWatch(h, c.fingerprint, d?.cn || d?.name || partial(c.fingerprint), [...uses.map((u) => u.provider), ...configured.map(({ s }) => s.id)], d?.issuer)}`,
+        c.not_after ? html`${when(c.not_after)}${(uses.length > 0 || !replaced) && expiryNote(h, c.fingerprint, c.not_after)}`
           : html`<span class="muted">Not reported</span>`,
       ];
     });
@@ -1791,7 +1983,7 @@
         html`<span class="break">${u.container ? `Container ${u.container}` : linuxUnit(s, u) || 'No single unit'}</span><small><code class="break">${u.certificate}</code></small>${u.config && html`<small class="break">Set in ${u.config}</small>`}`,
         u.blockers?.length ? 'Not ready for delivery' : 'Service configuration']);
       for (const u of catalogueUses(discovery, leaf.fingerprint))
-        references.push([catalogueLabel(u.provider), html`<span class="break">${u.place}</span>`, catalogue[u.provider]?.[1] || 'Review separately']);
+        references.push([catalogueLabel(u.provider), html`<span class="break">${u.place}</span>`, u.place === REPLACED ? NOT_USED : catalogue[u.provider]?.[1] || 'Review separately']);
       for (const { binding, result, observed_at } of reads) {
         const { kind, params } = binding;
         if (h.linux && adapter?.binding_kinds?.some((k) => k.kind === kind && k.agent_platform === 'linux') &&
@@ -1817,7 +2009,7 @@
       return html`${title(admin ? 'Manage with VERNIMP' : 'Certificate dependencies', h.hostname, back)}
         <p>Inspected ${when(inventory.observed_at)} · <a href="#jobs/${encodeURIComponent(inventory.job_id)}">Inspection job</a></p>
         <p class="break"><strong>${details?.cn || details?.name || details?.friendly || 'Installed certificate'}</strong>
-          ${details?.issuer && html` · Issued by ${details.issuer}`}
+          ${details?.issuer && html` · Issued by ${ui.issuer(details.issuer)}`}
           ${details?.dns.length > 0 && html`<br>DNS names · ${details.dns.join(', ')}${details.more && ' · More names omitted'}`}
           <br>SHA-256 ${ui.fingerprint(leaf.fingerprint)}
           ${leaf.paths?.map((path) => html`<br><code>${path}</code>`)}</p>
@@ -1995,9 +2187,10 @@
   };
 
   // ---- adding a host --------------------------------------------------------------------------
-  V.actions.register('add-host', () => {
-    const root = openModal(html`<h2 id="modal-title">Code for one computer</h2><p>Prepare the computer first. Create the one-use code when you’re ready to enter it. The computer appears as pending only after the agent submits the code. Windows setup can also ask to join without a code.</p>
-      <details class="destination"><summary>Download and install the agent</summary>${setupHelp(installerData())}${confirmHost}</details><div id="host-form"></div>`);
+  V.actions.register('add-host', (el) => {
+    // From the setup dialog, the dialog of the code goes on with what that one knows.
+    const setup = { data: {}, platform: 'windows', ...(el && V.actions.context(el)?.view), host: undefined, expects: undefined, coded: true };
+    const root = openModal(html`<h2 id="modal-title">Code for one computer</h2><p>The code is valid once and for a short time. Create it when setup on the computer is ready to ask for it.</p><div id="host-form"></div>`);
     V.forms.mount($('#host-form', root), {
       id: 'host-enrollment', submit: 'Create code',
       fields: [
@@ -2009,12 +2202,13 @@
       onSuccess(result) {
         if (!root.closest('dialog').open || !$('#host-enrollment', root)) { result.code = ''; return; }
         const expires = Date.parse(result.expires_at);
-        put(root, html`<h2 id="modal-title">Code for one computer</h2><p class="notice"><strong>Copy this code before closing.</strong> It cannot be shown again. Do not put it in a URL, command line or log.</p>
+        put(root, html`<div id="setup-dialog"><h2 id="modal-title">Code for one computer</h2><p class="notice"><strong>Copy this code before closing.</strong> It cannot be shown again. Do not put it in a URL, command line or log.</p>
           <p><code class="break" id="enrollment-code"></code></p><div class="actions"><button id="copy-enrollment" type="button">Copy code</button></div>
           <p id="enrollment-expiry"></p>
-          <p>Enter the code only at the Windows setup prompt or the Linux <code>sudo vernimp-agent enroll</code> prompt. Close this dialog to review the pending computer.</p>
-          <details class="destination"><summary>Installation steps and root fingerprint</summary>${setupHelp(installerData())}</details>${confirmHost}
-          <div class="dialog-footer"><button type="button" class="primary" id="enrollment-close">Close and discard the code</button></div>`);
+          <p>Enter it where setup on the computer asks for a code. On Linux, <code>sudo vernimp-agent enroll</code> asks for it too.</p>
+          ${setupWait}${setupHelp(setupTrouble(setup))}
+          <div class="dialog-footer"><button type="button" id="enrollment-close">Close and discard the code</button></div></div>`);
+        followSetup(root, setup);
         const code = $('#enrollment-code', root);
         const copy = $('#copy-enrollment', root);
         const clock = $('#enrollment-expiry', root);
@@ -2051,17 +2245,19 @@
 
   /** Sends what a dialog here compared. Another dialog opens only when an approval is needed. */
   async function sendCompared(root, { button, line, refused, ...spec }) {
-    const confirm = $(button, root);
+    // The dialog can be another one when an answer comes: the button and the line stay those of this one.
+    const confirm = $(button, root), note = $(line, root);
     const label = confirm.textContent;
     confirm.disabled = true;
     confirm.textContent = 'Sending…';
-    $(line, root).textContent = '';
+    note.textContent = '';
     try {
       await V.approvals.perform({ ...spec, silentWhenFree: true, fromDialog: true });
     } catch (error) {
       confirm.disabled = false;
       confirm.textContent = label;
-      $(line, root).textContent = `${error.unreachable ? 'No answer came, so it may have worked.' : `${refused} ${V.forms.plain(error.message)}`} Close this dialog and refresh Agents to see the current state.`;
+      if (!note.isConnected) toast(`${refused} ${V.forms.plain(error.message)}`, { tone: 'error' });
+      note.textContent = `${error.unreachable ? 'No answer came, so it may have worked.' : `${refused} ${V.forms.plain(error.message)}`} Close this dialog and refresh Agents to see the current state.`;
     }
   }
 
@@ -2070,7 +2266,7 @@
   // prefilled, and the held key is shown only in part until the typed one matches it: enough to
   // recognise, not enough to copy into the field.
   // Adoption uses its own dialog (adoptDialog below).
-  function reviewDialog(h, mode) {
+  function reviewDialog(h, mode, after = () => V.app.reload()) {
     const reinstating = mode === 'reinstate';
     const heading = reinstating ? `Compare and resume ${h.hostname}` : `Compare and confirm ${h.hostname}`;
     const why = h.trouble;
@@ -2102,6 +2298,7 @@
       $('#review-held', root).textContent = mismatch ? partial(h.fingerprint) : h.fingerprint;
       $('#review-held-note', root).textContent = mismatch ? 'The rest appears when what you type matches.' : 'Complete key fingerprint.';
     };
+    V.actions.scope($('#host-review', root), { hosts: [h] });
     $('#review-close', root).onclick = closeModal;
     $('#host-review', root).onsubmit = (event) => {
       event.preventDefault();
@@ -2120,7 +2317,7 @@
         subjects: [{ ...named, name: h.hostname, environment: h.environment }],
         confirmObject: named,
         request: () => [reinstating ? 'reinstateHost' : 'confirmHost', { params: { id: h.id }, body: { fingerprint } }],
-        done: reinstating ? 'Computer resumed in Inspect only. Choose Allow delivery when it may get certificates again.' : 'Computer confirmed. Its connection is available for approved pairings.', after: () => V.app.reload(),
+        done: reinstating ? 'Computer resumed in Inspect only. Choose Allow delivery when it may get certificates again.' : 'Computer confirmed. Its connection is available for approved pairings.', after,
       });
     };
   }
@@ -2131,13 +2328,7 @@
   // key fingerprint this console observed for the pending request, so a request replaced in the
   // meantime is refused rather than adopted. A host from an unassigned network gets its environment
   // here; a known environment is derived from the source address and only shown.
-  function adoptDialog(h) {
-    const derived = ENVIRONMENTS.find(([value]) => value === h.environment)?.[1];
-    if (!h.unassigned && !derived) { toast('This request has no environment. Refresh Agents and try again.'); return; }
-    const observed = h.fingerprint;
-    const root = openModal(html`<h2 id="modal-title">Compare and confirm ${h.hostname}</h2>
-      <p>This computer asked to join without a code. Confirm it only if you expected it and its screen shows the same name and match code. It starts in Inspect only and receives no keys until you allow delivery.</p>
-      <dl class="definition">
+  const adoptForm = (h, cancel = '') => html`<dl class="definition">
         <div><dt>Name</dt><dd>${h.hostname}</dd></div>
         <div><dt>Source address</dt><dd>${h.address}</dd></div>
         <div><dt>Received</dt><dd>${when(h.created)}</dd></div>
@@ -2148,7 +2339,7 @@
       <div class="match-panel">
         <p class="match-label" id="adopt-match-label">Match code on the computer</p>
         <p class="match-code" aria-labelledby="adopt-match-label">${matchCode(h)}</p>
-        <details class="destination"><summary>Full key fingerprint</summary><code class="break">${observed}</code></details>
+        <details class="destination"><summary>Full key fingerprint</summary><code class="break">${h.fingerprint}</code></details>
       </div>
       <form id="host-adopt">
         ${h.unassigned && html`<div class="field"><label for="adopt-environment">Environment <span class="field-flag">required</span></label>
@@ -2156,13 +2347,14 @@
           <p class="hint" id="adopt-environment-hint">Confirming a computer from an unknown network always needs a named approval. Production needs a production approval.</p></div>`}
         <label class="check"><input type="checkbox" id="adopt-matched" /><span>The computer shows ${h.hostname} and match code ${matchCode(h)}.</span></label>
         <p class="field-error" role="status" id="adopt-error"></p>
-        <div class="dialog-footer"><button id="adopt-close" type="button">Cancel</button>${adminButton('Reject…', 'reject-host', h.id, 'danger')}<button class="primary" type="submit" id="adopt-confirm" disabled>Confirm computer</button></div>
-      </form>`);
+        <div class="${cancel ? 'dialog-footer' : 'actions'}">${cancel}${adminButton('Reject…', 'reject-host', h.id, 'danger')}<button class="primary" type="submit" id="adopt-confirm" disabled>Confirm computer</button></div>
+      </form>`;
+  function bindAdopt(root, h, after = () => V.app.reload()) {
+    const observed = h.fingerprint;
     const picked = () => h.unassigned ? ($('#adopt-environment', root)?.value || '') : h.environment;
     const update = () => { $('#adopt-confirm', root).disabled = !$('#adopt-matched', root).checked || !picked(); };
     $('#adopt-matched', root).onchange = update;
     if (h.unassigned) $('#adopt-environment', root).onchange = update;
-    $('#adopt-close', root).onclick = closeModal;
     $('#host-adopt', root).onsubmit = (event) => {
       event.preventDefault();
       const environment = picked();
@@ -2179,11 +2371,19 @@
         subjects: [{ ...named, name: h.hostname, environment }, ...(h.unassigned ? [{ type: 'adoption_environment', id: environment, name: environmentName }] : [])],
         confirmObject: named,
         request: () => ['confirmHost', { params: { id: h.id }, body: { fingerprint: observed, environment } }],
-        done: 'Computer confirmed. It starts in Inspect only.', after: () => V.app.reload(),
+        done: 'Computer confirmed. It starts in Inspect only.', after,
         recover: (error) => error?.status === 409 ? { message: `${h.hostname} was not confirmed.`, detail: `${V.forms.plain(error.message)} Refresh Agents to see its current state.`,
           action: { label: 'Refresh Agents', run: () => V.app.reload() } } : null,
       });
     };
+  }
+  function adoptDialog(h) {
+    if (!h.unassigned && !ENVIRONMENTS.some(([value]) => value === h.environment)) { toast('This request has no environment. Refresh Agents and try again.'); return; }
+    const root = openModal(html`<h2 id="modal-title">Compare and confirm ${h.hostname}</h2>
+      <p>This computer asked to join without a code. Confirm it only if you expected it and its screen shows the same name and match code. It starts in Inspect only and receives no keys until you allow delivery.</p>
+      ${adoptForm(h, html`<button id="adopt-close" type="button">Cancel</button>`)}`);
+    bindAdopt(root, h);
+    $('#adopt-close', root).onclick = closeModal;
     $('#adopt-matched', root).focus();
   }
   V.actions.register('review-host', (el) => {
@@ -2224,7 +2424,7 @@
     ['reject', 'rejectHost', 'This request is rejected. This key will not receive work. The computer must ask to join again.'],
     ['revoke', 'revokeHost', 'Removing the computer revokes its agent identity and stops new work. Certificates on the computer, its places and the history stay. Deliveries wait until the computer joins again. This does not uninstall the agent.'],
   ]) V.actions.register(`${action}-host`, (el) => {
-    const h = getHost(el.dataset.id);
+    const h = hostOf(el);
     if (!h) return;
     const removing = action === 'revoke';
     const label = removing ? 'Remove' : 'Reject';
