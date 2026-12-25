@@ -277,7 +277,7 @@ func (s *Server) withIntune(ctx context.Context, p Profile, m *message, req *req
 			r, err = enroll()
 			refused = errors.As(err, &no)
 		}
-		if refused {
+		if refused && !no.retry { // the device repeats that one, so it has not failed
 			no.report = true
 		}
 	}
@@ -326,25 +326,32 @@ func (s *Server) report(ctx context.Context, p Profile, transaction string) bool
 	if s.requireWork(ctx, s.db()) != nil {
 		return false
 	}
-	rows, err := s.db().QueryContext(ctx, "SELECT "+recordColumns+`,created_ms FROM scep_requests
-		WHERE profile_id=?1 AND report_state='pending' AND state IN ('issued','refused') AND (?2='' OR transaction_id=?2) ORDER BY created_ms LIMIT 1000`, p.ID, transaction)
-	if err != nil {
-		s.opts.Log.Error("reports to Intune could not be read", "error", err.Error())
-		return false
-	}
 	type open struct {
 		record
 		created int64
 	}
 	var waiting []open
-	for rows.Next() {
-		var o open
-		if o.record, err = scanRecord(scanWith{rows, &o.created}); err != nil {
-			break
+	// The reports belong to the tenant that the profile names now, which can be
+	// another one than when the caller read it.
+	if err := s.ca.DB.Read(ctx, func(tx *sql.Tx) error {
+		var err error
+		if p, err = s.profile(ctx, tx, p.ID); err != nil || p.Intune == nil {
+			return err
 		}
-		waiting = append(waiting, o)
-	}
-	if err := errors.Join(err, rows.Err(), rows.Close()); err != nil {
+		rows, err := tx.QueryContext(ctx, "SELECT "+recordColumns+`,created_ms FROM scep_requests
+			WHERE profile_id=?1 AND report_state='pending' AND state IN ('issued','refused') AND (?2='' OR transaction_id=?2) ORDER BY created_ms LIMIT 1000`, p.ID, transaction)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var o open
+			if o.record, err = scanRecord(scanWith{rows, &o.created}); err != nil {
+				break
+			}
+			waiting = append(waiting, o)
+		}
+		return errors.Join(err, rows.Err(), rows.Close())
+	}); err != nil {
 		s.opts.Log.Error("reports to Intune could not be read", "error", err.Error())
 		return false
 	}

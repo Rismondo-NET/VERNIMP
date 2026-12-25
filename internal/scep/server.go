@@ -605,6 +605,14 @@ func (s *Server) UpdateProfile(ctx context.Context, actor, id string, in Profile
 		if p.Intune != nil && in.unconnected() {
 			return input("a connected profile needs both IDs. Enter those of another app registration, or turn the profile off")
 		}
+		// The tenant decided about these certificates and waits for their reports.
+		if p.Intune != nil && in.Intune != nil && in.Intune.TenantID != p.Intune.TenantID {
+			if used, err := profileUsed(ctx, tx, id); err != nil {
+				return err
+			} else if used {
+				return conflict("this profile has issued certificates or has open requests, so it stays with its Entra tenant. Create another profile for another tenant")
+			}
+		}
 		if ca.Environment != p.Environment {
 			return input("this change moves the profile to the " + ca.Environment + " environment. Create another profile")
 		}
@@ -658,7 +666,8 @@ func (s *Server) UpdateProfile(ctx context.Context, actor, id string, in Profile
 				return err
 			}
 		}
-		if p.Intune != nil && (in.Intune == nil || *in.Intune != *p.Intune) {
+		// Another app registration of the same tenant goes on with the open reports.
+		if p.Intune != nil && (in.Intune == nil || in.Intune.TenantID != p.Intune.TenantID) {
 			if err := s.leaveIntune(ctx, tx, id); err != nil {
 				return err
 			}
@@ -720,6 +729,12 @@ func (s *Server) ConnectIntune(ctx context.Context, actor, id string, app Intune
 	return s.Profile(ctx, id)
 }
 
+// profileUsed says whether a profile has issued anything or still might.
+func profileUsed(ctx context.Context, q store.Querier, id string) (used bool, err error) {
+	err = q.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM scep_requests WHERE profile_id=? AND (certificate_id IS NOT NULL OR state IN ('pending','issuing')))", id).Scan(&used)
+	return used, err
+}
+
 // DeleteProfile removes a profile that never issued anything. Any other profile
 // can only be switched off, because its history prevents a second issuance.
 func (s *Server) DeleteProfile(ctx context.Context, actor, id string) error {
@@ -728,11 +743,9 @@ func (s *Server) DeleteProfile(ctx context.Context, actor, id string) error {
 		if err != nil {
 			return err
 		}
-		var used bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM scep_requests WHERE profile_id=? AND (certificate_id IS NOT NULL OR state IN ('pending','issuing')))", id).Scan(&used); err != nil {
+		if used, err := profileUsed(ctx, tx, id); err != nil {
 			return err
-		}
-		if used {
+		} else if used {
 			return conflict("this profile has issued certificates or has open requests. Switch it off instead")
 		}
 		if p.openGrant() {

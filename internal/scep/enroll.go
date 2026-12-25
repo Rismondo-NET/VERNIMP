@@ -197,6 +197,9 @@ func (s *Server) enroll(ctx context.Context, tx *sql.Tx, seen Profile, m *messag
 	if !p.Enabled {
 		return reply{}, errMissing
 	}
+	if r.validated && p.Intune != nil && !seen.sameTenant(p.Settings) {
+		return reply{}, &refusal{info: wire.BadRequest, cause: causeIntuneConnect, retry: true}
+	}
 	// An EST device without a certificate has no signer. Its secret comes with
 	// the login.
 	var previous record
@@ -984,6 +987,15 @@ func (s *Server) recordRefusal(ctx context.Context, p Profile, m *message, r *re
 	}
 	now := s.now()
 	if err := s.ca.DB.Tx(ctx, func(tx *sql.Tx) error {
+		if row.report != "" {
+			current, err := s.profile(ctx, tx, p.ID)
+			if err != nil {
+				return err
+			}
+			if !p.sameTenant(current.Settings) { // the new one has never heard of this request
+				row.report, csr = "", nil
+			}
+		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO scep_requests(id,profile_id,transaction_id,message_type,request_hash,key_hash,identity,key_type,state,fail_info,cause,created_ms,updated_ms,report_state,material)
 			SELECT ?1,?2,?3,?4,?5,?6,?7,?8,'refused',?9,?10,?11,?11,?14,?15
 			WHERE (SELECT count(*) FROM scep_requests WHERE profile_id=?2 AND state='refused' AND created_ms>?12)<?13`,

@@ -157,7 +157,7 @@
       !est && !p?.intune && { name: 'appRegistration', label: 'App registration in Entra ID', type: 'radio', required: true, value: 'script', showWhen: (v) => v.authorization === 'intune',
         options: [{ value: 'script', label: html`Create with a script<small>${p ? 'The' : 'After you create the profile, its'} page gives you a script that connects it to Intune.</small>` },
           { value: 'existing', label: html`Use an existing one<small>You need its two IDs.</small>` }] },
-      !est && intuneField(p, 'tenantId', 'Directory (tenant) ID', 'Both IDs are on the Overview page of the app registration.'),
+      !est && intuneField(p, 'tenantId', 'Directory (tenant) ID', p?.intune ? 'A profile that has issued certificates or has open requests stays with its tenant.' : 'Both IDs are on the Overview page of the app registration.'),
       !est && intuneField(p, 'clientId', 'Application (client) ID', p?.intune ? 'After a change, run the script on the profile page. It sets up the app registration with this ID.' : undefined),
       ...(adcs && !est ? registrationFields(p, registrations[ca.id] || [], values.registrationCertificateId) : []),
       ...(publicCA ? [{ name: 'dnsProfileIds', label: 'DNS providers', section: 'Allowed names', type: 'choices', required: true, requiredText: 'Choose at least one DNS provider.',
