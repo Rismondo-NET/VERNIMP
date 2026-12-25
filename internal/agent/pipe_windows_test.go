@@ -4277,7 +4277,7 @@ func TestInventoryShowsEveryPlace(t *testing.T) {
 	openInventoryScreen(t, screen, func(p *inventoryControls, show func(int32)) {
 		show(96)
 		chooseCertificate(p, 2)
-		for _, want := range []string{"SQL Server", "MSSQLSERVER", "0.0.0.0:8443", "shared"} {
+		for _, want := range []string{"\r\n\r\nSQL Server\r\nMSSQLSERVER", "0.0.0.0:8443", "shared"} {
 			if text := inventoryDetails(p); !strings.Contains(text, want) {
 				t.Errorf("the certificate lacks %q: %s", want, text)
 			}
@@ -5122,8 +5122,11 @@ func TestInspectionNamesTheCause(t *testing.T) {
 	var process windows.Handle
 	w := &trayWindow{clock: clock.NewFake(now), status: Status{Hostname: "win.lab.example", Condition: "connected", Mode: "deliver", LastContact: now, ConsoleURL: "https://console.lab.example", DirectRequests: true}}
 	w.reload = testInstalledTray(t)
-	w.elevate = func(_ windows.Handle, exe, args, directory string) (windows.Handle, error) {
+	w.elevate = func(owner windows.Handle, exe, args, directory string) (windows.Handle, error) {
 		starts++
+		if owner == 0 || uintptr(owner) != w.panel.hwnd {
+			t.Error("the Windows prompt doesn’t belong to the window in use")
+		}
 		id, fixed := strings.CutPrefix(args, "diagnostics-window ")
 		if exe != w.reload.paths.trayExecutable() || directory != w.reload.paths.trayDir() || !fixed || !requesttrack.Valid(id) {
 			t.Errorf("elevated start of %q with %q in %q", exe, args, directory)
@@ -6241,6 +6244,20 @@ func TestTrayRequestList(t *testing.T) {
 	if focus, _, _ := trayFocused.Call(); p.requestView() != requestList || focus != p.list || row != 1 {
 		t.Fatalf("Back leads to %d, entry %d", p.requestView(), row)
 	}
+	// Esc leaves the details like Back. Held, it doesn't close the window too.
+	press(13)
+	focus, _, _ := trayFocused.Call()
+	esc := func(lParam uintptr) bool {
+		return p.handleKeys(&trayMessage{hwnd: windows.Handle(focus), message: 0x100, wParam: 27, lParam: lParam})
+	}
+	if p.requestView() != requestResult || !esc(1) || p.requestView() != requestList || !esc(1|1<<30) || p.hwnd == 0 {
+		t.Fatalf("Escape leads to %d, window open: %t", p.requestView(), p.hwnd != 0)
+	}
+	if esc(1); p.hwnd != 0 {
+		t.Fatal("a new Escape in the list left the window open")
+	}
+	p = open()
+	trayFocus.Call(p.list)
 	// The button must come up on the entry that it selected.
 	var r trayRect
 	traySend.Call(p.list, 0x198, 2, uintptr(unsafe.Pointer(&r)))

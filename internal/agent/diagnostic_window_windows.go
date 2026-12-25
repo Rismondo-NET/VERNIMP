@@ -106,7 +106,7 @@ func (w *trayWindow) showInstalledDiagnostics() trayNotice {
 	if pipeErr == nil {
 		args += " " + id
 	}
-	process, err := w.elevate(w.hwnd, paths.trayExecutable(), args, paths.trayDir())
+	process, err := w.elevate(w.owner(), paths.trayExecutable(), args, paths.trayDir())
 	if err != nil {
 		if pipeErr == nil {
 			windows.CloseHandle(pipe)

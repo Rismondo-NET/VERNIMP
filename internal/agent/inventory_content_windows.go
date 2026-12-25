@@ -314,7 +314,8 @@ func (r localInventory) usedBy(i int) []string {
 	return services
 }
 
-// uses lists every place with the certificate below its service.
+// uses lists every place with the certificate below its service, and leaves a
+// line empty before the next service.
 func (r localInventory) uses(i int) string {
 	fp := r.Certificates[i].Fingerprint
 	if r.certificateIndex(fp) != i {
@@ -340,11 +341,11 @@ func (r localInventory) uses(i int) string {
 			}
 		}
 	}
-	var lines []string
-	for _, s := range services {
-		lines = append(append(lines, s), places[s]...)
+	groups := make([]string, len(services))
+	for i, s := range services {
+		groups[i] = s + "\n" + strings.Join(places[s], "\n")
 	}
-	return strings.Join(lines, "\n")
+	return strings.Join(groups, "\n\n")
 }
 
 // checkedService is what the inspection says about one service: the result

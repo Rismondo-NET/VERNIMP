@@ -180,7 +180,7 @@ func RunTray(c clock.Clock, version string) error {
 	defer runtime.UnlockOSThread()
 
 	host, _ := os.Hostname()
-	w := trayWindow{clock: c, trayVersion: version, status: Status{Hostname: host, Condition: conditionReading}, shell: openShell, systemFolder: windows.GetSystemDirectory,
+	w := trayWindow{clock: c, trayVersion: version, status: Status{Hostname: host, Condition: conditionReading}, systemFolder: windows.GetSystemDirectory,
 		reload: installedTray(), elevate: startElevated}
 	w.submit = func(destination, tag, proposal string) sendResult {
 		return sendTrayRequest(context.Background(), windows.StringToUTF16Ptr(submitPipeName), systemSID, destination, tag, proposal)
@@ -196,6 +196,7 @@ func RunTray(c clock.Clock, version string) error {
 	}
 	defer func() { unregisterTrayClass.Call(uintptr(unsafe.Pointer(className)), module) }()
 
+	w.shell = func(target string) bool { return openShell(uintptr(w.owner()), target) }
 	// A hidden top-level window receives Explorer's TaskbarCreated broadcast.
 	hwnd, _, err := createTrayWindow.Call(0x80, uintptr(unsafe.Pointer(className)), 0, 0,
 		0, 0, 0, 0, 0, 0, module, 0)
@@ -436,9 +437,20 @@ func (w *trayWindow) menuAnchor() (int32, int32) {
 	return p.x, p.y
 }
 
+// owner is the window for what Windows asks. It puts its prompt in front only
+// for the window that a person is using; for the hidden one of the icon the
+// prompt blinks in the taskbar.
+func (w *trayWindow) owner() windows.Handle {
+	if w.panel.hwnd != 0 {
+		return windows.Handle(w.panel.hwnd)
+	}
+	return w.hwnd
+}
+
 // openShell lets Windows open an address or tool with its usual program.
-func openShell(target string) bool {
-	result, _, _ := openConsoleURL.Call(0, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("open"))),
+// A tool can need an administrator.
+func openShell(owner uintptr, target string) bool {
+	result, _, _ := openConsoleURL.Call(owner, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("open"))),
 		uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(target))), 0, 0, 1)
 	return result > 32
 }

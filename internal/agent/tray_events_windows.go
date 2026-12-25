@@ -203,6 +203,15 @@ func (p *statusWindow) handleKeys(m *trayMessage) bool {
 	}
 	switch m.message {
 	case 0x100: // WM_KEYDOWN
+		if m.wParam == 27 { // Esc leaves a step first. A new press closes the window.
+			open, _, _ := traySend.Call(p.picker, 0x157, 0, 0) // CB_GETDROPPEDSTATE
+			if again := m.lParam&(1<<30) != 0; open == 0 && (again || usableControl(p.back)) {
+				if !again {
+					traySend.Call(p.back, 0xf5, 0, 0) // BM_CLICK
+				}
+				return true
+			}
+		}
 		if p.navigate(m.wParam) || p.scrollKey(m.wParam) {
 			return true
 		}
