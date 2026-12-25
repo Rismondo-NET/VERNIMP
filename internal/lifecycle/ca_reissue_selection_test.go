@@ -506,6 +506,49 @@ func TestReplaceNeverDeliversForEver(t *testing.T) {
 	}
 }
 
+// The old certificates show what is recorded about them once they are replaced.
+// A requested revocation shows at any time.
+func TestReplaceShowsTheOldCertificates(t *testing.T) {
+	t.Parallel()
+	want := []string{"valid", "revoked", "unknown", "rejected", "not_sent", "ended", "ended", "deleted"}
+	f := caReissue(t, len(want)+2)
+	run := f.startSelected(CAReissueInput{})
+	for range 3 {
+		f.schedule()
+		for _, id := range f.ordering(run.ID) {
+			if id != "c8" {
+				f.finish(id, engine.JobSucceeded)
+			}
+		}
+	}
+	f.exec(`INSERT INTO acme_revocations(version_id,fingerprint,reason,state,requested_ms) VALUES('v1_c1','fp_v1_c1',4,'revoked',0),
+		('v1_c2','fp_v1_c2',4,'unknown',0),('v1_c3','fp_v1_c3',4,'rejected',0),('v1_c4','fp_v1_c4',4,'not_sent',0),('v1_c6','fp_v1_c6',4,'rejected',0),('v1_c9','fp_v1_c9',4,'unknown',0)`)
+	f.exec(`UPDATE versions SET not_after_ms=? WHERE id IN ('v1_c5','v1_c6')`, store.Ms(f.clk.Now()))
+	f.exec(`DELETE FROM versions WHERE id='v1_c7'`)
+	view, err := f.as("viewer", authz.Viewer).CAReissueByID(t.Context(), run.ID)
+	f.must(err)
+	for _, i := range view.Items {
+		n := int(i.CertificateID[1] - '0')
+		if n == len(want)+1 {
+			if i.Group == "done" || i.Old == nil || i.Old.State != "unknown" {
+				t.Errorf("%s is not replaced yet, but its revocation was requested: %s, %+v", i.CertificateID, i.State, i.Old)
+			}
+			continue
+		}
+		if n == len(want) {
+			if i.State != "ordering" || i.Old != nil {
+				t.Errorf("%s is not replaced yet: %s, %+v", i.CertificateID, i.State, i.Old)
+			}
+			continue
+		}
+		if i.Old == nil || i.Old.State != want[n] || i.Old.VersionID != "v1_"+i.CertificateID || (i.Old.NotAfter == nil) != (want[n] == "deleted") {
+			t.Errorf("%s: %+v, want %s", i.CertificateID, i.Old, want[n])
+		} else if i.Old.Revocable || i.Old.UnpublishedCAID != "" {
+			t.Errorf("%s: VERNIMP did not issue it: %+v", i.CertificateID, i.Old)
+		}
+	}
+}
+
 func TestReplacementsAreReadByViewersOnly(t *testing.T) {
 	t.Parallel()
 	f := caReissue(t, 1)

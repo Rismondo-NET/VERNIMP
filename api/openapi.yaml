@@ -19055,7 +19055,7 @@ components:
               items:
                 type: object
                 additionalProperties: false
-                required: [certificateId, name, environment, caName, state, group, reason, needs, jobId, bindings, verifiedBindings, opensAt]
+                required: [certificateId, name, environment, caName, state, group, reason, needs, jobId, bindings, verifiedBindings, opensAt, old]
                 properties:
                   certificateId: {type: string}
                   name: {type: string}
@@ -19083,6 +19083,25 @@ components:
                   bindings: {type: integer}
                   verifiedBindings: {type: integer}
                   opensAt: {type: string, format: date-time, nullable: true, description: The maintenance window that the delivery waits for.}
+                  old:
+                    type: object
+                    nullable: true
+                    additionalProperties: false
+                    required: [versionId, state, notAfter, revocable, unpublishedCaId]
+                    description: >-
+                      What is recorded about the certificate to replace, null until the newest version is on its systems,
+                      unless a revocation was requested. It does not say whether a system still uses it.
+                    properties:
+                      versionId: {type: string}
+                      state:
+                        type: string
+                        enum: [valid, revoked, unknown, rejected, not_sent, ended, deleted]
+                        description: >-
+                          unknown means that a request to revoke it may have reached the CA, rejected that the CA refused it,
+                          not_sent that it never left. ended stands for all three once the certificate has ended.
+                      notAfter: {type: string, format: date-time, nullable: true, description: Null if it is deleted.}
+                      revocable: {type: boolean, description: It is valid and VERNIMP can revoke it on the page of its certificate.}
+                      unpublishedCaId: {type: string, description: The VERNIMP CA whose published revocation list does not have it yet. Empty otherwise.}
     CAReissueList:
       type: object
       additionalProperties: false

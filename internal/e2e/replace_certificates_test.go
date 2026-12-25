@@ -61,6 +61,35 @@ func TestReplaceSelectedCertificate(t *testing.T) {
 	if w.ca.Requests("/revoke-cert") != 0 {
 		t.Fatal("the replacement revoked something")
 	}
+	old := item["old"].(map[string]any)
+	w.expect(old, "state", "valid")
+	w.expect(old, "revocable", true)
+}
+
+// The old certificate of a VERNIMP CA is revoked as any other version. Until the
+// CA has published it, the replacement says so.
+func TestReplacementFollowsTheOldCertificate(t *testing.T) {
+	w, caID, leaf := boundIssuingLeaf(t)
+	c := w.admin()
+	body := reissueBody(c.must(200, "POST", replacePath+"/review", map[string]any{"certificateIds": []string{w.certID}}), "", "")
+	run := c.must(200, "POST", replacePath, with(body, "ownPassword", adminPassword))["reissue"].(map[string]any)["id"]
+	_, item := w.selection(run)
+	w.expect(item, "old", nil)
+	w.drive()
+	expect := func(state string, revocable bool, unpublished string) {
+		t.Helper()
+		_, item := w.selection(run)
+		old := item["old"].(map[string]any)
+		w.expect(old, "versionId", leaf.ID)
+		w.expect(old, "state", state)
+		w.expect(old, "revocable", revocable)
+		w.expect(old, "unpublishedCaId", unpublished)
+	}
+	expect("valid", true, "")
+	revokeDeliveryLeaf(w, caID, leaf)
+	expect("revoked", false, caID)
+	w.drive()
+	expect("revoked", false, "")
 }
 
 var replacementRoutes = []string{
