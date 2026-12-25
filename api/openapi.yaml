@@ -17957,7 +17957,11 @@ components:
         candidate: {$ref: '#/components/schemas/UpdateCandidate'}
         releaseNotes:
           type: string
-          description: Administrators only. Untrusted plain text from the checked release, truncated after 16 KiB with a marker. Omitted if absent or the candidate differs. Excluded from publisher verification.
+          description: Administrators only. Untrusted text from the checked release, truncated after 16 KiB with a marker. Usually Markdown, returned as written. Escape it for display. Omitted if absent or the candidate differs. Excluded from publisher verification.
+        releasePublishedAt:
+          type: string
+          format: date-time
+          description: When the release source published the checked release, for display only. Omitted if the source gave no date, the offer was stored by an older version or the candidate differs. Excluded from publisher verification.
         cancellationPending:
           type: boolean
           description: While Preparing, true if the updater has yet to acknowledge a cancellation request. Defaults to false.

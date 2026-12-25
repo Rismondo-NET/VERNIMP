@@ -120,7 +120,7 @@
   ];
 
   // The server sends the zero time for "never".
-  const real = (iso) => (iso && Date.parse(iso) > Date.parse('2000-01-01') ? iso : '');
+  const real = (iso) => (iso && Date.parse(iso) >= Date.parse('2000-01-01') ? iso : '');
   const kib = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MiB` : `${Math.ceil(n / 1024)} KiB`);
   const commit = (c) => c.commit ? String(c.commit).slice(0, 12) : 'unavailable';
   const DEVELOPMENT_TRUST = 'update_development_trust';
@@ -164,6 +164,33 @@
   const DISCARDING = 'The updater was asked to discard the prepared release. This page follows it.';
   // The version whose console this page runs. After an update the page still runs the previous one.
   let loadedVersion = '';
+
+  const TRUNCATED = '\n[Release notes truncated]'; // the server's mark for text after 16 KiB
+  // What the reader did with the notes in view: folded them, or read on. A redraw keeps it, other notes start at the top.
+  let reading = {};
+  let inside = false; // whether the notes had the focus before this redraw
+
+  /**
+   * The notes of the offered release. They are open while the person decides about the download. Before the
+   * installation, which has a decision of its own, they are one click away.
+   */
+  function notesOf(s) {
+    inside = !!window.document?.activeElement?.closest('#update-notes-text');
+    const { version, releaseId } = s.candidate, ready = s.state === 'Ready to install';
+    const key = `release-notes-${releaseId}${ready ? '-ready' : ''}`;
+    const open = reading.key === key && reading.open !== undefined ? reading.open : !ready;
+    const cut = s.releaseNotes?.endsWith(TRUNCATED);
+    // The mark stays where the text stops, also when that is inside a block of code.
+    const text = cut ? html`${V.releaseNotes.render(s.releaseNotes.slice(0, -TRUNCATED.length))}<p>${TRUNCATED.trim()}</p>` : s.releaseNotes && V.releaseNotes.render(s.releaseNotes);
+    return html`<details class="update-notes" data-detail="${key}" ${open && html`open`}>
+        <summary>Release notes for ${version}</summary>
+        ${text ? html`<p class="muted">The release source provided these notes. Archive verification does not cover them.${cut && html` They are longer than 16 KiB and end early here. <a href="https://github.com/${s.repository}/releases/tag/v${version}" target="_blank" rel="noopener noreferrer">Read all notes on GitHub</a>`}</p>
+          <h3 class="visually-hidden" id="update-notes-heading">Release notes for ${version}</h3>
+          <div class="update-notes-text" id="update-notes-text" role="region" aria-labelledby="update-notes-heading" tabindex="0" dir="auto">${text}</div>` : html`<p>No release notes were provided.</p>`}
+      </details>`;
+  }
+
+  const published = (s) => real(s.releasePublishedAt) && html`Published ${when(s.releasePublishedAt)}`;
 
   /** Why there is no step to take, where one would be expected. */
   const whyNot = (s) => {
@@ -371,12 +398,7 @@
     const checkCause = causeOf(s.checkCauseCode, alerts, 'warning');
     const target = s.candidate?.version;
     const available = s.state === 'Update available' && !s.hold?.active;
-    const notes = may('manage') && target && (available || s.state === 'Ready to install' || s.actions?.includes('prepare')) &&
-      html`<details class="update-notes" data-detail="release-notes-${s.candidate.releaseId}">
-        <summary>Release notes for ${target}</summary>
-        ${s.releaseNotes ? html`<p class="muted">The release source provided these notes. Archive verification does not cover them.</p>
-          <div class="update-notes-text" dir="auto">${s.releaseNotes}</div>` : html`<p>No release notes were provided.</p>`}
-      </details>`;
+    const notes = may('manage') && target && (available || s.state === 'Ready to install' || s.actions?.includes('prepare')) && notesOf(s);
     const heading = !s.installedVersion ? 'VERNIMP'
       : target && target !== s.installedVersion
         ? html`VERNIMP ${s.installedVersion} <span class="update-arrow" aria-hidden="true">→</span><span class="visually-hidden"> to </span> ${target}`
@@ -425,10 +447,10 @@
     const acts = steps(s);
     return html`<section class="panel panel-flush update-panel" aria-labelledby="platform-update-heading">
       ${available
-        ? hero({ heading, tone, words, context: [s.candidate && kib(s.candidate.size), checked], detail: notes, acts })
+        ? hero({ heading, tone, words, context: [target && published(s), s.candidate && kib(s.candidate.size), checked], detail: notes, acts })
         : html`<div class="update-overview">
           <div><h2 id="platform-update-heading">${heading}</h2>
-            <p class="update-meta">${s.candidate ? html`${kib(s.candidate.size)} · commit <code>${commit(s.candidate)}</code>` : 'Platform software and console'}</p></div>
+            <p class="update-meta">${s.candidate ? html`${published(s) && html`${published(s)} · `}${kib(s.candidate.size)} · commit <code>${commit(s.candidate)}</code>` : 'Platform software and console'}</p></div>
           <p class="update-status"><span id="update-state" role="status">${chip(tone, words)}</span>${real(s.changedAt) && html`<span>Last activity ${when(s.changedAt)}</span>`}</p>
         </div>`}
       ${stages(s, cancelling, s.causeCode)}
@@ -716,6 +738,21 @@
       return { status, alerts, agentRollout };
     },
     busy: ({ status }) => status?.hold?.active || ['Preparing', 'Installing'].includes(status?.state),
+    bind(main, { status }) {
+      const notes = $('.update-notes', main), text = $('.update-notes-text', main);
+      if (!notes) return;
+      const key = notes.dataset.detail;
+      if (reading.key !== key) reading = { key };
+      $('summary', notes).addEventListener('click', () => { reading.open = !notes.open; });
+      if (!text) return;
+      if (reading.notes !== status.releaseNotes) {
+        Object.assign(reading, { notes: status.releaseNotes, top: 0 });
+        // A link of the notes before can be gone, or anywhere in these. The focus begins with them, where it can be seen.
+        if (inside) text.focus({ preventScroll: true });
+      }
+      text.scrollTop = reading.top;
+      text.addEventListener('scroll', () => { reading.top = text.scrollTop; }, { passive: true });
+    },
     render({ status: s, alerts, agentRollout, tenant }) {
       if (tenant) return html`${V.settingsTitle('updates', 'Decide when production computers take a new agent. Console releases are installed on the server.')}
         ${agentRollout ? productionAgentPanel(agentRollout) : V.ui.empty('No agent listener', 'A platform administrator turns it on under Server settings before computers can enroll.')}`;

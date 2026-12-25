@@ -73,6 +73,7 @@ type Candidate struct {
 	Commit    string     `json:"commit"`
 	Proof     *Signature `json:"-"`
 	Notes     string     `json:"-"` // Catalog text only, excluded from the updater protocol.
+	Published time.Time  `json:"-"` // Like Notes. The offer keeps both in catalogCandidate.
 }
 
 func (c Candidate) Identity() ReleaseIdentity {
@@ -95,6 +96,27 @@ func releaseNotes(body string) string {
 	return strings.ToValidUTF8(body[:limit], "") + "\n[Release notes truncated]"
 }
 
+// releaseDate reads the publication date for display. A date that is missing or
+// cannot be shown is no date; it never fails the check.
+func releaseDate(text string) time.Time {
+	t, err := time.Parse(time.RFC3339, text)
+	if t = t.UTC(); err != nil || t.Year() < 2000 || t.Year() > 9999 {
+		return time.Time{}
+	}
+	return t
+}
+
+// displayDate is a publication date inside a document that matters for other
+// reasons. A value of any other kind is no date, never an unreadable document.
+type displayDate struct{ time.Time }
+
+func (d *displayDate) UnmarshalJSON(raw []byte) error {
+	var text string
+	_ = json.Unmarshal(raw, &text) // what is no text leaves it empty
+	d.Time = releaseDate(text)
+	return nil
+}
+
 type releaseAsset struct {
 	ID     int64  `json:"id"`
 	Name   string `json:"name"`
@@ -107,6 +129,7 @@ type release struct {
 	ID         int64          `json:"id"`
 	Tag        string         `json:"tag_name"`
 	Body       string         `json:"body"`
+	Published  displayDate    `json:"published_at"`
 	Draft      bool           `json:"draft"`
 	Prerelease bool           `json:"prerelease"`
 	Assets     []releaseAsset `json:"assets"`
@@ -287,7 +310,7 @@ func (g *GitHub) Latest(ctx context.Context, installed string, token vault.Secre
 		}
 		for _, r := range list {
 			if c, proof, ok := r.candidate(); ok && Newer(c.Version, installed) && (newest == nil || Newer(c.Version, newest.Version)) {
-				c.Notes = r.Body
+				c.Notes, c.Published = r.Body, r.Published.Time
 				newest = &c
 				signature = proof
 			}
