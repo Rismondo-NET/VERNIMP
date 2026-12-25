@@ -22,6 +22,7 @@ import (
 var (
 	ErrSignedCertificate = errors.New("signed CA certificate refused")
 	ErrSubordinateOnly   = errors.New("this operation requires a subordinate CA profile")
+	ErrNoRequest         = errors.New("this CA has no request that waits for a certificate. To get one, renew the CA certificate")
 )
 
 // SignedCertificate carries the issuing CA's PEM certificate and its parents.
@@ -88,6 +89,9 @@ func (a *Authority) PutSignedCertificate(ctx context.Context, q store.Querier, i
 		return false, nil
 	}
 	request, err := store.GetIssuingCARequest(ctx, q, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, ErrNoRequest
+	}
 	if err != nil {
 		return false, err
 	}
@@ -168,6 +172,9 @@ func SignedActivationPreview(ctx context.Context, q store.Querier, id string, in
 		return approval.CAActivation{}, err
 	}
 	request, err := store.GetIssuingCARequest(ctx, q, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return approval.CAActivation{}, ErrNoRequest
+	}
 	if err != nil {
 		return approval.CAActivation{}, err
 	}

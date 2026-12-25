@@ -165,6 +165,7 @@ type IssuingCA struct {
 	CRLNext              *time.Time            `json:"crlNextUpdate,omitempty"`
 	CRLThis              *time.Time            `json:"crlThisUpdate,omitempty"`
 	CRLPublicationParked bool                  `json:"crlPublicationParked,omitempty"`
+	Draft                string                `json:"draft,omitempty"` // what can be discarded: ca or renewal
 	Policy               issuingca.Policy      `json:"policy"`
 }
 
@@ -194,6 +195,9 @@ func (s *Service) issuingCAInfo(ctx context.Context, id string) (IssuingCA, erro
 		return IssuingCA{}, err
 	}
 	if err := s.populateIssuingCAGenerations(ctx, &info); err != nil {
+		return IssuingCA{}, err
+	}
+	if info.Draft, err = store.IssuingCADraftKind(ctx, q, id); err != nil {
 		return IssuingCA{}, err
 	}
 	info.CRLPublicationParked, err = store.IssuingCRLPublicationParked(ctx, q, id)

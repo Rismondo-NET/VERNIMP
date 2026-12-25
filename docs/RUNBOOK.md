@@ -1106,7 +1106,17 @@ Earlier failed tests may lack a separate cleanup result. Check each indicated va
 
 Choose **More → Delete profile…** under **Settings → Certificate authorities** or **Settings → DNS providers**. Check the environment and type the current name exactly. This removes the local profile and its saved DNS or EAB credentials, including superseded copies. The provider account and DNS records stay unchanged. History remains available by the original ID. Recreating the profile requires new input and gives it a new ID.
 
-Only DNS, AD CS and unregistered ACME profiles that never issued a certificate qualify. Keep manual and VERNIMP CAs. Certificates, templates, team access, pending requests, jobs, active approvals and server request rules can block removal. Review each dependency where it is managed. For DNS test holds, follow the cleanup steps above.
+Only DNS, AD CS and unregistered ACME profiles that never issued a certificate qualify. Keep manual CAs. A VERNIMP CA that was never active can be [discarded](#discard-a-vernimp-ca-that-was-never-active). Certificates, templates, team access, pending requests, jobs, active approvals and server request rules can block removal. Review each dependency where it is managed. For DNS test holds, follow the cleanup steps above.
+
+### Discard a VERNIMP CA that was never active
+
+Choose **Discard…** in the "…" menu of the CA, in the list or on its page. An administrator can do this. VERNIMP deletes the draft, its certificate templates and its signing key for good. **History** keeps who did it, when, the name and the fingerprint of the request, under `issuing_ca.draft_discarded`.
+
+- **A CA that was ever active stays**, because its key is needed to revoke certificates. If such a CA has a prepared renewal, **Discard renewal…** deletes only that. The active CA, its key and its revocation lists stay as they are, and you can renew again.
+- **If something still needs the draft**, the dialog names it and leads there: a certificate, a team, a setup that is not finished, an open job or an approval to activate the CA. Change that first. A certificate that was removed still names its CA in the history, so that draft stays.
+- **A subordinate request:** VERNIMP cannot know whether a parent CA has already signed a request. Before discarding a subordinate draft or renewal, confirm that no parent CA has signed it; if a parent CA has signed it, or if you are unsure, keep it. Withdraw any pending request at the parent CA. If the key went with the draft, a certificate signed later can no longer be used. If the discarded renewal kept the key of the active CA, a certificate signed later still fits another renewal with the same key, and uploading it needs a new approval.
+- **Backups and restores:** a backup that contains the draft or renewal can bring it back, and you can then discard it again. After a restore, or after an update was undone, the server cannot know what happened in the time that is gone. Before you confirm, find out for the whole life of the draft or renewal that it was never activated and, for a subordinate CA, that no parent CA has signed its request. If you are unsure, keep it: certificates from it may be in use, and its key may be needed to revoke them. The dialog also asks when only a renewal was prepared after the restore.
+- **If the answer changed** while the dialog was open, for example after another restore or a change to a template, nothing is deleted. Choose **Review again**.
 
 ### Retire a profile that was used
 

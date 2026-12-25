@@ -368,7 +368,9 @@ type caProfileView struct {
 
 	// HasHistory says that records refer to the profile: it can be retired but
 	// not deleted.
-	HasHistory       bool             `json:"hasHistory,omitempty"`
+	HasHistory bool `json:"hasHistory,omitempty"`
+	// Draft says what of a VERNIMP CA was never active: ca or renewal.
+	Draft            string           `json:"draft,omitempty"`
 	PrivateDirectory bool             `json:"privateDirectory,omitempty"`
 	ADCS             *adcsProfileView `json:"adcs,omitempty"`
 	IssuerRootsPEM   string           `json:"issuerRootsPem,omitempty"`
@@ -490,6 +492,10 @@ func (s *Server) listCAProfiles(c *call) (int, any, error) {
 	if err != nil {
 		return failed(err)
 	}
+	drafts, err := store.IssuingCADraftKinds(c.r.Context(), s.db())
+	if err != nil {
+		return failed(err)
+	}
 	out, retired := []caProfileView{}, []retiredProfileView{}
 	for _, p := range all {
 		if !p.Retired.IsZero() {
@@ -503,7 +509,7 @@ func (s *Server) listCAProfiles(c *call) (int, any, error) {
 		out = append(out, caProfileView{ID: p.ID, Source: p.Source, Name: p.Name, DirectoryURL: p.DirectoryURL, Environment: p.Environment, ContactEmail: p.ContactEmail,
 			AllowLoopback: p.AllowLoopback, Status: p.Status, StatusDetail: p.StatusDetail, AbandonedOrders: p.AbandonedOrders, ClockOffset: offset,
 			CatalogueID: p.CatalogueID, PrivateDirectory: p.PrivateDirectory, EABConfigured: p.EABSecretID != "", EABRejected: acme.EABRejected(p),
-			AccountRegistered: p.AccountURL != "", HasHistory: past[p.ID]})
+			AccountRegistered: p.AccountURL != "", HasHistory: past[p.ID], Draft: drafts[p.ID]})
 		if authz.Allow(authz.Role(c.user.Role), authz.Manage) {
 			out[len(out)-1].EABKid = p.EABKid
 			if p.Source == store.CASourceACME {

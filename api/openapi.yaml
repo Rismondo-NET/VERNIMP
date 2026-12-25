@@ -6642,6 +6642,45 @@ paths:
                 $ref: '#/components/schemas/IssuingCA'
         default:
           $ref: '#/components/responses/Error'
+  /api/v1/issuing-cas/{id}/draft:
+    get:
+      operationId: get_issuing_cas_id_draft
+      summary: Say what discarding a draft deletes, or what still needs it
+      description: A draft is a VERNIMP CA that was never active, or the prepared renewal of an active one. Changes nothing. 409 when the CA was active and has no renewal that waits.
+      x-role: admin
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/IssuingCADraft'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: delete_issuing_cas_id_draft
+      summary: Discard a CA that was never active, or a prepared renewal
+      description: "Deletes the draft and its signing key for good, in one transaction. A key that anything else uses stays. A discarded renewal leaves the active CA, its key and its revocation lists as they are. 409 when the CA was ever active, when the `review` value no longer matches (the draft, its templates, whether a backup exists or the restores since it was recorded changed), when a required confirmation is missing, or while a certificate, profile, team, setup, job or approval needs it. The entry in the history keeps the name and the fingerprint."
+      x-role: admin
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [review]
+              properties:
+                review: {type: string, description: "The `review` value of the answer that the person saw."}
+                neverActivatedAcrossRestores: {type: boolean, default: false, description: "Required when the review says `restored`: confirms this draft or renewal was never activated at any time in its life, including before any restore or undone update."}
+                notSignedByParent: {type: boolean, default: false, description: "Required when `kind` is `subordinate`: confirms no parent CA has signed this request, including before any restore or undone update."}
+      responses:
+        '204': {description: Draft discarded}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/issuing-cas/{id}/renewal:
     post:
       summary: Renew the issuing CA certificate
@@ -20600,6 +20639,7 @@ components:
       type: object
       additionalProperties: false
       properties:
+        draft: {type: string, enum: [ca, renewal], description: "What was never active and can be discarded: the whole CA or its prepared renewal."}
         hasHistory: {type: boolean, description: "Certificates, orders, templates or an ACME account refer to the profile. It can be retired but not deleted."}
         acmeEdit:
           type: object
@@ -20751,6 +20791,26 @@ components:
         crlUrl:
           type: string
           description: Plain HTTP URL embedded as the CRL Distribution Point. Defaults to /pki/{id}-g{generation}.crl at the console name.
+    IssuingCADraft:
+      type: object
+      description: What discarding a draft of a VERNIMP CA deletes, or the first thing that needs it.
+      additionalProperties: false
+      required: [name, kind, draft, generation, fingerprint, deletesKey, templates, backups, restored, review, ready]
+      properties:
+        name: {type: string}
+        kind: {type: string, enum: [root, subordinate]}
+        draft: {type: string, enum: [ca, renewal], description: "`ca` is a CA that was never active, `renewal` the next certificate of an active one."}
+        generation: {type: integer}
+        fingerprint: {type: string, description: "SHA-256 of the certificate request, or of the certificate that a root prepared. Empty while a root has no key."}
+        deletesKey: {type: boolean, description: "The signing key goes with the draft. False for a root without a key and for a renewal that reuses the key of the active CA."}
+        templates: {type: integer, description: Certificate templates that a person added or changed. They are deleted with the CA.}
+        backups: {type: boolean, description: "A backup was made since the CA or its request was last recorded. Only a backup that contains this draft can bring it back."}
+        restored: {type: boolean, description: "The server was restored from a backup, or an update was undone, at least once since the draft was recorded. It may have been activated in between."}
+        review: {type: string, description: "Stands for this answer. Send it back to discard exactly what was reviewed."}
+        ready: {type: boolean}
+        need: {type: string, enum: [certificates, archived, acme, scep, team, setup, history, approval, work], description: What needs the draft. Missing when it can be discarded.}
+        reason: {type: string}
+        objectId: {type: string, description: The first object that needs the draft.}
     IssuingCA:
       type: object
       additionalProperties: false
@@ -20776,6 +20836,7 @@ components:
         pendingGeneration:
           type: integer
           description: Generation waiting for its signed certificate. Earlier leaves continue to use their original generation.
+        draft: {type: string, enum: [ca, renewal], description: "What was never active and can be discarded: the whole CA or its prepared renewal."}
         generations:
           type: array
           description: Active and retained publications with the URLs embedded in their leaves and the built-in paths for downloading the files.
