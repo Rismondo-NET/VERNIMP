@@ -80,6 +80,7 @@ type Service struct {
 	nextHostWatch     time.Time
 	nextStoreCheck    time.Time
 	storeAsked        map[string]time.Time // when the store was asked about the refused credential of a DNS provider or connection
+	ordersSeen        int64                // the stopped order that the last look at the stores ended with
 	nextFoundWatch    time.Time
 	foundWatch        sync.Mutex   // one comparison of the alerts about found certificates at a time
 	heldExpiryAt      atomic.Int64 // Last complete local expiry pass, in ms. Read without the scheduler mutex.
@@ -1671,7 +1672,15 @@ func (s *Service) doSetPaused(ctx context.Context, actor, objectType, id string,
 		if _, err := tx.ExecContext(ctx, `UPDATE `+table+` SET paused=? WHERE id=?`, v, id); err != nil {
 			return err
 		}
-		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: objectType + ".paused_set", ObjectType: objectType, ObjectID: id, Detail: map[string]any{"paused": paused}})
+		if err := s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: objectType + ".paused_set", ObjectType: objectType, ObjectID: id, Detail: map[string]any{"paused": paused}}); err != nil {
+			return err
+		}
+		if objectType != "certificate" || paused || s.checkRestoreIn(ctx, tx) != nil {
+			return nil
+		}
+		// The credential of its DNS provider can have changed during the pause.
+		_, err := s.continueOrders(ctx, tx, id, 0)
+		return err
 	})
 }
 

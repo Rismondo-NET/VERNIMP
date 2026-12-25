@@ -10,6 +10,7 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/leafnames"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
@@ -73,7 +74,7 @@ func newWarningCheck(ctx context.Context, q store.Querier, policy store.Policy, 
 	// full one.
 	c := &warningCheck{q, now.Add(policy.ExpiryNotice(0, false)), map[hostCondition]store.Alert{}, map[hostCondition][]workerchan.PlaceInUse{}}
 	for _, a := range alerts {
-		if a.ObjectType == "worker_host" && strings.HasPrefix(a.Condition, unmanagedExpiring) {
+		if a.ObjectType == "worker_host" && (strings.HasPrefix(a.Condition, unmanagedExpiring) || a.Condition == cause.RenewalUnseen) {
 			c.open[hostCondition{a.ObjectID, a.Condition}] = a
 		}
 	}
@@ -123,6 +124,34 @@ func (c *warningCheck) host(ctx context.Context, h inspectedHost, rules certific
 		}
 	}
 	return out, nil
+}
+
+// unseenRenewal finds the service of a host that renews its certificate by itself
+// while the agent cannot tell which one it uses now. It returns the last one that
+// was seen, once that is due, and the name of the service. A certificate that is
+// known to be in use there has a warning of its own.
+func (c *warningCheck) unseenRenewal(ctx context.Context, h inspectedHost, rules certificateRules) (last workerchan.CertificateInUse, service string, err error) {
+	var place workerchan.PlaceInUse
+	for _, u := range h.uses {
+		for _, p := range u.Places {
+			if p.Unsure() && (place.Service == "" || u.NotAfter.After(last.NotAfter)) {
+				last, place = u, p
+			}
+		}
+	}
+	if place.Service == "" || !last.NotAfter.Before(c.until) ||
+		slices.ContainsFunc(rules, func(r store.HostCertificateChoice) bool { return covers(r, h.id, last, place) }) ||
+		slices.ContainsFunc(h.uses, func(u workerchan.CertificateInUse) bool {
+			return slices.ContainsFunc(u.Places, func(p workerchan.PlaceInUse) bool { return p.Service == place.Service && !p.Unsure() })
+		}) {
+		return last, "", nil
+	}
+	// A monitored endpoint or VERNIMP itself can already watch this certificate.
+	places, err := c.unmanaged(ctx, h, last)
+	if err != nil || !slices.Contains(places, place) {
+		return last, "", err
+	}
+	return last, place.Label, nil
 }
 
 // CertificateWarningChoice is an entry of the list of what VERNIMP does not

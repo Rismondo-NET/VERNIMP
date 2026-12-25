@@ -211,8 +211,8 @@ func (h linuxHost) install(ctx context.Context, c clock.Clock, version string, o
 		return errors.New("This agent cannot go on with its identity: its configuration is missing or cannot be read (" + h.paths.config + "). Nothing was changed. " + linuxReleaseStep(o.silent))
 	}
 	again := "" // why the agent cannot go on, for the question before a new key
-	if old != nil {
-		other, otherRoot, err := h.otherServer(ctx, c, config, old, setup.sha256)
+	if found {
+		other, otherRoot, err := h.otherServer(ctx, c, config, old, setup.sha256, o.silent)
 		switch {
 		case err != nil:
 			return err

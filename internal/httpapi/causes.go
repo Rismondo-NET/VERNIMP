@@ -383,7 +383,7 @@ func (s *Server) alertCause(ctx context.Context, delivery *alertDelivery, a stor
 			severity = "warning"
 		}
 		return &causeView{Code: kind, Summary: a.Message, Severity: severity, Evidence: map[string]any{"hostId": a.ObjectID}}, severity, title
-	case cause.HostIdentityCopied, cause.HostIdentityReturned, "host_silent", "worker_lease_unknown":
+	case cause.HostIdentityCopied, cause.HostIdentityReturned, cause.RenewalUnseen, "host_silent", "worker_lease_unknown":
 		return &causeView{Code: kind, Summary: a.Message, Severity: "warning", Evidence: map[string]any{"hostId": a.ObjectID}}, "warning", title
 	case workerchan.TrustRootsCondition:
 		ev := map[string]any{"hostId": a.ObjectID}

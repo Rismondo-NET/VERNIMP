@@ -79,16 +79,17 @@ func (h linuxHost) seen() string {
 // trusts, before anything is stopped or written. No server is asked about
 // another root: an agent that runs takes a new root of its own by itself, never
 // from a setup. other says what differs and otherRoot that it is the root, not
-// a file that cannot be read. An error means that the server of this agent is
-// not at its new address.
-func (h linuxHost) otherServer(ctx context.Context, c clock.Clock, config linuxConfig, old *linuxConfig, sha256 string) (other string, otherRoot bool, err error) {
+// a file that cannot be read. old is nil if the configuration cannot be used:
+// the root still says whose agent it is. An error means that the server of this
+// agent is not at its new address, or that a file cannot be read and nothing
+// else proves that the agent belongs to the server of this setup.
+func (h linuxHost) otherServer(ctx context.Context, c clock.Clock, config linuxConfig, old *linuxConfig, sha256 string, silent bool) (other string, otherRoot bool, err error) {
 	path := filepath.Join(h.paths.state, "identity.json")
 	joined := !linuxMissing(path)
 	var id linuxIdentity
-	if joined {
-		if err := linuxLoadJSON(path, &id); err != nil {
-			return "its identity " + path + " cannot be read", false, nil
-		}
+	unread := ""
+	if joined && linuxLoadJSON(path, &id) != nil {
+		id, unread = linuxIdentity{}, "its identity "+path+" cannot be read"
 	}
 	pem, err := linuxReadPrivate(h.paths.root, 16<<10)
 	var t *linuxTransport
@@ -99,13 +100,25 @@ func (h linuxHost) otherServer(ctx context.Context, c clock.Clock, config linuxC
 		if !joined {
 			return "", false, nil // an installation that did not come to its end
 		}
-		return "the root of its server " + h.paths.root + " cannot be read", false, nil
+		return "", false, fmt.Errorf("the root of the agent on this computer %s cannot be read, so the setup cannot tell which server the agent belongs to. Nothing was changed. "+
+			"Restore the file from a backup and run the setup again. %s", h.paths.root, linuxReleaseStep(silent))
 	}
 	defer t.client.CloseIdleConnections()
-	if root := pki.Fingerprint(t.root); root != sha256 {
+	root := pki.Fingerprint(t.root)
+	if root != sha256 && (unread != "" || old == nil) {
+		if unread == "" {
+			unread = "its configuration " + h.paths.config + " is missing or cannot be read"
+		}
+		return "", false, fmt.Errorf("the agent on this computer trusts another root certificate than this setup, and %s. Nothing was changed. "+
+			"Restore the file from a backup if the agent has to stay with its server. %s", unread, linuxReleaseStep(silent))
+	}
+	if unread != "" {
+		return unread, false, nil
+	}
+	if root != sha256 {
 		return fmt.Sprintf("  The agent:  %s, root SHA-256 %s\n  This setup: %s, root SHA-256 %s\n", old.Server, root, config.Server, sha256), true, nil
 	}
-	if !joined || old.Server == config.Server {
+	if !joined || old == nil || old.Server == config.Server {
 		return "", false, nil
 	}
 	// The address changed. Any answer over a connection that the root proves will do.

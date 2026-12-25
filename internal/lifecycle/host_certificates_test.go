@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
@@ -107,6 +108,55 @@ func TestUnmanagedCertificateWarning(t *testing.T) {
 	f.watch()
 	expiryAlert(f, unmanagedExpiring+otherLeaf, false)
 	expiryAlert(f, condition, false)
+}
+
+// An agent that cannot tell which certificate the connector uses leads to one
+// alert for the computer, and it closes when an inspection can tell.
+func TestConnectorWhoseRenewalCannotBeSeen(t *testing.T) {
+	f := newInitFixture(t)
+	end := f.clk.Now().Add(30 * 24 * time.Hour)
+	inventory := func(place string, ends map[string]time.Time) workerchan.InventoryResult {
+		r := workerchan.InventoryResult{Discovery: &workerchan.Discovery{Coverage: map[string]string{"iis": "read"}}}
+		s := workerchan.ServiceCertificates{Service: "entra_connector", State: "read"}
+		for leaf, end := range ends {
+			r.Certificates = append(r.Certificates, workerchan.Installed{Fingerprint: leaf, NotAfter: end})
+			s.Uses = append(s.Uses, workerchan.ServiceUseSeen{Place: place, Fingerprint: leaf, NotAfter: &end})
+		}
+		r.Discovery.Services = []workerchan.ServiceCertificates{s}
+		return r
+	}
+	const unsure, inUse = "Connector identity", "Connector certificate"
+	// The earlier of two says nothing: the later one can be in use.
+	seenAt(f, "one", inventory(unsure, map[string]time.Time{npsLeaf: end, otherLeaf: end.AddDate(0, 0, -29)}))
+	f.watch()
+	expiryAlert(f, cause.RenewalUnseen, false)
+	f.clk.Set(end.Add(-13 * 24 * time.Hour))
+	f.watch()
+	a := expiryAlert(f, cause.RenewalUnseen, true)
+	if !strings.Contains(a.Message, "cannot see whether the Microsoft Entra private network connector on ") || !strings.Contains(a.Message, end.UTC().Format(time.RFC3339)) {
+		t.Fatal(a.Message)
+	}
+	f.watch()
+	expiryCount(f, "alerts WHERE state='open'", 1)
+	expiryCount(f, "audit_log WHERE action LIKE 'alert%' AND object_id='host'", 1)
+
+	// The service is handled elsewhere.
+	admin := f.s.As(Actor{ID: "admin", Role: authz.Admin})
+	service := store.HostCertificateChoice{HostID: "host", Covers: store.CoversService, Value: "entra_connector"}
+	f.must(admin.SetCertificateWarnings(t.Context(), service, true))
+	expiryAlert(f, cause.RenewalUnseen, false)
+	f.must(admin.SetCertificateWarnings(t.Context(), service, false))
+	expiryAlert(f, cause.RenewalUnseen, true)
+
+	// The agent reads the settings now. A renewed certificate ends the alert, and
+	// one that was not renewed has the warning that names it.
+	seenAt(f, "two", inventory(inUse, map[string]time.Time{npsLeaf: end}))
+	f.watch()
+	expiryAlert(f, cause.RenewalUnseen, false)
+	expiryAlert(f, unmanagedExpiring+npsLeaf, true)
+	seenAt(f, "three", inventory(inUse, map[string]time.Time{otherLeaf: end.AddDate(0, 6, 0)}))
+	f.watch()
+	expiryCount(f, "alerts WHERE state='open'", 0)
 }
 
 func TestUnmanagedWarningOnlyOnce(t *testing.T) {

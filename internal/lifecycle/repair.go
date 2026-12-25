@@ -145,6 +145,9 @@ func (s *Service) RepairNeedsApproval(ctx context.Context, w StoppedWork) (bool,
 type repairStep struct {
 	start  func(tx *sql.Tx) (started bool, err error)
 	closed bool // the maintenance window of the consumer is closed now
+	// order is the transaction that starts the retry of an order, if that is
+	// prepared in it too.
+	order *sql.Tx
 }
 
 // ShownWork is one order or delivery that a person was shown and wants to

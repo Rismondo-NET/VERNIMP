@@ -109,7 +109,7 @@ var raisedAlerts = map[string][]alertCase{
 	`lifecycle/local_expiry.go | "certificate" | ConditionExpiring`:                            {{"certificate", "a", "expiring"}},
 	`lifecycle/local_expiry.go | "consumer" | key.condition`: {{"consumer", "target", "live_stale:bind"}, {"consumer", "target", "live_expiring:bind"},
 		{"consumer", "target", "delivery_window_expiry:bind"}, {"consumer", "target", "delivery_window_invalid"}},
-	`lifecycle/host_certificates.go | "worker_host" | k.condition`:             {{"worker_host", "host-1", "unmanaged_expiring:" + strings.Repeat("a", 64)}},
+	`lifecycle/host_certificates.go | "worker_host" | k.condition`:             {{"worker_host", "host-1", "unmanaged_expiring:" + strings.Repeat("a", 64)}, {"worker_host", "host-1", cause.RenewalUnseen}},
 	`lifecycle/found_certificates.go | foundCertificate | cause.FoundExpiring`: {{"found_certificate", strings.Repeat("a", 64), cause.FoundExpiring}},
 	`lifecycle/managed_probe.go | "consumer" | condition`:                      {{"consumer", "target", "live_expiring:bind"}},
 	`lifecycle/renewal.go | "certificate" | conditionClockSkew`:                {{"certificate", "a", "clock_skew"}},

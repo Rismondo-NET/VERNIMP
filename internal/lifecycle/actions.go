@@ -33,22 +33,22 @@ import (
 const ConditionExpiring = "expiring"
 
 func (s *Service) certificate(ctx context.Context, id string) (store.Certificate, error) {
-	return s.certificateForJob(ctx, id, "")
+	return s.certificateForJob(ctx, s.DB.SQL(), id, "")
 }
 
-func (s *Service) certificateForJob(ctx context.Context, id, job string) (store.Certificate, error) {
-	c, err := store.CertificateForJob(ctx, s.DB.SQL(), id, job)
+func (s *Service) certificateForJob(ctx context.Context, q store.Querier, id, job string) (store.Certificate, error) {
+	c, err := store.CertificateForJob(ctx, q, id, job)
 	if err != nil {
 		return c, err
 	}
 	if c.Archived {
 		return c, conflictf("restore the archived certificate first")
 	}
-	ca, err := store.GetCAProfile(ctx, s.DB.SQL(), c.CAProfileID)
+	ca, err := store.GetCAProfile(ctx, q, c.CAProfileID)
 	if err != nil {
 		return c, err
 	}
-	return c, s.Environments.CheckCAProfile(ctx, s.DB.SQL(), ca)
+	return c, s.Environments.CheckCAProfile(ctx, q, ca)
 }
 
 // ConditionApproval is the alert of work that waits for an approval nobody has
@@ -1058,8 +1058,7 @@ func (s *Service) jobScope(ctx context.Context, j engine.Job) (approval.Scope, e
 	case deploy.KindRetire:
 		return deploy.RetirementJobScope(ctx, s.DB.SQL(), j)
 	case acme.Kind:
-		c, err := s.certificateForJob(ctx, j.SubjectID, j.ID)
-		return issueScope(j.Params["action"], c), err
+		return s.issueJobScope(ctx, s.DB.SQL(), j)
 	case deploy.Kind, deploy.KindRollback:
 		dep, err := store.GetDeployment(ctx, s.DB.SQL(), j.SubjectID)
 		if err != nil {
@@ -1082,6 +1081,11 @@ func (s *Service) jobScope(ctx context.Context, j engine.Job) (approval.Scope, e
 	return approval.Scope{Action: j.Params["action"]}, nil
 }
 
+func (s *Service) issueJobScope(ctx context.Context, q store.Querier, j engine.Job) (approval.Scope, error) {
+	c, err := s.certificateForJob(ctx, q, j.SubjectID, j.ID)
+	return issueScope(j.Params["action"], c), err
+}
+
 // retry puts a job back in the queue. A production job that still runs under an
 // approval that covers it needs nothing more; one whose approval is gone needs a
 // standing approval that allows retrying it, or a single-use one for this retry.
@@ -1092,7 +1096,13 @@ func (s *Service) retry(ctx context.Context, actor string, j engine.Job, options
 	if err := rootChangeStartsAtCA(j); err != nil {
 		return j, err
 	}
-	scope, err := s.jobScope(ctx, j)
+	var scope approval.Scope
+	var err error
+	if options.repair != nil && options.repair.order != nil {
+		scope, err = s.issueJobScope(ctx, options.repair.order, j)
+	} else {
+		scope, err = s.jobScope(ctx, j)
+	}
 	if err != nil {
 		return j, err
 	}

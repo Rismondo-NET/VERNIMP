@@ -77,6 +77,8 @@ var explanations = map[string]explanation{
 		nextUnmanaged},
 	cause.UnmanagedExpiring + " ended": {"Certificate outside VERNIMP has ended", "A service on this computer uses a certificate that VERNIMP does not manage, and it has ended.",
 		nextUnmanaged},
+	cause.RenewalUnseen: {"Renewal of a certificate cannot be seen", "VERNIMP cannot see whether a service on this computer renewed its certificate, and the last one it saw ends soon or has ended.",
+		"Open the computer. If its agent is out of date, update it. Then choose {Inspect now}."},
 	cause.FoundExpiring:            {"Found certificate expires soon", "There is a certificate on the network that VERNIMP does not manage, and it expires soon.", nextFound},
 	cause.FoundExpiring + " ended": {"Found certificate has ended", "There is a certificate on the network that VERNIMP does not manage, and it has ended.", nextFound},
 	"live_stale":                   {"Live check out of date", "The last live check is missing or out of date.", "Open the system and check that the address can be reached. Then choose {Check live}."},

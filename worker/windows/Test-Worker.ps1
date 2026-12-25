@@ -19,9 +19,16 @@ function Get-WorkerTestTrustSnapshot {
     foreach ($scope in @('CurrentUser','LocalMachine')) {
         foreach ($name in @('Root','CA','AuthRoot','TrustedPublisher','TrustedPeople')) {
             $path = "Cert:\$scope\$name"
-            $thumbprints = @(if (Test-Path -LiteralPath $path) { Get-ChildItem -LiteralPath $path | ForEach-Object Thumbprint | Sort-Object })
-            $scope + '/' + $name + ':' + $thumbprints.Count + ':' + ($thumbprints -join ',')
+            "$scope/$name" # an empty store has a line as well
+            if (Test-Path -LiteralPath $path) { Get-ChildItem -LiteralPath $path | ForEach-Object { "$scope/$name $($_.Thumbprint) $($_.Subject)" } }
         }
+    }
+}
+
+function Assert-WorkerTestTrustUnchanged([string[]] $Before) {
+    $changed = @(Compare-Object $Before @(Get-WorkerTestTrustSnapshot) | ForEach-Object { $_.SideIndicator + ' ' + $_.InputObject })
+    if ($changed.Count -ne 0) {
+        throw "The trusted certificates of Windows changed during the worker suite, by a test or by Windows (=> new, <= gone):`n" + ($changed -join "`n")
     }
 }
 
@@ -218,9 +225,7 @@ function Invoke-WorkerFastParallelSuite {
         try {
             if (Test-Path -LiteralPath $runRoot) { Remove-Item -LiteralPath $runRoot -Recurse -Force }
         } catch { }
-        if (@(Compare-Object $trustBefore @(Get-WorkerTestTrustSnapshot)).Count -ne 0) {
-            throw 'Windows trust-store snapshot changed during the worker suite.'
-        }
+        Assert-WorkerTestTrustUnchanged $trustBefore
     }
     return $suiteExit
 }
@@ -296,6 +301,6 @@ $config.Output.Verbosity = 'Detailed'
 $trustBefore = @(Get-WorkerTestTrustSnapshot)
 try { $result = Invoke-Pester -Configuration $config }
 finally {
-    if (@(Compare-Object $trustBefore @(Get-WorkerTestTrustSnapshot)).Count -ne 0) { throw 'Windows trust-store snapshot changed during the worker suite.' }
+    Assert-WorkerTestTrustUnchanged $trustBefore
 }
 exit ([int]($result.Result -ne 'Passed' -or $result.TotalCount -eq 0 -or $result.SkippedCount -ne 0 -or $result.NotRunCount -ne 0))

@@ -413,6 +413,28 @@ func TestTrayLaunchOnlyHidesConsole(t *testing.T) {
 	}
 }
 
+func TestServiceProgramOpensInstalledTray(t *testing.T) {
+	t.Parallel()
+	p := agentPaths{program: filepath.Join(t.TempDir(), "VERNIMP Agent")}
+	if err := os.MkdirAll(p.trayDir(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if cmd := p.trayInstead(p.executable()); cmd == nil || cmd.Start() == nil {
+		t.Fatal("a missing tray must be reported, not replaced by a window that can't send")
+	}
+	if err := os.WriteFile(p.trayExecutable(), []byte("tray"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if cmd := p.trayInstead(strings.ToUpper(p.executable())); cmd == nil || cmd.Path != p.trayExecutable() {
+		t.Fatal("the program of the service must open the installed tray")
+	}
+	for _, own := range []string{p.trayExecutable(), filepath.Join(t.TempDir(), "vernimp-agent.exe")} {
+		if p.trayInstead(own) != nil {
+			t.Fatal("handed over from", own)
+		}
+	}
+}
+
 func TestTrayReloadWaitsForInstalledImage(t *testing.T) {
 	t.Parallel()
 	p := agentPaths{program: t.TempDir()}
