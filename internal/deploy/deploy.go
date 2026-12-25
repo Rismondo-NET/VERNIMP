@@ -40,6 +40,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/processwork"
 	"github.com/Rismondo-NET/VERNIMP/internal/remote"
+	"github.com/Rismondo-NET/VERNIMP/internal/secretstore"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
@@ -387,7 +388,10 @@ func (d *Deployer) targetForProfile(ctx context.Context, conn store.ConnectionPr
 		}
 		return t, nil
 	}
-	token, err := d.Keys.Get(ctx, d.DB.SQL(), conn.AuthSecretID, conn.ID, keystore.PurposeDeviceToken)
+	token, err := d.Keys.Credential(ctx, d.DB.SQL(), conn.AuthSecretID, conn.ID, keystore.PurposeDeviceToken)
+	if _, ok := remote.As(err); ok {
+		return adapters.Target{}, err // a secret store says itself what is wrong
+	}
 	if err != nil {
 		return adapters.Target{}, remote.New(remote.Terminal, "open device credential", err)
 	}
@@ -426,6 +430,7 @@ func (d *Deployer) deviceTargetOver(conn store.ConnectionProfile, token vault.Se
 // CheckDeviceCredential stops after the normal authenticated identity read.
 // Keep the credential generation that was actually sent for rejection handling.
 func (d *Deployer) CheckDeviceCredential(ctx context.Context, p store.ConnectionProfile) error {
+	ctx = remote.TrackCredentials(ctx)
 	host := net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
 	until, err := d.Pauses.PausedUntil(ctx, host)
 	if err != nil {
@@ -485,7 +490,7 @@ func (d *Deployer) CheckDeviceTrust(ctx context.Context, conn store.ConnectionPr
 	if err != nil {
 		return "", err
 	}
-	token, err := d.Keys.Get(ctx, d.DB.SQL(), conn.AuthSecretID, conn.ID, keystore.PurposeDeviceToken)
+	token, err := d.Keys.Credential(ctx, d.DB.SQL(), conn.AuthSecretID, conn.ID, keystore.PurposeDeviceToken)
 	if err != nil {
 		return "", err
 	}
@@ -1871,6 +1876,9 @@ func (d *Deployer) reject(ctx context.Context, connectionID string, cause *remot
 		if p.Status == store.StatusCredentialRejected || (cause.Subject != "" && p.AuthSecretID != cause.Subject) {
 			return nil
 		}
+		if sent, err := secretstore.Refused(ctx, tx, p.AuthSecretID); err != nil || !sent {
+			return err
+		}
 		if err := store.SetConnectionStatus(ctx, tx, connectionID, store.StatusCredentialRejected, cause.Error()); err != nil {
 			return err
 		}
@@ -2181,6 +2189,7 @@ type Preview struct {
 
 // Preview plans from live read-back or a stored host inspection.
 func (d *Deployer) Preview(ctx context.Context, actor, consumerID, versionID string) (Preview, error) {
+	ctx = remote.TrackCredentials(ctx)
 	var out Preview
 	dep := store.Deployment{ConsumerID: consumerID, VersionID: versionID}
 	q := d.DB.SQL()

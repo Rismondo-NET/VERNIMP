@@ -55,7 +55,7 @@ func (k *Keystore) Erase(ctx context.Context, tx *sql.Tx, id, objectID, purpose 
 }
 
 func (k *Keystore) opens(ctx context.Context, tx *sql.Tx, id, objectID, purpose string) bool {
-	value, err := k.Get(ctx, tx, id, objectID, purpose)
+	value, err := k.Typed(ctx, tx, id, objectID, purpose)
 	value.Zero()
 	return err == nil
 }

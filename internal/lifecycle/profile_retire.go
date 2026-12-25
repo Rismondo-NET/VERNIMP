@@ -279,7 +279,7 @@ func (s *Service) dnsProfileNeed(ctx context.Context, tx *sql.Tx, p store.DNSPro
 	if err != nil || len(left) == 0 {
 		return out, err
 	}
-	key, err := s.Keys.Get(ctx, tx, p.CredentialSecretID, p.ID, keystore.PurposeDNSCredential)
+	key, err := s.Keys.Local(ctx, tx, p.CredentialSecretID, p.ID, keystore.PurposeDNSCredential)
 	if ctx.Err() != nil {
 		return out, ctx.Err()
 	} else if err != nil {

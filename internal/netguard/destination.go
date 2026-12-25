@@ -109,3 +109,19 @@ func (g *Guard) PerAddress(ctx context.Context, host string, p Policy, limit int
 	}
 	return out, nil
 }
+
+// FirstAllowing returns the first policy that lets every address of host through,
+// or the first one if none does. Its dialer checks the address it connects to
+// again, and gives the reason of a refusal.
+func (g *Guard) FirstAllowing(ctx context.Context, host string, policies []Policy) Policy {
+	addrs, err := g.Resolve(ctx, host)
+	if err != nil {
+		return policies[0]
+	}
+	for _, p := range policies {
+		if !slices.ContainsFunc(addrs, func(a netip.Addr) bool { return p.Check(host, a) != nil }) {
+			return p
+		}
+	}
+	return policies[0]
+}

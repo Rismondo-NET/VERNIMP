@@ -72,7 +72,8 @@ func eachKeyProof(ctx context.Context, q store.Querier, keys *keystore.Keystore,
 }
 
 func proveSnapshotKey(ctx context.Context, q store.Querier, keys *keystore.Keystore, caID, keyID string, der []byte, csr bool) error {
-	secret, err := keys.Get(ctx, q, keyID, caID, keyPurpose)
+	// A backup is proved in the schema it was made with. Get needs the current one.
+	secret, err := keys.Typed(ctx, q, keyID, caID, keyPurpose)
 	if err != nil {
 		return errors.New("cannot open the issuing CA key")
 	}

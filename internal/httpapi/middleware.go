@@ -26,6 +26,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
 	"github.com/Rismondo-NET/VERNIMP/internal/ratelimit"
 	"github.com/Rismondo-NET/VERNIMP/internal/remote"
+	"github.com/Rismondo-NET/VERNIMP/internal/secretstore"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -412,6 +413,14 @@ func (s *Server) fail(c *call, err error) {
 			Error string     `json:"error"`
 			Cause *causeView `json:"cause"`
 		}{err.Error(), newCause(why, false, "warning")})
+		return
+	}
+	if secretstore.Is(err) {
+		why := newCause(cause.Of(err), false, "warning")
+		writeJSON(c.w, http.StatusConflict, struct {
+			Error string     `json:"error"`
+			Cause *causeView `json:"cause"`
+		}{why.Summary, why})
 		return
 	}
 	if why := cause.Of(err); why.Code == cause.PlatformAdminNeeded {

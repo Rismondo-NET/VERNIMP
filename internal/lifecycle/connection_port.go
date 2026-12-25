@@ -13,7 +13,6 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
-	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
 
 // DevicePortChange preserves the host, device lock, trust and all references.
@@ -35,11 +34,11 @@ func connectionIdle(ctx context.Context, q store.Querier, p store.ConnectionProf
 	return nil
 }
 
-func (a Acting) ChangeDevicePort(ctx context.Context, id string, in DevicePortChange, token vault.Secret) error {
+func (a Acting) ChangeDevicePort(ctx context.Context, id string, in DevicePortChange, given Credential) error {
 	if err := a.allowWork(ctx, authz.Manage); err != nil {
 		return err
 	}
-	if in.Port < 1 || in.Port > 65535 || in.Port == in.Current || token.IsZero() {
+	if in.Port < 1 || in.Port > 65535 || in.Port == in.Current || given.Typed.IsZero() && given.From == nil {
 		return invalid("enter a different port and the API token for that port")
 	}
 	s := a.s
@@ -99,6 +98,10 @@ func (a Acting) ChangeDevicePort(ctx context.Context, id string, in DevicePortCh
 	if !need.Covered() {
 		return &approval.RequiredError{Scope: scope, Need: need}
 	}
+	token, err := s.resolveConnection(ctx, adapter, given)
+	if err != nil {
+		return err
+	}
 	event := audit.Event{Actor: a.who.ID, Action: "connection_profile.port_check", ObjectType: "connection_profile", ObjectID: id, Detail: map[string]any{"previousPort": p.Port, "port": in.Port}}
 	intent := event
 	intent.Action += ".intent"
@@ -107,7 +110,7 @@ func (a Acting) ChangeDevicePort(ctx context.Context, id string, in DevicePortCh
 	}
 	next := p
 	next.Port = in.Port
-	matches, err := s.Deployer.CheckDevicePort(ctx, next, token)
+	matches, err := s.Deployer.CheckDevicePort(ctx, next, token.value)
 	if err != nil || !matches {
 		event.Outcome = audit.OutcomeFailed
 		if e := s.Audit.Append(ctx, event); e != nil {
@@ -146,7 +149,7 @@ func (a Acting) ChangeDevicePort(ctx context.Context, id string, in DevicePortCh
 		if _, err := s.Approvals.Admit(ctx, tx, current, a.who.ID, id); err != nil {
 			return err
 		}
-		secret, err := s.Keys.Put(ctx, tx, id, keystore.PurposeDeviceToken, token)
+		secret, err := s.put(ctx, tx, id, keystore.PurposeDeviceToken, token)
 		if err != nil {
 			return err
 		}

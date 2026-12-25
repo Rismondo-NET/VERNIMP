@@ -17,6 +17,7 @@ func variablePurposes() map[string][]string {
 	return map[string][]string{
 		"internal/lifecycle/connection_certificate.go kind": {"certificate_assertion", "supplied_secret"},
 		"internal/lifecycle/objects.go purpose":             {"device-token", "certificate_assertion", "supplied_secret"},
+		"internal/lifecycle/secret_stores.go purpose":       {"dns-credential", "device-token", "supplied_secret"},
 		"internal/notify/service.go \"notification_\"+":     {"notification_token", "notification_password", "notification_url"},
 	}
 }

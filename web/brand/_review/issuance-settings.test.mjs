@@ -17,7 +17,7 @@ function consoleFor(role, settings) {
       call: async (name, opts) => { calls.push([name, opts]); return settings; } },
   };
   const context = vm.createContext({ window: { Vernimp: V }, location: {}, URL, Intl });
-  for (const script of ['ui', 'tables', 'profile-retire', 'views-settings'])
+  for (const script of ['ui', 'tables', 'profile-retire', 'views-settings', 'views-secret-stores'])
     vm.runInContext(readFileSync(new URL('../../static/' + script + '.js', import.meta.url), 'utf8'), context);
   V.ui.openEditor = () => ({ querySelector: () => ({ querySelector: () => null }) });
   V.ui.focusEditor = () => {};

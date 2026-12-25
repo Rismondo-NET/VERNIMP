@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"database/sql"
 	"encoding/pem"
 	"maps"
 	"math/big"
@@ -23,6 +24,12 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters/hostagent"
 	"github.com/Rismondo-NET/VERNIMP/internal/app"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider"
+	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider/challtestsrv"
+	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider/cloudflare"
+	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
 
 type walkIDs = func(column string) string
@@ -30,6 +37,7 @@ type walkIDs = func(column string) string
 func walkAdapters(c *app.Config, o *app.Options) {
 	c.WorkerListen = "127.0.0.1:0"
 	o.Adapters, o.WorkerAdapter = adapters.NewRegistry(fortios.New(), hostagent.New()), hostagent.Type
+	o.DNS = dnsprovider.NewRegistry(challtestsrv.Definition(), cloudflare.Definition("https://127.0.0.1:1"))
 }
 
 func walkObject(kv ...any) map[string]any {
@@ -77,6 +85,11 @@ func walkChange(id walkIDs) any {
 	return walkObject("caProfileId", id("ca_profiles.id"), "dnsProfileIds", []string{id("dns_profiles.id")}, "names", []string{"crossed.example.test"}, "keyPolicy", "ecdsa-p256")
 }
 
+// walkStored is a credential in a secret store.
+func walkStored(id walkIDs) any {
+	return walkObject("fromStore", walkObject("storeId", id("secret_stores.id"), "mount", "secret", "path", "crossed", "fields", walkObject("credential", "token")))
+}
+
 // Requests that a generated body cannot get past the form checks.
 var walkBodies = map[string][]func(walkIDs) any{
 	"POST /api/v1/certificates/{id}/manual/requests/{requestId}": {func(id walkIDs) any {
@@ -97,6 +110,15 @@ var walkBodies = map[string][]func(walkIDs) any{
 		body["revision"] = 1
 		return body
 	}},
+	"PUT /api/v1/secret-stores/{id}": {func(walkIDs) any {
+		return walkObject("revision", 1, "name", "crossed", "address", "https://127.0.0.1:1", "roleId", "role", "ownPassword", adminPassword)
+	}},
+	"POST /api/v1/dns-profiles": {func(id walkIDs) any {
+		stored := walkObject("storeId", id("secret_stores.id"), "mount", "secret", "path", "crossed", "fields", walkObject("api_token", "token"))
+		return walkObject("name", "crossed", "provider", "cloudflare", "zones", []string{"crossed.example.test"}, "fromStore", stored)
+	}},
+	"PUT /api/v1/dns-profiles/{id}/credential":        {walkStored},
+	"PUT /api/v1/connection-profiles/{id}/credential": {walkStored},
 	"POST /api/v1/repairs": {func(id walkIDs) any {
 		return walkObject("type", "connection_profile", "id", id("connection_profiles.id"), "kind", "credential", "items", []any{})
 	}},
@@ -257,7 +279,7 @@ func walkValue(ref *openapi3.SchemaRef, name string, field func(name string, req
 		return nil
 	}
 	v := ref.Value
-	if parts := slices.Concat(v.OneOf, v.AnyOf); len(parts) > 0 {
+	if parts := slices.Concat(v.OneOf, v.AnyOf); len(parts) > 0 && !(len(v.Properties) > 0 && len(parts[0].Value.Properties) == 0) {
 		return walkValue(parts[0], name, field, depth+1, optional)
 	}
 	if len(v.AllOf) > 0 || len(v.Properties) > 0 || v.Type.Is("object") {
@@ -268,7 +290,7 @@ func walkValue(ref *openapi3.SchemaRef, name string, field func(name string, req
 			}
 		}
 		for k, p := range v.Properties {
-			required := slices.Contains(v.Required, k)
+			required := slices.Contains(v.Required, k) || len(v.AnyOf) > 0 && slices.Contains(v.AnyOf[0].Value.Required, k)
 			if p.Value != nil && p.Value.ReadOnly || !optional && !required && field(k, false) == "" {
 				continue
 			}
@@ -365,7 +387,7 @@ var walkColumns = map[string]string{
 	"orders": "acmes_accounts.id", "account": "acmes_accounts.id", "authz": "acmes_authorizations.id", "certificate": "acmes_orders.id", "challenge": "acmes_challenges.id", "finalize": "acmes_orders.id", "order": "acmes_orders.id",
 	"{bindingId}": "bindings.id", "{jobId}": "jobs.id", "{versionId}": "versions.id", "{templateId}": "certificate_templates.id", "{requestId}": "manual_certificate_requests.id",
 	"{sightingId}": "discovery_sightings.id", "{key}": "acmes_eab.id", "{account}": "acmes_accounts.id", "{challenge}": "scep_challenges.id", "{request}": "scep_requests.id",
-	"blackouts": "delivery_blackouts.blackout_id", "systems": "connection_profiles.id", "system-setups": "system_setups.id", "tenants": "tenants.id",
+	"blackouts": "delivery_blackouts.blackout_id", "secret-stores": "secret_stores.id", "systems": "connection_profiles.id", "system-setups": "system_setups.id", "tenants": "tenants.id",
 }
 
 // walkSegments are the path parameters that name no object.
@@ -383,11 +405,11 @@ var walkFields = map[string]string{
 	"templateId": "certificate_templates.id", "channelIds": "notification_channels.id", "channelId": "notification_channels.id", "channel_ids": "notification_channels.id",
 	"jobId": "jobs.id", "approvalId": "approvals.id", "sightingId": "discovery_sightings.id", "sourceId": "discovery_sources.id", "alertIds": "alerts.id", "alertId": "alerts.id",
 	"requestId": "certificate_requests.id", "profileId": "scep_profiles.id", "endpointId": "monitored_endpoints.id", "userId": "users.id", "versionIds": "versions.id", "currentConnectionProfileId": "connection_profiles.id", "eabId": "acmes_eab.id", "setupId": "system_setups.id",
-	"send": "customer_report_sends.id",
+	"send": "customer_report_sends.id", "storeId": "secret_stores.id", "templateVersionId": "certificate_template_versions.id",
 }
 
 // walkNoReference are fields that end like a reference and are none.
-var walkNoReference = map[string]bool{"clientId": true} // of an application in the directory
+var walkNoReference = map[string]bool{"clientId": true, "roleId": true, "secretId": true} // of an application in the directory and of an AppRole
 
 // walkEntraTenant are the routes whose tenantId is a tenant of Entra ID, not one
 // of this server.
@@ -435,6 +457,7 @@ var walkUnreached = func() map[string]string {
 		"POST /api/v1/consumers/{id}/bindings/{bindingId}/initialization/reauth": microsoft,
 		"GET /api/v1/auth/flows/{id}":                                            "the identifier is known only to the browser that began to sign in",
 		"POST /api/v1/connection-profiles":                                       "no connection of the walk names another object",
+		"POST /api/v1/secret-stores/{id}/reauth":                                 microsoft,
 	}
 }()
 
@@ -454,6 +477,16 @@ func walkSeed(t *testing.T, s *tenantSite, name string, c cellClient, mark strin
 	}
 	c.must(t, 201, "POST", "/api/v1/discovery/ct-watches", walkObject("domain", "watch"+mark+".example.test", "sourceId", first(`SELECT id FROM discovery_sources ORDER BY id`), "paused", true))
 	c.must(t, 201, "POST", "/api/v1/blackouts", walkBlackout("period"+mark, first(`SELECT id FROM consumers WHERE removed_name IS NULL ORDER BY id`)))
+	// Nothing answers there: the walk is about whose store it is.
+	service := s.a.API.SessionCell(s.ctx, c.tab).Service
+	storeID := store.NewID("sst")
+	cellOK(t, service.DB.Tx(s.ctx, func(tx *sql.Tx) error {
+		sealed, err := service.Keys.Put(s.ctx, tx, storeID, keystore.PurposeSecretStore, vault.SecretString("invented"))
+		if err != nil {
+			return err
+		}
+		return store.SaveSecretStore(s.ctx, tx, store.SecretStore{ID: storeID, Kind: store.SecretStoreOpenBao, Name: "store" + mark, Address: "https://127.0.0.1:1", RoleID: "role", CredentialSecretID: sealed, Revision: 1, Created: s.clk.Now()})
+	}))
 	for _, add := range []string{
 		`INSERT INTO discovery_ct_watch_issuances(watch_id,sighting_id,present) SELECT (SELECT id FROM discovery_ct_watches ORDER BY id LIMIT 1),id,1 FROM discovery_sightings`,
 		`INSERT INTO pending_connection_certificates(connection_id,secret_id,certificate_pem) SELECT c.id,s.id,'none' FROM connection_profiles c JOIN secrets s ON s.rowid=(SELECT max(rowid) FROM secrets)-c.rowid ORDER BY c.id LIMIT 3`,

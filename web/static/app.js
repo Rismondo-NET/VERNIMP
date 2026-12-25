@@ -14,7 +14,7 @@
 
   // ---- routes ---------------------------------------------------------------------------------
   const TOP = ['overview', 'certificates', 'consumers', 'hosts', 'deployments', 'jobs', 'alerts', 'approvals', 'history', 'requests'];
-  const SETTINGS = ['ca', 'acme', 'scep', 'dns', 'policy', 'blackouts', 'users', 'teams', 'signin', 'trust', 'backup', 'monitoring', 'notifications', 'reports', 'address', 'server', 'devices', 'updates', 'mcp', 'cleanup'];
+  const SETTINGS = ['ca', 'acme', 'scep', 'dns', 'policy', 'blackouts', 'secret-stores', 'users', 'teams', 'signin', 'trust', 'backup', 'monitoring', 'notifications', 'reports', 'address', 'server', 'devices', 'updates', 'mcp', 'cleanup'];
 
   const requestId = /^(?:drq|req)_[0-9a-f]{24}$/;
   const requestedDestination = /^[a-z_]{1,32}$/;

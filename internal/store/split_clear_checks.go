@@ -74,12 +74,13 @@ func splitClearSchema(ctx context.Context, tx *sql.Tx) bool {
 
 const splitClearEdges = `WITH moved(name) AS (VALUES ('internal_ca'),('console_certificate'),
 	('agent_console_address'),('platform_updates'),('server_settings'),('sign_in_settings'),('ldap_sign_in')),
-expected(child,col) AS (VALUES ('notification_secrets','secret_id'),('pending_connection_certificates','secret_id'),
+expected(child,col,del) AS (SELECT column1,column2,'NO ACTION' FROM (VALUES ('notification_secrets','secret_id'),('pending_connection_certificates','secret_id'),
 	('platform_updates','token_id'),('worker_operations','password_secret_id'),('issuing_ca_requests','key_secret_id'),
 	('issuing_ca_root_drafts','key_secret_id'),('issuing_ca_generations','key_secret_id'),
 	('issuing_ca_crl_restore_margin','key_secret_id'),('issuing_ca_crl_failures','key_secret_id'),
 	('issuing_ca_versions','key_secret_id'),('discovery_sources','ct_token_secret_id'),('acmes_eab','secret_id'),('scep_credentials','secret_id'),
-	('heartbeat_settings','url_secret_id'),('manual_certificate_requests','key_secret_id')),
+	('heartbeat_settings','url_secret_id'),('manual_certificate_requests','key_secret_id'))
+	UNION ALL SELECT 'secret_store_credentials','secret_id','CASCADE'),
 edges AS (
 	SELECT m.name AS child,f."from" AS col,f."table" AS parent,f."to" AS target,f.seq,f.on_delete,f.on_update
 	FROM main.sqlite_schema m JOIN main.pragma_foreign_key_list(m.name,'main') f
@@ -89,8 +90,8 @@ edges AS (
 SELECT NOT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE type='trigger')
 	AND NOT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='trigger' AND tbl_name='secrets' COLLATE NOCASE)
 	AND (SELECT count(*) FROM edges)=(SELECT count(*) FROM expected)
-	AND NOT EXISTS(SELECT child,col FROM expected EXCEPT SELECT child,col FROM edges
-		WHERE parent='secrets' AND target='id' AND seq=0 AND on_delete='NO ACTION' AND on_update='NO ACTION')`
+	AND NOT EXISTS(SELECT child,col,del FROM expected EXCEPT SELECT child,col,on_delete FROM edges
+		WHERE parent='secrets' AND target='id' AND seq=0 AND on_update='NO ACTION')`
 
 // Before and after the seven deletes, every retained ID must still have the
 // original metadata and a newly wrapped v1 envelope, even for v1 -> v1. Shape

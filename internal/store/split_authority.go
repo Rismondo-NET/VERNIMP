@@ -120,6 +120,8 @@ func splitAuthorityOtherRefs() []struct{ table, column string } {
 		{"notification_secrets", "secret_id"},
 		{"pending_connection_certificates", "secret_id"},
 		{"platform_updates", "token_id"},
+		{"secret_store_credentials", "secret_id"},
+		{"secret_stores", "credential_secret_id"},
 		{"sign_in_flows", "credential_id"},
 		{"sign_in_settings", "pending_secret_id"},
 		{"sign_in_settings", "secret_id"},

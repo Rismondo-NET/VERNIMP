@@ -26,7 +26,7 @@ function fixture(answers = {}, role = 'admin') {
   };
   const document = { querySelector: (sel) => sel === '#modal' ? modal : sel === '#gate' ? { dataset: {} } : null };
   const ctx = vm.createContext({ window: { Vernimp: V }, document, location, URL, Intl });
-  for (const name of ['ui', 'model', 'views-hosts', 'views-settings', 'views-updates', 'views-signin', 'views-discovery', 'views-setup']) {
+  for (const name of ['ui', 'model', 'views-hosts', 'views-settings', 'views-secret-stores', 'views-updates', 'views-signin', 'views-discovery', 'views-setup']) {
     vm.runInContext(readFileSync(new URL('../../static/' + name + '.js', import.meta.url), 'utf8'), ctx);
     if (name === 'ui') Object.assign(V.ui, { openModal: () => editor, openEditor: () => editor, focusEditor(root) { V.focus = root; } });
   }
