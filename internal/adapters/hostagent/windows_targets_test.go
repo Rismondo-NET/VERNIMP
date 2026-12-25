@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"errors"
+	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
@@ -156,7 +158,7 @@ func TestServiceTargetsSayWhatADeliveryDoes(t *testing.T) {
 	host := workerchan.Host{WindowsPayloadVersion: "1.1.41", AgentUpdateSupported: true, WindowsRoles: "sql_server", WindowsRoleReport: "managed:sql_server"}
 	note := func(h workerchan.Host, changes ...string) string {
 		p := adapters.Plan{Changes: changes}
-		if err := nameServiceEffects(t.Context(), nil, &p, h, []adapters.Binding{sql("PROD01")}); err != nil {
+		if err := nameServiceEffects(t.Context(), nil, &p, h, nil, []adapters.Binding{sql("PROD01")}); err != nil {
 			t.Fatal(err)
 		}
 		return strings.Join(p.Changes[len(changes):], "\n")
@@ -226,7 +228,7 @@ func TestNetworkPolicies(t *testing.T) {
 		if c.changes {
 			p.Changes = []string{b.Key()}
 		}
-		if err := errors.Join(nameServiceEffects(t.Context(), c.seen, &p, workerchan.Host{}, []adapters.Binding{b}), nameNewIssuer(t.Context(), c.seen, &p, workerchan.Host{}, c.leaf, []adapters.Binding{b})); err != nil {
+		if err := nameServiceEffects(t.Context(), c.seen, &p, workerchan.Host{}, c.leaf, []adapters.Binding{b}); err != nil {
 			t.Fatal(err)
 		}
 		got := strings.Join(p.Changes, "\n")
@@ -238,6 +240,42 @@ func TestNetworkPolicies(t *testing.T) {
 				t.Errorf("%s: %q, %q", name, words, got)
 			}
 		}
+	}
+}
+
+// policyHost is a host whose inspections named the issuer of what it uses.
+type policyHost struct {
+	*storeHost
+	issuers
+}
+
+// Nobody may approve a delivery on a preview that hides what the plan then says.
+func TestPreviewWarnsAboutANewIssuerAsThePlanDoes(t *testing.T) {
+	t.Parallel()
+	h, target := newStoreHost(t)
+	before, after := strings.Repeat("1", 64), strings.Repeat("2", 64)
+	h.host = workerchan.Host{ID: "wrk", WindowsPayloadVersion: "1.1.99", AgentUpdateSupported: true, WindowsRoles: "nps", WindowsRoleReport: "managed:nps"}
+	target.External = policyHost{h, issuers{before: "Example CA 1"}}
+	b := adapters.Binding{Kind: workerchan.NPSBinding, Params: map[string]string{workerchan.NPSPolicyParam: "Wi-Fi"}}
+	h.selected[b.Kind] = before
+	inventory, _ := json.Marshal(workerchan.InventoryResult{Certificates: []workerchan.Installed{{Fingerprint: before}}, Bindings: []workerchan.Selection{}})
+	read, _ := json.Marshal(workerchan.ReadResult{Fingerprint: &before})
+	selected := selection(b)
+	at := time.Date(2026, 12, 13, 8, 0, 0, 0, time.UTC)
+	h.views = workerchan.InspectionView{Inventory: &workerchan.Observation{JobID: "inspect", ObservedAt: at, Result: inventory},
+		Bindings: []workerchan.Observation{{JobID: "inspect", ObservedAt: at, Binding: &selected, Result: read}}}
+	req := adapters.Request{Fingerprint: after, Bundle: pki.Bundle{Leaf: &x509.Certificate{Issuer: pkix.Name{CommonName: "Example CA 2"}}}}
+
+	preview, _, _, err := New().PreviewFromInspection(t.Context(), target, req, []adapters.Binding{b})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := New().Plan(t.Context(), target, req, []adapters.Binding{b})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(preview.Changes, "\n"), "The issuer changes from Example CA 1 to Example CA 2") || !slices.Equal(preview.Changes, plan.Changes) {
+		t.Errorf("the preview says %q, the plan %q", preview.Changes, plan.Changes)
 	}
 }
 
@@ -258,7 +296,7 @@ func TestReportServerPreview(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := adapters.Plan{Changes: []string{b.Key()}}
-	if err := nameServiceEffects(t.Context(), nil, &p, workerchan.Host{}, []adapters.Binding{b}); err != nil {
+	if err := nameServiceEffects(t.Context(), nil, &p, workerchan.Host{}, nil, []adapters.Binding{b}); err != nil {
 		t.Fatal(err)
 	}
 	if len(p.Changes) != 2 || !strings.Contains(p.Changes[1], "New HTTPS connections fail for that moment") {
@@ -300,7 +338,7 @@ func TestWebApplicationProxyNamesTheServersThatHaveToFollow(t *testing.T) {
 		t.Error("a delivery needs a live check")
 	}
 	p := adapters.Plan{Changes: []string{b.Key()}}
-	if err := nameServiceEffects(t.Context(), nil, &p, workerchan.Host{}, []adapters.Binding{b}); err != nil {
+	if err := nameServiceEffects(t.Context(), nil, &p, workerchan.Host{}, nil, []adapters.Binding{b}); err != nil {
 		t.Fatal(err)
 	}
 	if len(p.Changes) != 2 || !strings.Contains(p.Changes[1], "of this Web Application Proxy only") || !strings.Contains(p.Changes[1], "Deliver to AD FS first") {

@@ -101,12 +101,11 @@ type Redelivery struct {
 	// alert is an error for its own reason.
 	Severity string
 
-	resume   string    // the stopped job to continue, else a new delivery starts
-	attempt  int       // the run of that job that was judged
-	marked   bool      // it belongs to a series of the scheduler
-	admitted bool      // the approval of the order covers it, which Need does not know
-	at       time.Time // when the attempt is due, also while something holds it
-	refused  error     // what the admission would answer now
+	resume  string    // the stopped job to continue, else a new delivery starts
+	attempt int       // the run of that job that was judged
+	marked  bool      // it belongs to a series of the scheduler
+	at      time.Time // when the attempt is due, also while something holds it
+	refused error     // what the admission would answer now
 }
 
 // Urgent says that the alert asks for a person: nothing more happens by itself,
@@ -489,7 +488,7 @@ func (s *Service) holdRedelivery(ctx context.Context, q store.Querier, consumer 
 	if err != nil {
 		return err
 	}
-	if !need.Covered() && !r.admitted {
+	if !need.Covered() {
 		r.refused = &approval.RequiredError{Scope: scope, Need: need}
 		return hold(RedeliveryHeld, redeliveryApproval)
 	}

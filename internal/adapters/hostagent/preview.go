@@ -87,7 +87,7 @@ func (*Adapter) PreviewFromInspection(ctx context.Context, t adapters.Target, re
 	// agent's imports, so a store place is planned as a change.
 	plan, err = planPlaces(req, shown, inv, false)
 	if err == nil {
-		err = nameServiceEffects(ctx, c, &plan, h, bindings)
+		err = nameServiceEffects(ctx, c, &plan, h, req.Bundle.Leaf, bindings)
 	}
 	return plan, inv, view.Inventory.ObservedAt, err
 }

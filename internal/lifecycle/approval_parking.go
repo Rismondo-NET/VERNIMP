@@ -39,6 +39,7 @@ type approvalPass struct {
 	now      time.Time
 	previous map[approvalWork]approvalWait
 	waits    map[approvalWork]approvalWait
+	refused  map[DeliveryPair]string
 }
 
 func (p *approvalPass) waiting(work approvalWork, revision string) bool {
@@ -49,6 +50,11 @@ func (p *approvalPass) waiting(work approvalWork, revision string) bool {
 	}
 	p.waits[work] = previous
 	return true
+}
+
+// refuse notes that only a person gets the version to the consumer.
+func (p *approvalPass) refuse(consumerID string, v store.Version) {
+	p.refused[DeliveryPair{ConsumerID: consumerID, CertificateID: v.CertificateID}] = v.ID
 }
 
 func (p *approvalPass) remember(work approvalWork, revision string, scopes []approval.Scope, alert approvalAlert) {
@@ -92,7 +98,7 @@ func (s *Service) beginApprovalPass(ctx context.Context) (*approvalPass, error) 
 		}
 	}
 	state.seq = head
-	return &approvalPass{now: s.Clock.Now(), previous: state.waits, waits: map[approvalWork]approvalWait{}}, nil
+	return &approvalPass{now: s.Clock.Now(), previous: state.waits, waits: map[approvalWork]approvalWait{}, refused: map[DeliveryPair]string{}}, nil
 }
 
 type approvalChanges struct {

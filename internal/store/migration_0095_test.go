@@ -143,6 +143,9 @@ func checkPlatformUpgrade94(t *testing.T, interrupt bool) {
 		if table == "ca_profiles" || table == "dns_profiles" { // migration 0133
 			before.columns, added = append(before.columns, "retired_ms"), []any{nil}
 		}
+		if table == "ca_profiles" { // migration 0152
+			before.columns, added = append(before.columns, "replace_failures"), append(added, int64(0))
+		}
 		if table == "scep_profiles" { // migration 0123
 			before.columns, added = append(before.columns, "stopped_ms"), []any{nil}
 		}

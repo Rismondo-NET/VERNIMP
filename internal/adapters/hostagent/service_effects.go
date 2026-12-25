@@ -24,10 +24,7 @@ func (*Adapter) withServiceEffects(ctx context.Context, t adapters.Target, r ada
 	if err != nil {
 		return p, err
 	}
-	if err := nameServiceEffects(ctx, c, &p, h, bindings); err != nil {
-		return p, err
-	}
-	return p, nameNewIssuer(ctx, c, &p, h, r.Bundle.Leaf, bindings)
+	return p, nameServiceEffects(ctx, c, &p, h, r.Bundle.Leaf, bindings)
 }
 
 // issuerTransport says who issued a certificate that a host uses now.
@@ -104,8 +101,9 @@ func sqlServiceIdentity(instance string) string {
 }
 
 // nameServiceEffects adds what a change does to the users of a service, so that
-// the preview says it before anybody approves the delivery.
-func nameServiceEffects(ctx context.Context, c any, p *adapters.Plan, h workerchan.Host, bindings []adapters.Binding) error {
+// the preview says it before anybody approves the delivery. The preview from an
+// inspection and the plan of the delivery both take their words from here.
+func nameServiceEffects(ctx context.Context, c any, p *adapters.Plan, h workerchan.Host, leaf *x509.Certificate, bindings []adapters.Binding) error {
 	for _, b := range bindings {
 		if err := p.Held[b.Key()]; err != nil {
 			p.Changes = append(p.Changes, serviceName(b)+" is not changed now. "+cause.Sentence(cause.Of(err), false)+
@@ -147,5 +145,5 @@ func nameServiceEffects(ctx context.Context, c any, p *adapters.Plan, h workerch
 			}
 		}
 	}
-	return nil
+	return nameNewIssuer(ctx, c, p, h, leaf, bindings)
 }
