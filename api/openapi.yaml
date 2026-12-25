@@ -22905,9 +22905,19 @@ components:
         keyComputer:
           description: The connection of the computer that makes every private key of this certificate and keeps it. Both are empty for a person who may not see that system. Omitted if VERNIMP makes the keys.
           allOf: [{$ref: '#/components/schemas/NameRef'}]
+        registrationFor:
+          type: array
+          description: The SCEP and EST profiles that answer devices with this certificate. Omitted if there are none. Such a certificate gets no new destination (409) and its private key cannot be downloaded (400). Destinations that it already has keep working. The ID and name are empty for a person who may not read the profiles.
+          items:
+            type: object
+            required: [id, name, protocol]
+            properties:
+              id: {type: string}
+              name: {type: string}
+              protocol: {type: string, enum: [scep, est]}
         keyDeliveryRestricted:
           type: boolean
-          description: True when the key is held externally or the latest import is restricted to its original use. Omitted otherwise. A hint for choosing a new key-receiving binding, never permission to deliver.
+          description: True when the key is held externally, the latest import is restricted to its original use, or registrationFor names a profile. Omitted otherwise. A hint for choosing a new key-receiving binding, never permission to deliver.
         templateId: {type: string}
         templateName: {type: string}
         templateVersion: {type: integer, minimum: 1}
@@ -23440,9 +23450,19 @@ components:
         keyComputer:
           description: The connection of the computer that makes every private key of this certificate and keeps it. Both are empty for a person who may not see that system. Omitted if VERNIMP makes the keys.
           allOf: [{$ref: '#/components/schemas/NameRef'}]
+        registrationFor:
+          type: array
+          description: The SCEP and EST profiles that answer devices with this certificate. Omitted if there are none. Such a certificate gets no new destination (409) and its private key cannot be downloaded (400). Destinations that it already has keep working. The ID and name are empty for a person who may not read the profiles.
+          items:
+            type: object
+            required: [id, name, protocol]
+            properties:
+              id: {type: string}
+              name: {type: string}
+              protocol: {type: string, enum: [scep, est]}
         keyDeliveryRestricted:
           type: boolean
-          description: True when the key is held externally or the latest import is restricted to its original use. Omitted otherwise. A hint for choosing a new key-receiving binding, never permission to deliver.
+          description: True when the key is held externally, the latest import is restricted to its original use, or registrationFor names a profile. Omitted otherwise. A hint for choosing a new key-receiving binding, never permission to deliver.
         platformAdminNeeded:
           type: boolean
           description: True when the console of all tenants uses this certificate and the caller is not a platform administrator. Every change is then refused with 403 and the cause platform_admin_needed. The live check and the download of the public files still work. Omitted otherwise.

@@ -262,7 +262,7 @@ func (s *Service) actionScope(ctx context.Context, q ApprovalQuestion) (approval
 			return sc, err
 		}
 		if q.Action == approval.ActionPair {
-			if err := s.allowEnrollmentPairing(ctx, c.ID); err != nil {
+			if err := allowPairing(ctx, db, c.ID); err != nil {
 				return sc, err
 			}
 		}

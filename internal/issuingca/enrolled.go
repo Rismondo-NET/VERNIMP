@@ -94,7 +94,8 @@ func (a *Authority) CheckEnrollmentUsage(ctx context.Context, q store.Querier, c
 }
 
 // IssueRegistrationAuthority signs the certificate of a SCEP registration
-// authority. It has no DNS name and no TLS usage.
+// authority. It has no DNS name and no TLS usage. It is no version of a managed
+// certificate, but devices check it against the same revocation list.
 func (a *Authority) IssueRegistrationAuthority(ctx context.Context, q store.Querier, caID string, template *x509.Certificate, public any) (*x509.Certificate, error) {
 	if err := a.checkProfile(ctx, q, caID); err != nil {
 		return nil, err
@@ -130,7 +131,11 @@ func (a *Authority) IssueRegistrationAuthority(ctx context.Context, q store.Quer
 	if err != nil {
 		return nil, err
 	}
-	return x509.ParseCertificate(der)
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		return nil, err
+	}
+	return cert, store.KeepIssuingCRL(ctx, q, g.ID, cert.NotAfter)
 }
 
 // Chain returns the active issuer followed by its parents through the root.

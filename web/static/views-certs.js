@@ -1506,11 +1506,16 @@
         <p>For internal signing, <a href="#settings/ca/adcs/new?${resume.toString()}">connect Microsoft AD CS</a> or <a href="#settings/ca/vernimp/new?${resume.toString()}">create a VERNIMP CA</a>.</p>
         <p>If your CA needs an uploaded request, <a href="${route.name ? V.consoleTLS.manualLink(route.name, route.consumer) : '#certificates/manual/new' + views['certificate-new'].pairing(route)}">create a manual CSR</a>. VERNIMP prepares the next request before expiry. You return the signed certificate each time.</p>`;
     },
-    bind(root, { caProfiles, dnsProfiles, agentName, agentTarget, consoleNames = [] }, route = {}, { host = $('#form-host', root), labelledBy, onSaved, onCancel, test = false, consoleName = '', suggestedNames = [], brief, suggestedDnsProfileIds, beforeSave } = {}) {
+    bind(root, { caProfiles, dnsProfiles, agentName, agentTarget, consoleNames = [] }, route = {}, { host = $('#form-host', root), labelledBy, onSaved, onCancel, test = false, consoleName = '', suggestedNames = [], brief, suggestedDnsProfileIds, beforeSave, registration } = {}) {
       if (!host) return;
       const profileOption = (p) => ({ value: p.id, label: `${p.name} (${V.ui.ENVIRONMENTS[p.environment] || p.environment})` });
       if (test) dnsProfiles = dnsProfiles.filter((p) => p.environment !== 'production');
       const admin = V.ui.role() === 'admin';
+      // Devices of a SCEP profile will enroll with it: the CA of the profile signs it, with an RSA key and the name of this server.
+      if (registration) {
+        caProfiles = caProfiles.filter((p) => p.environment === registration.environment && p.adcs?.caConfig.toLowerCase() === registration.adcs.caConfig.toLowerCase());
+        suggestedNames = consoleNames.filter((name) => V.hostIssuers.adcsAllows(registration.adcs, name)).slice(0, 1);
+      }
       const choices = caProfiles.filter((p) => (!test || p.environment !== 'production')
         && p.source !== 'manual' && (p.source !== 'acme' || dnsProfiles.length || admin));
       const identity = V.templates.renderCertificateNameFields(choices, host);
@@ -1535,6 +1540,10 @@
         const existing = $('#certificate-form-acmePreauthorizedOnly', host);
         if (existing) existing.checked = false;
       }, true);
+      const keyField = (v) => {
+        const field = identity.key(v), options = field.options.filter((o) => o.value.startsWith('rsa'));
+        return registration ? { ...field, options, value: options[0]?.value || '', hint: 'SCEP needs an RSA key.' } : field;
+      };
       const order = ['lab', 'staging', 'production'];
       let chosenEnvironment;
       const environmentField = (v) => {
@@ -1553,6 +1562,7 @@
         brief: brief && ['names'],
         intro: route.request ? html`${agentName && agentIntro(agentName, agentTarget, route)}
           <p class="next-step">Saving links this certificate to request <code>${route.request}</code>. <a href="#requests">Review requests</a></p>`
+          : registration ? html`<p class="notice">The template of the CA has to allow digital signature and key encipherment with an RSA key.${registration.environment === 'production' && ' The order needs an approval.'}</p>`
           : agentName && agentIntro(agentName, agentTarget, route),
         labelledBy,
         submit: 'Create certificate',
@@ -1564,8 +1574,8 @@
         fields(v) {
           const [template, ...nameFields] = identity.fields(v);
           return [
-            { name: 'name', section: 'Names', value: suggestedName.slice(0, 64), label: 'Display name', type: 'text', required: true, hint: 'How VERNIMP lists it: 1 to 64 letters, digits, spaces, dots, hyphens or underscores.', validate: (v) => (/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/.test(v) ? '' : 'Use 1 to 64 letters, digits, spaces, dots, hyphens or underscores, starting with a letter or digit.') },
-            { name: 'caProfileId', column: 'right', section: 'Issuer and proof', label: 'Certificate authority', type: 'select', required: true, half: template.showWhen(v), options: choices.map(profileOption), value: choices.length === 1 ? choices[0].id : '' },
+            { name: 'name', section: 'Names', value: `${registration && suggestedName ? 'SCEP registration ' : ''}${suggestedName}`.slice(0, 64), label: 'Display name', type: 'text', required: true, hint: 'How VERNIMP lists it: 1 to 64 letters, digits, spaces, dots, hyphens or underscores.', validate: (v) => (/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/.test(v) ? '' : 'Use 1 to 64 letters, digits, spaces, dots, hyphens or underscores, starting with a letter or digit.') },
+            { name: 'caProfileId', column: 'right', section: 'Issuer and proof', label: 'Certificate authority', type: 'select', required: true, half: template.showWhen(v), options: choices.map(profileOption), value: choices.length === 1 ? choices[0].id : registration?.id || '' },
             { ...template, half: true },
             ...nameFields.map(f => f.name !== 'names' ? f : {
               ...f, validate: (names, all) => f.validate(names, all) || outsideAdcs(names, all),
@@ -1581,7 +1591,7 @@
               value: suggestedDnsProfileIds ?? (dnsProfiles.length === 1 ? [dnsProfiles[0].id] : []),
               showWhen: (v) => !!dnsProfiles.length && !withoutDNS(v),
               hint: `For each name, VERNIMP uses the selected provider with the closest matching zone.${dnsProfiles.some((p) => p.challenge) ? ' Wildcards need a provider that writes DNS records.' : ''}` },
-            { ...identity.key(v), column: 'right', section: 'Key and renewal', half: true },
+            { ...keyField(v), column: 'right', section: 'Key and renewal', half: true },
             { name: 'renewalMode', column: 'right', label: 'When to renew', type: 'select', required: true, half: true, value: 'auto', noPlaceholder: true,
               options: RENEWAL_MODES,
               hint: 'VERNIMP uses the certificate’s lifetime when the CA supplies no renewal window.' },

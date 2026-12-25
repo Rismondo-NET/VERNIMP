@@ -186,8 +186,9 @@ type certificateView struct {
 	ACMEPreauthorizedOnly bool `json:"acmePreauthorizedOnly,omitempty"`
 	acmeserver.InventorySource
 	KeyDeliveryRestricted     bool               `json:"keyDeliveryRestricted,omitempty"`
-	KeyComputer               *nameRef           `json:"keyComputer,omitempty"`    // makes every private key and keeps it
-	RemovableAfter            *string            `json:"removableAfter,omitempty"` // while a certificate for an outside key is valid
+	KeyComputer               *nameRef           `json:"keyComputer,omitempty"`     // makes every private key and keeps it
+	RegistrationFor           []registrationView `json:"registrationFor,omitempty"` // devices of these profiles enroll with it
+	RemovableAfter            *string            `json:"removableAfter,omitempty"`  // while a certificate for an outside key is valid
 	ID                        string             `json:"id"`
 	OwnerTeamID               string             `json:"ownerTeamId,omitempty"`
 	OwnerTeamName             string             `json:"ownerTeamName,omitempty"` // list only
@@ -664,6 +665,9 @@ func (s *Server) certificateView(ctx context.Context, sn *snapshot, c store.Cert
 		v.KeyDeliveryRestricted = version.KeySecretID == "" || version.ImportRestriction != "" || source.Source != ""
 	} else {
 		v.KeyDeliveryRestricted = source.Source != "" || sn.facts.requested[c.ID] || v.KeyComputer != nil
+	}
+	if v.RegistrationFor = sn.facts.registrations[c.ID]; len(v.RegistrationFor) > 0 {
+		v.KeyDeliveryRestricted = true
 	}
 	if head.Number > 0 && head.Version.KeySecretID == "" && !c.Archived {
 		if sn.keyless == nil {
