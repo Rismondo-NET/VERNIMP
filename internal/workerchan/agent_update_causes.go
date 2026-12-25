@@ -35,7 +35,7 @@ const (
 )
 
 var updateCauseSentences = map[string]string{
-	updateLeaseExpired:                "The agent did not fetch the update in time. On Windows an unfinished certificate import or service change can hold it back: Status-Worker.ps1 on that computer shows an unfinished service change.",
+	updateLeaseExpired:                "The agent did not fetch the update in time. On Windows an unfinished certificate import or service change can hold it back. An unfinished service change is shown by this command, run there as administrator: " + cause.HostScript("Status-Worker"),
 	updateDownloadRefused:             "The server refused the download, could not provide the expected executable before the lease ended, or the connection ended before the whole file was sent.",
 	updateRetryWaiting:                "The server is waiting before retrying the software update.",
 	updateSlotWaiting:                 "Waiting for a production update slot.",
