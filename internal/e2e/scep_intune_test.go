@@ -45,6 +45,12 @@ func exerciseSCEPIntune(t *testing.T) *world {
 		t.Fatalf("script = %v", out)
 	}
 	body["intune"] = map[string]any{"tenantId": strings.ToUpper(intunedouble.Tenant), "clientId": intunedouble.Client}
+	viewer.must(403, "PUT", path+"/intune-connection", body["intune"])
+	if connected := admin.must(200, "PUT", path+"/intune-connection", body["intune"]); connected["status"] != "active" {
+		t.Fatalf("status after the first connection = %v", connected["status"])
+	}
+	admin.must(200, "PUT", path+"/intune-connection", body["intune"]) // the script may be run again
+	admin.must(409, "PUT", path+"/intune-connection", map[string]any{"tenantId": intunedouble.Tenant, "clientId": "00000000-0000-4000-8000-000000000009"})
 	viewer.must(403, "PUT", path, body)
 	if connected := admin.must(200, "PUT", path, body); connected["status"] != "active" {
 		t.Fatalf("status with IDs = %v", connected["status"])
