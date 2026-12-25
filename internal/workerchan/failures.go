@@ -30,6 +30,9 @@ func reportedOperationFailure(kind, result string) error {
 			return cause.With(err, cause.DNSWriteUnknown, nil)
 		}
 	}
+	if kind == TrustRoot || kind == ReadRoot {
+		return rootFailure(result)
+	}
 	// A failed write must go through deployment reconciliation first. Reads
 	// can expose their accepted report as the cause immediately. A change that
 	// ran out of time says so too: it can be ordered again (FailedWrites), and

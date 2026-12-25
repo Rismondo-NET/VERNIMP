@@ -74,6 +74,38 @@ namespace Vernimp.Windows {
         }
     }
 
+    // The part of a system store that this computer keeps in its own registry key. The store that .NET opens
+    // by name is the sum of all parts, among them those of a group policy, which an agent must not change.
+    public static class RegistryStore {
+        public static X509Store Open(string name, bool machine, bool write) {
+            // CERT_STORE_PROV_SYSTEM_REGISTRY_W with CERT_SYSTEM_STORE_LOCAL_MACHINE or CERT_SYSTEM_STORE_CURRENT_USER
+            const uint LocalMachine = 0x20000, CurrentUser = 0x10000, Existing = 0x4000, ReadOnly = 0x8000;
+            IntPtr store = CertOpenStore(new IntPtr(13), 0, IntPtr.Zero,
+                (machine ? LocalMachine : CurrentUser) | Existing | (write ? 0u : ReadOnly), name);
+            if (store == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+            try { return new X509Store(store); } // duplicates the store handle
+            finally { CertCloseStore(store, 0); }
+        }
+
+        // X509Store.Add replaces an entry with the same certificate. This one returns false and leaves it alone.
+        public static bool AddNew(string name, bool machine, X509Certificate2 certificate) {
+            const uint New = 1; // CERT_STORE_ADD_NEW
+            using (X509Store store = Open(name, machine, true)) {
+                if (CertAddCertificateContextToStore(store.StoreHandle, certificate.Handle, New, IntPtr.Zero)) return true;
+                int error = Marshal.GetLastWin32Error();
+                if (error == unchecked((int)0x80092005)) return false; // CRYPT_E_EXISTS
+                throw new Win32Exception(error);
+            }
+        }
+
+        [DllImport("crypt32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+        private static extern IntPtr CertOpenStore(IntPtr provider, uint encoding, IntPtr crypt, uint flags, string name);
+        [DllImport("crypt32.dll", SetLastError = true)]
+        private static extern bool CertAddCertificateContextToStore(IntPtr store, IntPtr certificate, uint disposition, IntPtr added);
+        [DllImport("crypt32.dll", SetLastError = true)]
+        private static extern bool CertCloseStore(IntPtr store, uint flags);
+    }
+
     public static class DirectoryCertificate {
         // CERT_STORE_PROV_SYSTEM_W and CERT_SYSTEM_STORE_SERVICES. The name
         // is fixed and local; no arbitrary store or machine can be selected.

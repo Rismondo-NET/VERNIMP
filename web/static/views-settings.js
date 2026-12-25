@@ -574,7 +574,7 @@
     const again = reset && button('Reset…', { action: 'reset-ca', data: { id: p.id, name: p.name }, allowed: may('manage'), reason: roleReason('manage') });
     // What the CA waits for comes first.
     const next = may('manage') && (((p.eabRejected || !p.eabConfigured) && credential) || again);
-    return caRow(p, next || test, [next && test, profileAdmin() && p.acmeEdit && button('Edit…', { action: 'edit-ca', data: { id: p.id } }), V.templates.templateButton(p), V.caReissue?.button(p),
+    return caRow(p, next || test, [next && test, profileAdmin() && p.acmeEdit && button('Edit…', { action: 'edit-ca', data: { id: p.id } }), V.templates.templateButton(p), V.caReissue?.button(p), V.rootTrust?.button(p),
       next !== credential && credential, next !== again && again, remove]);
   };
 
@@ -618,7 +618,7 @@
                 'VERNIMP CA',
                 environment(p.environment),
                 'See CA details',
-                caRow(p, '', [V.templates.templateButton(p), V.caReissue?.button(p)]),
+                caRow(p, '', [V.templates.templateButton(p), V.caReissue?.button(p), V.rootTrust?.button(p)]),
               ] : p.adcs ? [
                 html`<strong>${p.name}</strong>`,
                 html`Microsoft AD CS<small><code class="break">${p.adcs.caConfig}</code> · ${p.adcs.template}</small>`,
@@ -626,7 +626,7 @@
                 html`${V.adcs.availability(p.adcs)}<small>${p.adcs.allowClientAuth
                   ? 'Server authentication required, client authentication allowed'
                   : 'Server authentication only'}</small>`,
-                caRow(p, may('manage') && linkButton('Edit', `#settings/ca/adcs/${p.id}`), [V.templates.templateButton(p), V.caReissue?.button(p), removeProfile(p, 'ca')]),
+                caRow(p, may('manage') && linkButton('Edit', `#settings/ca/adcs/${p.id}`), [V.templates.templateButton(p), V.caReissue?.button(p), V.rootTrust?.button(p), removeProfile(p, 'ca')]),
               ] : p.source === 'manual' ? [
                 html`<strong>${p.name}</strong>`,
                 'Signed by an external CA',

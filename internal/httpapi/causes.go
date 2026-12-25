@@ -18,6 +18,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/monitor"
 	"github.com/Rismondo-NET/VERNIMP/internal/notify"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
 
 // causeView is why something failed or waits, for the operator: a stable code,
@@ -379,6 +380,14 @@ func (s *Server) alertCause(ctx context.Context, delivery *alertDelivery, a stor
 		return &causeView{Code: kind, Summary: a.Message, Severity: severity, Evidence: map[string]any{"hostId": a.ObjectID}}, severity, title
 	case cause.HostIdentityCopied, cause.HostIdentityReturned, "host_silent", "worker_lease_unknown":
 		return &causeView{Code: kind, Summary: a.Message, Severity: "warning", Evidence: map[string]any{"hostId": a.ObjectID}}, "warning", title
+	case workerchan.TrustRootsCondition:
+		ev := map[string]any{"hostId": a.ObjectID}
+		var ca string
+		if s.db().QueryRowContext(ctx, `SELECT r.ca_profile_id FROM host_roots r JOIN jobs j ON j.id=r.job_id
+			WHERE r.host_id=? AND j.state IN ('failed','needs_attention') ORDER BY r.requested_ms DESC LIMIT 1`, a.ObjectID).Scan(&ca) == nil {
+			ev["caProfileId"] = ca
+		}
+		return &causeView{Code: kind, Summary: a.Message, Severity: "warning", Evidence: ev}, "warning", title
 	case cause.CertificateRegistrationUnconfirmed:
 		return newCause(cause.Cause{Code: kind}, false, "warning"), "warning", title
 	case "connection_certificate_expiry":

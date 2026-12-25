@@ -49,7 +49,7 @@ var pageSources = []struct {
 	{"secure/", []string{"views-secure.js"}},
 	{"settings/ca/reissue/", []string{"views-ca-reissue.js"}},
 	{"settings/ca/vernimp/", []string{"views-issuingca.js"}},
-	{"settings/ca", []string{"views-settings.js"}},
+	{"settings/ca", []string{"views-settings.js", "views-root-trust.js"}},
 	{"settings/dns", []string{"views-settings.js"}},
 	{"settings/installation", []string{"views-installation.js"}},
 	{"settings/notifications", []string{"views-notifications.js"}},

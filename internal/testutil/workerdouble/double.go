@@ -109,6 +109,10 @@ type Double struct {
 	// LDAPS models a domain controller for preflight_binding and
 	// initialize_binding (ldaps.go); nil is an agent without them.
 	LDAPS *LDAPS
+	// TrustRoots is what the agent says about changing trusted roots, empty for
+	// an older one. HostRoots are the trusted ones; true: this agent added it.
+	TrustRoots string
+	HostRoots  map[string]bool
 	// Offers records, for every lease received, what it was and which
 	// features its response named.
 	Offers       []Offer
@@ -226,6 +230,9 @@ func (d *Double) request(ctx context.Context, path string, body any, peer *tls.C
 	}
 	if path == prefix+"poll" && d.DNSChallenge {
 		r.Header.Set("Vernimp-Worker-DNS", "1")
+	}
+	if path == prefix+"poll" && d.TrustRoots != "" {
+		r.Header.Set(workerchan.TrustRootsHeader, d.TrustRoots)
 	}
 	if path == prefix+"poll" && d.PayloadVersion != "" {
 		r.Header.Set("Vernimp-Worker-Payload", d.PayloadVersion)
@@ -471,6 +478,21 @@ func (d *Double) Apply(ctx context.Context, l Lease) (any, error) {
 	o := l.Operation.Operation
 	if d.Faults.Refuse == o.Kind {
 		return nil, errRefused
+	}
+	if o.Root != nil {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if d.HostRoots == nil {
+			d.HostRoots = map[string]bool{}
+		}
+		added, trusted := d.HostRoots[o.Root.Fingerprint]
+		if o.Root.Action == workerchan.RootInstall && !trusted {
+			d.HostRoots[o.Root.Fingerprint], added, trusted = true, true, true
+		} else if o.Root.Action == workerchan.RootRemove && added {
+			delete(d.HostRoots, o.Root.Fingerprint)
+			added, trusted = false, false
+		}
+		return workerchan.RootResult{Trusted: &trusted, Added: &added}, nil
 	}
 	// As the agent: the first setup's kinds run only when the poll answer
 	// offered them, and only on an agent that has them.

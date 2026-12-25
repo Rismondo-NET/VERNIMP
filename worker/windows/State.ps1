@@ -1038,6 +1038,12 @@ function Get-WorkerUnsettled([string] $Directory, $Journal) {
     try {
         foreach ($hold in @(Read-WorkerIisHolds $Directory)) { 'The last certificate change of IIS on ' + (Format-WorkerEndpoint $hold.ip $hold.port) + ' did not pass its check (' + (ConvertFrom-WorkerUtc $hold.since).ToString("yyyy-MM-dd HH:mm 'UTC'", [Globalization.CultureInfo]::InvariantCulture) + '). Check the certificate that is served there.' }
     } catch { 'The record of held IIS changes (holds.json) can''t be read. Check the certificates of IIS.' }
+    try {
+        foreach ($receipt in @((Read-WorkerRootReceipts $Directory).Values | Where-Object { $_.state -cne 'added' } | Sort-Object { $_.fingerprint })) {
+            $(if ($receipt.state -ceq 'adding') { 'Adding a trusted root certificate is unfinished.' } else { 'Removing a trusted root certificate is unfinished.' }) +
+                ' It can still be in the trusted root certification authorities of this computer (certlm.msc), with the friendly name ' + $receipt.mark + ': SHA-256 ' + $receipt.fingerprint
+        }
+    } catch { 'The record of trusted roots (roots.json) can''t be read. Check the trusted root certification authorities of this computer (certlm.msc) for friendly names that begin with Added by VERNIMP.' }
     foreach ($file in @(Get-WorkerRequestReceipts $Directory)) {
         # The agent can have finished it and not have been able to delete the file.
         $where = [IO.Path]::GetFileName($file)
@@ -1446,7 +1452,8 @@ $script:WorkerFailureCodes = @(
     'protocol_value','protocol_version','tls_certificate_missing',
     'tls_certificate_name','tls_certificate_root','tls_certificate_usage',
     'tls_certificate_validity','transport_not_connected','transport_redirect',
-    'transport_timeout','worker_read_only'
+    'transport_timeout','worker_read_only',
+    'trust_blocked','trust_root_distrusted','trust_root_invalid','trust_root_not_used','trust_root_unfinished','trust_root_write_failed'
 )
 $script:WorkerExceptionType = '(?:System|Microsoft)\.[A-Za-z0-9_.+]{0,170}Exception'
 $script:WorkerLocalEvents = @(

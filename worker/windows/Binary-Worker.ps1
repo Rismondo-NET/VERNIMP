@@ -434,7 +434,7 @@ try {
                                 # Replace on every authenticated poll, including an idle response.
                                 $context.ConsoleRoles = [string]$answer['ConsoleRoles']
                                 $context.ReadOnly = $answer.Mode -cne 'deliver'
-                                $reply.settle = @(Get-WorkerBlockedChanges $journal $context).Count -gt 0
+                                $reply.settle = @(Get-WorkerBlockedChanges $journal $context).Count -gt 0 -or (Test-WorkerRootsUnfinished $context)
                                 $reply.mode = $answer.Mode
                                 $reply.console_url = $answer.ConsoleUrl
                                 $context.RequestDestinations = ''
@@ -520,7 +520,7 @@ try {
                             if ($null -ne $lease -or $null -ne $operationLock) { throw 'control_state' }
                             Assert-WorkerShape $request @('action','budget_ms')
                             try { $operationLock = Open-WorkerOperationLock $directory } catch { $reply.failure = 'local_maintenance'; break }
-                            try { Resume-WorkerServiceChanges $journal $context } finally { $operationLock.Dispose(); $operationLock = $null }
+                            try { Resume-WorkerServiceChanges $journal $context; Resume-WorkerRootTrust $context } finally { $operationLock.Dispose(); $operationLock = $null }
                             $reply.held = Get-BinaryWorkerHolds $directory
                         }
                         'execute' {

@@ -137,6 +137,7 @@ var tableClasses = map[string]tableClass{
 	"worker_bulk_codes":               tenantOnly,
 	"worker_operations":               tenantOnly,
 	"worker_observations":             tenantOnly,
+	"host_roots":                      tenantOnly,
 	"worker_agent_updates":            tenantOnly,
 	"worker_agent_update_policy":      tenantOnly,
 	"windows_destination_groups":      tenantOnly,

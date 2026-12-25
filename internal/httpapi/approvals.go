@@ -374,6 +374,9 @@ func (s *Server) previewApproval(c *call) (int, any, error) {
 		Device      string   `json:"device"`
 		DeviceKey   string   `json:"deviceKey"`
 		DeviceRoots []string `json:"deviceRoots"`
+		// The root certificate and the computers that are to trust it.
+		TrustRoot     string   `json:"trustRoot"`
+		WorkerHostIDs []string `json:"workerHostIds"`
 	}
 	if err := decode(c, &in); err != nil {
 		return failed(err)
@@ -383,7 +386,7 @@ func (s *Server) previewApproval(c *call) (int, any, error) {
 		AdoptionEnvironment: in.AdoptionEnvironment, WindowsRoles: in.WindowsRoles, AgentVersion: in.AgentVersion, AgentSHA256: in.AgentSHA256,
 		CAProfileID: in.CAProfileID, ACMEProfileID: in.ACMEProfileID, ACMEAccountID: in.ACMEAccountID, SCEPProfileID: in.SCEPProfileID, CAFingerprint: in.CAFingerprint, SignedCA: in.SignedCA,
 		RevocationReason: in.ReasonCode, VersionID: in.VersionID, BindingKind: in.BindingKind, BindingParams: in.BindingParams, FirstDelivery: in.FirstDelivery, MCPPreview: in.MCPPreview,
-		TemplateAssignment: in.TemplateAssignment, Device: in.Device, DeviceKey: in.DeviceKey, DeviceRoots: in.DeviceRoots}
+		TemplateAssignment: in.TemplateAssignment, Device: in.Device, DeviceKey: in.DeviceKey, DeviceRoots: in.DeviceRoots, TrustRoot: in.TrustRoot, WorkerHostIDs: in.WorkerHostIDs}
 	if err := s.checkTeamApprovalQuestion(c, question); err != nil {
 		return failed(err)
 	}

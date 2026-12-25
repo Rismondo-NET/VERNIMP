@@ -49,6 +49,9 @@ type ApprovalQuestion struct {
 	// The new device of a replacement, as its check showed it.
 	Device, DeviceKey string
 	DeviceRoots       []string
+	// TrustRoot and WorkerHostIDs are the root certificate and the computers.
+	TrustRoot     string
+	WorkerHostIDs []string
 }
 
 // ScopeOf builds the scope of an action from the objects it is about, reading
@@ -73,6 +76,9 @@ func (s *Service) scopeAndRetryJob(ctx context.Context, q ApprovalQuestion) (app
 	}
 	if initializationJob(j) {
 		return approval.Scope{}, j, invalid("the first setup of a binding resumes only under the approval it was started with; no retry approval can be given for it")
+	}
+	if err := rootChangeStartsAtCA(j); err != nil {
+		return approval.Scope{}, j, err
 	}
 	sc, err := s.jobScope(ctx, j)
 	if err == nil && j.Kind == acme.Kind {
@@ -135,6 +141,13 @@ func (s *Service) actionScope(ctx context.Context, q ApprovalQuestion) (approval
 	var sc approval.Scope
 	if q.Action == approval.ActionTemplateAssign {
 		sc, _, err := templateAssignmentScope(ctx, s.DB.SQL(), q.CAProfileID, q.TemplateAssignment)
+		return sc, err
+	}
+	if q.Action == approval.ActionTrustRoot || q.Action == approval.ActionUntrustRoot {
+		if q.MCPPreview || approval.IsMCP(ctx) {
+			return sc, invalid("change the trusted roots of a computer in the console")
+		}
+		sc, _, err := rootTrustScope(ctx, s.DB.SQL(), s.Clock.Now(), q.CAProfileID, q.Action, q.TrustRoot, q.WorkerHostIDs)
 		return sc, err
 	}
 	if q.Action == approval.ActionCATemplateLogon {

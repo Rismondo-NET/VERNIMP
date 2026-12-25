@@ -175,6 +175,7 @@ type Operation struct {
 	AgentUpdate *AgentUpdateTarget   `json:"agent_update,omitempty"`
 	Enrollment  *EnrollmentOperation `json:"enrollment,omitempty"`
 	DNS         *DNSRecord           `json:"dns,omitempty"`
+	Root        *RootTrust           `json:"root,omitempty"`
 	// Initialize is the explicit choice of an initialize_binding operation:
 	// InitializeAdoptServed or InitializeFirstActivation. Every other kind
 	// leaves it empty, so their stored JSON is unchanged.
@@ -183,6 +184,13 @@ type Operation struct {
 
 func (o Operation) Validate() error {
 	if o.Initialize != "" && o.Kind != InitializeBinding {
+		return ErrInvalid
+	}
+	if o.Root != nil || o.Kind == TrustRoot || o.Kind == ReadRoot {
+		if o.Root != nil && o.Root.valid(o.Kind) && o.Enrollment == nil && o.AgentUpdate == nil && o.DNS == nil && o.Binding == nil &&
+			len(o.Bindings) == 0 && o.Fingerprint == "" && o.Previous == nil && o.Current == "" {
+			return nil
+		}
 		return ErrInvalid
 	}
 	if o.Enrollment != nil || o.Kind == SubmitCSR || o.Kind == RetrieveRequest {
@@ -437,6 +445,11 @@ func resultForLease(o Operation, r Report, details bool) (string, error) {
 			into = &PreflightResult{}
 		case SubmitCSR, RetrieveRequest:
 			into = &EnrollmentResult{}
+		case TrustRoot, ReadRoot:
+			if !ValidReportJSON(r.Result) {
+				return "", ErrInvalid
+			}
+			into = &RootResult{}
 		case ADCSDirectory:
 			if !ValidReportJSON(r.Result) {
 				return "", ErrInvalid
@@ -503,6 +516,10 @@ func resultForLease(o Operation, r Report, details bool) (string, error) {
 		}
 	case *PreflightResult:
 		if (!details && v.ServedNames != nil) || !v.valid(o) {
+			return "", ErrInvalid
+		}
+	case *RootResult:
+		if !v.valid(o) {
 			return "", ErrInvalid
 		}
 	case *DirectoryResult:

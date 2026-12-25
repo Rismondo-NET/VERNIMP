@@ -141,6 +141,7 @@ var raisedAlerts = map[string][]alertCase{
 	`workerchan/outdated.go | "worker_host" | why.Code`:                                    {{"worker_host", "host-1", cause.HostIdentityCopied}, {"worker_host", "host-1", cause.HostIdentityReturned}},
 	`workerchan/operations.go | "worker_host" | SilentCondition`:                           {{"worker_host", "host-1", "host_silent"}},
 	`workerchan/production_rollout.go | key.Type | cause.AgentUpdateReleaseHalted`:         {{"agent_release", "1.4.0 sha256:0123456789abcdef", cause.AgentUpdateReleaseHalted}},
+	`workerchan/trust_roots.go | inspectionSubject | TrustRootsCondition`:                  {{"worker_host", "host-1", "trusted_root_failed"}},
 	`workerchan/production_slots.go | "worker_host" | cause.AgentUpdateSlotStalled`:        {{"worker_host", "host-1", cause.AgentUpdateSlotStalled}},
 }
 

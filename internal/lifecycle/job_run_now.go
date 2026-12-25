@@ -38,6 +38,9 @@ func (a Acting) runJobNow(ctx context.Context, repair *repairStep, jobID string)
 	if err != nil {
 		return j, err
 	}
+	if err := rootChangeStartsAtCA(j); err != nil {
+		return j, err
+	}
 	if err := s.checkRestore(ctx); err != nil {
 		return j, err
 	}

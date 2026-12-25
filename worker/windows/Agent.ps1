@@ -136,6 +136,16 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
         $mayRead = { if ((& $clock.Elapsed) -ge $Deadline) { throw 'lease_expired' } }.GetNewClosure()
         return (Invoke-WorkerDnsChallenge $op.dns $mayRead $mayWrite)
     }
+    if ($op.kind -ceq 'read_root') {
+        # A state is reported only once an interrupted change is finished.
+        if (Test-WorkerRootsUnfinished $Context) { Complete-WorkerRootTrust $Context.Directory $mayWrite }
+        return (Read-WorkerRootTrust $op.root.fingerprint $Context.Directory)
+    }
+    if ($op.kind -ceq 'trust_root') {
+        if ($Context.ReadOnly) { throw 'worker_read_only' }
+        if (Test-WorkerRoleBlock $Context.Directory) { throw 'trust_blocked' }
+        return (Invoke-WorkerRootTrust $op.root (& $clock.Utc) $Context.Directory $mayWrite)
+    }
     if ($op.kind -in @('import_pfx','bind','initialize_binding')) {
         if ($Context.ReadOnly) { throw 'worker_read_only' }
         # Re-read at each write: a policy can arrive after the worker started.
@@ -704,6 +714,12 @@ function Get-WorkerFailureDelay($Context, $Loop, [string] $Cause) {
     # No answer. The console calls a host silent after five minutes, so keep asking.
     $Loop.Failures = [Math]::Min($Loop.Failures, 3)
     return (Get-WorkerRetryDelay $Loop.Failures 0)
+}
+function Resume-WorkerRootTrust($Context) {
+    # Finishes a change of the trusted roots that was interrupted, once the mode is known.
+    # The caller holds the operation lock. The script worker never changes trusted roots.
+    if (!(Test-WorkerRootsUnfinished $Context)) { return }
+    try { Complete-WorkerRootTrust $Context.Directory { } } catch { Write-WorkerLog $Context 'trust_root_unfinished' }
 }
 function Invoke-WorkerCycle($Context, $Identity, $Journal) {
     if ($null -eq $Context.Client) {

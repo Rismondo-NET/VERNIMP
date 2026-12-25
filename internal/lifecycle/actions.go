@@ -1081,6 +1081,9 @@ func (s *Service) retry(ctx context.Context, actor string, j engine.Job, options
 	if options == nil {
 		options = &RetryOptions{}
 	}
+	if err := rootChangeStartsAtCA(j); err != nil {
+		return j, err
+	}
 	scope, err := s.jobScope(ctx, j)
 	if err != nil {
 		return j, err
