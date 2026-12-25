@@ -47,7 +47,7 @@ func TestEveryApprovedActionIsDecided(t *testing.T) {
 		ActionDeviceReplace: "one system, like adding it and approving its first delivery",
 		ActionDNSTest:       "one test", ActionConfirmWorker: "one host that a person has looked at", ActionEnableWorkerDelivery: "one host, and it can be turned off",
 		ActionAgentUpdate: "one host", ActionCAActivate: "one CA, and it can be paused", ActionADCSResubmit: "one request", ActionConfirmUploadNotApplied: "one delivery",
-		ActionTemplateAssign: "one template of a CA, without logon", ActionCARevoke: "typed name", ActionUntrustRoot: "takes trust away, and it can be given again", ActionACMERevoke: "typed name",
+		ActionTemplateAssign: "one template of a CA, without logon", ActionCARevoke: "typed name", ActionCARetire: "one CA, and its key, lists and certificates stay", ActionUntrustRoot: "takes trust away, and it can be given again", ActionACMERevoke: "typed name",
 	}
 	for _, action := range allActions {
 		if (covered[action] == "") == !RuleFor(action).Fresh {

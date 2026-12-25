@@ -29,6 +29,7 @@
     active: ['success', 'Active'],
     pending_activation: ['warning', 'Awaiting activation'],
     waiting_for_signed_certificate: ['warning', 'Waiting for signed certificate'],
+    retired: ['neutral', 'Retired'],
   };
   const reasons = {
     0: 'Unspecified',
@@ -213,12 +214,12 @@
   };
 
   function state(ca) {
-    if (ca.notAfter && Date.parse(ca.notAfter) <= clock.now()) return chip('error', 'CA certificate expired');
+    if (!ca.retiredAt && ca.notAfter && Date.parse(ca.notAfter) <= clock.now()) return chip('error', 'CA certificate expired');
     return chip(...(statuses[ca.status] || ['neutral', ca.status]));
   }
 
   function publicationPanel(ca) {
-    return ca.generations.length > 0 && panel('Addresses', html`<p>Every certificate of this CA names these two addresses. Other computers must reach them over HTTP, which VERNIMP doesn’t test. Before you issue production certificates, open both from another computer, for example with <code>curl</code>.</p>
+    return ca.generations.length > 0 && panel('Addresses', html`<p>Every certificate of this CA names these two addresses. Other computers must reach them over HTTP, which VERNIMP doesn’t test. ${ca.retiredAt ? 'Keep them reachable until the CA ends.' : html`Before you issue production certificates, open both from another computer, for example with <code>curl</code>.`}</p>
           <p>If these are addresses of your own, copy the files there yourself, and the revocation list again after every refresh.</p>
           ${ca.crlPublicationParked && html`<p class="notice">CRL publication is parked. Check the publication failure in <a href="#alerts">Alerts</a>, then retry.</p>
             <div class="actions">${button('Retry CRL publication', { action: 'retry-issuing-crl', data: { id: ca.id }, allowed: may('manage'), reason: roleReason('manage') })}</div>`}
@@ -226,7 +227,7 @@
             [...ca.generations].reverse().map((g) => {
               const download = (extension) => apiPath(ca.id) + '/publications/' + g.generation + '.' + extension;
               return [
-                html`<strong>${g.generation}</strong><small>${g.active ? 'Current' : 'Previous'}</small><small>CA expires ${V.ui.date(g.notAfter)}</small>`,
+                html`<strong>${g.generation}</strong><small>${g.active ? 'Current' : ca.retiredAt && g === ca.generations.at(-1) ? 'Last' : 'Previous'}</small><small>CA expires ${V.ui.date(g.notAfter)}</small>${!rootCA(ca) && html`<small class="break">Serial number <code>${g.serialNumber}</code></small>`}`,
                 html`<div class="ca-address"><strong>CA certificate</strong>
                     ${V.app?.session?.activeTenantId ? V.fileButton('caCRT', 'Download certificate', { id: ca.id, generation: g.generation, description: `Download CA certificate for generation ${g.generation}` }) : html`<a href="${download('crt')}" download aria-label="Download CA certificate for generation ${g.generation}">Download certificate</a>`}
                     <small class="break"><code>${g.issuerUrl}</code></small></div>
@@ -236,29 +237,60 @@
                 html`${Date.parse(g.crlNextUpdate) <= clock.now() ? chip('error', 'Past next update') : chip('success', 'Up to date')}
                   <small>Number ${g.crlNumber} · signed ${dateTime(g.crlThisUpdate)}</small><small>Next update ${dateTime(g.crlNextUpdate)}</small>`,
                 html`${g.serveUntil ? dateTime(g.serveUntil) : 'While current'}
-                  <small>${g.lastLeafExpiresAt ? 'Last certificate expires ' + dateTime(g.lastLeafExpiresAt) : 'No certificates issued'}</small>`,
+                  <small>${ca.restored ? 'Later certificates may be missing' : g.lastLeafExpiresAt ? 'Last known certificate expires ' + dateTime(g.lastLeafExpiresAt) : 'No certificate known'}</small>`,
               ];
             }), 'Addresses by CA generation')}`);
+  }
+
+  const lastEnd = (ca) => Math.max(0, ...ca.generations.map((g) => Date.parse(g.lastLeafExpiresAt) || 0));
+
+  /** Said wherever a retired CA names what VERNIMP knows of its certificates. */
+  const RESTORED = 'VERNIMP was restored from a backup. Certificates that this CA issued after the backup may be missing here.';
+
+  /** Generations of which at least one address went to another CA certificate. */
+  const unpublished = (all) => all.map((g) => html`<p>VERNIMP doesn’t publish generation ${g.generation} again. Another CA certificate uses at least one of its addresses now:
+    <small class="break">CA certificate <code>${g.issuerUrl}</code></small>
+    <small class="break">Revocation list <code>${g.crlUrl}</code></small></p>`);
+
+  /** What a retired CA still does, and what is left for the parent of a subordinate one. */
+  function retiredPanel(ca) {
+    const open = ca.unpublished || [], known = lastEnd(ca), wait = known > clock.now();
+    if (!open.length && !(Date.parse(ca.notAfter) > clock.now())) return panel('Nothing is left to do', html`<p>Its CA certificate expired on ${V.ui.date(ca.notAfter)}. The CA stays here for the history.</p>`);
+    const valid = [...ca.generations, ...open].filter((g) => Date.parse(g.notAfter) > clock.now()).sort((a, b) => b.generation - a.generation);
+    // What VERNIMP knows is never the reason to revoke: only a check outside of it is.
+    const last = ca.restored ? RESTORED : known ? `The last certificate VERNIMP knows of ${wait ? 'ends' : 'ended'} on ${V.ui.date(new Date(known).toISOString())}.` : 'VERNIMP knows no certificate of this CA that is still valid.';
+    return html`${panel('What it still does', definition([
+      ca.generations.length > 0 && ['Revocation list', `VERNIMP signs and publishes it until ${V.ui.date(ca.notAfter)}.`],
+      open.length > 0 && ['Not published', unpublished(open)],
+      wait && ['Revoking', 'Open a certificate of this CA to revoke it.'],
+      rootCA(ca) && ca.restored && ['Certificates', RESTORED],
+    ]))}
+    ${!rootCA(ca) && panel('Before the parent CA revokes it', html`<p>${last}</p>
+      <p>Revoking this CA makes every certificate that it issued fail. Check on your systems that none uses a certificate whose chain contains ${valid.length === 1 ? 'this serial number' : 'one of these serial numbers'}. Only then let the parent CA revoke ${valid.length === 1 ? 'it' : 'them'}.</p>
+      <p>If you aren’t sure, don’t revoke it. Waiting until ${valid.length === 1 ? 'the CA certificate has' : 'these CA certificates have'} ended is always safe.</p>
+      ${definition(valid.map((g) => [`Generation ${g.generation}`, html`CA certificate ends on ${V.ui.date(g.notAfter)}
+        <small class="muted">Serial number</small>${V.parts.copy(g.serialNumber, `the serial number of generation ${g.generation}`)}`]))}`)}`;
   }
 
   const definition = (rows) => html`<dl class="definition">${rows.filter(Boolean).map(([name, value]) => html`<div><dt>${name}</dt><dd>${value}</dd></div>`)}</dl>`;
 
   function issuancePanel(ca) {
     const p = ca.policy, use = useOf(p), usages = p.keyUsages?.join(', ').replaceAll('_', ' ');
-    return panel('What it may issue', definition([
+    return panel(ca.retiredAt ? 'What it could issue' : 'What it may issue', definition([
       ['Use', html`${use?.label || 'Unknown'}${use && html`<small class="muted">${use.means}${p.allowKerberosLogon && ', and Kerberos and smart card sign-in through templates'}</small>`}`],
       ['Allowed names', p.allowedNamePatterns?.length ? html`${codes(p.allowedNamePatterns)}<small class="muted">No ${otherNames('or')}.</small>` : 'Every name that its certificate permits'],
       ['Longest validity', days(p.leafValidityDays)],
       ['Key usages', usages ? usages[0].toUpperCase() + usages.slice(1) : 'Unknown'],
       ['Revocation list', `Valid for ${days(p.crlValidityDays)}`],
       p.expiryNoticeDays && ['Warn before the CA expires', days(p.expiryNoticeDays)],
-    ]), { actions: V.templates.templateButton({ ...ca, source: 'vernimp' }, may('manage') ? 'Manage templates…' : 'View templates…') });
+    ]), { actions: !ca.retiredAt && V.templates.templateButton({ ...ca, source: 'vernimp' }, may('manage') ? 'Manage templates…' : 'View templates…') });
   }
 
   function certificatePanel(ca, renew) {
     const p = ca.policy, root = rootCA(ca), dns = p.permittedDNSDomains?.length > 0 || p.excludedDNSDomains?.length > 0;
-    return panel(ca.activeGeneration ? 'Fixed by its certificate' : 'Goes into its certificate', html`
-      ${!root && html`<p class="muted">${ca.activeGeneration ? 'VERNIMP asked the parent CA for these limits. The parent can have signed narrower ones.' : 'The request asks the parent CA for these limits.'}</p>`}
+    const signed = ca.activeGeneration || ca.retiredAt;
+    return panel(signed ? 'Fixed by its certificate' : 'Goes into its certificate', html`
+      ${!root && html`<p class="muted">${signed ? 'VERNIMP asked the parent CA for these limits. The parent can have signed narrower ones.' : 'The request asks the parent CA for these limits.'}</p>`}
       ${definition([
         ['Name', p.subject],
         ['Signing key', V.ui.keyName(p.keyPolicy)],
@@ -390,30 +422,34 @@
     render({ ca, revocations, profiles, trust, due }, { resume, continuation = '' } = {}) {
       const renew = (tone) => ca.activeGeneration && !ca.pendingGeneration && may('manage') && linkButton('Renew CA certificate', href(ca.id) + '/renew', tone);
       // Renewing leads only when it is due. Otherwise it stands beside what it renews.
-      const action = ca.pendingGeneration ? linkButton('Upload signed certificate', href(ca.id) + '/upload' + continuation, 'primary')
+      const retired = !!ca.retiredAt;
+      const action = retired ? '' : ca.pendingGeneration ? linkButton('Upload signed certificate', href(ca.id) + '/upload' + continuation, 'primary')
         : ca.activeGeneration ? due && renew('primary')
         : button('Activate CA', { action: 'activate-issuing-root', tone: 'primary', allowed: may('manage'), reason: roleReason('manage') });
-      const plan = may('read') && !api.isSample() && linkButton('Plan CA change', href(ca.id) + '/change-plan');
-      return html`${title(ca.name, rootCA(ca) ? 'VERNIMP root CA' : 'VERNIMP subordinate CA', html`${V.ui.rowActions('issuing-ca-more', ca.name, may('manage') && action, [ca.activeGeneration && V.rootTrust?.button({ ...ca, source: 'vernimp' }), ca.activeGeneration && V.caReissue?.button(ca), plan, V.caDiscard?.button(ca)])}`)}
+      const plan = !retired && may('read') && !api.isSample() && linkButton('Plan CA change', href(ca.id) + '/change-plan');
+      return html`${title(ca.name, rootCA(ca) ? 'VERNIMP root CA' : 'VERNIMP subordinate CA', html`${V.ui.rowActions('issuing-ca-more', ca.name, may('manage') && action, [(ca.activeGeneration || retired) && V.rootTrust?.button({ ...ca, source: 'vernimp' }), ca.activeGeneration && V.caReissue?.button(ca), plan, V.caDiscard?.button(ca), V.profileRetire?.issuingButton(ca)])}`)}
         ${facts([
-          ['State', state(ca), ca.pendingGeneration && ca.activeGeneration ? 'Generation ' + ca.pendingGeneration + ' is awaiting its signed certificate.'
+          ['State', state(ca), retired ? V.ui.date(ca.retiredAt) : ca.pendingGeneration && ca.activeGeneration ? 'Generation ' + ca.pendingGeneration + ' is awaiting its signed certificate.'
             : ca.draft === 'renewal' ? 'A renewal is prepared, but not active.' : ''],
           ['Environment', ca.pendingGeneration && !ca.activeGeneration ? 'Set by the parent CA' : environment(ca.environment)],
           ['CA certificate expires', Number.isFinite(Date.parse(ca.notAfter)) ? dateTime(ca.notAfter) : ca.activeGeneration ? 'Unknown' : 'After activation',
             due ? 'Renewal is due. This CA or one above it ends soon.' : ''],
-          ca.activeGeneration && ['Certificates', html`<a href="#certificates?ca=${encodeURIComponent(ca.name)}">Show certificates from this CA</a>`],
+          (ca.activeGeneration || retired) && ['Certificates', html`<a href="#certificates?ca=${encodeURIComponent(ca.name)}">Show certificates from this CA</a>`,
+            retired && (ca.restored ? 'Some may be missing here after the restore.' : lastEnd(ca) > clock.now() ? `The last one VERNIMP knows of ends on ${V.ui.date(new Date(lastEnd(ca)).toISOString())}` : '')],
         ].filter(Boolean))}
         ${V.rootTrust?.notice(ca, trust)}
         ${resume && may('manage') && html`<div class="actions">${ca.activeGeneration
           ? linkButton('Continue to certificate', resume, 'primary')
           : html`<p>Activate this CA to use it.</p>${linkButton('Back to certificate setup', resume)}`}</div>`}
+        ${retired && retiredPanel(ca)}
         ${ca.pendingGeneration && panel('Request for the parent CA', html`<p>Let the parent CA sign this request. Then upload the signed certificate here, with the parent’s chain up to the root.</p>
           <div class="actions">${V.app?.session?.activeTenantId ? V.fileButton('caCSR', 'Download CSR', { id: ca.id }) : linkButton('Download CSR', apiPath(ca.id) + '/csr')}</div>`)}
-        ${issuancePanel(ca)}
+        ${!retired && issuancePanel(ca)}
         ${publicationPanel(ca)}
+        ${retired && issuancePanel(ca)}
         ${certificatePanel(ca, !due && renew())}
-        ${machineTLSPanel(ca, profiles)}
-        ${(ca.activeGeneration || revocations.length > 0) && revocationPanel(revocations)}`;
+        ${!retired && machineTLSPanel(ca, profiles)}
+        ${(ca.activeGeneration || retired || revocations.length > 0) && revocationPanel(revocations)}`;
     },
   };
 
@@ -594,12 +630,12 @@
     form: true,
     load: ({ id }) => load(id),
     render: (ca) => !may('manage') ? denied('Renew CA certificate')
-      : html`${title('Renew CA certificate', ca.name, linkButton('Back to CA', href(ca.id)))}
+      : html`${title('Renew CA certificate', ca.name, html`${linkButton('Back to CA', href(ca.id))}${ca.draft === 'renewal' && V.caDiscard?.button(ca)}`)}
         ${ca.activeGeneration && !ca.pendingGeneration
           ? panel('Generation ' + (ca.activeGeneration + 1), html`<p>Publication URLs apply to new certificates. Existing certificates continue to use their original URLs.</p>
             ${rootCA(ca) && html`<p>Computers must trust the renewed root as well. After the renewal, open the CA and choose Trust on computers. Keep the previous root trusted until its certificates expire.</p>`}
             <div id="issuing-ca-renew"></div>`, { id: 'issuing-renew-form-title' })
-          : panel('Renewal unavailable', html`<p>Complete the pending activation before starting another generation.</p>`)}`,
+          : panel('Renewal unavailable', html`<p>${ca.retiredAt ? 'This CA is retired. It does not get another certificate.' : 'Complete the pending activation before starting another generation.'}</p>`)}`,
     bind(root, ca) {
       const host = $('#issuing-ca-renew', root);
       if (!host) return;
@@ -639,6 +675,8 @@
 
   V.issuingCA = {
     href,
+    RESTORED,
+    unpublished,
     revokeVersion,
     machineTLSBlocker,
     machineUse,

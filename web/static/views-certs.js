@@ -1207,11 +1207,17 @@
 
   const versionMatch = (v, route) => v.id === route.version && html`<small data-match>Match</small>`;
 
+  /** Every CA a certificate can come from. A retired VERNIMP CA still revokes what it signed. */
+  const issuers = async () => {
+    const { caProfiles, retired = [] } = await load('caProfiles');
+    return [...caProfiles, ...retired.filter((p) => p.type === 'vernimp').map((p) => ({ ...p, source: p.type }))];
+  };
+
   /** The VERNIMP CAs that issued older versions before the certificate moved to another CA, with their revocations. */
   async function priorIssuers(c) {
     const ids = new Set(c.versions?.map((v) => v.caProfileId).filter(Boolean));
     if (!ids.size || V.ui.role() === 'scoped') return { priorCAs: [], revocations: [] };
-    const priorCAs = (await load('caProfiles')).caProfiles.filter((p) => p.source === 'vernimp' && ids.has(p.id));
+    const priorCAs = (await issuers()).filter((p) => p.source === 'vernimp' && ids.has(p.id));
     const lists = await Promise.all(priorCAs.map((p) => load('issuingRevocations', { id: p.id })));
     return { priorCAs, revocations: lists.flatMap((l) => l.revocations) };
   }
@@ -1224,8 +1230,7 @@
     const c = known?.id === id && known.versions ? known : await load('certificate', { id });
     if (c.issuingCa || c.priorCAs || V.ui.role() === 'scoped' || !c.versions.length) return c;
     const prior = await priorIssuers(c);
-    const { caProfiles } = await load('caProfiles');
-    const issuingCa = caProfiles.find(p => p.source === 'vernimp' && (c.caProfileId ? p.id === c.caProfileId : p.name === c.caProfile));
+    const issuingCa = (await issuers()).find(p => p.source === 'vernimp' && (c.caProfileId ? p.id === c.caProfileId : p.name === c.caProfile));
     if (!issuingCa) return { ...c, ...prior };
     const { revocations } = await load('issuingRevocations', { id: issuingCa.id });
     const restore = may('manage') && !V.ui.inTenant() ? await load('backupStatus') : null;
@@ -1283,8 +1288,7 @@
           return load('dnsPlan', { id }).then((plan) => ({ plan }), (error) => ({ planError: V.forms.explain(error, { write: false }) }));
         }
         if (V.app.session?.user?.role === 'scoped') return {};
-        const { caProfiles } = await load('caProfiles');
-        const profile = caProfiles.find((p) => c.caProfileId ? p.id === c.caProfileId : p.name === c.caProfile);
+        const profile = (await issuers()).find((p) => c.caProfileId ? p.id === c.caProfileId : p.name === c.caProfile);
         if (profile?.source === 'manual') return { manual: await load('manualCertificate', { id }) };
         if (profile?.adcs) return { adcsProfile: profile.adcs };
         const issuingCa = profile?.source === 'vernimp' ? profile : null;

@@ -31,6 +31,10 @@ func (p *Problem) Error() string { return p.Detail }
 func problem(code int, kind, detail string) *Problem {
 	return &Problem{"urn:ietf:params:acme:error:" + kind, detail, code}
 }
+
+// retiredCA answers a client of a CA that no longer issues.
+var retiredCA = problem(403, "unauthorized", "the issuing CA was retired; use a directory of another CA")
+
 func malformed(detail string) *Problem { return problem(400, "malformed", detail) }
 
 var (
@@ -93,6 +97,8 @@ func (s *Server) writeProblem(w http.ResponseWriter, route, profile string, err 
 		p = internalProblem
 		if errors.Is(err, store.ErrNotFound) {
 			p = missingResource
+		} else if errors.As(err, new(*store.RetiredError)) {
+			p = retiredCA
 		}
 	}
 	if s.ca.Environments.TenantNetworks != nil && (p == missingResource || p == unauthorized || p == missingAccount) {

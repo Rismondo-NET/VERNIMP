@@ -5,6 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"math"
+	"net/url"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -105,25 +108,78 @@ func HasIssuedCACertificate(ctx context.Context, q Querier, caID string, certDER
 	return exists, err
 }
 
+// PublicationAddress is the form in which published HTTP addresses are
+// compared. The case of the host and the default port make no difference, the
+// case of the path does. Certificates keep the address as it was written.
+func PublicationAddress(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return raw
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Host), ":")
+	if u.Scheme == "http" {
+		host = strings.TrimSuffix(host, ":80")
+	}
+	return u.Scheme + "://" + host + u.EscapedPath()
+}
+
+// issuingAddress is where one CA certificate and its list are published.
+type issuingAddress struct {
+	id, caID             string
+	generation           int
+	issuerURL, crlURL    string
+	active               bool
+	notAfter, serveUntil time.Time
+}
+
+func (a issuingAddress) servedAt(now time.Time) bool { return a.active || a.serveUntil.After(now) }
+
+func (a issuingAddress) sharesAddress(urls ...string) bool {
+	return slices.ContainsFunc(urls, func(raw string) bool {
+		at := PublicationAddress(raw)
+		return at == PublicationAddress(a.issuerURL) || at == PublicationAddress(a.crlURL)
+	})
+}
+
+func issuingAddresses(ctx context.Context, q Querier) ([]issuingAddress, error) {
+	rows, err := q.QueryContext(ctx, `SELECT id,ca_profile_id,generation,issuer_url,crl_url,active,not_after_ms,serve_until_ms FROM issuing_ca_generations`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []issuingAddress
+	for rows.Next() {
+		var a issuingAddress
+		var notAfter int64
+		var serveUntil sql.NullInt64
+		if err := rows.Scan(&a.id, &a.caID, &a.generation, &a.issuerURL, &a.crlURL, &a.active, &notAfter, &serveUntil); err != nil {
+			return nil, err
+		}
+		a.notAfter, a.serveUntil = T(notAfter), FromNullMs(serveUntil)
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
 func IssuingCAURLsInUse(ctx context.Context, q Querier, issuerURL, crlURL string, now time.Time) (bool, error) {
-	var exists bool
-	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM issuing_ca_generations
-		WHERE (issuer_url IN (?,?) OR crl_url IN (?,?)) AND (active=1 OR serve_until_ms>?))`,
-		issuerURL, crlURL, issuerURL, crlURL, Ms(now)).Scan(&exists)
-	return exists, err
+	used, err := issuingAddresses(ctx, q)
+	return slices.ContainsFunc(used, func(a issuingAddress) bool {
+		return a.servedAt(now) && a.sharesAddress(issuerURL, crlURL)
+	}), err
 }
 
 type IssuingCAPublicationInfo struct {
 	ID, IssuerURL, CRLURL      string
 	Generation                 int
 	Active                     bool
+	CertDER                    []byte
 	CRLNumber                  int64
 	NotAfter, CRLThis, CRLNext time.Time
 	LastLeafExpiry, ServeUntil time.Time
 }
 
 func IssuingCAPublications(ctx context.Context, q Querier, caID string, now time.Time) ([]IssuingCAPublicationInfo, error) {
-	rows, err := q.QueryContext(ctx, `SELECT id,generation,active,issuer_url,crl_url,not_after_ms,
+	rows, err := q.QueryContext(ctx, `SELECT id,generation,active,cert_der,issuer_url,crl_url,not_after_ms,
 		crl_number,crl_this_update_ms,crl_next_update_ms,last_leaf_expiry_ms,serve_until_ms
 		FROM issuing_ca_generations WHERE ca_profile_id=? AND (active=1 OR serve_until_ms>?) ORDER BY generation`, caID, Ms(now))
 	if err != nil {
@@ -135,7 +191,7 @@ func IssuingCAPublications(ctx context.Context, q Querier, caID string, now time
 		var p IssuingCAPublicationInfo
 		var notAfter, thisUpdate, nextUpdate int64
 		var leafExpiry, serveUntil sql.NullInt64
-		if err := rows.Scan(&p.ID, &p.Generation, &p.Active, &p.IssuerURL, &p.CRLURL, &notAfter,
+		if err := rows.Scan(&p.ID, &p.Generation, &p.Active, &p.CertDER, &p.IssuerURL, &p.CRLURL, &notAfter,
 			&p.CRLNumber, &thisUpdate, &nextUpdate, &leafExpiry, &serveUntil); err != nil {
 			return nil, err
 		}
@@ -161,14 +217,15 @@ type IssuingCAExpiry struct {
 	Active                                   bool
 }
 
-// IssuingCAExpiries includes retired profiles that have no active successor.
+// IssuingCAExpiries includes a CA whose last generation ended without a
+// successor. A CA that a person retired needs no warning.
 func IssuingCAExpiries(ctx context.Context, q Querier) ([]IssuingCAExpiry, error) {
 	rows, err := q.QueryContext(ctx, `SELECT p.id,g.id,p.name,g.chain_pem,i.policy,g.not_after_ms,g.active,
 		COALESCE((SELECT MAX(c.renew_before_days) FROM certificates c WHERE c.ca_profile_id=p.id),0)
 		FROM issuing_ca_profiles i JOIN ca_profiles p ON p.id=i.ca_profile_id
 		JOIN issuing_ca_generations g ON g.id=(SELECT id FROM issuing_ca_generations WHERE ca_profile_id=p.id
 			ORDER BY active DESC,generation DESC LIMIT 1)
-		ORDER BY p.id`)
+		WHERE p.retired_ms IS NULL ORDER BY p.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -236,11 +293,11 @@ type DueIssuingCRL struct {
 
 func DueIssuingCRLs(ctx context.Context, q Querier, now time.Time) ([]DueIssuingCRL, error) {
 	rows, err := q.QueryContext(ctx, `SELECT g.key_secret_id,g.ca_profile_id,MIN(g.crl_next_update_ms) FROM issuing_ca_generations AS g
-		WHERE g.not_after_ms>? AND g.crl_this_update_ms<=? AND (g.active=1 OR g.last_leaf_expiry_ms>?) AND
-		((g.crl_refresh_ms<=? AND g.crl_next_update_ms<g.not_after_ms) OR EXISTS (
+		WHERE g.not_after_ms>?1 AND g.crl_this_update_ms<=?1 AND `+issuingCRLKept+` AND
+		((g.crl_refresh_ms<=?1 AND g.crl_next_update_ms<g.not_after_ms) OR EXISTS (
 			SELECT 1 FROM issuing_ca_versions AS i JOIN issuing_ca_revocations AS r ON r.version_id=i.version_id
 			WHERE i.generation_id=g.id AND r.published_ms IS NULL))
-		GROUP BY g.key_secret_id,g.ca_profile_id ORDER BY g.ca_profile_id,g.key_secret_id`, Ms(now), Ms(now), Ms(now), Ms(now))
+		GROUP BY g.key_secret_id,g.ca_profile_id ORDER BY g.ca_profile_id,g.key_secret_id`, Ms(now))
 	if err != nil {
 		return nil, err
 	}
@@ -260,8 +317,8 @@ func DueIssuingCRLs(ctx context.Context, q Querier, now time.Time) ([]DueIssuing
 
 // IssuingCRLGenerations lists generations whose CRLs still have to be refreshed.
 func IssuingCRLGenerations(ctx context.Context, q Querier, keyID string, now time.Time) ([]IssuingCAGeneration, error) {
-	rows, err := q.QueryContext(ctx, `SELECT `+issuingGenerationCols+` FROM issuing_ca_generations
-		WHERE key_secret_id=? AND not_after_ms>? AND (active=1 OR last_leaf_expiry_ms>?) ORDER BY generation`, keyID, Ms(now), Ms(now))
+	rows, err := q.QueryContext(ctx, `SELECT `+issuingGenerationCols+` FROM issuing_ca_generations g
+		WHERE g.not_after_ms>?1 AND g.key_secret_id=?2 AND `+issuingCRLKept+` ORDER BY generation`, Ms(now), keyID)
 	if err != nil {
 		return nil, err
 	}
@@ -275,6 +332,27 @@ func IssuingCRLGenerations(ctx context.Context, q Querier, keyID string, now tim
 		gens = append(gens, g)
 	}
 	return gens, rows.Err()
+}
+
+// IssuingCRLDeadlines gives for each CA with a list that is due the time at
+// which the first of its lists ends.
+func IssuingCRLDeadlines(ctx context.Context, q Querier, now time.Time) (map[string]time.Time, error) {
+	rows, err := q.QueryContext(ctx, `SELECT g.ca_profile_id,MIN(g.crl_next_update_ms) FROM issuing_ca_generations g
+		WHERE g.crl_refresh_ms<=?1 AND `+issuingCRLKept+` GROUP BY g.ca_profile_id`, Ms(now))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]time.Time{}
+	for rows.Next() {
+		var id string
+		var next int64
+		if err := rows.Scan(&id, &next); err != nil {
+			return nil, err
+		}
+		out[id] = T(next)
+	}
+	return out, rows.Err()
 }
 
 func NextIssuingCRLNumber(ctx context.Context, q Querier, keyID string, thisUpdate time.Time) (int64, error) {

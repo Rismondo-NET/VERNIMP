@@ -81,7 +81,7 @@ test('trust on computers', () => runConsoleWalk('root trust', async ({ page, dev
   await signIn(admin, home);
   await seen(`document.querySelector('#main [data-action=trust-root]')`, 'the button on the page of the CA');
   assert.equal(await page.eval(`[...document.querySelectorAll('#main .page-title :is(button, .button):not([popover] *, [popovertarget])')].length`), 0, 'nothing is due, so the head has only the menu; renewing stands beside what it renews');
-  assert.equal(await page.eval(`[...document.querySelectorAll('#main .page-title [popover] :is(button, .button)')].map((e) => e.textContent).join('|')`), 'Trust on computers…|Replace certificates…|Plan CA change');
+  assert.equal(await page.eval(`[...document.querySelectorAll('#main .page-title [popover] :is(button, .button)')].map((e) => e.textContent).join('|')`), 'Trust on computers…|Replace certificates…|Plan CA change|Retire…');
   await page.click('#main .page-title [popovertarget]');
   await looks('root-trust-head');
   await page.key('Escape', 27);

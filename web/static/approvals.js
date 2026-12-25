@@ -48,6 +48,7 @@
     ca_activate: 'Activate a VERNIMP CA certificate',
     acme_revoke_version: 'Revoke an ACME certificate version',
     ca_revoke: 'Revoke an issued certificate version',
+    ca_retire: 'Retire a VERNIMP CA for good',
     ca_template_logon: 'Allow Kerberos KDC authentication and smart card logon on a CA',
     certificate_delete: 'Delete the certificate and its private keys permanently',
     expired_key_erase: 'Erase the private keys of expired certificate versions',
@@ -159,7 +160,7 @@
       // A host is named by its host name, never by its identifier. Best effort: without the list the name falls back.
       const hosts = await (api.isSample() ? Promise.resolve({ hosts: [] }) : api.call('hosts')).catch(() => ({ hosts: [] }));
       for (const h of hosts.hosts || []) map.set('worker_host:' + h.id, { name: h.hostname, environment: h.environment });
-      add('ca_profile', ca.caProfiles);
+      add('ca_profile', [...ca.caProfiles, ...(ca.retired || [])]);
       add('dns_profile', dns.dnsProfiles);
       add('connection_profile', con.connectionProfiles);
       add('key_computer', con.connectionProfiles);

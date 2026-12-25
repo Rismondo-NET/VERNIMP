@@ -1,10 +1,14 @@
-// Retire a CA or DNS profile that nothing uses any more. The server says first what still needs it.
+// Retire a CA or DNS profile, or a VERNIMP CA. The server says first what still needs it.
 (() => {
   'use strict';
   const V = (window.Vernimp = window.Vernimp || {});
-  const { html, button, environment, date, openModal, closeModal, toast, $ } = V.ui;
+  const { html, button, may, environment, date, openModal, closeModal, toast, $ } = V.ui;
 
   const retireButton = (p, kind) => button('Retire profile…', { action: 'retire-profile', data: { id: p.id, name: p.name, kind, type: p.adcs ? 'adcs' : '' } });
+
+  /** Nothing for a CA that was never active: that one is discarded. */
+  const issuingButton = (ca) => may('manage') && !V.api.isSample() && ca.draft !== 'ca' && !ca.retiredAt
+    && button('Retire…', { action: 'retire-profile', data: { id: ca.id, name: ca.name, kind: 'ca', type: 'vernimp' } });
 
   /** Where the thing is changed that still needs the profile: [label, href]. */
   function wayOut(found, kind, id) {
@@ -22,7 +26,7 @@
   const LISTED = 8;
   /** Certificates with what matters about each. The first ones show, the rest on request. */
   function listed(all, note) {
-    const items = (some) => html`<ul class="plain retire-needs">${some.map((c) => html`<li><a class="break" href="#certificates/${c.id}">${c.name}</a>${note(c)}</li>`)}</ul>`;
+    const items = (some) => html`<ul class="plain retire-needs">${some.map((c) => html`<li><a class="break" href="${c.href || `#certificates/${c.id}`}">${c.name}</a>${note(c)}</li>`)}</ul>`;
     return html`${items(all.slice(0, LISTED))}${all.length > LISTED && html`<details class="destination"><summary>Show ${all.length - LISTED} more</summary>${items(all.slice(LISTED))}</details>`}`;
   }
   const validity = (c) => c.validUntil && html`<small>Valid until ${date(c.validUntil)}</small>`;
@@ -42,6 +46,80 @@
       ${kept.length ? listed(kept, reason) : found.certificates.length > 1 && listed(found.certificates, validity)}
       <div class="dialog-footer"><button type="button" id="retire-close">Close</button>
         ${way && html`<a class="button primary break" id="retire-way-out" href="${way[1]}">${way[0]}</a>`}</div>`;
+  }
+
+  /** What holds a VERNIMP CA, and how it is moved or ended: [name, href, what to do there]. */
+  const holder = ({ need, id, name }) => {
+    const at = encodeURIComponent(id || '');
+    return {
+      certificates: [name, `#certificates/${at}`, 'Certificate. Choose Change certificate… and select another CA, or remove it from the inventory.'],
+      acme: [name, `#settings/acme/${at}`, 'ACME profile. Move its clients to a profile of another CA, then revoke its credentials.'],
+      scep: [name, `#settings/scep/${at}`, 'SCEP or EST profile. Move its devices to a profile of another CA. Then turn it off, finish its open requests and end its approval.'],
+      team: [name, '#settings/teams', 'Team. Remove the CA from it.'],
+      setup: [name || 'A system', `#secure/${at}`, 'Setup that isn’t finished. Finish or discard it.'],
+      reissue: [name, id ? V.caReissue.href(id) : '#certificates/replace', 'Replacement of certificates between the two CAs. Let it finish, or stop it.'],
+      job: [name || 'A job', `#jobs/${at}`, 'Unfinished job. Let it finish, or open it to see what it needs.'],
+      request: [name || 'A request', `#requests?request=${at}`, 'Certificate request. Open the request to check its progress. Have another reviewer decide any request you submitted.'],
+      rule: [name, '', 'Rule in the configuration of the server. It approves requests for this CA. Remove it there, then restart the server.'],
+      work: ['Open work', '', name],
+      approval: [V.approvals.ACTION_WORDS[name] || name, '#approvals', 'Open approval. Revoke it.'],
+    }[need];
+  };
+
+  function inUse(found) {
+    const { holds } = found.issuing;
+    const row = (h) => {
+      if (h.need === 'renewal') return html`<li><strong>Prepared renewal</strong><small>It isn’t active. Discard it first.</small>
+        <div class="actions">${button('Discard renewal…', { action: 'discard-ca-draft', data: { id: found.id } })}</div></li>`;
+      const [name, href, how] = holder(h);
+      return html`<li>${href ? html`<a class="break" href="${href}">${name}</a>` : html`<strong>${name}</strong>`}<small>${how}</small></li>`;
+    };
+    const rows = (some) => html`<ul class="plain retire-needs">${some.map(row)}</ul>`;
+    const several = holds.filter((h) => h.need === 'certificates').length > 1;
+    return html`<h2 id="modal-title" tabindex="-1" class="break">${found.name} is still in use</h2>
+      <p>Move or end ${holds.length === 1 ? 'this' : 'these'} first. Then you can retire the CA.</p>
+      ${rows(holds.slice(0, LISTED))}
+      ${holds.length > LISTED && html`<details class="destination"><summary>Show ${holds.length - LISTED} more</summary>${rows(holds.slice(LISTED))}</details>`}
+      <div class="dialog-footer"><button type="button" id="retire-close">Close</button>
+        ${several && html`<a class="button primary" id="retire-way-out" href="${V.caReissue.href(found.id)}">Replace certificates…</a>`}</div>`;
+  }
+
+  /** What stays when a VERNIMP CA stops issuing. */
+  function staying({ issuing: { validUntil, restored, unsignedRequests: unsigned, unpublished, withoutRenewal: { count, certificates: valid } } }) {
+    const one = unsigned.length === 1;
+    return html`<p>It stops issuing now and can’t be made active again.</p>
+      <dl class="definition">
+        ${count > 0 && html`<div><dt>Certificates</dt><dd>${restored ? `${count === 1 ? '1 on a device stays' : `${count} on devices stay`} valid. ${V.issuingCA.RESTORED}`
+          : html`${count === 1 ? '1 on a device stays valid until' : `${count} on devices stay valid. The last one VERNIMP knows of ends on`} ${date(valid[0].validUntil)}.`}
+          <small>VERNIMP can still revoke ${count === 1 ? 'it' : 'them'}. Get ${count === 1 ? 'its successor' : 'their successors'} from another CA.</small>
+          <details class="destination"><summary>Show ${count === 1 ? 'the certificate' : count > valid.length ? `the ${valid.length} that end last` : `the ${count} certificates`}</summary><ul class="plain retire-needs">${valid.map((c) => html`<li><a class="break" href="#certificates/${c.id}">${c.name}</a>${validity(c)}</li>`)}</ul></details></dd></div>`}
+        ${restored && !count && html`<div><dt>Certificates</dt><dd>${V.issuingCA.RESTORED}</dd></div>`}
+        ${unsigned.length > 0 && html`<div><dt>Unsigned requests</dt><dd>${one ? '1 request waits' : `${unsigned.length} requests wait`} for a signature. A retired CA can’t sign ${one ? 'it' : 'them'}.
+          <small>Sign ${one ? 'it' : 'them'} first, or prepare ${one ? 'it' : 'them'} again with another CA. VERNIMP removes ${one ? 'it' : 'each'} one day after it was prepared.</small>
+          ${listed(unsigned.map((r) => ({ ...r, href: `#certificates/sign-csr/${encodeURIComponent(r.id)}` })), () => '')}</dd></div>`}
+        <div><dt>Revocation list</dt><dd>VERNIMP keeps signing and publishing it until ${date(validUntil)}.</dd></div>
+        ${unpublished.length > 0 && html`<div><dt>Not published</dt><dd>${V.issuingCA.unpublished(unpublished)}</dd></div>`}
+        <div><dt>Signing key</dt><dd>Stays in VERNIMP, encrypted, for the revocation list.</dd></div>
+      </dl>`;
+  }
+
+  function reviewIssuing(show, found, again) {
+    if (!found.ready) {
+      $('#modal-title', show(inUse(found))).focus();
+      return;
+    }
+    V.approvals.perform({
+      heading: `Retire ${found.name}`,
+      body: staying(found),
+      question: { action: 'ca_retire', caProfileId: found.id },
+      subjects: [{ type: 'ca_profile', id: found.id, name: found.name, environment: found.issuing.production ? 'production' : undefined }],
+      confirmObject: { type: 'ca_profile', id: found.id },
+      confirm: 'Retire CA', tone: 'danger', noDefault: true, hasKey: false,
+      request: () => ['retireCaProfile', { params: { id: found.id }, body: { confirmName: found.name } }],
+      recover: (error) => error.status === 409 && { message: V.forms.explain(error), action: { label: 'Review again', run: again } },
+      done: `${found.name} is retired.`,
+      after: () => V.app.reload(),
+    });
   }
 
   /** The certificates of a DNS provider move to another one here, all at once. */
@@ -82,6 +160,7 @@
       $('#retire-close', root).onclick = closeModal;
       return root;
     };
+    if (found.issuing) return reviewIssuing(show, { ...found, id }, again);
     if (found.replacements?.providers.length) return choose(show, found, profile, done, targetId);
     if (!found.ready && !found.records) {
       $('#retire-way-out', show(blocked(found, kind, id, done)))?.focus();
@@ -150,17 +229,17 @@
 
   /** The retired profiles below the list. typeName turns a source or provider id into its name. */
   const section = (retired, typeName, open) => retired?.length > 0 && html`<details class="destination" id="retired-profiles" ${open && html`open`}><summary>Retired (${retired.length})</summary>
-    <p>Kept for the history of past certificates. They have no credential and cannot be chosen.</p>
+    <p>Kept for the history of past certificates. They cannot be chosen.</p>
     ${V.tables.list('retired-profile', retired, {
       caption: 'Retired profiles', noun: 'retired profiles', placeholder: 'Search name or type', sort: 'name', prefix: 'retired', quiet: true,
       search: (p) => [p.name, typeName(p.type), p.scope],
       columns: [
-        { id: 'name', label: 'Name', locked: true, value: (p) => p.name, cell: (p) => html`<span class="break">${p.name}</span>` },
-        { id: 'type', label: 'Type', value: (p) => typeName(p.type), cell: (p) => html`${typeName(p.type)}${p.scope.length > 0 && html`<small class="break">${p.scope.join(', ')}</small>`}` },
+        { id: 'name', label: 'Name', locked: true, value: (p) => p.name, cell: (p) => p.type === 'vernimp' ? html`<a class="break" href="${V.issuingCA.href(p.id)}">${p.name}</a>` : html`<span class="break">${p.name}</span>` },
+        { id: 'type', label: 'Type', value: (p) => typeName(p.type), cell: (p) => html`${typeName(p.type)}${p.validUntil && html`<small>${Date.parse(p.validUntil) > V.ui.clock.now() ? 'Publishes its revocation list until' : 'CA certificate expired on'} ${date(p.validUntil)}</small>`}${p.scope.length > 0 && html`<small class="break">${p.scope.join(', ')}</small>`}` },
         { id: 'environment', label: 'Environment', value: (p) => V.ui.ENVIRONMENTS[p.environment], cell: (p) => environment(p.environment) },
         { id: 'retired', label: 'Retired', value: (p) => p.retiredAt, cell: (p) => date(p.retiredAt) },
       ],
     })}</details>`;
 
-  V.profileRetire = { button: retireButton, section, resume };
+  V.profileRetire = { button: retireButton, issuingButton, section, resume };
 })();

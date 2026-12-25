@@ -230,7 +230,7 @@ func (a *Authority) publicationURLs(ctx context.Context, q store.Querier, genera
 	if err != nil {
 		return "", "", err
 	}
-	if inUse || issuerURL == crlURL {
+	if inUse || store.PublicationAddress(issuerURL) == store.PublicationAddress(crlURL) {
 		return "", "", ErrPublicationInUse
 	}
 	return issuerURL, crlURL, nil

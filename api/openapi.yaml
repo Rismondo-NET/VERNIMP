@@ -6024,8 +6024,8 @@ paths:
   /api/v1/ca-profiles/{id}/retire:
     post:
       operationId: post_ca_profiles_id_retire
-      summary: Retire an ACME or AD CS CA profile that nothing uses any more
-      description: "Deletes the stored account key and EAB credential for good and keeps the profile for the history. It is listed under `retired` and cannot be chosen again. Refused while certificates renew from it, work, an assignment or an approval names it, or its ACME account is still needed to revoke a valid certificate. The CA is not contacted; the account stays registered there. Confirm the current name exactly."
+      summary: Retire a CA that nothing uses any more
+      description: "Deletes the stored account key and EAB credential for good and keeps the profile for the history. It is listed under `retired` and cannot be chosen again. Refused while certificates renew from it, work, an assignment or an approval names it, or its ACME account is still needed to revoke a valid certificate. The CA is not contacted; the account stays registered there. A VERNIMP CA stops signing certificates for good. It keeps its key and publishes its certificate and revocation list until its own certificate ends, and its certificates can still be revoked. It is refused while anything in issuing.holds is left. A production CA spends a single-use ca_retire approval that names it. Confirm the current name exactly."
       x-role: admin
       parameters:
       - {name: id, in: path, required: true, schema: {type: string}}
@@ -20633,7 +20633,7 @@ components:
       properties:
         name: {type: string}
         ready: {type: boolean, description: The profile can be retired now.}
-        need: {type: string, enum: [certificates, enrollment, team, reissue, revocation, dns_record, work], description: What still needs the profile. Absent when it can be retired.}
+        need: {type: string, enum: [certificates, enrollment, team, reissue, revocation, dns_record, work, acme, scep, setup, renewal, job, request, rule, approval], description: "What still needs the profile. Absent when it can be retired. For a VERNIMP CA it is the first of issuing.holds."}
         reason: {type: string, description: "What still needs the profile, and what to do. Several certificates are not named here but listed in certificates."}
         certificates:
           type: array
@@ -20647,6 +20647,56 @@ components:
               name: {type: string}
               validUntil: {type: string, format: date-time}
         jobId: {type: string, description: "The job to open, if one is in the way."}
+        issuing:
+          type: object
+          description: Only for a VERNIMP CA. Everything that still depends on it.
+          additionalProperties: false
+          required: [kind, validUntil, restored, production, holds, unsignedRequests, unpublished, withoutRenewal]
+          properties:
+            kind: {type: string, enum: [root, subordinate]}
+            validUntil: {type: string, format: date-time, description: Latest end of all certificates of the CA that it publishes. Each stays published with its revocation list until its own end.}
+            restored: {type: boolean, description: "The server was restored after the CA became active. Certificates that the CA issued after the backup can be missing here."}
+            production: {type: boolean, description: The retirement spends a single-use ca_retire approval that names this CA.}
+            holds:
+              type: array
+              description: What has to move or end first.
+              items:
+                type: object
+                additionalProperties: false
+                required: [need]
+                properties:
+                  need: {type: string, enum: [certificates, acme, scep, team, setup, reissue, renewal, job, request, rule, work, approval], description: "`rule` is a server request rule in the configuration of the server, `work` something else that has to end first."}
+                  id: {type: string, description: "The certificate, profile, team, setup, job, certificate request or approval. For reissue the CA whose certificates are replaced. Absent for a rule."}
+                  name: {type: string, description: "Its name. For a job its certificate, if it has one, for a rule its DNS name, for work what to do, for approval its action."}
+            unsignedRequests:
+              type: array
+              description: Requests prepared for this CA that nobody signed yet. They hold nothing, but the CA cannot sign them after it is retired. VERNIMP removes each one a day after it was prepared.
+              items:
+                type: object
+                additionalProperties: false
+                required: [id, name]
+                properties:
+                  id: {type: string}
+                  name: {type: string}
+            unpublished: {type: array, items: {$ref: '#/components/schemas/UnpublishedGeneration'}, description: Certificates of the CA that are valid but at least one of whose addresses another CA certificate uses now. The retirement does not publish them again.}
+            withoutRenewal:
+              type: object
+              description: Valid certificates whose key is outside VERNIMP. They stay valid and hold nothing, but this CA no longer renews them.
+              additionalProperties: false
+              required: [count, certificates]
+              properties:
+                count: {type: integer}
+                certificates:
+                  type: array
+                  description: Up to 100 of them, the longest valid one first.
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [id, name, validUntil]
+                    properties:
+                      id: {type: string}
+                      name: {type: string}
+                      validUntil: {type: string, format: date-time}
         records: {type: array, items: {$ref: '#/components/schemas/TXTRecord'}, description: "DNS records that a person has to remove at the provider, because the stored credential cannot be opened. Send them as removedRecords when you retire the profile."}
         replacements:
           type: object
@@ -20682,6 +20732,17 @@ components:
               type: array
               description: The certificates and their reasons when no profile can take any.
               items: {$ref: '#/components/schemas/KeptCertificate'}
+    UnpublishedGeneration:
+      type: object
+      description: "A valid certificate of a VERNIMP CA that VERNIMP does not publish, with the addresses in the certificates that it issued."
+      additionalProperties: false
+      required: [generation, serialNumber, notAfter, issuerUrl, crlUrl]
+      properties:
+        generation: {type: integer}
+        serialNumber: {type: string, description: In hexadecimal.}
+        notAfter: {type: string, format: date-time}
+        issuerUrl: {type: string}
+        crlUrl: {type: string}
     TXTRecord:
       type: object
       description: One TXT record at a DNS provider. Several can have the same name.
@@ -20702,7 +20763,7 @@ components:
         reason: {type: string}
     RetiredProfile:
       type: object
-      description: A CA or DNS profile without credential that is kept for the history and cannot be chosen any more.
+      description: A CA or DNS profile that is kept for the history and cannot be chosen any more. Only a VERNIMP CA keeps a key, for its revocation list.
       additionalProperties: false
       required: [id, name, environment, type, scope, retiredAt]
       properties:
@@ -20712,6 +20773,7 @@ components:
         type: {type: string, description: Source of a CA profile or provider of a DNS profile.}
         scope: {type: array, items: {type: string}, description: "Directory of an ACME CA, or zones and names of a DNS profile."}
         retiredAt: {type: string, format: date-time}
+        validUntil: {type: string, format: date-time, description: Latest end of the certificates that a VERNIMP CA publishes. It publishes its revocation lists until then.}
     CAProfile:
       type: object
       additionalProperties: false
@@ -20905,7 +20967,7 @@ components:
           enum: [root, subordinate]
         status:
           type: string
-          enum: [pending_activation, waiting_for_signed_certificate, active]
+          enum: [pending_activation, waiting_for_signed_certificate, active, retired]
         policy:
           $ref: '#/components/schemas/IssuingCAPolicy'
         activeGeneration:
@@ -20914,6 +20976,9 @@ components:
           type: integer
           description: Generation waiting for its signed certificate. Earlier leaves continue to use their original generation.
         draft: {type: string, enum: [ca, renewal], description: "What was never active and can be discarded: the whole CA or its prepared renewal."}
+        retiredAt: {type: string, format: date-time, description: "Since then the CA signs no certificates. Its revocation lists go on, the last one until notAfter."}
+        restored: {type: boolean, description: "Only for a retired CA: the server was restored after the CA became active. Certificates that it issued after the backup can be missing, also in lastLeafExpiresAt."}
+        unpublished: {type: array, items: {$ref: '#/components/schemas/UnpublishedGeneration'}, description: "Only for a retired CA: its valid certificates that it does not publish, because another CA certificate used at least one of their addresses."}
         generations:
           type: array
           description: Active and retained publications with the URLs embedded in their leaves and the built-in paths for downloading the files.
@@ -20922,6 +20987,7 @@ components:
         notAfter:
           type: string
           format: date-time
+          description: End of the active certificate. For a retired CA the latest end of all certificates that it publishes.
         crlNumber:
           type: integer
         crlThisUpdate:
@@ -21035,10 +21101,11 @@ components:
     IssuingCAGeneration:
       type: object
       additionalProperties: false
-      required: [generation, active, issuerUrl, crlUrl, certificatePath, crlPath, notAfter, crlNumber, crlThisUpdate, crlNextUpdate]
+      required: [generation, serialNumber, active, issuerUrl, crlUrl, certificatePath, crlPath, notAfter, crlNumber, crlThisUpdate, crlNextUpdate]
       properties:
         generation:
           type: integer
+        serialNumber: {type: string, description: "Serial number of this CA certificate, in hexadecimal. A parent CA revokes it by this number."}
         active:
           type: boolean
         issuerUrl:
@@ -21065,6 +21132,7 @@ components:
         lastLeafExpiresAt:
           type: string
           format: date-time
+          description: Latest end of the certificates of this generation that VERNIMP knows. A restore can lose later ones. It is no proof that nothing uses the CA any more.
         serveUntil:
           type: string
           format: date-time
@@ -24514,7 +24582,7 @@ components:
           type: string
         caProfileId:
           type: string
-          description: The CA profile for ca_activate, ca_revoke or acme_revoke_version.
+          description: The CA profile for ca_activate, ca_revoke, ca_retire or acme_revoke_version.
         reasonCode: {type: integer, enum: [0, 1, 3, 4, 5], description: Required for acme_revoke_version.}
         acmeProfileId:
           type: string

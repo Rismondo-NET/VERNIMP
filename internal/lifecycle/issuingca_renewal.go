@@ -29,7 +29,7 @@ func (a Acting) RenewIssuingCA(ctx context.Context, id string, in issuingca.Rene
 		return IssuingCA{}, err
 	}
 	if kind == store.IssuingRoot && ca.Environment == store.EnvProduction {
-		err := s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		err := s.issuingCATx(ctx, id, func(tx *sql.Tx) error {
 			return a.activateReviewedRoot(ctx, tx, id, in)
 		})
 		if err != nil {
@@ -48,7 +48,7 @@ func (a Acting) RenewIssuingCA(ctx context.Context, id string, in issuingca.Rene
 			return IssuingCA{}, err
 		}
 	}
-	err = s.DB.Tx(ctx, func(tx *sql.Tx) error {
+	err = s.issuingCATx(ctx, id, func(tx *sql.Tx) error {
 		admit := func() error {
 			_, err := s.Approvals.Admit(ctx, tx, issuingCAActivationScope(id), a.who.ID, "ca_profile:"+id)
 			return err
@@ -78,6 +78,7 @@ func (a Acting) RenewIssuingCA(ctx context.Context, id string, in issuingca.Rene
 // IssuingCAGeneration describes each currently published certificate and CRL.
 type IssuingCAGeneration struct {
 	Generation        int        `json:"generation"`
+	SerialNumber      string     `json:"serialNumber"`
 	Active            bool       `json:"active"`
 	IssuerURL         string     `json:"issuerUrl"`
 	CRLURL            string     `json:"crlUrl"`
@@ -100,7 +101,11 @@ func (s *Service) populateIssuingCAGenerations(ctx context.Context, info *Issuin
 	info.Generations = make([]IssuingCAGeneration, 0, len(gens))
 	for _, g := range gens {
 		base := "/pki/" + g.ID
-		view := IssuingCAGeneration{Generation: g.Generation, Active: g.Active, IssuerURL: g.IssuerURL, CRLURL: g.CRLURL,
+		serial, err := serialNumber(g.CertDER)
+		if err != nil {
+			return err
+		}
+		view := IssuingCAGeneration{Generation: g.Generation, SerialNumber: serial, Active: g.Active, IssuerURL: g.IssuerURL, CRLURL: g.CRLURL,
 			CertificatePath: base + ".crt", CRLPath: base + ".crl", NotAfter: g.NotAfter,
 			CRLNumber: g.CRLNumber, CRLThis: g.CRLThis, CRLNext: g.CRLNext}
 		if !g.LastLeafExpiry.IsZero() {

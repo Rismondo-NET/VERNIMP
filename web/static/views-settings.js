@@ -620,7 +620,7 @@
                 'VERNIMP CA',
                 environment(p.environment),
                 'See CA details',
-                caRow(p, '', [V.templates.templateButton(p), V.caReissue?.button(p), V.rootTrust?.button(p), V.caDiscard?.button(p)]),
+                caRow(p, '', [V.templates.templateButton(p), V.caReissue?.button(p), V.rootTrust?.button(p), V.caDiscard?.button(p), V.profileRetire?.issuingButton(p)]),
               ] : p.adcs ? [
                 html`<strong>${p.name}</strong>`,
                 html`Microsoft AD CS<small><code class="break">${p.adcs.caConfig}</code> · ${p.adcs.template}</small>`,
@@ -643,7 +643,7 @@
                 caActions(p, caEntry(entries, p.catalogueId)),
               ]))
           : empty('No CA yet', 'A certificate authority signs your certificates. Start with a staging CA.', addButton('Add an ACME CA', '#settings/ca/new')), { count: caProfiles.length, only: true })}
-        ${V.profileRetire?.section(retired, (type) => type === 'adcs-agent' ? 'Microsoft AD CS' : 'ACME', retired?.some((p) => p.id === profile))}
+        ${V.profileRetire?.section(retired, (type) => ({ 'adcs-agent': 'Microsoft AD CS', vernimp: 'VERNIMP CA' })[type] || 'ACME', retired?.some((p) => p.id === profile))}
         <details class="destination">
           <summary>Choosing a CA for machine TLS certificates</summary>
           <p>Open a VERNIMP CA to check its client authentication policy and ACME enrollment profiles.

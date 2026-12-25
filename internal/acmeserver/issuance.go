@@ -286,7 +286,7 @@ type CSRInput struct {
 	MachineDNSName *string `json:"machineDnsName,omitempty"`
 }
 
-const csrDraftLifetime = 24 * time.Hour
+const csrDraftLifetime = store.CSRDraftLifetime
 
 type CSRPreview struct {
 	CertificateID string   `json:"certificateId"`
