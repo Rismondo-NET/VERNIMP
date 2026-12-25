@@ -30,11 +30,13 @@ On pull requests to `main`, GitHub Actions runs 13 jobs side by side on standard
 
 Set `VERNIMP_LOCAL_QA_FAST=1` before running the checks. On Linux, up to three independent tests run concurrently per package, and two in each of the two groups that run at once. The E2E test runner builds one race-enabled binary for the selected workers and checks every assigned test name against the results.
 
-On Windows, the console tests share a fresh development server build. Each test file starts its own server. Both PowerShell editions split the worker tests into groups with separate temporary directories. New files run in the group that handles host state until reviewed.
+Both PowerShell editions split the worker tests into groups with separate temporary directories. New files run in the group that handles host state until reviewed.
 
 Unset the variable to disable these runner options. In both modes, tests can copy a freshly initialized database or archive into their own temporary directories. Each run executes the tests again.
 
 The scripts compile with `-trimpath`, so that all checkouts on a computer share the compiled packages. Without it, every new worktree compiles all packages again. For Go commands of your own, add it with `go env -w GOFLAGS=-trimpath`, or keep the flags you already have there and add this one.
+
+The console tests share a fresh development server build and wait for the page itself, not for a fixed time. Each test file starts its own server. With `VERNIMP_LOCAL_QA_FAST=0`, every file builds its own server and waits for fixed times.
 
 ### Checking a view while editing
 

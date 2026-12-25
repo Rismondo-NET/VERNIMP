@@ -11,7 +11,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 export const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
-const fastMode = () => process.env.VERNIMP_LOCAL_QA_FAST === '1';
+/** Waits for the page itself. VERNIMP_LOCAL_QA_FAST=0 waits for fixed times instead. */
+const fastMode = () => process.env.VERNIMP_LOCAL_QA_FAST !== '0';
 /** How much longer than here a wait may take on a CI machine. The same tests took up to three times as long there; a wait ends as soon as its condition holds. */
 export const patience = process.env.CI ? 3 : 1;
 
