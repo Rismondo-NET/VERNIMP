@@ -176,9 +176,13 @@ func refusal(resp *http.Response, data []byte, now time.Time, host string, write
 }
 
 // list reads the records of a menu. A menu without records answers with one
-// object, which is returned as the only record.
+// object, which is returned as the only record. Without properties it asks for
+// complete records.
 func list(ctx context.Context, t adapters.Target, menu string, filter url.Values, properties ...string) ([]record, string, error) {
-	query := url.Values{".proplist": {strings.Join(properties, ",")}}
+	query := url.Values{}
+	if len(properties) > 0 {
+		query.Set(".proplist", strings.Join(properties, ","))
+	}
 	for name, values := range filter {
 		query[name] = values
 	}

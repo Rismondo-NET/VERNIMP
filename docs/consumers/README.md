@@ -468,7 +468,7 @@ The agent guide covers installation, the local allowlists, PKCS#12 passwords, ro
 
 ### MikroTik RouterOS 7
 
-The router needs RouterOS 7.19 or later, the service `www-ssl` with a certificate, and a user in a group with the policies `read,write,ftp,api,rest-api`. The credential is `username:password`. [MikroTik RouterOS 7](../adapters/routeros.md) has the commands, the places and what to do after each refusal.
+The router needs RouterOS 7.19 or later, the service `www-ssl` with a certificate, and a user in a group with the policies `read,write,ftp,api,rest-api`. The credential is `username:password`. [MikroTik RouterOS 7](../adapters/routeros.md) has the commands, the places, what to do after each refusal and what cleanup of former certificates checks.
 
 ### Other kinds
 

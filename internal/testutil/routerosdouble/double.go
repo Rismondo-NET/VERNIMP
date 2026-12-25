@@ -38,7 +38,7 @@ import (
 // Faults changes how the double reacts to later requests.
 type Faults struct {
 	// The change happens, the answer does not arrive. Each happens once.
-	LostFile, LostImport, LostSelection bool
+	LostFile, LostImport, LostSelection, LostDelete bool
 	// SessionClosed answers the next selection as after 60 seconds: 400, not
 	// carried out.
 	SessionClosed bool
@@ -62,7 +62,7 @@ type Faults struct {
 }
 
 // Counts records what the double was asked to do.
-type Counts struct{ Files, Imports, Selects, Outages int }
+type Counts struct{ Files, Imports, Selects, Deletes, Outages int }
 
 type Certificate struct {
 	ID, Name string
@@ -91,6 +91,7 @@ type Double struct {
 	// services in the order of the menu; values as the API sends them.
 	services []map[string]string
 	sstp     map[string]string
+	menus    map[string][]map[string]string // set by SetMenu
 	served   *Certificate
 	faults   Faults
 	counts   Counts
@@ -284,6 +285,17 @@ func (d *Double) SetService(name, setting, value string) {
 	d.service(name)[setting] = value
 }
 
+// SetMenu gives the router a menu with these records, as an installed package
+// and an administrator would.
+func (d *Double) SetMenu(menu string, records ...map[string]string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.menus == nil {
+		d.menus = map[string][]map[string]string{}
+	}
+	d.menus[menu] = records
+}
+
 func (d *Double) SetVersion(v string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -314,6 +326,35 @@ func (d *Double) Replace(name string, leaf *x509.Certificate, key any) {
 	defer d.mu.Unlock()
 	c := d.find(name)
 	c.Leaf, c.Key = leaf, key
+}
+
+// Reinstall removes a certificate and imports the same one again under
+// its name. It gets a new ID.
+func (d *Double) Reinstall(name string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	c := *d.find(name)
+	d.certs = slices.DeleteFunc(d.certs, func(o *Certificate) bool { return o.Name == name })
+	d.add(&c)
+}
+
+// Rename changes the name of a certificate, as an administrator would.
+func (d *Double) Rename(name, to string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.find(name).Name = to
+}
+
+// OmitSetting leaves a setting out of what a static service, or the SSTP
+// server, says.
+func (d *Double) OmitSetting(service, setting string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if service == "sstp-server" {
+		delete(d.sstp, setting)
+		return
+	}
+	delete(d.service(service), setting)
 }
 
 // Before runs do ahead of every request, for a change by someone else at a known
@@ -468,6 +509,10 @@ func (d *Double) handle(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodDelete && menu == "/file":
 		status = http.StatusNoContent
 		no = d.removeFile(id)
+	case r.Method == http.MethodDelete && menu == "/certificate":
+		status = http.StatusNoContent
+		no = d.removeCertificate(id)
+		lost = take(&d.faults.LostDelete, no)
 	default:
 		no = noMenu(menu)
 	}
@@ -523,7 +568,10 @@ func (d *Double) print(menu string, r *http.Request) (any, *refusal) {
 			rows = append(rows, d.row(c))
 		}
 	default:
-		return nil, noMenu(menu)
+		var exists bool
+		if rows, exists = d.menus[menu]; !exists {
+			return nil, noMenu(menu)
+		}
 	}
 	out := []map[string]string{}
 	for _, row := range rows {
@@ -709,6 +757,26 @@ func (d *Double) selectAt(id string, body map[string]string) (any, bool, *refusa
 		d.until = d.clk.Now().Add(d.faults.Outage)
 	}
 	return row, take(&d.faults.LostSelection, nil), nil
+}
+
+// removeCertificate also removes one that is in use, as the router does. The
+// services that used it then show its ID.
+func (d *Double) removeCertificate(id string) *refusal {
+	if d.faults.NoWrite {
+		return &noRight
+	}
+	i := slices.IndexFunc(d.certs, func(c *Certificate) bool { return c.ID == id })
+	if i < 0 {
+		return &noRecord
+	}
+	d.counts.Deletes++
+	for _, row := range append(slices.Clone(d.services), d.sstp) {
+		if row["certificate"] == d.certs[i].Name {
+			row["certificate"] = id
+		}
+	}
+	d.certs = slices.Delete(d.certs, i, i+1)
+	return nil
 }
 
 func (d *Double) removeFile(id string) *refusal {

@@ -31,6 +31,7 @@ type Item struct {
 	JobState        string     `json:"cleanupState,omitempty"`
 	Due             bool       `json:"dueForRecheck"`
 	Supported       bool       `json:"cleanupSupported"`
+	NotChecked      string     `json:"cleanupNotChecked,omitempty"`
 	ConsumerID      string     `json:"consumerId"`
 	ConsumerName    string     `json:"consumerName"`
 	Adapter         string     `json:"adapter"`

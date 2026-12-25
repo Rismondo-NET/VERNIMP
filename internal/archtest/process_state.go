@@ -86,7 +86,7 @@ func reviewedState(path, name string) bool {
 		"internal/adapters/proxmox/proxmox.go":          "products",
 		"internal/adapters/redfish/redfish.go":          "standard profiles",
 		"internal/adapters/routeros/routeros.go":        "places",
-		"internal/adapters/routeros/write.go":           "references",
+		"internal/adapters/routeros/write_cleanup.go":   "references",
 		"internal/adapters/truenas/client.go":           "hostID certificates general",
 		"internal/adapters/truenas/write.go":            "create selectUI restart",
 		"internal/adcs/issuer.go":                       "confirmedFailureCauses",

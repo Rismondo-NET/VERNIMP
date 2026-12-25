@@ -54,6 +54,10 @@ func TestRestoredSettingsThatGrantAccessWait(t *testing.T) {
 	t.Parallel()
 	s := newInitializedSite(t)
 	opt := Options{Clock: s.clk, LoopbackForTests: true}
+	// Where the public address applies, the server would try it. Windows asks its
+	// user about every new test program that listens on all addresses.
+	quiet := opt
+	quiet.Offline = true
 	a := bootSettings(t, s, opt)
 	_, port, err := net.SplitHostPort(freeaddress.New(t))
 	splitCheck(t, err)
@@ -62,7 +66,7 @@ func TestRestoredSettingsThatGrantAccessWait(t *testing.T) {
 	values["listen"] = public
 	confirmSettings(t, a, values)
 	splitCheck(t, a.Close())
-	a = bootSettings(t, s, opt)
+	a = bootSettings(t, s, quiet)
 	if a.Config.Listen != public || !slices.Equal(a.Config.DeviceAllowCIDRs, []string{"10.20.0.0/16"}) || a.Config.TickSeconds != 5 {
 		t.Fatalf("the settings do not apply on the old host: %+v", a.settingsPlan)
 	}
@@ -85,7 +89,7 @@ func TestRestoredSettingsThatGrantAccessWait(t *testing.T) {
 	// The updater goes back on the same host, where all of this is allowed.
 	s.cfg.Database = old
 	restoreElsewhere(t, s, true)
-	a = bootSettings(t, s, opt)
+	a = bootSettings(t, s, quiet)
 	defer a.Close()
 	if a.Config.Listen != public || !slices.Equal(a.Config.DeviceAllowCIDRs, []string{"10.20.0.0/16"}) || len(a.settingsPlan.Held) != 0 {
 		t.Errorf("the rollback of an update took settings away: %+v", a.settingsPlan)
