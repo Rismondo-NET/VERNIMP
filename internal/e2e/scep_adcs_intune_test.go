@@ -2,7 +2,10 @@ package e2e_test
 
 import (
 	"crypto/x509"
+	"encoding/json"
+	"strings"
 	"testing"
+	"time"
 
 	wire "github.com/smallstep/scep"
 
@@ -37,5 +40,103 @@ func TestSCEPADCSThroughIntune(t *testing.T) {
 	d.drive()
 	if reply := device.enroll(laptop, "intune-challenge"); reply.PKIStatus != wire.SUCCESS || len(service.Reports()) != 1 {
 		t.Fatalf("the device gets %v %v\n%s", reply.PKIStatus, reply.FailInfo, d.jobs())
+	}
+}
+
+// The script for Intune fits an AD CS profile that allows only DNS names, and
+// takes the validity of the template from what the agent read.
+func TestIntuneScriptForAnADCSProfile(t *testing.T) {
+	t.Parallel()
+	d := newDeviceAgents(t, "lab")
+	body := d.body("Laptops", "intune")
+	body["registrationCertificateId"] = d.managed(d.ca, "scep.svc.lab.test", "rsa-3072", bothUses)
+	path, _ := d.profile(body)
+	config := d.settings["caConfig"].(string)
+	agent, host := d.deviceCA, d.ids[0]
+	var readAt time.Time
+	script := func() map[string]any {
+		t.Helper()
+		return d.admin().must(200, "GET", path+"/intune-script", nil)
+	}
+	// read lets the agent report the templates.
+	read := func(templates ...workerchan.DirectoryTemplate) {
+		t.Helper()
+		d.admin().must(202, "POST", "/api/v1/hosts/"+host+"/adcs-directory", nil)
+		l := agent.lease(workerchan.ADCSDirectory)
+		readAt = d.clk.Now()
+		names := []string{}
+		for i := range templates {
+			templates[i].DisplayName, templates[i].Usages, templates[i].Enroll = templates[i].Name, []string{"1.3.6.1.5.5.7.3.2"}, "yes"
+			names = append(names, templates[i].Name)
+		}
+		raw, err := json.Marshal(workerchan.DirectoryResult{Certificates: [][]byte{}, Templates: templates,
+			Authorities: []workerchan.DirectoryCA{{Config: config, Name: "Lab CA", Certificates: []int{}, Templates: names}, {Config: `other.lab.test\Other CA`, Name: "Other CA", Certificates: []int{}, Templates: []string{"VernimpDevice"}}}})
+		if err == nil {
+			err = d.app.Service.Workers.Report(d.ctx, agent.peer, workerchan.Report{ID: l.ID, Lease: l.Lease, Status: "ok", Result: raw})
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.clk.Advance(30 * time.Second)
+		adcsTick(d.world)
+	}
+	const day = 86400
+	unknown := func(when string) {
+		t.Helper()
+		got := script()
+		if verify, _ := got["verify"].(string); got["missing"] != nil || got["subject"] != "CN={{AAD_Device_ID}}.lab.example.test" || got["validitySeconds"] != nil || got["validityReadAt"] != nil || got["renewalThreshold"] != 20.0 ||
+			!strings.Contains(verify, "VernimpDevice") || !strings.Contains(verify, "assumes one year") ||
+			!strings.Contains(got["script"].(string), "DnsName = '{{AAD_Device_ID}}.lab.example.test'") || !strings.Contains(got["script"].(string), "ValidityDays = 365") {
+			t.Errorf("%s: %v", when, got)
+		}
+	}
+	unknown("nothing was read")
+	read(workerchan.DirectoryTemplate{Name: "Other", ValiditySeconds: 30 * day})
+	unknown("another template was read")
+	read(workerchan.DirectoryTemplate{Name: "Other", ValiditySeconds: 30 * day}, workerchan.DirectoryTemplate{Name: "vernimpdevice", ValiditySeconds: 730 * day})
+	// 12 percent of two years is the most that lies inside the 90 days of the profile.
+	known := func(when string, seconds, threshold float64) {
+		t.Helper()
+		got := script()
+		at, _ := got["validityReadAt"].(string)
+		read, err := time.Parse(time.RFC3339, at)
+		if err != nil || readAt.Sub(read).Abs() > time.Second || got["verify"] != nil || got["validitySeconds"] != seconds || got["renewalThreshold"] != threshold {
+			t.Errorf("%s: %v", when, got)
+		}
+	}
+	known("two years", 730*day, 12)
+	if got := script(); !strings.Contains(got["script"].(string), "ValidityDays = 730") || !strings.Contains(got["script"].(string), "RenewalThreshold = 12") {
+		t.Errorf("two years: %v", got)
+	}
+	// 20 percent of 450.5 days would be 90.1 days, before the window opens.
+	read(workerchan.DirectoryTemplate{Name: "VernimpDevice", ValiditySeconds: 450*day + day/2})
+	known("half a day more than fits", 450*day+day/2, 19)
+	// A long window is counted right too.
+	d.exec(`UPDATE scep_profiles SET policy=json_set(policy,'$.renewalDays',1100)`)
+	known("a long window", 450*day+day/2, 20)
+	d.exec(`UPDATE scep_profiles SET policy=json_set(policy,'$.renewalDays',90)`)
+	device := func(days int64) workerchan.DirectoryTemplate {
+		return workerchan.DirectoryTemplate{Name: "VernimpDevice", ValiditySeconds: days * day}
+	}
+	read(device(90))
+	agent, host = d.other, d.ids[1]
+	read(device(365))
+	unknown("the agents disagree")
+	read(device(90))
+	known("the agents agree", 90*day, 20)
+	read(workerchan.DirectoryTemplate{Name: "Other", ValiditySeconds: 30 * day})
+	unknown("the CA no longer offers the template to one agent")
+	config = `Another\CA`
+	read(device(90))
+	unknown("only another CA offers the template")
+	config = d.settings["caConfig"].(string)
+	read(device(90))
+	d.use(d.ids[0])
+	agent, host = d.deviceCA, d.ids[0]
+	read(workerchan.DirectoryTemplate{Name: "VernimpDevice", ValiditySeconds: 922337203685})
+	unknown("the template never ends")
+	read(workerchan.DirectoryTemplate{Name: "VernimpDevice", ValiditySeconds: day / 3})
+	if missing, _ := script()["missing"].(string); !strings.Contains(missing, "less than a day") {
+		t.Errorf("eight hours: %q", missing)
 	}
 }

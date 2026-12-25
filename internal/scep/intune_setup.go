@@ -12,11 +12,13 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
 
 //go:embed intune_setup.ps1
@@ -46,6 +48,13 @@ type IntuneScript struct {
 	CertificateProfiles []string `json:"certificateProfiles,omitempty"`
 	SCEPProfile         string   `json:"scepProfile,omitempty"`
 	Subject             string   `json:"subject,omitempty"`
+	// RenewalThreshold is the share of the lifetime, in percent, that is left when
+	// Windows starts to renew with that SCEP profile. ValiditySeconds is the
+	// lifetime, 0 if VERNIMP does not know it. An AD CS template has it, and
+	// ValidityReadAt says when an agent last read that.
+	RenewalThreshold int        `json:"renewalThreshold,omitempty"`
+	ValiditySeconds  int64      `json:"validitySeconds,omitempty"`
+	ValidityReadAt   *time.Time `json:"validityReadAt,omitempty"`
 	// Missing says why the script creates no profiles in Intune.
 	Missing string `json:"missing,omitempty"`
 	// Verify says what to compare in the SCEP profile before it is assigned.
@@ -55,8 +64,12 @@ type IntuneScript struct {
 // intuneDevices are the values of the SCEP certificate profile for Windows.
 type intuneDevices struct {
 	subject, keySize, keyUsage string
+	dnsName                    string // the same name as alternative name, if the CA does not add it
 	usages                     [][2]string
-	validityDays, threshold    int
+	validity                   time.Duration
+	readAt                     time.Time // when an agent read the validity
+	threshold                  int
+	assumed                    bool                // the validity is a guess
 	chain                      []*x509.Certificate // the issuing CA through its root
 }
 
@@ -104,8 +117,8 @@ func (s *Server) intuneDevices(ctx context.Context, p Profile) (d intuneDevices,
 	if d.chain = pathToRoot(known); d.chain == nil {
 		return d, "The root certificate of the issuing CA is not known.", nil
 	}
-	if d.subject = p.intuneSubject(); d.subject == "" {
-		return d, "None of the allowed names fits a whole group of devices. Allow a common name with an asterisk, for example Device-*.", nil
+	if d.subject, d.dnsName = p.intuneSubject(); d.subject == "" {
+		return d, "None of the allowed names fits a whole group of devices. Allow a common name with an asterisk, for example Device-*, or a DNS name with at most 28 characters after the asterisk, for example *.devices.example.test.", nil
 	}
 	for _, size := range []string{"2048", "4096"} { // Intune offers no 3072
 		if d.keySize == "" && slices.Contains(p.KeyTypes, "rsa-"+size) {
@@ -128,35 +141,89 @@ func (s *Server) intuneDevices(ctx context.Context, p Profile) (d intuneDevices,
 		}
 	}
 	// Intune renews when this share of the lifetime is left, in whole percent.
-	// It has to lie inside the renewal window of the profile. The AD CS template
-	// sets its own validity, so a year is an assumption there.
-	d.validityDays = 365
-	if p.Issuer == issuerVernimp {
-		d.validityDays = p.ValidityDays
+	// It has to lie inside the renewal window of the profile. If the CA issues for
+	// a shorter time than the AD CS template says, Windows renews later, which
+	// still lies inside.
+	const day = 24 * time.Hour
+	d.validity = time.Duration(p.ValidityDays) * day
+	if p.Issuer == issuerADCS {
+		if d.validity, d.readAt, err = s.templateValidity(ctx, p); err != nil {
+			return d, "", err
+		}
+		if d.assumed = d.validity == 0; d.assumed {
+			d.validity = 365 * day
+		} else if d.validity < day {
+			return d, "The certificates of the AD CS template are valid for less than a day, and Intune needs at least one day.", nil
+		}
 	}
-	if d.threshold = min(20, 100*p.RenewalDays/d.validityDays); d.threshold < 1 {
+	if d.threshold = min(20, int(100*int64(p.RenewalDays)*86400/int64(d.validity/time.Second))); d.threshold < 1 {
 		return d, "Intune renews at the latest when 1 % of the validity is left. Make the renewal window of this profile longer.", nil
 	}
 	return d, "", nil
 }
 
+// templateValidity is the validity of the AD CS template and when it was last
+// read. It is 0 unless the newest reading of every agent that has one says that
+// the CA offers the template, with the same validity.
+func (s *Server) templateValidity(ctx context.Context, p Profile) (validity time.Duration, newest time.Time, err error) {
+	ca, err := store.GetADCSProfile(ctx, s.db(), p.CAID)
+	if err != nil {
+		return 0, newest, err
+	}
+	var seconds int64
+	for _, host := range ca.HostIDs {
+		_, at, directory, err := workerchan.Directory(ctx, s.db(), host)
+		if err != nil {
+			return 0, newest, err
+		}
+		if directory == nil {
+			continue
+		}
+		read := offered(directory, ca.CAConfig, p.Template)
+		if read == 0 || seconds != 0 && read != seconds {
+			return 0, time.Time{}, nil
+		}
+		if seconds = read; at.After(newest) {
+			newest = at
+		}
+	}
+	return time.Duration(seconds) * time.Second, newest, nil
+}
+
+// offered is the validity of a template in seconds, or 0 if the CA does not offer
+// it. "Never" is thousands of years. The CA then decides alone, so that is 0 too.
+func offered(d *workerchan.DirectoryResult, config, template string) int64 {
+	same := func(name string) bool { return strings.EqualFold(name, template) }
+	if !slices.ContainsFunc(d.Authorities, func(ca workerchan.DirectoryCA) bool {
+		return strings.EqualFold(ca.Config, config) && slices.ContainsFunc(ca.Templates, same)
+	}) {
+		return 0
+	}
+	i := slices.IndexFunc(d.Templates, func(t workerchan.DirectoryTemplate) bool { return same(t.Name) })
+	if i < 0 || d.Templates[i].ValiditySeconds >= 100*365*86400 {
+		return 0
+	}
+	return d.Templates[i].ValiditySeconds
+}
+
 // intuneSubject puts the device ID in place of the asterisk of the first allowed
 // name that takes it. A VERNIMP CA adds a DNS common name as alternative name.
-// AD CS gets the request unchanged, so there the common name has to be allowed.
-func (p Profile) intuneSubject() string {
+// AD CS gets the request unchanged, so there the device has to send both.
+func (p Profile) intuneSubject() (subject, dnsName string) {
 	for _, pattern := range p.Names.CommonNames {
 		if strings.Count(pattern, "*") == 1 && len(pattern)-1+intuneDeviceLength <= 64 && intunePlain.MatchString(strings.Replace(pattern, "*", "", 1)) {
-			return "CN=" + strings.Replace(pattern, "*", intuneDevice, 1)
+			return "CN=" + strings.Replace(pattern, "*", intuneDevice, 1), ""
 		}
 	}
-	if p.Issuer == issuerVernimp {
-		for _, name := range p.Names.DNS {
-			if domain, ok := strings.CutPrefix(name, "*"); ok && len(domain)+intuneDeviceLength <= 64 {
-				return "CN=" + intuneDevice + domain
+	for _, name := range p.Names.DNS {
+		if domain, ok := strings.CutPrefix(name, "*"); ok && len(domain)+intuneDeviceLength <= 64 {
+			if p.Issuer == issuerADCS {
+				dnsName = intuneDevice + domain
 			}
+			return "CN=" + intuneDevice + domain, dnsName
 		}
 	}
-	return ""
+	return "", ""
 }
 
 // pathToRoot follows the first certificate up to a self-signed one. It returns
@@ -197,8 +264,8 @@ func intuneScript(p Profile, d intuneDevices, missing string) (IntuneScript, err
 	} else {
 		out.AppName = "VERNIMP " + p.Name
 	}
-	if missing == "" && p.Issuer == issuerADCS {
-		out.Verify = fmt.Sprintf("The AD CS template sets the validity, and the script assumes one year. If the template has another one, correct the validity period and the renewal threshold in the SCEP profile before you assign it. This profile renews from %d days before expiry.", p.RenewalDays)
+	if missing == "" && d.assumed {
+		out.Verify = fmt.Sprintf("VERNIMP does not know how long certificates of the AD CS template %s are valid, so the script assumes one year. Choose Edit on the profile page in VERNIMP, read the templates from Active Directory there, and copy the script again. Or correct the validity period and the renewal threshold in the SCEP profile before you assign it. This profile renews from %d days before expiry.", p.Template, p.RenewalDays)
 	}
 	var b strings.Builder
 	line := func(depth int, format string, values ...any) {
@@ -235,11 +302,19 @@ func intuneScript(p Profile, d intuneDevices, missing string) (IntuneScript, err
 		}
 		line(2, ")")
 		out.SCEPProfile, out.Subject = "VERNIMP "+p.Name+", device certificate", d.subject
+		if out.RenewalThreshold = d.threshold; !d.assumed {
+			out.ValiditySeconds = int64(d.validity / time.Second)
+		}
+		if !d.readAt.IsZero() {
+			at := d.readAt.UTC()
+			out.ValidityReadAt = &at
+		}
 		line(2, "Scep = @{")
 		line(3, "Name = %s", out.SCEPProfile)
 		line(3, "Marker = %s", "[VERNIMP "+p.ID+" SCEP]")
 		line(3, "Subject = %s", d.subject)
-		line(3, "ValidityDays = %d", d.validityDays)
+		line(3, "DnsName = %s", d.dnsName)
+		line(3, "ValidityDays = %d", int(d.validity/(24*time.Hour)))
 		line(3, "RenewalThreshold = %d", d.threshold)
 		line(3, "KeySize = %s", d.keySize)
 		line(3, "KeyUsage = %s", d.keyUsage)

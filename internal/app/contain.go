@@ -2,6 +2,11 @@ package app
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"runtime"
+	"strings"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/processwork"
@@ -68,4 +73,36 @@ func (a *App) group(ctx context.Context, s *processwork.Scheduler) *processwork.
 	g := s.Group(ctx)
 	g.Failed, g.Worked = a.passFailed, a.passWorked
 	return g
+}
+
+// logPanics logs a panic in a request handler as an error. See logPanic.
+func (a *App) logPanics(listener string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer logPanic(a.Log, listener)
+		next.ServeHTTP(w, r)
+	})
+}
+
+// logPanic is deferred directly where a request is answered. net/http would write
+// a panic, with a value that can quote the request, to the log for failed
+// handshakes, which is only kept at debug level. The connection still ends like
+// after any panic, and net/http says nothing more about it. The log gets the type
+// of the panic and the places in the code, never a value or an argument.
+func logPanic(log *slog.Logger, listener string) {
+	v := recover()
+	if v == nil {
+		return
+	}
+	if v != http.ErrAbortHandler { // the usual way to end an answer early
+		calls := make([]uintptr, 64)
+		frames := runtime.CallersFrames(calls[:runtime.Callers(2, calls)])
+		var stack strings.Builder
+		for more := true; more; {
+			var f runtime.Frame
+			f, more = frames.Next()
+			fmt.Fprintf(&stack, "%s %s:%d\n", f.Function, f.File, f.Line)
+		}
+		log.Error("a request ended with an internal error", "listener", listener, "error", fmt.Sprintf("panic of type %T", v), "stack", stack.String())
+	}
+	panic(http.ErrAbortHandler)
 }

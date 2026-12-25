@@ -1363,9 +1363,12 @@ paths:
                   appName: {type: string, description: The name of the app registration that the script creates. A connected profile has one already and gets no name here.}
                   certificateProfiles: {type: array, items: {type: string}, description: The names of the trusted certificate profiles in Intune.}
                   scepProfile: {type: string, description: The name of the SCEP certificate profile in Intune.}
-                  subject: {type: string, description: The subject the devices request.}
+                  subject: {type: string, description: 'The subject the devices request. With Microsoft AD CS they request a DNS name also as alternative name, because the CA gets the request unchanged.'}
+                  renewalThreshold: {type: integer, description: The share of the lifetime in percent that is left when Windows starts to renew with that SCEP certificate profile.}
+                  validitySeconds: {type: integer, format: int64, description: 'How long certificates are valid. With Microsoft AD CS it is the validity of the template in the newest reading of each agent. It is missing if VERNIMP does not know it, also if two agents read something different or the CA does not offer the template in a newest reading. The script then assumes one year. The CA can issue for a shorter time.'}
+                  validityReadAt: {type: string, format: date-time, description: When an agent last read that validity from Active Directory. Only with Microsoft AD CS and a known validity.}
                   missing: {type: string, description: Why the script creates no profiles in Intune. They have to be created by hand then.}
-                  verify: {type: string, description: What to compare in the SCEP certificate profile before it is assigned.}
+                  verify: {type: string, description: What to compare in the SCEP certificate profile before it is assigned. Only if VERNIMP does not know the validity of the AD CS template.}
         default: {$ref: '#/components/responses/Error'}
   /api/v1/scep-profiles/{id}/challenges:
     parameters:

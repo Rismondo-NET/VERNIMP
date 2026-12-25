@@ -556,6 +556,19 @@
     </ol>`;
   }
 
+  // An approval ends long before most certificates do, so the page says when the next one has to be there.
+  // Every time is an estimate, because a CA can issue for a shorter time.
+  function renewalStart(p, { renewalThreshold: share, validitySeconds, validityReadAt }) {
+    if (!share || !p.allowRenewal) return '';
+    const about = (seconds) => `about ${seconds < 86400 ? plural(Math.round(seconds / 3600), 'hour') : plural(Math.round(seconds / 86400), 'day')}`;
+    const left = validitySeconds * share / 100;
+    const ends = p.grantState === 'active' && validitySeconds && Date.parse(p.grantExpiresAt);
+    const covered = p.environment !== 'production' || ends > V.ui.clock.now() + (validitySeconds - left) * 1000;
+    return html`<p>With the Intune profile from the script, Windows starts to renew ${validitySeconds ? `${about(left)} before a certificate expires` : `when about ${share} % of the validity is left`}${
+      validityReadAt && ` (AD CS template read on ${date(validityReadAt)})`}${
+      !covered && html`, and the production grant has to be valid then${ends > 0 && html`: it ends on ${date(p.grantExpiresAt)}, and a certificate issued today is renewed after ${about(validitySeconds - left)}`}`}.</p>`;
+  }
+
   function intunePanel(p, ca, admin, script) {
     const c = p.intuneCertificate;
     const connected = !!p.intune;
@@ -566,9 +579,10 @@
       </dl>`}
       ${!connected && !admin && html`<p>Not connected.</p>`}
       ${connected && c?.replacing && html`<p class="notice" role="status">Run the script below again, or upload the new certificate to the app registration. VERNIMP uses the previous one until Entra ID accepts the new one.</p>`}
+      ${connected && script && renewalStart(p, script)}
       ${connected && admin && html`<div class="actions">${c && button('Check connection', { action: 'check-scep-intune' })}
         ${p.status !== 'credential_needed' && button('Create new certificate…', { action: 'replace-scep-intune-certificate' })}</div>`}
-      ${script && (connected ? html`<details class="destination"><summary>Set up again with a script</summary>${scriptSteps(p, script)}</details>` : scriptSteps(p, script))}
+      ${script && (connected ? html`<details class="destination"><summary>Set up again with a script</summary>${scriptSteps(p, script)}</details>` : html`${scriptSteps(p, script)}${renewalStart(p, script)}`)}
       ${admin && html`<details class="destination"><summary>Set up by hand</summary>
         <p>The script covers Windows only. Create the profiles for macOS, iOS and Android by hand.</p>
         <h3>App registration in Entra ID</h3>

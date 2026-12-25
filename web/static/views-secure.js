@@ -168,7 +168,7 @@
       let host = await load('hostCertificateReview', { id: data.host.id });
       let inventory = host.observations?.inventory;
       if (draft.again || !inventory?.result) {
-        draft.again = false;
+        draft.again = true; // until the computer was read, also after leaving this page
         step('asking');
         const { jobId } = await load('inspectHost', { id: data.host.id });
         const until = clock.now() + 90e3;
@@ -182,6 +182,7 @@
         }
         host = await load('hostCertificateReview', { id: data.host.id });
         inventory = host.observations?.inventory;
+        draft.again = false;
       }
       const places = logic.hostPlaces({ host, adapter, consumers: data.consumers, managed });
       return { state: 'read', places, at: inventory?.observed_at, partial: logic.mailUnread(host), host };
@@ -549,6 +550,8 @@
       const link = [params.place, params.certificate, params.consumer, params.names].flat().filter(Boolean).join(' ');
       const arrives = () => link && link !== draft.link;
 
+      // What the person cleared is never ticked for them again.
+      draft.cleared ||= new Set();
       const secretField = (key) => `[data-secret][data-key="${CSS.escape(key)}"]`;
       const left = new Map();
       /** Draws one part again and leaves focus where it was. */
@@ -722,7 +725,8 @@
             await wait(200);
           }
           if (!waits()) return;
-          data.host = { ...data.host, linux: host.linux, windows_role_report: host.windows_role_report };
+          // The places belong to the permissions of this reading. They can differ from the answer before it.
+          data.host = { ...data.host, linux: result.host.linux, windows_role_report: result.host.windows_role_report };
           draft.follow = null;
           const closed = draft.places.filter((p) => p.reason).map((p) => p.key);
           const here = adrift() || $('#secure-places', root).contains(document.activeElement);
@@ -738,7 +742,7 @@
       }
       /** The place and what is ticked with it. That happens once: after that every tick is the person's own. */
       function together(key) {
-        const places = logic.renewedTogether(draft.places, draft.places.find((p) => p.key === key));
+        const places = logic.renewedTogether(draft.places, draft.places.find((p) => p.key === key)).filter((p) => p.key === key || !draft.cleared.has(p.key));
         if (places.length > 1) draft.together = { key, others: places.length - 1 };
         return places;
       }
@@ -757,7 +761,7 @@
           for (const name of params.names || []) if (!draft.names.some((n) => n.name === name)) draft.names.push({ name, on: true, typed: true });
         } else if (!draft.chosen.size) {
           const waiting = open.filter((p) => p.waits && (!params.certificate || p.waits === params.certificate));
-          for (const p of waiting.length ? waiting : draft.read.state !== 'failed' && logic.renewedTogether(open, open[0]).length === open.length ? open : []) draft.chosen.add(p.key);
+          for (const p of waiting.length ? waiting : draft.read.state !== 'failed' && logic.renewedTogether(open, open[0]).length === open.length ? open : []) if (!draft.cleared.has(p.key)) draft.chosen.add(p.key);
         }
         draft.consumerId = params.consumer || draft.consumerId || '';
         draft.link = link || draft.link;
@@ -803,6 +807,7 @@
       form.addEventListener('change', (event) => {
         const el = event.target;
         if (el.dataset.place !== undefined) {
+          draft.cleared[el.checked ? 'delete' : 'add'](el.dataset.place);
           if (el.checked && !draft.together && !draft.saved) for (const p of together(el.dataset.place)) draft.chosen.add(p.key);
           draft.chosen[el.checked ? 'add' : 'delete'](el.dataset.place);
           if (!el.checked && draft.together) draft.together = {};
@@ -1007,7 +1012,11 @@
         if (arrives()) preselect();
         choose(true);
         followGrants();
-      } else read();
+      } else {
+        // The list that the server keeps can be older than the changed permission, so the computer is asked again.
+        if (draft.scope && draft.scope !== reported(data.host)) draft.again = true;
+        read();
+      }
     },
   };
   async function waitForCheck(draft) {

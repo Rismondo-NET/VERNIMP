@@ -949,7 +949,7 @@ func (a *App) RunUntilReload(ctx context.Context, l net.Listener) (bool, error) 
 		handler = a.updateGate.handler(handler, true)
 	}
 	srv := &http.Server{
-		Handler:           handler,
+		Handler:           a.logPanics("console", handler),
 		TLSConfig:         tlsConfig,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,

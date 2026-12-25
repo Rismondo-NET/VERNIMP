@@ -179,6 +179,7 @@ type scriptValues struct {
 	}
 	Scep *struct {
 		Name, Marker, Subject, KeySize, KeyUsage, URL string
+		DNSName                                       string
 		ValidityDays, RenewalThreshold                int
 		ExtendedKeyUsages                             []struct{ Name, ObjectIdentifier string }
 	}
@@ -205,7 +206,7 @@ func TestIntuneScriptHoldsTheProfile(t *testing.T) {
 	}
 	s := v.Scep
 	if s.Name != "VERNIMP Notebooks, device certificate" || s.Subject != "CN=Printer {{AAD_Device_ID}}" || s.KeySize != "size2048" || s.KeyUsage != "keyEncipherment,digitalSignature" || s.URL != p.URL ||
-		s.ValidityDays != 30 || s.RenewalThreshold != 20 || len(s.ExtendedKeyUsages) != 1 || s.ExtendedKeyUsages[0].Name != "Client Authentication" || s.ExtendedKeyUsages[0].ObjectIdentifier != "1.3.6.1.5.5.7.3.2" {
+		s.ValidityDays != 30 || s.RenewalThreshold != 20 || s.DNSName != "" || got.ValiditySeconds != 30*86400 || got.ValidityReadAt != nil || got.RenewalThreshold != 20 || len(s.ExtendedKeyUsages) != 1 || s.ExtendedKeyUsages[0].Name != "Client Authentication" || s.ExtendedKeyUsages[0].ObjectIdentifier != "1.3.6.1.5.5.7.3.2" {
 		t.Errorf("SCEP profile = %+v", s)
 	}
 	if got.AppName != v.AppName || got.SCEPProfile != s.Name || got.Subject != s.Subject || !slices.Equal(got.CertificateProfiles, []string{v.Certificates[0].Name}) || got.Missing != "" {
@@ -289,7 +290,7 @@ func TestIntuneScriptFitsTheProfile(t *testing.T) {
 	}
 	if d, _ := derive(func(in *ProfileInput) {
 		in.KeyTypes, in.KeyUsages, in.ValidityDays, in.RenewalDays = []string{"rsa-3072", "rsa-4096"}, []string{"digital_signature"}, 100, 7
-	}); d.keySize != "size4096" || d.keyUsage != "digitalSignature" || d.threshold != 7 || d.validityDays != 100 {
+	}); d.keySize != "size4096" || d.keyUsage != "digitalSignature" || d.threshold != 7 || d.validity != 100*24*time.Hour {
 		t.Errorf("devices = %+v", d)
 	}
 	if d, _ := derive(func(in *ProfileInput) { in.ValidityDays, in.RenewalDays = 365, 4 }); d.threshold != 1 {
@@ -304,6 +305,32 @@ func TestIntuneScriptFitsTheProfile(t *testing.T) {
 	for _, names := range []Names{{DNS: []string{"vpn.example.test"}}, {DNS: []string{"*.a-domain-that-is-too-long.example.test"}}, {EmailDomains: []string{"example.test"}}} {
 		if _, missing := derive(func(in *ProfileInput) { in.Names = names }); !strings.Contains(missing, "Allow a common name") {
 			t.Errorf("%+v: %q", names, missing)
+		}
+	}
+	// AD CS gets the request unchanged, so the device sends the name in both places.
+	for want, names := range map[string]Names{
+		"CN={{AAD_Device_ID}}.devices.example.test": {DNS: []string{"vpn.example.test", "*.devices.example.test"}},
+		"CN=Device-{{AAD_Device_ID}}":               {CommonNames: []string{"Device-*"}, DNS: []string{"*.devices.example.test"}},
+		"":                                          {DNS: []string{"vpn.example.test", "*.a-domain-that-is-too-long.example.test"}},
+	} {
+		p := Profile{Issuer: issuerADCS, Settings: Settings{Authorization: AuthIntune, KeyTypes: []string{"rsa-2048"}, Names: names}}
+		subject, dnsName := p.intuneSubject()
+		if subject != want || (dnsName != "") != (len(names.CommonNames) == 0 && want != "") {
+			t.Errorf("%+v: %q and %q", names, subject, dnsName)
+		}
+		if subject == "" {
+			continue
+		}
+		cn := strings.Replace(strings.TrimPrefix(subject, "CN="), intuneDevice, id, 1)
+		r := &request{identity: identity{Subject: []attribute{{"CN", cn}}}, keyType: "rsa-2048"}
+		if dnsName != "" {
+			if err := p.allow(r); err == nil {
+				t.Error("the common name alone was allowed")
+			}
+			r.identity.SANs = []pki.SAN{{Type: pki.SANDNS, Value: strings.Replace(dnsName, intuneDevice, id, 1)}}
+		}
+		if err := p.allow(r); err != nil {
+			t.Errorf("the profile refuses %q with %v: %v", cn, r.identity.SANs, err)
 		}
 	}
 	// Without the profiles the script still makes the app registration.
@@ -441,7 +468,7 @@ func TestIntuneScriptConnectsATenant(t *testing.T) {
 			t.Errorf("%s: trusted = %+v", name, trusted)
 		}
 		want := map[string]any{"certificateStore": "machine", "subjectNameFormat": "custom", "subjectNameFormatString": "CN=Printer {{AAD_Device_ID}}", "subjectAlternativeNameType": "none", "keySize": "size2048",
-			"keyUsage": "keyEncipherment,digitalSignature", "hashAlgorithm": "sha2", "renewalThresholdPercentage": 20.0, "certificateValidityPeriodValue": 30.0, "scepServerUrls": []any{p.URL}, "displayName": first.SCEPProfile, "assignments": nil}
+			"keyUsage": "keyEncipherment,digitalSignature", "hashAlgorithm": "sha2", "renewalThresholdPercentage": 20.0, "certificateValidityPeriodValue": 30.0, "scepServerUrls": []any{p.URL}, "customSubjectAlternativeNames": nil, "displayName": first.SCEPProfile, "assignments": nil}
 		for key, value := range want {
 			if !reflect.DeepEqual(scep[key], value) {
 				t.Errorf("%s: %s = %v, want %v", name, key, scep[key], value)
@@ -557,15 +584,21 @@ func TestIntuneScriptSendsTheChainToTheRoot(t *testing.T) {
 	if out.Verify != "" {
 		t.Errorf("verify = %q", out.Verify)
 	}
-	p.Issuer = issuerADCS
-	if adcs, err := intuneScript(p, d, ""); err != nil || !strings.Contains(adcs.Verify, "assumes one year") || !strings.Contains(adcs.Script, "Verify = 'The AD CS template") {
-		t.Errorf("verify = %q %v", adcs.Verify, err)
+	p.Issuer, p.Template = issuerADCS, "Device"
+	d.assumed, d.dnsName = true, "{{AAD_Device_ID}}.example.test"
+	named, err := intuneScript(p, d, "")
+	if err != nil || !strings.Contains(named.Verify, "template Device are valid, so the script assumes one year") || !strings.Contains(named.Script, "Verify = 'VERNIMP does not know") || named.ValiditySeconds != 0 || named.RenewalThreshold != 20 {
+		t.Errorf("verify = %q %v", named.Verify, err)
 	}
 	if want := []string{"VERNIMP Notebooks, issuing CA", "VERNIMP Notebooks, intermediate CA 1", "VERNIMP Notebooks, root CA"}; !slices.Equal(out.CertificateProfiles, want) {
 		t.Errorf("profiles = %q", out.CertificateProfiles)
 	}
 	var got []graphResult
-	pwsh(t, map[string]any{"scenarios": []graphScenario{{Script: out.Script, Apps: []map[string]any{}, Profiles: []map[string]any{}, Runs: []graphRun{{Answer: "y"}}}}}, &got)
+	pwsh(t, map[string]any{"scenarios": []graphScenario{{Script: out.Script, Apps: []map[string]any{}, Profiles: []map[string]any{}, Runs: []graphRun{{Answer: "y"}}},
+		{Script: named.Script, Apps: []map[string]any{}, Profiles: []map[string]any{}, Runs: []graphRun{{Answer: "y"}, {Answer: "y"}}}}}, &got)
+	if r := got[1]; r.Runs[1].Writes != 0 || !reflect.DeepEqual(r.Profiles[3]["customSubjectAlternativeNames"], []any{map[string]any{"sanType": "domainNameService", "name": "{{AAD_Device_ID}}.example.test"}}) || r.Profiles[3]["subjectAlternativeNameType"] != "none" {
+		t.Errorf("result = %+v", r)
+	}
 	if r := got[0]; r.Runs[0].Problem != "" || len(r.Profiles) != 4 || r.Profiles[0]["destinationStore"] != "computerCertStoreIntermediate" || r.Profiles[1]["destinationStore"] != "computerCertStoreIntermediate" ||
 		r.Profiles[2]["trustedRootCertificate"] != base64.StdEncoding.EncodeToString(root.Raw) || !strings.Contains(r.Profiles[3]["rootCertificate@odata.bind"].(string), r.Profiles[2]["id"].(string)) {
 		t.Errorf("result = %+v", r)
