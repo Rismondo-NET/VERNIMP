@@ -11,7 +11,7 @@ function mount(view, data) {
     actions: { register() {} }, api: { isSample: () => false, keyed: () => ({}) },
   };
   const ctx = vm.createContext({ window: { Vernimp: V }, URL, URLSearchParams, Intl });
-  for (const script of ['ui', 'compatibility', 'model', 'pieces', 'views-settings', 'views-certs']) {
+  for (const script of ['ui', 'compatibility', 'model', 'pieces', 'views-settings', 'views-secret-stores', 'views-certs']) {
     vm.runInContext(readFileSync(new URL('../../static/' + script + '.js', import.meta.url), 'utf8'), ctx);
   }
   const host = { addEventListener() {}, querySelector: () => null };
@@ -60,7 +60,7 @@ test('the console keeps no per-provider DNS evidence', () => {
   const V = {};
   vm.runInNewContext(readFileSync(new URL('../../static/compatibility.js', import.meta.url), 'utf8'), { window: { Vernimp: V } });
   assert.equal(V.evidence.dns, undefined);
-  for (const script of ['compatibility', 'views-settings']) {
+  for (const script of ['compatibility', 'views-settings', 'views-secret-stores']) {
     const source = readFileSync(new URL('../../static/' + script + '.js', import.meta.url), 'utf8');
     assert.doesNotMatch(source, /id === '(rfc2136|cloudflare)'|evidence\??\.dns/);
   }

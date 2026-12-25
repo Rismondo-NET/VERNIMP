@@ -239,6 +239,8 @@ var filledColumns = map[string]map[string]any{
 	"notification_secrets":            {"field": "token", "secret_id": sealed{column: "channel_id", purpose: "notification_token"}},
 	"pending_connection_certificates": {"connection_id": "connection_profiles_1", "secret_id": sealed{object: "connection_profiles_1", purpose: "certificate_assertion"}},
 	"scep_credentials":                {"kind": "challenge", "secret_id": sealed{column: "id", purpose: "scep-challenge"}},
+	"secret_stores":                   {"credential_secret_id": sealed{column: "id", purpose: "secret-store-sign-in"}},
+	"secret_store_credentials":        {"secret_id": stored("SELECT credential_secret_id FROM main.dns_profiles LIMIT 1"), "fields": "[]"},
 	"team_member_sources":             {"source": "local", "principal": stored("SELECT id FROM main.users WHERE idp_subject='' ORDER BY rowid LIMIT 1")},
 	"worker_bulk_codes":               {"digest": strings.Repeat("c", 64)},
 	"worker_hosts":                    {"enrollment_method": "bulk", "connection_id": nil},

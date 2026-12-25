@@ -27,6 +27,21 @@ setting:PUT /api/v1/consumers/{id}/delivery-window#startUtc
 setting:PUT /api/v1/consumers/{id}/delivery-window#endUtc
 setting:PUT /api/v1/consumers/{id}/delivery-window#timeZone
 `},
+	{step: "excluded", reason: "A secret store is optional and has its own page, Settings > Secret stores. The forms for a DNS provider and a connection offer it next to the credential, also during setup.", items: `
+api:GET /api/v1/secret-stores
+api:POST /api/v1/secret-stores
+api:PUT /api/v1/secret-stores/{id}
+api:DELETE /api/v1/secret-stores/{id}
+api:POST /api/v1/secret-stores/{id}/test
+api:POST /api/v1/secret-stores/{id}/reauth
+setting:PUT /api/v1/secret-stores/{id}#revision
+setting:PUT /api/v1/secret-stores/{id}#name
+setting:PUT /api/v1/secret-stores/{id}#address
+setting:PUT /api/v1/secret-stores/{id}#trustedRootsPem
+setting:PUT /api/v1/secret-stores/{id}#namespace
+setting:PUT /api/v1/secret-stores/{id}#roleId
+setting:PUT /api/v1/secret-stores/{id}#secretId
+`},
 	{step: "excluded", reason: "A blackout period is a planned exception for systems that already receive certificates. Set it in Settings > Blackout periods when a change freeze is planned.", items: `
 api:GET /api/v1/blackouts
 api:POST /api/v1/blackouts

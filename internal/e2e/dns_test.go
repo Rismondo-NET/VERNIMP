@@ -546,7 +546,7 @@ func TestDNSProfileTestDuringCredentialChange(t *testing.T) {
 				if present {
 					key := vault.SecretString(`{"api_token":"` + cloudflaredouble.Token + `"}`)
 					defer key.Zero()
-					changed <- admin.SetDNSCredential(w.ctx, p, key)
+					changed <- admin.SetDNSCredential(w.ctx, p, lifecycle.Typed(key))
 				}
 			})
 			c := w.admin()

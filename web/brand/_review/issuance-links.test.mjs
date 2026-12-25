@@ -15,7 +15,7 @@ function consoleViews(role = 'admin', data = {}) {
   };
   const context = vm.createContext({ window: { Vernimp: V }, URL, URLSearchParams, Intl });
   for (const script of ['ui', 'tables', 'model', 'pieces', 'parts', 'causes', 'causes/generic', 'causes/dns', 'approvals',
-    'views-ops', 'views-certs', 'views-overview', 'views-settings', 'discovery-takeover', 'views-discovery']) {
+    'views-ops', 'views-certs', 'views-overview', 'views-settings', 'views-secret-stores', 'discovery-takeover', 'views-discovery']) {
     if (script === 'views-discovery') {
       const element = { isConnected: true, focus() {}, closest: () => ({ open: true }) };
       Object.assign(V.ui, { openModal: () => element, $: () => element, put: (_, msg) => { V.notice = msg.text; } });

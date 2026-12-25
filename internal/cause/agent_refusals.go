@@ -232,7 +232,7 @@ var agentFailureSentences = map[string]string{
 
 func init() {
 	registerSentence(AgentOperationFailed, func(c Cause, _ bool) string {
-		return "The Windows worker could not complete its read. Inspect the computer’s certificate stores and role configuration before retrying." + hostReported(c.Evidence)
+		return "The agent could not read what this step needs on the computer. Check the reason and the computer before retrying." + hostReported(c.Evidence)
 	})
 	for code, sentence := range agentFailureSentences {
 		registerSentence(code, func(c Cause, _ bool) string {

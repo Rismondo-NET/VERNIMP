@@ -19,7 +19,7 @@ function consoleFor(role = 'admin') {
   const localStorage = { getItem: () => null, setItem: () => {} };
   V.secure ??= { href: (id, { place, certificate, consumer } = {}) => `#secure/system/${id}?${new URLSearchParams({ ...(place && { place }), ...(certificate && { certificate }), ...(consumer && { consumer }) })}`.replace(/\?$/, '') };
   const ctx = vm.createContext({ window: { Vernimp: V }, location: { origin: 'https://console.example.test' }, URL, URLSearchParams, Intl, localStorage, document: { querySelector: () => null } });
-  for (const script of ['ui', 'tables', 'model', 'pieces', 'parts', 'causes', 'causes/generic', 'causes/dns', 'causes/binding', 'approvals', 'views-teams', 'views-settings',
+  for (const script of ['ui', 'tables', 'model', 'pieces', 'parts', 'causes', 'causes/generic', 'causes/dns', 'causes/binding', 'approvals', 'views-teams', 'views-settings', 'views-secret-stores',
     'views-certs', ...SYSTEM_SCRIPTS, 'views-replacements', 'views-ops', 'views-overview', 'views-resume', 'repair']) vm.runInContext(read(script + '.js'), ctx);
   V.ui.clock.now = () => NOW;
   V.api.ApiError = class extends Error {};

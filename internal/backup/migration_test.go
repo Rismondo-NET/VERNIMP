@@ -2,6 +2,9 @@ package backup
 
 import (
 	"bytes"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -9,6 +12,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
 
 // 0.1.19 used schema 52. Exercise normal recovery and the updater's fallback
@@ -21,6 +25,18 @@ func TestRestoreAndRollbackFromSchema52(t *testing.T) {
 		ID: "ca_old", Name: "Existing issuer", DirectoryURL: directory, Environment: store.EnvLab, Created: f.clk.Now(),
 	}))
 	_, err := f.db.SQL().ExecContext(f.ctx, "UPDATE platform_updates SET daily=0,checked_ms=123 WHERE one=1")
+	must(t, err)
+	// The key of the own CA is proved in the old schema, before the update of it.
+	const own = "ca_own"
+	must(t, store.CreateCAProfile(f.ctx, f.db.SQL(), store.CAProfile{ID: own, Name: "Own CA", Environment: store.EnvLab, Created: f.clk.Now()}))
+	key, err := x509.ParsePKCS8PrivateKey(f.der)
+	must(t, err)
+	csr, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{}, key)
+	must(t, err)
+	keyID, err := (&keystore.Keystore{Vault: f.vault, Clock: f.clk}).Put(f.ctx, f.db.SQL(), own, "issuing-ca-key", vault.NewSecret(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: f.der})))
+	must(t, err)
+	_, err = f.db.SQL().ExecContext(f.ctx, `INSERT INTO issuing_ca_profiles(ca_profile_id,policy) VALUES(?1,'{}');
+		INSERT INTO issuing_ca_requests(ca_profile_id,generation,csr_der,key_secret_id,issuer_url,crl_url) VALUES(?1,1,?2,?3,'','')`, own, csr, keyID)
 	must(t, err)
 	rec, archive, _ := f.make(t, 0)
 	check := func(db *store.DB, schema int, quarantine bool) {
@@ -42,7 +58,7 @@ func TestRestoreAndRollbackFromSchema52(t *testing.T) {
 		var id string
 		must(t, db.SQL().QueryRowContext(f.ctx, "SELECT id FROM secrets WHERE object_id='generated-test-key'").Scan(&id))
 		ks := keystore.Keystore{Vault: f.vault, Clock: f.clk}
-		key, err := ks.Get(f.ctx, db.SQL(), id, "generated-test-key", keystore.PurposeCertificateKey)
+		key, err := ks.Typed(f.ctx, db.SQL(), id, "generated-test-key", keystore.PurposeCertificateKey)
 		must(t, err)
 		defer key.Zero()
 		if !bytes.Equal(key.Reveal(), f.der) {

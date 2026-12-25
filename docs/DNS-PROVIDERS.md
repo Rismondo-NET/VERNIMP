@@ -10,6 +10,8 @@ If your service is not listed, use one of these:
 
 If you cannot change DNS at all, VERNIMP can answer the CA itself. See [Validate names without DNS](RUNBOOK.md#validate-names-without-dns-http-01-and-tls-alpn-01). Wildcards need a DNS provider.
 
+If the credential should stay in OpenBao or HashiCorp Vault, see [Keep credentials in a secret store](RUNBOOK.md#keep-credentials-in-a-secret-store).
+
 ## What VERNIMP does with your zone
 
 - It writes only TXT records at `_acme-challenge` names inside the zones of the DNS provider profile.

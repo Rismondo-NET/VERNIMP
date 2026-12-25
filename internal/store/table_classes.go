@@ -119,6 +119,8 @@ var tableClasses = map[string]tableClass{
 	"dns_records":                     tenantOnly,
 	"connection_profiles":             tenantOnly,
 	"pending_connection_certificates": tenantOnly,
+	"secret_stores":                   tenantOnly,
+	"secret_store_credentials":        tenantOnly,
 	"consumers":                       tenantOnly,
 	"archived_consumer_holds":         tenantOnly,
 	"delivery_blackouts":              tenantOnly,

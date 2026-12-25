@@ -22,7 +22,7 @@ const rowOf = (text, name) => text.split('<tr').find((row) => row.includes(name)
 const visiblePart = (row) => row.split('popover>')[0];
 
 test('DNS rows keep Test visible and put the credential change behind a keyboard-operable More', () => {
-  const V = consoleFor('admin', ['model', 'views-settings']);
+  const V = consoleFor('admin', ['model', 'views-settings', 'views-secret-stores']);
   const providers = [{ id: 'rfc2136', displayName: 'RFC 2136' }, { id: 'journal', displayName: 'Journal', journaledOnly: true }];
   const dnsProfiles = [
     { id: 'a', name: 'Lab DNS with a long descriptive name', provider: 'rfc2136', zones: ['example.test'], status: 'ok', environment: 'lab' },
@@ -30,7 +30,7 @@ test('DNS rows keep Test visible and put the credential change behind a keyboard
     { id: 'c', name: 'Journal DNS', provider: 'journal', zones: ['example.test'], status: 'ok', environment: 'lab' },
   ];
   const text = V.views['settings-dns'].render({ dnsProfiles, providers }).text;
-  const readonly = consoleFor('viewer', ['model', 'views-settings']).views['settings-dns'].render({ dnsProfiles, providers }).text;
+  const readonly = consoleFor('viewer', ['model', 'views-settings', 'views-secret-stores']).views['settings-dns'].render({ dnsProfiles, providers }).text;
   assert.match(readonly, /Lab DNS with/);
   assert.doesNotMatch(readonly, /popovertarget="dns-actions-|data-action="(?:replace|test)-dns"/);
   const ok = rowOf(text, 'Lab DNS with');
@@ -59,7 +59,7 @@ test('CA rows keep the next step visible and put the rare actions behind More', 
   ];
   const entries = [{ id: 'eab', directoryUrl: 'https://ca.example.test/dir', eab: 'required' }];
   const rows = (role) => {
-    const V = consoleFor(role, ['model', 'views-settings']);
+    const V = consoleFor(role, ['model', 'views-settings', 'views-secret-stores']);
     V.issuanceSettingsButton = () => '';
     V.adcs = { availability: () => '' };
     V.issuingCA = { href: (id) => `#settings/ca/${id}` };
@@ -89,7 +89,7 @@ test('CA rows keep the next step visible and put the rare actions behind More', 
 });
 
 test('an address that is known opens its system only in the environment it is marked with, and says which one it is', async () => {
-  const V = consoleFor('admin', ['model', 'pieces', 'views-settings'], { querySelector: () => null });
+  const V = consoleFor('admin', ['model', 'pieces', 'views-settings', 'views-secret-stores'], { querySelector: () => null });
   const known = { id: 'a', name: 'Shop firewall', adapter: 'sample', host: 'FW.example.test', port: 443, environment: 'production' };
   const calls = [], said = [];
   let spec;
@@ -104,7 +104,7 @@ test('an address that is known opens its system only in the environment it is ma
 });
 
 test('a saved device can be checked explicitly and a rejected token gets a replacement action', async () => {
-  const V = consoleFor('admin', ['model', 'pieces', 'causes', 'views-settings', 'views-certs', ...SYSTEM_SCRIPTS]);
+  const V = consoleFor('admin', ['model', 'pieces', 'causes', 'views-settings', 'views-secret-stores', 'views-certs', ...SYSTEM_SCRIPTS]);
   const adapter = { type: 'sample', capabilities: {} };
   const profile = { id: 'target', name: 'Lab device', adapter: adapter.type, host: 'device.example.test',
     pins: [], port: 443, environment: 'lab', status: 'ok' };
@@ -123,7 +123,7 @@ test('a saved device can be checked explicitly and a rejected token gets a repla
 });
 
 test('credential recovery reviews the stopped delivery before requesting its original job', async () => {
-  const V = consoleFor('admin', ['model', 'pieces', 'causes', 'causes/generic', 'views-settings', 'views-certs', ...SYSTEM_SCRIPTS]);
+  const V = consoleFor('admin', ['model', 'pieces', 'causes', 'causes/generic', 'views-settings', 'views-secret-stores', 'views-certs', ...SYSTEM_SCRIPTS]);
   const failure = { code: 'credential_rejected', summary: 'The device rejected the previous credential.', evidence: { credentialReplaced: true } };
   const alert = V.causes.block(failure, { href: '#consumers/c', hrefLabel: 'Open system' }).text;
   assert.match(alert, /Review the stopped delivery[^]*href="#consumers\/c"/);
@@ -154,7 +154,7 @@ test('credential recovery reviews the stopped delivery before requesting its ori
 });
 
 test('disabling a user starts from a secondary button and still confirms in red', () => {
-  const V = consoleFor('admin', ['model', 'views-settings']);
+  const V = consoleFor('admin', ['model', 'views-settings', 'views-secret-stores']);
   const text = V.views['settings-users'].render({ users: [{ id: 'u', name: 'Ada', role: 'admin', source: 'local' }] }).text;
   const disable = text.match(/<button[^>]*data-action="disable-user"[^>]*>/)?.[0] || '';
   assert.ok(disable, 'Disable button rendered');
@@ -164,7 +164,7 @@ test('disabling a user starts from a secondary button and still confirms in red'
 });
 
 test('Windows suggestions use the shared confirmation and revision for the default and one named host', () => {
-  const V = consoleFor('admin', ['model', 'pieces', 'causes', 'views-hosts', 'views-settings']);
+  const V = consoleFor('admin', ['model', 'pieces', 'causes', 'views-hosts', 'views-settings', 'views-secret-stores']);
   const policy = { revision: 3, requests: { enabled: true }, windowsDestinations: { enabled: false, locked: false } };
   const users = () => V.views['settings-users'].render({ users: [], policy }).text;
   assert.match(rowOf(users(), 'Windows tray suggestions'), /data-feature="windowsDestinations"/);
@@ -213,7 +213,7 @@ test('Windows suggestions use the shared confirmation and revision for the defau
 });
 
 test('Windows groups distinguish equal hostnames in the same environment through review and confirmation', async () => {
-  const V = consoleFor('admin', ['model', 'pieces', 'views-settings']);
+  const V = consoleFor('admin', ['model', 'pieces', 'views-settings', 'views-secret-stores']);
   const ids = ['wrk_1234567890abcdef0001', 'wrk_1234567890abcdef0002'];
   const policy = { revision: 3, requests: { enabled: true }, windowsDestinations: { enabled: false },
     windowsGroups: [{ id: 'group', name: 'West', choice: 'admin', hostIds: ids }],
@@ -239,7 +239,7 @@ test('Windows groups distinguish equal hostnames in the same environment through
 });
 
 test('Windows group membership is exclusive and changing or deleting a group requires the current confirmed revision', async () => {
-  const V = consoleFor('admin', ['model', 'pieces', 'views-settings']);
+  const V = consoleFor('admin', ['model', 'pieces', 'views-settings', 'views-secret-stores']);
   const policy = { revision: 8, requests: { enabled: true }, windowsDestinations: { enabled: true },
     windowsGroups: [{ id: 'a', name: 'West', choice: 'host', hostIds: ['one'] },
       { id: 'b', name: 'East', choice: 'admin', hostIds: ['two'] }, { id: 'c', name: 'Other', choice: 'admin', hostIds: [] }],
@@ -288,7 +288,7 @@ test('Windows group membership is exclusive and changing or deleting a group req
 });
 
 test('Windows host move reviews the effective choices and confirms exactly one enrollment and both groups', async () => {
-  const V = consoleFor('admin', ['model', 'pieces', 'views-settings']);
+  const V = consoleFor('admin', ['model', 'pieces', 'views-settings', 'views-secret-stores']);
   const policy = { revision: 6, requests: { enabled: true }, windowsDestinations: { enabled: false },
     windowsGroups: [{ id: 'a', name: 'West', choice: 'host', hostIds: ['one', 'two'] },
       { id: 'b', name: 'East', choice: 'admin', hostIds: [] }, { id: 'c', name: 'North', choice: 'host', hostIds: [] }],
@@ -349,7 +349,7 @@ test('Windows host move reviews the effective choices and confirms exactly one e
 });
 
 test('the DNS wait names its condition and its unit', () => {
-  const V = consoleFor('admin', ['model', 'views-settings']);
+  const V = consoleFor('admin', ['model', 'views-settings', 'views-secret-stores']);
   let fields;
   V.forms = { mount: (_, form) => { fields = form.fields; } };
   V.views['settings-policy'].bind(null, { autoRollback: true, renewalSpacingMinutes: 60, dnsFixedDelaySeconds: 60 }, {}, { host: {} });

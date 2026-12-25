@@ -53,17 +53,19 @@ func (s *Service) createFixedConnection(ctx context.Context, actor string, in Co
 	if err != nil {
 		return p, invalid("%v", err)
 	}
-	key := in.Token
+	var key resolved
 	var certificate string
 	if kind == adapters.CertificateAssertion {
-		if !key.IsZero() {
+		if !in.Token.Typed.IsZero() || in.Token.From != nil {
 			return p, invalid("omit token to generate the certificate credential")
 		}
-		certificate, key, err = s.newAssertionCertificate()
+		certificate, key.sealed, err = s.newAssertionCertificate()
 		if err != nil {
 			return p, err
 		}
-	} else if err := checkFixedSecret(a, config, key); err != nil {
+	} else if key, err = s.resolveConnection(ctx, a, in.Token); err != nil {
+		return p, err
+	} else if err := checkFixedSecret(a, config, key.value); err != nil {
 		return p, err
 	}
 	p = store.ConnectionProfile{ID: store.NewID("con"), Name: in.Name, Adapter: in.Adapter, Environment: spec.Environment, Config: config, CredentialCertificatePEM: certificate, Status: store.StatusOK, Created: s.Clock.Now()}
@@ -72,7 +74,7 @@ func (s *Service) createFixedConnection(ctx context.Context, actor string, in Co
 	// authenticated device identity on first contact.
 	p.Host = p.ID
 	err = s.created(ctx, actor, "connection_profile", p.ID, map[string]any{"name": p.Name, "adapter": p.Adapter, "environment": p.Environment, "credentialKind": kind}, func(tx *sql.Tx) error {
-		sid, err := s.Keys.Put(ctx, tx, p.ID, kind, key)
+		sid, err := s.put(ctx, tx, p.ID, kind, key)
 		if err != nil {
 			return err
 		}
