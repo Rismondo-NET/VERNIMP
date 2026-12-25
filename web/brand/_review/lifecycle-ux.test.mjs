@@ -1286,15 +1286,19 @@ test('delivery job recovery follows the original action, team and approval role'
   }
 });
 
-test('the host page says whether the computer allows AD CS requests, and a certificate names the agent that sent one', async () => {
-  const V = consoleFor('viewer', ['model', 'pieces', 'causes', 'views-hosts', 'views-adcs']);
-  const page = (permission) => V.views.host.render({ host: { id: 'host', hostname: 'server.test', state: 'active', mode: 'deliver', adcs_permission: permission },
-    alerts: [], connectionProfiles: [], consumers: [], services: [] }).text;
-  assert.match(page('on'), /AD CS certificate requests[^]*Allowed on this computer/);
-  assert.match(page('file'), /Limited by a local file[^]*adcs-operations\.json/);
-  assert.match(page('off'), /Not allowed on this computer/);
-  assert.match(page('invalid'), /Local file cannot be used/);
-  assert.doesNotMatch(page(undefined), /AD CS certificate requests/);
+test('the page of a computer says whether it allows AD CS requests and how, and a certificate names the agent that sent one', async () => {
+  const says = (permission, role = 'admin') => {
+    const V = consoleFor(role, ['model', 'pieces', 'causes', 'views-hosts', 'views-adcs']);
+    return String(V.adcs.permission({ id: 'host', hostname: 'server.test', state: 'active', mode: 'deliver', adcs_permission: permission })?.text || '');
+  };
+  assert.match(says('on'), /^Allowed/);
+  assert.match(says('file'), /Limited by a local file[^]*adcs-operations\.json/);
+  assert.match(says('invalid'), /Local file cannot be used/);
+  assert.match(says('off'), /^Not allowed[^]*local administrator runs <code>VERNIMP-Setup\.exe<\/code>[^]*Allow requests[^]*data-action="agent-downloads" data-id="host"/);
+  // Only the setup on the computer allows it. The console offers the file and nothing that switches.
+  for (const state of ['on', 'file', 'invalid']) assert.doesNotMatch(says(state), /<button/);
+  assert.doesNotMatch(says('off', 'viewer'), /<button/);
+  assert.equal(says(undefined), '');
   const { detail } = renewalConsole();
   assert.match(await detail({ latestIssueJob: renewalJob, adcsRequest: { jobId: 'order', state: 'pending', hostId: 'h2', hostName: 'two.example.test' } }),
     /Windows agent<\/dt><dd><a href="#hosts\/h2">two\.example\.test/);

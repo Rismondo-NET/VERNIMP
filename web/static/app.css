@@ -2460,6 +2460,7 @@ dialog:not(.editor-dialog) .dialog-footer {
 }
 .editor-field-group > .hint {
   margin-top: 0;
+  margin-bottom: var(--space-3);
 }
 .device-trust {
   overflow-wrap: anywhere;
@@ -2538,7 +2539,6 @@ textarea:not([hidden]) + .device-trust {
 }
 .retention-periods .editor-field-group > .hint {
   grid-column: 1 / -1;
-  margin-bottom: var(--space-3);
 }
 .retention-periods .field {
   margin-bottom: var(--space-3);

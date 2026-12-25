@@ -852,7 +852,7 @@
   ].join('; ');
 
   /** Steps 1 and 2 of the dialog. */
-  function setupSteps({ data, platform, host, wanted }) {
+  function setupSteps({ data, platform, host, wanted, requests }) {
     const at = agentAddress(data, wanted), root = data.rootSha256;
     if (!at.origin) return html`<p class="notice">${at.name ? 'Agents cannot connect yet: no port is set for them.' : 'The certificate of this server names no address that agents can use.'}
       ${at.name ? ui.settingLink('#settings/server/listeners?setting=worker_listen', 'Turn it on', 'Ask a platform administrator to turn it on')
@@ -884,9 +884,9 @@
         <div class="actions">${packageLink('Download for Windows', 'windows-amd64', { format: 'setup', workerName: at.name, className: 'button primary' })}</div>
         <p class="muted">Version ${version}. ${named ? 'Keep the name of the file. It tells setup which server to ask:' : 'The address of this server is too long for the name of a file. Setup asks for it. The file is called'} <code class="break">${file}</code></p>${packageSource(packages)}</li>
       <li><h3>Open it on ${host?.hostname || 'the computer'}</h3>
-        <p>${!named ? html`Windows asks for an administrator. Setup asks for these two values.${host ? ' It updates the agent. The key of the agent stays.' : data.adoptionDisabled ? '' : html` Then choose <strong>Ask to join</strong>.`}`
+        ${requests ? html`<p>Windows asks for an administrator. Choose <strong>Allow requests</strong>. If setup opens with another page, choose <strong>Certificate requests…</strong> first. Only this choice on the computer allows it.</p>` : html`<p>${!named ? html`Windows asks for an administrator. Setup asks for these two values.${host ? ' It updates the agent. The key of the agent stays.' : data.adoptionDisabled ? '' : html` Then choose <strong>Ask to join</strong>.`}`
           : host ? 'Windows asks for an administrator. Compare these values with what setup shows. It updates the agent. The key of the agent stays.'
-          : html`Windows asks for an administrator. Compare these values with what setup shows${data.adoptionDisabled ? '.' : html`, then choose <strong>Ask to join</strong>.`}`}</p>${values}${code}</li></ol>`;
+          : html`Windows asks for an administrator. Compare these values with what setup shows${data.adoptionDisabled ? '.' : html`, then choose <strong>Ask to join</strong>.`}`}</p>${values}`}${code}</li></ol>`;
   }
 
   /** What to look at when a computer does not appear, with the real address and port. */
@@ -955,7 +955,7 @@
     const dialog = { view, hosts: [] };
     V.actions.scope($('#setup-dialog', root), dialog);
     const again = (h) => () => openSetup({ ...view, expects: { id: h.id, hostname: h.hostname, since: Date.parse(h.last_seen || 0) || 0 } });
-    const waits = view.host ? html`Waiting until the agent on ${view.host.hostname} reports.` : view.expects ? html`${view.expects.hostname} is confirmed. Waiting for its first contact.` : 'Waiting for the computer. It appears here by itself.';
+    const waits = view.requests ? html`Waiting until ${view.host.hostname} reports that requests are allowed.` : view.host ? html`Waiting until the agent on ${view.host.hostname} reports.` : view.expects ? html`${view.expects.hostname} is confirmed. Waiting for its first contact.` : 'Waiting for the computer. It appears here by itself.';
     let known, chosen, listed = '', said = '', helped = false, advised = '', shown = view.expects && '';
     const say = (words, busy) => {
       const markup = html`${busy && html`<span class="spinner" aria-hidden="true"></span>`}<span>${words}</span>`;
@@ -1004,6 +1004,14 @@
       if (String(advice.text ?? advice) !== advised) { advised = String(advice.text ?? advice); put(slot('compare'), advice); }
       if (advice) { say(html`${name} is ${view.host ? 'known' : 'confirmed'}, but its clock is wrong. This dialog goes on when the time is right.`, true); return false; }
       if (h.state !== 'active' || h.trouble && h.trouble !== 'silent' || !(Date.parse(h.last_seen || 0) > view.expects.since)) { wait(waits); return false; }
+      // Only the computer's own "on" is success. A local file or an unknown state is said, and the wait goes on.
+      if (view.requests && h.adcs_permission !== 'on') {
+        const limit = h.adcs_permission === 'off' ? '' : html`<p class="notice">${V.adcs.limit(h)}</p>`;
+        if (String(limit.text ?? limit) !== advised) { advised = String(limit.text ?? limit); put(slot('compare'), limit); }
+        wait(waits);
+        return false;
+      }
+      if (view.requests) { put(slot('compare'), ''); say(html`${V.parts.state('green', `${name} allows certificate requests`)}`); return ended(); }
       say(html`${V.parts.state('green', `${name} is connected`)}`);
       put(slot('compare'), html`<p>${h.mode === 'deliver' ? 'It gets its certificates again.' : 'It only inspects until you allow delivery on its page.'}</p>
         <div class="actions">${linkButton('Open the computer', '#systems/' + encodeURIComponent(h.id), 'primary')}${button('Install another agent…', { action: 'agent-downloads' })}</div>`);
@@ -1054,7 +1062,7 @@
 
   const setupHelp = (trouble) => trouble && html`<details class="destination" id="setup-help"><summary>Nothing arrives?</summary>${trouble}</details>`;
   const setupWait = html`<div id="setup-status" class="setup-status" role="status"></div><div id="setup-compare"></div><div id="setup-others"></div>`;
-  /** `host` is a computer whose agent is updated with the same setup. */
+  /** `host` is a computer whose agent is updated with the same setup, or with `requests` one where a person allows requests to AD CS. */
   function openSetup(view) {
     const { host, expects } = view;
     if (expects && !host) {
@@ -1062,7 +1070,7 @@
       $('#modal-title', root).focus();
       return followSetup(root, view);
     }
-    const root = openModal(html`<div id="setup-dialog"><h2 id="modal-title">Install an agent${host && html` on ${host.hostname}`}</h2>
+    const root = openModal(html`<div id="setup-dialog"><h2 id="modal-title">${view.requests ? 'Allow certificate requests' : 'Install an agent'}${host && html` on ${host.hostname}`}</h2>
       ${!host && html`<div class="table-scope"><div class="segmented" role="group" aria-label="Operating system of the computer">${[['windows', 'Windows'], ['linux', 'Linux']].map(([key, name]) =>
         html`<button type="button" data-setup-platform="${key}">${name}</button>`)}</div></div>`}
       <div id="setup-steps"></div><ol class="host-steps" id="setup-last" start="3"><li><h3>${host ? 'Wait for its contact' : 'Confirm the computer'}</h3>${setupWait}
@@ -1095,7 +1103,7 @@
       if (moved()) return;
     }
     const host = el?.dataset?.id && getHost(el.dataset.id);
-    openSetup({ data, platform: host?.linux ? 'linux' : 'windows', ...(host && { host, expects: { id: host.id, hostname: host.hostname, since: Date.parse(host.last_seen || 0) || 0 } }) });
+    openSetup({ data, platform: host?.linux ? 'linux' : 'windows', ...(host && { host, requests: el.dataset.purpose === 'requests' && host.adcs_permission === 'off', expects: { id: host.id, hostname: host.hostname, since: Date.parse(host.last_seen || 0) || 0 } }) });
   });
 
   // ---- bulk enrollment codes ------------------------------------------------------------------
@@ -2146,7 +2154,6 @@
           <div><dt>Console mode</dt><dd id="host-mode">${modeChip(h)}<small>${MODE_SENTENCE[h.mode] || 'The server did not report a mode.'}${!h.linux && ' Check Windows service roles for individual permissions.'}</small></dd></div>
           ${MODE[h.legacy_local_mode] && html`<div><dt>Previous local mode</dt><dd>${MODE[h.legacy_local_mode][1]}<small>Reported during the move from the script worker.</small></dd></div>`}
           <div><dt>Environment</dt><dd>${hostEnvironment(h)}${adoption(h) && html`<small>${h.unassigned ? 'The source address belongs to no configured environment. Choose one when you confirm the computer.' : 'Determined by the computer’s source address.'}</small>`}${h.reviewedAddress && html`<small>Confirmed from an unknown network. Only ${h.reviewedAddress} may connect for this computer.</small>`}</dd></div>
-          ${h.adcs_permission && html`<div><dt>AD CS certificate requests</dt><dd>${{ on: 'Allowed on this computer', file: 'Limited by a local file', invalid: 'Local file cannot be used', off: 'Not allowed on this computer' }[h.adcs_permission]}<small>${V.adcs.PERMISSION[h.adcs_permission]?.[1] || 'A local administrator allowed it. The CAs that name this computer decide which templates it uses.'}</small></dd></div>`}
           ${enrollmentMethod(h) && html`<div><dt>Asked to join</dt><dd>${enrollmentMethod(h)}</dd></div>`}
           <div><dt>Source address</dt><dd>${h.address}</dd></div>
           ${rootLeft(h) && html`<div><dt>Agent trusts</dt><dd>${h.agent_root_left === 'unknown' ? 'Not known yet' : 'The root of the server'}<small>${rootLeft(h)}</small></dd></div>`}
