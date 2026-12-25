@@ -473,9 +473,11 @@ func (s *Service) reissueCandidate(ctx context.Context, q store.Querier, c store
 		if source.Source != "" {
 			return invalid("the key is held by the device or client that requested it. Request the new certificate there")
 		}
-		if external, err := store.HasCertificatePublicCSR(ctx, q, c.ID); err != nil {
+		if custody, err := store.CertificateKeyCustody(ctx, q, c.ID); err != nil {
 			return err
-		} else if external {
+		} else if custody.ConnectionID != "" {
+			return invalid("its private key is made on the computer that uses it. Add a new certificate with the other CA")
+		} else if custody.Elsewhere {
 			return invalid("it was signed from a CSR and VERNIMP does not hold its key. Submit a new CSR")
 		}
 		if to.refusal != nil {

@@ -232,7 +232,11 @@ var agentFailureSentences = map[string]string{
 
 func init() {
 	registerSentence(AgentOperationFailed, func(c Cause, _ bool) string {
-		return "The agent could not read what this step needs on the computer. Check the reason and the computer before retrying." + hostReported(c.Evidence)
+		next := " Check the reason and the computer before retrying."
+		if refusal, ok := hostRefusals[text(c.Evidence, "hostReason")]; ok {
+			next = " " + refusal.next
+		}
+		return "The agent could not read what this step needs on the computer." + hostReported(c.Evidence) + next
 	})
 	for code, sentence := range agentFailureSentences {
 		registerSentence(code, func(c Cause, _ bool) string {

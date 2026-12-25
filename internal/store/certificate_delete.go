@@ -289,6 +289,7 @@ func DeleteCertificate(ctx context.Context, tx *sql.Tx, id, name, deletion strin
 		`DELETE FROM renewal_info WHERE version_id IN (SELECT id FROM versions WHERE certificate_id=?)`,
 		`DELETE FROM discovery_claims WHERE certificate_id=?`,
 		`DELETE FROM ca_reissue_items WHERE certificate_id=?`,
+		`DELETE FROM certificate_local_keys WHERE certificate_id=?`,
 		`DELETE FROM certificate_revisions WHERE ?1 IN (original_id,revision_id)`,
 	} {
 		if _, err := tx.ExecContext(ctx, statement, id); err != nil {
@@ -367,7 +368,8 @@ type KeylessValidity struct {
 // KeylessCertificatesValid is CertificateValidUntil for all certificates
 // without a stored key, in one read for the certificate list.
 func KeylessCertificatesValid(ctx context.Context, q Querier, now time.Time) (map[string]KeylessValidity, error) {
-	rows, err := q.QueryContext(ctx, `SELECT v.certificate_id,max(v.not_after_ms),EXISTS(SELECT 1 FROM certificate_public_csrs p WHERE p.certificate_id=v.certificate_id)
+	rows, err := q.QueryContext(ctx, `SELECT v.certificate_id,max(v.not_after_ms),EXISTS(SELECT 1 FROM certificate_public_csrs p WHERE p.certificate_id=v.certificate_id
+			AND NOT EXISTS(SELECT 1 FROM certificate_local_keys l WHERE l.certificate_id=v.certificate_id))
 		FROM versions v WHERE v.key_secret_id='' AND `+versionStillValid+` GROUP BY v.certificate_id`, Ms(now))
 	if err != nil {
 		return nil, err

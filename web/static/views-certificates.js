@@ -116,9 +116,8 @@
   }
   function rowActions(c) {
     if (!actions.managesInventory()) return '';
-    const id = encodeURIComponent(c.id);
     const remove = actions.archiveAction(c), approve = c.next?.early && may('manage') && approveButton(c);
-    const items = filled([!c.source && linkButton('Add to a system…', '#secure?certificate=' + id), approve, remove]);
+    const items = filled([!c.source && linkButton('Add to a system…', old.addPlaceHref(c)), approve, remove]);
     return items.length > 0 && rowMore(`certificate-actions-${c.id}`, c.name, items);
   }
   function listOf(certificates, consoleNames) {
@@ -503,7 +502,7 @@
       html`${!c.places?.length && addButton(c)}${may('manage') && approveButton(c, 'primary')}`);
     if ((c.renewalProblem && !c.renewalProblem.startsWith('ari_')) || c.renewalOverrideDoesNotFit) return row(views.certificate.renewalTiming(c));
     if (manual?.later && c.places?.length) return row(manual.later);
-    if (!c.places?.length && !c.source && !c.requesterKey && c.currentVersion && old.managesCertificate(c)) return row('Choose where it is used. VERNIMP then installs it there and keeps it renewed.', linkButton('Add to a system…', `#secure?certificate=${encodeURIComponent(c.id)}`, 'primary'));
+    if (!c.places?.length && !c.source && !c.requesterKey && c.currentVersion && old.managesCertificate(c)) return row('Choose where it is used. VERNIMP then installs it there and keeps it renewed.', linkButton('Add to a system…', old.addPlaceHref(c), 'primary'));
     if (c.next.early) return row(html`VERNIMP renews it on ${day(c.next.at)}${c.next.about === 'delivery' ? '. The delivery' : ' and'} needs ${yours()} by then.`, may('manage') && approveButton(c));
     return '';
   }
@@ -514,7 +513,7 @@
     button('Renew now…', { action: 'reissue-deliver', data: { id: c.id }, tone, allowed: !!c.actions?.forceRenew?.allowed, reason: c.actions?.forceRenew?.reason || roleReason('manage') });
 
   // ---- one certificate: places ----------------------------------------------------------------
-  const addButton = (c) => old.managesCertificate(c) && linkButton('Add to a system…', `#secure?certificate=${encodeURIComponent(c.id)}`);
+  const addButton = (c) => old.managesCertificate(c) && linkButton('Add to a system…', old.addPlaceHref(c));
   const SEEN_FIRST = (a, b) => WORST.indexOf(a.seen) - WORST.indexOf(b.seen);
   const redeliverButton = ({ consumer, binding: b }, label, tone) => !model.deliveryHold(consumer) && !b.unresolvedImport && !model.isActive(b.deployment) && b.versions?.length > 0
     && model.bindingDelivery(b)?.state === 'succeeded' && V.pieces.deliveryAccess('deploy', b.teamManaged ?? consumer.teamManaged).allowed
@@ -615,7 +614,7 @@
       when(v.issuedAt), html`${date(v.notAfter)}${past(v.notAfter) && html`<small>Ended</small>`}`,
       html`${fingerprint(v.fingerprint)}${V.monitor.versionTrust(c, v)}`,
       ...(revocation ? [old.revocationCell(c, v)] : []),
-      ...(bundle ? [v.acmeRevocation || v.keyLeaked ? 'Delivery blocked' : button(c.platformAdminNeeded ? 'Public certificate…' : 'Delivery bundle…', { action: 'certificate-bundle', data: { id: c.id, version: v.id } })] : []),
+      ...(bundle ? [v.acmeRevocation || v.keyLeaked ? 'Delivery blocked' : button(c.platformAdminNeeded || c.keyComputer ? 'Public certificate…' : 'Delivery bundle…', { action: 'certificate-bundle', data: { id: c.id, version: v.id } })] : []),
     ]), `Versions of ${c.name}`);
   }
 
@@ -635,7 +634,7 @@
         ${c.source === 'csr' && html`<div><dt>Source</dt><dd>${leads(`#certificates/sign-csr/${c.id}`, 'CSR request and downloads')}</dd></div>`}
         ${dns && !c.acmePreauthorizedOnly && c.dnsProfiles?.length > 0 && html`<div><dt>DNS providers</dt><dd><ul class="plain">${c.dnsProfiles.map((p) => html`<li>${p.name}</li>`)}</ul></dd></div>`}
         ${c.places?.length > 0 && html`<div><dt>Places</dt><dd><ul class="plain">${c.places.map((p) => html`<li>${p.system.name}: ${p.label}${p.endpoint && html`<small>${p.endpoint}</small>`}</li>`)}</ul></dd></div>`}
-        ${c.keyPolicy && html`<div><dt>Key</dt><dd>${V.ui.keyName(c.keyPolicy)}</dd></div>`}
+        ${c.keyPolicy && html`<div><dt>Key</dt><dd>${V.ui.keyName(c.keyPolicy)}${c.keyComputer && html`<small>${old.keyMade(c)} VERNIMP does not have it.</small>`}</dd></div>`}
         ${!c.archived && html`<div><dt>Renewal</dt><dd>${views.certificate.renewalTiming(c)}</dd></div>`}
         ${c.issueJob?.state === 'succeeded' && html`<div><dt>Latest order</dt><dd><a href="#jobs/${encodeURIComponent(c.issueJob.id)}">${when(c.issueJob.updatedAt || c.issueJob.createdAt)}</a></dd></div>`}
         ${c.removableAfter && actions.managesInventory() && !c.archived && html`<div><dt>Removal</dt><dd>After it ends on ${date(c.removableAfter)}, or after you revoke it.</dd></div>`}

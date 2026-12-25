@@ -246,7 +246,9 @@ func (s subject) request() (adapters.Request, error) {
 	if err != nil {
 		return adapters.Request{}, remote.New(remote.Terminal, "stored certificate", err)
 	}
-	return adapters.Request{Fingerprint: s.ver.Fingerprint, Bundle: b, Roots: issuerRoots(s.ca)}, nil
+	// Only a computer that made the key gets a version without one: admission
+	// and the agent channel both check which computer that is.
+	return adapters.Request{Fingerprint: s.ver.Fingerprint, Bundle: b, Roots: issuerRoots(s.ca), LocalKey: s.ver.KeySecretID == ""}, nil
 }
 
 func selection(p store.DeploymentBinding) adapters.Binding {

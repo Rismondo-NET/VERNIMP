@@ -221,6 +221,17 @@ test('a date is said once, and a team member hears of the systems of their own t
   assert.match(pageOf(certificate(SPARE)).words, /Choose where it is used/);
 });
 
+test('a certificate whose key a computer made says where it is, and offers no key and no other system', () => {
+  const c = certificate({ keyDeliveryRestricted: true, keyComputer: { id: 'con1', name: 'web01.example.test' } });
+  const page = pageOf(c);
+  assert.match(page.words, /Made on web01\.example\.test\. VERNIMP does not have it\./);
+  assert.match(page.words, /Public certificate…/);
+  assert.doesNotMatch(page.words, /Delivery bundle…/);
+  assert.ok(has(page, '#secure/system/con1?certificate=c1'), 'another place on the same computer');
+  assert.equal(page.controls.some((x) => x.href?.startsWith('#secure?')), false);
+  assert.match(pageOf({ ...c, keyComputer: { id: '', name: '' } }).words, /Made on the computer that uses it\./, 'a team that may not see the system');
+});
+
 test('an empty list says how to begin', () => {
   const { text } = listOf([]);
   assert.match(plain(text), /No certificates yet/);
@@ -516,6 +527,24 @@ test('both controls that renew obey the same answer of the server, and ask again
   console_.api.call = async () => free;
   for (const action of ['reissue-deliver', 'force-renew']) await press(action);
   assert.deepEqual(confirmed, ['Renewal started.', 'Renewal started.']);
+});
+
+test('renewing says which computer makes the new private key, and the approval names it', async () => {
+  const console_ = consoleOf(), keyComputer = { id: 'con1', name: 'web01.example.test' };
+  const dialogOf = async (c) => {
+    console_.api.call = async () => c;
+    console_.approvals.need = async () => ({ production: true, reissue: { mode: 'after_reissue', targets: [{ consumerName: 'web01', bindingIds: ['b1'] }] } });
+    const spec = await console_.certificateActions.reissueSpec(c);
+    return [spec, plain(spec.body), plain(spec.alternative.body)];
+  };
+  const [spec, both, later] = await dialogOf(certificate({ keyComputer }));
+  for (const words of [both, later]) assert.match(words, /web01\.example\.test makes the new private key and never sends it\./);
+  assert.deepEqual(JSON.parse(JSON.stringify(spec.subjects.filter((x) => x.type === 'key_computer'))), [{ type: 'key_computer', ...keyComputer }]);
+  const [, hidden] = await dialogOf(certificate({ keyComputer: { id: '', name: '' } }));
+  assert.match(hidden, /The computer that uses it makes the new private key/, 'a team that may not see the system');
+  const [ours, words] = await dialogOf(certificate());
+  assert.doesNotMatch(words, /private key/);
+  assert.equal(ours.subjects.some((x) => x.type === 'key_computer'), false);
 });
 
 test('a link to one environment stays true when the list has only another', () => {

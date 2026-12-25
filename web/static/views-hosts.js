@@ -1608,7 +1608,7 @@
     return [...rows.values()];
   }
 
-  const availableCertificate = c => c.id && !c.paused && !c.archived && !c.source && !c.keyDeliveryRestricted &&
+  const availableCertificate = (c, host) => c.id && !c.paused && !c.archived && V.model.keyReaches(c, host.connection_profile_id) &&
     !['revoked', 'expired'].includes(c.state) && (!c.notAfter || Date.parse(c.notAfter) > ui.clock.now());
   const openServices = data => (data.rows || []).filter(r => !r.reason && !r.paired);
   const localConsumers = data => data.services.filter(c => !c.paused && !c.systemManaged &&
@@ -1762,7 +1762,7 @@
     const available = openServices(data);
     const reportedRoles = host.windows_role_report?.split(':')[1];
     const consumers = localConsumers(data);
-    const offered = (certificates || []).filter(availableCertificate).map(c => {
+    const offered = (certificates || []).filter((c) => availableCertificate(c, data.host)).map(c => {
       const version = installedVersion(data, c);
       const current = version && version.number === c.currentVersion;
       const label = current ? 'Matches this fingerprint · Current version ' + c.currentVersion
@@ -1878,7 +1878,7 @@
       const selected = data.certificates.find(c => c.id === certificate);
       const identity = c => JSON.stringify([c.currentVersion, c.caProfileId, c.environment, c.names, c.keyPolicy]);
       const expected = selected && identity(selected);
-      const unchanged = c => c.id === certificate && availableCertificate(c) && identity(c) === expected;
+      const unchanged = c => c.id === certificate && availableCertificate(c, data.host) && identity(c) === expected;
       const name = !id ? 'consumer-new' : certificate ? 'binding-new' : state.source;
       if (!['consumer-new', 'certificate-new', 'manual-certificate-new', 'binding-new'].includes(name)) return;
       const editor = V.views[name];
@@ -2057,7 +2057,7 @@
       const managed = records.flatMap((r) => r.versions.filter((v) => matches(v.fingerprint)).map((v) => [
         html`<a href="#certificates/${encodeURIComponent(r.id)}">${r.name}</a>${r.paused && ' · Paused'}`,
         `Version ${v.number} · ${v.number === r.currentVersion ? 'Current' : 'Earlier'}`, r.caProfile || 'See record',
-        r.source || r.keyDeliveryRestricted || v.importRestriction ? 'Restricted' : `${r.totalBindings} paired`,
+        !V.model.keyReaches(r, h.connection_profile_id) || v.importRestriction ? 'Restricted' : `${r.totalBindings} paired`,
       ]));
       const admin = may('manage') && !api.isSample();
       const setup = admin && !!data.rows && (!openServices(data).length || !!data.certificates);

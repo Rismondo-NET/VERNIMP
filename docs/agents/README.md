@@ -949,7 +949,7 @@ Use this binding when an OpenClaw Gateway system service with a static account t
 
    By default the agent runs no service command, because the gateway watches its TLS files. If your gateway does not watch them, add `--action restart`. A restart interrupts clients.
 3. After the next poll, check **Local certificate delivery scope** on the page of the computer for **OpenClaw Gateway TLS allowed**.
-4. In **Systems**, open the computer and choose **Add a certificate… → The place is not listed → OpenClaw Gateway TLS (Linux)**. Check the **Approved systemd unit**, then enter the same two paths. Leave the key owner, group and mode blank. The key then belongs to the service account with mode `0600`.
+4. In **Systems**, open the computer and choose **Add a certificate… → The place is not listed → OpenClaw Gateway TLS (Linux)**. Check the **Approved systemd unit**, then enter the same two paths. Leave the key owner, group and mode blank. The key then belongs to the service account with mode `0600`. If there is already a certificate, its private key must be beside it with mode `0600`, `0640`, `0400` or `0440`, and the service account must be able to read both files. Otherwise a rollback could not restore them, and the agent refuses the delivery with `linux_previous_files_not_restorable` before it changes anything.
 5. Under **Endpoints to check**, enter the address and port where the gateway itself serves TLS, as set in its configuration. Preview, approve and deliver.
 
 ## Certificate requests to AD CS
@@ -1021,8 +1021,11 @@ A kind of name without an entry is refused. A pair with `devices` and without `a
 | --- | --- | --- |
 | Agent state | `%ProgramData%\VERNIMP-Worker`, owned by SYSTEM or Administrators and accessible only to them | `/etc/vernimp-agent` and `/var/lib/vernimp-agent`, mode `0700`. The identity key and state files are mode `0600`. |
 | Delivered keys | Imported as non-exportable keys in the machine store. No PFX or key file is written to disk. | Temporary files are created with mode `0600` at most. The final mode, `0600` or `0640`, and the owner are set before the file is renamed into place. |
+| Keys made on the computer | Not available yet. | If you chose this for a certificate, the agent makes the key and keeps it encrypted in `/var/lib/vernimp-agent` (mode `0600`) until its certificate arrives. The server gets only the certificate request. A key whose certificate never arrives is removed after 90 days. |
 | Destination checks | The agent refuses a certificate whose key it did not deliver. | The agent refuses symlinks, hard links, POSIX access ACLs and paths outside allowed directories. |
 | Change record | A journal records each intent before it happens and each result afterwards. | The agent records the previous bytes, owner, mode and SHA-256 of every file before replacing it. |
+
+A key that was made on the computer never leaves it through VERNIMP. It is still a file: root and the service that uses it can read it. See [Make the private key on the computer](../RUNBOOK.md#make-the-private-key-on-the-computer).
 
 The Linux service runs with `ProtectSystem=strict`, `NoNewPrivileges` and a system-call filter. It can write only to its own state and the allowed certificate directories. Both agents run with full system rights (root or SYSTEM), so treat the host's administrator accounts as part of your certificate trust.
 

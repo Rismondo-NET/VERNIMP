@@ -364,6 +364,18 @@
         : status.beyondTeam ? `${status.reason}. An administrator can allow it in the settings of the team.` : status.choices && !status.ok && !status.dnsProfileId ? 'Choose the DNS provider for it below.' : status.ok ? (status.dnsProfile ? `Validated through ${status.dnsProfile}` : 'The CA accepts it') : status.unchecked ? status.reason && `Could not be checked now: ${status.reason}` : `Cannot be validated: ${status.reason}.`}</small></li>`;
   }
 
+  /** Folded, because the first answer is right for most. An answer that is not possible stays in sight and says why. */
+  function keyChoice(data, draft) {
+    const { possible, reason } = draft.check.keyChoice || {};
+    const there = draft.keyOn === 'computer';
+    return html`<details class="secure-more" data-detail="secure-key" ${there && html`open`}><summary>Private key: made ${there ? html`on ${data.name}` : 'by VERNIMP'}</summary>
+      <fieldset class="secure-options"><legend class="secure-label">Where is the private key made?</legend>
+        <label class="secure-option"><input type="radio" name="secure-key" value="vernimp" ${!there && html`checked`} /><span class="secure-name"><strong>By VERNIMP</strong><small>You can use the certificate on several systems.</small></span></label>
+        <label class="secure-option"><input type="radio" name="secure-key" value="computer" aria-describedby="secure-key-more" ${there && html`checked`} ${!possible && html`disabled`} /><span class="secure-name"><strong>On ${data.name}</strong><small>The key never leaves this computer.</small></span></label>
+      </fieldset>
+      <p class="secure-note" id="secure-key-more">${!possible ? reason : there && `VERNIMP cannot download or back up this key, and no other system can use it. If ${data.name} is lost, order a new certificate.`}</p></details>`;
+  }
+
   function certificateMarkup(data, draft) {
     const check = draft.check;
     if (!check && !draft.checkError) return html`<p class="secure-wait" role="status">Looking for a certificate that fits…</p>`;
@@ -387,6 +399,7 @@
         ${providers.map((s) => html`<label class="secure-ca">DNS provider for ${s.zone}<select data-dns="${s.zone}">${!s.dnsProfileId && html`<option value="">Choose…</option>`}${s.choices.map((c) => html`<option value="${c.id}" ${c.id === s.dnsProfileId && html`selected`}>${c.name}</option>`)}</select></label>`)}
         ${caField}
         ${ca && ca.environment !== 'production' && html`<p class="hint">${ca.environment === 'staging' ? 'A trial certificate: browsers do not trust it. Use it to see that everything works, then change the authority.' : 'For the lab only. Other computers may not trust it.'}</p>`}
+        ${keyChoice(data, draft)}
       </div>`;
     if (!existing.length) return form;
     const [shown, rest] = [existing.slice(0, 3), existing.slice(3)];
@@ -482,7 +495,7 @@
         for (const name of wanted) if (!kept.some((n) => n.name === name)) kept.push({ name, on, touched: !on });
         draft.names = kept;
       }
-      const checkPlan = () => ({ ...logic.planOf({ ...draft, certificateId: '' }, {}), places: [], dnsProfileIds: draft.saved?.dnsProfileIds || [], caProfileId: draft.caProfileId || undefined });
+      const checkPlan = () => ({ ...logic.planOf({ ...draft, certificateId: '', keyOn: '' }, {}), places: [], dnsProfileIds: draft.saved?.dnsProfileIds || [], caProfileId: draft.caProfileId || undefined });
       async function recheck() {
         const sequence = ++draft.sequence;
         draft.checking = true;
@@ -625,6 +638,10 @@
           draft.decided = true;
           draft.wantedCertificate = '';
           draw();
+        } else if (el.name === 'secure-key') {
+          draft.keyOn = el.value === 'computer' ? el.value : '';
+          draft.error = '';
+          draw();
         } else if (el.dataset.typedKind !== undefined) {
           draft.typedKind = el.value;
           draft.typedOpen = true;
@@ -723,6 +740,7 @@
         if (!plan.certificateId) {
           if (!plan.names.length) return stop('Enter at least one name for the certificate.', '#secure-name');
           if (!plan.caProfileId) return stop('Choose who issues the certificate.', '[data-ca]');
+          if (plan.keyOn && !draft.check.keyChoice.possible) return stop(`The private key cannot be made on ${data.name}. ${draft.check.keyChoice.reason}`, '[name="secure-key"][value="vernimp"]');
           if (plan.names.some((n) => draft.status?.[n]?.choices && !draft.status[n].ok)) return stop('Choose the DNS provider for the names.', '[data-dns]');
           const refused = plan.names.find((n) => draft.status?.[n] && !draft.status[n].ok && !draft.status[n].unchecked);
           if (refused && draft.status[refused].beyondTeam) return stop(`${data.team} may not use ${refused}. Clear it, or ask an administrator to allow it in the settings of the team.`, `[data-name="${CSS.escape(refused)}"]`);
@@ -798,13 +816,16 @@
     const r = setup.review;
     const place = r.places[a.place] && placeOf(data, r.places[a.place]);
     const certificate = html`<strong>${r.certificate.name}</strong>`;
+    // A key that the computer makes is never put there.
+    const put = html`Put ${certificate}${!r.keyOnComputer && ' and its private key'} on <strong>${r.system}</strong>, ${place}`;
+    const stays = r.keyOnComputer && '. Its private key is made there and never sent';
     switch (a.action) {
       case 'enable_worker_delivery': return html`Let VERNIMP change certificates on <strong>${r.system}</strong>`;
-      case 'pair': return html`Put ${certificate} and its private key on <strong>${r.system}</strong>, ${place}`;
+      case 'pair': return html`${put}${stays}`;
       case 'first_delivery': return html`Install ${certificate} on <strong>${r.system}</strong> for the first time`;
-      case 'standing': return html`Renew ${certificate} and install each new version ${reached(r) === 1 ? 'there' : `in ${reached(r)} places`} without asking again`;
+      case 'standing': return html`Renew ${certificate}${r.keyOnComputer ? html`, make each new key on <strong>${r.system}</strong>` : ''} and install each new version ${reached(r) === 1 ? 'there' : `in ${reached(r)} places`} without asking again`;
       case 'deliver': return html`Install ${certificate} on <strong>${r.system}</strong> once`;
-      case 'first': return html`Put ${certificate} and its private key on <strong>${r.system}</strong>, ${place}, now`;
+      case 'first': return html`${put}, now${stays}`;
       case 'issue': return html`Order ${certificate}${r.certificate.issuer && html` from <strong>${r.certificate.issuer}</strong>`}`;
       default: return V.approvals.ACTION_WORDS[a.action] || a.action;
     }
@@ -894,6 +915,7 @@
         ${r.missingNames.length > 0 && html`<p class="notice">It does not cover ${list(r.missingNames)}. People who use ${r.missingNames.length === 1 ? 'this name' : 'these names'} get a warning.</p>`}`],
       ['Goes to', html`${r.system}${r.port > 0 && html` <small class="secure-inline"><code>${model.addressOf(r)}</code></small>`}
         <ul class="plain">${r.places.map((p) => html`<li>${text(p)}${Object.entries(p.options).map(([k, v]) => html`<small>${k}: ${v}</small>`)}</li>`)}</ul>`],
+      r.keyOnComputer && ['Private key', html`Made on ${r.system} and never sent<small>VERNIMP cannot download or back up this key, and no other system can use it. If ${r.system} is lost, order a new certificate.</small>`],
       r.ownerTeam && ['Belongs to', html`${r.ownerTeam}${beyondTeam(r)}`],
       ['During the change', effects.length === 1 ? effects[0] : html`<ul class="plain">${effects.map((what) => html`<li>${list(r.places.filter((p) => effectOf(p) === what).map(text))}: ${what}</li>`)}</ul>`],
       ['Afterwards', html`${live.length > 0 && html`VERNIMP connects to ${live.map((x, i) => html`${i > 0 && (i === live.length - 1 ? ' and ' : ', ')}${x}`)} and checks that the new certificate is served.`}

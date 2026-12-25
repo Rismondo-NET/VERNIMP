@@ -125,6 +125,8 @@ type Host struct {
 	AgentRoot string `json:"-"`
 	// TrustRoots is what the agent said about changing trusted roots.
 	TrustRoots string `json:"-"`
+	// LocalKeys says that the agent can make the key of a certificate itself.
+	LocalKeys bool `json:"-"`
 	// ClockOff is how far the host's clock is from this server's, when it is
 	// more than identities allow for. A host behind has a negative one.
 	ClockOff                     time.Duration `json:"-"`
@@ -182,7 +184,7 @@ type identity struct {
 const hostCols = `id,hostname,address,environment,fingerprint,state,created_ms,last_seen_ms,agent_version,expires_ms,COALESCE(connection_id,''),csr,certificate,serial,previous_serial,suspension_reason,last_renewed_ms,mode,legacy_local_mode,
 	` + store.WorkerAgentUpdatePolicySQL + `,
 	CASE WHEN environment<>'production' THEN '' WHEN production_agent_update_override='' THEN 'default' ELSE 'override' END,agent_update_supported,linux_scope,windows_payload_version,
-	enrollment_method,COALESCE((SELECT name FROM worker_bulk_codes WHERE id=worker_hosts.bulk_code_id),''),environment_unassigned,reviewed_address,windows_roles,windows_role_report,display_name,adcs_permission,agent_root,identity_open_ms,identity_copied_ms,clock_off_ms,trust_roots`
+	enrollment_method,COALESCE((SELECT name FROM worker_bulk_codes WHERE id=worker_hosts.bulk_code_id),''),environment_unassigned,reviewed_address,windows_roles,windows_role_report,display_name,adcs_permission,agent_root,identity_open_ms,identity_copied_ms,clock_off_ms,trust_roots,local_keys`
 
 func scanIdentity(row interface{ Scan(...any) error }) (identity, error) {
 	var h identity
@@ -190,7 +192,7 @@ func scanIdentity(row interface{ Scan(...any) error }) (identity, error) {
 	var linux string
 	err := row.Scan(&h.ID, &h.Hostname, &h.Address, &h.Environment, &h.Fingerprint, &h.State, &created, &seen,
 		&h.AgentVersion, &expires, &h.ConnectionID, &h.csr, &h.certificate, &h.serial, &h.previousSerial, &h.StateReason, &renewed, &h.Mode, &h.LegacyLocalMode,
-		&h.AgentUpdatePolicy, &h.UpdatePolicySource, &h.AgentUpdateSupported, &linux, &h.WindowsPayloadVersion, &h.EnrollmentMethod, &h.BulkCodeName, &h.Unassigned, &h.ReviewedAddress, &h.WindowsRoles, &h.WindowsRoleReport, &h.DisplayName, &h.ADCSPermission, &h.AgentRoot, &open, &copied, &off, &h.TrustRoots)
+		&h.AgentUpdatePolicy, &h.UpdatePolicySource, &h.AgentUpdateSupported, &linux, &h.WindowsPayloadVersion, &h.EnrollmentMethod, &h.BulkCodeName, &h.Unassigned, &h.ReviewedAddress, &h.WindowsRoles, &h.WindowsRoleReport, &h.DisplayName, &h.ADCSPermission, &h.AgentRoot, &open, &copied, &off, &h.TrustRoots, &h.LocalKeys)
 	if errors.Is(err, sql.ErrNoRows) {
 		return h, store.ErrNotFound
 	}

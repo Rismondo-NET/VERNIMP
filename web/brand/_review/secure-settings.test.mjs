@@ -42,7 +42,7 @@ test('secure settings', () => runConsoleWalk('secure settings', async ({ page, d
       hosts: () => ({ hosts: [host] }), hostCertificateReview: () => host, consumers: () => ({ consumers: [] }),
       connectionInventory: () => ({ inventory: { objects: [], bindings: {}, places: [] }, known: {} }),
       createLinuxPFXPassword: async () => { await window.saving; return { password_secret_id: 'sec_stored' }; },
-      checkSystemSetup: () => ({ names: [], cas: [{ id: 'ca', name: 'Lab CA', environment: 'lab' }], caProfileId: 'ca', dnsProfileIds: [], problems: window.problems || [],
+      checkSystemSetup: () => ({ keyChoice: window.keyChoice, names: window.keyChoice ? [{ name: 'app.example.test', ok: true, reason: '' }] : [], cas: [{ id: 'ca', name: 'Lab CA', environment: 'lab' }], caProfileId: 'ca', dnsProfileIds: [], problems: window.problems || [],
         existing: [{ id: 'crt', name: 'Wildcard', names: ['*.example.test'], issuer: 'Lab CA', issuerEnvironment: 'lab', environment: 'lab', notAfter: new Date(Date.now() + 6e9).toISOString(), lacks: [] }] }),
       createSystemSetup: () => { throw new V.api.ApiError('Stopped by the test.'); },
     };
@@ -117,4 +117,35 @@ test('secure settings', () => runConsoleWalk('secure settings', async ({ page, d
   await seen(`window.sent.some(([n]) => n === 'createSystemSetup')`, 'the plan again');
   assert.deepEqual(await sent('createLinuxPFXPassword'), []);
   phase('keystore');
+
+  // ---- where the private key is made: folded, two answers, and a reason if one is not possible ----
+  await page.eval(`window.keyChoice = { possible: true, reason: '' }; window.sent = []`);
+  const key = (value) => page.eval(`(() => { const e = document.querySelector('[name="secure-key"][value="${value}"]'); e.focus(); e.click(); })()`);
+  await page.eval(`document.querySelector('[name="secure-certificate"][value=""]').click()`);
+  await page.fill('#secure-name', 'app.example.test');
+  await page.clickText('Add name', 'main');
+  await seen(`/The CA accepts it/.test(document.querySelector('#secure-certificate').textContent)`, 'the name');
+  assert.equal(await page.eval(`document.querySelector('[data-detail=secure-key]').open`), false, 'most people need no answer');
+  await page.click('[data-detail=secure-key] > summary');
+  await looks('settings-key');
+  await key('computer');
+  assert.match(await page.text('[data-detail=secure-key]'), /Private key: made on app\.example\.test[\s\S]*never leaves this computer[\s\S]*If app\.example\.test is lost, order a new certificate/);
+  assert.equal(await page.eval(`document.activeElement.value`), 'computer', 'the focus stays');
+  await looks('settings-key-computer');
+  await page.clickText('Review', 'main');
+  await seen(`window.sent.some(([n]) => n === 'createSystemSetup')`, 'the plan with the key');
+  assert.equal((await sent('createSystemSetup'))[0].plan.keyOn, 'computer');
+  assert.equal((await sent('checkSystemSetup')).at(-1).plan.keyOn, 'computer', 'the server checks the answer');
+  // The agent was replaced by an older one in the meantime. The answer is not changed in silence.
+  await page.eval(`window.keyChoice = { possible: false, reason: 'The agent on app.example.test is too old. Update it.' }; window.sent = []; document.querySelector('[data-name]').click(); document.querySelector('[data-name]').click()`);
+  await seen(`document.querySelector('[name="secure-key"][value="computer"]')?.disabled`, 'the refused answer');
+  await looks('settings-key-refused');
+  await page.clickText('Review', 'main');
+  await seen(`/cannot be made on app\\.example\\.test\\. The agent on app\\.example\\.test is too old/.test(document.querySelector('#secure-error').textContent)`, 'why it does not go on');
+  assert.deepEqual(await sent('createSystemSetup'), []);
+  await key('vernimp');
+  await page.clickText('Review', 'main');
+  await seen(`window.sent.some(([n]) => n === 'createSystemSetup')`, 'the plan without it');
+  assert.equal('keyOn' in (await sent('createSystemSetup'))[0].plan, false);
+  phase('key');
 }));

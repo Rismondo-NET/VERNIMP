@@ -121,6 +121,13 @@ func (s *Service) PlanReissueOf(ctx context.Context, q store.Querier, c store.Ce
 	for _, agent := range agents {
 		plan.Objects = append(plan.Objects, Ref{Type: workerHostType, ID: agent})
 	}
+	custody, err := store.CertificateKeyCustody(ctx, q, id)
+	if err != nil {
+		return plan, err
+	}
+	if custody.ConnectionID != "" {
+		plan.Objects = append(plan.Objects, Ref{Type: KeyComputerType, ID: custody.ConnectionID})
+	}
 	digest, err := standingScope(ctx, q, c)
 	if err != nil {
 		return plan, err

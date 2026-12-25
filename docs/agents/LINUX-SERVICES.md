@@ -47,6 +47,8 @@ sudo vernimp-agent allow --service nginx --unit nginx.service
 
 The agent writes the new files, runs the test in the table and then reloads or restarts the unit. GitLab has a command of its own, see [GitLab](#gitlab). For a container, see [Containers](#containers). All commands are fixed in the agent. Nothing from the console or a configuration file becomes part of a command.
 
+Many services start with a self-signed certificate that `openssl req -x509` made. It is marked as a CA. The first delivery replaces it like any other certificate, and a rollback restores it, if it is alone in its file, is not marked for signing certificates or revocation lists and its private key is at the same place. If the certificate names uses of its key, one of them must be for TLS. If another CA is first in the file, the agent changes nothing and reports `linux_first_certificate_is_ca`. Put the certificate of the service first in the file, then retry.
+
 - **Test fails:** the previous files are restored. The service is not touched.
 - **Reload or restart fails:** the previous files are restored and the unit is activated once more. The delivery ends with `linux_activation_failed`. If the second activation fails too, the host holds further writes as `linux_activation_unknown`.
 - **Restart without a live check:** success of the restart alone does not count. The unit must also keep running, see [Services without a live check](#services-without-a-live-check).

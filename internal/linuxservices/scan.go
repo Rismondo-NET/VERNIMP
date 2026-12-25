@@ -886,7 +886,7 @@ func (s *scan) finish(u Use) {
 	if m.limited {
 		s.note(ReasonLimit)
 	}
-	u.State, u.Layout, u.Leaf, u.CertFile, u.KeyFirst = m.state, m.layout, m.leaf, info, m.keyFirst
+	u.Layout, u.Leaf, u.CertFile, u.KeyFirst = m.layout, m.leaf, info, m.keyFirst
 	if m.state == StateUnreadable && homePath(u.Cert) {
 		s.note(ReasonHome)
 	}
@@ -907,6 +907,8 @@ func (s *scan) finish(u Use) {
 			s.note(ReasonKeyUnmatched)
 		}
 	}
+	m.keyed(u)
+	u.State = m.state
 	if m.entries > 1 {
 		s.note(ReasonKeyUnmatched) // which alias is served is not decided by the file
 	}

@@ -288,10 +288,13 @@ func (a Acting) checkSetupPlan(ctx context.Context, setup *store.SystemSetup) er
 	}
 	if p.CertificateID != "" {
 		// The names stay for the review: it says which of them are not covered.
-		p.CAProfileID, p.DNSProfileIDs = "", nil
+		p.CAProfileID, p.DNSProfileIDs, p.KeyOn = "", nil, ""
 		p.Names = slices.DeleteFunc(p.Names[:min(len(p.Names), 100)], func(n string) bool { _, err := certificateNames([]string{n}); return err != nil })
 		_, err := s.setupCertificate(ctx, *setup)
 		return err
+	}
+	if p.KeyOn != "" && p.KeyOn != store.KeyOnComputer {
+		return invalid("keyOn is computer or empty")
 	}
 	if p.Names, err = certificateNames(p.Names); err != nil {
 		return err
@@ -681,15 +684,20 @@ func (s *Service) reusableConsumer(ctx context.Context, setup store.SystemSetup,
 
 // setupHost is the enrolled host behind a connection. Devices have none.
 func (s *Service) setupHost(ctx context.Context, connectionID string) (workerchan.Host, error) {
+	return agentOf(ctx, s.DB.SQL(), connectionID)
+}
+
+// agentOf is the computer behind a connection, or none for any other system.
+func agentOf(ctx context.Context, q store.Querier, connectionID string) (workerchan.Host, error) {
 	var id string
-	err := s.DB.SQL().QueryRowContext(ctx, `SELECT id FROM worker_hosts WHERE connection_id=? AND deleted_ms IS NULL`, connectionID).Scan(&id)
+	err := q.QueryRowContext(ctx, `SELECT id FROM worker_hosts WHERE connection_id=? AND deleted_ms IS NULL`, connectionID).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return workerchan.Host{}, nil
 	}
 	if err != nil {
 		return workerchan.Host{}, err
 	}
-	return workerchan.GetHost(ctx, s.DB.SQL(), id)
+	return workerchan.GetHost(ctx, q, id)
 }
 
 // standingCovers says whether a standing approval allows renewal and delivery

@@ -195,6 +195,7 @@ type standingSnapshot struct {
 	DNS                                  map[string]string
 	Pairings                             []standingPairing
 	TemplateVersion                      string `json:",omitempty"`
+	KeyComputer                          string `json:",omitempty"`
 }
 
 func (s standingSnapshot) digest() string {
@@ -209,11 +210,17 @@ func readStandingScopes(ctx context.Context, q store.Querier, certs []store.Cert
 		return nil, err
 	}
 	ids := make([]string, len(certs))
-	out := make(map[string]standingSnapshot, len(certs))
 	for i, c := range certs {
 		ids[i] = c.ID
+	}
+	computers, err := store.LocalKeyConnections(ctx, q, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]standingSnapshot, len(certs))
+	for _, c := range certs {
 		v := standingSnapshot{Name: c.Name, Environment: c.Environment, CA: c.CAProfileID, Names: slices.Clone(c.Names),
-			DNS: map[string]string{}, TemplateVersion: c.TemplateVersionID}
+			DNS: map[string]string{}, TemplateVersion: c.TemplateVersionID, KeyComputer: computers[c.ID]}
 		slices.Sort(v.Names)
 		if v.CAEnvironment, err = environments.of("ca_profiles", c.CAProfileID); err != nil {
 			return nil, err

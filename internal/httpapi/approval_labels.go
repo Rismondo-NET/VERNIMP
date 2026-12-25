@@ -24,7 +24,7 @@ func (s *Server) approvalLabels(ctx context.Context, views []approvalView, names
 		switch kind {
 		case "certificate", "consumer", "binding", "deployment", "version", "ca_profile":
 			wanted[kind] = append(wanted[kind], id)
-		case "worker_host", "acme_profile", "scep_profile", "dns_profile", "connection_profile", "job", "renewal_job":
+		case "worker_host", "acme_profile", "scep_profile", "dns_profile", "connection_profile", approval.KeyComputerType, "job", "renewal_job":
 			if name := names[id]; global && name != "" {
 				labels[kind+":"+id] = name
 			}

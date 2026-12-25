@@ -983,10 +983,13 @@ type CertificateInput struct {
 	ACMEPreauthorizedOnly bool
 	Names                 []string
 	RenewBeforeDays       int
-	setupID               string // the system setup this certificate is made for
-	externalID            string
-	externalCSR           []byte
-	changes               bool // it describes an existing certificate, see ChangeCertificate
+	// KeyConnectionID is the computer that makes every private key of the
+	// certificate and never sends one. Without it VERNIMP makes them.
+	KeyConnectionID string
+	setupID         string // the system setup this certificate is made for
+	externalID      string
+	externalCSR     []byte
+	changes         bool // it describes an existing certificate, see ChangeCertificate
 }
 
 // maxDNSProfiles bounds the profiles one certificate may use.
@@ -1200,6 +1203,9 @@ func (s *Service) prepareCertificate(ctx context.Context, actor, actingTeam stri
 		}
 		return c, invalid("keyPolicy must be one of %s", strings.Join(choices, ", "))
 	}
+	if err := s.checkKeyConnection(ctx, s.DB.SQL(), actingTeam, in); err != nil {
+		return c, err
+	}
 	if in.RenewBeforeDays != 0 && !UnissuedRenewalRange().allows(in.RenewBeforeDays) {
 		return c, invalid("renewBeforeDays must be zero for automatic timing or 1 to %d days before expiry", maxRenewBeforeDays)
 	}
@@ -1242,6 +1248,9 @@ func (s *Service) prepareCertificate(ctx context.Context, actor, actingTeam stri
 	if actingTeam != "" {
 		detail["actingTeamId"] = actingTeam
 	}
+	if in.KeyConnectionID != "" {
+		detail["key_made_on"] = in.KeyConnectionID
+	}
 	err = save(ctx, actor, "certificate", c.ID, detail, func(tx *sql.Tx) error {
 		if err := checkPlannedZones(ctx, tx, plannedZones); err != nil {
 			return err
@@ -1260,6 +1269,14 @@ func (s *Service) prepareCertificate(ctx context.Context, actor, actingTeam stri
 		}
 		if err := store.CreateCertificate(ctx, tx, c); err != nil {
 			return err
+		}
+		if in.KeyConnectionID != "" {
+			if err := s.checkKeyConnection(ctx, tx, actingTeam, in); err != nil {
+				return err
+			}
+			if err := store.SetCertificateLocalKey(ctx, tx, c.ID, in.KeyConnectionID, c.Created); err != nil {
+				return err
+			}
 		}
 		if in.setupID != "" {
 			return store.SetSetupCertificate(ctx, tx, in.setupID, c.ID)
@@ -1418,9 +1435,7 @@ func (s *Service) doCreateBinding(ctx context.Context, actor string, in BindingI
 		return b, err
 	}
 	if adapter.Manifest().Capabilities.ReceivesPrivateKey {
-		if _, err := store.CertificatePublicCSR(ctx, s.DB.SQL(), cert.ID); err == nil {
-			return b, invalid("this certificate uses a private key held outside VERNIMP")
-		} else if !errors.Is(err, store.ErrNotFound) {
+		if err := checkKeyReaches(ctx, s.DB.SQL(), cert.ID, consumer.ConnectionProfileID); err != nil {
 			return b, err
 		}
 	}

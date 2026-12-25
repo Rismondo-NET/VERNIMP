@@ -12,6 +12,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/deploy"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/issuingca"
+	"github.com/Rismondo-NET/VERNIMP/internal/monitor"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
@@ -136,7 +137,11 @@ func (s *Service) actionScope(ctx context.Context, q ApprovalQuestion) (approval
 		return s.expiredKeyScope(ctx, s.DB.SQL(), q.CertificateID)
 	}
 	if q.Action == approval.ActionExportKey {
-		return s.Monitor.ExportScope(ctx, s.DB.SQL(), q.CertificateID, q.VersionID)
+		sc, err := s.Monitor.ExportScope(ctx, s.DB.SQL(), q.CertificateID, q.VersionID)
+		if errors.Is(err, monitor.ErrInvalid) {
+			err = invalid("%s", strings.TrimPrefix(err.Error(), monitor.ErrInvalid.Error()+": "))
+		}
+		return sc, err
 	}
 	var sc approval.Scope
 	if q.Action == approval.ActionTemplateAssign {
@@ -294,6 +299,9 @@ func (s *Service) actionScope(ctx context.Context, q ApprovalQuestion) (approval
 			sc.Bindings = nil
 			if a, aerr := s.Adapters.Get(cn.Adapter); aerr == nil {
 				sc.ForcePair = a.Manifest().Capabilities.ReceivesPrivateKey
+			}
+			if err == nil && sc.ForcePair {
+				err = checkKeyReaches(ctx, db, c.ID, cn.ConnectionProfileID)
 			}
 			if err == nil {
 				err = s.workerPairScope(ctx, &sc)

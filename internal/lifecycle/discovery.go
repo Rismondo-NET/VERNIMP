@@ -71,7 +71,7 @@ func (s *Service) doClaimDiscovery(ctx context.Context, actor, id string, in Dis
 	if err != nil {
 		return discovery.Claim{}, err
 	}
-	if _, supported := s.issuers()[ca.Source]; !supported {
+	if _, supported := s.issuers().handlers[ca.Source]; !supported {
 		return discovery.Claim{}, invalid("choose a CA profile that supports managed issuance")
 	}
 	if in.KeyPolicy != "" && !pki.KeyPolicy(in.KeyPolicy).Valid() {
@@ -422,6 +422,11 @@ func discoveryImportAvailable(ctx context.Context, q store.Querier, certificateI
 	}
 	if busy {
 		return conflictf("import requires a certificate with no version or pending issuance")
+	}
+	if custody, err := store.CertificateKeyCustody(ctx, q, certificateID); err != nil {
+		return err
+	} else if custody.ConnectionID != "" {
+		return conflictf("the private key of this certificate is made on the computer that uses it")
 	}
 	return nil
 }

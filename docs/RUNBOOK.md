@@ -2027,6 +2027,8 @@ The running service makes this backup itself, because nothing else can read all 
 - **A tenant that an earlier restore left out.** It has no database on this server, so the backups are complete without it. Their list says that it was left out, and the next restore shows it again.
 - **Space.** Allow for 16 times the size of all databases together, and more for a new tenant.
 
+No backup has the private keys that [a computer made itself](#make-the-private-key-on-the-computer).
+
 Keep the key `/etc/vernimp/kek` in another place than the folder. The archives cannot be opened without it.
 
 ## Planned maintenance and recovery
@@ -3156,6 +3158,41 @@ A standing approval names the certificate, so it has to be given again with a ne
 - A manager of the owner team cannot give this approval. The dialog says so, and the certificate keeps its name until a global administrator renames it.
 - If the approval or its scope changed while the dialog was open, nothing changes. Close the dialog, choose **Rename…** again and review it.
 - A name can be refused because an earlier standing approval still names it and would cover the certificate again. Revoke that approval under **Approvals** first, or choose another name.
+
+## Make the private key on the computer
+
+Normally VERNIMP makes the private key, keeps it encrypted and sends it to every system that uses the certificate. For a new certificate on a Linux computer with an agent, the computer can make the key instead. VERNIMP then gets only the certificate request and never has the key.
+
+**Choose it.** In **Add a certificate**, choose the computer and its places, then **New certificate**. Open **Private key: made by VERNIMP** and choose **On ⟨computer⟩**. The review names it, and so do the approvals: an approval for a key that VERNIMP makes does not cover it. This works with ACME authorities, VERNIMP CAs and Microsoft AD CS. The answer cannot be changed later. To change it, add a new certificate and remove the old one.
+
+If the answer cannot be chosen, the reason is below it:
+
+| Reason | What to do |
+| --- | --- |
+| The agent is too old | Update the agent. Nothing is ordered for it before. |
+| The agent for Windows cannot do this yet | Let VERNIMP make the key. |
+| This system is not run by an agent | Let VERNIMP make the key. Firewalls, appliances and cloud services need it sent. |
+
+**What is different:**
+
+- The certificate can only be used on this computer. For another system, add a certificate there.
+- The key cannot be downloaded, and no backup of VERNIMP has it. If the computer is lost, order a new certificate on its replacement.
+- Every renewal makes a new key, so the computer must be running for an order, not only for the delivery. Until then the order says **Waiting for ⟨computer⟩ to make the key** and uses up no attempt.
+- Names, CA and template cannot be changed. Add a new certificate instead.
+- The computer cannot be deleted in VERNIMP while such certificates exist, also archived ones. Delete the certificates permanently first.
+- Every order also acts on the computer, not only the delivery. If the computer is production, each order needs an approval, also with a test CA and before the certificate is used anywhere. A team that may no longer use the computer cannot order, renew or retry.
+- An earlier order cannot be retried after a later one got a new key. Choose **Renew now**.
+- On the computer, root and the service that uses the key can read it. Linux has no keys that cannot be copied, and a backup of the computer contains them.
+
+**The key is no longer on the computer** (condition of the stopped delivery: `local_key_missing`). The computer was installed again or went back to a snapshot between the order and the delivery. VERNIMP does not order again by itself. Open the certificate and choose **Renew now…**. The computer makes a new key.
+
+**The agent cannot read a private key that it keeps** (`local_key_unreadable`). The key may still be there. Check that the files in `/var/lib/vernimp-agent` belong to root and have mode `0600`, then retry the order or the delivery that stopped. The agent makes no second key in the meantime. If the key cannot be restored, choose **Renew now…**.
+
+**The request does not fit.** If the job says that the computer sent a certificate request that does not fit, nothing was ordered. Names, key type, signature and a key used before are checked. Look at the computer: an agent that VERNIMP installed does not send such a request.
+
+**After a restore of the server,** an order that was open continues, and the computer answers it with the same request. A certificate that was renewed after the backup is found on the computer as an unknown one; renew it once.
+
+The history records which computer made a key and the SHA-256 of its public key (`certificate.key_request_received`).
 
 ## Change a certificate
 

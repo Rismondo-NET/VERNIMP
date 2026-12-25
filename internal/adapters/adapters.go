@@ -488,6 +488,7 @@ type Request struct {
 	Fingerprint string // lower-case hex SHA-256 of the leaf
 	Bundle      pki.Bundle
 	Key         vault.Secret // PKCS#8 PEM, for a write that needs the key
+	LocalKey    bool         // the computer made the key and has it
 	Endpoint    *Endpoint    // planned external endpoint for an atomic binding write
 	// Supersedes are the leaf fingerprints of earlier versions of the same
 	// certificate, which this one may take the place of.

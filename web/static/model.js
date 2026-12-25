@@ -972,6 +972,8 @@
     }
     return count;
   };
+  /** Whether the private key can get to the system behind a connection. One that a computer made stays there. */
+  V.model.keyReaches = (c, connectionId) => !c.source && (!c.keyDeliveryRestricted || (!!c.keyComputer?.id && c.keyComputer.id === connectionId));
   // The VERNIMP CA that issued a version. It stays the same when the certificate moves to another CA.
   V.model.versionIssuer = (c, v) => (v.caProfileId ? c.priorCAs?.find((p) => p.id === v.caProfileId) : c.issuingCa);
 })();
