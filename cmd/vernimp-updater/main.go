@@ -50,5 +50,5 @@ func failure(err error) string {
 	if errors.Is(err, installer.ErrNamesUnfinished) {
 		return "vernimp-updater: " + installer.ErrNamesUnfinished.Error()
 	}
-	return "vernimp-updater: operation did not complete; inspect the root update journal and runbook"
+	return "vernimp-updater: operation did not complete; as root, run /opt/vernimp/vernimp-updater recover status, and see the runbook"
 }

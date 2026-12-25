@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/netip"
@@ -93,8 +94,14 @@ func openUpdateHost(ctx context.Context, clk clock.Clock, h Host) (*UpdateHost, 
 		return nil, err
 	}
 	cfg := retained.Config
-	if cfg.Database != s.Answers.config().Database || cfg.Listen != s.Answers.Listen || !slices.Equal(cfg.AllowedHosts, s.Answers.AllowedHosts) || cfg.KEKSourceFile != keyPath || cfg.KEKFile != s.Answers.config().KEKFile || cfg.TLSCert != "" || cfg.TLSKey != "" {
-		return nil, errors.New("configuration differs from the managed update layout or internal CA listener")
+	if err := checkIdentity(cfg, s.Answers); err != nil {
+		return nil, err
+	}
+	if !slices.Equal(cfg.AllowedHosts, s.Answers.AllowedHosts) {
+		// reconfigure refuses beside an update already begun, so the way that
+		// always works comes first.
+		want, _ := json.Marshal(s.Answers.AllowedHosts)
+		return nil, fmt.Errorf("%s has other allowed_hosts than recorded. Put back \"allowed_hosts\": %s and run the command again. If no update is unfinished, `vernimp-installer reconfigure --adopt` records what is in the file instead", configPath, want)
 	}
 	if addr, err := netip.ParseAddrPort(cfg.Listen); err != nil || addr.Port() < 1024 {
 		return nil, errors.New("invalid installer-recorded readiness listener")

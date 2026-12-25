@@ -15,7 +15,7 @@ func TestFailureNamesOnlyItsOwnCause(t *testing.T) {
 		t.Fatal(got)
 	}
 	got = failure(errors.New("https://example.invalid/?token=hunter2"))
-	if strings.Contains(got, "hunter2") || !strings.Contains(got, "did not complete") {
+	if strings.Contains(got, "hunter2") || !strings.Contains(got, "did not complete") || !strings.Contains(got, "recover status") {
 		t.Fatal(got)
 	}
 }
