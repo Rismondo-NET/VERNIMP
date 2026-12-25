@@ -22,6 +22,7 @@ type explanation struct{ title, summary, next string }
 
 const (
 	nextUnmanaged = "Let VERNIMP manage the certificate, replace it on the computer, or choose {Handled elsewhere}."
+	nextFound     = "Open the found certificate. Let VERNIMP manage it or watch the service. If somebody else renews it, choose {Handled elsewhere}."
 	nextDelivery  = "Open the system, read the cause of the latest delivery and correct it. Then retry the delivery."
 	nextEndpoint  = "Open the system and choose {Check live}. Then check the listener and its certificate chain."
 	nextBackup    = "Open [settings/backup]. Check free disk space and the last result, then choose {Back up now}."
@@ -76,9 +77,11 @@ var explanations = map[string]explanation{
 		nextUnmanaged},
 	cause.UnmanagedExpiring + " ended": {"Certificate outside VERNIMP has ended", "A service on this computer uses a certificate that VERNIMP does not manage, and it has ended.",
 		nextUnmanaged},
-	"live_stale":          {"Live check out of date", "The last live check is missing or out of date.", "Open the system and check that the address can be reached. Then choose {Check live}."},
-	"live_expiring":       {"Served certificate near expiry", "The last observed certificate is close to expiry or has expired.", "Open the system and check why it still serves this certificate. Deliver the newest version."},
-	"live_expiring ended": {"Served certificate has ended", "The last observed certificate has ended.", "Open the system and check why it still serves this certificate. Deliver the newest version."},
+	cause.FoundExpiring:            {"Found certificate expires soon", "There is a certificate on the network that VERNIMP does not manage, and it expires soon.", nextFound},
+	cause.FoundExpiring + " ended": {"Found certificate has ended", "There is a certificate on the network that VERNIMP does not manage, and it has ended.", nextFound},
+	"live_stale":                   {"Live check out of date", "The last live check is missing or out of date.", "Open the system and check that the address can be reached. Then choose {Check live}."},
+	"live_expiring":                {"Served certificate near expiry", "The last observed certificate is close to expiry or has expired.", "Open the system and check why it still serves this certificate. Deliver the newest version."},
+	"live_expiring ended":          {"Served certificate has ended", "The last observed certificate has ended.", "Open the system and check why it still serves this certificate. Deliver the newest version."},
 	"delivery_window_expiry": {"Maintenance window opens too late", "A certificate expires before the next maintenance window can admit delivery.",
 		"Open the system and choose {Change the maintenance window}, or deliver the certificate now."},
 	"delivery_window_invalid": {"Invalid maintenance window", "The maintenance window is invalid.", "Open the system and choose {Change the maintenance window}. Automatic delivery waits until the window is correct."},
@@ -256,6 +259,7 @@ var objectWords = map[string]words{
 	"discovery_scan_job":   {"Scan job", "scan jobs"},
 	"dns_profile":          {"DNS provider", "DNS providers"},
 	"dns_record":           {"DNS record", "DNS records"},
+	"found_certificate":    {"Found certificate", "found certificates"},
 	"job":                  {"Job", "jobs"},
 	"monitored_endpoint":   {"Monitored endpoint", "monitored endpoints"},
 	"notification_channel": {"Notification channel", "notification channels"},
@@ -380,6 +384,15 @@ func describeObject(ctx context.Context, q store.Querier, o Object, detail map[s
 		t.route = "settings/scep/" + path
 	case "discovery_scan_job":
 		t.route = "discovery/scan-jobs"
+	case "found_certificate":
+		// The alert names the certificate and the find to open.
+		sighting, name := stringField(detail, "sighting"), stringField(detail, "certificateName")
+		if name != "" {
+			t.name = name
+		}
+		if t.route = "alerts"; sighting != "" {
+			t.route = "discovery/sightings/" + url.PathEscape(sighting)
+		}
 	case "system_setup":
 		t.route = "secure/" + path
 	case "tenant":

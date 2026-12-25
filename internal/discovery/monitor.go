@@ -77,6 +77,12 @@ func (s *Service) RecordProbe(ctx context.Context, q store.Querier, x Sighting, 
 	return recordSighting(ctx, q, &x)
 }
 
+// RecordNoAnswer notes that a monitored endpoint was asked and served nothing.
+func (s *Service) RecordNoAnswer(ctx context.Context, q store.Querier, host string, port int, protocol, sni string) error {
+	place, _ := probePlace(host, port, protocol, sni)
+	return notServing(ctx, q, place, "")
+}
+
 func probePlace(host string, port int, protocol, sni string) (place, name string) {
 	place = scanEndpoint{Host: host, ScanPort: ScanPort{Port: port, Protocol: protocol}}.place()
 	if sni == "" || strings.EqualFold(sni, host) {

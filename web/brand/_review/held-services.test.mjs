@@ -176,3 +176,29 @@ test('a service refused for another server of the farm, and a closed window, say
   assert.doesNotMatch(plain(block('binding_service_changed', {}, { again: 'x' })), /maintenance window/);
   assert.doesNotMatch(plain(block('binding_service_changed', {}, { host: null, again: 'x' })), /undefined|null/, 'a team that may not see the computer');
 });
+
+test('an alert about a found certificate opens it, and the choice there covers no computer', async () => {
+  const { V, calls, toasts, act } = consoleFor('admin', [...SCRIPTS, 'discovery-takeover', 'views-discovery']);
+  const found = { id: 'a3', state: 'open', severity: 'warning', condition: 'found_expiring', objectType: 'found_certificate', objectId: FP, objectName: 'wiki.example.test', title: 'Found certificate expires soon', page: 'discovery/sightings/sight_1', pageName: 'found certificate',
+    message: 'The certificate wiki.example.test ends on 2027-01-02T09:00:00Z.', cause: { code: 'found_expiring', summary: 'The certificate wiki.example.test ends on 2027-01-02T09:00:00Z.', severity: 'warning', nextStep: 'Open the found certificate.', page: 'discovery/sightings/sight_1', pageName: 'found certificate', evidence: { fingerprint: FP } } };
+  const page = V.views.alerts.render({ alerts: [found], certificates: [], deployments: [], connectionProfiles: [], jobs: [], hosts: [] }).text;
+  assert.equal(page.match(/href="#discovery\/sightings\/sight_1"/g).length, 1, 'one way on');
+  assert.match(plain(page), /Found certificate expires soon: wiki\.example\.test/);
+  assert.doesNotMatch(plain(page), /found_expiring|2027-01-02T/);
+
+  V.current.data = { sighting: { id: 'sight_1', names: ['wiki.example.test'], fingerprint: FP, issuerName: 'Example CA' } };
+  await act('found-certificate-elsewhere', { id: 'sight_1' });
+  assert.match(plain(V.modal), /Handled elsewhere Choose what somebody else renews/);
+  assert.equal(V.form.submit, 'Stop warning');
+  assert.match(plain(V.form.fields[0].options[0].label.text), /^Only this certificate: wiki\.example\.test/);
+  assert.match(plain(V.form.fields[0].options[1].label.text), /^Each certificate from Example CA/);
+  await V.form.onSubmit({ what: '0' });
+  await V.form.onSubmit({ what: '1' });
+  assert.deepEqual(calls, [{ covers: 'certificate', value: FP, elsewhere: true }, { covers: 'issuer', value: 'Example CA', elsewhere: true }].map((body) => ['setCertificatesElsewhere', { body }]));
+  V.form.onSuccess();
+  assert.match(toasts[0], /Renewal policy lists what is quiet/);
+  // With another choice left, taking one back does not end the silence.
+  await act('host-certificate-watch', { id: '', covers: 'issuer', value: 'Example CA', quiet: 'still' });
+  await act('host-certificate-watch', { id: '', covers: 'certificate', value: FP });
+  assert.deepEqual(toasts.slice(1), ['Choice removed. The other choice still keeps this certificate quiet.', 'VERNIMP warns again.']);
+});

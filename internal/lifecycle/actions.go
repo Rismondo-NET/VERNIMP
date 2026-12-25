@@ -1592,7 +1592,7 @@ func (s *Service) Schedule(ctx context.Context) error {
 	}
 	s.approvalSchedule.waits = pass.waits
 	errs = append(errs, s.continueHeld(ctx))
-	errs = append(errs, s.watchHostCertificates(ctx, policy))
+	errs = append(errs, s.watchHostCertificates(ctx, policy), s.watchFoundCertificates(ctx, policy))
 	errs = append(errs, s.runCAReissues(ctx))
 	errs = append(errs, s.scheduleRequestPortal(ctx))
 	errs = append(errs, s.scheduleSystemSetups(ctx))

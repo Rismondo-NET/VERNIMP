@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/namepolicy"
 )
@@ -27,6 +29,12 @@ var label = regexp.MustCompile(`^[` + letters + `*][` + letters + ` ._*(),:/+-]{
 // ValidLabel reports whether an optional subject or Windows name can be shown.
 func ValidLabel(s string) bool {
 	return s == "" || (label.MatchString(s) && strings.TrimSpace(s) == s)
+}
+
+// ValidIssuer reports whether a choice can name this issuer. The name is text
+// from a certificate, so more is allowed than in a label.
+func ValidIssuer(s string) bool {
+	return s != "" && len(s) <= 256 && utf8.ValidString(s) && !strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsPrint(r) })
 }
 
 // FromCertificate extracts only the names actually on this leaf. Never fall

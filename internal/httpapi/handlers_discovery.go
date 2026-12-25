@@ -151,6 +151,8 @@ func (s *Server) discoveryScanRun(c *call) (int, any, error) {
 type discoverySightingView struct {
 	discovery.Sighting
 	Findings []*causeView `json:"findings"`
+	// IssuerName is what a choice not to be warned calls the issuer. Only in the detail.
+	IssuerName string `json:"issuerName,omitempty"`
 }
 
 func discoveryFindings(in []cause.Cause) []*causeView {
@@ -215,7 +217,7 @@ func (s *Server) discoverySightings(c *call) (int, any, error) {
 func sightingViews(got []discovery.Sighting) []discoverySightingView {
 	items := make([]discoverySightingView, 0, len(got))
 	for _, x := range got {
-		items = append(items, discoverySightingView{x, discoveryFindings(x.Findings)})
+		items = append(items, discoverySightingView{Sighting: x, Findings: discoveryFindings(x.Findings)})
 	}
 	return items
 }
@@ -237,7 +239,7 @@ func (s *Server) discoverySighting(c *call) (int, any, error) {
 	if err != nil {
 		return failed(err)
 	}
-	return ok(discoverySightingView{x, discoveryFindings(x.Findings)})
+	return ok(discoverySightingView{x, discoveryFindings(x.Findings), x.IssuerName()})
 }
 
 type discoveryManagedView struct {

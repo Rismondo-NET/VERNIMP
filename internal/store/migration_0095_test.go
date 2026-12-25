@@ -149,6 +149,9 @@ func checkPlatformUpgrade94(t *testing.T, interrupt bool) {
 		if table == "bindings" { // migration 0139
 			before.columns, added = append(before.columns, "replaced"), []any{""}
 		}
+		if table == "discovery_sightings" { // migration 0145
+			before.columns, added = append(before.columns, "serving"), []any{int64(0)}
+		}
 		switch table { // migration 0138
 		case "deployments":
 			before.columns, added = append(before.columns, "separated_from"), []any{""}

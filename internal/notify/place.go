@@ -64,6 +64,19 @@ func shortText(v string) string {
 	return v
 }
 
+// foundSummary is the sentence of an alert about a certificate found on the network.
+func foundSummary(ev map[string]any, name, otherwise string) string {
+	end, err := time.Parse(time.RFC3339, stringField(ev, "expires_at"))
+	checked, err2 := time.Parse(time.RFC3339, stringField(ev, "checked_at"))
+	places := shortText(stringField(ev, "places"))
+	if err != nil || err2 != nil || places == "" {
+		return otherwise
+	}
+	count, _ := ev["count"].(int)
+	others, _ := ev["others"].(int)
+	return cause.FoundSentence(name, date(end), ev["ended"] == true, date(checked), places, count, others)
+}
+
 // unmanagedSummary names what an alert about a certificate outside VERNIMP is
 // about. An alert reopened from a stored message keeps the general sentence.
 func unmanagedSummary(ev map[string]any, host, otherwise string) string {

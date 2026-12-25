@@ -131,7 +131,7 @@ type CertificateWarningChoice struct {
 	store.HostCertificateChoice
 	// Name is what people call the service or the certificate.
 	Name string
-	// Count is how many certificates on computers it covers now.
+	// Count is how many certificates on computers and on the network it covers now.
 	Count int
 }
 
@@ -149,6 +149,14 @@ func (s *Service) CertificateWarnings(ctx context.Context) ([]CertificateWarning
 	var entries []CertificateWarningChoice
 	for _, c := range choices {
 		entries = append(entries, CertificateWarningChoice{HostCertificateChoice: c, Name: WarningChoiceName(c)})
+	}
+	// A certificate counts once for a choice, wherever it was seen.
+	counted := map[[4]string]bool{}
+	count := func(e *CertificateWarningChoice, fingerprint string) {
+		if k := [4]string{e.HostID, e.Covers, e.Value, fingerprint}; !counted[k] {
+			counted[k] = true
+			e.Count++
+		}
 	}
 	for _, h := range hosts {
 		for _, u := range h.uses {
@@ -168,7 +176,7 @@ func (s *Service) CertificateWarnings(ctx context.Context) ([]CertificateWarning
 				if n < 0 {
 					continue
 				}
-				e.Count++
+				count(e, u.Fingerprint)
 				switch e.Covers {
 				case store.CoversService:
 					e.Name = places[n].Label
@@ -178,7 +186,40 @@ func (s *Service) CertificateWarnings(ctx context.Context) ([]CertificateWarning
 			}
 		}
 	}
-	return entries, nil
+	return entries, s.countFound(ctx, q, choices, entries, count)
+}
+
+// countFound adds what the scans found.
+func (s *Service) countFound(ctx context.Context, q store.Querier, choices []store.HostCertificateChoice, entries []CertificateWarningChoice, count func(*CertificateWarningChoice, string)) error {
+	if s.Discovery == nil || !slices.ContainsFunc(choices, coversNetwork) {
+		return nil
+	}
+	var fingerprints []string
+	issuer := false
+	for _, c := range choices {
+		if coversNetwork(c) {
+			fingerprints, issuer = append(fingerprints, c.Value), issuer || c.Covers == store.CoversIssuer
+		}
+	}
+	found, err := s.Discovery.Unheld(ctx, issuer, fingerprints)
+	if err != nil {
+		return err
+	}
+	covered, err := foundElsewhere(ctx, q, choices, found)
+	if err != nil {
+		return err
+	}
+	for _, f := range found {
+		for i := range entries {
+			if e := &entries[i]; slices.Contains(covered[f.Fingerprint], e.HostCertificateChoice) {
+				count(e, f.Fingerprint)
+				if e.Covers == store.CoversCertificate {
+					e.Name = plainName(f.Name)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // WarningChoiceName is what a choice covers as far as the choice itself says it.
@@ -353,7 +394,7 @@ func (s *Service) HostCertificateStates(ctx context.Context, hostID string) ([]H
 }
 
 // SetCertificateWarnings stops the warnings that a choice covers, or starts
-// them again. The alerts follow in the same step.
+// them again. The alerts follow at once.
 func (a Acting) SetCertificateWarnings(ctx context.Context, c store.HostCertificateChoice, elsewhere bool) error {
 	if err := a.allowWork(ctx, authz.Manage); err != nil {
 		return err
@@ -367,9 +408,13 @@ func (a Acting) SetCertificateWarnings(ctx context.Context, c store.HostCertific
 		if c.HostID == "" || c.Value != "" {
 			return invalid("name the computer, and no value")
 		}
-	case store.CoversService, store.CoversIssuer:
+	case store.CoversService:
 		if c.Value == "" || !leafnames.ValidLabel(c.Value) {
-			return invalid("name the service or the issuer as the inspection does")
+			return invalid("name the service as the inspection does")
+		}
+	case store.CoversIssuer:
+		if !leafnames.ValidIssuer(c.Value) {
+			return invalid("name the issuer as its certificate does")
 		}
 	default:
 		return invalid("covers is certificate, computer, service or issuer")
@@ -380,7 +425,7 @@ func (a Acting) SetCertificateWarnings(ctx context.Context, c store.HostCertific
 		return err
 	}
 	c.Actor, c.Created = a.who.ID, now
-	return a.s.DB.Tx(ctx, func(tx *sql.Tx) error {
+	err = a.s.DB.Tx(ctx, func(tx *sql.Tx) error {
 		// The record is about the computer, or about the settings of all of them.
 		event := audit.Event{Actor: a.who.ID, Action: "worker.certificate_warnings_changed", ObjectType: "policy", ObjectID: "certificate_warnings",
 			Detail: map[string]any{"handled_elsewhere": elsewhere, "covers": c.Covers}}
@@ -410,6 +455,15 @@ func (a Acting) SetCertificateWarnings(ctx context.Context, c store.HostCertific
 		}
 		return a.s.unmanagedExpiry(ctx, tx, policy, now)
 	})
+	if err != nil {
+		return err
+	}
+	// The choice is saved. If the alerts of the network can't follow now, the
+	// next look at them does it, at most foundEvery later.
+	if err := a.s.foundExpiry(ctx, policy, now); err != nil && a.s.Log != nil {
+		a.s.Log.Error("the alerts about found certificates do not follow a choice yet", "error", err)
+	}
+	return nil
 }
 
 // plainName is the name of a certificate if a person can use it. Devices and

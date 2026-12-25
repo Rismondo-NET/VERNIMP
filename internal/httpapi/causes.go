@@ -290,6 +290,8 @@ func (s *Server) alertCause(ctx context.Context, delivery *alertDelivery, a stor
 		}
 	case cause.UnmanagedExpiring:
 		return s.unmanagedCause(ctx, a, rest), "warning", title
+	case cause.FoundExpiring:
+		return &causeView{Code: kind, Summary: a.Message, Severity: "warning", Evidence: map[string]any{"fingerprint": a.ObjectID}}, "warning", title
 	case "live_expiring":
 		return &causeView{Code: kind, Summary: a.Message, Severity: "warning", Evidence: map[string]any{"bindingId": rest}}, "warning", title
 	case "live_stale", "delivery_window_expiry", "delivery_window_invalid":
