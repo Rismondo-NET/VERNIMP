@@ -467,14 +467,26 @@ const estValues = { name: 'Switches', protocol: 'est', caId: 'ca_1', dns: ['*.ex
 
 test('the form offers EST only with a listener and says how to get one', () => {
   const { V, forms } = load();
-  const form = (estAvailable) => {
-    V.views['settings-scep-new'].bind({ addEventListener() {} }, { caProfiles, estAvailable }, {}, { host: {}, onSaved: async () => {}, onCancel() {} });
+  const form = (estAvailable, serverAddressSet = true) => {
+    V.views['settings-scep-new'].bind({ addEventListener() {} }, { caProfiles, estAvailable, serverAddressSet }, {}, { host: {}, onSaved: async () => {}, onCancel() {} });
     return forms.at(-1);
   };
   const names = (fields) => fields.map((f) => f.name);
-  const without = form(false).fields({});
-  assert.ok(!names(without).includes('protocol'));
-  assert.match(without.find((f) => f.name === 'protocolInfo').hint, /Settings → Server settings → Listeners/);
+  const protocol = (...state) => form(...state).fields({}).find((f) => f.name === 'protocol');
+  const hint = (...state) => String(protocol(...state).hint.text).replace(/\s+/g, ' ').trim();
+  const LISTENER = '<a href="#settings/server/listeners?setting=est_listen">Settings → Server settings → Listeners → EST</a>.';
+  const ADDRESS = '<a href="#settings/server/console?setting=public_url">Settings → Server settings → Console access → Server address</a>.';
+  const ALWAYS = 'The device must support the protocol. The choice cannot be changed later.';
+  for (const state of [[false, true], [false, false]]) {
+    assert.deepEqual([...protocol(...state).options].map((o) => [o.value, o.disabled]), [['scep', false], ['est', true]], 'EST is shown and cannot be chosen');
+    assert.equal(protocol(...state).value, 'scep');
+  }
+  assert.equal(hint(false, true), `EST is not available because its listener has no address. Set it under ${LISTENER} ${ALWAYS}`);
+  assert.equal(hint(false, false), `The server address is not set. SCEP and EST profiles both need it. Set it under ${ADDRESS} EST also needs an address for its listener. Set it under ${LISTENER} ${ALWAYS}`);
+  assert.deepEqual([...protocol(true).options].map((o) => o.disabled), [false, false]);
+  assert.equal(hint(true), ALWAYS);
+  // An answer without the field says nothing about the server address, so neither does the form.
+  assert.equal(hint(true, null), ALWAYS);
   const spec = form(true);
   assert.ok(spec.redrawOn.includes('protocol'));
   assert.deepEqual([...spec.fields({}).find((f) => f.name === 'protocol').options].map((o) => o.value), ['scep', 'est']);
@@ -539,7 +551,7 @@ test('without the listener an EST profile says what is missing', () => {
   const { V } = load();
   const out = page(V, { profile: { ...estProfile, status: 'listener_needed', url: undefined } });
   assert.match(out, /Needs the EST listener/);
-  assert.match(out, /Turn on the EST listener[^]*href="#settings\/server\/listeners\?setting=est_listen"/);
+  assert.match(out, /It needs the address of the EST listener and the server address\.[^]*href="#settings\/server\/listeners\?setting=est_listen"/);
   assert.doesNotMatch(out, /EST URL|undefined/);
 });
 

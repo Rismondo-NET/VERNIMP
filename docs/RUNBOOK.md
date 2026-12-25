@@ -956,7 +956,7 @@ The listener holds up to 256 open connections, 16 from one public address and 12
 
 ### Create a profile and an enrollment secret
 
-1. Open **Settings → SCEP and EST** and choose **New profile**, then **EST**. The protocol cannot be changed later. The other fields are described under [Create a profile](#create-a-profile).
+1. Open **Settings → SCEP and EST** and choose **New profile**, then **EST**. Without the server address or the address of the listener, **EST** cannot be chosen. The form names what is missing and links a platform administrator to the setting. The protocol cannot be changed later. The other fields are described under [Create a profile](#create-a-profile).
 2. For production, choose **Approve enrollment…** on the profile page. Without an active grant the profile refuses every enrollment and renewal.
 3. Under **Enrollment secrets**, choose **Create secret…**. A secret for one device names that device. A secret for up to 1000 devices can leave the names empty and then works for every name of the profile. It is valid for one hour to 30 days.
 4. Copy the secret when it is shown. VERNIMP stores only a digest of it. **Revoke…** stops further devices from using it. Certificates already issued stay valid and can be renewed.

@@ -61,8 +61,8 @@ test('from "Install an agent…" to the review of the first certificate', async 
         await page.scheme(scheme);
         await page.size(width, 844);
         for (const [what, audit] of [['contrast', CONTRAST], ['overflow', OVERFLOW]]) {
-          const found = await page.eval(audit);
-          if (found?.length) problems.push(`${name} ${scheme} ${width} ${what}: ${js(found).slice(0, 400)}`);
+          const result = await page.eval(audit), found = result.bad ?? result.over;
+          if (found.length) problems.push(`${name} ${scheme} ${width} ${what}: ${js(found).slice(0, 400)}`);
         }
         if (shots) await page.shot(`${name}-${width}-${scheme}`, { viewport: dialog });
       }

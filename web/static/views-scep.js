@@ -66,12 +66,16 @@
   const intuneField = (p, name, label, hint) => ({ name, label, hint, required: true, requiredText: `Enter the ${label}.`, mono: true, value: p?.intune?.[name], showWhen: (v) => existingApp(p, v),
     validate: (value) => UUID.test(value.trim()) ? '' : 'Enter the ID as shown in Entra ID, for example 00000000-0000-4000-8000-000000000001.' });
 
-  // The protocol of a new profile. Without a listener the server refuses EST, so the form says how to get it.
-  const protocolField = (estAvailable, protocol) => estAvailable ? { name: 'protocol', label: 'Protocol', type: 'radio', required: true, value: protocol,
+  // Without the server address no profile can be created, and without its listener no EST profile. The form says which one
+  // is missing before somebody fills it in, and leads there. An open listener does not mean that devices reach it.
+  const missing = (says, key, group, path) => html`${says} ${V.ui.settingOpen('server') ? html`Set it under <a href="#settings/server/${group}?setting=${key}">${path}</a>.`
+    : `Ask a platform administrator to set it under ${path}.`} `;
+  const protocolField = ({ estAvailable, serverAddressSet }) => ({ name: 'protocol', label: 'Protocol', type: 'radio', required: true, value: 'scep',
     options: [['scep', 'SCEP', 'For printers, Microsoft Intune and older network devices.'], ['est', 'EST', 'For network and IoT devices that support it. Runs over HTTPS and also allows ECDSA keys.']]
-      .map(([value, label, hint]) => ({ value, label: html`${label}<small>${hint}</small>` })), hint: 'The device must support the protocol. The choice cannot be changed later.' }
-    : { name: 'protocolInfo', label: 'Protocol', type: 'display', value: 'SCEP', flag: false,
-      hint: `EST needs its own listener. ${V.ui.settingOpen('server') ? 'Turn it on under Settings → Server settings → Listeners.' : 'Ask a platform administrator to turn it on.'}` };
+      .map(([value, label, hint]) => ({ value, disabled: value === 'est' && !estAvailable, label: html`${label}<small>${hint}</small>` })),
+    hint: html`${serverAddressSet === false && missing('The server address is not set. SCEP and EST profiles both need it.', 'public_url', 'console', 'Settings → Server settings → Console access → Server address')}
+      ${!estAvailable && missing(serverAddressSet === false ? 'EST also needs an address for its listener.' : 'EST is not available because its listener has no address.', 'est_listen', 'listeners', 'Settings → Server settings → Listeners → EST')}
+      The device must support the protocol. The choice cannot be changed later.` });
 
   // The template decides what a certificate contains, so choosing one fills in what the profile has to allow.
   const fillFromTemplate = (form) => (_authority, template) => {
@@ -193,7 +197,7 @@
       showWhen: (v) => (v.extendedKeyUsages || p?.extendedKeyUsages || []).includes('client_auth'),
       value: 'The device chooses the name in the request, and Windows may accept the certificate as the sign-in of the account with that name. Keep the allowed names narrow. VERNIMP refuses requests with the SID extension. To sign in to Active Directory, the account therefore needs a certificate mapping of its own (KB5014754).' });
 
-  function profileFields(p, { caProfiles, dnsProfiles = [], estAvailable, registrations = {}, returned }, values = {}) {
+  function profileFields(p, { caProfiles, dnsProfiles = [], estAvailable, serverAddressSet, registrations = {}, returned }, values = {}) {
     const ca = caProfiles.find((c) => c.id === (p ? p.caId : values.caId));
     const publicCA = isPublic(ca);
     const adcs = isADCS(ca);
@@ -203,7 +207,7 @@
     const anyName = (_, all) => NAMES.some(([key]) => all[key]?.length) ? '' : 'Allow at least one kind of name.';
     return [
       { name: 'name', label: 'Profile name', section: 'Profile', required: true, maxLength: 120, value: p?.name },
-      !p && protocolField(estAvailable, 'scep'),
+      !p && protocolField({ estAvailable, serverAddressSet }),
       p ? { name: 'caId', label: 'Issuing CA', type: 'display', value: caProfiles.find((ca) => ca.id === p.caId)?.name || p.caId }
         : { name: 'caId', label: 'Issuing CA', type: 'select', required: true, options: issuingChoices(caProfiles, dnsProfiles),
           hint: publicCA ? 'VERNIMP orders the certificate from this CA with the key of the device. The CA cannot be changed later.'
@@ -303,7 +307,7 @@
     title: 'New SCEP or EST profile',
     description: 'Choose who can enroll, the names a device may request and the certificate it receives.',
     wide: true,
-    load: () => Promise.all([load('caProfiles'), load('dnsProfiles'), load('scepProfiles')]).then(async ([{ caProfiles }, { dnsProfiles }, { estAvailable }]) => ({ caProfiles, dnsProfiles, estAvailable, registrations: await registrationsOf(caProfiles) })),
+    load: () => Promise.all([load('caProfiles'), load('dnsProfiles'), load('scepProfiles')]).then(async ([{ caProfiles }, { dnsProfiles }, { estAvailable, serverAddressSet }]) => ({ caProfiles, dnsProfiles, estAvailable, serverAddressSet, registrations: await registrationsOf(caProfiles) })),
     destination: (profile) => profileHref(profile.id),
     unavailable: ({ caProfiles, dnsProfiles }) => !issuingChoices(caProfiles, dnsProfiles).length && html`<p>Create and activate a VERNIMP issuing CA first, add Microsoft AD CS, or add an ACME CA and a DNS provider.</p>
       <p>${linkButton('Certificate authorities', '#settings/ca')}</p>`,
@@ -406,7 +410,8 @@
     if (p.status === 'connect_needed') return notice(`This profile is not connected to Intune yet, so devices cannot enroll. ${admin ? 'Run the script below.' : 'An administrator connects it on this page.'}`);
     if (p.status === 'credential_needed') return notice('The certificate for the app registration has expired or is missing. VERNIMP cannot ask Intune, and devices receive no certificates.',
       button('Create certificate…', { action: 'replace-scep-intune-certificate', tone: 'primary' }));
-    if (p.status === 'listener_needed') return notice(`This server does not accept EST connections, so devices cannot enroll or renew. ${V.ui.settingOpen('server') ? 'Turn on the EST listener.' : 'Ask a platform administrator to turn on the EST listener.'}`, linkButton('Open Server settings', '#settings/server/listeners?setting=est_listen'));
+    if (p.status === 'listener_needed') return notice(`This profile has no EST address for devices. It needs the address of the EST listener and the server address. ${V.ui.settingOpen('server') ? 'Check both in the server settings.' : 'Ask a platform administrator to check both.'}`,
+      V.ui.settingOpen('server') && linkButton('Open Server settings', '#settings/server/listeners?setting=est_listen'));
     if (p.status === 'agent_update_needed') return notice('No Windows agent that may take the requests is new enough for SCEP and EST. Requests of devices wait until one is updated.', linkButton('Open Agents', '#agents'));
     if (p.status === 'unavailable') return notice('The registration certificate of this profile has expired or is missing. VERNIMP renews it while the issuing CA is active.',
       linkButton('Open issuing CA', caHref(ca, p.caId)));
@@ -425,7 +430,7 @@
   }
 
   function connection(p, ca) {
-    if (!p.url && isEST(p)) return panel('Connection', html`<p>The enrollment address appears here when the server accepts EST connections.</p>`);
+    if (!p.url && isEST(p)) return panel('Connection', html`<p>The enrollment address appears here when both addresses are set.</p>`);
     if (!p.url) return panel('Connection', html`<p>${may('manage') && V.ui.settingOpen('address') ? html`Set the <a href="#settings/address">server address</a>` : `Ask ${V.ui.inTenant() ? 'the server administrator' : 'an administrator'} to set the server address`} to get the enrollment address of this profile.</p>`);
     return panel('Connection', html`<dl class="facts">
         <div><dt>${protocolName(p)} URL</dt><dd><code class="break">${p.url}</code> ${copyButton(protocolName(p) + ' URL', p.url)}</dd></div>

@@ -1154,10 +1154,11 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [profiles, estAvailable]
+                required: [profiles, estAvailable, serverAddressSet]
                 properties:
                   profiles: {type: array, items: {$ref: '#/components/schemas/SCEPProfile'}}
-                  estAvailable: {type: boolean, description: Whether est_listen is set. Without it no EST profile can be created.}
+                  estAvailable: {type: boolean, description: 'Whether est_listen and the server address are set. Without them no EST profile can be created. It does not say that the listener is open or that devices reach it.'}
+                  serverAddressSet: {type: boolean, description: Whether the server address (public_url) is set. Without it no profile can be created.}
         default: {$ref: '#/components/responses/Error'}
     post:
       summary: Create a SCEP or EST profile
