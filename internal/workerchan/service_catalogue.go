@@ -57,8 +57,9 @@ type ServiceUseSeen struct {
 	// can look the same. An agent that was not asked for it says nothing, and then
 	// the policy cannot be chosen.
 	Policy string `json:"policy,omitempty"`
-	// Connector is the ID that Exchange gave a receive connector. It stays when the
-	// name or the role changes, and no other connector ever has it.
+	// Connector is the ID that Exchange gave a connector. It stays when the name or
+	// the role changes, and no other connector ever has it. A receive connector
+	// always has it here, a send connector may.
 	Connector string `json:"connector,omitempty"`
 	// Manual says why the agent cannot change the certificate of the policy: form
 	// (not one certificate for Protected EAP) or name (one that cannot be sent).
@@ -85,10 +86,11 @@ func mailPort(place string) string {
 // connectorPort is what a place of a receive connector is: this connector and this
 // port, whatever name and role it has. It is empty for every other place.
 func (u ServiceUseSeen) connectorPort() string {
-	if u.Connector == "" {
+	port := mailPort(u.Place)
+	if u.Connector == "" || port == "" {
 		return ""
 	}
-	return u.Connector + ":" + mailPort(u.Place)
+	return u.Connector + ":" + port
 }
 
 // PolicyPlace is a place of Network Policy Server or Exchange with the exact name
@@ -157,7 +159,8 @@ func (d *Discovery) validServices(offered bool) bool {
 				(u.Note != "" && u.Fingerprint != "") ||
 				(u.Names != "" && (s.Service != exchange || u.Fingerprint != "" || len([]rune(u.Names)) > maxNames || strings.ContainsFunc(u.Names, unicode.IsControl))) ||
 				!slices.Contains([]string{"", manualForm, manualName}, u.Manual) || (s.Service != NPSBinding && s.Service != exchange && (u.Policy != "" || u.Manual != "")) ||
-				(s.Service == exchange && mailPort(u.Place) != "") != (u.Connector != "") || (u.Connector != "" && !connectorID.MatchString(u.Connector)) {
+				(s.Service == exchange && mailPort(u.Place) != "" && u.Connector == "") ||
+				(u.Connector != "" && (s.Service != exchange || !mailConnector.MatchString(u.Place) || !connectorID.MatchString(u.Connector))) {
 				return false
 			}
 			if u.Policy != "" && !policyName(u.Policy) {

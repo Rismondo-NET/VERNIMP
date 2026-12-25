@@ -864,7 +864,7 @@ function Start-WorkerExchangeHost([int] $Parent, [string] $Load = 'Add-PSSnapin'
             pop = & $mail @(& $run 'Get-PopSettings' @{ Server = $server })
             receive = @(& $run 'Get-ReceiveConnector' @{ Server = $server } | Where-Object { $_.Enabled } | ForEach-Object { & $connector $_ })
             send = @(& $run 'Get-SendConnector' @{} | Where-Object { [string]$_.TlsCertificateName -and @($_.SourceTransportServers | ForEach-Object { [string]$_.Name }) -contains $server } |
-                ForEach-Object { @{ label = [string]$_.Name; name = [string]$_.TlsCertificateName } }) }
+                ForEach-Object { @{ id = ([Guid][string]$_.Guid).ToString(); label = [string]$_.Name; name = [string]$_.TlsCertificateName } }) }
         [Console]::Out.WriteLine('VERNIMP ' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $value -Compress -Depth 6)))); [Console]::Out.Flush()
     } catch { }
     # The watch above would keep the process open.

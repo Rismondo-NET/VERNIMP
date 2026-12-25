@@ -352,7 +352,7 @@ function Add-WorkerServiceUse($Scan, [string] $Place, $Certificate = $null, [str
         # Only for a server that asked for it (service-policy-names, service-exchange).
         if (Test-WorkerPolicyName $Policy.name) { $row.policy = $Policy.name }
         if ($Policy['manual']) { $row.manual = $Policy.manual }
-        # Stays when the name or the role of a receive connector changes.
+        # Stays when the name or the role of a connector changes.
         if ($Policy['connector']) { $row.connector = $Policy.connector }
     }
     $Scan.rows.Add($row)
