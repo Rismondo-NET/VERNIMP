@@ -108,6 +108,8 @@ func ServiceName(kind string, params map[string]string) string {
 		return "The IIS Management Service"
 	case NPSBinding:
 		return "Network policy " + params[NPSPolicyParam]
+	case ExchangeBinding:
+		return "Mail services of Exchange"
 	}
 	return ""
 }

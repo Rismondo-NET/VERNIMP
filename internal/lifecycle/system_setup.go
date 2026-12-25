@@ -212,8 +212,44 @@ func (s *Service) readReplaced(ctx context.Context, setup *store.SystemSetup) (i
 		if p.Replaced, p.KeepsKey, err = s.Deployer.Replaced(ctx, setup.ConnectionProfileID, setup.Plan.CertificateID, adapters.Binding{Kind: p.Kind, Params: p.Params}); err != nil {
 			return i, unreadPlace(err)
 		}
+		if p.Before, err = s.setupBefore(ctx, *setup, *p); err != nil {
+			return i, err
+		}
 	}
 	return -1, nil
+}
+
+// setupBefore is what an enrolled server reported about the certificate that an
+// option of the place names.
+func (s *Service) setupBefore(ctx context.Context, setup store.SystemSetup, p store.SetupPlace) (*store.SetupBefore, error) {
+	conn, err := store.GetConnectionProfile(ctx, s.DB.SQL(), setup.ConnectionProfileID)
+	if err != nil {
+		return nil, err
+	}
+	kind, err := s.setupKind(conn.Adapter, p.Kind, p.Params)
+	if err != nil {
+		return nil, err
+	}
+	for _, o := range kind.Options {
+		if !o.Certificate || p.Params[o.Name] == "" {
+			continue
+		}
+		host, err := s.setupHost(ctx, conn.ID)
+		if err != nil || host.ID == "" {
+			return nil, err
+		}
+		before, err := workerchan.ReplacedInUse(ctx, s.DB.SQL(), host.ID, p.Kind, p.Params[o.Name])
+		switch {
+		case errors.Is(err, workerchan.ErrNoPlan):
+			return nil, refusal(conflictf, causes.SetupServicesUnread, map[string]any{"computer": host.Label()})
+		case errors.Is(err, workerchan.ErrNotUsed) && p.BindingID != "":
+			return nil, nil // VERNIMP replaced it already
+		case errors.Is(err, workerchan.ErrNotUsed):
+			return nil, refusal(conflictf, causes.SetupCertificateUnused, map[string]any{"computer": host.Label()})
+		}
+		return before, err
+	}
+	return nil, nil
 }
 
 func (s *Service) auditSetup(ctx context.Context, tx *sql.Tx, actor string, setup store.SystemSetup, what string) error {
@@ -270,7 +306,7 @@ func (a Acting) checkSetupPlan(ctx context.Context, setup *store.SystemSetup) er
 	for i := range p.Places {
 		place := &p.Places[i]
 		// ConsumerID stays as a wish: which consumer of the connection takes the place.
-		place.BindingID, place.Replaced, place.KeepsKey = "", nil, ""
+		place.BindingID, place.Replaced, place.KeepsKey, place.Before = "", nil, "", nil
 		if place.Params == nil {
 			place.Params = map[string]string{}
 		}

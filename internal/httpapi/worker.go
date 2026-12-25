@@ -954,10 +954,11 @@ func leaseAnswer(v workerchan.Lease) workerLeaseAnswer {
 		Password         string            `json:"password,omitempty"`
 		Token            string            `json:"artifact_token,omitempty"`
 		Unbind           *string           `json:"fingerprint,omitempty"`
+		Replaces         *string           `json:"replaces,omitempty"`
 		BindingPasswords map[string]string `json:"binding_passwords,omitempty"`
 	}
 	body := workerLeaseAnswer{ID: v.ID, Lease: v.Lease, Seconds: v.Seconds}
-	o := op{Operation: v.Operation, Password: string(v.Password.Reveal()), Token: string(v.ArtifactToken.Reveal())}
+	o := op{Operation: v.Operation, Password: string(v.Password.Reveal()), Token: string(v.ArtifactToken.Reveal()), Replaces: v.Replaces}
 	if len(v.BindingPasswords) != 0 {
 		o.BindingPasswords = make(map[string]string, len(v.BindingPasswords))
 		for id, password := range v.BindingPasswords {

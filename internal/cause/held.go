@@ -58,5 +58,8 @@ func HeldServices() []string {
 		"binding_service_blocked", "binding_service_unfinished", "binding_federation_unavailable",
 		"binding_adfs_farm_unreadable", FederationNodeNotReady, "binding_adfs_node_differs", "binding_adfs_record_missing",
 		FederationNodeRestricted, FederationNodeShortName,
+		"binding_exchange_shell", "binding_exchange_not_used", "binding_exchange_untrusted", "binding_exchange_loses", "binding_exchange_moves",
+		"binding_exchange_unclear", "binding_exchange_named", "binding_exchange_internal", "binding_exchange_unexpected", "binding_exchange_no_answer", "binding_exchange_not_back",
+		"binding_exchange_unreadable", "binding_exchange_record_missing",
 	}
 }

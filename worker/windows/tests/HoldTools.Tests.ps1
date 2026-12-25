@@ -52,10 +52,10 @@ function Get-WorkerAgentVersion { 'fixture' }
         foreach ($name in @($service -clike '*.ps1' -cnotmatch '\A(Status-Worker|Clear-WorkerHold|Uninstall-Worker)\.ps1')) {
             $text = [IO.File]::ReadAllText("$Code/$name")
             foreach ($gone in @('Get-WorkerScriptCommand', 'Get-WorkerLostRecords', 'Remove-WorkerNpsFiles', 'Get-WorkerNpsParent')) { $text = $text.Replace($gone, "$gone`Then") }
-            $text = [regex]::Replace($text, "\r?\n    @\{ Kind = 'nps'; Since[^}]+\}\)", ')')
+            $text = [regex]::Replace($text, "\r?\n    @\{ Kind = 'nps'; Since[^}]+\}(\r?\n    @\{ Kind = 'exchange'; Since[^}]+\})?\)", ')')
             [IO.File]::WriteAllText("$Code/$name", $text)
         }
-        [IO.File]::ReadAllText("$Code/State.ps1").Contains("Kind = 'nps'") | Should -BeFalse
+        [IO.File]::ReadAllText("$Code/State.ps1") -cmatch "Kind = '(nps|exchange)'" | Should -BeFalse
     }
     function Get-Open([string] $State) { return @(Get-WorkerServiceIntents (Open-WorkerJournal $State) -Kind service).Count }
     function Invoke-Script([string] $Path, [string[]] $Options = @()) {

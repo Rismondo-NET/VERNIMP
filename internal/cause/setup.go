@@ -20,6 +20,11 @@ const (
 	SetupWaits            = "setup_waits"
 	SetupIssuerUnsuitable = "setup_issuer_unsuitable"
 	SetupKeyDiffers       = "setup_key_differs"
+	// SetupServicesUnread: the last inspection does not say everything that a
+	// delivery to Exchange can change. SetupCertificateUnused: nothing uses the
+	// certificate that was chosen for replacement.
+	SetupServicesUnread    = "setup_services_unread"
+	SetupCertificateUnused = "setup_certificate_unused"
 )
 
 func init() {
@@ -36,6 +41,13 @@ func init() {
 		SetupDeliveryPaused:     "Delivery is paused.",
 		SetupDeliveryNotStarted: "The certificate is ready, but its delivery has not started.",
 		SetupNotSeen:            "The certificate is installed, but VERNIMP has not seen it at the address.",
+	})
+	registerSentence(SetupServicesUnread, func(c Cause, _ bool) string {
+		return "The last inspection of " + text(c.Evidence, "computer") + " does not list every connector of Exchange that this can change. Check that its agent has version 1.1.48 or later and that the Exchange Management Shell opens there. Then inspect the computer again. " +
+			"VERNIMP can change Exchange servers with up to 60 connector ports and send connectors."
+	})
+	registerSentence(SetupCertificateUnused, func(c Cause, _ bool) string {
+		return "By the settings of Exchange on " + text(c.Evidence, "computer") + ", no mail service uses this certificate any more. Inspect the computer, then choose the certificate that is in use now."
 	})
 	registerSentence(SetupWaits, func(c Cause, _ bool) string {
 		name := func(key, other string) string {

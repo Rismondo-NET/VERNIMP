@@ -8,7 +8,7 @@ import vm from 'node:vm';
 const read = (path) => readFileSync(new URL(`../../../${path}`, import.meta.url), 'utf8');
 const V = { secure: { href: (id, { place }) => `#secure/system/${id}?place=${place}` }, views: {}, current: {}, app: { session: { user: { role: 'admin' } } }, actions: { register() {} }, api: { isSample: () => false } };
 const ctx = vm.createContext({ window: { Vernimp: V }, URL, URLSearchParams, Intl });
-for (const script of ['ui', 'forms', 'model', 'pieces', 'causes', 'host-issuers', 'views-hosts']) vm.runInContext(read(`web/static/${script}.js`), ctx);
+for (const script of ['ui', 'forms', 'model', 'pieces', 'causes', 'host-issuers', 'secure-model', 'views-hosts']) vm.runInContext(read(`web/static/${script}.js`), ctx);
 V.ui.clock.now = () => Date.parse('2027-01-01T00:00:00Z');
 
 const sql = 'ab'.repeat(32);
@@ -108,9 +108,17 @@ test('the computer page names each mail connector, and the website of Exchange o
   assert.equal(page.match(/Default Web Site/g).length, 1);
   assert.match(row('Default Web Site'), /Default Web Site \*:443<\/span><small>Website of Exchange<\/small>[^]*Manage with VERNIMP/, 'the website is a place of IIS');
   assert.match(row('Exchange Back End'), /Normally it keeps its own certificate/);
-  for (const place of ['SMTP, connector Büro $1, port 25', 'SMTP between servers, connector Default, port 2525', 'POP</span>', 'Send connector: Büro', 'Exchange SMTP send Old']) {
-    assert.match(row(place), /VERNIMP only shows this\. Change it in Exchange\./, place);
-    assert.doesNotMatch(row(place), /<a |Manage with VERNIMP/, place);
+  for (const place of ['SMTP, connector Büro $1, port 25', 'SMTP between servers, connector Default, port 2525']) {
+    assert.match(row(place), /Update the Windows agent to 1\.1\.48 or later/, place);
+    assert.doesNotMatch(row(place), /Manage with VERNIMP/, place);
+  }
+  for (const place of ['POP</span>', 'Send connector: Büro', 'Exchange SMTP send Old']) assert.doesNotMatch(row(place), /<a |Manage with VERNIMP/, place);
+  // The link says which of the certificates is meant.
+  const ready = V.hostInventory.usageReport(discovery, { ...host, connection_profile_id: 'p', windows_payload_version: '1.1.48', observations: { inventory } }).text.split('<tr role="row">');
+  for (const [place, fingerprint] of [['SMTP, connector Büro $1, port 25', mail], ['SMTP between servers, connector Default, port 2525', own]]) {
+    const at = ready.find((r) => r.includes(place));
+    assert.match(at, /Renews when the mail services of this server are a place in VERNIMP\./, place);
+    assert.ok(decodeURIComponent(at.replace(/&amp;/g, '&')).includes('place=exchange?option.replaces=' + fingerprint), at);
   }
   assert.match(row('SMTP, connector Client, port 587'), /The agent could not read a certificate\./);
   assert.match(row('SMTP, connector Scanner, port 25'), /names no certificate, and the agent cannot ask its port/);
@@ -124,7 +132,7 @@ test('the computer page names each mail connector, and the website of Exchange o
   assert.equal(website.match(/Read · no references/g).length, 1, 'the website is a reference of Exchange, although it stands under IIS');
   // The list of certificates and the services that the agent may change.
   const whole = V.views.host.render({ host: { ...host, observations: { bindings: [], inventory } }, services: [], alerts: [], connectionProfiles: [], consumers: [] }).text;
-  assert.match(whole, /Exchange · SMTP, connector Büro \$1, port 25/);
+  assert.match(whole, /SMTP, connector Büro \$1, port 25/);
   assert.doesNotMatch(whole, /value="exchange"|Exchange · IIS Default/);
 });
 
@@ -147,7 +155,11 @@ test('a restart is chosen separately and says what it does', () => {
   assert.match(farm, /Only this selection can allow AD FS, Report server/);
   assert.match(farm, /Windows agent 1\.1\.46 or later is needed for: Network Policy Server\./);
   const radius = page('1.1.46', 'managed:adfs');
-  assert.doesNotMatch(radius, /or later is needed for/);
+  assert.match(radius, /Windows agent 1\.1\.48 or later is needed for: Exchange\./);
+  assert.doesNotMatch(radius, /value="exchange"/);
+  const mail = page('1.1.48', 'managed:adfs');
+  assert.doesNotMatch(mail, /or later is needed for/);
+  assert.match(mail, /value="exchange"\s*\/><span>Exchange<small>[^<]*hide the old one\. It does not change the settings of Exchange\./);
   assert.match(radius, /value="nps"\s*\/><span>Network Policy Server<small>[^<]*shared secrets of the RADIUS clients[^<]*only SYSTEM can read it/);
   assert.doesNotMatch(radius, /nps_restart/, 'the agent never restarts this service');
 });

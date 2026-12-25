@@ -306,7 +306,7 @@ function Read-WorkerLdapsPreflight([string] $Fqdn, [string] $Target, $Journal, [
         if ($null -eq $certs) { $result.machine = [ordered]@{ state = 'unavailable'; count = 0 } }
         else {
             $candidates = @(foreach ($cert in $certs) {
-                if (!(Test-WorkerLdapsQuickCandidate $cert $Utc)) { continue }
+                if ($cert.Archived -or !(Test-WorkerLdapsQuickCandidate $cert $Utc)) { continue }
                 & $MayRead
                 $facts = Get-WorkerLdapsLeafFacts $cert $Fqdn $Utc $Journal
                 if (Test-WorkerLdapsCandidate $facts) { $facts }

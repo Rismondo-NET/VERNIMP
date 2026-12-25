@@ -398,6 +398,7 @@ The **Tested** column says how each entry was tested. *Stand-in* means automated
 | AD FS | `Get-AdfsSslCertificate`, `Get-AdfsCertificate` | `Set-AdfsSslCertificate` or `Set-AdfsAlternateTlsClientBinding` on the primary server, for every server of the farm, without a restart. The service communications certificate follows if it is the same one. Needs agent 1.1.43 or later. Tested with stand-ins only. | Bindings of every server read back and compared. The previous certificate is restored. |
 | Web Application Proxy | HTTP.sys registrations of the proxy | `Set-WebApplicationProxySslCertificate` on this proxy, without a restart. Published applications keep their own selection. Needs agent 1.1.41 or later. Tested with stand-ins only. | Bindings read back, previous certificate restored |
 | Network Policy Server | EAP settings of each policy in `ias.xml`. Shared secrets in the same file are not kept or reported. Microsoft does not document the file. | One place for each network policy with Protected EAP (PEAP). The configuration is exported, changed in 20 bytes and imported, without a restart. Needs agent 1.1.46 or later. Delivery, renewal and roll back were tried on Windows Server 2025. | Configuration read back and compared after 20 seconds, then the service checked. If it does not run, the delivery says so and nothing is undone. No check of a sign-in. |
+| Exchange Server 2019 and Subscription Edition: receive and send connectors (SMTP), IMAP and POP | The agent reads the connectors and asks the mail ports on the server itself. Needs agent 1.1.46 or later. See [Exchange Server](#exchange-server). | One place for all mail services with the same certificate. The new certificate comes in sight and the old one goes out of sight, without a restart. The settings of Exchange stay as they are. Needs agent 1.1.48 or later. | Every mail port that the agent can ask shows the new certificate, otherwise the previous state is restored |
 | Windows Certificate Store | Personal store | Import only. No service is switched. | Read back. There is no rollback. |
 
 **Services VERNIMP only reports.** For most of them, add a **Windows Certificate Store** binding to renew and install the certificate, then select it in the service yourself.
@@ -408,7 +409,6 @@ The **Tested** column says how each entry was tested. *Stand-in* means automated
 | IIS FTP | FTP SSL settings of each site with an FTP binding | The live check has no FTPS probe. Needs an FTP site and an explicit-TLS check. | Stand-in |
 | IIS central certificate store | Registry, only whether it is on | The certificates are files on a share with its own account | Stand-in |
 | AD FS token signing and token decryption | `Get-AdfsCertificate` | AD FS renews them itself unless somebody turned that off. A change also changes what every partner trusts. | Stand-in |
-| Exchange Server 2019 and Subscription Edition: receive and send connectors (SMTP), IMAP and POP | The agent reads the connectors and asks the mail ports on the server itself. Needs agent 1.1.46 or later. See [Exchange Server](#exchange-server). | Several mail services choose from the same certificates, so a change at one can reach another. | Subscription Edition (2019 not tested) |
 | Exchange: authentication (OAuth) and federation certificates, Edge servers and versions before 2019 | IIS applications and the Exchange snapshot | They have rules of their own that nobody has tried with VERNIMP. | Not tested |
 | Network Policy Server: policies with smart card or certificate sign-in (EAP-TLS), with several certificates, and connection request policies | EAP settings of each policy | The form of these settings has not been measured, and NPS takes a wrong one without an error. Needs an NPS server and a client that authenticates. | Stand-in |
 | Hyper-V Replica | WMI replication settings | The host and each replicated machine select the certificate, and the partner must accept it. Needs two hosts. | Stand-in |
@@ -425,13 +425,13 @@ Not covered yet: Apache, nginx and Tomcat configuration files on Windows (Tomcat
 
 #### Exchange Server
 
-Tested on Exchange Server Subscription Edition with seven receive connectors, IMAP and POP. Exchange Server 2019 is not tested. An explicit inspection (**Inspect now**) lists each mail service of the server with its certificate and expiry. VERNIMP does not change them: choose a new certificate in Exchange. The website of Exchange is a place of **IIS** like any other website and can be renewed.
+Tested on Exchange Server Subscription Edition with seven receive connectors, IMAP and POP. Exchange Server 2019 is not tested. An explicit inspection (**Inspect now**) lists each mail service of the server with its certificate and expiry. To renew them, see [Mail services of Exchange](#mail-services-of-exchange). The website of Exchange is a place of **IIS** like any other website and can be renewed.
 
 - **Receive connectors** that offer TLS have one row for each port, with the certificate that the port presents. The agent asks from the server itself. A connector for certain addresses only may not answer the server, or another one takes the same call. Then the page shows the issuer and subject that `TlsCertificateName` names, without an expiry, or says that it names none. A certificate that an earlier inspection saw there stays on watch. With more than 24 connector ports the list is cut, and the agent asks only ports that one connector uses.
 - **Send connectors** show the issuer and subject that they name, because they have no port to ask. VERNIMP does not warn about them. Those without a name are not listed.
 - **IMAP and POP** are listed while their service runs.
 - **A new certificate for the website reaches the mail services.** In a test on Subscription Edition these took it within seconds and kept TLS: receive connectors that name the same issuer and subject, those that name none, IMAP and POP. So the new certificate should hold every name that mail clients use. After a renewal choose **Inspect now** and compare the mail services.
-- **Microsoft does not support how the agent reads the connectors.** It loads the Exchange snap-in directly in Windows PowerShell on the server, in a process that ends after its answer and runs only commands that read. The Exchange Management Shell, the supported way, refused the account of the agent (SYSTEM) in a test on Subscription Edition.
+- **Microsoft does not support how the agent reads the connectors.** It loads the Exchange snap-in directly in Windows PowerShell on the server, in a process that ends after its answer. An inspection runs only commands that read. The Exchange Management Shell, the supported way, refused the account of the agent (SYSTEM) in a test on Subscription Edition.
 - **Could not read** means that the Exchange commands failed or took longer than 30 seconds. Check that the Exchange Management Shell opens on the server and that the Exchange services run, then choose **Inspect now**.
 - **The agent could not read a certificate**: the port was closed, refused STARTTLS for now or presented none. A certificate that an earlier inspection saw there stays on watch. Check that the Exchange services run, then inspect again.
 - **STARTTLS was not advertised to this agent**: the port answered, but offered no encryption to a caller on the server itself. Other callers can get another answer.
@@ -642,7 +642,7 @@ Do this before installing an agent older than 1.1.40 or removing the agent. Whil
 
 ### Services with their own certificate selection
 
-These services keep their own setting for the certificate. The agent changes that setting, gives the account of the service read access to the new private key and reads the setting back. They need Windows agent 1.1.41 or later, AD FS needs 1.1.43, Network Policy Server 1.1.46. **Apart from the IIS Management Service and Network Policy Server they have been tested with stand-ins for the Windows interfaces only, never on a server with the real service.** Try the first delivery in a maintenance window.
+These services keep their own setting for the certificate. The agent changes that setting, gives the account of the service read access to the new private key and reads the setting back. They need Windows agent 1.1.41 or later, AD FS needs 1.1.43, Network Policy Server 1.1.46, Exchange 1.1.48. **Apart from the IIS Management Service, Network Policy Server and Exchange they have been tested with stand-ins for the Windows interfaces only, never on a server with the real service.** Try the first delivery in a maintenance window.
 
 1. On the page of the computer, under **The agent on this computer → Services the agent may change**, allow the service. Local consent on the computer is not enough. Allow its restart only if the agent may interrupt it whenever a new certificate is delivered.
 2. Choose **Inspect now**, then **Manage with VERNIMP** next to the service, or add the binding by hand.
@@ -686,7 +686,7 @@ If the service shows a state that the agent did not leave behind, the agent leav
 | `binding_service_settings_changed` | The agent tried to put the settings back and they still differ. Compare `netsh http show sslcert` with the settings you want, such as client certificates or TLS limits, and restore them. |
 
 3. Restart the agent service or deliver again. The agent checks once more, and closes the change if the service shows the state before or after it.
-4. If you chose a third certificate, or want to keep the present state, first check that every named service runs. Then run `powershell -ExecutionPolicy Bypass -File "C:\ProgramData\VERNIMP-Worker\agent-code\Clear-WorkerHold.ps1" -ServiceChange` in an elevated console and type `CLEAR`. It changes only the agent's journal and starts nothing.
+4. If you chose a third certificate, or want to keep the present state, first check that every named service runs. Then run `powershell -ExecutionPolicy Bypass -File "C:\ProgramData\VERNIMP-Worker\agent-code\Clear-WorkerHold.ps1" -ServiceChange` in an elevated console. Check every service it lists before you type `CLEAR`. It releases all of them. It changes only the agent's journal and starts nothing.
 
 ##### A script of the agent is missing
 
@@ -811,6 +811,89 @@ Use a server that no user needs, with one client that can sign in with PEAP. If 
 10. Stop `IAS` and deliver. Nothing changes. Start it and choose **Check again**: the delivery goes on. Then stop it within 20 seconds after a change: the new certificate stays, and the delivery says that the service does not run. Select the former certificate in `nps.msc`, start the service and wait half an hour: the policy keeps it. **Check again** then selects the new one. Do the same with a roll back. At last deliver without stopping the service and select the former certificate directly after the change: the policy keeps it too.
 11. A policy name with an umlaut and `&`, such as `Büro & Gast`, beside one that differs only there, such as `Bäro & Gast`: both appear with their exact names, and a delivery changes only the chosen one.
 12. Let one renewal run unattended.
+
+#### Mail services of Exchange
+
+One place renews the certificate of every receive connector, of IMAP, of POP and of the send connectors of one server that use the same certificate. It needs Windows agent 1.1.48 and Exchange Server 2019 or Subscription Edition with the mailbox role. **How Exchange chooses a certificate and the delivery were tested on one server with Subscription Edition.** Go through [the checklist](#first-test-on-a-real-exchange-server) before you rely on it.
+
+1. On the page of the computer allow **Exchange** under **Services the agent may change**, then choose **Inspect now**.
+2. Choose **Add a certificate…**, the computer and **Mail services of Exchange**. If the mail services have several certificates, choose the one to replace. Each one says who uses it.
+3. Keep every name that a connector uses. Read the review: it lists the services that get the new certificate, the names that are gone and the connectors that Exchange can change as well. It comes from the settings of Exchange at the last inspection, so it also has send connectors, which no port shows. If a connector names its certificate, the review says so, with the commands for it. Then approve.
+
+What the agent does: it installs the new certificate where Exchange does not see it, checks what every service would take, gives Exchange read access to its key, brings it in sight and puts the old one out of sight. It changes no setting of Exchange. Exchange follows within seconds and nothing restarts. If a port does not show the expected certificate after 15 seconds, or does not answer, the agent goes back to the old certificate. That has ended only when every port shows its former certificate again. Until then the agent keeps the change open, asks again and changes no other mail service. If it cannot read something, it writes nothing more and looks again.
+
+What to know:
+
+- **Exchange looks for exact names.** A connector without a chosen certificate takes one that has exactly its FQDN. A wildcard counts only for IMAP and POP. If a service would lose its certificate, the agent changes nothing and names the service.
+- **A service with another certificate keeps it.** If the new certificate has its name too, Exchange would move it, and the agent refuses. The connectors between servers (transport role HubTransport, normally ports 2525 and 465) are the exception: they may move, because servers accept each other's certificates there, and the review lists them.
+- **Every running service has to answer first.** The agent asks each port before it changes anything. If one does not answer, it changes nothing, because it could not check that port afterwards either. IMAP and POP that are stopped do not count.
+- **At most 60 connector ports and send connectors.** With more the inspection does not list the services completely, and VERNIMP does not offer Exchange for a change.
+- **The computer has to trust the new certificate.** Install the root and intermediate certificates of your authority first.
+- **The old certificate is hidden, not deleted.** It keeps its key and still works for websites, Remote Desktop and everything else that has its thumbprint. Windows shows it in `certlm.msc` under **View → Options → Archived certificates**. Programs that search the certificate store do not find it.
+- **The access to the key stays.** Exchange reads keys through the Windows account NETWORK SERVICE. The agent gives this account read access to the key of the new certificate and never takes it back. After a delivery that was taken back, the new certificate is hidden again, unless IIS or the connection between Exchange servers uses it. If it stays visible, check the connectors between servers.
+- **The website is a place of its own.** Tick it as well if it uses the same certificate. IIS can get the new certificate first: then the mail services may follow at once, and the delivery to Exchange goes on from there.
+- **IIS or Remote Desktop on the same computer after Exchange.** If Exchange is waiting, for example after a refusal, these services use the new certificate while it is still hidden. That works.
+- **Connectors that name their certificate** need a new one with the same issuer and subject. See [below](#connectors-that-name-their-certificate).
+- **Send connectors** cannot be checked: no port shows their certificate. The review says so.
+- **The internal transport certificate** is never hidden. If a connector would keep it for that reason, the agent refuses. It also refuses if Exchange does not say which one it is. The agent reads this again directly before it hides anything.
+- **One place for each server.** Several servers behind one name each need the agent and a place, all with the same certificate. A second certificate of the mail services on the same server cannot have a place of its own.
+- **Roll back** gives each service the certificate it had before the last delivery, also a connector that had moved by itself. If the new certificate was visible before, for example for IIS, a connector between servers can keep it.
+- Do not change connectors or certificates in Exchange during a delivery. The agent reads everything again before each step. If the old certificate must not be hidden any more, it goes back.
+- Exchange authentication (OAuth), federation certificates and Edge servers are not covered.
+
+##### Connectors that name their certificate
+
+An administrator can name a certificate at a connector, by its issuer and subject (`TlsCertificateName`). The Hybrid Configuration Wizard does this. VERNIMP does not write to connectors. If the new certificate has the same issuer and subject, everything works. If not, the agent refuses before it imports or changes anything, and names the connectors.
+
+The place page and the review show these connectors before you save, with the commands. An Exchange administrator runs them in the Exchange Management Shell:
+
+```powershell
+Get-ReceiveConnector -Server $env:COMPUTERNAME | Where-Object TlsCertificateName | Format-List Name,Guid,Fqdn,TlsCertificateName
+Get-SendConnector | Where-Object TlsCertificateName | Format-List Name,Guid,Fqdn,TlsCertificateName
+
+Set-ReceiveConnector -Identity '<Guid>' -TlsCertificateName $null
+Set-SendConnector -Identity '<Guid>' -Fqdn '<name in the certificate>' -TlsCertificateName $null
+```
+
+- Without the name Exchange looks for the FQDN of the connector. That name has to be in the certificate.
+- A send connector belongs to the whole organization. The change counts for every server that uses it, and other servers see the name after `-Fqdn`.
+- A public certificate authority with ACME can change its issuer at any renewal. VERNIMP cannot renew this server by itself while a connector names an issuer.
+- If a connector has to keep a name, enter the one of the new certificate before you choose **Check again**. Until the delivery ends, that connector has no certificate.
+
+##### If the agent refuses or stops
+
+| Cause | What to do |
+| --- | --- |
+| `binding_exchange_loses` | Issue the certificate with every name of the old one, or remove the other certificate that Exchange would take. |
+| `binding_exchange_moves` | Leave the name of that service out of the certificate, or give the service another name in Exchange. |
+| `binding_exchange_unclear` | Two certificates with this name began at the same moment, or one has ended and is still there. Remove the one that nothing needs. |
+| `binding_exchange_untrusted` | Install the certificate of the authority that is named. |
+| `binding_exchange_named` | These connectors name another issuer or subject. Nothing was imported or changed. A long list ends with `and N more`: the first command there shows all of them. See [Connectors that name their certificate](#connectors-that-name-their-certificate). |
+| `binding_exchange_internal` | Exchange does not say which certificate its servers use between each other. Check that `Get-TransportService -Identity $env:COMPUTERNAME` shows an `InternalTransportCertificateThumbprint`. |
+| `binding_exchange_not_used` | No mail service uses the certificate to replace or the one of the last delivery any more. The agent does not guess which one is meant. Inspect the computer, remove the place and add it again. |
+| `binding_exchange_unexpected` | The port shows another certificate than the settings say. Restart that service at a suitable time. |
+| `binding_exchange_no_answer` | The port did not answer, and nothing was changed. Check that its service runs. Remove the port from the connector if nothing uses it. |
+| `binding_exchange_not_back` | The settings from before are back, but this port does not show its former certificate yet. The agent asks again by itself. If it stays like this, restart the service of this port. |
+| `binding_exchange_shell` | Check that the Exchange services run and that the Exchange Management Shell opens. |
+| `binding_exchange_not_taken` | The previous certificate is in use again. The new one is hidden again, unless IIS or the connection between Exchange servers uses it. If it stays visible, check the connectors between servers. The access to its key that the agent gave NETWORK SERVICE stays. The event log says why Exchange refused the certificate. |
+| `binding_exchange_unreadable` | The agent could not read what is named, so it changes nothing more and looks again by itself. Check that the Exchange services run and that the Exchange Management Shell opens. If a connector was removed during the delivery, check the others and release the change with the command under `binding_exchange_record_missing`. |
+| `binding_exchange_record_missing` | Restore `service-changes-4.jsonl` in the state folder. If you do not have it, check each connector, IMAP and POP, and release the change with `powershell -ExecutionPolicy Bypass -File "C:\ProgramData\VERNIMP-Worker\agent-code\Clear-WorkerHold.ps1" -ServiceChange`. Check every service it lists before you type `CLEAR`. It releases all of them. |
+| `import_exchange_leaf` | The new certificate is in the store without its key. Remove it there, then deliver again. |
+
+##### First test on a real Exchange Server
+
+Use a server that no user needs.
+
+1. Before: note `Get-ReceiveConnector` and `Get-SendConnector` with `Name`, `Fqdn` and `TlsCertificateName`, `Get-ExchangeCertificate`, and the certificate that each port shows.
+2. **Inspect now**, then **Add a certificate…**: the certificates to choose from name the right services.
+3. Without the role **Exchange** the delivery is refused.
+4. Deliver a certificate with the names of the old one. Every service in the review shows it, every other one is as before, and no service of Exchange has restarted. Send and receive a message.
+5. Leave out a name that a connector uses. The delivery is refused with the name of that connector, and nothing has changed.
+6. Let a connector name the old certificate. A new one with the same issuer and subject is delivered. One with another issuer is refused with the name of the connector, and it is not in the certificate store.
+7. Roll back. Every service is as before.
+8. End the agent process during a delivery. After its start every service has either the old or the new certificate, never a mixture.
+9. After a delivery that was taken back, `certlm.msc` shows the new certificate only under **Archived certificates**, unless IIS or the connection between Exchange servers uses it. NETWORK SERVICE still has the read access to its key that the agent gave.
+10. Let one renewal run unattended.
 
 #### Web Application Proxy
 

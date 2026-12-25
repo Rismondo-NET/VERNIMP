@@ -441,6 +441,7 @@ worker-binding:wmsvc
 worker-binding:adfs
 worker-binding:wap
 worker-binding:nps
+worker-binding:exchange
 worker-binding:pem_files
 worker-binding:pkcs12_file
 worker-binding:pkcs12_unit

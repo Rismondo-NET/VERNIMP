@@ -345,7 +345,7 @@ func (c *Channel) call(ctx context.Context, connectionID string, o Operation, ca
 			}
 			if r.state == "" || r.state == "offered" {
 				var failed error
-				if later, failed = c.agentWaits(ctx, tx, r, call.JobID, o); failed != nil || later != nil {
+				if later, failed = c.agentWaits(ctx, tx, h.Host, r, call.JobID, o); failed != nil || later != nil {
 					return failed
 				}
 			}
@@ -512,8 +512,15 @@ func (c *Channel) call(ctx context.Context, connectionID string, o Operation, ca
 }
 
 // agentWaits asks whether an operation has to wait that no agent has taken. An
-// offer r that has to is withdrawn, so the job asks again and gets the wait.
-func (c *Channel) agentWaits(ctx context.Context, tx *sql.Tx, r record, jobID string, o Operation) (wait, err error) {
+// offer r that has to is withdrawn, so the job asks again and gets the wait. It
+// would also stand before the update that an agent needs first.
+func (c *Channel) agentWaits(ctx context.Context, tx *sql.Tx, h Host, r record, jobID string, o Operation) (wait, err error) {
+	if wait, err = h.importWaits(ctx, tx, jobID, o); err != nil || wait != nil {
+		if err == nil && r.id != "" {
+			err = c.withdraw(ctx, tx, r, o.Kind, "agent_version")
+		}
+		return wait, err
+	}
 	if c.AgentWindow == nil {
 		return nil, nil
 	}
@@ -547,6 +554,11 @@ type Lease struct {
 	HeldBindings bool
 	// LegacyKey is offered only with an import (see LegacyKeyFeature).
 	LegacyKey bool
+	// Replaces is set only with an import for the mail services of Exchange. The
+	// agent then keeps the certificate out of sight of the programs that search the
+	// store, because Exchange uses one as soon as it sees it. And it imports nothing
+	// if a connector could not change from this certificate to the new one.
+	Replaces *string
 	// LDAPSServedNames is offered only for a standalone preflight.
 	LDAPSServedNames bool
 	// BindingInitialization: this lease is a preflight_binding or an
@@ -961,7 +973,7 @@ func (c *Channel) PollBinary(ctx context.Context, p Peer, version, legacyMode st
 				return err
 			}
 		}
-		if wait, err := c.agentWaits(ctx, tx, r, r.job, o); err != nil || wait != nil {
+		if wait, err := c.agentWaits(ctx, tx, currentHost, r, r.job, o); err != nil || wait != nil {
 			return err
 		}
 		if readOnly(o.Kind) {
@@ -996,6 +1008,9 @@ func (c *Channel) PollBinary(ctx context.Context, p Peer, version, legacyMode st
 		}
 		if o.Kind == ImportPFX && !o.LocalKey {
 			if out.LegacyKey, err = needsLegacyKey(ctx, tx, r.delivery); err != nil {
+				return err
+			}
+			if out.Replaces, err = importReplaces(ctx, tx, r.job); err != nil {
 				return err
 			}
 			out.Password, err = secret()

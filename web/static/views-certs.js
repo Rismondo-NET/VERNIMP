@@ -2100,6 +2100,7 @@
     nps: { policy: { label: 'Network policy', hint: 'Exactly as nps.msc shows it, in the same case. The policy needs one certificate for Protected EAP (PEAP). A renamed policy needs a new place.' } } };
   const endpointNotes = {
     adfs: ' Enter every server of the farm by its own address, with the name of the federation service as SNI. The address of a load balancer shows only one of them.',
+    exchange: ' Enter this server by its own address. A load balancer shows only one server of a group. Ports 993 and 995 are checked with direct TLS, all others with STARTTLS. Ports 143 and 110 cannot be checked.',
     wap: ' Enter this proxy by its own address, with the name of the federation service as SNI.',
     sql_server: ' Enter the TCP port of the instance, usually 1433. VERNIMP starts encryption the way a SQL Server client does and does not sign in. An instance that forces strict encryption cannot be checked this way.' };
   // One farm has one spelling, so an approval names it only one way.
@@ -2389,6 +2390,14 @@
         return !!c && c.currentVersion === 0 && !c.source && !c.paused && c.renewalSource !== 'manual' && may('manage');
       };
       const ownAddress = (kind) => (v) => model.readBackOnly(kind, { [kind.address_param]: v['param.' + kind.address_param] ?? (kind === prefill ? prefillParams.get(kind.address_param) : '') });
+      /** The certificates that the services of this kind use now, by the last inspection. */
+      const replacedField = (opt, kind, values) => {
+        const { choices = [] } = !agentHost ? {} : V.secureModel.hostPlaces({ host: agentHost, adapter }).find((p) => p.kind === kind.kind) || {};
+        const linked = kind === prefill && prefillParams.get(opt.name);
+        return { value: values[choiceField(opt)] ?? (choices.some((c) => c.fingerprint === linked) ? linked : choices[0]?.fingerprint ?? ''),
+          options: choices.map((c) => ({ value: c.fingerprint, label: `${c.certificate.title}: ${c.services.join(', ')}` })),
+          hint: choices.length ? 'Every service listed with it gets the new certificate. All others keep theirs.' : html`The last inspection found no mail service with a certificate in the certificate store. ${agentHost && html`<a href="#hosts/${encodeURIComponent(agentHost.id)}">Inspect the computer</a>, then come back.`}` };
+      };
       const listed = {}; // what the target listed, kept while the form is redrawn
       const fieldsFor = (values) => {
         const certificateId = values.certificateId ?? (route.certificate ? certificates.find((c) => c.id === route.certificate)?.id || '' : certificates.length === 1 ? certificates[0].id : '');
@@ -2472,7 +2481,7 @@
               ...beside(index === 0, !kindOptions.length && index === all.length - 1) };
           }),
           // Options are choices about how to deliver to the place, not part of which place it is.
-          ...kindOptions.map((opt, index) => ({ ...beside(false, index === kindOptions.length - 1), name: choiceField(opt), label: opt.label, type: 'select', required: true, value: values[choiceField(opt)] ?? opt.default, options: opt.values.map((value) => ({ value, label: opt.words?.[value] || value })) })),
+          ...kindOptions.map((opt, index) => ({ ...beside(false, index === kindOptions.length - 1), name: choiceField(opt), label: opt.label, type: 'select', required: true, ...(opt.certificate ? replacedField(opt, kind, values) : { value: values[choiceField(opt)] ?? opt.default, options: opt.values.map((value) => ({ value, label: opt.words?.[value] || value })) }) })),
           ...(model.isStore(kind) || kind.endpoint_from_target || kind.read_back_only ? [] : [...(kind.address_param ? [{ name: 'ownAddress', type: 'display', flag: false, label: 'Live check', showWhen: ownAddress(kind), value: 'Only the computer itself reaches this address, so there is no live check. The agent reads the certificate back after a delivery.' }] : []),
           { name: 'endpoints', label: 'Endpoints to check', type: 'endpoints', required: !kind.endpoint_optional, ...(kind.address_param && { showWhen: (v) => !ownAddress(kind)(v) }),
             value: adoption?.endpoints || (kind === prefill && draft) ? values.endpoints ?? adoption?.endpoints ?? (draft?.protocol === 'tls' ? [{ host: draft.host, port: draft.port }] : undefined)

@@ -362,7 +362,7 @@ function New-WorkerClock {
         "$($second.Step) $script:Calls" | Should -BeExactly 'Again '
         $second.Open | Should -BeExactly $page.Open
         # So does each other record that the page was read from, also one that only its name tells apart.
-        foreach ($name in @('role-bindings.jsonl', 'service-bindings.jsonl', 'service-changes.jsonl', 'service-changes-2.jsonl', 'service-changes-3.jsonl', 'ldaps-initialize.jsonl', 'holds.json', 'adcs-intent_1.json')) {
+        foreach ($name in @('role-bindings.jsonl', 'service-bindings.jsonl', 'service-changes.jsonl', 'service-changes-2.jsonl', 'service-changes-3.jsonl', 'service-changes-4.jsonl', 'ldaps-initialize.jsonl', 'holds.json', 'adcs-intent_1.json')) {
             $seen = Invoke-Phase 'Check'
             [IO.File]::AppendAllText((Join-Path $state $name), '')
             (Invoke-Phase 'SetAside' $seen).Step | Should -BeExactly 'Again' -Because $name
@@ -416,6 +416,8 @@ function New-WorkerClock {
             Register-WorkerServiceRecord $journal 'nps'; Add-ServiceIntent $journal (Start-Operation $journal) @{ kind = 'nps'; params = @{ policy = 'Wi-Fi & LAN' } } } }
         @{ what = 'a lost record of changes to Network Policy Server'; says = 'The record of Network Policy Server certificate changes (service-changes-3.jsonl) is missing*nps.msc*'; make = {
             Register-WorkerServiceRecord $journal 'nps'; Stop-Operation $journal (Start-Operation $journal); [IO.File]::Delete((Get-WorkerChangePath $journal 'nps')) } }
+        @{ what = 'a lost record of changes to Exchange'; says = 'The record of the mail services of Exchange certificate changes (service-changes-4.jsonl) is missing*connector*'; make = {
+            Register-WorkerServiceRecord $journal 'exchange'; Stop-Operation $journal (Start-Operation $journal); [IO.File]::Delete((Get-WorkerChangePath $journal 'exchange')) } }
         @{ what = 'an old change under a later finished operation'; says = '*of a service is unfinished.*SQL Server LAB1*'; make = { Add-ServiceIntent $journal (Start-Operation $journal) $sql; Stop-Operation $journal (Start-Operation $journal) } }
         @{ what = 'a right that was not taken back'; says = "A service can still read the key*SQL Server LAB1  account S-1-5-80-1  certificate SHA-256 $('2' * 64)"; make = {
             $id = Start-Operation $journal; Add-ServiceIntent $journal $id $sql 'S-1-5-80-1'; Stop-Operation $journal $id

@@ -22,7 +22,10 @@ type CertificateInUse struct {
 	// Name is what the certificate is called, empty when the agent did not say.
 	Name string `json:"name,omitempty"`
 	// Issuer is the name of the issuer, empty when the agent did not say.
-	Issuer   string    `json:"issuer,omitempty"`
+	Issuer string `json:"issuer,omitempty"`
+	// Names are the DNS names the agent said. More: it has others too.
+	Names    []string  `json:"names,omitempty"`
+	More     bool      `json:"more,omitempty"`
 	NotAfter time.Time `json:"notAfter"`
 	// Installed: the certificate is in the inventory of the host, so it can be
 	// taken over from there.
@@ -117,6 +120,20 @@ func ParseCertificatesInUse(raw string) ([]CertificateInUse, error) {
 	return out, nil
 }
 
+// described is an installed certificate as a person reads it.
+func (c Installed) described() CertificateInUse {
+	u := CertificateInUse{Fingerprint: c.Fingerprint, NotAfter: c.NotAfter, Installed: true}
+	if d := c.Details; d != nil {
+		u.Issuer, u.Names, u.More = d.Issuer, d.DNSNames, d.MoreDNSNames
+		names := append([]string{d.CommonName}, d.DNSNames...)
+		names = append(names, d.Name, d.FriendlyName)
+		if i := slices.IndexFunc(names, func(n string) bool { return n != "" }); i >= 0 {
+			u.Name = names[i]
+		}
+	}
+	return u
+}
+
 // certificatesInUse lists the certificates that the services of a host use and
 // whose end is known, each with all its places. A place of the last list stays
 // until the host says what is there now.
@@ -131,16 +148,7 @@ func certificatesInUse(last []CertificateInUse, r InventoryResult, now time.Time
 		return known[fp]
 	}
 	for _, c := range r.Certificates {
-		u := at(c.Fingerprint)
-		u.NotAfter, u.Installed = c.NotAfter, true
-		if d := c.Details; d != nil {
-			u.Issuer = d.Issuer
-			names := append([]string{d.CommonName}, d.DNSNames...)
-			names = append(names, d.Name, d.FriendlyName)
-			if i := slices.IndexFunc(names, func(n string) bool { return n != "" }); i >= 0 {
-				u.Name = names[i]
-			}
-		}
+		*at(c.Fingerprint) = c.described()
 	}
 	use := func(fp string, end *time.Time, p PlaceInUse) {
 		if fp == "" {
@@ -164,7 +172,8 @@ func certificatesInUse(last []CertificateInUse, r InventoryResult, now time.Time
 				continue
 			}
 			p := PlaceInUse{Service: u.Provider, Label: ServiceLabel(u.Provider), Place: u.Place}
-			if windowsPlace(u.Provider) && !strings.HasPrefix(u.Place, "Token-") {
+			// The mail services of Exchange are in the catalogue. Here is its website.
+			if windowsPlace(u.Provider) && u.Provider != ExchangeBinding && !strings.HasPrefix(u.Place, "Token-") {
 				p.Kind = u.Provider
 			}
 			use(u.Fingerprint, nil, p)
@@ -180,7 +189,7 @@ func certificatesInUse(last []CertificateInUse, r InventoryResult, now time.Time
 					continue
 				}
 				p := PlaceInUse{Service: s.Service, Label: ServiceLabel(s.Service), Place: PolicyPlace(u.Place, u.Policy), Connector: u.connectorPort()}
-				if windowsPlace(s.Service) && (s.Service != NPSBinding || u.changeable()) {
+				if windowsPlace(s.Service) && (s.Service != NPSBinding || u.changeable()) && (s.Service != ExchangeBinding || p.exchangeMail()) {
 					p.Kind = s.Service
 				}
 				use(u.Fingerprint, u.NotAfter, p)
@@ -219,6 +228,9 @@ func certificatesInUse(last []CertificateInUse, r InventoryResult, now time.Time
 		}
 		if u.Issuer == "" {
 			u.Issuer = old.Issuer
+		}
+		if u.Names == nil {
+			u.Names, u.More = old.Names, old.More
 		}
 		if u.Seen.IsZero() {
 			u.Seen = old.Seen
@@ -302,7 +314,7 @@ func (r InventoryResult) reading(p PlaceInUse) string {
 	if p.Place == ldapsCandidate && d.servesLDAPS() {
 		return "read"
 	}
-	if !KnownService(p.Service) || p.Service == exchange {
+	if !KnownService(p.Service) || p.Service == ExchangeBinding {
 		return d.Coverage[p.Service]
 	}
 	if d.Services == nil {
@@ -321,12 +333,10 @@ func (r InventoryResult) reading(p PlaceInUse) string {
 	return d.Services[i].State
 }
 
-const exchange = "exchange"
-
 // exchangeMail reports whether the place is a connector, IMAP or POP of Exchange.
 // Its website, and what an inspection file names, have other words.
 func (p PlaceInUse) exchangeMail() bool {
-	return p.Service == exchange && (p.Place == "IMAP" || p.Place == "POP" || mailConnector.MatchString(p.Place))
+	return p.Service == ExchangeBinding && (p.Place == "IMAP" || p.Place == "POP" || mailConnector.MatchString(p.Place))
 }
 
 // mailComplete reports whether the inventory ends what was known at a mail place
@@ -338,7 +348,7 @@ func (r InventoryResult) mailComplete(p PlaceInUse) bool {
 		return false
 	}
 	for _, s := range r.Discovery.Services {
-		if s.Service != exchange {
+		if s.Service != ExchangeBinding {
 			continue
 		}
 		i := slices.IndexFunc(s.Uses, func(u ServiceUseSeen) bool {
@@ -479,7 +489,7 @@ func (p PlaceInUse) listener(registered []string) string {
 // ThroughIIS reports whether a service uses the certificate of its IIS site.
 func ThroughIIS(service string) bool {
 	switch service {
-	case "wsus", "mecm", "rd_web", "adcs_web", "storefront", "exchange":
+	case "wsus", "mecm", "rd_web", "adcs_web", "storefront", ExchangeBinding:
 		return true
 	}
 	return false
@@ -522,7 +532,7 @@ func ServiceLabel(service string) string {
 		return "AD FS"
 	case FederationProxyBinding:
 		return "Web Application Proxy"
-	case "exchange":
+	case ExchangeBinding:
 		return "Exchange"
 	case "tomcat":
 		return "Tomcat"

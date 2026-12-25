@@ -48,7 +48,7 @@
     veeam: ['Veeam Backup & Replication', 'Detected only. The agent does not read its certificate. Change it in the Veeam console.'],
     citrix_broker: ['Citrix Delivery Controller', 'Detected only. An HTTPS registration of this service appears as an HTTP.sys application.'],
     web_hosting_store: ['Certificate store Web Hosting', 'An IIS binding that uses this store is listed under IIS.'],
-    exchange: ['Exchange', 'VERNIMP only shows this. Change it in Exchange.'],
+    exchange: ['Exchange', 'Renews when the mail services of this server are a place in VERNIMP.'],
     service_stores: ['Certificate store of a service', 'Detected only. Replace the certificate in the store of that service.'],
   };
   const catalogueNotes = { automatic: 'No certificate selected. The service chooses or creates one itself.', missing: 'The agent could not read the selected certificate, so VERNIMP cannot tell when it ends.',
@@ -68,6 +68,23 @@
   /** A place as a person knows it. The agent gives the exact name of a network policy or connector beside a label, in which different names can look the same. */
   const usePlace = (u) => CONNECTOR.test(u.place) ? String(u.place).replace(CONNECTOR, (_, between, port, label) => `SMTP${between ? ' between servers' : ''}, connector ${u.policy || label}, port ${port}`) : SEND.test(u.place) && u.policy ? `Send connector: ${u.policy}` : u.policy ? `${NETWORK_POLICY.test(u.place) ? 'Network policy' : 'Policy'} ${u.policy}` : String(u.place);
   const NETWORK_POLICY = /^Network policy /;
+  /** One mail service: from the plan of Exchange, or from what the inspection saw at a place. */
+  function mailOf(u) {
+    if (u.kind) return u;
+    const [, between, port, label] = CONNECTOR.exec(u.place) || [];
+    return port ? { kind: between ? 'hub' : 'front', name: u.policy || label, ports: [Number(port)] } : SEND.test(u.place) ? { kind: 'send', name: u.policy || u.place.replace(SEND, ''), ports: [] } : { kind: 'mail', name: String(u.place), ports: [] };
+  }
+  /** A mail service in a list of several: "Default Frontend EX1 (port 25)". */
+  const mailWords = (u) => { const { kind, name, ports } = mailOf(u); return kind === 'send' ? `send connector ${name}` : ports.length ? `${name} (port${ports.length > 1 ? 's' : ''} ${ports.join(', ')}${kind === 'hub' ? ', between servers' : ''})` : name; };
+  const isMail = (u) => CONNECTOR.test(u.place) || SEND.test(u.place) || ['IMAP', 'POP'].includes(u.place);
+  /** The port of these services that shows the certificate to clients. Nothing shows the one of a send connector. */
+  function mailPort(uses) {
+    const services = uses.map(mailOf);
+    const at = (kind) => services.filter((s) => s.kind === kind).flatMap((s) => s.ports.map(String));
+    const [client, own, has] = [at('front'), at('hub'), (name) => services.some((s) => s.kind === 'mail' && s.name === name)];
+    return ['25', '587'].find((p) => client.includes(p)) || client[0] || has('IMAP') && '993' || has('POP') && '995' || own[0] || '';
+  }
+  const mailReason = (h) => knowsRole(h, 'exchange') ? '' : 'Update the Windows agent to 1.1.48 or later and inspect the computer again. VERNIMP can then renew this certificate.';
   /** Why the certificate of a policy of Network Policy Server cannot be changed, or ''. */
   const policyReason = (h, u) => !knowsRole(h, 'nps') ? 'Update the Windows agent to 1.1.46 or later and inspect the computer again. VERNIMP can then renew this certificate.'
     : u.manual === 'name' ? 'VERNIMP cannot use the name of this policy: it is longer than 256 characters, has hidden characters or ends with a space. Rename the policy in nps.msc, then inspect the computer again.'
@@ -164,7 +181,7 @@
     const rows = discovery.services.filter((s) => s.state !== 'absent').flatMap((s) => {
       const service = html`${catalogueLabel(s.service)}${states[s.state] && html`<small>${states[s.state]}</small>`}`;
       const words = catalogue[s.service]?.[1] || 'Detected only.';
-      const renews = (u) => s.service !== 'nps' ? words : policyReason(h, u) || 'Renews when this policy is a place in VERNIMP.';
+      const renews = (u) => s.service === 'exchange' ? u.fingerprint && mailReason(h) || words : s.service !== 'nps' ? words : policyReason(h, u) || 'Renews when this policy is a place in VERNIMP.';
       const setup = (u) => V.model.CATALOGUE_KINDS.includes(s.service) && u.fingerprint && serviceActions(h, { ...u, provider: s.service }, services);
       if (!s.uses?.length) return [{ at: Infinity, cells: [service, html`<span class="muted">No location reported</span>`, html`<span class="muted">Unknown</span>`, html`<span class="muted">Not reported</span>`, words] }];
       return s.uses.map((u) => {
@@ -180,17 +197,18 @@
         ${table(['Service', 'Location', 'Certificate', fit('Expires'), 'Renewal'], rows.map((r) => r.cells), 'Other services with certificates')}`
         : html`<p>The agent found none of the other services it knows.</p>`}`;
   }
-  const roleKeys = ['adfs', 'http_sys_app', 'iis', 'ldaps', 'nps', 'rdgw', 'rdp_listener', 'rds_role', 'reporting_services', 'sql_server', 'sql_server_restart', 'sstp', 'wap', 'winrm_https', 'wmsvc'];
+  const roleKeys = ['adfs', 'exchange', 'http_sys_app', 'iis', 'ldaps', 'nps', 'rdgw', 'rdp_listener', 'rds_role', 'reporting_services', 'sql_server', 'sql_server_restart', 'sstp', 'wap', 'winrm_https', 'wmsvc'];
   // A restart is allowed separately from the change of the certificate. What it does to users is said where it is chosen.
   const restartNotes = { sql_server_restart: 'Lets the agent restart the instance after it changed the certificate. Every connection to its databases ends.' };
   // What a role reaches beyond this computer.
   const roleNotes = { ...restartNotes, adfs: 'Lets the agent on the primary server change the certificate on every server of the farm. The settings of each place name them.',
-    nps: 'Lets the agent change the certificate of network policies. Windows can only export and import the whole configuration for that, with the shared secrets of the RADIUS clients. The agent keeps the export where only SYSTEM can read it and deletes it at once.' };
+    nps: 'Lets the agent change the certificate of network policies. Windows can only export and import the whole configuration for that, with the shared secrets of the RADIUS clients. The agent keeps the export where only SYSTEM can read it and deletes it at once.',
+    exchange: 'Lets the agent change the certificate of the connectors, IMAP and POP, give Exchange read access to its key and hide the old one. It does not change the settings of Exchange.' };
   // The agent has to know a role before it can be allowed. Older agents do not know these.
-  const roleVersions = { adfs: '1.1.43', nps: '1.1.46', wap: '1.1.41', http_sys_app: '1.1.40', reporting_services: '1.1.41', sql_server: '1.1.41', sql_server_restart: '1.1.41', wmsvc: '1.1.41' };
+  const roleVersions = { adfs: '1.1.43', exchange: '1.1.48', nps: '1.1.46', wap: '1.1.41', http_sys_app: '1.1.40', reporting_services: '1.1.41', sql_server: '1.1.41', sql_server_restart: '1.1.41', wmsvc: '1.1.41' };
   // The settings on the computer never allow these. The agent refuses them without a choice made here.
   const consoleOnly = roleKeys.filter((k) => roleVersions[k] && k !== 'http_sys_app' && !restartNotes[k]);
-  const newServices = (h) => ['1.1.41', '1.1.43', '1.1.46'].map((version) => {
+  const newServices = (h) => ['1.1.41', '1.1.43', '1.1.46', '1.1.48'].map((version) => {
     const names = consoleOnly.filter((k) => roleVersions[k] === version && !knowsRole(h, k)).map((k) => providerLabels[k]).join(', ');
     return names && ` Windows agent ${version} or later is needed for: ${names}.`;
   }).join('');
@@ -676,17 +694,18 @@
   };
   const reviewHref = (host, fp) => `#hosts/${encodeURIComponent(host.id)}/certificates/${fp.toLowerCase()}?inspection=${encodeURIComponent(host.observations.inventory.job_id)}`;
   /** The one way to a managed certificate: "Add a certificate" for this computer, at the place if it is known exactly. */
-  const manageHref = (h, at) => h.connection_profile_id ? V.secure.href(h.connection_profile_id, { place: at && V.secureModel.placeKey(at.kind, at.params) })
+  const manageHref = (h, at) => h.connection_profile_id ? V.secure.href(h.connection_profile_id, { place: at && V.secureModel.placeLink(at.kind, at.params) })
     : '#secure/host/' + encodeURIComponent(h.id);
   const windowsPlace = (h, u) => {
-    if (u.provider === 'nps' && policyReason(h, u)) return null;
+    if (u.provider === 'nps' && policyReason(h, u) || u.provider === 'exchange' && mailReason(h)) return null;
     const found = !h.linux && roleKeys.includes(u.provider) && windowsSuggestion(u, h);
     return found ? { kind: u.provider, params: found.params } : null;
   };
   const linuxPlace = (s, u) => u.kind && u.certificate && linuxUnit(s, u) ? { kind: u.kind, params: linuxSuggestion(s, u).params } : null;
   function serviceActions(h, use, services) {
-    if (use.provider === 'exchange') return catalogue.exchange[1];
-    if (use.provider === 'nps' && !windowsPlace(h, use)) return '';
+    // The website and what a snapshot names are not the mail services.
+    if (use.provider === 'exchange' && !isMail({ place: use.label || use.place })) return '';
+    if (['nps', 'exchange'].includes(use.provider) && !windowsPlace(h, use)) return '';
     const inventory = h?.observations?.inventory;
     if (h?.id && inventory?.job_id && may('manage') && !api.isSample() && /^[a-f0-9]{64}$/i.test(use.fingerprint) &&
         inventory.result?.certificates?.some(c => sameFingerprint(c.fingerprint, use.fingerprint)))
@@ -1497,7 +1516,7 @@
     };
     apply();
   }
-  V.hostInventory = { LINUX_STATUS, reportedDetails, inventoryMatch, usageReport, catalogue, adoptionRows: (data) => adoptionRows(data) };
+  V.hostInventory = { LINUX_STATUS, reportedDetails, inventoryMatch, usageReport, catalogue, mailWords, mailOf, adoptionRows: (data) => adoptionRows(data) };
 
   // A review is tied to one immutable inspection ID and SHA-256. A subject
   // name alone can never connect an installed certificate to a service.
@@ -1568,6 +1587,7 @@
         return m && portOK(m[2]) && hostNameOK(m[1].toLowerCase()) ? { params: {}, port: m[2], sni: m[1].toLowerCase() } : undefined;
       }
       case 'nps': return policyReason(host, use) ? undefined : { params: { policy: use.policy } };
+      case 'exchange': return !isMail({ place: use.label || use.place }) || mailReason(host) ? undefined : { params: { 'option.replaces': String(use.fingerprint).toLowerCase() } };
       case 'sstp': return { params: {}, port: '443' };
       case 'wmsvc': return { params: {}, port: /^Port (\d{1,5})$/.exec(place)?.[1] };
       case 'rdp_listener': return { params: {} };
@@ -1618,11 +1638,15 @@
       const { params, fill, reason, port, sni, note } = linuxSuggestion(s, u);
       add(u.kind, label, { params, port }, blocked || reason, false, { service: s.label, fill, sni, note, access: linuxAccess(host, s, u) });
     }
-    const apps = catalogueUses(discovery, leaf.fingerprint).filter((u) => V.model.CATALOGUE_KINDS.includes(u.provider) || u.provider === 'exchange');
+    const apps = catalogueUses(discovery, leaf.fingerprint).filter((u) => V.model.CATALOGUE_KINDS.includes(u.provider));
+    // What the settings of Exchange mean names every service, also a send connector, which no port shows.
+    const plan = discovery?.services?.find((s) => s.service === 'exchange')?.plan;
+    const mail = plan ? plan.filter((s) => s.certificates.some((fp) => sameFingerprint(fp, leaf.fingerprint)))
+      : apps.filter((u) => u.provider === 'exchange').map((u) => ({ ...u, place: u.label })).filter(isMail);
     for (const use of [...localUses(discovery), ...(linux ? [] : apps)]) {
       if (!apps.includes(use) && !sameFingerprint(use.fingerprint, leaf.fingerprint)) continue;
       if (use.provider === 'exchange') {
-        rows.set(use.place, { key: use.place, kind: '', service: catalogue.exchange[0], label: use.place, params: {}, reason: catalogue.exchange[1] });
+        if (!mail.length) rows.set(use.place, { key: use.place, kind: '', service: catalogue.exchange[0], label: use.place, params: {}, reason: plan ? 'By the settings of Exchange, no mail service uses this certificate now.' : 'The inspection saw no connector, IMAP or POP with this certificate.' });
         continue;
       }
       // Windows also lists the registration behind the port of a service that is named itself.
@@ -1640,6 +1664,9 @@
           : policy || 'The exact destination is unknown. Check the configuration on the computer.' : '';
       add(kind, use.place, suggested, reason, use.shared, { note: siteNote(discovery, use), ...(suggested?.sni && { sni: suggested.sni }), ...(use.label && { seen: use.label }) });
     }
+    // One place for all of them: they change together.
+    if (mail.length && !linux) add('exchange', mail.map(mailWords).join(', '), { params: { 'option.replaces': leaf.fingerprint.toLowerCase() }, port: mailPort(mail) },
+      mailReason(host) || (plan ? '' : 'The last inspection does not list every connector of Exchange. Open the computer and choose Inspect now.'), false, { uses: mail });
     for (const read of bindings || []) {
       if (read.kind !== 'read_binding' || read.job_id !== inventory.job_id || !read.binding ||
           !sameFingerprint(read.result?.fingerprint, leaf.fingerprint)) continue;

@@ -134,25 +134,78 @@ test('network policies are chosen by name, and those with the same certificate b
   assert.ok(old.every((p) => /Update the Windows agent to 1\.1\.46/.test(p.reason)), JSON.stringify(old));
 });
 
-test('the mail services of Exchange are listed and cannot be chosen, its website is a place of IIS', () => {
-  const { logic } = flow({ scripts: ['parts', 'views-hosts'] });
-  const [mail, own] = ['ab'.repeat(32), 'cd'.repeat(32)];
-  const agent = { type: 'agent', capabilities: {}, binding_kinds: [{ kind: 'iis', description: 'IIS website', agent_platform: 'windows', params: ['site', 'ip', 'port', 'hostname'] }] };
+const mailKind = { kind: 'exchange', description: 'Mail services of Exchange (Exchange Server 2019)', agent_platform: 'windows', params: [], default_port: 25, own_consumer: true, endpoint_optional: true,
+  options: [{ name: 'option.replaces', label: 'Certificate to replace', default: '', values: [], certificate: true }] };
+const siteKind = { kind: 'iis', description: 'IIS website', agent_platform: 'windows', params: ['site', 'ip', 'port', 'hostname'] };
+const mailAgent = { type: 'agent', capabilities: { async_external_actor: true }, binding_kinds: [siteKind, mailKind] };
+const [mailLeaf, ownLeaf, relayLeaf] = ['ab'.repeat(32), 'cd'.repeat(32), 'ef'.repeat(32)];
+function mailServer(more = {}, version = '1.1.48', state = 'read') {
   const site = (place, fingerprint) => [{ provider: 'iis', place, fingerprint }, { provider: 'exchange', place: 'IIS ' + place, fingerprint }];
-  const uses = [{ place: 'Receive connector on port 25: B_ro 8443', policy: 'Büro 8443', fingerprint: mail }, { place: 'Receive connector between servers on port 2525: Default EX1', policy: 'Default EX1', fingerprint: own },
-    { place: 'IMAP', fingerprint: mail }, { place: 'POP', note: 'no_tls' }, { place: 'Send connector: Outbound', policy: 'Outbound', names: '<I>CN=Example CA<S>CN=mail.example.test' }];
-  const host = { hostname: 'ex1.example.test', windows_payload_version: '1.1.46', windows_role_report: 'managed:iis', observations: { inventory: { result: {
-    certificates: [{ fingerprint: mail, not_after: at(90), details: { dns_names: ['mail.example.test'] } }, { fingerprint: own, not_after: at(900) }],
-    discovery: { coverage: { iis: 'read', exchange: 'partial', http_sys: 'read' }, services: [{ service: 'exchange', state: 'read', uses }],
-      uses: [...site('Default Web Site *:443:', mail), ...site('Exchange Back End *:444:', own), { provider: 'exchange', place: 'Exchange SMTP assigned', fingerprint: own }, { provider: 'http_sys', place: 'ip 0.0.0.0:8443', fingerprint: mail }] } } } } };
-  const places = plain(logic.hostPlaces({ host, adapter: agent }));
-  assert.deepEqual(places.filter((p) => !p.reason).map((p) => [p.label, p.detail, p.note]), [['IIS website', 'Default Web Site, port 443', 'Website of Exchange'],
-    ['IIS website', 'Exchange Back End, port 444', 'Exchange servers use this website between each other. Normally it keeps its own certificate.']]);
-  const shown = places.filter((p) => p.label === 'Exchange');
-  assert.deepEqual(shown.map((p) => p.detail), ['SMTP, connector Büro 8443, port 25', 'IMAP', 'Exchange SMTP assigned', 'SMTP between servers, connector Default EX1, port 2525']);
-  assert.deepEqual([...new Set(shown.map((p) => p.reason))], ['VERNIMP only shows this. Change it in Exchange.']);
-  assert.equal(shown[0].certificate.fingerprint, mail);
+  const uses = [{ place: 'Receive connector between servers on port 2525: Default EX1', policy: 'Default EX1', fingerprint: ownLeaf }, { place: 'Receive connector on port 587: Client', policy: 'Client', fingerprint: mailLeaf },
+    { place: 'Receive connector on port 25: B_ro 8443', policy: 'Büro 8443', fingerprint: mailLeaf }, { place: 'IMAP', fingerprint: mailLeaf }, { place: 'POP', note: 'no_tls' },
+    { place: 'Send connector: Outbound', policy: 'Outbound', fingerprint: relayLeaf }, ...(more.uses || [])];
+  const row = (kind, name, ports, fingerprint, named = false) => ({ id: name, kind, name, ports, named, moves: false, certificates: [fingerprint] });
+  const plan = [row('hub', 'Default EX1', [2525], ownLeaf), row('front', 'Client', [587], mailLeaf), row('front', 'Büro 8443', [25], mailLeaf), row('send', 'Outbound', [], relayLeaf, true), row('mail', 'IMAP', [], mailLeaf)];
+  return { hostname: 'ex1.example.test', windows_payload_version: version, windows_role_report: 'managed:exchange+iis', observations: { inventory: { result: {
+    certificates: [{ fingerprint: ownLeaf, not_after: at(900), details: { common_name: 'EX1', name: 'EX1', issuer: 'EX1' } }, { fingerprint: relayLeaf, not_after: at(30), details: { dns_names: ['relay.example.test'] } },
+      { fingerprint: mailLeaf, not_after: at(90), details: { dns_names: ['mail.example.test', 'smtp.example.test'], issuer: 'Example CA' } }],
+    discovery: { coverage: { iis: 'read', exchange: 'partial', http_sys: 'read' }, services: [{ service: 'exchange', state, uses, plan, ...more }].map((s) => ({ ...s, uses })),
+      uses: [...site('Default Web Site *:443:', mailLeaf), ...site('Exchange Back End *:444:', ownLeaf), { provider: 'exchange', place: 'Exchange SMTP assigned', fingerprint: ownLeaf }, { provider: 'http_sys', place: 'ip 0.0.0.0:8443', fingerprint: mailLeaf }] } } } } };
+}
+
+test('the mail services of Exchange are one place, and the person chooses which certificate is replaced', () => {
+  const { logic } = flow({ scripts: ['parts', 'views-hosts'] });
+  const places = logic.hostPlaces({ host: mailServer(), adapter: mailAgent });
+  assert.deepEqual(plain(places.filter((p) => p.label === 'IIS website').map((p) => [p.detail, p.note])), [['Exchange Back End, port 444', 'Exchange servers use this website between each other. Normally it keeps its own certificate.'], ['Default Web Site, port 443', 'Website of Exchange']]);
+  const [mail, ...others] = places.filter((p) => p.kind === 'exchange');
+  assert.equal(others.length, 0);
+  assert.deepEqual([mail.key, mail.label, mail.reason, mail.detail], ['exchange', 'Mail services of Exchange', '', '']);
+  // What clients see comes first, what servers use between each other last.
+  assert.deepEqual(plain(mail.choices.map((c) => [c.fingerprint, c.port, c.services])), [
+    [mailLeaf, '25', ['Client (port 587)', 'Büro 8443 (port 25)', 'IMAP']],
+    [relayLeaf, '', ['send connector Outbound']],
+    [ownLeaf, '2525', ['Default EX1 (port 2525, between servers)']]]);
+  assert.deepEqual([mail.params['option.replaces'], mail.certificate.title, String(mail.endpoint.port)], [mailLeaf, 'mail.example.test', '25']);
+  // The names, the end and the address to check follow the choice, but not an address somebody entered.
+  logic.replaceAt(mail, relayLeaf);
+  assert.deepEqual([mail.params['option.replaces'], mail.certificate.title, mail.endpoint.port], [relayLeaf, 'relay.example.test', '']);
+  assert.deepEqual(plain(logic.wantedNames([mail], {})), ['relay.example.test']);
+  logic.replaceAt(mail, ownLeaf);
+  mail.endpoint.port = '465';
+  logic.replaceAt(mail, mailLeaf);
+  assert.equal(mail.endpoint.port, '465');
+  assert.deepEqual(plain(logic.websiteBeside(places, mail).map((p) => p.detail)), ['Default Web Site, port 443']);
   assert.ok(places.some((p) => p.detail === 'ip 0.0.0.0:8443'), 'the name of a connector does not hide another application');
+  assert.ok(!places.some((p) => p.detail === 'Exchange SMTP assigned'), 'the snapshot adds nothing to what the ports said');
+  // One place however it is linked, and the link says which certificate is meant.
+  assert.deepEqual(plain(mail.choices.map((c) => c.named.map((s) => s.name))), [[], ['Outbound'], []]);
+  assert.equal(logic.placeKey('exchange', mail.params), 'exchange');
+  assert.deepEqual(plain(logic.parseKey(logic.placeLink('exchange', mail.params))), { kind: 'exchange', params: { 'option.replaces': mailLeaf } });
+  // The choice survives reading again. One that is no longer in use does not.
+  const draft = { places: [], chosen: new Set(['exchange']) };
+  for (const [chosen, want] of [[relayLeaf, relayLeaf], ['12'.repeat(32), mailLeaf]]) {
+    draft.places = [Object.assign(logic.hostPlaces({ host: mailServer(), adapter: mailAgent }).find((p) => p.kind === 'exchange'))];
+    draft.places[0].params = { 'option.replaces': chosen };
+    logic.takeRead(draft, logic.hostPlaces({ host: mailServer(), adapter: mailAgent }));
+    assert.equal(draft.places.find((p) => p.key === 'exchange').params['option.replaces'], want);
+  }
+});
+
+test('Exchange cannot be chosen before VERNIMP knows its certificates, and what is missing is said', () => {
+  const { logic } = flow({ scripts: ['parts', 'views-hosts'] });
+  const old = logic.hostPlaces({ host: mailServer({}, '1.1.47'), adapter: mailAgent }).filter((p) => p.label === 'Mail services of Exchange');
+  assert.equal(old.length, 1);
+  assert.match(old[0].reason, /Update the Windows agent to 1\.1\.48 or later/);
+  // A list that is not complete is no list: the reason is said before anything is chosen.
+  const [part] = logic.hostPlaces({ host: mailServer({ plan: undefined }), adapter: mailAgent }).filter((p) => p.kind === 'exchange');
+  assert.match(part.reason, /does not list every connector of Exchange\. Open the computer and choose Inspect now/);
+  const unread = logic.unreadPlaces({ adapter: mailAgent, connection: {}, platform: 'windows' }).find((p) => p.kind === 'exchange');
+  assert.match(unread.reason, /has to read first which certificates/);
+  assert.equal(logic.mailUnread(mailServer()), null);
+  assert.match(logic.mailUnread(mailServer({}, '1.1.48', 'unavailable')).summary, /Exchange Management Shell opens/);
+  assert.match(logic.mailUnread(mailServer({ uses: [{ place: 'Receive connector on port 717: Relay' }] }, '1.1.48', 'partial')).summary, /no answer from Relay \(port 717\)\./);
+  // Exchange takes no wildcard for a connector.
+  assert.deepEqual(plain(logic.onlyByWildcard(['*.example.test', 'mail.example.test'], ['mail.example.test', 'smtp.example.test', 'other.test'])), ['smtp.example.test']);
 });
 
 test('a website with a certificate on every address and one on 127.0.0.1 offers both, and ticks them together if it is the same one', () => {
@@ -527,10 +580,64 @@ test('the review says what is ordered, where it goes, how it is checked and what
   assert.match(facts(production), /Renewal By itself.* Production Production the certificate Shop/);
   assert.match(facts({ ...production, unattended: false }), /Each renewal waits for an approval/);
   const other = facts({ missingNames: ['vpn.example.test'], ownerTeam: 'Engineering', beyondTeam: ['the name fw.example.test'], places: [{ kind: 'user/portal', params: {}, options: { 'Restart the service': 'yes' }, endpoints: [], check: 'none' }] });
-  assert.match(other, /It does not cover vpn\.example\.test\./);
+  assert.match(other, /No longer in the certificate: vpn\.example\.test \. People who use this name get a warning/);
   assert.match(other, /Belongs to Engineering This goes beyond what Engineering may do: the name fw\.example\.test/);
   assert.match(other, /Sign-in portal Restart the service: yes/);
   assert.match(other, /It has no address to check the result/);
+});
+
+test('the review of the mail services says who gets the new certificate and who can change by itself', () => {
+  const { V, inside } = flow({ scripts: ['parts', 'views-hosts'] });
+  const [frontID, sendID] = ['1', '2'].map((n) => `0000000${n}-1111-4222-8333-444444444444`);
+  const used = (kind, name, ports, named = false, id = name) => ({ id, kind, name, ports, named });
+  const before = { name: 'mail.example.test', issuer: 'Example CA', notAfter: at(20), names: ['mail.example.test', 'old.example.test'], moreNames: true,
+    usedBy: [used('mail', 'IMAP', []), used('front', 'Default Frontend EX1', [25])], canChange: [used('hub', 'Relay', [2600])] };
+  const place = { kind: 'exchange', params: {}, options: {}, endpoints: [{ host: 'ex1.example.test', port: 25 }], check: 'wire', replaces: null };
+  const said = (fields, more = {}) => words(V.views['secure-setup'].render({ setup: inside(setup({ state: 'draft', review: { newName: null, ...more, missingNames: ['old.example.test'], places: [{ ...place, before: { ...before, ...fields } }] } })), cert: null, session: { user: { source: 'local' } }, kinds: new Map([[ 'exchange', mailKind ]]) }));
+  const text = said();
+  assert.match(text, /No longer in the certificate: old\.example\.test/);
+  assert.match(text, /has more names than the computer reported/);
+  assert.match(text, /Gets the new certificate IMAP Default Frontend EX1 \(port 25\) By the settings of Exchange they use “mail\.example\.test” from Example CA now, valid until/);
+  assert.match(text, /Exchange can change these too: Relay \(port 2600, between servers\) \. It does not use the old certificate/);
+  assert.doesNotMatch(text, /issuer and subject|TlsCertificateName|cannot check/);
+  assert.doesNotMatch(said({ canChange: [], moreNames: false }), /Exchange can change|more names than/);
+  // VERNIMP does not write to connectors: the review says before the start what stops the delivery, with the commands.
+  const certificate = { id: '', name: 'Mail', names: ['*.example.test', 'mail.example.test'], environment: 'lab', issuer: 'Example CA', issuerEnvironment: 'staging', acme: false };
+  const usedBy = [used('front', 'Default Frontend EX1', [25], true, frontID), used('send', 'Outbound', [], true, sendID)];
+  const named = said({ usedBy }, { certificate });
+  assert.match(named, /2 connectors name their certificate by issuer and subject: Default Frontend EX1 \(port 25\) and send connector Outbound\. VERNIMP does not change connectors\. .* the agent refuses it and changes nothing\./);
+  assert.ok(named.replaceAll('&#39;', "'").includes(`Set-ReceiveConnector -Identity '${frontID}' -TlsCertificateName $null`), named);
+  assert.ok(named.replaceAll('&#39;', "'").includes(`Set-SendConnector -Identity '${sendID}' -Fqdn 'mail.example.test' -TlsCertificateName $null`), named);
+  assert.match(named, /VERNIMP cannot check send connector Outbound, because no port shows its certificate/);
+  assert.doesNotMatch(named, /at any renewal|The new one has/);
+  const one = said({ usedBy: usedBy.slice(0, 1) }, { certificate: { ...certificate, names: ['*.example.test'], acme: true }, newName: { issuer: 'CN=Example CA 2', subject: '' } });
+  assert.match(one, /A connector names its certificate/);
+  assert.match(one, /The new one has the subject empty and the issuer CN=Example CA 2 \./);
+  assert.match(one, /Example CA can change its issuer at any renewal\. VERNIMP cannot renew this server by itself while a connector names an issuer\./);
+  assert.doesNotMatch(one, /SendConnector/);
+  assert.match(named, /Format-List Name,Guid,Fqdn,TlsCertificateName Copy/);
+  // Which of several names belongs to the connector is not known, and nothing but a plain name or Guid goes into a command.
+  const command = /-Identity '([^']*)' -Fqdn '([^']*)' -TlsCertificateName \$null/;
+  const sent = (names, id = sendID) => command.exec(said({ usedBy: [used('send', 'Outbound', [], true, id)] }, { certificate: { ...certificate, names } })
+    .replaceAll('&#39;', "'").replaceAll('&lt;', '<').replaceAll('&gt;', '>')).slice(1);
+  for (const names of [['*.example.test'], [], ['mail.example.test', 'smtp.example.test'], ["mail'; whoami; '.example.test"], ['mail\u2019.example.test'], ['$(whoami).example.test'], ['mail example.test'], ['mail'], ['mail.example.test\nwhoami']])
+    assert.deepEqual(sent(names), [sendID, '<name in the certificate>'], names.join());
+  assert.deepEqual(sent(['*.example.test', 'mail.example.test'], "x'; whoami; '"), ['<Guid>', 'mail.example.test']);
+});
+
+test('the place page says before anything is saved that a connector names its certificate', () => {
+  const { V, logic } = flow({ scripts: ['parts', 'views-hosts'] });
+  const mail = logic.hostPlaces({ host: mailServer(), adapter: mailAgent }).find((p) => p.kind === 'exchange');
+  const check = { existing: [{ id: 'crt', name: 'Mail', names: ['mail.example.test'], issuer: 'Public CA', acme: true }], cas: [{ id: 'own', name: 'Own CA', source: 'vernimp' }, { id: 'acme', name: 'Public CA', source: 'acme' }], caProfileId: 'own' };
+  const said = (more = {}) => words(V.secure.mailMarkup({ places: [mail], chosen: new Set([mail.key]), names: [{ name: 'relay.example.test', on: true }], check, ...more }));
+  assert.doesNotMatch(said(), /issuer and subject/);
+  logic.replaceAt(mail, relayLeaf);
+  // A name goes into the command after the check of the server, and only if it is the only exact one.
+  const status = { 'relay.example.test': { ok: true }, 'smtp.example.test': { ok: false } }, names = ['relay.example.test', 'smtp.example.test'].map((name) => ({ name, on: true }));
+  assert.match(said({ status }), /A connector names its certificate by issuer and subject: send connector Outbound\..*-Fqdn \S*relay\.example\.test.*Exchange looks for the exact name/);
+  for (const more of [{}, { status: { 'relay.example.test': { ok: false } } }, { status, names }]) assert.match(said(more), /-Fqdn \S*(?:&lt;|<)name in the certificate(?:&gt;|>)/);
+  assert.doesNotMatch(said(), /at any renewal/);
+  for (const more of [{ caProfileId: 'acme' }, { certificateId: 'crt' }]) assert.match(said(more), /Public CA can change its issuer at any renewal/);
 });
 
 test('a row that is selected by its ID goes by the name the system gave it', async () => {

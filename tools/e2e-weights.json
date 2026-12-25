@@ -145,6 +145,7 @@
   "TestVCenterActivationWindowAndRecovery": 25,
   "TestWindowsDNSIssuesThroughAuthenticatedWorkerLease": 3,
   "TestWindowsStoreProductionNeedsApproval": 5,
+  "TestWindowsWorkerTargetsExchange": 8,
   "TestWindowsWorkerTargetsFarmServerProtectedDuringTheWait": 8,
   "TestWindowsWorkerTargetsFederationFarm": 4,
   "TestWindowsWorkerTargetsHeldServiceStopsOnlyItself": 25,

@@ -159,7 +159,11 @@
   async function readSystem(data, draft, alive, step) {
     const { connection, adapter, managed } = data;
     const unread = (more) => ({ places: logic.unreadPlaces({ adapter, connection: data.host ? { host: data.host.hostname } : connection, managed, platform: platformOf(data) }), ...more });
-    if (data.team) return unread({ state: 'team' });
+    if (data.team) {
+      const { places } = unread();
+      for (const p of places) if (p.replaces) p.reason = 'Only a global administrator can set this up, because VERNIMP has to read which certificate it replaces.';
+      return { state: 'team', places };
+    }
     if (data.host) {
       let host = await load('hostCertificateReview', { id: data.host.id });
       let inventory = host.observations?.inventory;
@@ -180,7 +184,7 @@
         inventory = host.observations?.inventory;
       }
       const places = logic.hostPlaces({ host, adapter, consumers: data.consumers, managed });
-      return { state: 'read', places, at: inventory?.observed_at, host };
+      return { state: 'read', places, at: inventory?.observed_at, partial: logic.mailUnread(host), host };
     }
     try {
       const answer = await load('connectionInventory', { id: connection.id });
@@ -240,6 +244,19 @@
       ${V.snippets.markup(allow, p.key)}`;
   }
 
+  /** Which certificate a place with several services replaces, and who uses it now. */
+  function replacesText(draft, p) {
+    if (!p.choices) return '';
+    const website = logic.websiteBeside(draft.places, p).filter((x) => !draft.chosen.has(x.key));
+    return html`${p.choices.length === 1 ? html`<p>Used now by ${list(p.replacing.services)}. All of them get the new certificate.</p>`
+      : html`<fieldset class="secure-options secure-replaces"><legend>Which certificate should be replaced?</legend>
+        ${p.choices.map((c) => html`<label class="secure-option"><input type="radio" name="replaces-${draft.places.indexOf(p)}" value="${c.fingerprint}" data-replaces data-key="${p.key}" ${c === p.replacing && html`checked`} />
+          <span class="secure-name"><strong class="break">${c.certificate.title || 'Certificate without a name'}</strong><small class="break">Used by ${list(c.services)}</small></span>
+          <span class="secure-now"><small class="break">${c.certificate.selfSigned ? 'Self-signed' : c.certificate.issuer}</small></span><span class="secure-when">${c.certificate.notAfter && ends(c.certificate.notAfter)}</span></label>`)}
+        </fieldset>${p.replacing.between && html`<p class="notice">Only Exchange servers use this certificate, between each other. Normally they keep it.</p>`}`}
+      ${website.length > 0 && html`<p>The website of Exchange uses this certificate too and keeps it. Tick it as well to renew both.</p>`}`;
+  }
+
   /** What a website at several addresses needs to be said: each address has its own certificate. */
   function siteText(draft, p) {
     const others = logic.siteElsewhere(draft.places, p);
@@ -261,7 +278,7 @@
         <span class="secure-name">${placeName(p)}</span>
         <span class="secure-now">${certificateToday(p, issuer)}</span>
         <span class="secure-when">${p.certificate?.notAfter && ends(p.certificate.notAfter)}</span></label>
-      ${on && html`<div class="secure-check">${p.kind === 'iis' ? siteText(draft, p) : draft.together?.key === p.key && html`<p>${draft.together.others === 1 ? 'The other policy with this certificate is ticked too. Clear it' : `The other ${draft.together.others} policies with this certificate are ticked too. Clear one`} to leave it as it is.</p>`}${!p.endpoint ? html`<p>${CHECKS[p.check]}</p>`
+      ${on && html`<div class="secure-check">${replacesText(draft, p)}${p.kind === 'iis' ? siteText(draft, p) : draft.together?.key === p.key && html`<p>${draft.together.others === 1 ? 'The other policy with this certificate is ticked too. Clear it' : `The other ${draft.together.others} policies with this certificate are ticked too. Clear one`} to leave it as it is.</p>`}${!p.endpoint ? html`<p>${CHECKS[p.check]}</p>`
         : editing ? html`<div class="secure-address" role="group" aria-label="Address of ${p.label}">
             <label>Address clients use<input type="text" data-address="host" data-key="${p.key}" value="${p.endpoint.host}" autocomplete="off" spellcheck="false" /></label>
             <label class="secure-port">Port<input type="text" inputmode="numeric" data-address="port" data-key="${p.key}" value="${p.endpoint.port || ''}" autocomplete="off" /></label></div>
@@ -426,6 +443,7 @@
         ${draft.names.length > 0 ? html`<ul class="secure-names" aria-labelledby="secure-names-label">${draft.names.map((n) => nameRow(draft, n))}</ul>` : html`<p class="muted">The system showed no name. Enter the name people type to reach it.</p>`}
         <div class="secure-add-name"><input type="text" id="secure-name" aria-label="Another name" placeholder="${draft.names.length ? 'Another name' : 'www.example.com'}" autocomplete="off" autocapitalize="off" spellcheck="false" /><button type="button" data-add-name>Add name</button></div>
         ${draft.places.some((p) => draft.chosen.has(p.key) && p.certificate?.moreNames) && html`<p class="notice">The certificate in use has more names than ${data.name} reported. Compare them before you go on, and add what is missing.</p>`}
+        ${mailMarkup(draft)}
         <p class="error-text" id="secure-name-error" role="alert"></p>
         ${noDNS && html`<p class="notice">${may('manage') ? html`Enter another name, or <a href="#settings/dns/new">add a DNS provider</a> for ${draft.names.find((n) => n.on).name} and come back. Your choice stays here.` : `Enter another name, or ask an administrator to give your team the DNS provider for ${draft.names.find((n) => n.on).name}.`}</p>`}
         ${providers.map((s) => html`<label class="secure-ca">DNS provider for ${s.zone}<select data-dns="${s.zone}">${!s.dnsProfileId && html`<option value="">Choose…</option>`}${s.choices.map((c) => html`<option value="${c.id}" ${c.id === s.dnsProfileId && html`selected`}>${c.name}</option>`)}</select></label>`)}
@@ -455,6 +473,45 @@
     return html`<div class="notice"><p><strong>Devices check this certificate when they sign in.</strong> They must trust the authority of the new one and accept its name. Otherwise they lose Wi-Fi, VPN or wired access.</p>
       ${(issuers.length > 0 || names.length > 0) && html`<p>In use now${names.length > 0 && html`: <span class="break">${list(names)}</span>`}${issuers.length > 0 && html`, issued by <span class="break">${list(issuers)}</span>`}.</p>`}
       ${left.length > 0 && html`<p>The issuer changes from <span class="break">${list(left)}</span> to <span class="break">${next}</span>. Give the devices the root certificate of the new issuer first.</p>`}</div>`;
+  }
+
+  /** Exchange picks the certificate of a connector itself, by its exact name. That decides whether a delivery can work, so it is said where the certificate is chosen. */
+  function mailMarkup(draft) {
+    const p = draft.places.find((x) => x.replacing && draft.chosen.has(x.key));
+    if (!p) return '';
+    const chosen = draft.certificateId && draft.check?.existing.find((c) => c.id === draft.certificateId);
+    const names = chosenNames(draft), ca = !draft.certificateId && draft.check?.cas.find((c) => c.id === (draft.caProfileId || draft.check.caProfileId));
+    const loose = logic.onlyByWildcard(names, (p.certificate?.names || []).filter((n) => n.includes('.') && !n.startsWith('*.')));
+    // A name goes into a command only after it was checked, as those of an existing certificate were.
+    return html`${namedMarkup(p.replacing.named, names.map((n) => chosen || draft.status?.[n]?.ok ? n : ''), { acme: chosen ? chosen.acme : ca?.source === 'acme', issuer: chosen ? chosen.issuer : ca?.name })}
+      <div class="notice"><p><strong>Exchange looks for the exact name of each connector.</strong> A wildcard counts only for IMAP and POP. Keep every name that a connector uses.</p>
+      ${loose.length > 0 && html`<p>${chosen ? html`“${chosen.name}”` : 'The new certificate'} has <span class="break">${list(loose)}</span> only through a wildcard. If a connector needs ${loose.length === 1 ? 'that name' : 'one of these names'}, the agent changes nothing and says which one.</p>`}</div>`;
+  }
+
+  /**
+   * Connectors that name their certificate by issuer and subject. VERNIMP does not write to them, so a person needs to
+   * know before the first delivery what stops it, and the commands that take the name out.
+   */
+  function namedMarkup(named, names, { acme, issuer, newName } = {}) {
+    if (!named.length) return '';
+    const words = V.hostInventory.mailWords, one = named.length === 1;
+    // Between single quotes PowerShell reads every character as it is, except a quote. Neither pattern has room for one.
+    const id = (s) => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(s.id) ? s.id : '<Guid>';
+    // With several names only the administrator knows which one belongs to the connector.
+    const exact = names.filter((n) => !n.startsWith('*.'));
+    const fqdn = exact.length === 1 && exact[0].length < 254 && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i.test(exact[0]) ? exact[0] : '<name in the certificate>';
+    const has = (kind) => named.some((s) => (s.kind === 'send') === kind);
+    const show = ' | Where-Object TlsCertificateName | Format-List Name,Guid,Fqdn,TlsCertificateName';
+    const steps = [{ title: `See what ${one ? 'it names' : 'they name'} now`, text: [has(false) && 'Get-ReceiveConnector -Server $env:COMPUTERNAME' + show, has(true) && 'Get-SendConnector' + show].filter(Boolean).join('\n') },
+      ...named.map((s) => s.kind === 'send'
+        ? { title: `Remove the name from ${words(s)}`, text: `Set-SendConnector -Identity '${id(s)}' -Fqdn '${fqdn}' -TlsCertificateName $null`, hint: 'It gives other servers the name after -Fqdn. The change counts for every server that uses the connector.' }
+        : { title: `Remove the name from ${words(s)}`, text: `Set-ReceiveConnector -Identity '${id(s)}' -TlsCertificateName $null` })];
+    return html`<div class="notice"><p class="break"><strong>${one ? 'A connector names its' : `${named.length} connectors name their`} certificate by issuer and subject:</strong> ${list(named.map(words))}.</p>
+      <p>VERNIMP does not change connectors. If the new certificate has another issuer or subject, the agent refuses it and changes nothing.${newName && html` <span class="break">The new one has the subject <code>${newName.subject || 'empty'}</code> and the issuer <code>${newName.issuer}</code>.</span>`}</p>
+      ${acme && html`<p>${issuer || 'This authority'} can change its issuer at any renewal. VERNIMP cannot renew this server by itself while a connector names an issuer.</p>`}
+      <details class="snippet" data-detail="named-connectors"><summary>Remove the ${one ? 'name from the connector' : 'names from the connectors'}</summary>
+        <p class="hint">An Exchange administrator runs ${one ? 'this' : 'these'} in the Exchange Management Shell. Exchange then looks for the FQDN of the connector, which has to be in the certificate.</p>
+        ${V.causes.commands(steps)}</details></div>`;
   }
 
   const chosenNames = (draft) => draft.certificateId ? draft.check?.existing.find((c) => c.id === draft.certificateId)?.names || [] : draft.names.filter((n) => n.on).map((n) => n.name);
@@ -520,7 +577,7 @@
         $('#secure-submit', root).hidden = !any && (isReading(draft) || unread || !draft.places.some((p) => !p.managed && !p.reason && p.kind));
         const head = $('#secure-places', root).closest('.panel')?.querySelector('h2');
         if (head) head.textContent = unread ? `${data.name} could not be read` : 'Which places get the certificate?';
-        if (any) part('#secure-certificate-body', html`${certificateMarkup(data, draft)}${signInMarkup(draft)}`);
+        if (any) part('#secure-certificate-body', html`${certificateMarkup(data, draft)}${signInMarkup(draft)}${draft.certificateId && mailMarkup(draft)}`);
         $('#secure-error', root).textContent = draft.error;
         $('#secure-submit button', root).classList.add('primary');
       }
@@ -562,6 +619,9 @@
           if (draft.wantedCertificate && fits(draft.wantedCertificate)) draft.certificateId = draft.wantedCertificate;
           else if (draft.certificateId === null || (draft.certificateId && !fits(draft.certificateId)) || (!draft.decided && !draft.names.some((n) => n.typed)))
             draft.certificateId = draft.decided ? '' : fits(draft.certificateId) ? draft.certificateId : check.certificateId;
+          // Exchange does not take a wildcard for a connector, so that one is only a choice and never the suggestion.
+          const mail = !draft.decided && !draft.wantedCertificate && chosen().find((p) => p.replacing);
+          if (mail && draft.certificateId && logic.onlyByWildcard(check.existing.find((c) => c.id === draft.certificateId)?.names || [], mail.certificate.names).length) draft.certificateId = '';
         } catch (error) {
           if (sequence !== draft.sequence || !alive() || error.status === 401) return;
           draft.checkError = words(error);
@@ -692,6 +752,8 @@
           if (manifest?.params?.some((p) => !wanted[p] && !manifest.optional_params?.includes(p))) Object.assign(draft, { typedKind: kind, typedOpen: !same.length });
           else if (manifest) { draft.places.push(logic.typedPlace(manifest, wanted, { connection: target, managed: data.managed })); draft.manual = true; }
           if (draft.places.some((p) => p.key === at && !p.managed && !p.reason)) draft.chosen = new Set(together(at).map((p) => p.key));
+          const linked = draft.places.find((p) => p.key === at);
+          if (linked?.choices) logic.replaceAt(linked, wanted[logic.REPLACES]);
           for (const name of params.names || []) if (!draft.names.some((n) => n.name === name)) draft.names.push({ name, on: true, typed: true });
         } else if (!draft.chosen.size) {
           const waiting = open.filter((p) => p.waits && (!params.certificate || p.waits === params.certificate));
@@ -755,6 +817,11 @@
           const p = draft.places.find((x) => x.key === el.dataset.key);
           p.endpoint[el.dataset.address] = el.value.trim();
           p.endpoint.sni = '';
+        } else if (el.dataset.replaces !== undefined) {
+          const p = draft.places.find((x) => x.key === el.dataset.key);
+          logic.replaceAt(p, el.value);
+          delete draft.placeErrors[p.key];
+          choose(true);
         } else if (el.dataset.option) {
           const p = draft.places.find((x) => x.key === el.dataset.key);
           p.params = { ...p.params, [el.dataset.option]: el.value };
@@ -1041,6 +1108,16 @@
 
   const beyondTeam = (r) => r.beyondTeam.length > 0 && html`<p class="notice">This goes beyond what ${r.ownerTeam} may do: ${list(r.beyondTeam)}. Only a global administrator can go on with it.</p>`;
 
+  /** Who gets the new certificate at a place with several services, by their settings: no port was asked for this. */
+  function beforeFacts(b, r) {
+    const words = V.hostInventory.mailWords;
+    const one = b.canChange.length === 1, c = r.certificate;
+    return html`<ul class="plain">${b.usedBy.map((s) => html`<li class="break">${words(s)}</li>`)}</ul>
+      <small class="break">By the settings of Exchange they use “${b.name || 'a certificate without a name'}”${b.issuer && ` from ${b.issuer}`} now, valid until ${date(b.notAfter)}.</small>
+      ${namedMarkup(b.usedBy.filter((s) => s.named), c.names, { acme: c.acme, issuer: c.issuer, newName: r.newName })}
+      ${b.canChange.length > 0 && html`<p class="notice"><strong>Exchange can change these too:</strong> <span class="break">${list(b.canChange.map(words))}</span>. ${one ? 'It does' : 'They do'} not use the old certificate. Exchange moves ${one ? 'it' : 'them'} by itself if the new one has the right name.</p>`}`;
+  }
+
   /** The facts a person agrees to, all from the review of the server. */
   function reviewFacts(data) {
     const { setup, kinds } = data;
@@ -1052,18 +1129,22 @@
     const own = r.port ? html`<code>${model.addressOf(r)}</code>` : r.system;
     const live = [...new Map(r.places.flatMap((p) => p.check === 'target' ? [['', own]] : p.check === 'wire' ? p.endpoints.map((e) => [model.addressOf(e) + ' ' + (e.sni || ''), addressText(e, e.sni)]) : [])).values()];
     const quiet = r.places.filter((p) => !['target', 'wire'].includes(p.check));
+    const unseen = r.places.flatMap((p) => p.before?.usedBy.filter((s) => s.kind === 'send') || []);
     return html`<dl class="definition secure-summary">${[
       ['Certificate', html`<span class="break">${c.names.join(', ')}</span>
         <small>${c.id ? html`“${c.name}”, already in VERNIMP` : 'New'}${c.issuer && html`, issued by ${c.issuer}`} ${environment(c.issuerEnvironment || c.environment)}</small>
         ${r.validatedBy.length > 0 && html`<small>Names validated through ${list(r.validatedBy)}</small>`}
-        ${r.missingNames.length > 0 && html`<p class="notice">It does not cover ${list(r.missingNames)}. People who use ${r.missingNames.length === 1 ? 'this name' : 'these names'} get a warning.</p>`}`],
+        ${r.missingNames.length > 0 && html`<p class="notice"><strong>No longer in the certificate:</strong> <span class="break">${list(r.missingNames)}</span>. People who use ${r.missingNames.length === 1 ? 'this name' : 'these names'} get a warning.</p>`}
+        ${r.places.some((p) => p.before?.moreNames) && html`<p class="notice">The old certificate has more names than the computer reported. Compare them before you go on.</p>`}`],
       ['Goes to', html`${r.system}${r.port > 0 && html` <small class="secure-inline"><code>${model.addressOf(r)}</code></small>`}
         <ul class="plain">${r.places.map((p) => html`<li>${text(p)}${Object.entries(p.options).map(([k, v]) => html`<small>${k}: ${v}</small>`)}</li>`)}</ul>`],
+      ...r.places.filter((p) => p.before).map(({ before: b }) => ['Gets the new certificate', beforeFacts(b, r)]),
       r.keyOnComputer && ['Private key', html`Made on ${r.system} and never sent<small>VERNIMP cannot download or back up this key, and no other system can use it. If ${r.system} is lost, order a new certificate.</small>`],
       r.ownerTeam && ['Belongs to', html`${r.ownerTeam}${beyondTeam(r)}`],
       ['During the change', effects.length === 1 ? effects[0] : html`<ul class="plain">${effects.map((what) => html`<li>${list(r.places.filter((p) => effectOf(p) === what).map(text))}: ${what}</li>`)}</ul>`],
       ['Afterwards', html`${live.length > 0 && html`VERNIMP connects to ${live.map((x, i) => html`${i > 0 && (i === live.length - 1 ? ' and ' : ', ')}${x}`)} and checks that the new certificate is served.`}
-        ${quiet.length > 0 && html`${live.length > 0 && html`<br>${list(quiet.map(text))}: `}VERNIMP reads the setting back. ${quiet.some((p) => p.check === 'none') ? 'It has no address to check the result over the network.' : 'The network does not show it.'}`}`],
+        ${quiet.length > 0 && html`${live.length > 0 && html`<br>${list(quiet.map(text))}: `}VERNIMP reads the setting back. ${quiet.some((p) => p.check === 'none') ? 'It has no address to check the result over the network.' : 'The network does not show it.'}`}
+        ${unseen.length > 0 && html`<small class="break">VERNIMP cannot check ${list(unseen.map(V.hostInventory.mailWords))}, because no port shows ${unseen.length === 1 ? 'its certificate' : 'their certificates'}.</small>`}`],
       ['Renewal', renewalWords(data)],
       V.approvals.agentsRow(r.agents),
       ['Production', r.production.length ? html`${V.ui.label('Production', 'warning')} ${list(r.production.map((o) => `${objectWords[o.type] || ''} ${o.name}`.trim()))}`
@@ -1211,11 +1292,11 @@
       : linkButton('Open the delivery', `#consumers/${encodeURIComponent(consumer.id)}?binding=${encodeURIComponent(binding.id)}`, tone);
   }
 
-  /** A service that the host holds: which one it is, and "Check again" beside the sentence that says when VERNIMP goes on. */
+  /** The service that stopped, and for one that the host holds "Check again" beside the sentence that says when VERNIMP goes on. */
   function heldPlace({ consumer, binding }) {
     const delivery = model.bindingDelivery(binding);
-    return model.nextStep(binding, consumer).again && { ...V.pieces.serviceOf(binding.kind, binding.params, consumer.worker),
-      again: button('Check again', { action: 'retry-delivery', data: { consumer: consumer.id, binding: binding.id, deployment: delivery.id, again: 'yes' },
+    return { ...V.pieces.serviceOf(binding.kind, binding.params, consumer.worker),
+      again: model.nextStep(binding, consumer).again && button('Check again', { action: 'retry-delivery', data: { consumer: consumer.id, binding: binding.id, deployment: delivery.id, again: 'yes' },
         ...V.pieces.deliveryAccess(delivery.mode, binding.teamManaged ?? consumer.teamManaged) }) };
   }
 
@@ -1371,5 +1452,5 @@
     for (const n of names) query.append('name', n);
     for (const [key, value] of Object.entries({ certificate, consumer, team })) if (value) query.set(key, value);
     return `#secure/system/${encodeURIComponent(connectionId)}${String(query) && '?' + query}`;
-  }, drafts, run, approvalWords, reviewFacts, stepText };
+  }, drafts, run, approvalWords, reviewFacts, mailMarkup, stepText };
 })();

@@ -15,6 +15,7 @@ function Get-WorkerLocalDiagnostics($Directory, $Clock, [string] $OwnKey) {
     $context.ServiceCatalogue = $true
     $context.PolicyNames = $true
     $context.Exchange = $true
+    $context.ExchangePlan = $true
     $local = @{ id = ''; lease = ''; operation = @{ kind = 'inventory' } }
     return Invoke-WorkerOperation $context $local 90 @{} @{}
 }
@@ -54,6 +55,7 @@ function Read-WorkerSelection($Binding, $Certificates, [ref] $Shared, $Journal =
             Assert-WorkerServiceSettled $Journal $Binding
             $intent = $null
         }
+        if ($Binding.kind -ceq 'exchange') { return (Read-WorkerExchangeSelection $Binding $Journal) }
         $written = $Journal.Written[$key]
     }
     $certificate = Find-WorkerThumbprint $Certificates (Get-WorkerBindingHash $Binding $Shared $Certificates $intent $written)
@@ -188,7 +190,8 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
         if ($response.Status -ne 200) { throw 'artifact_unavailable' }
         try {
             & $mayWrite
-            Install-WorkerPfx $response.Value $op.password $op.fingerprint $mayWrite $Journal $Lease.id -LegacyKey ($Context['LegacyKey'] -eq $true)
+            $aside = if ($op.Contains('replaces')) { { param($Leaf) Assert-WorkerExchangeImport $op.replaces $Leaf $clock } }
+            Install-WorkerPfx $response.Value $op.password $op.fingerprint $mayWrite $Journal $Lease.id -LegacyKey ($Context['LegacyKey'] -eq $true) -Aside $aside
             $Effect.Value = @{ kind = 'import_pfx'; fingerprint = $op.fingerprint; at = ConvertTo-WorkerUtc (& $clock.Utc) }
         } finally { [Array]::Clear($response.Value, 0, $response.Value.Length) }
         return @{}
@@ -224,6 +227,8 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
                     # Not the identity of this agent, nor of a former one that setup has set aside.
                     if ($Context.OwnKey -ne '' -and (Test-WorkerKeyOwner $cert $Context.OwnKey $true -AnyAgent)) { continue }
                     $report = $selected.Contains($fingerprint)
+                    # Somebody else put this one out of sight in Windows.
+                    if (!$report -and $cert.Archived -and !($Journal['Imported'] -and $Journal.Imported.ContainsKey($fingerprint))) { continue }
                     if (!$report -and $cert.HasPrivateKey) {
                         if (!$op.Contains('fingerprint')) { $report = $true }
                         # Asked for one leaf: it counts as installed only when it is managed and its key matches.
@@ -245,7 +250,7 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
                     }
                 } elseif ($found.Count -gt 256) { throw 'inventory_limit' }
                 if ($wantDetails -and $Context['ServiceCatalogue'] -and $result.Contains('discovery')) {
-                    Add-WorkerInventoryServices $Lease $result (Read-WorkerServiceCatalogue $certs $clock $Deadline -PolicyNames:($Context['PolicyNames'] -eq $true) -Exchange:($Context['Exchange'] -eq $true))
+                    Add-WorkerInventoryServices $Lease $result (Read-WorkerServiceCatalogue $certs $clock $Deadline -PolicyNames:($Context['PolicyNames'] -eq $true) -Exchange:($Context['Exchange'] -eq $true) -ExchangePlan:($Context['ExchangePlan'] -eq $true))
                 }
                 if ($wantDetails) { Add-WorkerInventoryDetails $Lease $result $leaves $clock $Deadline -IncludeLabels:($Context['CertificateLabels'] -eq $true) }
                 return $result
@@ -307,6 +312,11 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
                     catch {
                         if (!$ldaps -or $null -eq $pendingBind) { throw }
                     }
+                    if ($op.binding.kind -ceq 'exchange' -and $current -ceq '') {
+                        # Nobody uses the certificate that is to be replaced. It is over if the new one is in use already.
+                        $current = Read-WorkerExchangeSelection $op.binding $Journal $op.fingerprint
+                        if ($current -ceq '') { throw 'binding_exchange_not_used' }
+                    }
                     if ($null -ne $pendingBind) {
                         if ($ldaps) {
                             $wasRollback = $pendingBind['rollback'] -eq $true
@@ -363,6 +373,7 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
                             throw 'binding_ldaps_selection_uncertain'
                         }
                         if ($op.binding.kind -ceq 'nps') { Confirm-WorkerNpsSelection $op.binding (Find-WorkerCertificate $certs $op.fingerprint) $clock }
+                        if ($op.binding.kind -ceq 'exchange') { Confirm-WorkerExchangeSelection $Journal @{ Id = $Lease.id; Binding = $op.binding; Certificate = (Find-WorkerCertificate $certs $op.fingerprint); Written = $op.fingerprint; Rollback = $true } $mayWrite $timeLeft $Context }
                         return @{}
                     }
                     throw 'binding_certificate_not_delivered'
@@ -388,7 +399,9 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
                     # Already selected. The RDP listener still needs its key readable by NETWORK SERVICE.
                     if ($op.binding.kind -ceq 'iis') { Assert-WorkerIisSelection $op.binding $certs $op.fingerprint }
                     if ($op.binding.kind -ceq 'rdp_listener' -and $op.fingerprint -cne '' -and !$rollback) { Grant-WorkerRdpKeyRead $desired $mayWrite }
-                    if ($serviceTarget) { Confirm-WorkerServiceSelection $Journal $Lease.id $op.binding $desired $op.fingerprint ($rollback -or $null -eq $desired) $mayWrite $clock }
+                    if ($op.binding.kind -ceq 'exchange') {
+                        Confirm-WorkerExchangeSelection $Journal @{ Id = $Lease.id; Binding = $op.binding; Certificate = $desired; Written = $op.fingerprint; Rollback = $rollback } $mayWrite $timeLeft $Context
+                    } elseif ($serviceTarget) { Confirm-WorkerServiceSelection $Journal $Lease.id $op.binding $desired $op.fingerprint ($rollback -or $null -eq $desired) $mayWrite $clock }
                     if ($ldaps -and $null -ne $desired -and !$roleRollback) {
                         Assert-WorkerLdapsName $desired $op.binding.params.dc_fqdn
                         if ((Read-WorkerStrictLdapsFingerprint $op.binding.params.dc_fqdn $certs) -cne $op.fingerprint) { throw 'binding_ldaps_selection_uncertain' }
@@ -499,6 +512,7 @@ function ConvertTo-WorkerFailure([string] $Cause, [string] $Kind, [Exception] $E
         # The name of a policy can have any character, so the log does not get it. Status-Worker.ps1 shows it.
         return @{ Code = $Matches[1]; Detail = $Matches[2]; LogDetail = '' }
     }
+    elseif ($Cause -cmatch ('\A(binding_exchange_[a-z_]+):(' + $script:WorkerExchangeDetail + ')\z')) { $detail = $Matches[2]; $Cause = $Matches[1] }
     if ($Cause -cin $script:WorkerFailureCodes) {
         return @{ Code = $Cause; Detail = $detail; LogDetail = $detail }
     }
@@ -608,6 +622,7 @@ function New-WorkerLeaseReport($Context, $Journal, $Lease, [double] $Deadline) {
             $report.result = $why
         }
     } finally {
+        Close-WorkerExchange
         if ($Lease.operation.kind -eq 'import_pfx') {
             foreach ($name in @('password','artifact_token')) {
                 if ($Lease.operation.Contains($name)) { $Lease.operation[$name].Dispose(); $Lease.operation.Remove($name) }
@@ -755,6 +770,7 @@ function Invoke-WorkerCycle($Context, $Identity, $Journal) {
     $Context.ServiceCatalogue = $lease['ServiceCatalogue'] -eq $true
     $Context.PolicyNames = $lease['PolicyNames'] -eq $true
     $Context.Exchange = $lease['Exchange'] -eq $true
+    $Context.ExchangePlan = $lease['ExchangePlan'] -eq $true
     $Context.BindingInitialization = $lease['BindingInitialization'] -eq $true
     $Context.LdapsServedNames = $lease['LdapsServedNames'] -eq $true
     $Context.LdapsSelectServed = $lease['LdapsSelectServed'] -eq $true

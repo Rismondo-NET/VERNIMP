@@ -165,7 +165,7 @@ namespace Vernimp.Windows {
                 var nameChars = new char[end - start - 2];
                 Array.Copy(r.Text, start + 1, nameChars, 0, nameChars.Length);
                 string name = new string(nameChars);
-                if (name != "sha256" && name != "option.sstp_owner" && !Regex.IsMatch(name, @"\A[a-z_]+\z", RegexOptions.CultureInvariant)) throw new InvalidOperationException("protocol_field");
+                if (name != "sha256" && name != "option.sstp_owner" && name != "option.replaces" && !Regex.IsMatch(name, @"\A[a-z_]+\z", RegexOptions.CultureInvariant)) throw new InvalidOperationException("protocol_field");
                 r.At = end;
                 if (obj.Contains(name)) throw new InvalidOperationException("protocol_field");
                 if (Peek(r) != ':') throw new InvalidOperationException("protocol_field");

@@ -51,6 +51,9 @@ func (*Adapter) Manifest() adapters.Manifest {
 		{Kind: workerchan.FederationProxyBinding, DefaultPort: 443, Description: "Web Application Proxy: TLS certificate for AD FS sign-in (Windows Server 2019, build 17763, or later)", Params: []string{}, OwnConsumer: true},
 		{Kind: workerchan.ReportingServicesBinding, DefaultPort: 443, Description: "SQL Server Reporting Services or Power BI Report Server (Windows Server 2019, build 17763, or later)", Params: []string{"instance"}, OwnConsumer: true},
 		{Kind: workerchan.NPSBinding, Description: "Network Policy Server (certificate for Protected EAP in one network policy, Windows Server 2019, build 17763, or later)", Params: []string{workerchan.NPSPolicyParam}, OwnConsumer: true, ReadBackOnly: true, WrittenOnce: cause.NetworkPolicyServerReplaced},
+		{Kind: workerchan.ExchangeBinding, DefaultPort: 25, Description: "Mail services of Exchange (Exchange Server 2019 or Subscription Edition with the mailbox role)", Params: []string{}, OwnConsumer: true, EndpointOptional: true, Options: []adapters.BindingOption{{
+			Name: workerchan.ExchangeReplacesOption, Label: "Certificate to replace", Values: []string{}, Certificate: true,
+		}}},
 		storeKind(),
 	}
 	for _, profile := range []struct{ kind, description string }{
@@ -122,6 +125,8 @@ func effect(kind string) string {
 		return "The report server does not restart. New connections fail for a moment while its addresses are set again."
 	case workerchan.NPSBinding:
 		return "Only the certificate of the policy changes. Network Policy Server does not restart and uses the new certificate for new sign-ins within seconds. Devices must trust its authority and accept its name. Otherwise they lose Wi-Fi, VPN or wired access."
+	case workerchan.ExchangeBinding:
+		return "Nothing restarts. Every mail service with the old certificate changes to the new one within seconds. The old certificate is then hidden from programs that search the certificate store. It stays visible if Exchange servers use it between each other. The Windows account NETWORK SERVICE, with which Exchange reads keys, gets read access to the key of the new certificate. It keeps that access even if the agent goes back to the old certificate. The new one is then hidden again, unless IIS or the connection between Exchange servers uses it. If it stays visible, check the connectors between servers."
 	case "rdgw":
 		return "Usually nothing is interrupted. If the gateway keeps the previous certificate, it needs a restart, which VERNIMP does not do."
 	}
@@ -133,6 +138,9 @@ func effect(kind string) string {
 func (*Adapter) PreviousStillServedCause(b adapters.Binding) string {
 	if b.Kind == "rdgw" {
 		return cause.GatewayRestartNeeded
+	}
+	if b.Kind == workerchan.ExchangeBinding {
+		return cause.ExchangeElsewhere
 	}
 	if workerchan.NeedsServiceRestart(b.Kind) {
 		return cause.ServiceRestartNeeded
@@ -149,6 +157,9 @@ func selection(b adapters.Binding) workerchan.Binding {
 		// Auto uses the host's IIS flags, including on workers that predate the option.
 		p = maps.Clone(p)
 		delete(p, workerchan.IISSSLModeOption)
+	}
+	if b.Kind == workerchan.ExchangeBinding && p[workerchan.ExchangeReplacesOption] == "" {
+		p = map[string]string{} // no choice yet: nothing is replaced but VERNIMP's own
 	}
 	return workerchan.Binding{Kind: b.Kind, Params: p}.AgentSelection()
 }
@@ -194,6 +205,15 @@ func serviceProtocol(b adapters.Binding) (string, error) {
 func (*Adapter) ProbeProtocol(b adapters.Binding, port int) (string, error) {
 	if b.Kind == workerchan.SQLServerBinding {
 		return "tds", nil // SQL Server starts TLS inside its own protocol
+	}
+	if b.Kind == workerchan.ExchangeBinding {
+		switch port {
+		case 993, 995:
+			return "", nil
+		case 143, 110:
+			return "", errors.New("use port 993 for IMAP or port 995 for POP. The live check does not start TLS on ports 143 and 110")
+		}
+		return linuxbinding.SMTPStartTLS, nil
 	}
 	protocol, err := serviceProtocol(b)
 	if err != nil || protocol == "" {

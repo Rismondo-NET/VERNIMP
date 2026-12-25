@@ -84,6 +84,21 @@
     binding_nps_changed: "Somebody changed Network Policy Server at the same moment",
     binding_nps_held: "A change of a network policy is not settled",
     binding_nps_record_missing: "The record of changes to Network Policy Server is missing on the computer",
+    binding_exchange_missing: "The computer has no Exchange Server that the agent can manage",
+    binding_exchange_shell: "A command of Exchange failed",
+    binding_exchange_not_used: "No mail service of Exchange uses the certificate to replace",
+    binding_exchange_untrusted: "The computer does not trust the certificate",
+    binding_exchange_loses: "A mail service of Exchange would not get the new certificate",
+    binding_exchange_moves: "A mail service of Exchange with another certificate would change too",
+    binding_exchange_unclear: "The certificate that Exchange would take is not certain",
+    binding_exchange_named: "A connector of Exchange names another issuer or subject",
+    binding_exchange_internal: "Exchange does not say which certificate its servers use between each other",
+    binding_exchange_unexpected: "A mail service of Exchange shows an unexpected certificate",
+    binding_exchange_no_answer: "A mail port of Exchange does not answer",
+    binding_exchange_not_back: "A mail port of Exchange does not show its former certificate yet",
+    binding_exchange_not_taken: "Exchange did not take the certificate",
+    binding_exchange_unreadable: "The agent could not read everything about Exchange",
+    binding_exchange_record_missing: "The record of changes to Exchange is missing on the computer",
     binding_certificate_names: "The certificate lacks a name of the service",
     binding_sstp_unavailable: "The RRAS SSTP configuration is unavailable",
     binding_sstp_selection_uncertain: "RRAS and HTTP.sys report different SSTP selections",
@@ -140,6 +155,8 @@
   });
   // A rollback that was refused leaves the new certificate in place.
   const unchanged = (c) => c.evidence?.restore ? 'The previous certificate was not put back. Every server still uses the new one.' : 'Nothing was changed.';
+  // The script lists every open change of a service and releases them together.
+  const releaseServices = (title, { hint = script, ...more } = {}) => releaseCommand(title, '-ServiceChange', { ...more, hint: `${hint} Check every service it lists before you type CLEAR. It releases all of them.`.trim() });
   // The agent holds the change until the service shows a state the agent knows again.
   // It names the services that ran before the change and did not run when it checked.
   const held = (say, text, { commands, ...more } = {}) => repair(say, (names) => {
@@ -149,7 +166,7 @@
     ...(commands || []),
     ...(names.length && names.every(service) ? [{ title: names.length > 1 ? 'Start the services' : 'Start the service', text: names.map((name) => `Start-Service -Name '${name}'`).join('\n') }] : []),
     { title: 'Compare the state before and after the change', text: hostScript('Status-Worker'), hint: script, folded: true },
-    releaseCommand('Keep the present state instead', '-ServiceChange', { hint: `Releases the change without another check. Make sure that every service runs. ${script}`, folded: true }),
+    releaseServices('Keep the present state instead', { hint: `Releases without another check. Make sure that every service runs. ${script}`, folded: true }),
   ] });
   const remoting = (names) => names.filter(server).map((name) => ({ title: `Check PowerShell remoting to ${name}`, text: `Test-WSMan -ComputerName ${name}` }));
   const certificates = { title: 'Show the certificate places of AD FS', text: 'Get-AdfsSslCertificate' };
@@ -158,6 +175,13 @@
   // Somebody can have selected the former certificate to let people sign in. Check again repeats the delivery.
   const former = (c) => c.evidence?.restore || c.evidence?.deliveryCode !== undefined ? ''
     : 'If you selected the former certificate in nps.msc, Check again selects the new one. To keep the former one, choose Roll back. To keep it at the next renewal too, then choose Remove this place… on the page of the system.';
+  // Exchange decides by itself which certificate a service gets. What decides stands beside the names here.
+  const mailLeaves = { title: 'Show the certificates that Exchange sees', text: 'Get-ExchangeCertificate | Format-List Thumbprint,Services,CertificateDomains,NotBefore,NotAfter,Status', hint: 'Run it in the Exchange Management Shell.' };
+  const receivers = { title: 'Show the names of the receive connectors', text: 'Get-ReceiveConnector -Server $env:COMPUTERNAME | Format-List Name,Bindings,Fqdn,TlsCertificateName', hint: 'Run it in the Exchange Management Shell.' };
+  const shell = { hint: 'Run it in the Exchange Management Shell.' };
+  const openChange = [{ title: 'Compare the state before and after the change', text: hostScript('Status-Worker'), hint: script, folded: true },
+    releaseServices('Keep the present state instead', { hint: `Releases without another check. Make sure that every mail service has the right certificate. ${script}`, folded: true })];
+  const mailService = (names, otherwise = 'a mail service') => names[0] || otherwise;
   const startNPS = () => [{ title: 'Start the service', text: "Start-Service -Name 'IAS'" }];
   // The import of one policy replaces the configuration of all of them.
   const policyHeld = (c) => c.evidence?.hostDetail ? `“${c.evidence.hostDetail}”` : 'a network policy';
@@ -238,7 +262,7 @@
     ['binding_http_sys_app_reserved', fixed('Nothing was changed. Use the type of place of the role that owns this registration.')],
     ['binding_http_sys_app_unsettled', fixed('Nothing further was written. Compare the registrations on the computer and repair the port. If the port is right as it is, release the change. Then read the place again.', [registrations, releaseCommand('Release the change', '-HttpSysApp')])],
     ['binding_http_sys_extended_changed', fixed('The new certificate is in place. Compare the settings of the registrations on this port and restore them. Then release the hold on the computer.', [registrations, releaseCommand('Release the hold of an IIS website'), releaseCommand('Release the hold of an HTTP.sys application', '-HttpSysApp', { hint: '' })])],
-    ['binding_service_payload_required', repair('the agent is too old for this service', (_n, _c, ctx) => `Nothing was changed. Update the agent to ${ctx.kind === 'nps' ? '1.1.46' : ctx.kind === 'adfs' ? '1.1.43' : '1.1.41'} or later and wait until it checks in.`, { main: 'host', label: 'Update the Windows agent' })],
+    ['binding_service_payload_required', repair('the agent is too old for this service', (_n, _c, ctx) => `Nothing was changed. Update the agent to ${ctx.kind === 'exchange' ? '1.1.48' : ctx.kind === 'nps' ? '1.1.46' : ctx.kind === 'adfs' ? '1.1.43' : '1.1.41'} or later and wait until it checks in.`, { main: 'host', label: 'Update the Windows agent' })],
     ['binding_service_restored', repair('the service did not run with the new certificate', 'The previous certificate is back and the service runs. Its event log says why it refused the new one. When the delivery continues, the service restarts again.')],
     ['binding_service_down', held('the service does not run', (names) => `${names.length ? '' : 'Start it now. '}Its event log says why it stopped. If it does not start, select the previous certificate first.`)],
     ['binding_service_dependents', held('a service that depends on it did not start again', 'Start the stopped service.')],
@@ -299,7 +323,7 @@
     ['binding_adfs_out_of_time', repair('the farm took too long to change', 'The previous certificate is back on every server. Check why a server answers slowly.')],
     ['binding_adfs_record_missing', repair('the record of its changes is missing', 'A change may have stopped halfway. Restore service-changes-2.jsonl in the state folder of the agent. If you do not have it, compare the certificates on every server, set the one you want, and release the change.', { commands: () => [certificates,
       { title: 'Show the service communications certificate', text: 'Get-AdfsCertificate -CertificateType Service-Communications' },
-      releaseCommand('Release the change without the record', '-ServiceChange', { folded: true })] })],
+      releaseServices('Release the change without the record', { folded: true })] })],
     ['binding_adfs_key_access', repair((names) => `the service cannot read the new private key${names.length ? ` on ${list(names)}` : ''}`, 'Give NT SERVICE\\adfssrv read access to the key there.')],
     ['binding_adfs_host_missing', repair('its list of servers does not contain this computer', (_n, c) => `Nothing was changed. Remove this place and add it again with every server of the farm, ${c.evidence?.enrolledHost || 'this one'} included. If this computer joined with a short name, let it join with its complete one first.`, { again: false, main: 'binding' })],
     ['binding_adfs_node_restricted', repair((_n, c) => `${c.evidence?.servers || 'a server of the farm'} may not be changed through this computer`, (_n, c) => `${unchanged(c)} Allow delivery there, on the page of that computer or in the local settings of the agent. If one is a production server, this computer has to join as production too.`, { main: 'hosts' })],
@@ -315,12 +339,31 @@
     ['binding_nps_not_applied', repair('the service did not take the change', 'Its configuration is the one from before. Check the policy in nps.msc.')],
     ['binding_nps_stopped', repair('the agent selected the certificate, but then the service did not run', 'Nobody can sign in through it while it does not run, and the agent never starts it. If it does not keep running, read its event log.', { waits: true, commands: startNPS, keep: former })],
     ['binding_nps_replaced', repair('the agent selected the certificate, but then somebody else changed the policy', 'It has another certificate now, or it is gone. Check it in nps.msc and decide which certificate belongs there.', { keep: former })],
-    ['binding_nps_differs', repair('the configuration of Network Policy Server is not the expected one', 'It is neither the one from before the change nor exactly the one that the agent wrote. Somebody edited it during the delivery, or the import changed more than the certificate. Until this is released, the agent changes no policy on this computer. In nps.msc compare the network policies, RADIUS clients and connection request policies with your documentation or a backup, and select the certificate you want in the policy. Then release the change.', { keep: former, commands: () => [releaseCommand('Release the change', '-ServiceChange')] })],
+    ['binding_nps_differs', repair('the configuration of Network Policy Server is not the expected one', 'It is neither the one from before the change nor exactly the one that the agent wrote. Somebody edited it during the delivery, or the import changed more than the certificate. Until this is released, the agent changes no policy on this computer. In nps.msc compare the network policies, RADIUS clients and connection request policies with your documentation or a backup, and select the certificate you want in the policy. Then release the change.', { keep: former, commands: () => [releaseServices('Release the change')] })],
     ['binding_nps_changed', repair('somebody changed the configuration at the same moment', 'The agent changed nothing. Finish the work in nps.msc first.')],
     ['binding_nps_held', repair((_n, c) => `the change of ${policyHeld(c)} is not settled`, (_n, c) => `Each import replaces the configuration of all policies, so the agent changes none until then. In nps.msc check ${policyHeld(c)} and select the certificate you want there. Then release the change.`, { commands: () => [
       { title: 'Show the change and why it is open', text: hostScript('Status-Worker'), hint: script },
-      releaseCommand('Release the change', '-ServiceChange', { hint: '' })] })],
-    ['binding_nps_record_missing', repair('the record of changes to Network Policy Server is missing', 'A change may have stopped halfway. Restore service-changes-3.jsonl in the state folder of the agent. If you do not have it, check in nps.msc that each network policy has the certificate you want, and release the change.', { commands: () => [releaseCommand('Release the change without the record', '-ServiceChange', { folded: true })] })],
+      releaseServices('Release the change', { hint: '' })] })],
+    ['binding_nps_record_missing', repair('the record of changes to Network Policy Server is missing', 'A change may have stopped halfway. Restore service-changes-3.jsonl in the state folder of the agent. If you do not have it, check in nps.msc that each network policy has the certificate you want, and release the change.', { commands: () => [releaseServices('Release the change without the record', { folded: true })] })],
+    ['binding_exchange_missing', repair('there is no Exchange Server 2019 or Subscription Edition with the mailbox role', 'Nothing was changed. The agent does not manage Edge servers or older versions.', { again: false, main: 'binding' })],
+    ['binding_exchange_shell', repair((names) => names.length ? `the Exchange command ${names[0]} failed` : 'a command of Exchange failed', 'Check that the Exchange services run and that the Exchange Management Shell opens on the computer.', { waits: true })],
+    ['binding_exchange_not_used', repair('no mail service uses the certificate to replace', 'Nothing was changed. Somebody replaced it already, or it is no longer in the certificate store with its key. Inspect the computer. Then remove this place and add it again with the certificate that is in use now.', { waits: true, main: 'binding' })],
+    ['binding_exchange_untrusted', repair('the computer does not trust the new certificate', (names) => `Nothing was changed. Exchange would not use the certificate. Install the certificate of ${names[0] || 'its authority'} on the computer: a root under Trusted Root Certification Authorities, any other under Intermediate Certification Authorities.`, { waits: true })],
+    ['binding_exchange_loses', repair((names) => `${mailService(names)} would not get the new certificate`, 'Nothing was changed. The new certificate lacks the exact name of this service, or Exchange would take another certificate that has it. A wildcard counts only for IMAP and POP. A connector that names its certificate takes the one with the highest thumbprint for that name. Issue the certificate with every name of the old one, or remove the other certificate from the computer.', { waits: true, main: 'certificate', commands: () => [receivers, mailLeaves] })],
+    ['binding_exchange_moves', repair((names) => `${mailService(names)} uses another certificate and would change to the new one`, 'Nothing was changed. The new certificate has the name of this service. Leave that name out of the certificate, or give the service another name in Exchange.', { waits: true, main: 'certificate', commands: () => [receivers, mailLeaves] })],
+    ['binding_exchange_unclear', repair((names) => `it is not certain which certificate ${mailService(names)} would take`, 'Nothing was changed. Two certificates with its name began at the same moment, or one has ended and is still on the computer. Remove the one that nothing needs.', { waits: true, commands: () => [mailLeaves] })],
+    ['binding_exchange_named', repair((names) => names.length ? `the new certificate has another issuer or subject than these connectors name: ${names.join(', ')}` : 'the new certificate has another issuer or subject than a connector names', (names) => `${/ and [0-9]+ more$/.test(names[0] || '') ? 'This list is not complete. The first command shows all of them. ' : ''}VERNIMP changed nothing and does not write to connectors. Issue the certificate as these connectors name it, or let an Exchange administrator remove the name from each of them. Exchange then looks for the FQDN of the connector, which has to be in the certificate.`, { waits: true, commands: () => [
+      { hint: 'Run it in the Exchange Management Shell. It shows the exact names, and the Guid for the commands below.', title: 'Show the connectors that name a certificate', text: 'Get-ReceiveConnector -Server $env:COMPUTERNAME | Where-Object TlsCertificateName | Format-List Name,Guid,Fqdn,TlsCertificateName\nGet-SendConnector | Where-Object TlsCertificateName | Format-List Name,Guid,Fqdn,TlsCertificateName' },
+      { ...shell, title: 'Remove the name from a receive connector', text: "Set-ReceiveConnector -Identity '<Guid>' -TlsCertificateName $null", folded: true },
+      { title: 'Remove the name from a send connector', text: "Set-SendConnector -Identity '<Guid>' -Fqdn '<name in the certificate>' -TlsCertificateName $null", hint: 'Run it in the Exchange Management Shell. It counts for every server that uses the connector.', folded: true }] })],
+    ['binding_exchange_internal', repair('Exchange does not say which certificate its servers use between each other', 'Nothing was changed. The agent never hides that certificate, so it has to know which one it is. If the command shows no thumbprint, set the certificate in Exchange first.', { waits: true, commands: () => [
+      { ...shell, title: 'Show the certificate between the servers', text: 'Get-TransportService -Identity $env:COMPUTERNAME | Format-List Name,InternalTransportCertificateThumbprint' }] })],
+    ['binding_exchange_unexpected', repair((names) => `${mailService(names)} shows another certificate than the settings of Exchange say`, 'Nothing was changed. Restart this service of Exchange at a suitable time.', { waits: true })],
+    ['binding_exchange_no_answer', repair((names) => `${mailService(names)} did not answer`, 'Nothing was changed. The agent could not check this port after the change either. Check that the service of Exchange behind it runs.', { waits: true })],
+    ['binding_exchange_not_back', repair((names) => `${mailService(names, 'a mail port')} does not show its former certificate yet`, 'The delivery failed, and the agent put the previous settings back. It asks this port again by itself. Until the port shows its former certificate, the agent changes no mail service here. If it stays like this, restart the service of Exchange behind the port.', { waits: true, commands: () => openChange })],
+    ['binding_exchange_not_taken', repair((names) => `${mailService(names, 'Exchange')} did not take the new certificate`, 'The previous certificate is in use again. The new one is hidden again, unless IIS or the connection between Exchange servers uses it. If it stays visible, check the connectors between servers. The access to its key that the agent gave NETWORK SERVICE stays. The event log of the computer says why Exchange refused the certificate.')],
+    ['binding_exchange_unreadable', repair((names) => `the agent could not read ${{ 'settings of Exchange': 'the settings of Exchange', 'certificate store': 'the certificate store', 'certificate between the servers': 'which certificate the servers use between each other', 'access to the key': 'who has access to the key' }[names[0]] || names[0] || 'everything it needs'}`, 'The agent changes nothing more here until it can, and it looks again by itself. Check that the Exchange services run and that the Exchange Management Shell opens on the computer. If a connector was removed during the delivery, use the command under “Keep the present state instead”.', { waits: true, commands: () => openChange })],
+    ['binding_exchange_record_missing', repair('the record of changes to Exchange is missing', 'A change may have stopped halfway. Restore service-changes-4.jsonl in the state folder of the agent. If you do not have it, check the certificate of each connector, of IMAP and of POP, and release the change.', { commands: () => [receivers, mailLeaves, releaseServices('Release the change without the record', { folded: true })] })],
     ['delivery_window_closed', repair((_n, c) => c.evidence?.windowTooShort ? 'the maintenance window is too short' : c.evidence?.blackout ? `the blackout period “${c.evidence.blackout}” began before the change` : 'the maintenance window closed before the change', (_n, c) => c.evidence?.windowTooShort ? tooShort : c.evidence?.opensAt
       ? window.Vernimp.ui.html`Nothing was changed. The ${c.evidence.removal ? 'removal' : 'delivery'} continues by itself ${window.Vernimp.ui.when(c.evidence.opensAt)}.${c.evidence.removal ? '' : ` To deliver earlier, ${!c.evidence.started ? 'choose Deliver now' : c.evidence.blackout ? 'end the blackout period' : 'change the maintenance window of the system'}.`}`
       : 'Nothing was changed. The maintenance window cannot be read. Set it again on the system.', { waits: true, main: 'consumer' })],

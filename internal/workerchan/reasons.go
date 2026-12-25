@@ -112,6 +112,21 @@ var reasonDetails = map[string]*regexp.Regexp{
 	"binding_nps_changed":                      nil,
 	"binding_nps_held":                         policyDetail,
 	"binding_nps_record_missing":               nil,
+	"binding_exchange_missing":                 nil,
+	"binding_exchange_shell":                   exchangeDetail,
+	"binding_exchange_not_used":                nil,
+	"binding_exchange_untrusted":               exchangeDetail,
+	"binding_exchange_loses":                   exchangeDetail,
+	"binding_exchange_moves":                   exchangeDetail,
+	"binding_exchange_unclear":                 exchangeDetail,
+	"binding_exchange_named":                   exchangeDetail,
+	"binding_exchange_internal":                nil,
+	"binding_exchange_unexpected":              exchangeDetail,
+	"binding_exchange_no_answer":               exchangeDetail,
+	"binding_exchange_not_taken":               exchangeDetail,
+	"binding_exchange_not_back":                exchangeDetail,
+	"binding_exchange_unreadable":              exchangeDetail,
+	"binding_exchange_record_missing":          nil,
 	"binding_certificate_names":                nil,
 	"binding_http_sys_extended_unreadable":     nil,
 	"binding_http_sys_extended_changed":        nil,
@@ -131,6 +146,7 @@ var reasonDetails = map[string]*regexp.Regexp{
 	"import_leaf_selected":                     nil,
 	"import_selection_unreadable":              nil,
 	"import_leaf_foreign_key":                  nil,
+	"import_exchange_leaf":                     nil,
 	"binding_http_sys_rdgw":                    nil,
 	"binding_http_sys_foreign_owner":           hostAndPort,
 	"binding_http_sys_absent_specific_ip":      nil,
@@ -233,6 +249,10 @@ var (
 
 // policyDetail is the name of a network policy, by the rule of policyName.
 var policyDetail = regexp.MustCompile(`^[^\p{Cc}\p{Cf}\p{Co}\p{Zl}\p{Zp}\x{FFFD}]{1,256}$`)
+
+// exchangeDetail names a service of Exchange, an authority or a command, as the
+// agent writes it ($script:WorkerExchangeDetail in worker/windows/State.ps1).
+var exchangeDetail = regexp.MustCompile(`^[A-Za-z0-9 _.,()*-]{1,256}$`)
 
 // maxReasonDetail bounds what is stored of a detail, whatever its pattern
 // allows. A longer one is left out; the log on the host has it in full.

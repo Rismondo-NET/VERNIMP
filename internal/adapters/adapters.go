@@ -190,6 +190,10 @@ type BindingOption struct {
 	// Unlisted: the question has an answer already if the inventory lists the
 	// place, so it is asked only for a place somebody typed.
 	Unlisted bool `json:"unlisted,omitempty"`
+	// Certificate: the value is the SHA-256 fingerprint of a certificate that
+	// the place uses now, and Values is empty. The console offers those that the
+	// last inspection found there.
+	Certificate bool `json:"certificate,omitempty"`
 }
 
 // ParamChoice is one of several ways to name a place, each with one parameter.
