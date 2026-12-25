@@ -596,6 +596,9 @@ func (s *Server) UpdateProfile(ctx context.Context, actor, id string, in Profile
 		if in.Protocol != p.Protocol {
 			return input("the protocol of a profile cannot be changed. Create another profile")
 		}
+		if in.onlyTurnsOff(p) {
+			return s.turnOff(ctx, tx, actor, p)
+		}
 		ca, err := s.check(ctx, tx, &in)
 		if err != nil {
 			return err
@@ -667,7 +670,7 @@ func (s *Server) UpdateProfile(ctx context.Context, actor, id string, in Profile
 			}
 		}
 		// Another app registration of the same tenant goes on with the open reports.
-		if p.Intune != nil && (in.Intune == nil || in.Intune.TenantID != p.Intune.TenantID) {
+		if p.Intune == nil || in.Intune == nil || in.Intune.TenantID != p.Intune.TenantID {
 			if err := s.leaveIntune(ctx, tx, id); err != nil {
 				return err
 			}
@@ -698,6 +701,33 @@ func (s *Server) UpdateProfile(ctx context.Context, actor, id string, in Profile
 	return p, challenge, err
 }
 
+// onlyTurnsOff says whether the input leaves everything of the profile as it is
+// and turns it off. The key usages and the renewal window are compared as they
+// are, because what an empty value stands for depends on the CA.
+func (in ProfileInput) onlyTurnsOff(p Profile) bool {
+	if in.Enabled == nil || *in.Enabled {
+		return false
+	}
+	asked, stored := in.Settings, p.Settings
+	asked.normalize()
+	stored.normalize()
+	return strings.TrimSpace(in.Name) == p.Name && slices.Equal(in.KeyUsages, p.KeyUsages) && in.RenewalDays == p.RenewalDays &&
+		store.JSONString(asked) == store.JSONString(stored)
+}
+
+// turnOff does not check the settings. The rules of the CA may have become
+// stricter since they were saved, and that may not keep a profile on.
+func (s *Server) turnOff(ctx context.Context, tx *sql.Tx, actor string, p Profile) error {
+	if _, err := tx.ExecContext(ctx, "UPDATE scep_profiles SET enabled=0,updated_ms=? WHERE id=?", store.Ms(s.now()), p.ID); err != nil {
+		return err
+	}
+	if err := s.goOn(ctx, tx, actor, p, "saved"); err != nil {
+		return err
+	}
+	return s.event(ctx, tx, actor, p.Protocol+".profile_changed", p.ID, map[string]any{"enabled": false, "settings_changed": false, "authorization": p.Authorization,
+		"registration_certificate": p.RegistrationCertificateID, "previous_registration_certificate": p.RegistrationCertificateID})
+}
+
 // ConnectIntune saves the app registration of a profile that has none yet, and
 // nothing else. Such a profile has issued nothing through Intune, so there is
 // no report or answer that belongs to another one.
@@ -716,6 +746,9 @@ func (s *Server) ConnectIntune(ctx context.Context, actor, id string, app Intune
 			return nil
 		case p.Intune != nil:
 			return conflict("this profile is already connected to another app registration. Edit the profile to change it")
+		}
+		if err := s.leaveIntune(ctx, tx, id); err != nil {
+			return err
 		}
 		p.Intune = &app
 		if _, err := tx.ExecContext(ctx, "UPDATE scep_profiles SET policy=?,updated_ms=? WHERE id=?", store.JSONString(p.Settings), store.Ms(s.now()), id); err != nil {

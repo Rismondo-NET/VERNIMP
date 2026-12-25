@@ -460,3 +460,50 @@ func TestAYearOfEnrollmentIsNamedInItsApproval(t *testing.T) {
 		admin.must(403, "POST", grant, days)
 	}
 }
+
+// The CA becomes stricter than a profile that is in use. The profile can still
+// be turned off, exactly as the console does it, and only turned off.
+func TestSCEPProfileIsTurnedOffUnderAStricterCA(t *testing.T) {
+	w := newWorld(t)
+	w.clk.StepBack(time.Hour) // the CMS library signs with the wall clock
+	enableSCEP(w)
+	admin := w.admin()
+	ca := id(w, admin.must(201, "POST", issuingCAsPath, map[string]any{"name": "SCEP Lab CA", "environment": "lab",
+		"issuerUrl": "http://pki.example.test/scep.crt", "crlUrl": "http://pki.example.test/scep.crl"}))
+	body := scepBody(ca, "Printers", "one_time")
+	body["names"] = map[string]any{"dns": []string{"*.lab.example.test"}, "commonNames": []string{"Printer *"}}
+	created := admin.must(201, "POST", scepProfiles, body)
+	path := scepProfiles + "/" + created["id"].(string)
+	const name = "printer.lab.example.test"
+	secret := admin.must(201, "POST", path+"/challenges", map[string]any{"names": []string{name}})["challenge"].(string)
+	device := newSCEPDevice(w, created["url"].(string))
+	if reply := device.enroll(name, secret); reply.PKIStatus != wire.SUCCESS {
+		t.Fatalf("enrollment answers %q %q", string(reply.PKIStatus), string(reply.FailInfo))
+	}
+	w.changePolicy(admin, ca, map[string]any{"allowedNamePatterns": []string{"*.lab.example.test"}})
+
+	shown := admin.must(200, "GET", path, nil)
+	settings := map[string]any{}
+	for _, key := range []string{"name", "protocol", "caId", "authorization", "names", "keyTypes", "keyUsages", "extendedKeyUsages", "validityDays", "allowRenewal", "renewalDays", "maxPerHour", "allowHttp"} {
+		settings[key] = shown[key]
+	}
+	settings["enabled"], settings["validityDays"] = false, 20.0
+	admin.must(400, "PUT", path, settings) // another change is checked, also together with turning off
+	settings["validityDays"] = shown["validityDays"]
+	if off := admin.must(200, "PUT", path, settings); off["enabled"] != false {
+		t.Fatalf("profile = %v", off)
+	}
+	resp, err := w.srv.Client().Get(created["url"].(string) + "?operation=GetCACert")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Fatalf("a profile that is turned off answers %d", resp.StatusCode)
+	}
+	admin.must(200, "PUT", path, settings) // once more changes nothing
+	settings["enabled"] = true
+	admin.must(400, "PUT", path, settings)
+	settings["names"] = map[string]any{"dns": []string{"*.lab.example.test"}}
+	admin.must(200, "PUT", path, settings)
+}

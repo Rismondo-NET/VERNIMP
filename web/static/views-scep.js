@@ -223,6 +223,8 @@
       : { name: 'authorization', label: 'Authorization of new devices', type: 'radio', required: true, value: p?.authorization || 'one_time',
         ...(isOrdered(ca) && { hint: `A shared challenge is not offered. The device sends it inside the request, and the ${adcs ? 'AD CS' : 'public'} CA would receive it.` }),
         options: Object.entries(AUTHORIZATION).filter(([value]) => !isOrdered(ca) || value !== 'static').map(([value, [label, hint]]) => ({ value, label: html`${label}<small>${hint}</small>` })) },
+      p?.intune && { name: 'leavesIntune', label: 'Saving disconnects this profile from Intune', type: 'display', flag: false, showWhen: (v) => v.authorization !== 'intune',
+        value: 'VERNIMP drops all reports that Intune has not received yet. Devices with an open request get their certificate without a report, even if you connect the profile again.' },
       !est && !p?.intune && { name: 'appRegistration', label: 'App registration in Entra ID', type: 'radio', required: true, value: 'script', showWhen: (v) => v.authorization === 'intune',
         options: [{ value: 'script', label: html`Create with a script<small>${p ? 'The' : 'After you create the profile, its'} page gives you a script that connects it to Intune.</small>` },
           { value: 'existing', label: html`Use an existing one<small>You need its two IDs.</small>` }] },
@@ -744,7 +746,7 @@
     const granted = p.grantState === 'active';
     const root = V.ui.openEditor('Edit ' + p.name, { wide: true, invoker: el,
       description: granted ? `Any change other than the name${isADCS(data.ca) && !isEST(p) ? ' or the registration certificate' : ''} ends the production grant. Approve the profile again afterwards.`
-        : 'Changes apply to the next request. Issued certificates stay as they are.' });
+        : p.intune ? 'Issued certificates stay as they are.' : 'Changes apply to the next request. Issued certificates stay as they are.' });
     const host = $('#form-host', root);
     if (host.querySelector('form')) return V.ui.focusEditor(root);
     V.forms.mount(host, {

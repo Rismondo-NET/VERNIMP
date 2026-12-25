@@ -53,6 +53,83 @@ func TestSCEPADCSThroughIntune(t *testing.T) {
 	}
 }
 
+// A profile leaves Intune while the Windows CA still has the request of a
+// device. The device gets the answer of the CA and waits for no report, and a
+// tenant that is connected afterwards hears nothing about it, also when an
+// earlier version kept the request.
+func TestSCEPADCSLeavesIntuneWithAnOpenRequest(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name string
+		back string
+		end  func(*deviceCA, []byte) workerchan.EnrollmentResult
+		want wire.PKIStatus
+	}{
+		{"issued", "", func(d *deviceCA, csr []byte) workerchan.EnrollmentResult { return d.sign(csr, nil) }, wire.SUCCESS},
+		{"denied", "", func(*deviceCA, []byte) workerchan.EnrollmentResult {
+			return workerchan.EnrollmentResult{State: "denied", RequestID: 74, Disposition: "Denied by the test CA."}
+		}, wire.FAILURE},
+		{"issued after another tenant was connected", "connection", func(d *deviceCA, csr []byte) workerchan.EnrollmentResult { return d.sign(csr, nil) }, wire.SUCCESS},
+		{"issued after an earlier version kept the request", "settings", func(d *deviceCA, csr []byte) workerchan.EnrollmentResult { return d.sign(csr, nil) }, wire.SUCCESS},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			d := newDeviceCA(t, "lab")
+			service := intunedouble.Start(t, d.clk)
+			d.app.Service.Intune = &intune.Client{Guard: &netguard.Guard{}, Clock: d.clk, Test: service.Network()}
+			enableSCEP(d.world)
+			admin := d.admin()
+			body := d.body("Laptops", "intune")
+			created := admin.must(201, "POST", scepProfiles, body)
+			body["registrationCertificateId"] = d.managed(d.ca, "scep.svc.lab.test", "rsa-3072", bothUses)
+			path := scepProfiles + "/" + created["id"].(string)
+			service.Register(created["intuneCertificate"].(map[string]any)["pem"].(string))
+			admin.must(200, "PUT", path, body)
+			admin.must(200, "PUT", path+"/intune-connection", map[string]any{"tenantId": intunedouble.Tenant, "clientId": intunedouble.Client})
+			service.Issue("intune-challenge", laptop)
+			device := newSCEPDevice(d.world, created["url"].(string))
+			if reply := device.enroll(laptop, "intune-challenge"); reply.PKIStatus != wire.PENDING {
+				t.Fatalf("enrollment answers %q %q", string(reply.PKIStatus), string(reply.FailInfo))
+			}
+			l := d.lease(workerchan.SubmitCSR)
+
+			const open = `SELECT count(*) FROM scep_requests WHERE job_id<>'' AND (report_state<>'' OR material IS NOT NULL)`
+			var kept []byte
+			if err := d.app.DB.SQL().QueryRow(`SELECT material FROM scep_requests WHERE job_id<>''`).Scan(&kept); err != nil || len(kept) == 0 {
+				t.Fatalf("nothing is kept for the report: %v", err)
+			}
+			body["authorization"] = "one_time"
+			admin.must(200, "PUT", path, body)
+			if n := d.count(open); n != 0 {
+				t.Fatalf("%d requests keep something for Intune after the profile left it", n)
+			}
+			other := map[string]any{"tenantId": "00000000-0000-4000-8000-0000000000cc", "clientId": intunedouble.Client}
+			switch c.back {
+			case "connection":
+				body["authorization"] = "intune"
+				admin.must(200, "PUT", path, body)
+				d.exec(`UPDATE scep_requests SET material=? WHERE job_id<>''`, kept)
+				admin.must(200, "PUT", path+"/intune-connection", other)
+			case "settings":
+				d.exec(`UPDATE scep_requests SET material=? WHERE job_id<>''`, kept)
+				body["authorization"], body["intune"] = "intune", other
+				admin.must(200, "PUT", path, body)
+			}
+			d.report(l, c.end(d, l.Operation.Enrollment.CSR))
+			d.drive()
+			if err := d.app.Service.SCEP.Sweep(d.ctx); err != nil {
+				t.Fatal(err)
+			}
+			if reply := device.enroll(laptop, "intune-challenge"); reply.PKIStatus != c.want {
+				t.Fatalf("the device gets %q %q\n%s", string(reply.PKIStatus), string(reply.FailInfo), d.jobs())
+			}
+			if n := d.count(open); n != 0 || len(service.Reports()) != 0 || service.Calls("other-tenant") != 0 {
+				t.Fatalf("%d requests still keep something for Intune, %d reports, %d calls to the other tenant", n, len(service.Reports()), service.Calls("other-tenant"))
+			}
+		})
+	}
+}
+
 // The script for Intune fits an AD CS profile that allows only DNS names, and
 // takes the validity of the template from what the agent read.
 func TestIntuneScriptForAnADCSProfile(t *testing.T) {

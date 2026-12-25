@@ -408,3 +408,24 @@ func TestSCEPPublicCAOrderKeepsItsKeyType(t *testing.T) {
 		t.Fatalf("2048 bits: %v, 3072 bits: %v, %d certificates\n%s", a.PKIStatus, b.PKIStatus, w.ca.Requests(pebbletest.PathFinalize), w.jobs())
 	}
 }
+
+// Turning a profile off never hides that another change was not taken.
+func TestSCEPPublicCATurnsOffOnlyWhatIsUnchanged(t *testing.T) {
+	w, admin := publicSCEP(t)
+	body := publicBody(w, "Printers", "one_time")
+	body["allowRenewal"], body["renewalDays"], body["extendedKeyUsages"] = true, 1, []string{"server_auth"}
+	path := scepProfiles + "/" + admin.must(201, "POST", scepProfiles, body)["id"].(string)
+	body["enabled"], body["keyUsages"] = false, []string{"digital_signature", "key_encipherment"}
+	admin.must(400, "PUT", path, body)
+	if admin.must(200, "GET", path, nil)["enabled"] != true {
+		t.Fatal("a refused change turned the profile off")
+	}
+	delete(body, "keyUsages")
+	if off := admin.must(200, "PUT", path, body); off["enabled"] != false || off["renewalDays"] != 1.0 {
+		t.Fatalf("profile = %v", off)
+	}
+	body["renewalDays"] = 0
+	if off := admin.must(200, "PUT", path, body); off["enabled"] != false || off["renewalDays"] != 30.0 {
+		t.Fatalf("the renewal window is not back at its default: %v", off["renewalDays"])
+	}
+}
