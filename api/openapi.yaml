@@ -8459,6 +8459,8 @@ paths:
         Provide names for legacy DNS-only requests or sans for a typed identity. An empty commonName omits the CN.
         Omit templateId to use the CA defaults. Environment defaults to the highest environment of the selected CA
         and DNS profiles. A lower explicit environment is refused with certificate_environment_too_low.
+        Names that an AD CS profile or a VERNIMP CA does not allow are refused with ca_names_not_allowed here, when
+        a certificate is changed, in an approval preview, and when an order is placed.
         acmePreauthorizedOnly is chosen at creation by a global administrator and applies only to ACME with
         caProfileId; then omit DNS profiles or send an empty array. All other rules are unchanged.
       operationId: post_certificates
@@ -8688,6 +8690,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Accepted'
+        '400':
+          $ref: '#/components/responses/Error'
         '401':
           $ref: '#/components/responses/Error'
         '403':

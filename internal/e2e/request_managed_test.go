@@ -1,6 +1,7 @@
 package e2e_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
@@ -105,6 +106,62 @@ func TestPortalProductionReservationsAreExclusive(t *testing.T) {
 	if w.count("SELECT COUNT(*) FROM approvals WHERE id=? AND state='revoked'", stale.ApprovalID) != 1 {
 		t.Fatal("stale request retained an unused grant")
 	}
+}
+
+// The CA can stop allowing a name between the decision and the order: the
+// requester reads why, nothing is ordered and the grant is closed. A grant that
+// a person holds for the same certificate stays usable.
+func TestPortalSaysThatTheCANoLongerAllowsTheName(t *testing.T) {
+	w := newWorld(t)
+	w.configure(options{noBinding: true})
+	admin, requester := w.admin(), w.user("requester")
+	w.user("scoped")
+	w.caID = id(w, admin.must(201, "POST", issuingCAsPath, map[string]any{
+		"name": "Isolated portal test", "environment": "production", "allowedNamePatterns": []string{"*.lab.example.test"},
+	}))
+	activation, _ := approveRootActivation(w, admin, w.caID, map[string]any{})
+	admin.must(200, "POST", issuingCAsPath+"/"+w.caID+"/activate", activation)
+	body, _ := portalCSR(w, portalTeam(w, admin))
+	body["environment"] = "production"
+	path := "/api/v1/requests/" + id(w, requester.must(201, "POST", "/api/v1/requests", body))
+	admin.must(200, "POST", path+"/approve", map[string]any{"ownPassword": adminPassword})
+	allow := func(pattern string) {
+		t.Helper()
+		if _, err := w.app.DB.SQL().Exec(`UPDATE issuing_ca_profiles SET policy=json_set(policy,'$.allowedNamePatterns',json_array(?)) WHERE ca_profile_id=?`, pattern, w.caID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	allow("*.elsewhere.example.test")
+	w.drive()
+	const reason = "The certificate authority no longer allows a requested name. Ask a reviewer to check the allowed names of this CA."
+	if got := requester.must(200, "GET", path, nil); got["state"] != "failed" || got["reason"] != reason {
+		t.Fatalf("request = %v", got)
+	}
+	r, err := store.GetCertificateRequest(w.ctx, w.app.DB.SQL(), strings.TrimPrefix(path, "/api/v1/requests/"))
+	if err != nil || r.JobID != "" || w.count("SELECT COUNT(*) FROM approvals WHERE id=? AND state='revoked'", r.ApprovalID) != 1 {
+		t.Fatalf("job %q, approval %q, %v", r.JobID, r.ApprovalID, err)
+	}
+
+	certificate := "/api/v1/certificates/" + r.Input.CertificateID
+	allow("*.lab.example.test")
+	grant := id(w, w.singleUse(admin, "issue", [2]string{"certificate", r.Input.CertificateID}))
+	used := func() int { return w.count("SELECT COUNT(*) FROM approvals WHERE id=? AND state='used'", grant) }
+	allow("*.elsewhere.example.test")
+	admin.must(400, "POST", certificate+"/issue", nil)
+	if used() != 0 || w.count("SELECT COUNT(*) FROM jobs WHERE kind='issue'") != 0 {
+		t.Fatal("a refused order spent the approval or was ordered")
+	}
+	allow("*.lab.example.test")
+	admin.must(202, "POST", certificate+"/issue", nil)
+	w.drive()
+	if used() != 1 || w.versionCount() != 1 {
+		t.Fatalf("the kept approval did not serve the order\n%s", w.jobs())
+	}
+
+	// A renewal is refused when it is asked for; a revocation is not about names.
+	allow("*.elsewhere.example.test")
+	requester.must(400, "POST", "/api/v1/requests", map[string]any{"type": "renew", "certificateId": r.Input.CertificateID})
+	requester.must(201, "POST", "/api/v1/requests", map[string]any{"type": "revoke", "certificateId": r.Input.CertificateID})
 }
 
 func managedPortal(w *world) (*client, *client, *client, map[string]any) {

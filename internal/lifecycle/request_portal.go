@@ -161,6 +161,9 @@ func (a Acting) prepareNewRequest(ctx context.Context, tx *sql.Tx, req *store.Ce
 	if err := checkName(in.Name); err != nil {
 		return err
 	}
+	if err := a.s.checkIssuerNames(ctx, tx, profile, store.Certificate{Names: names}); err != nil {
+		return err
+	}
 	slices.Sort(dnsIDs)
 	req.Input = store.RequestInput{
 		CertificateID: "crt_" + strings.TrimPrefix(req.ID, "req_"), CertificateName: in.Name,
@@ -252,6 +255,13 @@ func (a Acting) prepareExistingRequest(ctx context.Context, tx *sql.Tx, req *sto
 			return err
 		} else if leaked {
 			return invalid("%s", cause.KeyLeakedReason())
+		}
+		ca, err := store.GetCAProfile(ctx, tx, c.CAProfileID)
+		if err != nil {
+			return err
+		}
+		if err := a.s.checkIssuerNames(ctx, tx, ca, c); err != nil {
+			return err
 		}
 	}
 	req.Input = store.RequestInput{CertificateID: c.ID, CertificateName: c.Name, Names: c.Names, CAProfileID: c.CAProfileID, DNSProfileIDs: c.DNSProfileIDs, TemplateID: c.TemplateID, TemplateVersionID: c.TemplateVersionID, KeyPolicy: c.KeyPolicy}
