@@ -63,6 +63,14 @@
     trust_root: 'Trust a root certificate on computers',
     untrust_root: 'Remove a root certificate from the trusted roots of computers',
   };
+  /** Why an action needs an approval outside production too. An action without a sentence here gets no reason, never a wrong one. */
+  const LEAD = {
+    agent_update: (target) => html`This decides which program runs with administrator rights on ${target}, so it needs a named approval in every environment.`,
+    device_replace: () => 'From then on the new device can receive the certificates and private keys of the recorded one, so this needs a named approval in every environment.',
+    adcs_resubmit: () => 'The CA may already have issued a certificate for this request, and could now issue a second one. So this needs a named approval in every environment.',
+    ca_activate: () => 'From then on VERNIMP can issue certificates from this CA, so this needs a named approval in every environment.',
+    trust_root: () => 'A computer that trusts a root accepts every certificate of its CA, so this needs a named approval in every environment.',
+  };
   /** The unattended actions a standing approval can allow, in the words of the person who gives it. */
   const STANDING_WORDS = {
     renew: ['Renew the certificate when it is due', 'Orders a new certificate from the CA without anyone present.'],
@@ -414,9 +422,7 @@
               ? html`<p class="approval-lead"><strong>Private-key approval required.</strong> Allowing delivery lets ${target} receive certificates and their private keys, so VERNIMP requires a named approval.</p>`
               : need.action === 'confirm_worker' && unassigned
                 ? html`<p class="approval-lead"><strong>Named approval required.</strong> This computer comes from a network that belongs to no environment, so adopting it always needs a named approval.</p>`
-                : need.action === 'trust_root'
-                  ? html`<p class="approval-lead"><strong>Named approval required.</strong> A computer that trusts a root accepts every certificate of its CA, so this needs a named approval in every environment.</p>`
-                : html`<p class="approval-lead"><strong>Named approval required.</strong> This action decides where a private key may go, so it needs a named approval in every environment.</p>`;
+                : html`<p class="approval-lead"><strong>Named approval required.</strong> ${LEAD[need.action]?.(target) || 'VERNIMP does nothing until an administrator has named exactly this in an approval.'}</p>`;
         const technical = html`<details class="destination approval-technical" data-detail="approval-technical"><summary>Technical details</summary>
           ${need.message && html`<p class="muted">The server’s reason: ${need.message}</p>`}
           <ul class="plain">${(need.named || []).map((n) => html`<li><code class="break">${n.type}: ${n.id ?? ''}</code></li>`)}</ul>

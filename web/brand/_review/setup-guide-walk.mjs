@@ -234,21 +234,73 @@ export async function setupEditorsWalk({ page, check, hash, get, api, server, su
   await page.wait(`document.querySelector('[data-setup-list="sources"]')?.textContent.includes('Setup guide lab CA')`, 'saved VERNIMP CA in the guide');
   const ca = (await get('/api/v1/ca-profiles')).caProfiles.find((p) => p.name === 'Setup guide lab CA');
   check('setup: the embedded CA uses the existing API and stays on Certificate sources', !!ca && await onStep('sources') && (await get(PATH)).steps.sources === 'saved');
-  await reveal('#certificate-form-caProfileId');
-  await page.fill('#certificate-form-caProfileId', ca.id);
-  await page.fill('#certificate-form-name', 'Setup guide lab leaf');
-  await page.fill('#certificate-form-names', 'setup-guide.example.test');
-  await page.fill('#certificate-form-environment', 'lab');
+  const line = '[data-setup-list="issuance"]';
+  const says = (words) => page.wait(`document.querySelector('${line}')?.textContent.includes(${JSON.stringify(words)})`, `the test certificate to say "${words}"`, 30000);
+  const newTest = async (name, host) => {
+    await reveal('#certificate-form-caProfileId');
+    await page.fill('#certificate-form-caProfileId', ca.id);
+    await page.fill('#certificate-form-name', name);
+    await page.fill('#certificate-form-names', host);
+    await page.fill('#certificate-form-environment', 'lab');
+  };
+  // A refused order leaves the certificate, its reason and the way on. The order then runs without another click.
+  await newTest('Setup guide lab leaf', 'setup-guide.example.test');
+  check('setup: the button of the test form is not repeated in the footer',
+    await page.eval(`document.querySelector('#certificate-form-submit').textContent.trim() === 'Create and issue' && document.querySelector('#setup-next').type === 'button'`));
+  await variants('test-form');
+  // The order is refused, and the server does not answer about the certificate until "silent" ends. The pauses of the
+  // guide pass 20 times faster here and are written down.
+  await page.eval(`(() => {
+    const { api } = Vernimp, call = api.call, later = window.setTimeout;
+    const seen = window.testReads = { silent: true, reads: 0, pauses: [], end() { api.call = call; window.setTimeout = later; } };
+    window.setTimeout = (run, ms, ...rest) => (ms >= 2000 && seen.pauses.push(ms), later(run, ms >= 2000 ? ms / 20 : ms, ...rest));
+    api.call = (name, options) => {
+      if (name === 'issue') return Promise.reject(new api.ApiError('Simulated refusal of the order.', { status: 409 }));
+      if (name !== 'certificateWithDestinations') return call(name, options);
+      seen.reads++;
+      return seen.silent ? Promise.reject(new api.ApiError('Simulated outage.', { status: 503 })) : call(name, options);
+    };
+  })()`);
   await page.click('#certificate-form-submit');
-  await page.wait(`document.querySelector('[data-setup-list="issuance"] [data-action=issue]')`, 'the saved test certificate and its Issue action');
+  await says('Couldn’t check the order. Trying again.');
+  await page.wait(`window.testReads.pauses.includes(4000) && window.testReads.pauses.includes(8000)`, 'longer pauses after each failed read', 30000);
+  check('setup: while the server does not answer, the guide says so and offers no order', /Setup guide lab leaf\s*Lab[^]*Simulated refusal/.test(await page.text(line)) && !/Not ordered/.test(await page.text(line)) && !await page.exists(`${line} [data-action=issue]`), await page.text(line));
+  await variants('test-unknown');
+  await page.eval(`(window.testReads.silent = false, true)`);
+  await page.wait(`!/Couldn’t check/.test(document.querySelector('${line}')?.textContent)`, 'the server to answer again', 30000);
+  const reads = await page.eval(`window.testReads.reads`);
+  await page.eval(`new Promise((done) => requestAnimationFrame(() => { const until = performance.now() + 1500, wait = () => performance.now() > until ? done(true) : requestAnimationFrame(wait); wait(); }))`);
+  check('setup: the guide does not ask again about an order that does not run', await page.eval(`window.testReads.reads`) === reads);
+  await page.eval(`(window.testReads.end(), true)`);
+  await says('Simulated refusal of the order.');
+  check('setup: a refused order says so and offers to issue the certificate that was made', /Not ordered/.test(await page.text(line)) && await page.exists(`${line} [data-action=issue]`)
+    && await page.eval(`document.activeElement === document.querySelector('${line}')`), await page.text(line));
+  await variants('test-refused');
   const cert = (await get('/api/v1/certificates')).certificates.find((p) => p.name === 'Setup guide lab leaf');
-  await page.click('[data-setup-list="issuance"] [data-action=issue]');
+  await page.click(`${line} [data-action=issue]`);
   await submitDialog(page);
-  await wait(async () => (await get(`/api/v1/certificates/${cert.id}`)).versions.length === 1, 'VERNIMP to sign the guide test certificate');
-  await page.wait(`!document.querySelector('#modal').open && document.querySelector('[data-action=setup-refresh]')`, 'the issuance dialog to close');
-  await page.click('[data-action=setup-refresh]');
-  await page.wait(`document.querySelector('[data-setup-list="issuance"]')?.textContent.includes('Certificate issued')`, 'the result of test issuance in the guide');
-  check('setup: explicit test issuance stays on Certificate sources', await onStep('sources'));
+  await says('Valid until');
+  check('setup: the line follows the order by itself and stays on Certificate sources', await onStep('sources')
+    && (await get(`/api/v1/certificates/${cert.id}`)).versions.length === 1 && !/Simulated|Not ordered/.test(await page.text(line)));
+  // One button makes and issues the next one. Everything the line says on the way is kept.
+  await newTest('Setup guide second leaf', 'setup-second.example.test');
+  await page.eval(`(() => {
+    window.testLines = [];
+    window.testWatch = new MutationObserver(() => { const t = document.querySelector('${line}')?.textContent; if (t) window.testLines.push(t); });
+    window.testWatch.observe(document.querySelector('#main'), { childList: true, subtree: true, characterData: true });
+  })()`);
+  const before = page.requests.length;
+  await page.click('#certificate-form-submit');
+  await page.wait(`/Setup guide second leaf[^]*Valid until/.test(document.querySelector('${line}')?.textContent)`, 'the second test certificate to be issued by one button', 30000);
+  const lines = await page.eval(`(window.testWatch.disconnect(), window.testLines)`);
+  check('setup: one button makes and issues the test certificate, with one order', page.requests.slice(before).filter((r) => r.method === 'POST' && r.url.endsWith('/issue')).length === 1
+    && !await page.eval(`document.querySelector('#modal').open`));
+  check('setup: a certificate that is being made never needs attention', lines.length > 0 && !lines.some((t) => /Needs attention/.test(t)), lines.join(' | '));
+  await variants('test-issued');
+  await page.eval(`(window.beforeReload = true, location.reload())`);
+  await page.wait(`!window.beforeReload && /Setup guide second leaf[^]*Valid until/.test(document.querySelector('${line}')?.textContent)`, 'the test certificate after a reload', 30000);
+  check('setup: after a reload the guide finds the certificate on the server and says what it knows of it', await onStep('sources') && /Last certificate without a system/.test(await page.text(line)));
+  await variants('test-last');
 
   // Exercise the real certificate form and server together, without placing an ACME order.
   await reveal('#certificate-form-caProfileId');
@@ -260,10 +312,12 @@ export async function setupEditorsWalk({ page, check, hash, get, api, server, su
   check('setup: relying on the CA hides DNS choices and explains renewal',
     await page.eval(`document.querySelector('[data-field=dnsProfileIds]').hidden`) && /renewal stops/.test(await page.text('#plan-preview')));
   await page.click('#certificate-form-submit');
-  await page.wait(`document.querySelector('[data-setup-list="issuance"]')?.textContent.includes('Setup guide existing validation')`, 'saved validation choice');
+  await page.wait(`/Setup guide existing validation[^]*(Not issued|Not ordered)/.test(document.querySelector('${line}')?.textContent)`, 'the reason why the CA does not issue it', 60000);
+  await variants('test-failed');
+  check('setup: an order that fails says why and has a way on', (await page.text(line)).length > 80 && await page.exists(`${line} .actions :is(a, button)`), await page.text(line));
   const saved = (await get('/api/v1/certificates')).certificates.find(c => c.name === 'Setup guide existing validation');
   const detail = await get(`/api/v1/certificates/${saved.id}`);
-  check('setup: saving keeps the validation choice and issues nothing',
+  check('setup: the order keeps the validation choice and nothing is issued',
     saved.acmePreauthorizedOnly && detail.acmePreauthorizedOnly && !detail.dnsProfiles.length &&
     detail.caProfileId === proofCA.body.id && !detail.currentVersion && await onStep('sources'));
   await action('continue');

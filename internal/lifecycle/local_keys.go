@@ -22,13 +22,20 @@ import (
 // part of the job, so its steps are the same after a restart.
 const keyConnectionParam = "key_connection"
 
+// KeyWaitSQL is the connection of the computer that the order j waits for to
+// make its key, or empty. A failed attempt is none of these waits.
+const KeyWaitSQL = `CASE WHEN EXISTS(SELECT 1 FROM steps k WHERE k.job_id=j.id AND k.name='` + keyStep + `' AND k.outcome='` + engine.OutcomeWaiting + `')
+	THEN COALESCE(json_extract(j.params,'$.` + keyConnectionParam + `'),'') ELSE '' END`
+
+const keyStep = "key"
+
 // keySteps are the steps in front of those of any issuer.
 func (s *Service) keySteps(j engine.Job) []engine.Step {
 	if j.Params[keyConnectionParam] == "" {
 		return nil
 	}
 	// No reconciliation: the computer answers the same job with the same request.
-	return []engine.Step{{Name: "key", Do: s.makeLocalKey}}
+	return []engine.Step{{Name: keyStep, Do: s.makeLocalKey}}
 }
 
 // makeLocalKey asks the computer for the request of this order. Nothing is

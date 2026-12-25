@@ -125,10 +125,10 @@ func unwrap(addr netip.Addr) netip.Addr {
 
 // Check decides whether addr, reached through host, is allowed.
 func (p Policy) Check(host string, addr netip.Addr) error {
-	a := unwrap(addr)
-	refuse := func(why string) error { return fmt.Errorf("%w: %s (%s) %s", ErrRefused, host, addr, why) }
-	block := func(why string) error { return fmt.Errorf("%w: %s (%s) %s", ErrBlockedAddress, host, addr, why) }
-	marked := func(reason error) error { return fmt.Errorf("%w: %s (%s)", reason, host, addr) }
+	a, shown := unwrap(addr), addr.Unmap()
+	refuse := func(why string) error { return fmt.Errorf("%w: %s (%s) %s", ErrRefused, host, shown, why) }
+	block := func(why string) error { return fmt.Errorf("%w: %s (%s) %s", ErrBlockedAddress, host, shown, why) }
+	marked := func(reason error) error { return fmt.Errorf("%w: %s (%s)", reason, host, shown) }
 	if !a.IsValid() || addr.Zone() != "" || a.IsUnspecified() || thisNet.Contains(a) {
 		return block("is not a usable address")
 	}

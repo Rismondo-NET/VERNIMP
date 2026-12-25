@@ -237,7 +237,7 @@ func (s *Server) workerHost(c *call) (int, any, error) {
 				return failed(err)
 			}
 		}
-		plans := linuxsteps.Build(inventory)
+		plans := linuxsteps.Build(inventory, h.Linux)
 		steps = &plans
 	}
 	elsewhere, err := s.hostCertificatesElsewhere(c.r.Context(), h.ID)

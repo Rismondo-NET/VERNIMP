@@ -1761,7 +1761,7 @@
       environment: adapter.connection?.environment || body.environment, config: body.config, certificateCredential: isCertificateCredential(adapter, body.config) };
   }
 
-  V.connections = { status: connectionStatus, nameField: connectionName, fields: connectionFields, withStore, create: createConnection, address: connectionAddress, form: connectionForm, kindName, identitySummary, confirmAddresses: reviewDeviceChange, addressRefusal, explainAddressRefusal };
+  V.connections = { status: connectionStatus, nameField: connectionName, fields: connectionFields, withStore, create: createConnection, address: connectionAddress, form: connectionForm, kindName, identitySummary, confirmAddresses: reviewDeviceChange, reviewAddress: reviewDeviceHost, addressRefusal, explainAddressRefusal };
 
   Object.assign(V.connections, { stopped: stoppedDeliveries, ownCredential: isCertificateCredential });
 

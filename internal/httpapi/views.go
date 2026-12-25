@@ -224,6 +224,7 @@ type certificateView struct {
 	ApprovalGap               string             `json:"approvalGap,omitempty"`
 	Archived                  bool               `json:"archived,omitempty"`
 	Deleted                   bool               `json:"deleted,omitempty"`
+	CreatedAt                 *string            `json:"createdAt"`
 	CurrentVersion            int                `json:"currentVersion"`
 	IssuedAt                  *string            `json:"issuedAt"` // of the current version
 	// LeakedKeyValid: the private key of a version leaked, and that version is
@@ -595,7 +596,7 @@ func (s *Server) certificateView(ctx context.Context, sn *snapshot, c store.Cert
 	q := s.Service.DB.SQL()
 	v := certificateView{ID: c.ID, OwnerTeamID: c.OwnerTeamID, Name: c.Name, Names: list(c.Names), Environment: c.Environment, KeyPolicy: c.KeyPolicy,
 		ACMEPreauthorizedOnly: c.ACMEPreauthorizedOnly,
-		RenewBeforeDays:       c.RenewBeforeDays, Paused: c.Paused, Archived: c.Archived, Deleted: c.Deleted}
+		RenewBeforeDays:       c.RenewBeforeDays, Paused: c.Paused, Archived: c.Archived, Deleted: c.Deleted, CreatedAt: stamp(c.Created)}
 	var err error
 	source := sn.facts.sources[c.ID]
 	v.InventorySource = source

@@ -78,11 +78,9 @@ export async function operator027Walk(page, url, capture) {
   const openAdoption = async (label, sessionAnswer) => {
     await given(sessionAnswer, hostRules());
     await page.goto(url + '/?fixture=' + label + '#systems?show=agents');
-    // "Next" in the row opens the page of the computer. The comparison is started there.
-    await wait('.systems a.next');
-    await page.click('.systems a.next');
-    await wait('.answer-next .primary');
-    await page.click('.answer-next .primary');
+    // "Next" in the row opens the comparison itself.
+    await wait('.systems [data-action=adopt-host]');
+    await page.click('.systems [data-action=adopt-host]');
     await wait('#adopt-matched');
     await page.check('#adopt-matched');
     await page.click('#adopt-confirm');

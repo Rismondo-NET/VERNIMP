@@ -191,6 +191,26 @@ async function walk(page, { first, token, password, capture }) {
   await page.wait(`!document.querySelector('#modal')?.open && /lab\\.example\\.test/.test(document.querySelector('[data-setting=dns_zone_servers] dd')?.textContent)`, 'the restart with the zone');
   await shot('08-changed');
 
+  // The port for agents is turned on from "Install an agent…", which goes on after the restart.
+  await page.eval(`location.hash = '#systems?show=agents'`);
+  await page.wait(`!!document.querySelector('#main [data-action=agent-downloads]')`, 'the agents');
+  await page.click('#main [data-action=agent-downloads]');
+  await inDialog('no port is set');
+  await page.click('#modal [data-action=agent-port]');
+  await page.wait(`!!document.querySelector('#modal [name=worker_listen]')`, 'the address for agents');
+  await page.fill('[name=worker_listen]', '203.0.113.9:8444');
+  await review();
+  await inDialog('Nothing was changed.', 'the refusal of an address that this server does not have');
+  const agents = await freePort();
+  await page.fill('[name=worker_listen]', `127.0.0.1:${agents}`);
+  await review();
+  await inDialog('VERNIMP restarts.');
+  await save();
+  await page.wait(`document.querySelector('#modal')?.open && !!document.querySelector('#setup-steps') && !document.querySelector('#modal [data-action=agent-port]')`, 'the setup of the agent after the restart');
+  assert.equal(await page.eval(`Vernimp.api.call('hosts').then((h) => h.worker_port)`), String(agents));
+  await page.key('Escape', 27);
+  await open(first);
+
   // Back to the start value.
   await show('background');
   await page.click('[data-action="server-setting-start"][data-key="tick_seconds"]');

@@ -42,6 +42,39 @@ func TestSetupSaysWhichNamesTheTeamMayUse(t *testing.T) {
 	}
 }
 
+// While nobody chose who issues the certificate, no name is called impossible:
+// an own CA needs no proof, so a missing DNS provider may not matter.
+func TestSetupSaysNothingAboutNamesBeforeTheAuthorityIsChosen(t *testing.T) {
+	w := newWorld(t)
+	c := w.admin()
+	w.caID = id(w, c.must(201, "POST", "/api/v1/ca-profiles", w.caBody("lab ca", nil)))
+	_, _, _, settings, _ := adcsFixture(w)
+	own := id(w, c.must(201, "POST", adcsPath, settings))
+	conn := id(w, c.must(201, "POST", "/api/v1/connection-profiles", map[string]any{"name": "Branch firewall", "adapter": "fortios", "host": w.dev.Host,
+		"port": w.dev.Port, "environment": "lab", "pins": []string{w.dev.FactoryPin()}, "token": w.dev.Token, "allowLoopback": true}))
+	check := func(ca string) map[string]any {
+		t.Helper()
+		plan := map[string]any{"places": []any{}, "names": []string{"svc.lab.test"}}
+		if ca != "" {
+			plan["caProfileId"] = ca
+		}
+		out := c.must(200, "POST", setups+"/check", map[string]any{"connectionProfileId": conn, "plan": plan})
+		if out["caProfileId"] != ca {
+			t.Fatalf("the check names the authority %v, want %q", out["caProfileId"], ca)
+		}
+		return objects(out["names"])[0]
+	}
+	if n := check(""); n["unchecked"] != true || n["reason"] != nil || n["ok"] == true {
+		t.Fatalf("before the choice: %v", n)
+	}
+	if n := check(own); n["ok"] != true {
+		t.Fatalf("with an own CA: %v", n)
+	}
+	if n := check(w.caID); n["ok"] == true || n["reason"] != "no DNS provider is set up" {
+		t.Fatalf("with a public CA: %v", n)
+	}
+}
+
 // A CA that needs no DNS changes nothing about what the team may use.
 func TestSetupSaysWhichNamesTheTeamMayUseWithoutDNS(t *testing.T) {
 	w := setupWorld(t)

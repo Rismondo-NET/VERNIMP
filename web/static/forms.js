@@ -57,7 +57,7 @@
     const stateId = f.state ? `${id}-state` : '';
     const errorId = `${id}-error`;
     const described = [hintId, stateId, errorId].filter(Boolean).join(' ');
-    const flag = f.type === 'checkbox' || f.type === 'period' || f.flag === false ? '' : html` <span class="field-flag">${f.required ? FLAG.required : FLAG.optional}</span>`;
+    const flag = ['checkbox', 'period', 'display'].includes(f.type) || f.flag === false ? '' : html` <span class="field-flag">${f.required ? FLAG.required : FLAG.optional}</span>`;
     const common = html`id="${id}" name="${f.name}" aria-describedby="${described}" ${f.required && html`aria-required="true"`} ${f.disabled && html`disabled`}`;
     let control;
     switch (f.type) {

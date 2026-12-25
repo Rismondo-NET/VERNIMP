@@ -280,8 +280,8 @@ func (s *Service) setupCertificateChoices(ctx context.Context, out *SetupCheck, 
 			out.Names = append(out.Names, SetupName{Name: one[0], Reason: reason, BeyondTeam: true})
 			continue
 		}
-		if len(usable) == 0 {
-			// Nothing says yet who would validate it. The missing authority comes first.
+		if len(usable) == 0 || ca.ID == "" && slices.ContainsFunc(usable, func(p store.CAProfile) bool { return p.Source != store.CASourceACME }) {
+			// Nothing says yet who would validate it, or whether anybody has to. The authority comes first.
 			out.Names = append(out.Names, SetupName{Name: one[0], Unchecked: true})
 			continue
 		}
