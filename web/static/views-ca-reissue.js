@@ -62,12 +62,44 @@
     if (item.state === 'done') return reason || (item.bindings ? 'Verified on every place.' : 'Issued. It is on no system.');
     return reason;
   }
+  // What is recorded about a certificate that was replaced, what needs a look first.
+  const OLD = {
+    refused: ['error', 'Not revoked'], unknown: ['warning', 'Outcome unknown'], unpublished: ['warning', 'Not published yet'], valid: ['neutral', 'Valid'],
+    revoked: ['success', 'Revoked'], ended: ['neutral', 'Ended'], deleted: ['neutral', 'Deleted'],
+  };
+  const OLD_ORDER = Object.keys(OLD);
+  const oldState = ({ old }) => !old ? '' : old.unpublishedCaId ? 'unpublished' : ['rejected', 'not_sent'].includes(old.state) ? 'refused' : old.state;
+  const oldSays = {
+    refused: 'The list says why.', unknown: 'A request may have reached the CA.', unpublished: 'Revoked, but not in the published revocation list of the CA.',
+  };
+
+  function oldCertificates(r) {
+    const n = (state) => r.items.filter((i) => oldState(i) === state).length;
+    return r.items.some((i) => i.old) && panel('Old certificates', html`
+      ${facts(OLD_ORDER.filter((state) => n(state) > 0).map((state) => [OLD[state][1], String(n(state)), oldSays[state]]))}
+      <p>The replacement revokes nothing. An old certificate stays valid until it ends or is revoked, and VERNIMP cannot see every system that uses it.</p>`);
+  }
+
+  /** The state of the old certificate. Revoking it stays with its version, on the page of the certificate. */
+  function oldCell(item) {
+    const { old } = item, state = oldState(item);
+    if (!old) return '';
+    const { acmeOutcomes } = V.certificateParts;
+    const to = (href, label, name) => html`<small><a href="${href}" aria-label="${name}">${label}</a></small>`;
+    return html`${chip(...OLD[state])}
+      ${['refused', 'unknown'].includes(state) && html`<small class="break">${acmeOutcomes[old.state]}</small>`}
+      ${old.notAfter && state !== 'revoked' && html`<small>${state === 'ended' ? 'On' : 'Ends'} ${date(old.notAfter)}</small>`}
+      ${state === 'unpublished' && to(V.issuingCA.href(old.unpublishedCaId), 'Open the CA', `Open the CA of the old certificate of ${item.name}`)}
+      ${state === 'valid' && allowed() && (old.revocable ? to(`${certificateHref(item)}?version=${encodeURIComponent(old.versionId)}`, 'Revoke…', `Revoke the old certificate of ${item.name}`)
+        : html`<small class="break">VERNIMP cannot revoke it. Revoke it at its CA.</small>`)}`;
+  }
+
   function progress(r) {
     const n = (...states) => r.items.filter((i) => states.includes(stateOf(i))).length;
     const { counts } = r, open = isOpen(r), settled = counts.done + counts.left;
     const needs = (what) => r.items.filter((i) => i.needs === what).length;
     const approvals = needs('approval'), refused = needs('source');
-    const act = allowed();
+    const act = allowed(), replaced = r.items.some((i) => i.old);
     const actions = act && (open ? html`${button('Stop…', { action: 'ca-reissue-stop' })}
         ${r.state === 'running' ? button('Pause', { action: 'ca-reissue-state', data: { state: 'paused' } }) : button('Resume', { action: 'ca-reissue-state', data: { state: 'running' }, tone: approvals ? '' : 'primary' })}
         ${r.state === 'running' && refused > 0 && button('Try again', { action: 'ca-reissue-state', data: { state: 'running', again: 'yes' }, tone: approvals ? '' : 'primary' })}
@@ -83,17 +115,19 @@
         ['Started', V.ui.when(r.startedAt)],
       ])}
       <progress class="reissue-progress" max="${counts.total}" value="${settled}" aria-label="${settled} of ${count(counts.total)} finished"></progress>
-      ${counts.done > 0 && html`<p>The replacement revokes nothing. An old certificate that is not revoked stays valid until it ends.${act && html` To revoke one, open its certificate and use <strong>Versions</strong>.`}</p>`}
       ${n('failed', 'attention') > 0 && html`<p>Open the order of a failed certificate to see the cause and to retry it. A retry continues the same order.</p>`}`, { actions })}
+      ${oldCertificates(r)}
       ${panel('Certificates', V.tables.list('ca-reissue', r.items, {
         caption: 'Certificates to replace', noun: 'certificates', placeholder: 'Name or CA', sort: 'state', quiet: true,
         search: (i) => [i.name, i.caName, i.reason], ids: (i) => [i.certificateId, i.jobId],
-        filters: [{ id: 'state', label: 'Show', all: 'All', match: (i, group) => i.group === group, options: GROUPS, scope: true }, V.tables.environmentFilter],
+        filters: [{ id: 'state', label: 'Show', all: 'All', match: (i, group) => i.group === group, options: GROUPS, scope: true },
+          ...(replaced ? [{ id: 'old', label: 'Filter by old certificate', all: 'All old certificates', value: oldState, options: OLD_ORDER.map((state) => [state, OLD[state][1]]) }] : []), V.tables.environmentFilter],
         columns: [
           { id: 'name', label: 'Certificate', locked: true, value: (i) => i.name, cell: link },
           { id: 'ca', label: 'CA', optional: true, value: (i) => i.caName, cell: (i) => html`<span class="break">${i.caName}</span>` },
           { id: 'state', label: 'State', fit: true, type: 'number', words: ['problems first', 'problems last'], value: (i) => ORDER.indexOf(stateOf(i)), cell: (i) => chip(...STATES[stateOf(i)]) },
           { id: 'detail', label: 'Details', cell: detail },
+          ...(replaced ? [{ id: 'old', label: 'Old certificate', type: 'number', words: ['problems first', 'problems last'], value: (i) => i.old ? OLD_ORDER.indexOf(oldState(i)) : OLD_ORDER.length, cell: oldCell }] : []),
           { id: 'job', label: 'Order', fit: true, cell: (i) => i.jobId && html`<a href="#jobs/${encodeURIComponent(i.jobId)}" aria-label="Order of ${i.name}">Open</a>` },
         ],
       }))}`;

@@ -159,6 +159,41 @@ type CAReissueProgress struct {
 	// OpensAt is when the last system that waits for its maintenance window may
 	// take the certificate.
 	OpensAt *time.Time `json:"opensAt"`
+	// Old is the certificate to replace, nil until it is replaced or its
+	// revocation was requested.
+	Old *CAReissueOld `json:"old"`
+}
+
+// CAReissueOld is what is recorded about a replaced certificate. It says nothing
+// about where the certificate is still in use.
+type CAReissueOld struct {
+	VersionID string `json:"versionId"`
+	// State is valid, revoked, unknown, rejected, not_sent, ended or deleted.
+	State    string     `json:"state"`
+	NotAfter *time.Time `json:"notAfter"`
+	// Revocable: it is valid and VERNIMP can revoke it.
+	Revocable bool `json:"revocable"`
+	// UnpublishedCAID is the VERNIMP CA whose published revocation list does not
+	// have it yet.
+	UnpublishedCAID string `json:"unpublishedCaId"`
+}
+
+func reissueOld(v store.ReplacedVersion, now time.Time) *CAReissueOld {
+	if v.NotAfter.IsZero() {
+		return &CAReissueOld{VersionID: v.ID, State: "deleted"}
+	}
+	out, ended := &CAReissueOld{VersionID: v.ID, State: v.Revocation, NotAfter: &v.NotAfter}, !now.Before(v.NotAfter)
+	switch {
+	case v.Revocation == "revoked" && !ended:
+		out.UnpublishedCAID = v.UnpublishedCAID
+	case v.Revocation == "revoked":
+	case ended:
+		// Whatever a CA answered, nothing is left to revoke.
+		out.State = "ended"
+	case v.Revocation == "":
+		out.State, out.Revocable = "valid", v.Revocable
+	}
+	return out
 }
 
 // allowCAReissue reads the account from tx, or from the database without one.
@@ -919,7 +954,21 @@ func (s *Service) caReissueView(ctx context.Context, r store.CAReissue) (*CAReis
 		return nil, err
 	}
 	progress, err := s.reissueProgress(ctx, q, r.ID)
-	return &CAReissueView{CAReissueHead: head, Counts: countReissue(progress), AtOnce: reissueOrders, Items: progress}, err
+	if err != nil {
+		return nil, err
+	}
+	replaced, err := store.ReplacedVersions(ctx, q, r.ID)
+	if err != nil {
+		return nil, err
+	}
+	for n := range progress {
+		p := &progress[n]
+		// A revocation on record stays visible, also while a later version is on its way.
+		if v, ok := replaced[p.CertificateID]; ok && (p.Group == "done" || v.Revocation != "") {
+			p.Old = reissueOld(v, s.Clock.Now())
+		}
+	}
+	return &CAReissueView{CAReissueHead: head, Counts: countReissue(progress), AtOnce: reissueOrders, Items: progress}, nil
 }
 
 func reissueHead(ctx context.Context, q store.Querier, r store.CAReissue) (CAReissueHead, error) {
