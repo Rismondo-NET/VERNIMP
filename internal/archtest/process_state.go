@@ -127,6 +127,7 @@ func reviewedState(path, name string) bool {
 		"internal/agentproof/agentproof.go":             "Platforms",
 		"internal/approval/approval.go":                 "StandingActions objectTables allActions",
 		"internal/approval/confirmation.go":             "confirmationRules",
+		"internal/approval/enrollment_days.go":          "enrollmentGrants",
 		"internal/approval/export_key.go":               "ErrExportKeyMCP",
 		"internal/approval/initialize_binding.go":       "ErrInitializeBindingMCP ErrPreflightChanged ErrPreflightEvidenceUnavailable",
 		"internal/app/contain.go":                       "passNames",

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,10 +18,10 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
-func approveACME(t *testing.T, f fixture, action, profile string) approval.Approval {
+func approveACME(t *testing.T, f fixture, action, profile string, more ...approval.Ref) approval.Approval {
 	t.Helper()
 	a, err := f.server.ca.Approvals.Create(f.ctx, "admin", approval.CreateInput{
-		Kind: approval.SingleUse, Action: action, Objects: []approval.Ref{{Type: "acme_profile", ID: profile}},
+		Kind: approval.SingleUse, Action: action, Objects: append([]approval.Ref{{Type: "acme_profile", ID: profile}}, more...),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -219,8 +220,11 @@ func TestACMEProductionEnrollmentGrants(t *testing.T) {
 		t.Fatalf("production EAB without single-use approval: %v", err)
 	}
 	approveACME(t, f, approval.ActionACMEEAB, p.ID)
-	if _, _, err := f.server.CreateEABWithDuration(f.ctx, "admin", p.ID, "Too long", 91); !errors.Is(err, approval.ErrInvalid) {
+	if _, _, err := f.server.CreateEABWithDuration(f.ctx, "admin", p.ID, "Too long", 36501); !errors.Is(err, approval.ErrInvalid) {
 		t.Fatalf("overlong grant: %v", err)
+	}
+	if _, _, err := f.server.CreateEABWithDuration(f.ctx, "admin", p.ID, "Not named", 365); !errors.Is(err, approval.ErrRequired) {
+		t.Fatalf("a year under an approval that does not name it: %v", err)
 	}
 	for _, tt := range []struct {
 		name string
@@ -229,11 +233,15 @@ func TestACMEProductionEnrollmentGrants(t *testing.T) {
 	}{
 		{"expiry", 1, 24 * time.Hour},
 		{"revocation", 0, 90 * 24 * time.Hour},
+		{"a year", 365, 365 * 24 * time.Hour},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			// The invalid duration attempt must leave its approval available.
 			if tt.days == 0 {
 				approveACME(t, f, approval.ActionACMEEAB, p.ID)
+			}
+			if tt.days > 90 {
+				approveACME(t, f, approval.ActionACMEEAB, p.ID, approval.Ref{Type: approval.EnrollmentDaysType, ID: strconv.Itoa(tt.days)})
 			}
 			eab, secret, err := f.server.CreateEABWithDuration(f.ctx, "admin", p.ID, tt.name, tt.days)
 			if err != nil {

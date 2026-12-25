@@ -53,7 +53,9 @@
 
   function fieldMarkup(formId, f, value) {
     const id = `${formId}-${f.name}`;
-    const hintId = f.hint ? `${id}-hint` : '';
+    // `hintFor` says what the present value means, and follows it while somebody types.
+    const hint = f.hintFor ? f.hintFor(value) : f.hint;
+    const hintId = hint ? `${id}-hint` : '';
     const stateId = f.state ? `${id}-state` : '';
     const errorId = `${id}-error`;
     const described = [hintId, stateId, errorId].filter(Boolean).join(' ');
@@ -152,7 +154,7 @@
     const body = html`${grouped ? html`<p class="field-legend" id="${id}-legend">${f.label}${flag}</p>` : label}
       ${control}
       ${f.state && html`<p class="secret-state" id="${stateId}">${chip(f.state.stored ? 'success' : 'neutral', f.state.stored ? 'Stored' : 'Not stored')} <span>${f.state.text}</span></p>`}
-      ${f.hint && html`<p class="hint" id="${hintId}">${f.hint}</p>`}${f.help}`;
+      ${hint && html`<p class="hint" id="${hintId}" ${f.hintFor && html`aria-live="polite"`}>${hint}</p>`}${f.help}`;
     // A folded field starts open when it has a value, unless folded says that the value is the usual one. Its error stays outside, so closing never hides it.
     return html`<div class="field ${f.type === 'checkbox' ? 'field-check' : ''} ${f.half && 'editor-half'}" data-field="${f.name}" ${f.hidden && html`hidden`}>
       ${f.fold ? html`<details class="field-fold" ${!f.folded && String(value ?? '').trim() && html`open`}><summary>${f.fold}</summary>${body}</details>` : body}
@@ -614,6 +616,8 @@
         }
         const wrap = event.target.closest?.('[data-field]');
         const name = wrap?.dataset.field;
+        const follows = fieldsNow().find((f) => f.hintFor && f.name === name);
+        if (follows) document.getElementById(`${formId}-${name}-hint`).textContent = follows.hintFor(read()[name]);
         const live = fieldsNow().filter((f) => f.live && (f.name === name || f.validateWith === name));
         if (live.length) {
           const all = read();

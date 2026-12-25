@@ -210,7 +210,7 @@
             : adcs ? 'A Windows agent sends the request of the device to this CA. The CA cannot be changed later.'
               : 'The CA sets the environment and the outer limits. It cannot be changed later.' },
       !p && ca?.environment === 'production' && { name: 'productionNote', label: 'This profile needs an approval', type: 'display', flag: false,
-        value: 'After you create it, an administrator approves it for up to 90 days. Devices can enroll from then on.' },
+        value: 'After you create it, an administrator approves it and chooses for how long, 90 days by default. Devices can enroll from then on.' },
       ...(adcs ? [templateField(p, ca, values.template)] : []),
       ...(publicCA ? [{ name: 'publicLimits', label: 'What a public CA does not issue', type: 'display', flag: false,
         value: 'User names, email addresses, IP addresses, internal names such as printer.local, and certificates only for client authentication. Choose a VERNIMP CA or Microsoft AD CS for these.' }] : []),
@@ -377,8 +377,10 @@
     },
   };
 
-  const daysLeft = (p) => Math.floor((Date.parse(p.grantExpiresAt) - V.ui.clock.now()) / 864e5);
-  const endsIn = (p) => (daysLeft(p) < 1 ? 'The production grant ends in less than a day.' : `The production grant ends in ${plural(daysLeft(p), 'day')}.`);
+  const timeLeft = (p) => (Date.parse(p.grantExpiresAt) - V.ui.clock.now()) / 864e5;
+  const daysLeft = (p) => Math.floor(timeLeft(p));
+  // Rounded, so that a grant of 365 days does not read as 364 a moment after its approval.
+  const endsIn = (p) => (daysLeft(p) < 1 ? 'The production grant ends in less than a day.' : `The production grant ends in ${plural(Math.round(timeLeft(p)), 'day')}.`);
   const GRANT_SOON = 14; // days, as the alert of the server starts by default
   const endsSoon = (p) => p.status !== 'disabled' && p.grantState === 'active' && daysLeft(p) < GRANT_SOON;
 
@@ -399,7 +401,7 @@
     if (p.status === 'grant_needed') return notice(p.grantState === 'scope_changed'
       ? 'The CA configuration or the template has changed, or none of the approved Windows agents is left. Nothing is sent to the CA until you approve the profile again.' : p.grantId
       ? 'The production grant has ended. Devices receive no certificates, and renewals are refused, until you approve a new one.'
-      : 'This profile issues production certificates. Devices can enroll after you approve it for up to 90 days.',
+      : 'This profile issues production certificates. Devices can enroll after you approve it. You choose for how long, 90 days by default.',
     button('Approve enrollment…', { action: 'grant-scep-profile', tone: 'primary' }));
     if (p.status === 'connect_needed') return notice(`This profile is not connected to Intune yet, so devices cannot enroll. ${admin ? 'Run the script below.' : 'An administrator connects it on this page.'}`);
     if (p.status === 'credential_needed') return notice('The certificate for the app registration has expired or is missing. VERNIMP cannot ask Intune, and devices receive no certificates.',
@@ -915,16 +917,16 @@
     const host = $('#form-host', root);
     V.forms.mount(host, {
       id: 'scep-grant', labelledBy: 'modal-title', submit: 'Continue to approval', onCancel: () => V.ui.requestModalClose(),
-      fields: [{ name: 'grantDays', label: 'Days', type: 'number', required: true, min: 1, max: 90, value: 90, hint: 'At most 90 days. VERNIMP raises an alert before the grant ends.' }],
+      fields: [V.ui.grantDuration.field()],
       onSubmit(body) {
         closeModal();
         const ref = { type: 'scep_profile', id: p.id };
         return V.approvals.perform({
-          question: { action: 'scep_grant_create', scepProfileId: p.id },
+          question: { action: 'scep_grant_create', scepProfileId: p.id, grantDays: body.grantDays },
           subjects: [{ ...ref, name: p.name, environment: p.environment }, { type: 'ca_profile', id: p.caId, name: ca?.name || p.caId, environment: p.environment }],
           confirmObject: ref, hasKey: false,
           heading: 'Allow enrollment for ' + p.name,
-          body: html`<p>Devices can enroll and renew for ${plural(body.grantDays, 'day')}. You can end the grant here or in Approvals.</p>`,
+          body: html`<p>Devices can enroll and renew for ${V.ui.grantDuration.words(body.grantDays)}. You can end the grant here or in Approvals.</p>`,
           confirm: 'Allow enrollment',
           request: () => ['grantSCEPProfile', { params: { id: p.id }, body }],
           after() { toast('Enrollment approved.', { tone: 'success' }); return V.app.reload(); },

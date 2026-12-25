@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -362,10 +363,27 @@ func exerciseACMEProductionConsoleApprovals(t *testing.T, w *world) {
 		AND json_extract(detail,'$.account')=? AND json_extract(detail,'$.version') IS NOT NULL`, renewed["grantId"], accountID).Scan(&used); err != nil || used != 1 {
 		t.Fatalf("the replacement grant must authorize issuance: count=%d, error=%v", used, err)
 	}
-	w.singleUse(admin, renew, refs...)
-	replacement := admin.must(200, "POST", renewPath, map[string]any{})
+	// A year is named in its approval, and that approval covers no other length.
+	year := admin.must(200, "POST", "/api/v1/approvals/preview", map[string]any{
+		"action": renew, "acmeProfileId": profile, "acmeAccountId": accountID, "grantDays": 365,
+	})
+	if !slices.ContainsFunc(objects(year["named"]), func(o map[string]any) bool { return o["type"] == "enrollment_days" && o["id"] == "365" }) {
+		t.Fatalf("the preview for a year does not name its length: %v", year["named"])
+	}
+	w.singleUse(admin, renew, append([][2]string{{"enrollment_days", "365"}}, refs...)...)
+	admin.must(403, "POST", renewPath, map[string]any{})
+	admin.must(403, "POST", renewPath, map[string]any{"grantDays": 366})
+	long := admin.must(200, "POST", renewPath, map[string]any{"grantDays": 365})
+	if ends, err := time.Parse(time.RFC3339Nano, long["grantExpiresAt"].(string)); err != nil || ends.Sub(w.clk.Now()).Round(time.Hour) != 365*24*time.Hour {
+		t.Fatalf("a renewal for 365 days ends at %v: %v", long["grantExpiresAt"], err)
+	}
 	if w.approvals(admin)[renewed["grantId"].(string)]["state"] != "revoked" {
 		t.Fatal("replacing an active grant left it active")
+	}
+	w.singleUse(admin, renew, refs...)
+	replacement := admin.must(200, "POST", renewPath, map[string]any{})
+	if w.approvals(admin)[long["grantId"].(string)]["state"] != "revoked" {
+		t.Fatal("replacing a grant of a year left it active")
 	}
 	admin.must(204, "POST", path+"/accounts/"+accountID+"/deactivate", nil)
 	if w.approvals(admin)[replacement["grantId"].(string)]["state"] != "revoked" {

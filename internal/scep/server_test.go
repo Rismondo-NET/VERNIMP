@@ -742,8 +742,8 @@ func TestProductionNeedsAGrantForThisProfile(t *testing.T) {
 		t.Fatalf("a grant under the approval of another profile: %v", err)
 	}
 	approve(p.ID)
-	if _, err := w.s.Grant(w.ctx, "admin", p.ID, 91); !errors.Is(err, approval.ErrInvalid) {
-		t.Fatalf("a grant of 91 days: %v", err)
+	if _, err := w.s.Grant(w.ctx, "admin", p.ID, 91); !errors.Is(err, approval.ErrRequired) {
+		t.Fatalf("a grant of 91 days under an approval that does not name them: %v", err)
 	}
 	p, err := w.s.Grant(w.ctx, "admin", p.ID, 30)
 	if err != nil || p.Status != "active" || p.GrantExpiresAt.Sub(w.clk.Now()) != 30*24*time.Hour {

@@ -647,8 +647,19 @@
   /** One issuer that stands alone. */
   const issuer = (text, none) => issuers([])(text, none);
 
+  /** How long an enrollment grant lasts: the same field and words for SCEP, EST and ACME. */
+  const MOST_GRANT_DAYS = 36500;
+  const grantEnds = (days) => date(new Date(clock.now() + days * 864e5).toISOString());
+  const grantDuration = {
+    field: (alert = 'VERNIMP raises an alert before that.') => ({ name: 'grantDays', label: 'Duration (days)', type: 'number', required: true, min: 1, max: MOST_GRANT_DAYS, value: 90,
+      hintFor: (days) => Number.isInteger(days) && days >= 1 && days <= MOST_GRANT_DAYS
+        ? `If you approve it now, it ends on ${grantEnds(days)}. ${alert} You can choose up to ${MOST_GRANT_DAYS} days.`
+        : `Choose 1 to ${MOST_GRANT_DAYS} days.` }),
+    words: (days) => `${days} ${days === 1 ? 'day' : 'days'}, until ${grantEnds(days)}`,
+  };
+
   V.ui = {
-    keyName, issuerName, issuer, issuers,
+    grantDuration, keyName, issuerName, issuer, issuers,
     $, html, put, escape, Markup, nextId, clock, day, span, calendarDays, inDays, durationWords, date, dateTime, localTimes, utcText, when, ago, agoText, chip, label, shape, state, environment, rememberFocus,
     ENVIRONMENTS, CERTIFICATE_STATES, shownState, certificateState, certificateStatus, pausedNearExpiry, certificateSchedule,
     expiryState, expiryInner, expiry, fingerprint, shortFp, sameLeaf, namedVersion, leafIdentity, title, tabs, empty, facts, panel, table, fit, slug,

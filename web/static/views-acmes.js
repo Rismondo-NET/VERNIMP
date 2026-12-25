@@ -266,15 +266,17 @@
       onCancel: closeModal,
       submit: 'Create credential',
       fields: [{ name: 'label', label: 'Client label', required: true, maxLength: 120 },
-        ...(production ? [{ name: 'grantDays', label: 'Enrollment grant (days)', type: 'number', required: true, min: 1, max: 90, value: 90 }] : [])],
+        ...(production ? [V.ui.grantDuration.field('Once an account has registered, VERNIMP raises an alert before that.')] : [])],
       onSubmit(body) {
         const options = { params: { id: profile.id }, body };
         if (!production) return api.call('createACMEKey', options);
         closeModal();
+        const approval = profileApproval(profile, ca, 'acme_eab_create');
         return V.approvals.perform({
-          ...profileApproval(profile, ca, 'acme_eab_create'),
+          ...approval,
+          question: { ...approval.question, grantDays: body.grantDays },
           heading: 'Approve an enrollment grant for ' + profile.name,
-          body: html`<p>The credential for ${body.label} allows one account to enroll and renew for ${body.grantDays} days. You can revoke this grant from Approvals.</p>`,
+          body: html`<p>The credential for ${body.label} allows one account to enroll and renew for ${V.ui.grantDuration.words(body.grantDays)}. You can revoke this grant from Approvals.</p>`,
           confirm: 'Create credential',
           request: () => ['createACMEKey', options],
           after(result) { handoff(result, true); },
@@ -322,16 +324,16 @@
       labelledBy: 'modal-title',
       onCancel: closeModal,
       submit: 'Continue to approval',
-      fields: [{ name: 'grantDays', label: 'Enrollment grant (days)', type: 'number', required: true, min: 1, max: 90, value: 90 }],
+      fields: [V.ui.grantDuration.field()],
       onSubmit(body) {
         closeModal();
         const approval = profileApproval(profile, ca, 'acme_grant_renew');
         return V.approvals.perform({
           ...approval,
-          question: { ...approval.question, acmeAccountId: account.id },
+          question: { ...approval.question, acmeAccountId: account.id, grantDays: body.grantDays },
           subjects: [...approval.subjects, subject],
           heading: 'Renew enrollment for ' + profile.name,
-          body: html`<p>Authorize <strong class="break">${account.id}</strong> to enroll and renew for ${body.grantDays} days.</p>`,
+          body: html`<p>Authorize <strong class="break">${account.id}</strong> to enroll and renew for ${V.ui.grantDuration.words(body.grantDays)}.</p>`,
           confirm: 'Renew enrollment grant',
           request: () => ['renewACMEGrant', { params: { id: profile.id, account: account.id }, body }],
           after() { toast('Enrollment grant renewed.'); void V.app.reload(); },
