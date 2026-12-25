@@ -217,8 +217,10 @@ func (d linuxDelivery) diagnosticReceipt(out *strings.Builder, key string, pendi
 			out.WriteString("    PKCS#12 file changed. Installation unconfirmed.\n")
 		}
 	default:
-		leaf, err := linuxParseLeaf(first.Role, current.Data, vault.Secret{})
-		if err != nil {
+		leaf, err := linuxCertificateAt(s.Files, d.files.snapshot, vault.Secret{})
+		if errors.Is(err, errLinuxCA) {
+			out.WriteString("    The first certificate in the file is a CA. Installation unconfirmed.\n")
+		} else if err != nil || leaf == nil {
 			out.WriteString("    Cannot read the current certificate. Installation unconfirmed.\n")
 		} else {
 			// A rollback can faithfully restore a missing companion file.

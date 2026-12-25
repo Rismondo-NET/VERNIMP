@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -153,6 +154,13 @@ func TestWindowsTargetSelectors(t *testing.T) {
 		{"nps", map[string]string{"policy": ""}, false},
 		{"nps", map[string]string{"policy": "Wi-Fi", "service": "x"}, false},
 		{"nps", map[string]string{}, false},
+		{"exchange", map[string]string{}, true},
+		{"exchange", map[string]string{"option.replaces": strings.Repeat("a", 64)}, true},
+		{"exchange", map[string]string{"option.replaces": ""}, false},
+		{"exchange", map[string]string{"option.replaces": strings.Repeat("A", 64)}, false},
+		{"exchange", map[string]string{"option.replaces": strings.Repeat("a", 40)}, false},
+		{"exchange", map[string]string{"option.replaces": strings.Repeat("a", 64), "connector": "x"}, false},
+		{"exchange", map[string]string{"connector": "Default Frontend EX1"}, false},
 	}
 	for _, tc := range cases {
 		b := Binding{Kind: tc.kind, Params: tc.params}
@@ -215,6 +223,171 @@ func TestLegacyKeyFollowsTheFarmsCertificate(t *testing.T) {
 	}
 	if !needed() {
 		t.Error("the farm's certificate was offered with a newer key")
+	}
+}
+
+// Only an import for Exchange names the certificate that it replaces: other
+// services get theirs as before.
+func TestImportNamesWhatItReplacesInExchange(t *testing.T) {
+	t.Parallel()
+	c, _, _ := newTestChannel(t)
+	replaces := func() (out *string) {
+		t.Helper()
+		if err := c.DB.Tx(t.Context(), func(tx *sql.Tx) (err error) {
+			out, err = importReplaces(t.Context(), tx, "job_test")
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	for kind, want := range map[string]bool{"iis": false, ExchangeBinding: true} {
+		if _, err := c.DB.SQL().ExecContext(t.Context(), `DELETE FROM deployment_bindings WHERE deployment_id='dep_test'`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.DB.SQL().ExecContext(t.Context(), `INSERT INTO deployment_bindings(deployment_id,binding_key,binding_id,kind,params,previous,replaces,replaces_fp,state)
+			VALUES('dep_test',?,'b_test',?,'{}','[]',?,?,'planned')`, kind, kind, fpB, fpB); err != nil {
+			t.Fatal(err)
+		}
+		if got := replaces(); (got != nil) != want || want && *got != fpB {
+			t.Errorf("%s: replaces %v", kind, got)
+		}
+	}
+}
+
+// An agent before 1.1.48 would carry out the import all the same, and
+// Exchange would use the certificate at once. So such an agent gets neither the
+// lease nor the artifact, also when it was newer as the import was offered. The
+// offer does not stay either: it would stand before the update of the agent.
+func TestImportForExchangeWaitsForTheAgent(t *testing.T) {
+	t.Parallel()
+	place := Binding{Kind: ExchangeBinding, Params: map[string]string{ExchangeReplacesOption: fpB}}
+	f := newGateFixture(t, place)
+	f.exec(`UPDATE worker_hosts SET windows_roles='exchange'`)
+	poll := func(payload string) Lease {
+		t.Helper()
+		l, err := f.c.PollBinary(t.Context(), f.p, "0.1.40", "", AgentPoll{Supported: true, WindowsPayloadVersion: payload, WindowsRoleReport: "managed:exchange"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { l.Password.Zero(); l.ArtifactToken.Zero() })
+		return l
+	}
+	why := func(attempt int) string {
+		t.Helper()
+		var wait *engine.Wait
+		if _, err := f.call(attempt, 1, gateImport); !errors.As(err, &wait) {
+			t.Fatalf("no wait: %v", err)
+		}
+		return wait.Reason
+	}
+	const old = "Waiting for an update of the agent on "
+	poll("1.1.47")
+	if got := why(1); !strings.HasPrefix(got, old) || !strings.Contains(got, exchangePayload) {
+		t.Fatalf("offered to an older agent: %q", got)
+	}
+	poll(exchangePayload)
+	if got := why(1); strings.HasPrefix(got, old) {
+		t.Fatal(got)
+	}
+	// Another version polls between the offer and the lease. No update runs.
+	if l := poll("1.1.47"); l.ID != "" || len(l.ArtifactToken.Reveal()) != 0 || len(l.Password.Reveal()) != 0 {
+		t.Fatalf("an agent that does not hide the import got %s", l.Operation.Kind)
+	}
+	if n := f.count(`SELECT count(*) FROM worker_operations WHERE state='offered'`); n != 0 {
+		t.Fatalf("%d offers stay before the update", n)
+	}
+	if got := why(1); !strings.HasPrefix(got, old) {
+		t.Fatal(got)
+	}
+	poll(exchangePayload)
+	why(1)
+	if l := poll(exchangePayload); l.Operation.Kind != ImportPFX || l.Replaces == nil || len(l.ArtifactToken.Reveal()) == 0 {
+		t.Fatalf("the current agent got %q, replaces %v", l.Operation.Kind, l.Replaces)
+	}
+}
+
+// The review of a setup says who uses the old certificate, which names it has,
+// and what else Exchange can move by itself. All of it comes from the settings
+// that the last inspection read. No port shows a send connector.
+func TestReplacedInUse(t *testing.T) {
+	t.Parallel()
+	c, clk, p := newTestChannel(t)
+	n := 0
+	id := func() string { n++; return fmt.Sprintf("00000000-0000-0000-0000-%012d", n) }
+	inspected := func(plan []PlannedService, services bool) {
+		t.Helper()
+		r := InventoryResult{Bindings: []Selection{}, Discovery: &Discovery{Coverage: map[string]string{}, Uses: []CertificateUse{}}, Certificates: []Installed{
+			{Fingerprint: fpA, NotAfter: clk.Now(), Details: &CertificateDetails{CommonName: "mail.example.test", Issuer: "Example CA", DNSNames: []string{"mail.example.test"}, MoreDNSNames: true}}, {Fingerprint: fpB, NotAfter: clk.Now()}}}
+		if services {
+			// What the ports say is another list, and it is cut short here.
+			r.Discovery.Services = []ServiceCertificates{{Service: ExchangeBinding, State: "truncated", Uses: []ServiceUseSeen{{Place: "IMAP", Fingerprint: fpB}}, Plan: plan}}
+			if !r.Discovery.validServices(true) {
+				t.Fatal("the server refuses this report")
+			}
+		}
+		op := id()
+		if _, err := c.DB.SQL().ExecContext(t.Context(), `INSERT INTO worker_operations(id,call_key,host_id,job_id,state,operation,offered_ms) VALUES(?1,?1,?2,'job_test','reported','{"kind":"inventory"}',0)`, op, p.id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.DB.SQL().ExecContext(t.Context(), `INSERT INTO worker_observations(operation_id,host_id,job_id,observed_ms,kind,binding,result) VALUES(?,?,'job_test',0,'inventory','',?)`, op, p.id, store.JSONString(r)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	replaced := func(fp string) (used, changes string, err error) {
+		got, err := ReplacedInUse(t.Context(), c.DB.SQL(), p.id, ExchangeBinding, fp)
+		if got == nil {
+			return "", "", err
+		}
+		words := func(list []store.SetupService) string {
+			var out []string
+			for _, s := range list {
+				out = append(out, fmt.Sprintf("%s %s %v %v", s.Kind, s.Name, s.Ports, s.Named))
+			}
+			return strings.Join(out, ", ")
+		}
+		if got.Name != "mail.example.test" || got.Issuer != "Example CA" || !got.MoreNames || !slices.Equal(got.Names, []string{"mail.example.test"}) {
+			t.Errorf("certificate: %+v", got)
+		}
+		return words(got.UsedBy), words(got.CanChange), err
+	}
+	service := func(kind, name string, ports []int, fp ...string) PlannedService {
+		return PlannedService{ID: id(), Kind: kind, Name: name, Ports: ports, Moves: kind == "hub" || len(fp) == 0, Certificates: append([]string{}, fp...)}
+	}
+	front := service("front", "Default Frontend EX1", []int{25, 587}, fpA)
+	hub := service("hub", "Relay between servers", []int{2600}, fpB)
+	other := service("front", "Scanner", []int{26}, fpB)
+	send := service("send", "Outbound", []int{}, fpA)
+	send.Named = true
+	pop := service("mail", "POP", []int{})
+	pop.ID = "POP"
+
+	if _, _, err := replaced(fpA); !errors.Is(err, ErrNoPlan) {
+		t.Fatalf("nothing is known yet: %v", err)
+	}
+	inspected([]PlannedService{front, hub, other, send, pop}, true)
+	inspected(nil, false) // says nothing about services
+	used, changes, err := replaced(fpA)
+	if err != nil || used != "front Default Frontend EX1 [25 587] false, send Outbound [] true" || changes != "hub Relay between servers [2600] false, mail POP [] false" {
+		t.Fatalf("%q, %q, %v", used, changes, err)
+	}
+	// Only the send connector changes, and it is number 25.
+	all := []PlannedService{}
+	for i := range 24 {
+		all = append(all, service("front", fmt.Sprintf("Relay %d", i), []int{3000 + i}, fpB))
+	}
+	inspected(append(all, send), true)
+	if used, changes, err = replaced(fpA); err != nil || used != "send Outbound [] true" || changes != "" {
+		t.Fatalf("%q, %q, %v", used, changes, err)
+	}
+	inspected(all, true)
+	if _, _, err := replaced(fpA); !errors.Is(err, ErrNotUsed) {
+		t.Fatalf("nobody uses it: %v", err)
+	}
+	// An older agent, or a list that was not complete.
+	inspected(nil, true)
+	if _, _, err := replaced(fpA); !errors.Is(err, ErrNoPlan) {
+		t.Fatalf("no plan: %v", err)
 	}
 }
 

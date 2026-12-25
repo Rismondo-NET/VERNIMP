@@ -197,11 +197,11 @@ func (a Acting) UpdateCAProfile(ctx context.Context, id string, in ACMEProfileUp
 }
 
 func (s *Service) checkACMEChange(ctx context.Context, tx *sql.Tx, id string, directory bool) error {
-	held, err := store.ProfileApproval(ctx, tx, "ca_profile", id, s.Clock.Now())
+	held, err := store.ProfileApprovals(ctx, tx, "ca_profile", id, s.Clock.Now())
 	if err != nil {
 		return err
 	}
-	if held {
+	if len(held) != 0 {
 		return conflictf("review and revoke active approvals for this CA or wait for them to expire before changing trust or the directory")
 	}
 	pending, err := acme.ProfileHasPendingOrders(ctx, tx, id)

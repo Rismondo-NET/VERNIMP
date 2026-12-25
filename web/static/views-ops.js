@@ -762,7 +762,7 @@
     'notification.channel': 'Notification channel', 'notification.rule': 'Notification rule', 'monitor.endpoint': 'Watched service', 'monitor.fingerprint': 'Certificate of a watched service', 'monitor.policy': 'Monitoring', discovery: 'Discovery', 'discovery.scan_job': 'Scan', 'discovery.ct_watch': 'Watch of public logs', 'discovery.ct_source': 'Source of public logs', 'discovery.ct_issuance': 'Certificate in a public log',
     backup: 'Backup', update: 'Update', console_certificate: 'Console certificate', customer_report: 'Report', certificate_template: 'Certificate template' };
   const DONE = { create: 'created', delete: 'deleted', update: 'updated', disable: 'disabled', enable: 'enabled', retire: 'retired', recover: 'recovered', configure: 'configured', activate: 'activated', deactivate: 'deactivated', prepare: 'prepared', remove: 'removed', change: 'changed', start: 'started', submit: 'submitted' };
-  const EVENTS = { 'deployment.verified': 'Delivery seen live', 'deployment.superseded': 'Delivery replaced by a later one', 'deployment.needs_attention': 'Delivery stopped', 'deployment.state': 'Delivery went on', 'deployment.compensating_rollback_queued': 'Delivery is rolled back by itself', 'approval.superseded': 'Approval replaced by a later one', 'job.parked': 'Job stopped', 'job.brought_forward': 'Job started early',
+  const EVENTS = { 'deployment.verified': 'Delivery seen live', 'deployment.superseded': 'Delivery replaced by a later one', 'deployment.needs_attention': 'Delivery stopped', 'deployment.state': 'Delivery went on', 'deployment.compensating_rollback_queued': 'Delivery is rolled back by itself', 'approval.superseded': 'Approval replaced by a later one', 'job.parked': 'Job stopped', 'job.brought_forward': 'Job started early', 'certificate.order_continued': 'Order tried again with the changed DNS credential',
     'binding.probed': 'Place checked live', 'worker.mode_changed': 'What the agent may do changed', 'worker.confirmed': 'Agent confirmed', 'notification.send': 'Notification', 'acme.order': 'Order at the CA', 'acme.finalize': 'Certificate request at the CA', 'session.sign_in': 'Sign-in', 'session.sign_out': 'Sign-out', 'account.login': 'Sign-in', 'account.logout': 'Sign-out', 'user.login': 'Sign-in',
     'user.change_password': 'Change of a password', 'user.reset_password': 'Reset of a password', 'user.change_role': 'Change of a role', 'policy.changed': 'Renewal policy changed' };
   function eventWords(action, done = true) {
@@ -858,12 +858,12 @@
     title: 'History',
     load: readAudit,
     render(data) {
-      return html`${title('History', '', !V.app.publicDemo && button('Check the history', { action: 'verify-audit', allowed: may('manage'), reason: roleReason('manage') }))}
+      return html`${title('History', '', button('Check the history', { action: 'verify-audit', allowed: may('manage'), reason: roleReason('manage') }))}
         <div id="verify-result" role="status" aria-live="polite"></div>
         <section class="panel compact-list" aria-label="History">${data.all ?? data.entries.length ? V.tables.list('audit', data.entries, auditSpec(data))
           : empty('No entries yet', 'Every change is recorded here, with who made it and how it ended.')}</section>
-        ${!V.app.publicDemo && html`<section class="panel panel-flush folds">${V.parts.fold('history-proof', 'How a changed or missing entry is found', '', html`<p>Every entry contains the fingerprint of the entry before it. <strong>Check the history</strong> calculates all of them again and names the first one that does not fit.</p>
-          <p>Fingerprint of the newest entry: <code id="chain-head">${headWords(data.chainHead)}</code></p>`)}</section>`}`;
+        <section class="panel panel-flush folds">${V.parts.fold('history-proof', 'How a changed or missing entry is found', '', html`<p>Every entry contains the fingerprint of the entry before it. <strong>Check the history</strong> calculates all of them again and names the first one that does not fit.</p>
+          <p>Fingerprint of the newest entry: <code id="chain-head">${headWords(data.chainHead)}</code></p>`)}</section>`;
     },
   };
   V.history = { resultKey, resultLabel };

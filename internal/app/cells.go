@@ -230,7 +230,7 @@ func (a *App) startSplit(ctx context.Context, opt Options, d derived) error {
 	if err != nil {
 		return err
 	}
-	a.API = &httpapi.Server{Service: a.Service, Auth: p.Auth, Audit: p.Audit, Clock: opt.Clock, Log: opt.Log, AllowedHosts: cfg.AllowedHosts, Version: opt.Version, PublicURL: publicURL, MigratedConsole: a.initialPair != nil}
+	a.API = &httpapi.Server{Service: a.Service, Auth: p.Auth, Audit: p.Audit, Clock: opt.Clock, Log: opt.Log, AllowedHosts: cfg.AllowedHosts, Version: opt.Version, PublicURL: publicURL, MigratedConsole: a.initialPair != nil, CAFiles: a.plainPKI}
 	a.acceptReloads()
 	a.wireSettings(opt, publicURL)
 	if err := a.wireInstallation(opt, publicURL); err != nil {

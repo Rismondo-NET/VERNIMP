@@ -324,8 +324,8 @@
     const source = user?.source ? SIGN_IN_SOURCES[user.source] || String(user.source) : '';
     return { roleName, source };
   };
-  const roleReason = (level) => V.app?.publicDemo ? 'The public demo is read-only.'
-    : `Only ${NEEDS[level] === 'admin' ? 'an administrator' : 'an operator or an administrator'} can do this. You are signed in as a ${role()}.`;
+  const roleReason = (level) =>
+    `Only ${NEEDS[level] === 'admin' ? 'an administrator' : 'an operator or an administrator'} can do this. You are signed in as a ${role()}.`;
 
   /**
    * One button. A button the role may not press, or that does not apply now, stays visible and
@@ -444,17 +444,28 @@
     $('#close-modal').disabled = false;
   }
 
+  function showEditor(state) {
+    const body = openModal('', { wide: state.wide });
+    editor = state;
+    body.append(state.root);
+    $('#modal').classList.add('editor-dialog');
+    $('#close-modal').disabled = state.busy;
+  }
+  /** Another editor takes the place of the open one, which keeps everything typed into it. The result shows it again. */
+  function setEditorAside() {
+    const state = editor;
+    state.root.remove();
+    editor = null;
+    return () => showEditor(state);
+  }
+
   /** Editors share the native dialog and keep the form in place while asking whether to discard. */
   function openEditor(heading, { description, wide, hash = location.hash, onClose, invoker = document.activeElement, owner = V.app?.session?.user?.id } = {}) {
     if (owner && parkedEditor?.owner === owner && parkedEditor.hash === hash && parkedEditor.heading === heading) {
-      const body = openModal('', { wide });
-      editor = parkedEditor;
+      const parked = Object.assign(parkedEditor, { onClose, invoker });
       clearEditorDraft();
-      Object.assign(editor, { onClose, invoker });
-      body.append(editor.root);
-      $('#modal').classList.add('editor-dialog');
-      $('#close-modal').disabled = editor.busy;
-      return editor.root;
+      showEditor(parked);
+      return parked.root;
     }
     const body = openModal(html`<section class="editor">
       <div class="editor-heading">
@@ -469,7 +480,7 @@
     </section>`, { wide });
     $('#modal').classList.add('editor-dialog');
     const root = body.firstElementChild;
-    editor = { root, heading, hash, onClose, invoker, owner, dirty: false, busy: false };
+    editor = { root, heading, hash, wide, onClose, invoker, owner, dirty: false, busy: false };
     const state = editor;
     root.addEventListener('input', () => { state.dirty = true; });
     root.addEventListener('change', () => { state.dirty = true; });
@@ -531,7 +542,8 @@
   }
 
   function focusEditor(root) {
-    const first = [...root.querySelectorAll('input, select, textarea')].find((item) => !item.disabled && item.getClientRects().length);
+    const first = [...root.querySelectorAll('input, select, textarea')].find((item) => !item.disabled && item.getClientRects().length
+      && (item.type !== 'radio' || item.checked || !root.querySelector(`input[name="${CSS.escape(item.name)}"]:checked`)));
     (first || $('#modal-title', root)).focus();
   }
   // A toast belongs to the page it was said on. It names its tone (a confirmation never wears the
@@ -636,11 +648,22 @@
   /** One issuer that stands alone. */
   const issuer = (text, none) => issuers([])(text, none);
 
+  /** How long an enrollment grant lasts: the same field and words for SCEP, EST and ACME. */
+  const MOST_GRANT_DAYS = 36500;
+  const grantEnds = (days) => date(new Date(clock.now() + days * 864e5).toISOString());
+  const grantDuration = {
+    field: (alert = 'VERNIMP raises an alert before that.') => ({ name: 'grantDays', label: 'Duration (days)', type: 'number', required: true, min: 1, max: MOST_GRANT_DAYS, value: 90,
+      hintFor: (days) => Number.isInteger(days) && days >= 1 && days <= MOST_GRANT_DAYS
+        ? `If you approve it now, it ends on ${grantEnds(days)}. ${alert} You can choose up to ${MOST_GRANT_DAYS} days.`
+        : `Choose 1 to ${MOST_GRANT_DAYS} days.` }),
+    words: (days) => `${days} ${days === 1 ? 'day' : 'days'}, until ${grantEnds(days)}`,
+  };
+
   V.ui = {
-    keyName, issuerName, issuer, issuers,
+    grantDuration, keyName, issuerName, issuer, issuers,
     $, html, put, escape, Markup, nextId, clock, day, span, calendarDays, inDays, durationWords, date, dateTime, localTimes, utcText, when, ago, agoText, chip, label, shape, state, environment, rememberFocus,
     ENVIRONMENTS, CERTIFICATE_STATES, shownState, certificateState, certificateStatus, pausedNearExpiry, certificateSchedule,
     expiryState, expiryInner, expiry, fingerprint, shortFp, sameLeaf, namedVersion, leafIdentity, title, tabs, empty, facts, panel, table, fit, slug,
-    may, drawFor, inTenant, tenantName, settingOpen, hrefOpen, settingLink, tenantDirectoryReadOnly, canManageTenants, canConvertTenants, role, roleReason, accessWords, roleNames: ROLE_NAMES, button, linkButton, rowMenu, rowMore, rowActions, rowMenuOpen, openModal, closeModal, openEditor, activeEditor, stillOpen, requestModalClose, clearEditorDraft, focusEditor, toast, hideToast, routeChanged,
+    may, drawFor, inTenant, tenantName, settingOpen, hrefOpen, settingLink, tenantDirectoryReadOnly, canManageTenants, canConvertTenants, role, roleReason, accessWords, roleNames: ROLE_NAMES, button, linkButton, rowMenu, rowMore, rowActions, rowMenuOpen, openModal, closeModal, openEditor, setEditorAside, activeEditor, stillOpen, requestModalClose, clearEditorDraft, focusEditor, toast, hideToast, routeChanged,
   };
 })();

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
@@ -243,6 +244,57 @@ func TestNetworkPolicies(t *testing.T) {
 	}
 }
 
+func TestExchangeMailServices(t *testing.T) {
+	t.Parallel()
+	a := New()
+	b := adapters.Binding{Kind: workerchan.ExchangeBinding, Params: map[string]string{workerchan.ExchangeReplacesOption: strings.Repeat("a", 64)}}
+	open := adapters.Binding{Kind: workerchan.ExchangeBinding, Params: map[string]string{workerchan.ExchangeReplacesOption: ""}}
+	if a.CheckBinding(b) != nil || a.CheckBinding(open) != nil || len(selection(open).Params) != 0 || len(selection(b).Params) != 1 || open.Key() != b.Key() {
+		t.Error("the certificate to replace is a choice, and not a part of the place")
+	}
+	if a.CheckBinding(adapters.Binding{Kind: b.Kind, Params: map[string]string{workerchan.ExchangeReplacesOption: "mail.example.test"}}) == nil {
+		t.Error("accepted something else than a fingerprint")
+	}
+	if a.BindingOverlap(b, open) != "Mail services of Exchange" || a.PlaceName(b) != "Mail services of Exchange" {
+		t.Error("a computer has these services once")
+	}
+	if a.CheckPlaceKey(b, pki.ECDSAP256) == nil || a.CheckPlaceKey(b, pki.RSA3072) != nil || a.PreviousStillServedCause(b) != cause.ExchangeElsewhere {
+		t.Error("it needs a classic RSA key, and no restart")
+	}
+	for port, want := range map[int]string{25: "smtp_starttls", 587: "smtp_starttls", 2525: "smtp_starttls", 993: "", 995: ""} {
+		if got, err := a.ProbeProtocol(b, port); err != nil || got != want {
+			t.Errorf("port %d: %q, %v", port, got, err)
+		}
+	}
+	for _, port := range []int{110, 143} {
+		if _, err := a.ProbeProtocol(b, port); err == nil {
+			t.Errorf("port %d starts TLS in a way that the check does not know", port)
+		}
+	}
+	p := adapters.Plan{Changes: []string{b.Key()}}
+	if err := nameServiceEffects(t.Context(), nil, &p, workerchan.Host{}, nil, []adapters.Binding{b}); err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(p.Changes, "\n")
+	for _, words := range []string{"every connector, IMAP and POP", "Services without a certificate and connectors between servers", "three changes", "changes no connector", "another issuer or subject, the agent refuses", "between each other, it stays visible", "goes back to the old certificate", "hidden again, unless IIS or the connection between Exchange servers uses it", "The access to its key that the agent gave stays"} {
+		if !strings.Contains(got, words) {
+			t.Errorf("%q is not in the review: %q", words, got)
+		}
+	}
+	// The agent writes to no connector, and a connector between servers can have any port.
+	for _, words := range []string{"465", "gets the new name", "source server"} {
+		if strings.Contains(got, words) {
+			t.Errorf("%q is still in the review: %q", words, got)
+		}
+	}
+	// This one stands beside the approval.
+	for _, words := range []string{"stays visible if Exchange servers use it between each other", "NETWORK SERVICE", "keeps that access even if", "hidden again, unless IIS"} {
+		if !strings.Contains(effect(b.Kind), words) {
+			t.Errorf("%q is not beside the approval: %q", words, effect(b.Kind))
+		}
+	}
+}
+
 // policyHost is a host whose inspections named the issuer of what it uses.
 type policyHost struct {
 	*storeHost
@@ -374,6 +426,8 @@ func TestHTTPSysAppPlaces(t *testing.T) {
 		{"IIS host name", app("app.example.test", "443"), iis("*", "443", "app.example.test", workerchan.IISSSLModeSNI), "HTTP.sys SNI app.example.test:443"},
 		{"another application", app("0.0.0.0", "8443"), other, "HTTP.sys 0.0.0.0:8443"},
 		{"RD Gateway", app("::", "443"), adapters.Binding{Kind: "rdgw", Params: map[string]string{}}, "HTTP.sys [::]:443"},
+		{"a website on all addresses and on one", iis("*", "443", "", workerchan.IISSSLModeAuto), iis("127.0.0.1", "443", "", workerchan.IISSSLModeAuto), ""},
+		{"a website on all addresses twice", iis("*", "443", "", workerchan.IISSSLModeAuto), iis("::", "443", "", workerchan.IISSSLModeAuto), "HTTP.sys [::]:443"},
 		{"two host names", app("a.example.test", "443"), app("b.example.test", "443"), ""},
 	} {
 		if got := a.BindingOverlap(tc.first, tc.second); got != tc.want {

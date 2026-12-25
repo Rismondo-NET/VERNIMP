@@ -65,7 +65,7 @@ test('confirm again', () => runConsoleWalk('confirm again', async ({ page, brows
   };
   const approvals = async () => (await must('GET', 'approvals')).approvals;
   await approve();
-  assert.match(await page.text('#modal [data-confirmed]'), /^Confirmed \d\d:\d\d when you signed in\.$/);
+  assert.match(await page.text('#modal [data-confirmed]'), /^Confirmed (\d{1,2} \w+ \d{4}, )?\d\d:\d\d( \w+)? when you signed in\.$/);
   assert.equal(await page.exists('#modal input[type=password]'), false);
   await looks('quiet-line', '#standing-form-submit');
   await page.click('#standing-form-submit');

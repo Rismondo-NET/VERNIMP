@@ -258,6 +258,7 @@ label.check:has(> [name=service-role]) small {
   overflow-wrap: anywhere;
 }
 #manual-csr-form,
+#ca-policy .form,
 #adoption-step .form:has(.editor-columns) {
   max-width: none;
 }
@@ -559,8 +560,10 @@ main:focus,
   max-width: var(--measure);
   margin: 0 0 var(--space-1);
 }
+/* The target is wider than the words, which stand in line with the text around them. */
 .link-button {
   min-height: 28px;
+  margin-inline: calc(-1 * var(--space-1));
   padding: 0 var(--space-1);
   border: 0;
   background: transparent;
@@ -1765,7 +1768,7 @@ td .installed-fingerprint {
 .track-copy {
   min-width: 0;
 }
-.track-copy strong {
+.track-copy > strong {
   display: block;
   font-size: var(--type-supporting);
 }
@@ -2360,6 +2363,10 @@ dialog:not(.editor-dialog) .dialog-footer {
   padding: var(--space-3) var(--overlay-inset) var(--overlay-inset);
   background: var(--surface);
 }
+/* What gets the focus scrolls to above that footer, not under it. */
+dialog:not(.editor-dialog):has(.dialog-footer) {
+  scroll-padding-bottom: calc(var(--control-height) + var(--space-8) + var(--overlay-inset));
+}
 .dialog-footer .footer-lead {
   margin-inline-end: auto;
 }
@@ -2460,6 +2467,7 @@ dialog:not(.editor-dialog) .dialog-footer {
 }
 .editor-field-group > .hint {
   margin-top: 0;
+  margin-bottom: var(--space-3);
 }
 .device-trust {
   overflow-wrap: anywhere;
@@ -2516,6 +2524,27 @@ textarea:not([hidden]) + .device-trust {
     min-height: 28px;
   }
 }
+/* Each choice has a line of its own below its name. */
+.radio-choices.stacked {
+  flex-direction: column;
+  row-gap: var(--space-1);
+  margin-top: var(--space-2);
+}
+.radio-choices.stacked .check {
+  align-items: flex-start;
+}
+/* The two addresses of a CA: name and download on one line, the address below. */
+.ca-address {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: var(--space-3);
+}
+.ca-address small {
+  flex-basis: 100%;
+}
+.ca-address + .ca-address {
+  margin-top: var(--space-3);
+}
 .period-days {
   display: flex;
   flex-wrap: wrap;
@@ -2538,7 +2567,6 @@ textarea:not([hidden]) + .device-trust {
 }
 .retention-periods .editor-field-group > .hint {
   grid-column: 1 / -1;
-  margin-bottom: var(--space-3);
 }
 .retention-periods .field {
   margin-bottom: var(--space-3);
@@ -2646,6 +2674,20 @@ dialog:has(#root-trust) {
   margin-top: var(--space-2);
 }
 .retire-needs + p {
+  margin-top: var(--space-3);
+}
+/* The entries stand below the label that opens them. */
+[data-detail='ca-policy-history'] h3 {
+  font-size: var(--type-supporting);
+}
+[data-detail='ca-policy-history'][open] > summary > [data-closed],
+[data-detail='ca-policy-history']:not([open]) > summary > [data-open] {
+  display: none;
+}
+#ca-policy-review h3 {
+  margin-top: var(--space-4);
+}
+#ca-policy-way-on {
   margin-top: var(--space-3);
 }
 .retire-needs small {
@@ -2925,7 +2967,8 @@ dialog:has(#root-trust) {
   line-height: 1.15;
   letter-spacing: -1.2px;
 }
-.gate-panel button {
+.gate-panel button,
+#signed-in .button {
   width: 100%;
 }
 .noscript {
@@ -3204,8 +3247,11 @@ dialog:has(#root-trust) {
 .form {
   max-width: 46rem;
 }
-#blackout-form > .form {
+:is(#blackout-form, #mcp-token-form-host, #mcp-permissions-host) > .form {
   max-width: none;
+}
+.definition + #mcp-permissions-host {
+  margin-top: var(--space-5);
 }
 #cert-manager-preview {
   max-width: none;
@@ -4456,7 +4502,7 @@ th:is([aria-sort='ascending'], [aria-sort='descending']) .table-sort {
 .setting-why p {
   margin: var(--space-1) 0 0;
 }
-.setting-list + h3 {
+:is(.setting-list, .table-wrap) + h3, .panel:has(#quiet) h3 {
   margin-top: var(--space-5);
 }
 .setting-results li {

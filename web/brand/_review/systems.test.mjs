@@ -172,7 +172,7 @@ test('systems', async (t) => {
       ['not_contacted_since_restore', {}, ['*Test connection…'], /restore/],
       ['host_silent', { host: { trouble: 'silent' } }, [], /its agent run/],
       ['host_identity_expiring', { host }, [], /agent service runs/],
-      ['host_identity_expired', { host: { trouble: 'setup', identity_ended: true } }, ['*Install an agent…'], /Run the current setup/],
+      ['host_identity_expired', { host: { trouble: 'setup', identity_ended: true } }, ['*Install an agent… web01.example.test'], /Run the current setup/],
       ['host_identity_expired', { host: { trouble: 'reinstate', identity_ended: true } }, ['*Compare and resume… web01.example.test'], /compare it and resume it/],
       ['host_identity_expired', { host: { trouble: 'returns', identity_ended: true } }, [], /by itself/],
       ['host_identity_copied', { host: { trouble: 'copied' } }, ['Compare and resume… web01.example.test'], /switch the other off/],

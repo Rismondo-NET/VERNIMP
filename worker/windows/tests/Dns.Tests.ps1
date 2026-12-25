@@ -1,4 +1,5 @@
 BeforeAll {
+    Set-StrictMode -Version 3
     $base = Split-Path -Parent $PSScriptRoot
     . "$base/Wire.ps1"
     . "$base/Dns.ps1"

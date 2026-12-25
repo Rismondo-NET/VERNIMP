@@ -41,23 +41,50 @@
     smb_quic: ['SMB over QUIC', storeThen('map it to the server name with Set-SmbServerCertificateMapping.')],
     ikev2: ['Routing and Remote Access (IKEv2)', 'Detected only. The agent does not read which certificate IKEv2 uses. Check it on the computer.'],
     admin_center: ['Windows Admin Center', 'Detected only. The agent does not read its certificate. Change it with the Windows Admin Center setup.'],
-    entra_connector: ['Microsoft Entra private network connector', 'Renewed by the connector itself. Expiry here means that the connector stopped renewing it.'],
+    entra_connector: ['Microsoft Entra private network connector', 'Renewed by the service itself.'],
     entra_connect: ['Microsoft Entra Connect', 'Detected only. The agent does not read its certificates.'],
     prtg: ['PRTG', 'Detected only. PRTG reads certificate files from its program folder. Replace them there.'],
     horizon: ['Horizon Connection Server', storeThen('give it the friendly name vdm, remove that name from the old one and restart the service.')],
     veeam: ['Veeam Backup & Replication', 'Detected only. The agent does not read its certificate. Change it in the Veeam console.'],
     citrix_broker: ['Citrix Delivery Controller', 'Detected only. An HTTPS registration of this service appears as an HTTP.sys application.'],
     web_hosting_store: ['Certificate store Web Hosting', 'An IIS binding that uses this store is listed under IIS.'],
+    exchange: ['Exchange', 'Renews when the mail services of this server are a place in VERNIMP.'],
     service_stores: ['Certificate store of a service', 'Detected only. Replace the certificate in the store of that service.'],
   };
   const catalogueNotes = { automatic: 'No certificate selected. The service chooses or creates one itself.', missing: 'The agent could not read the selected certificate, so VERNIMP cannot tell when it ends.',
     no_tls: 'No certificate configured.', central_store: 'From the IIS central certificate store.' };
+  // The agent asks the mail ports of Exchange, so an answer that is missing says something else there.
+  const exchangeNotes = { '': 'The agent could not read a certificate.', no_tls: 'STARTTLS was not advertised to this agent.', automatic: 'The connector names no certificate, and the agent cannot ask its port.' };
   /** Uses of one leaf in the service catalogue, in the shape of the discovery uses. */
   const catalogueUses = (discovery, fp) => (discovery?.services || []).flatMap((s) => (s.uses || [])
     .filter((u) => u.fingerprint && sameFingerprint(u.fingerprint, fp)).map((u) => ({ ...u, provider: s.service, place: usePlace(u), label: u.place })));
-  /** A place as a person knows it. The agent gives the exact name of a network policy beside a label, in which different names can look the same. */
-  const usePlace = (u) => u.policy ? `${NETWORK_POLICY.test(u.place) ? 'Network policy' : 'Policy'} ${u.policy}` : String(u.place);
+  /** The uses beside the service catalogue. The website of Exchange is listed under IIS, and not again under Exchange. */
+  const sameSite = (iis, u) => iis.provider === 'iis' && u.provider === 'exchange' && 'IIS ' + iis.place === u.place && sameFingerprint(iis.fingerprint, u.fingerprint);
+  const localUses = (discovery) => (discovery?.uses || []).filter((u) => !discovery.uses.some((o) => sameSite(o, u)));
+  const siteNote = (discovery, u) => !discovery.uses.some((o) => sameSite(u, o)) ? '' : /^Exchange Back End /i.test(u.place) ? 'Exchange servers use this website between each other. Normally it keeps its own certificate.' : 'Website of Exchange';
+  const CONNECTOR = /^Receive connector (between servers )?on port (\d+): (.*)$/s, SEND = /^Send connector: /;
+  /** What a connector names in Exchange where the agent saw no certificate: <I>issuer<S>subject. */
+  const connectorNames = (u) => { const [, issuer, subject] = /^<I>(.*)<S>(.*)$/s.exec(u.names) || [, '', u.names]; return `Names ${subject || 'a certificate without a subject'}${issuer && ` of issuer ${issuer}`}${SEND.test(u.place) ? '.' : '; its port cannot be asked.'}`; };
+  /** A place as a person knows it. The agent gives the exact name of a network policy or connector beside a label, in which different names can look the same. */
+  const usePlace = (u) => CONNECTOR.test(u.place) ? String(u.place).replace(CONNECTOR, (_, between, port, label) => `SMTP${between ? ' between servers' : ''}, connector ${u.policy || label}, port ${port}`) : SEND.test(u.place) && u.policy ? `Send connector: ${u.policy}` : u.policy ? `${NETWORK_POLICY.test(u.place) ? 'Network policy' : 'Policy'} ${u.policy}` : String(u.place);
   const NETWORK_POLICY = /^Network policy /;
+  /** One mail service: from the plan of Exchange, or from what the inspection saw at a place. */
+  function mailOf(u) {
+    if (u.kind) return u;
+    const [, between, port, label] = CONNECTOR.exec(u.place) || [];
+    return port ? { kind: between ? 'hub' : 'front', name: u.policy || label, ports: [Number(port)] } : SEND.test(u.place) ? { kind: 'send', name: u.policy || u.place.replace(SEND, ''), ports: [] } : { kind: 'mail', name: String(u.place), ports: [] };
+  }
+  /** A mail service in a list of several: "Default Frontend EX1 (port 25)". */
+  const mailWords = (u) => { const { kind, name, ports } = mailOf(u); return kind === 'send' ? `send connector ${name}` : ports.length ? `${name} (port${ports.length > 1 ? 's' : ''} ${ports.join(', ')}${kind === 'hub' ? ', between servers' : ''})` : name; };
+  const isMail = (u) => CONNECTOR.test(u.place) || SEND.test(u.place) || ['IMAP', 'POP'].includes(u.place);
+  /** The port of these services that shows the certificate to clients. Nothing shows the one of a send connector. */
+  function mailPort(uses) {
+    const services = uses.map(mailOf);
+    const at = (kind) => services.filter((s) => s.kind === kind).flatMap((s) => s.ports.map(String));
+    const [client, own, has] = [at('front'), at('hub'), (name) => services.some((s) => s.kind === 'mail' && s.name === name)];
+    return ['25', '587'].find((p) => client.includes(p)) || client[0] || has('IMAP') && '993' || has('POP') && '995' || own[0] || '';
+  }
+  const mailReason = (h) => knowsRole(h, 'exchange') ? '' : 'Update the Windows agent to 1.1.48 or later and inspect the computer again. VERNIMP can then renew this certificate.';
   /** Why the certificate of a policy of Network Policy Server cannot be changed, or ''. */
   const policyReason = (h, u) => !knowsRole(h, 'nps') ? 'Update the Windows agent to 1.1.46 or later and inspect the computer again. VERNIMP can then renew this certificate.'
     : u.manual === 'name' ? 'VERNIMP cannot use the name of this policy: it is longer than 256 characters, has hidden characters or ends with a space. Rename the policy in nps.msc, then inspect the computer again.'
@@ -66,13 +93,14 @@
   V.hostServiceRenewal = (key) => catalogue[key]?.[1] || '';
   const catalogueLabel = (key) => providerLabels[key] || catalogue[key]?.[0] || key;
   // Warnings about certificates that services use and VERNIMP does not manage.
-  const elsewhereOf = (h, covers = 'computer', value = '') => (h?.certificatesElsewhere || []).find((c) => c.covers === covers && c.value === value);
+  const elsewhereOf = (h, covers = 'computer', value = '') => (h?.certificatesElsewhere || []).find((c) => !c.watched && c.covers === covers && c.value === value);
   const watchSwitch = (h) => ['active', 'suspended'].includes(h?.state) && may('manage') && !api.isSample();
   /** Every read of the inspection succeeded, or only services with a delivery of their own could not be read. */
   const readApartFromHeld = (job) => job.state === 'succeeded' || (job.steps?.length > 1 && job.steps.at(-1).name === 'read_services' && job.steps.slice(0, -1).every((s) => s.state === 'succeeded'));
   /** Services that the last inspection could not read. Everything else on the page was read. */
   const heldNote = (h) => h?.observations?.held?.length > 0 && html`<p class="notice" id="host-held">Could not read ${h.observations.held.map(({ binding, held }) => `${V.causes?.serviceName(binding.kind, binding.params) || binding.kind} (${V.causes?.CODES[held.reason]?.short || held.reason})`).join(', ')}. The other services are not affected.</p>`;
-  const watchAgain = (h, covers, value, what) => button(html`Warn again${what && html`<span class="visually-hidden"> for ${what}</span>`}`, { action: 'host-certificate-watch', data: { id: h.id, covers, value }, tone: 'link' });
+  const watchAgain = (h, covers, value, what) => button(html`Warn again${what && html`<span class="visually-hidden"> for ${what}</span>`}`,
+    { action: 'host-certificate-watch', data: { id: h.id, covers, value }, tone: 'link' });
   const handledBy = (c, words = 'Handled elsewhere.') => html`<small>${words} ${c.by}, ${when(c.at)}</small>`;
   const certificateState = (h, fp) => (h?.certificateStates || []).find((s) => sameFingerprint(s.fingerprint, fp));
   // The agent names a certificate this way that the connector had: its settings name another.
@@ -86,6 +114,7 @@
   function certificateWatch(h, fp, name, keys = [], issuer = '') {
     const state = certificateState(h, fp);
     if (state?.state === 'unsure') return html`<small>${(h.windows_payload_version || '0').localeCompare('1.1.44', 'en', { numeric: true }) < 0 ? 'Unknown whether it is still used. Update the agent, then choose Inspect now.' : 'Unknown whether it is still used. The agent could not read everything about the service.'}</small>`;
+    if (state?.state === 'renews_itself') return html`<small>The service renews it by itself.</small>`;
     if (!Array.isArray(h?.certificatesElsewhere) || elsewhereOf(h)) return '';
     const choice = elsewhereOf(h, 'certificate', String(fp).toLowerCase());
     if (choice?.hostId) return html`<div>${handledBy(choice)} ${watchSwitch(h) && watchAgain(h, 'certificate', choice.value, name)}</div>`;
@@ -98,7 +127,7 @@
     if (!Array.isArray(h?.certificatesElsewhere)) return '';
     const choice = elsewhereOf(h);
     return choice ? html`<p class="notice" id="host-certificate-watch">No warnings about certificates that VERNIMP does not manage on this computer. ${handledBy(choice, 'Turned off.')} ${watchSwitch(h) && watchAgain(h, 'computer', '')}</p>`
-      : html`<p id="host-certificate-watch">VERNIMP warns before a certificate expires that a service here uses and VERNIMP does not manage. ${watchSwitch(h) && button('Turn off for this computer…',
+      : html`<p id="host-certificate-watch">VERNIMP warns before a certificate expires that a service here uses and VERNIMP does not manage, unless the service renews it by itself. ${watchSwitch(h) && button('Turn off for this computer…',
         { action: 'host-certificate-elsewhere', data: { id: h.id, host: h.hostname, fingerprint: '', name: '' }, tone: 'link' })}</p>`;
   }
   const setElsewhere = (body) => api.call('setCertificatesElsewhere', { body });
@@ -116,19 +145,24 @@
     const { options } = await api.call('hostCertificateElsewhereOptions', { params: { id }, query: { fingerprint } });
     if (!options.length) { toast('There is nothing to turn off. VERNIMP does not warn about this certificate.'); return V.app.reload(); }
     const chosen = (v) => ({ o: options[Number(v.what)], everywhere: v.where === 'all' });
+    // Somebody turned on warnings about the service for this computer alone, and the choice for all leaves that.
+    const keepsOwn = (v) => { const { o, everywhere } = chosen(v); return everywhere && o.covers === 'service' && !!o.everywhere.remains?.includes(o.name); };
     // What changes, before anything is saved.
     const names = (list) => new Intl.ListFormat('en-GB').format(list);
     const effect = (v) => {
-      const { o, everywhere } = chosen(v), { ends, services = [] } = everywhere ? o.everywhere : o.here, remains = o.remains || [], where = everywhere ? 'on all computers' : `on ${host}`;
+      const { o, everywhere } = chosen(v);
+      const { ends, services = [] } = everywhere ? o.everywhere : o.here, own = keepsOwn(v);
+      const remains = ((everywhere ? o.everywhere : o.here).remains || []).filter((x) => !own || x !== o.name), where = everywhere ? 'on all computers' : `on ${host}`;
       return [ends ? `${ends === 1 ? 'One warning ends' : `${ends} warnings end`} ${where}.` : 'No open warning ends.',
         remains.length > 0 && `${names(remains)} on ${host} ${remains.length === 1 ? 'uses' : 'use'} the same certificate and still ${remains.length === 1 ? 'warns' : 'warn'} about it.`,
+        own ? `${host} has its own choice and still warns, also about later certificates. To stop that, choose Only ${host}.` : everywhere && o.covers === 'service' && 'A computer with a choice of its own keeps it.',
         services.length > 0 && `Quiet ${where}: ${names(services)}.`,
-        o.covers === 'certificate' ? 'Its replacement is another certificate, so VERNIMP warns about that one again.' : 'Later ones are quiet too, also when nobody renews them.'].filter(Boolean).join(' ');
+        !own && (o.covers === 'certificate' ? 'Its replacement is another certificate, so VERNIMP warns about that one again.' : 'Later ones are quiet too, also when nobody renews them.')].filter(Boolean).join(' ');
     };
     const root = openModal(html`<h2 id="modal-title">Handled elsewhere</h2>
       <p>Choose what somebody else renews. VERNIMP stops warning about it.</p><div id="elsewhere-form"></div>`);
     // The first choice about a service that ends the warning here, otherwise only this certificate.
-    const ending = options.findIndex((o) => o.covers === 'service' && !o.remains?.length);
+    const ending = options.findIndex((o) => o.covers === 'service' && !o.here.remains?.length);
     const first = { what: String(ending < 0 ? options.length - 1 : ending), where: 'here' };
     V.forms.mount($('#elsewhere-form', root), { id: 'host-elsewhere', labelledBy: 'modal-title', submit: 'Stop warning', onCancel: closeModal,
       fields: [
@@ -138,49 +172,128 @@
       ],
       onChange: (v) => ui.put(root.querySelector('#host-elsewhere-effect'), effect(v)),
       onSubmit: (v) => { const { o, everywhere } = chosen(v); return setElsewhere({ ...(!everywhere && { hostId: id }), covers: o.covers, value: o.value, elsewhere: true }); },
-      onSuccess: () => done('Warnings stopped. Settings, Renewal policy lists what is quiet.') });
+      onSuccess: (_answer, v) => done(v && keepsOwn(v) ? `Warnings are off where a computer has no choice of its own. ${host} still warns.` : 'Warnings stopped. Settings, Renewal policy lists what is quiet.') });
   });
   V.actions.register('host-certificate-watch', async (el) => {
-    const { id, covers, value, quiet } = el.dataset;
+    const { id, covers, value } = el.dataset;
     await setElsewhere({ ...(id && { hostId: id }), covers, value, elsewhere: false });
-    toast(quiet ? 'Choice removed. The other choice still keeps this certificate quiet.' : 'VERNIMP warns again.');
+    toast('Choice removed.');
     return V.app.reload();
   });
+  // ---- services that renew their certificate by themselves --------------------------------------
+  // The server says which these are (`selfRenewing`), what the last inspection knows, and whether somebody watches them.
+  /** Why nobody knows whether such a service has renewed its certificate, and what helps: { text, control }, or null. */
+  function renewalUnknown(h, x) {
+    if (x.state === 'read') return null;
+    const version = h.windows_payload_version || '', old = x.state === 'unsure' && version.localeCompare('1.1.44', 'en', { numeric: true }) < 0;
+    const reported = h.observations?.inventory?.result?.discovery?.services?.some((s) => s.service === x.service);
+    const update = old && h.agent_updates?.available_version && h.agent_update_supported && watchSwitch(h);
+    return { text: `Not known whether it was renewed since. ${old ? `${version ? `Agent ${version}` : 'The agent'} cannot read which certificate the service uses. Version 1.1.44 or later can.`
+      : x.state === 'unread' ? 'The agent could not read the certificate that the service uses.' : reported ? 'The agent could not read the settings of the service.' : 'The last inspection says nothing about the service.'}`,
+    control: old ? update && button('Update agent…', { action: 'update-host-agent', data: { id: h.id } }) : inspectRow(h) };
+  }
+  function selfRenewingRow(h, x) {
+    const last = x.last, unknown = renewalUnknown(h, x), inspected = h.observations?.inventory?.observed_at;
+    const choices = (h.certificatesElsewhere || []).filter((c) => c.watched && c.value === x.service), choice = choices.find((c) => c.hostId) || choices[0];
+    const data = { id: h.id, host: h.hostname, service: x.service, name: x.name };
+    const hidden = html`<span class="visually-hidden">: ${x.name}</span>`;
+    const seen = last?.leftover ? 'Found in the certificate store' : 'Last seen in use';
+    const status = x.warns ? 'Warnings on.'
+      : x.watched && x.blockedBy?.length ? html`Warnings on, but none come: ${V.hostCertificates.blockWords(x.blockedBy)}. <a href="#settings/policy">See what is quiet</a></p><p>`
+        : 'VERNIMP does not warn about it.';
+    return [html`${x.name}`, x.state === 'read' ? 'In use' : last ? html`${seen}${last.seenAt && html` ${when(last.seenAt)}`}` : html`<span class="muted">Not known</span>`,
+      last ? ui.leafIdentity(last.fingerprint, [], null, h) : 'No certificate seen yet',
+      last ? html`${when(last.notAfter)}${x.warns && expiryNote(h, last.fingerprint, last.notAfter)}` : html`<span class="muted">Not known</span>`,
+      html`<div class="self-renewing"><p>The service renews its certificate by itself.</p>
+        <p>${status}
+          ${watchSwitch(h) && (x.watched ? button(html`Stop warning${hidden}`, { action: 'service-unwatch', tone: 'link', data }) : button(html`Warn about this service…${hidden}`, { action: 'service-watch', tone: 'link', data }))}
+          ${x.watched && choice && html`<small>Chosen by ${choice.by}, ${when(choice.at)}${!choice.hostId && html`, <a href="#settings/policy">for all computers</a>`}</small>`}</p>
+        <p class="muted">Computer inspected ${when(inspected)}.</p>
+        ${unknown && html`<p>${unknown.text}</p>`}${unknown?.control && html`<div class="actions">${unknown.control}</div>`}</div>`];
+  }
+  /** Warn about a service that renews its certificate by itself: on one computer, or on all. Without `id` it is on all. */
+  V.actions.register('service-watch', async (el) => {
+    const { id, host, service, name } = el.dataset, { blockWords, quietComputers } = V.hostCertificates;
+    const { choices = [], selfRenewing = [] } = await api.call('certificatesElsewhere');
+    const quiet = selfRenewing.find((x) => x.id === service)?.quietOn || [];
+    const globalWatched = choices.some((c) => c.watched && !c.hostId && c.covers === 'service' && c.value === service);
+    // A choice about the service on this computer is the one that this dialog replaces.
+    const here = (quiet.find((q) => q.hostId === id)?.blockedBy || []).filter((c) => c.covers !== 'service');
+    const first = id ? 'here' : 'all', all = (v) => (v?.where || first) === 'all';
+    const note = (v) => {
+      if (all(v)) {
+        if (!quiet.length) return '';
+        const single = quiet.length === 1 && quiet[0].blockedBy.length === 1;
+        return `None come yet on ${quietComputers(quiet)}. To be warned there too, take ${single ? 'that choice' : 'those choices'} back in Renewal policy.`;
+      }
+      return here.length ? `None come yet: ${blockWords(here)}. To be warned, take ${here.length === 1 ? 'that choice' : 'those choices'} back in Renewal policy.` : '';
+    };
+    const effect = (v) => [
+      `Turns on warnings ${all(v) ? 'for every computer with this service, also for later ones' : `for ${host}`}. They appear in Systems and in mails.`,
+      note(v),
+    ].filter(Boolean).join(' ');
+    const heading = id && globalWatched ? `Warn about this service on ${host}` : id ? 'Warn about this service' : 'Warn about this service on all computers';
+    const root = openModal(html`<h2 class="break" id="modal-title">${heading}</h2>
+      <p>${name} renews its certificate by itself. With warnings on, VERNIMP tells you when the certificate ends soon, or when its renewal cannot be seen.</p><div id="service-watch-form"></div>`);
+    V.forms.mount($('#service-watch-form', root), { id: 'service-watch', labelledBy: 'modal-title', submit: 'Turn on warnings', onCancel: closeModal,
+      fields: [
+        ...(id && !globalWatched ? [{ name: 'where', label: 'Computers', type: 'radio', required: true, flag: false, value: first, options: [{ value: 'here', label: `Only ${host}` }, { value: 'all', label: 'All computers' }] }] : []),
+        { name: 'effect', label: 'What changes', type: 'display', flag: false, value: effect() },
+      ],
+      onChange: (v) => ui.put(root.querySelector('#service-watch-effect'), effect(v)),
+      onSubmit: (v) => setElsewhere({ ...(!all(v) && { hostId: id }), covers: 'service', value: service, elsewhere: false }),
+      onSuccess: (_answer, v) => { closeModal(); const extra = note(v); toast(`Warnings about ${name} are on ${all(v) ? 'for all computers' : `for ${host}`}.${extra ? ` ${extra}` : ''}`); return V.app.reload(); } });
+  });
+  V.actions.register('service-unwatch', async (el) => {
+    const { id, host, service, name } = el.dataset;
+    await setElsewhere({ ...(id && { hostId: id }), covers: 'service', value: service, elsewhere: true });
+    toast(id ? `VERNIMP does not warn about ${name} any more on ${host}.` : `Warnings about ${name} are off. A computer with a choice of its own keeps it.`);
+    return V.app.reload();
+  });
+
   function serviceCatalogue(discovery, h, services = []) {
-    if (!discovery?.services) return html`<h3>Other services with certificates</h3>
-      <p>Not reported. Windows agent 1.1.40 or later also looks for SQL Server, NPS, Web Application Proxy, FTP and other services. Update the agent, then choose Inspect now.</p>`;
     const installed = h?.observations?.inventory?.result?.certificates || [];
     const states = { present: 'Installed · certificate not read', unavailable: 'Could not read', partial: 'Partly read', truncated: 'More entries than shown' };
-    const rows = discovery.services.flatMap((s) => {
+    const own = h?.selfRenewing || [];
+    const named = (discovery?.services || []).filter((s) => s.state !== 'absent');
+    // What an earlier inspection found stays until one proves that it is gone.
+    const rows = [...named, ...own.filter((x) => !named.some((s) => s.service === x.service))].flatMap((s) => {
+      const self = own.find((x) => x.service === s.service);
+      if (self) return [{ at: Date.parse(self.last?.notAfter) || Infinity, cells: selfRenewingRow(h, self) }, ...rowsOf({ ...s, uses: (s.uses || []).filter((u) => u.place === REPLACED) }, true)];
+      return rowsOf(s);
+    }).sort((a, b) => a.at - b.at);
+    function rowsOf(s, rest) {
       const service = html`${catalogueLabel(s.service)}${states[s.state] && html`<small>${states[s.state]}</small>`}`;
       const words = catalogue[s.service]?.[1] || 'Detected only.';
-      const renews = (u) => s.service !== 'nps' ? words : policyReason(h, u) || 'Renews when this policy is a place in VERNIMP.';
+      const renews = (u) => s.service === 'exchange' ? u.fingerprint && mailReason(h) || words : s.service !== 'nps' ? words : policyReason(h, u) || 'Renews when this policy is a place in VERNIMP.';
       const setup = (u) => V.model.CATALOGUE_KINDS.includes(s.service) && u.fingerprint && serviceActions(h, { ...u, provider: s.service }, services);
-      if (!s.uses?.length) return [{ at: Infinity, cells: [service, html`<span class="muted">No location reported</span>`, html`<span class="muted">Unknown</span>`, html`<span class="muted">Not reported</span>`, words] }];
+      if (!s.uses?.length) return rest ? [] : [{ at: Infinity, cells: [service, html`<span class="muted">No location reported</span>`, html`<span class="muted">Unknown</span>`, html`<span class="muted">Not reported</span>`, words] }];
       return s.uses.map((u) => {
         const renewal = renews(u);
         const replaced = u.place === REPLACED && NOT_USED;
-        return { at: Date.parse(u.not_after) || Infinity, cells: [service, html`<span class="break">${u.policy ? usePlace(u) : String(u.place).replace(/(:\d+):$/, '$1')}</span>`,
-          u.fingerprint ? ui.leafIdentity(u.fingerprint, [], null, h) : catalogueNotes[u.note] || 'No certificate identified',
+        return { at: Date.parse(u.not_after) || Infinity, cells: [service, html`<span class="break">${u.policy ? usePlace(u) : usePlace(u).replace(/(:\d+):$/, '$1')}</span>`,
+          u.fingerprint ? ui.leafIdentity(u.fingerprint, [], null, h) : u.names ? html`<span class="break">${connectorNames(u)}</span>` : s.service === 'exchange' && exchangeNotes[u.note || ''] || catalogueNotes[u.note] || 'No certificate identified',
           u.not_after ? html`${when(u.not_after)}${!replaced && expiryNote(h, u.fingerprint, u.not_after)}` : html`<span class="muted">Not reported</span>`, html`${replaced ? replaced : setup(u) ? html`<p>${renewal}</p>${setup(u)}` : renewal}${u.fingerprint && !replaced && !installed.some((c) => sameFingerprint(c.fingerprint, u.fingerprint)) && certificateWatch(h, u.fingerprint, catalogueLabel(s.service), [s.service])}`] };
       });
-    }).sort((a, b) => a.at - b.at);
+    }
     return html`<h3>Other services with certificates</h3>
+      ${!discovery?.services && html`<p>The last inspection did not report them. Windows agent 1.1.40 or later also looks for SQL Server, NPS, Web Application Proxy, FTP and other services. Update the agent, then choose Inspect now.</p>`}
       ${rows.length ? html`<p>Read from the local configuration, soonest expiry first. Only a live check shows what a service presents.</p>
         ${table(['Service', 'Location', 'Certificate', fit('Expires'), 'Renewal'], rows.map((r) => r.cells), 'Other services with certificates')}`
-        : html`<p>The agent found none of the other services it knows.</p>`}`;
+        : discovery?.services && html`<p>The agent found none of the other services it knows.</p>`}`;
   }
-  const roleKeys = ['adfs', 'http_sys_app', 'iis', 'ldaps', 'nps', 'rdgw', 'rdp_listener', 'rds_role', 'reporting_services', 'sql_server', 'sql_server_restart', 'sstp', 'wap', 'winrm_https', 'wmsvc'];
+  const roleKeys = ['adfs', 'exchange', 'http_sys_app', 'iis', 'ldaps', 'nps', 'rdgw', 'rdp_listener', 'rds_role', 'reporting_services', 'sql_server', 'sql_server_restart', 'sstp', 'wap', 'winrm_https', 'wmsvc'];
   // A restart is allowed separately from the change of the certificate. What it does to users is said where it is chosen.
   const restartNotes = { sql_server_restart: 'Lets the agent restart the instance after it changed the certificate. Every connection to its databases ends.' };
   // What a role reaches beyond this computer.
   const roleNotes = { ...restartNotes, adfs: 'Lets the agent on the primary server change the certificate on every server of the farm. The settings of each place name them.',
-    nps: 'Lets the agent change the certificate of network policies. Windows can only export and import the whole configuration for that, with the shared secrets of the RADIUS clients. The agent keeps the export where only SYSTEM can read it and deletes it at once.' };
+    nps: 'Lets the agent change the certificate of network policies. Windows can only export and import the whole configuration for that, with the shared secrets of the RADIUS clients. The agent keeps the export where only SYSTEM can read it and deletes it at once.',
+    exchange: 'Lets the agent change the certificate of the connectors, IMAP and POP, give Exchange read access to its key and hide the old one. It does not change the settings of Exchange.' };
   // The agent has to know a role before it can be allowed. Older agents do not know these.
-  const roleVersions = { adfs: '1.1.43', nps: '1.1.46', wap: '1.1.41', http_sys_app: '1.1.40', reporting_services: '1.1.41', sql_server: '1.1.41', sql_server_restart: '1.1.41', wmsvc: '1.1.41' };
+  const roleVersions = { adfs: '1.1.43', exchange: '1.1.48', nps: '1.1.46', wap: '1.1.41', http_sys_app: '1.1.40', reporting_services: '1.1.41', sql_server: '1.1.41', sql_server_restart: '1.1.41', wmsvc: '1.1.41' };
   // The settings on the computer never allow these. The agent refuses them without a choice made here.
   const consoleOnly = roleKeys.filter((k) => roleVersions[k] && k !== 'http_sys_app' && !restartNotes[k]);
-  const newServices = (h) => ['1.1.41', '1.1.43', '1.1.46'].map((version) => {
+  const newServices = (h) => ['1.1.41', '1.1.43', '1.1.46', '1.1.48'].map((version) => {
     const names = consoleOnly.filter((k) => roleVersions[k] === version && !knowsRole(h, k)).map((k) => providerLabels[k]).join(', ');
     return names && ` Windows agent ${version} or later is needed for: ${names}.`;
   }).join('');
@@ -311,19 +424,19 @@
   });
 
   function usageReport(discovery, h, services = []) {
-    if (!discovery) return html`<p>Service discovery was not reported. Check the Windows agent version and run Inspect now. A certificate without a reported use can still be in use.</p>`;
+    if (!discovery) return html`<p>Service discovery was not reported. Check the Windows agent version and run Inspect now. A certificate without a reported use can still be in use.</p>${h?.selfRenewing?.length > 0 && serviceCatalogue(null, h, services)}`;
     const coverage = Object.entries(discovery.coverage);
     const scope = {
-      exchange: 'Local IIS settings plus service assignments from the Exchange snapshot. SMTP connector matches are candidates. Verify them separately.',
+      exchange: 'Local IIS settings plus service assignments from the Exchange snapshot. SMTP connector matches there are candidates. What the mail ports present is under Other services with certificates.',
       adfs: 'One place for the AD FS farm renews the TLS certificate of every server. Set it up on the primary one. Listed are the local TLS settings and public service, token signing and decryption certificates, including rollover identities.',
       ldaps: 'NTDS candidates and local listener observations are separate. A server-side probe is still required.',
       tomcat: 'Local snapshot of configured connectors. Refresh the snapshot after any change. An alias candidate may never be served.',
       rds_role: 'Role assignments from the local broker snapshot. Check other deployments separately.',
     };
     const incomplete = coverage.filter(([,state]) => !['read', 'absent'].includes(state));
-    const uses = [...discovery.uses].sort((a, b) => a.provider.localeCompare(b.provider) || a.place.localeCompare(b.place));
+    const uses = localUses(discovery).sort((a, b) => a.provider.localeCompare(b.provider) || a.place.localeCompare(b.place));
     const stateWords = { absent: 'Not installed', unavailable: 'Could not read', partial: 'Partly read', truncated: 'Result limit reached', unsupported: 'Not supported' };
-    const stateText = (k, v) => v === 'read' ? (uses.some((u) => u.provider === k) || k === 'personal_store' ? 'Read' : 'Read · no references') : stateWords[v] || v;
+    const stateText = (k, v) => v === 'read' ? ((discovery.uses || []).some((u) => u.provider === k) || k === 'personal_store' ? 'Read' : 'Read · no references') : stateWords[v] || v;
     const noUses = h?.linux
       ? discovery.coverage.tomcat === 'read' ? 'No certificate references in the Tomcat snapshot.' : 'The Tomcat snapshot is unavailable or incomplete.'
       : 'No service references reported.';
@@ -333,7 +446,7 @@
       <details><summary>Inspection coverage</summary>
         ${table(['Source', 'Result', 'Scope'], coverage.map(([k, v]) => [providerLabels[k] || k, stateText(k, v), scope[k] || 'Local configuration']), 'Inspection coverage')}</details>
       ${uses.length ? table(['Service', 'Location or observation', 'Certificate', 'Actions'], uses.map((u) => [
-        providerLabels[u.provider] || u.provider, html`<span class="break">${String(u.place).replace(/(:\d+):$/, '$1')}</span>${u.shared && html`<small>Shared registration</small>`}`,
+        providerLabels[u.provider] || u.provider, html`<span class="break">${String(u.place).replace(/(:\d+):$/, '$1')}</span>${siteNote(discovery, u) && html`<small>${siteNote(discovery, u)}</small>`}${u.shared && html`<small>Shared registration</small>`}`,
         u.fingerprint ? ui.leafIdentity(u.fingerprint, [], null, h) : 'No leaf identified',
         serviceActions(h, u, services),
       ]), 'Discovered service settings') : html`<p>${noUses}</p>`}
@@ -353,7 +466,7 @@
   };
   const linuxBlockers = {
     path_not_allowed: 'The directory is not allowed on this computer.', unit_not_allowed: 'The service is not allowed on this computer.',
-    owner_not_allowed: 'The file owner is outside the allowed scope. Allow its UID and GID for the directory.',
+    owner_not_allowed: 'The owner of the files is not allowed for this directory.',
     shared_directory: 'The directory is reserved. Move the files to a directory for this service.',
     symbolic_link: 'The path contains a symbolic link. Set the path of the file itself in the service configuration.',
     directory_access: 'The directory or file must belong to root, without write access for others.',
@@ -409,30 +522,67 @@
   const hasHostSteps = (s, u) => needsHostSteps(u) || s.id === 'harbor' && !!u.certificate;
   const linuxBlocker = (s, b) => (b === 'no_live_check' && linuxCheckNotes[s.id]) || (b === 'key_unknown' && s.id === 'strongswan' && swanKeyNote) || (b === 'container' && s.id === 'harbor'
     && 'Harbor copies this certificate with its own script and must be restarted as a whole. VERNIMP can deliver the files. Then run the script on the computer.') || linuxBlockers[b] || b;
-  function linuxCommands(s, u) {
-    const commands = [];
+  const plainList = (items) => items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
+  /** Whether the files of a directory are allowed already. The closest rule counts, as on the computer (ScopeDirectory). */
+  function linuxDirectoryAllowed(scope, dir) {
+    const [rule] = scope.paths.filter((p) => dir === p || dir.startsWith(p + '/')).sort((a, b) => b.length - a.length);
+    return !!rule && (rule === dir || !scope.direct_paths?.includes(rule));
+  }
+  const LINUX_STATUS = 'sudo vernimp-agent status';
+  /**
+   * What an administrator does on the computer for one place.
+   *  commands  allow what is not allowed yet. "allow" replaces a rule with its owners and subdirectories without a word,
+   *            so nothing that is allowed already ever gets one.
+   *  wide      how far these commands reach
+   *  review    what does not fit about a permission that is there already. LINUX_STATUS only shows it.
+   *  reported  the agent reports the change, so a page can wait for it
+   *  silent    a change that the agent does not report
+   */
+  function linuxAccess(h, s, u) {
+    const commands = [], directories = [], held = [], scope = h.linux, blocked = (b) => !!u.blockers?.includes(b);
+    const none = { commands, wide: '', review: '', reported: false, silent: false };
     // The steps for the host already contain the commands, in their order.
-    if (s.check === 'unsupported' || u.blockers?.includes('no_live_check') || needsHostSteps(u)) return commands;
-    if (u.blockers?.includes('path_not_allowed') || u.blockers?.includes('owner_not_allowed')) {
+    if (s.check === 'unsupported' || blocked('no_live_check') || needsHostSteps(u)) return none;
+    const owners = { uids: new Set(), gids: new Set() };
+    // Every distinct owner, because the agent refuses any other one.
+    const ids = (set) => [...set].sort((a, b) => a - b).join(',');
+    if (blocked('path_not_allowed') || blocked('owner_not_allowed')) {
       const dirs = new Map();
       for (const [name, file] of [[u.certificate, u.certificate_file], [u.key, u.key_file], [u.chain, null]]) {
         if (!plainPath(name)) continue;
         const dir = name.slice(0, name.lastIndexOf('/')) || '/';
-        const owner = dirs.get(dir) || { uids: [0], gids: [0] };
-        dirs.set(dir, { uids: [...owner.uids, Number(file?.uid) || 0], gids: [...owner.gids, Number(file?.gid) || 0] });
+        if (!dirs.has(dir)) dirs.set(dir, { uids: new Set([0]), gids: new Set([0]) });
+        for (const [all, id] of [['uids', file?.uid], ['gids', file?.gid]]) {
+          dirs.get(dir)[all].add(Number(id) || 0);
+          if (file) owners[all].add(Number(id) || 0);
+        }
       }
-      // Every distinct owner, because the agent refuses any other one.
-      const ids = (list) => [...new Set(list)].sort((a, b) => a - b).join(',');
-      for (const [dir, { uids, gids }] of dirs)
+      for (const [dir, { uids, gids }] of dirs) {
+        if (linuxDirectoryAllowed(scope, dir)) { held.push(dir); continue; }
+        directories.push(dir);
         commands.push(`sudo vernimp-agent allow --path ${dir}${ids(uids) !== '0' || ids(gids) !== '0' ? ` --uids ${ids(uids)} --gids ${ids(gids)}` : ''}`);
+      }
+      // A directory that is allowed already is no question as long as another one is missing.
+      if (directories.length && !blocked('owner_not_allowed')) held.length = 0;
     }
+    let renewed = false;
     if (u.container) {
       const docker = /^vernimp-container@([a-zA-Z0-9][a-zA-Z0-9_.-]{0,82})\.service$/.exec(u.unit || '');
       const allow = docker ? `--container ${docker[1]}` : /^[a-zA-Z0-9][a-zA-Z0-9:_.-]*\.service$/.test(u.unit || '') && `--quadlet ${u.unit}`;
-      if (allow && u.blockers?.some((b) => b === 'unit_not_allowed' || b === 'container_changed')) commands.push('sudo vernimp-agent allow ' + allow);
-    } else if (u.blockers?.includes('unit_not_allowed') && /^[a-z0-9_-]+$/.test(s.id) && /^[a-zA-Z0-9:_.@-]+\.service$/.test(u.unit || s.unit || ''))
-      commands.push(`sudo vernimp-agent allow --service ${s.id} --unit ${u.unit || s.unit}${u.kind === 'pkcs12_unit' ? ' --profile pkcs12_unit' : ''}${linuxInterrupts[s.id] ? ' --action restart' : ''}`);
-    return commands;
+      renewed = !!allow && blocked('container_changed');
+      if (renewed) commands.push('sudo vernimp-agent allow ' + allow);
+      else if (allow && blocked('unit_not_allowed')) {
+        if (scope.units?.includes(u.unit)) held.push(u.unit);
+        else commands.push('sudo vernimp-agent allow ' + allow);
+      }
+    } else if (blocked('unit_not_allowed') && /^[a-z0-9_-]+$/.test(s.id) && /^[a-zA-Z0-9:_.@-]+\.service$/.test(u.unit || s.unit || '')) {
+      const unit = u.unit || s.unit;
+      if (scope.units?.includes(unit)) held.push(unit);
+      else commands.push(`sudo vernimp-agent allow --service ${s.id} --unit ${unit}${u.kind === 'pkcs12_unit' ? ' --profile pkcs12_unit' : ''}${linuxInterrupts[s.id] ? ' --action restart' : ''}`);
+    }
+    return { commands, reported: commands.length > (renewed ? 1 : 0), silent: held.length > 0 || renewed,
+      wide: directories.length > 1 ? `The whole directories ${plainList(directories)} are then allowed, not only these files.` : directories.length ? `The whole directory ${directories[0]} is then allowed, not only this file.` : '',
+      review: !held.length ? '' : `${plainList(held)} ${held.length > 1 ? 'are' : 'is'} already allowed, but not for ${blocked('owner_not_allowed') && owners.uids.size ? `every owner of these files (UID ${ids(owners.uids).replaceAll(',', ', ')}; GID ${ids(owners.gids).replaceAll(',', ', ')})` : 'this use'}. A new permission replaces the present one, so look at that first:` };
   }
   /** The steps for the computer administrator. The server fills them in from the latest inspection. */
   function hostStepsView(plan) {
@@ -589,14 +739,14 @@
       return linuxSuggestion(s, u).reason || html`${chip('success', 'Allowed on this computer')}<small>${linuxActivation(s, u)}</small>`;
     };
     const rows = report.services.flatMap((s) => (s.uses || []).map((u) => {
-      const commands = linuxCommands(s, u);
+      const access = linuxAccess(h, s, u);
       return [
         html`${service(s, linuxNoUnit(u) ? 'No single unit' : !u.container && u.unit)}${u.container && html`<small class="break">Container ${u.container}</small>`}${partly(s)}`,
         html`${u.fingerprint ? html`<span class="break">${leafNames(h, u.fingerprint)}</span>` : linuxFileStates[u.state] || 'No certificate read'}
           ${u.certificate && html`<small><code class="break">${u.certificate}</code></small>`}
           ${u.config && html`<small class="break">Set in ${u.config}${u.line > 0 && `, line ${u.line}`}</small>`}`,
         html`${delivery(s, u)}
-          ${commands.length > 0 && html`<details><summary>Commands for the computer</summary>${commands.map((c) => html`<div><code class="break">${c}</code></div>`)}</details>`}
+          ${(access.commands.length > 0 || access.review) && html`<details><summary>Commands for the computer</summary>${access.wide && html`<p>${access.wide}</p>`}${access.commands.map((c) => html`<div><code class="break">${c}</code></div>`)}${access.review && html`<p>${access.review}</p><div><code class="break">${LINUX_STATUS}</code></div>`}</details>`}
           ${hasHostSteps(s, u) && h.id && may('read') && !api.isSample() && html`<div class="actions">${button(html`Steps for the computer…<span class="visually-hidden"> for ${s.label}, ${u.certificate}</span>`,
             { action: 'linux-host-steps', data: { id: h.id, service: s.id, certificate: u.certificate, key: u.key || '', chain: u.chain || '', unit: !u.container && u.unit || '' } })}</div>`}`,
         u.blockers?.includes('nss_database') && may('manage') && !api.isSample() && ldapsAddress(h, u)
@@ -608,7 +758,7 @@
       ];
     }));
     const without = report.services.filter((s) => !s.uses?.length);
-    const pending = report.services.some((s) => s.uses?.some((u) => linuxCommands(s, u).length));
+    const pending = report.services.some((s) => s.uses?.some((u) => linuxAccess(h, s, u).commands.length));
     return html`${heading}
       <p>Read from the service configurations on this computer. Private keys are not part of the report.</p>
       ${report.status === 'partial' && html`<p class="notice">Some configurations were not read completely. The list can miss certificates.</p>`}
@@ -629,16 +779,18 @@
   };
   const reviewHref = (host, fp) => `#hosts/${encodeURIComponent(host.id)}/certificates/${fp.toLowerCase()}?inspection=${encodeURIComponent(host.observations.inventory.job_id)}`;
   /** The one way to a managed certificate: "Add a certificate" for this computer, at the place if it is known exactly. */
-  const manageHref = (h, at) => h.connection_profile_id ? V.secure.href(h.connection_profile_id, { place: at && V.secureModel.placeKey(at.kind, at.params) })
+  const manageHref = (h, at) => h.connection_profile_id ? V.secure.href(h.connection_profile_id, { place: at && V.secureModel.placeLink(at.kind, at.params) })
     : '#secure/host/' + encodeURIComponent(h.id);
   const windowsPlace = (h, u) => {
-    if (u.provider === 'nps' && policyReason(h, u)) return null;
+    if (u.provider === 'nps' && policyReason(h, u) || u.provider === 'exchange' && mailReason(h)) return null;
     const found = !h.linux && roleKeys.includes(u.provider) && windowsSuggestion(u, h);
     return found ? { kind: u.provider, params: found.params } : null;
   };
   const linuxPlace = (s, u) => u.kind && u.certificate && linuxUnit(s, u) ? { kind: u.kind, params: linuxSuggestion(s, u).params } : null;
   function serviceActions(h, use, services) {
-    if (use.provider === 'nps' && !windowsPlace(h, use)) return '';
+    // The website and what a snapshot names are not the mail services.
+    if (use.provider === 'exchange' && !isMail({ place: use.label || use.place })) return '';
+    if (['nps', 'exchange'].includes(use.provider) && !windowsPlace(h, use)) return '';
     const inventory = h?.observations?.inventory;
     if (h?.id && inventory?.job_id && may('manage') && !api.isSample() && /^[a-f0-9]{64}$/i.test(use.fingerprint) &&
         inventory.result?.certificates?.some(c => sameFingerprint(c.fingerprint, use.fingerprint)))
@@ -841,11 +993,13 @@
   ].join('; ');
 
   /** Steps 1 and 2 of the dialog. */
-  function setupSteps({ data, platform, host, wanted }) {
+  function setupSteps({ data, platform, host, wanted, requests }) {
     const at = agentAddress(data, wanted), root = data.rootSha256;
-    if (!at.origin) return html`<p class="notice">${at.name ? 'Agents cannot connect yet: no port is set for them.' : 'The certificate of this server names no address that agents can use.'}
-      ${at.name ? ui.settingLink('#settings/server/listeners?setting=worker_listen', 'Turn it on', 'Ask a platform administrator to turn it on')
-        : ui.settingLink('#settings/server/console?setting=allowed_hosts', 'Review the allowed names', 'Ask a platform administrator to review the allowed names')}.</p>`;
+    // Without a port the server names no addresses either, so the port comes first.
+    if (!at.port) return html`<p>Agents cannot connect yet: no port is set for them.${!V.serverSettings.allowed() && ' Ask a platform administrator to turn it on.'}</p>
+      ${V.serverSettings.allowed() && html`<div class="actions">${button('Turn on the port…', { action: 'agent-port', tone: 'primary' })}</div>`}`;
+    if (!at.origin) return html`<p class="notice">The certificate of this server names no address that agents can use.
+      ${ui.settingLink('#settings/server/console?setting=allowed_hosts', 'Review the allowed names', 'Ask a platform administrator to review the allowed names')}.</p>`;
     const windows = platform === 'windows', packages = data.packages.filter((p) => p.platform.startsWith(platform + '-')), version = packages[0]?.version;
     if (!packages.length) return html`<p class="notice">This server has no agent for ${windows ? 'Windows' : 'Linux'}. An installed release of VERNIMP brings it along.</p>`;
     const code = data.adoptionDisabled && !host && html`<p>Setup asks for a code, because requests without one are off here.</p><div class="actions">${adminButton('Create a code…', 'add-host')}</div>`;
@@ -873,9 +1027,9 @@
         <div class="actions">${packageLink('Download for Windows', 'windows-amd64', { format: 'setup', workerName: at.name, className: 'button primary' })}</div>
         <p class="muted">Version ${version}. ${named ? 'Keep the name of the file. It tells setup which server to ask:' : 'The address of this server is too long for the name of a file. Setup asks for it. The file is called'} <code class="break">${file}</code></p>${packageSource(packages)}</li>
       <li><h3>Open it on ${host?.hostname || 'the computer'}</h3>
-        <p>${!named ? html`Windows asks for an administrator. Setup asks for these two values.${host ? ' It updates the agent. The key of the agent stays.' : data.adoptionDisabled ? '' : html` Then choose <strong>Ask to join</strong>.`}`
+        ${requests ? html`<p>Windows asks for an administrator. Choose <strong>Allow requests</strong>. If setup opens with another page, choose <strong>Certificate requests…</strong> first. Only this choice on the computer allows it.</p>` : html`<p>${!named ? html`Windows asks for an administrator. Setup asks for these two values.${host ? ' It updates the agent. The key of the agent stays.' : data.adoptionDisabled ? '' : html` Then choose <strong>Ask to join</strong>.`}`
           : host ? 'Windows asks for an administrator. Compare these values with what setup shows. It updates the agent. The key of the agent stays.'
-          : html`Windows asks for an administrator. Compare these values with what setup shows${data.adoptionDisabled ? '.' : html`, then choose <strong>Ask to join</strong>.`}`}</p>${values}${code}</li></ol>`;
+          : html`Windows asks for an administrator. Compare these values with what setup shows${data.adoptionDisabled ? '.' : html`, then choose <strong>Ask to join</strong>.`}`}</p>${values}`}${code}</li></ol>`;
   }
 
   /** What to look at when a computer does not appear, with the real address and port. */
@@ -888,7 +1042,7 @@
         ${commandLine(windows ? `Test-NetConnection ${name} -Port ${port}` : `curl -sk -o /dev/null -w '%{http_code}\\n' ${origin}/`)}
         <p>${windows ? html`<strong>TcpTestSucceeded</strong> must be True. If the name is not found, correct it in DNS.` : 'Every number other than 000 is good. If it is 000, check the name in DNS and the firewall.'}</p></li>
       ${windows && html`<li>If Windows warns about an unknown publisher: the setup has no publisher signature. Choose <strong>More info</strong> and <strong>Run anyway</strong> for a file that you downloaded here.</li>`}
-      ${program && html`<li>If Windows says <strong>Access is denied</strong> or that an administrator blocked it: Microsoft Defender can be the reason. Two of its rules block programs that are not signed and not widely known. If it was one of them, the administrator of Defender can allow these two files:
+      ${program && html`<li>If Windows says <strong>Access is denied</strong> or that an administrator blocked it: Microsoft Defender can be the reason. Two of its rules block programs that are not signed and not widely known. If it was one of them, the Windows event log <strong>Windows Defender, Operational</strong> has an event 1121 with its name. Whoever manages Defender can allow these two files:
         <dl class="definition"><div><dt>SHA-256 of the setup</dt><dd><code class="break">${program.setup_sha256}</code></dd></div>
           <div><dt>SHA-256 of vernimp-agent.exe</dt><dd><code class="break">${program.binary_sha256}</code></dd></div></dl>
         <p>Or exclude the setup and <code class="break">C:\\Program Files\\VERNIMP Agent\\vernimp-agent.exe</code> from two rules. The agent guide names the rules and all paths under <strong>Microsoft Defender blocks the setup or the agent</strong>.</p></li>`}
@@ -944,7 +1098,7 @@
     const dialog = { view, hosts: [] };
     V.actions.scope($('#setup-dialog', root), dialog);
     const again = (h) => () => openSetup({ ...view, expects: { id: h.id, hostname: h.hostname, since: Date.parse(h.last_seen || 0) || 0 } });
-    const waits = view.host ? html`Waiting until the agent on ${view.host.hostname} reports.` : view.expects ? html`${view.expects.hostname} is confirmed. Waiting for its first contact.` : 'Waiting for the computer. It appears here by itself.';
+    const waits = view.requests ? html`Waiting until ${view.host.hostname} reports that requests are allowed.` : view.host ? html`Waiting until the agent on ${view.host.hostname} reports.` : view.expects ? html`${view.expects.hostname} is confirmed. Waiting for its first contact.` : 'Waiting for the computer. It appears here by itself.';
     let known, chosen, listed = '', said = '', helped = false, advised = '', shown = view.expects && '';
     const say = (words, busy) => {
       const markup = html`${busy && html`<span class="spinner" aria-hidden="true"></span>`}<span>${words}</span>`;
@@ -990,9 +1144,14 @@
       }
       // With a wrong clock it is confirmed and cannot go on. Only somebody at the computer can correct that.
       const advice = h.state === 'active' && h.clock_offset_seconds && stop ? html`<p class="notice">${stop.says} ${stop.next}</p>` : '';
-      if (String(advice.text ?? advice) !== advised) { advised = String(advice.text ?? advice); put(slot('compare'), advice); }
+      const reports = h.state === 'active' && (!h.trouble || h.trouble === 'silent') && Date.parse(h.last_seen || 0) > view.expects.since;
+      // Only the computer's own "on" is success. A local file or an unknown state is said, and the wait goes on.
+      const limit = reports && view.requests && !['on', 'off'].includes(h.adcs_permission) && html`<p class="notice">${V.adcs.limit(h)}</p>`;
+      const notice = advice || limit || '', shows = String(notice.text ?? notice);
+      if (shows !== advised) { advised = shows; put(slot('compare'), notice); }
       if (advice) { say(html`${name} is ${view.host ? 'known' : 'confirmed'}, but its clock is wrong. This dialog goes on when the time is right.`, true); return false; }
-      if (h.state !== 'active' || h.trouble && h.trouble !== 'silent' || !(Date.parse(h.last_seen || 0) > view.expects.since)) { wait(waits); return false; }
+      if (!reports || view.requests && h.adcs_permission !== 'on') { wait(waits); return false; }
+      if (view.requests) { put(slot('compare'), ''); say(html`${V.parts.state('green', `${name} allows certificate requests`)}`); return ended(); }
       say(html`${V.parts.state('green', `${name} is connected`)}`);
       put(slot('compare'), html`<p>${h.mode === 'deliver' ? 'It gets its certificates again.' : 'It only inspects until you allow delivery on its page.'}</p>
         <div class="actions">${linkButton('Open the computer', '#systems/' + encodeURIComponent(h.id), 'primary')}${button('Install another agent…', { action: 'agent-downloads' })}</div>`);
@@ -1010,6 +1169,13 @@
       known = new Set([...(known || []), ...waiting.map((h) => h.id)]);
       if (chosen && !waiting.some((h) => h.id === chosen.id && h.fingerprint === chosen.fingerprint)) choose(null, html`<p>${chosen.hostname} no longer waits. Somebody confirmed or rejected it, or it asked again.</p>`);
       if (!chosen && fresh) choose(fresh);
+      // The device addresses can change meanwhile. Then the form shows where the computer belongs now, and the comparison is repeated.
+      const now = chosen && waiting.find((h) => h.id === chosen.id);
+      if (now && (now.environment !== chosen.environment || !!now.unassigned !== !!chosen.unassigned)) {
+        const here = slot('compare').contains(document.activeElement);
+        choose(now);
+        if (here) ($('#adopt-environment, #adopt-matched', root) || $('#setup-compare button', root))?.focus();
+      }
       showOthers(waiting.filter((h) => h.id !== chosen?.id));
       if (chosen) say(html`<strong>${chosen.hostname}</strong> asks to join.`);
       else wait(waits);
@@ -1043,7 +1209,7 @@
 
   const setupHelp = (trouble) => trouble && html`<details class="destination" id="setup-help"><summary>Nothing arrives?</summary>${trouble}</details>`;
   const setupWait = html`<div id="setup-status" class="setup-status" role="status"></div><div id="setup-compare"></div><div id="setup-others"></div>`;
-  /** `host` is a computer whose agent is updated with the same setup. */
+  /** `host` is a computer whose agent is updated with the same setup, or with `requests` one where a person allows requests to AD CS. */
   function openSetup(view) {
     const { host, expects } = view;
     if (expects && !host) {
@@ -1051,8 +1217,8 @@
       $('#modal-title', root).focus();
       return followSetup(root, view);
     }
-    const root = openModal(html`<div id="setup-dialog"><h2 id="modal-title">Install an agent${host && html` on ${host.hostname}`}</h2>
-      ${!host && html`<div class="table-scope"><div class="segmented" role="group" aria-label="Operating system of the computer">${[['windows', 'Windows'], ['linux', 'Linux']].map(([key, name]) =>
+    const root = openModal(html`<div id="setup-dialog"><h2 id="modal-title">${view.requests ? 'Allow certificate requests' : 'Install an agent'}${host && html` on ${host.hostname}`}</h2>
+      ${!host && !!agentAddress(view.data, view.wanted).port && html`<div class="table-scope"><div class="segmented" role="group" aria-label="Operating system of the computer">${[['windows', 'Windows'], ['linux', 'Linux']].map(([key, name]) =>
         html`<button type="button" data-setup-platform="${key}">${name}</button>`)}</div></div>`}
       <div id="setup-steps"></div><ol class="host-steps" id="setup-last" start="3"><li><h3>${host ? 'Wait for its contact' : 'Confirm the computer'}</h3>${setupWait}
         ${setupHelp(html`<div id="setup-trouble"></div>`)}</li></ol><div id="setup-more"></div></div>`);
@@ -1070,9 +1236,19 @@
       if (address) address.onchange = () => { view.wanted = address.value; draw(); $('#setup-address', root).closest('details').open = true; $('#setup-address', root).focus(); };
     };
     draw();
+    $('#setup-steps [data-action=agent-port]', root)?.focus();
     followSetup(root, view);
   }
 
+  // From the dialog or from the page: after the restart the setup goes on with what the server offers then.
+  V.actions.register('agent-port', (el) => {
+    const view = V.actions.context(el)?.view || { platform: 'windows' };
+    V.serverSettings.agentPort(async () => {
+      V.app.reload({ behind: true });
+      try { openSetup({ ...view, data: setupData(await api.call('hosts')) }); }
+      catch (error) { toast(V.forms.explain(error, { write: false })); }
+    });
+  });
   V.actions.register('agent-downloads', async (el) => {
     if (!may('manage') || api.isSample()) return;
     const { token } = V.current;
@@ -1084,7 +1260,7 @@
       if (moved()) return;
     }
     const host = el?.dataset?.id && getHost(el.dataset.id);
-    openSetup({ data, platform: host?.linux ? 'linux' : 'windows', ...(host && { host, expects: { id: host.id, hostname: host.hostname, since: Date.parse(host.last_seen || 0) || 0 } }) });
+    openSetup({ data, platform: host?.linux ? 'linux' : 'windows', ...(host && { host, requests: el.dataset.purpose === 'requests' && host.adcs_permission === 'off', expects: { id: host.id, hostname: host.hostname, since: Date.parse(host.last_seen || 0) || 0 } }) });
   });
 
   // ---- bulk enrollment codes ------------------------------------------------------------------
@@ -1345,7 +1521,7 @@
     const rows = [...reported].sort((x, y) => byExpiry(x.c, y.c)).map(({ c, d }) => {
       const known = knownVersions.get(String(c.fingerprint || '').toLowerCase());
       // Where the same inspection saw this certificate in use, so nobody compares fingerprints by eye.
-      const uses = (discovery?.uses || []).filter((u) => sameFingerprint(u.fingerprint, c.fingerprint)).concat(catalogueUses(discovery, c.fingerprint)).filter((u) => u.place !== REPLACED);
+      const uses = localUses(discovery).filter((u) => sameFingerprint(u.fingerprint, c.fingerprint)).concat(catalogueUses(discovery, c.fingerprint)).filter((u) => u.place !== REPLACED);
       const replaced = catalogueUses(discovery, c.fingerprint).some((u) => u.place === REPLACED) && NOT_USED;
       const units = h.linux ? (h.observations?.bindings || []).filter(({ binding, result, job_id }) =>
         inventory.job_id && job_id === inventory.job_id && binding?.params?.unit && sameFingerprint(result?.fingerprint, c.fingerprint) &&
@@ -1425,7 +1601,7 @@
     };
     apply();
   }
-  V.hostInventory = { reportedDetails, inventoryMatch, usageReport, catalogue, adoptionRows: (data) => adoptionRows(data) };
+  V.hostInventory = { LINUX_STATUS, reportedDetails, inventoryMatch, usageReport, catalogue, mailWords, mailOf, adoptionRows: (data) => adoptionRows(data) };
 
   // A review is tied to one immutable inspection ID and SHA-256. A subject
   // name alone can never connect an installed certificate to a service.
@@ -1496,6 +1672,7 @@
         return m && portOK(m[2]) && hostNameOK(m[1].toLowerCase()) ? { params: {}, port: m[2], sni: m[1].toLowerCase() } : undefined;
       }
       case 'nps': return policyReason(host, use) ? undefined : { params: { policy: use.policy } };
+      case 'exchange': return !isMail({ place: use.label || use.place }) || mailReason(host) ? undefined : { params: { 'option.replaces': String(use.fingerprint).toLowerCase() } };
       case 'sstp': return { params: {}, port: '443' };
       case 'wmsvc': return { params: {}, port: /^Port (\d{1,5})$/.exec(place)?.[1] };
       case 'rdp_listener': return { params: {} };
@@ -1521,7 +1698,7 @@
     function add(kind, label, suggestion, reason, shared, more = {}) {
       const manifest = adapter.binding_kinds?.find(k => k.kind === kind && k.agent_platform === (linux ? 'linux' : 'windows'));
       if (!manifest) reason = 'VERNIMP cannot deliver to this service on this computer.';
-      else if (!linux && host.windows_role_report === 'blocked') reason = 'Blocked on this computer by local policy.';
+      else if (!linux && host.windows_role_report === 'blocked') reason = 'Delivery to Windows services is stopped on this computer. To allow it again, a local administrator runs VERNIMP-Setup.exe there.';
       const params = suggestion?.params || {};
       const key = suggestion ? serviceKey({ kind, params }) : JSON.stringify([kind, label, reason, more.seen]);
       const paired = suggestion ? local.find(({ b }) => serviceKey(b) === key) : undefined;
@@ -1540,18 +1717,26 @@
       if (!u.kind || !linuxUnit(s, u) || !u.certificate) {
         // Without a binding kind the service is only explained.
         const key = JSON.stringify(['service', s.id, label]);
-        rows.set(key, { key, kind: '', service: s.label, label, params: {}, reason: blocked || linuxBlockers.unresolved });
+        rows.set(key, { key, kind: '', service: s.label, label, params: {}, reason: blocked || linuxBlockers.unresolved, access: linuxAccess(host, s, u) });
         continue;
       }
       const { params, fill, reason, port, sni, note } = linuxSuggestion(s, u);
-      add(u.kind, label, { params, port }, blocked || reason, false, { service: s.label, fill, sni, note });
+      add(u.kind, label, { params, port }, blocked || reason, false, { service: s.label, fill, sni, note, access: linuxAccess(host, s, u) });
     }
     const apps = catalogueUses(discovery, leaf.fingerprint).filter((u) => V.model.CATALOGUE_KINDS.includes(u.provider));
-    for (const use of [...(discovery?.uses || []), ...(linux ? [] : apps)]) {
+    // What the settings of Exchange mean names every service, also a send connector, which no port shows.
+    const plan = discovery?.services?.find((s) => s.service === 'exchange')?.plan;
+    const mail = plan ? plan.filter((s) => s.certificates.some((fp) => sameFingerprint(fp, leaf.fingerprint)))
+      : apps.filter((u) => u.provider === 'exchange').map((u) => ({ ...u, place: u.label })).filter(isMail);
+    for (const use of [...localUses(discovery), ...(linux ? [] : apps)]) {
       if (!apps.includes(use) && !sameFingerprint(use.fingerprint, leaf.fingerprint)) continue;
+      if (use.provider === 'exchange') {
+        if (!mail.length) rows.set(use.place, { key: use.place, kind: '', service: catalogue.exchange[0], label: use.place, params: {}, reason: plan ? 'By the settings of Exchange, no mail service uses this certificate now.' : 'The inspection saw no connector, IMAP or POP with this certificate.' });
+        continue;
+      }
       // Windows also lists the registration behind the port of a service that is named itself.
       const port = use.provider === 'http_sys' && /:(\d+)$/.exec(text(use.place))?.[1];
-      if (port && [...(discovery?.uses || []), ...apps].some((o) => o.provider !== 'http_sys' && sameFingerprint(o.fingerprint, use.fingerprint) && text(o.place).split(/\D+/).includes(port))) continue;
+      if (port && [...(discovery?.uses || []), ...apps].some((o) => !['http_sys', 'exchange'].includes(o.provider) && sameFingerprint(o.fingerprint, use.fingerprint) && text(o.place).split(/\D+/).includes(port))) continue;
       // The service list names the same connector with its unit.
       if (use.provider === 'tomcat' && configured.some(({ s }) => s.id === 'tomcat')) continue;
       const kind = use.provider;
@@ -1562,8 +1747,11 @@
         : !suggested ? kind === 'ldaps' ? /:3269$/.test(text(use.place)) ? 'The global catalog uses the certificate of LDAPS on port 636.' : 'Only an identified local listener on port 636 can be selected.'
           : kind === 'adfs' ? 'AD FS manages its token certificates itself. The service communications certificate follows the TLS certificate if both are the same one.'
           : policy || 'The exact destination is unknown. Check the configuration on the computer.' : '';
-      add(kind, use.place, suggested, reason, use.shared, { ...(suggested?.sni && { sni: suggested.sni }), ...(use.label && { seen: use.label }) });
+      add(kind, use.place, suggested, reason, use.shared, { note: siteNote(discovery, use), ...(suggested?.sni && { sni: suggested.sni }), ...(use.label && { seen: use.label }) });
     }
+    // One place for all of them: they change together.
+    if (mail.length && !linux) add('exchange', mail.map(mailWords).join(', '), { params: { 'option.replaces': leaf.fingerprint.toLowerCase() }, port: mailPort(mail) },
+      mailReason(host) || (plan ? '' : 'The last inspection does not list every connector of Exchange. Open the computer and choose Inspect now.'), false, { uses: mail });
     for (const read of bindings || []) {
       if (read.kind !== 'read_binding' || read.job_id !== inventory.job_id || !read.binding ||
           !sameFingerprint(read.result?.fingerprint, leaf.fingerprint)) continue;
@@ -1585,7 +1773,7 @@
     return [...rows.values()];
   }
 
-  const availableCertificate = c => c.id && !c.paused && !c.archived && !c.source && !c.keyDeliveryRestricted &&
+  const availableCertificate = (c, host) => c.id && !c.paused && !c.archived && V.model.keyReaches(c, host.connection_profile_id) &&
     !['revoked', 'expired'].includes(c.state) && (!c.notAfter || Date.parse(c.notAfter) > ui.clock.now());
   const openServices = data => (data.rows || []).filter(r => !r.reason && !r.paired);
   const localConsumers = data => data.services.filter(c => !c.paused && !c.systemManaged &&
@@ -1739,7 +1927,7 @@
     const available = openServices(data);
     const reportedRoles = host.windows_role_report?.split(':')[1];
     const consumers = localConsumers(data);
-    const offered = (certificates || []).filter(availableCertificate).map(c => {
+    const offered = (certificates || []).filter((c) => availableCertificate(c, data.host)).map(c => {
       const version = installedVersion(data, c);
       const current = version && version.number === c.currentVersion;
       const label = current ? 'Matches this fingerprint · Current version ' + c.currentVersion
@@ -1855,7 +2043,7 @@
       const selected = data.certificates.find(c => c.id === certificate);
       const identity = c => JSON.stringify([c.currentVersion, c.caProfileId, c.environment, c.names, c.keyPolicy]);
       const expected = selected && identity(selected);
-      const unchanged = c => c.id === certificate && availableCertificate(c) && identity(c) === expected;
+      const unchanged = c => c.id === certificate && availableCertificate(c, data.host) && identity(c) === expected;
       const name = !id ? 'consumer-new' : certificate ? 'binding-new' : state.source;
       if (!['consumer-new', 'certificate-new', 'manual-certificate-new', 'binding-new'].includes(name)) return;
       const editor = V.views[name];
@@ -1998,7 +2186,7 @@
       const gaps = [...new Set([...expected, ...Object.keys(coverage)])].filter((k) => !['read', 'absent'].includes(coverage[k]));
       const unidentified = discovery?.uses?.filter((u) => !u.fingerprint).length || 0;
       const matches = (fp) => sameFingerprint(fp, leaf.fingerprint);
-      const uses = (discovery?.uses || []).filter((u) => matches(u.fingerprint));
+      const uses = localUses(discovery).filter((u) => matches(u.fingerprint));
       const observations = (h.observations.bindings || []).filter((o) => o.kind === 'read_binding' && o.binding && matches(o.result?.fingerprint));
       const reads = observations.filter((o) => o.job_id === inventory.job_id &&
         (!h.linux || leaf.paths?.includes(certificatePath(o.binding.params))));
@@ -2034,7 +2222,7 @@
       const managed = records.flatMap((r) => r.versions.filter((v) => matches(v.fingerprint)).map((v) => [
         html`<a href="#certificates/${encodeURIComponent(r.id)}">${r.name}</a>${r.paused && ' · Paused'}`,
         `Version ${v.number} · ${v.number === r.currentVersion ? 'Current' : 'Earlier'}`, r.caProfile || 'See record',
-        r.source || r.keyDeliveryRestricted || v.importRestriction ? 'Restricted' : `${r.totalBindings} paired`,
+        !V.model.keyReaches(r, h.connection_profile_id) || v.importRestriction ? 'Restricted' : `${r.totalBindings} paired`,
       ]));
       const admin = may('manage') && !api.isSample();
       const setup = admin && !!data.rows && (!openServices(data).length || !!data.certificates);
@@ -2131,7 +2319,6 @@
           <div><dt>Console mode</dt><dd id="host-mode">${modeChip(h)}<small>${MODE_SENTENCE[h.mode] || 'The server did not report a mode.'}${!h.linux && ' Check Windows service roles for individual permissions.'}</small></dd></div>
           ${MODE[h.legacy_local_mode] && html`<div><dt>Previous local mode</dt><dd>${MODE[h.legacy_local_mode][1]}<small>Reported during the move from the script worker.</small></dd></div>`}
           <div><dt>Environment</dt><dd>${hostEnvironment(h)}${adoption(h) && html`<small>${h.unassigned ? 'The source address belongs to no configured environment. Choose one when you confirm the computer.' : 'Determined by the computer’s source address.'}</small>`}${h.reviewedAddress && html`<small>Confirmed from an unknown network. Only ${h.reviewedAddress} may connect for this computer.</small>`}</dd></div>
-          ${h.adcs_permission && html`<div><dt>AD CS certificate requests</dt><dd>${{ on: 'Allowed on this computer', file: 'Limited by a local file', invalid: 'Local file cannot be used', off: 'Not allowed on this computer' }[h.adcs_permission]}<small>${V.adcs.PERMISSION[h.adcs_permission]?.[1] || 'A local administrator allowed it. The CAs that name this computer decide which templates it uses.'}</small></dd></div>`}
           ${enrollmentMethod(h) && html`<div><dt>Asked to join</dt><dd>${enrollmentMethod(h)}</dd></div>`}
           <div><dt>Source address</dt><dd>${h.address}</dd></div>
           ${rootLeft(h) && html`<div><dt>Agent trusts</dt><dd>${h.agent_root_left === 'unknown' ? 'Not known yet' : 'The root of the server'}<small>${rootLeft(h)}</small></dd></div>`}

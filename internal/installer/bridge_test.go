@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -96,9 +95,10 @@ func TestPackagerBridgeFlagEnforcesLegacyGate(t *testing.T) {
 	writeTestFile(t, dir, extra, data)
 	m.Files[extra] = digest(data)
 	writeTestFile(t, dir, manifestName, jsonFile(m))
-	goTool := filepath.Join(runtime.GOROOT(), "bin", "go")
-	if runtime.GOOS == "windows" {
-		goTool += ".exe"
+	// go test puts its own toolchain first in PATH. runtime.GOROOT is empty with -trimpath.
+	goTool, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
 	}
 	out := filepath.Join(t.TempDir(), "release.tar.gz")
 	cmd := exec.CommandContext(t.Context(), goTool, "run", "./packaging", dir, "amd64", out, "--bridge")

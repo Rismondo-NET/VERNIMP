@@ -620,7 +620,7 @@
                 'VERNIMP CA',
                 environment(p.environment),
                 'See CA details',
-                caRow(p, '', [V.templates.templateButton(p), V.caReissue?.button(p), V.rootTrust?.button(p)]),
+                caRow(p, '', [V.caPolicy?.button(p), V.templates.templateButton(p), V.caReissue?.button(p), V.rootTrust?.button(p), V.caDiscard?.button(p), V.profileRetire?.issuingButton(p)]),
               ] : p.adcs ? [
                 html`<strong>${p.name}</strong>`,
                 html`Microsoft AD CS<small><code class="break">${p.adcs.caConfig}</code> · ${p.adcs.template}</small>`,
@@ -643,11 +643,11 @@
                 caActions(p, caEntry(entries, p.catalogueId)),
               ]))
           : empty('No CA yet', 'A certificate authority signs your certificates. Start with a staging CA.', addButton('Add an ACME CA', '#settings/ca/new')), { count: caProfiles.length, only: true })}
-        ${V.profileRetire?.section(retired, (type) => type === 'adcs-agent' ? 'Microsoft AD CS' : 'ACME', retired?.some((p) => p.id === profile))}
+        ${V.profileRetire?.section(retired, (type) => ({ 'adcs-agent': 'Microsoft AD CS', vernimp: 'VERNIMP CA' })[type] || 'ACME', retired?.some((p) => p.id === profile))}
         <details class="destination">
           <summary>Choosing a CA for machine TLS certificates</summary>
           <p>Open a VERNIMP CA to check its client authentication policy and ACME enrollment profiles.
-            For a dedicated staging CA, choose <strong>TLS client</strong> under <strong>Issued certificate use</strong> and limit the allowed DNS names.</p>
+            For a dedicated staging CA, choose <strong>Devices and people</strong> under <strong>What is it for?</strong> and limit the allowed DNS names.</p>
           <p>Microsoft AD CS always requires server authentication here. The template determines whether a certificate also includes client authentication.
             Devices that request certificates themselves use a <a href="#settings/scep">SCEP or EST profile</a>.</p>
         </details>`;
@@ -1761,7 +1761,7 @@
       environment: adapter.connection?.environment || body.environment, config: body.config, certificateCredential: isCertificateCredential(adapter, body.config) };
   }
 
-  V.connections = { status: connectionStatus, nameField: connectionName, fields: connectionFields, withStore, create: createConnection, address: connectionAddress, form: connectionForm, kindName, identitySummary, confirmAddresses: reviewDeviceChange, addressRefusal, explainAddressRefusal };
+  V.connections = { status: connectionStatus, nameField: connectionName, fields: connectionFields, withStore, create: createConnection, address: connectionAddress, form: connectionForm, kindName, identitySummary, confirmAddresses: reviewDeviceChange, reviewAddress: reviewDeviceHost, addressRefusal, explainAddressRefusal };
 
   Object.assign(V.connections, { stopped: stoppedDeliveries, ownCredential: isCertificateCredential });
 
@@ -2658,7 +2658,7 @@
           ],
         })}${retired.length > 0 && html`<details class="destination" data-detail="retired-users"><summary>Retired accounts (${retired.length})</summary>
             ${table(['Name', roleLabel, ''], retired.map((u) => [html`<strong>${u.name}</strong>`, ROLE_WORDS[u.role] || u.role, userActions(u)]), 'Retired accounts')}</details>`}`, { count: users.length, only: true })}
-        <p class="muted">Directory users appear after their first sign-in. Disable an account to block the person. Delete a disabled account that is no longer needed. ${tenant ? 'Change their passwords and group assignments in the directory.' : html`Change their passwords in the directory and their role mappings under <a href="#settings/signin">Sign-in</a>.`} Manage team access under <a href="#settings/teams">Teams</a>.</p>
+        <p class="muted">Directory users appear after their first sign-in. Disable an account to block the person. Delete a disabled account that is no longer needed. ${tenant ? 'Change their passwords and group assignments in the directory.' : html`Change their passwords in the directory and their role mappings under <a href="#settings/signin">Sign-in</a>.`}${!api.isSample() && html` Manage team access under <a href="#settings/teams">Teams</a>.`}</p>
         ${accessPanel(data.policy)}
         ${windowsGroupPanel(data.policy)}
         ${tenant && platformPanel(data.platformEntries)}

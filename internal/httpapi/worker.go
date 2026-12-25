@@ -237,7 +237,7 @@ func (s *Server) workerHost(c *call) (int, any, error) {
 				return failed(err)
 			}
 		}
-		plans := linuxsteps.Build(inventory)
+		plans := linuxsteps.Build(inventory, h.Linux)
 		steps = &plans
 	}
 	elsewhere, err := s.hostCertificatesElsewhere(c.r.Context(), h.ID)
@@ -248,6 +248,21 @@ func (s *Server) workerHost(c *call) (int, any, error) {
 	if err != nil {
 		return failed(err)
 	}
+	selfRenewing := []hostSelfRenewing{}
+	if v.Inventory != nil {
+		// A report that cannot be read names no services. The page still opens.
+		var inventory workerchan.InventoryResult
+		if json.Unmarshal(v.Inventory.Result, &inventory) != nil {
+			inventory = workerchan.InventoryResult{}
+		}
+		services, err := s.Service.SelfRenewingServices(c.r.Context(), h.ID, inventory)
+		if err != nil {
+			return failed(err)
+		}
+		for _, x := range services {
+			selfRenewing = append(selfRenewing, hostSelfRenewing{x, blockViews(x.Blocks)})
+		}
+	}
 	return ok(struct {
 		consoleWorkerHost
 		ServiceSteps               *[]linuxsteps.Plan               `json:"serviceSteps,omitempty"`
@@ -256,10 +271,11 @@ func (s *Server) workerHost(c *call) (int, any, error) {
 		Observations               workerchan.InspectionView        `json:"observations"`
 		CertificatesElsewhere      []certificateElsewhereView       `json:"certificatesElsewhere"`
 		CertificateStates          []lifecycle.HostCertificateState `json:"certificateStates"`
+		SelfRenewing               []hostSelfRenewing               `json:"selfRenewing"`
 		Update                     workerchan.AgentUpdateStatus     `json:"agent_updates"`
 		AdoptionDisabled           bool                             `json:"adoptionDisabled,omitempty"`
 		UnassignedAdoptionDisabled bool                             `json:"unassignedAdoptionDisabled,omitempty"`
-	}{s.consoleWorker(h), steps, matches, destination, v, elsewhere, states, update, disabled, disabled || s.WorkerUnassignedAdoptionDisabled || p.UnassignedDisabled})
+	}{s.consoleWorker(h), steps, matches, destination, v, elsewhere, states, selfRenewing, update, disabled, disabled || s.WorkerUnassignedAdoptionDisabled || p.UnassignedDisabled})
 }
 
 func (s *Server) workerInventory(c *call) (int, any, error) {
@@ -954,10 +970,11 @@ func leaseAnswer(v workerchan.Lease) workerLeaseAnswer {
 		Password         string            `json:"password,omitempty"`
 		Token            string            `json:"artifact_token,omitempty"`
 		Unbind           *string           `json:"fingerprint,omitempty"`
+		Replaces         *string           `json:"replaces,omitempty"`
 		BindingPasswords map[string]string `json:"binding_passwords,omitempty"`
 	}
 	body := workerLeaseAnswer{ID: v.ID, Lease: v.Lease, Seconds: v.Seconds}
-	o := op{Operation: v.Operation, Password: string(v.Password.Reveal()), Token: string(v.ArtifactToken.Reveal())}
+	o := op{Operation: v.Operation, Password: string(v.Password.Reveal()), Token: string(v.ArtifactToken.Reveal()), Replaces: v.Replaces}
 	if len(v.BindingPasswords) != 0 {
 		o.BindingPasswords = make(map[string]string, len(v.BindingPasswords))
 		for id, password := range v.BindingPasswords {

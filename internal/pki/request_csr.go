@@ -55,24 +55,8 @@ func ValidateEnrollmentCSR(der []byte) (*x509.CertificateRequest, string, error)
 }
 
 func validateCSR(der []byte, enrollment bool) (*x509.CertificateRequest, string, error) {
-	if len(der) == 0 || len(der) > maxCSRBytes {
-		return nil, "", errors.New("the CSR is empty or too large")
-	}
-	req, err := x509.ParseCertificateRequest(der)
+	req, err := signedCSR(der)
 	if err != nil {
-		return nil, "", errors.New("the CSR could not be parsed")
-	}
-	switch req.SignatureAlgorithm {
-	case x509.SHA256WithRSA, x509.SHA384WithRSA, x509.SHA512WithRSA,
-		x509.SHA256WithRSAPSS, x509.SHA384WithRSAPSS, x509.SHA512WithRSAPSS,
-		x509.ECDSAWithSHA256, x509.ECDSAWithSHA384, x509.ECDSAWithSHA512:
-	default:
-		return nil, "", errors.New("the CSR signature algorithm is unsupported")
-	}
-	if req.CheckSignature() != nil {
-		return nil, "", errors.New("the CSR signature could not be verified")
-	}
-	if err := checkCSRAttributes(req); err != nil {
 		return nil, "", err
 	}
 	if err := checkCSRNames(req, enrollment); err != nil {
@@ -83,6 +67,29 @@ func validateCSR(der []byte, enrollment bool) (*x509.CertificateRequest, string,
 		return nil, "", refusedKey(req.PublicKey)
 	}
 	return req, keyType, nil
+}
+
+// signedCSR reads a request with nothing but one extension request in it, whose
+// sender has shown to have the private key.
+func signedCSR(der []byte) (*x509.CertificateRequest, error) {
+	if len(der) == 0 || len(der) > maxCSRBytes {
+		return nil, errors.New("the CSR is empty or too large")
+	}
+	req, err := x509.ParseCertificateRequest(der)
+	if err != nil {
+		return nil, errors.New("the CSR could not be parsed")
+	}
+	switch req.SignatureAlgorithm {
+	case x509.SHA256WithRSA, x509.SHA384WithRSA, x509.SHA512WithRSA,
+		x509.SHA256WithRSAPSS, x509.SHA384WithRSAPSS, x509.SHA512WithRSAPSS,
+		x509.ECDSAWithSHA256, x509.ECDSAWithSHA384, x509.ECDSAWithSHA512:
+	default:
+		return nil, errors.New("the CSR signature algorithm is unsupported")
+	}
+	if req.CheckSignature() != nil {
+		return nil, errors.New("the CSR signature could not be verified")
+	}
+	return req, checkCSRAttributes(req)
 }
 
 func checkCSRAttributes(req *x509.CertificateRequest) error {

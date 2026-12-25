@@ -166,7 +166,7 @@ func atomicEndpoint(manifest adapters.Manifest, p store.DeploymentBinding) *adap
 		return nil
 	}
 	e := p.Endpoints[0]
-	if kind, _ := manifest.BindingKind(p.Kind); kind.EndpointFromTarget && net.ParseIP(e.Host) != nil {
+	if kind, _ := manifest.KindAt(p.Kind, p.Params); kind.EndpointFromTarget && net.ParseIP(e.Host) != nil {
 		e.SNI = e.Host
 	}
 	return &adapters.Endpoint{Host: e.Host, Port: e.Port, SNI: e.SNI}
@@ -174,7 +174,7 @@ func atomicEndpoint(manifest adapters.Manifest, p store.DeploymentBinding) *adap
 
 func checkAtomicEndpoints(manifest adapters.Manifest, places []store.DeploymentBinding, st adapters.State) error {
 	for _, p := range places {
-		kind, _ := manifest.BindingKind(p.Kind)
+		kind, _ := manifest.KindAt(p.Kind, p.Params)
 		if !kind.EndpointFromTarget {
 			continue
 		}
@@ -535,7 +535,7 @@ func (d *Deployer) verifyAtomic(ctx context.Context, job engine.Job) error {
 		return remote.Errorf(remote.Conflict, "the target no longer reports the intended selection")
 	}
 	probed := slices.DeleteFunc(slices.Clone(s.places), func(p store.DeploymentBinding) bool {
-		kind, _ := s.adapter.Manifest().BindingKind(p.Kind)
+		kind, _ := s.adapter.Manifest().KindAt(p.Kind, p.Params)
 		return kind.ReadBackOnly || len(p.Endpoints) == 0
 	})
 	mismatch, err := d.observe(ctx, s, probed, "deploy", func(store.DeploymentBinding) string { return s.ver.Fingerprint })

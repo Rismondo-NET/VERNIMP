@@ -36,6 +36,29 @@ func mark(t *testing.T) {
     if ($weights.Count -ne 2 -or $weights.TestCase1 -ne 100 -or $weights.TestCase2 -ne 4) {
         throw 'Unexpected timing weights.'
     }
+    # Two runs, each on a slow and a fast machine. TestCase13 came after both of
+    # them and TestCase12 after the first. None of this must show in the weights.
+    $jobs = foreach ($run in 1, 2) {
+        foreach ($job in @{ Speed = 1; Cases = 1, 3, 4, 5, 6, 7 }, @{ Speed = 10; Cases = 2, 8, 9, 10, 11, 12, 13 }) {
+            $file = Join-Path $root "run$run-$($job.Speed).log"
+            Set-Content -LiteralPath $file -Value ($job.Cases | Where-Object { $_ -le 10 + $run } | ForEach-Object {
+                '--- PASS: TestCase{0} ({1}.00s)' -f $_, ($job.Speed * ($_ -eq 1 ? 100 : $_ -eq 2 ? 4 : 1))
+            })
+            $file
+        }
+    }
+    $combined = & $script -TimingLog $jobs -WarningVariable untimed -WarningAction SilentlyContinue | ConvertFrom-Json -AsHashtable
+    if ($combined.Count -ne 2 -or $combined.TestCase1 -ne 100 -or $combined.TestCase2 -ne 4) {
+        throw 'The speed of a machine changed the weights.'
+    }
+    if ("$untimed" -cne 'No time for 1 of 13 tests: TestCase13') { throw 'A test without a time was not named.' }
+    $empty = Join-Path $root 'empty.log'
+    Set-Content -LiteralPath $empty -Value 'no test ran'
+    foreach ($case in @{ Logs = $jobs[0, 2]; Error = 'No time for * Pass the logs of all jobs.' }, @{ Logs = @($jobs) + $empty; Error = 'No timings in *' }) {
+        $caught = ''
+        try { $null = & $script -TimingLog $case.Logs } catch { $caught = $_.Exception.Message }
+        if ($caught -cnotlike $case.Error) { throw "Incomplete logs gave '$caught'." }
+    }
     $weights.TestRemoved = 200
     $weights | ConvertTo-Json | Set-Content -LiteralPath "$tools/e2e-weights.json"
     $argsForPlan = @{ ShardCount = 3; WorkersPerShard = 2 }

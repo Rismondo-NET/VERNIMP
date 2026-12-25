@@ -82,6 +82,10 @@ func splitKeylessExplained(ctx context.Context, tx *sql.Tx, v store.Version, era
 			return recorded, err
 		}
 	}
+	// A computer that makes the keys kept the one of every version.
+	if custody, err := store.CertificateKeyCustody(ctx, tx, v.CertificateID); err != nil || custody.ConnectionID != "" {
+		return err == nil, err
+	}
 	der, err := store.CertificatePublicCSR(ctx, tx, v.CertificateID)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return false, err

@@ -589,6 +589,7 @@ func (a *App) wireCell(ctx context.Context, opt Options, envs authz.Environments
 	eng.RegisterObserver(monitor.Kind, svc.Monitor)
 	svc.IssuingCA = &issuingca.Authority{DB: db, Clock: clk, Keys: keys, Audit: aud, Approvals: approvals,
 		PublicationOrigin: pkiOrigin(cfg, publicURL), Environments: envs}
+	approvals.PolicyAllows = svc.IssuingCA.ApprovalAllows
 
 	notifications, err := notify.New(db, clk, aud, keys, guard, publicURL)
 	if err != nil {
@@ -620,7 +621,7 @@ func (a *App) wireCell(ctx context.Context, opt Options, envs authz.Environments
 		return hex.EncodeToString(sum), err
 	}
 	a.API = &httpapi.Server{Auth: platform.Auth, Service: svc, Audit: aud, Log: log, AllowedHosts: cfg.AllowedHosts, Version: opt.Version, PreparingTenants: cfg.PreparingTenants, RequestDigest: requestDigest,
-		Static: dirFS(cfg.StaticDir), Brand: dirFS(cfg.BrandDir), Clock: clk, PublicURL: publicURL, ConsoleNames: a.ConsoleNames}
+		Static: dirFS(cfg.StaticDir), Brand: dirFS(cfg.BrandDir), Clock: clk, PublicURL: publicURL, ConsoleNames: a.ConsoleNames, CAFiles: a.plainPKI}
 	notifications.Overview = a.API
 	a.API.RecoverAdmin = a.recoverer(keys.Vault, clk, platform.Auth).recover
 	svc.ConsoleDefaultURL, svc.ConsolePublicURL, svc.AgentConsoleOptions = defaultURL, publicURL, a.agentConsoleOptions
@@ -949,7 +950,7 @@ func (a *App) RunUntilReload(ctx context.Context, l net.Listener) (bool, error) 
 		handler = a.updateGate.handler(handler, true)
 	}
 	srv := &http.Server{
-		Handler:           handler,
+		Handler:           a.logPanics("console", handler),
 		TLSConfig:         tlsConfig,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,

@@ -66,12 +66,16 @@
   const intuneField = (p, name, label, hint) => ({ name, label, hint, required: true, requiredText: `Enter the ${label}.`, mono: true, value: p?.intune?.[name], showWhen: (v) => existingApp(p, v),
     validate: (value) => UUID.test(value.trim()) ? '' : 'Enter the ID as shown in Entra ID, for example 00000000-0000-4000-8000-000000000001.' });
 
-  // The protocol of a new profile. Without a listener the server refuses EST, so the form says how to get it.
-  const protocolField = (estAvailable, protocol) => estAvailable ? { name: 'protocol', label: 'Protocol', type: 'radio', required: true, value: protocol,
+  // Without the server address no profile can be created, and without its listener no EST profile. The form says which one
+  // is missing before somebody fills it in, and leads there. An open listener does not mean that devices reach it.
+  const missing = (says, key, group, path) => html`${says} ${V.ui.settingOpen('server') ? html`Set it under <a href="#settings/server/${group}?setting=${key}">${path}</a>.`
+    : `Ask a platform administrator to set it under ${path}.`} `;
+  const protocolField = ({ estAvailable, serverAddressSet }) => ({ name: 'protocol', label: 'Protocol', type: 'radio', required: true, value: 'scep',
     options: [['scep', 'SCEP', 'For printers, Microsoft Intune and older network devices.'], ['est', 'EST', 'For network and IoT devices that support it. Runs over HTTPS and also allows ECDSA keys.']]
-      .map(([value, label, hint]) => ({ value, label: html`${label}<small>${hint}</small>` })), hint: 'The device must support the protocol. The choice cannot be changed later.' }
-    : { name: 'protocolInfo', label: 'Protocol', type: 'display', value: 'SCEP', flag: false,
-      hint: `EST needs its own listener. ${V.ui.settingOpen('server') ? 'Turn it on under Settings → Server settings → Listeners.' : 'Ask a platform administrator to turn it on.'}` };
+      .map(([value, label, hint]) => ({ value, disabled: value === 'est' && !estAvailable, label: html`${label}<small>${hint}</small>` })),
+    hint: html`${serverAddressSet === false && missing('The server address is not set. SCEP and EST profiles both need it.', 'public_url', 'console', 'Settings → Server settings → Console access → Server address')}
+      ${!estAvailable && missing(serverAddressSet === false ? 'EST also needs an address for its listener.' : 'EST is not available because its listener has no address.', 'est_listen', 'listeners', 'Settings → Server settings → Listeners → EST')}
+      The device must support the protocol. The choice cannot be changed later.` });
 
   // The template decides what a certificate contains, so choosing one fills in what the profile has to allow.
   const fillFromTemplate = (form) => (_authority, template) => {
@@ -89,13 +93,72 @@
   const templateField = (p, ca, chosen) => ({ name: 'template', label: 'AD CS template', type: 'custom', required: true,
     validate: ({ template }) => /^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(template) ? '' : 'Enter the template name, not the display name. It has no spaces.',
     enhance: (wrap, form, show) => V.adcs.chooser({ agents: () => ca.adcs?.agents || [], ca: ca.adcs?.caConfig, devices: true, onChoose: fillFromTemplate(form),
-      value: { template: p?.template || (chosen?.caConfig === ca.adcs?.caConfig ? chosen?.template : '') } })(wrap, form, show) });
+      value: { template: chosen?.caConfig === ca.adcs?.caConfig ? chosen?.template : p?.template || '' } })(wrap, form, show) });
 
   // Windows takes a certificate only from the CA that also signed the registration certificate. An AD CS CA signs one
   // like any other certificate, so the profile names a certificate that VERNIMP renews.
-  const REGISTRATION_HOW = 'Create a certificate with the name of this server from this CA. Use a template that allows digital signature and key encipherment with an RSA key.';
+  const REGISTRATION_NEEDS = 'The template of the CA has to allow digital signature and key encipherment with an RSA key.';
   const registrationsOf = (caProfiles) => Promise.all(caProfiles.filter(isADCS).map((ca) => load('registrationCertificates', ca.id).then(({ certificates = [] }) => [ca.id, certificates]))).then(Object.fromEntries);
-  function registrationFields(p, certificates, chosen) {
+
+  /** Why the certificate that was just added is not chosen. Empty if it is exactly right. */
+  function notChosen(certificate, name, listed) {
+    if (!certificate) return `${name} does not exist any more. Choose another certificate or add a new one.`;
+    if (certificate.archived) return `${name} is archived. Choose another certificate or add a new one.`;
+    if (!certificate.currentVersion) return `${name} has not been issued yet. Save the profile, issue the certificate on its page and choose it here later.`;
+    if (!listed || listed.problem) return `${name} cannot be used${listed ? `, because ${listed.message}` : ' for this profile'}. Choose another certificate or add a new one.`;
+    return listed.delivered ? `${name} is or was set up for another system, so its key may be there too. Choose it only if you accept that.` : '';
+  }
+  /**
+   * The certificate form takes the place of the profile form, which waits in this dialog with everything typed into it.
+   * `back` runs when the form is there again, with the new certificate if there is one. Nothing is stored.
+   */
+  async function addRegistration(ca, back) {
+    const here = location.hash, there = '#certificates/new', view = views['certificate-new'], show = V.ui.setEditorAside();
+    window.history.pushState(null, '', there); // The Back button of the browser leads to the profile form.
+    const comeBack = (destination, created) => {
+      window.history.replaceState(null, '', here);
+      show();
+      return destination && destination !== here ? V.ui.requestModalClose(destination) : back(created);
+    };
+    const root = V.ui.openEditor(view.title, { wide: true, hash: there, owner: null, invoker: null, onClose: comeBack,
+      description: `${view.description} The devices of this SCEP profile will enroll with it.` });
+    const host = $('#form-host', root), onCancel = () => V.ui.requestModalClose();
+    V.ui.put(host, html`<p class="muted" role="status">Loading…</p>`);
+    try {
+      const data = await view.load({}, { consoleNames: V.ui.inTenant() ? [] : await V.consoleTLS.suggestions() });
+      if (!root.isConnected) return;
+      view.bind(root, data, {}, { host, labelledBy: 'modal-title', registration: ca, onCancel, onSaved: (created) => { closeModal(); return comeBack('', created); } });
+    } catch (error) {
+      if (!root.isConnected) return;
+      V.ui.put(host, html`<p class="error-text" role="alert">${V.forms.explain(error, { write: false })}</p><div class="actions">${button('Close', { action: 'cancel-editor' })}</div>`);
+    }
+    V.ui.focusEditor(root);
+  }
+  /** Leads from the form of a new profile to the certificate form and back. */
+  const bindRegistration = (root, form, data) => root.addEventListener('click', (event) => {
+    if (!event.target.closest('[data-registration-add]')) return;
+    const ca = data.caProfiles.find((c) => c.id === form.values().caId), host = $('#form-host', root);
+    const focus = () => $('[name="registrationCertificateId"]', root)?.focus();
+    addRegistration(ca, async (created) => {
+      if (!created) return focus();
+      host.inert = true;
+      $('#modal-title', root).focus();
+      try {
+        const [listed, certificate] = await Promise.all([load('registrationCertificates', ca.id),
+          load('certificate', created.id).catch((error) => { if (error.status === 404) return null; throw error; })]);
+        if (!root.isConnected) return;
+        const note = notChosen(certificate, created.name, listed.certificates.find((c) => c.id === created.id));
+        Object.assign(data, { registrations: { ...data.registrations, [ca.id]: listed.certificates }, returned: { ca: ca.id, note } });
+        form.redraw(note ? {} : { registrationCertificateId: created.id });
+      } catch (error) {
+        if (root.isConnected) form.setError(V.forms.explain(error, { write: false }));
+      }
+      host.inert = false;
+      focus();
+    });
+  });
+
+  function registrationFields(p, certificates, chosen, returned) {
     const fitting = certificates.filter((c) => !c.problem);
     const current = p?.registrationCertificateId;
     const options = [...fitting];
@@ -104,11 +167,15 @@
     const known = chosen === '' || options.some((c) => c.id === chosen);
     const unfit = certificates.filter((c) => c.problem && c.id !== current);
     return [{ name: 'registrationCertificateId', label: 'Registration certificate', type: 'select', noPlaceholder: true, derivedValue: true,
-      value: known ? chosen : current || (!p && fitting.length === 1 && !fitting[0].delivered ? fitting[0].id : ''),
-      options: [{ value: '', label: 'Made by VERNIMP, not for Windows' }, ...options.map((c) => ({ value: c.id, label: `${c.name || c.id} (${c.problem ? 'cannot be used' : `valid until ${date(c.expiresAt)}${c.delivered ? ', its key may be on another system' : ''}`})` }))],
-      hint: ['Windows and Microsoft Intune need a certificate from the same CA here. VERNIMP renews it like any other certificate.',
-        !fitting.length && `This CA has issued none that fits. ${REGISTRATION_HOW} You can choose it here later.`,
-        !fitting.length && unfit.length > 0 && `Not usable: ${unfit.slice(0, 3).map((c) => `${c.name}, because ${c.message}`).join('; ')}${unfit.length > 3 ? ` and ${unfit.length - 3} more` : ''}.`].filter(Boolean).join(' ') },
+      value: known ? chosen : current || (!p && !returned && fitting.length === 1 && !fitting[0].delivered ? fitting[0].id : ''),
+      options: [{ value: '', label: 'Made by VERNIMP, not for Windows' }, ...options.map((c) => ({ value: c.id, label: `${c.name || c.id} (${c.problem ? 'cannot be used' : `valid until ${date(c.expiresAt)}`})` }))],
+      hint: [returned?.note, 'Windows and Microsoft Intune need a certificate from the same CA here. VERNIMP renews it like any other certificate.',
+        !returned?.note && !fitting.length && `This CA has issued none that fits. ${p ? 'Create one on the Certificates page, issue it, and choose it here then.' : 'Add one, issue it, and choose it here then.'}`,
+        !returned?.note && !fitting.length && unfit.length > 0 && `Not usable: ${unfit.slice(0, 3).map((c) => `${c.name}, because ${c.message}`).join('; ')}${unfit.length > 3 ? ` and ${unfit.length - 3} more` : ''}.`].filter(Boolean).join(' '),
+      // Only in a new profile: while the form of an existing one waited, somebody else could change the profile.
+      help: !p && html`<p class="actions">${button('Add a registration certificate…', { data: { 'registration-add': '' } })}</p>` },
+    { name: 'registrationDelivered', label: 'Its key may be on another system', type: 'display', flag: false, showWhen: (v) => options.some((c) => c.id === v.registrationCertificateId && c.delivered),
+      value: 'Whoever has the key can read what devices send, including their challenges. A certificate of its own for this profile is safer.' },
     { name: 'registrationWarning', label: 'Windows devices cannot enroll', type: 'display', flag: false, showWhen: (v) => v.authorization === 'intune' && !v.registrationCertificateId,
       value: 'Windows devices that Intune manages refuse the certificate of this profile without a registration certificate from the same CA.' }];
   }
@@ -130,7 +197,7 @@
       showWhen: (v) => (v.extendedKeyUsages || p?.extendedKeyUsages || []).includes('client_auth'),
       value: 'The device chooses the name in the request, and Windows may accept the certificate as the sign-in of the account with that name. Keep the allowed names narrow. VERNIMP refuses requests with the SID extension. To sign in to Active Directory, the account therefore needs a certificate mapping of its own (KB5014754).' });
 
-  function profileFields(p, { caProfiles, dnsProfiles = [], estAvailable, registrations = {} }, values = {}) {
+  function profileFields(p, { caProfiles, dnsProfiles = [], estAvailable, serverAddressSet, registrations = {}, returned }, values = {}) {
     const ca = caProfiles.find((c) => c.id === (p ? p.caId : values.caId));
     const publicCA = isPublic(ca);
     const adcs = isADCS(ca);
@@ -140,12 +207,14 @@
     const anyName = (_, all) => NAMES.some(([key]) => all[key]?.length) ? '' : 'Allow at least one kind of name.';
     return [
       { name: 'name', label: 'Profile name', section: 'Profile', required: true, maxLength: 120, value: p?.name },
-      !p && protocolField(estAvailable, 'scep'),
+      !p && protocolField({ estAvailable, serverAddressSet }),
       p ? { name: 'caId', label: 'Issuing CA', type: 'display', value: caProfiles.find((ca) => ca.id === p.caId)?.name || p.caId }
         : { name: 'caId', label: 'Issuing CA', type: 'select', required: true, options: issuingChoices(caProfiles, dnsProfiles),
           hint: publicCA ? 'VERNIMP orders the certificate from this CA with the key of the device. The CA cannot be changed later.'
             : adcs ? 'A Windows agent sends the request of the device to this CA. The CA cannot be changed later.'
               : 'The CA sets the environment and the outer limits. It cannot be changed later.' },
+      !p && ca?.environment === 'production' && { name: 'productionNote', label: 'This profile needs an approval', type: 'display', flag: false,
+        value: 'After you create it, an administrator approves it and chooses for how long, 90 days by default. Devices can enroll from then on.' },
       ...(adcs ? [templateField(p, ca, values.template)] : []),
       ...(publicCA ? [{ name: 'publicLimits', label: 'What a public CA does not issue', type: 'display', flag: false,
         value: 'User names, email addresses, IP addresses, internal names such as printer.local, and certificates only for client authentication. Choose a VERNIMP CA or Microsoft AD CS for these.' }] : []),
@@ -159,7 +228,7 @@
           { value: 'existing', label: html`Use an existing one<small>You need its two IDs.</small>` }] },
       !est && intuneField(p, 'tenantId', 'Directory (tenant) ID', p?.intune ? 'A profile that has issued certificates or has open requests stays with its tenant.' : 'Both IDs are on the Overview page of the app registration.'),
       !est && intuneField(p, 'clientId', 'Application (client) ID', p?.intune ? 'After a change, run the script on the profile page. It sets up the app registration with this ID.' : undefined),
-      ...(adcs && !est ? registrationFields(p, registrations[ca.id] || [], values.registrationCertificateId) : []),
+      ...(adcs && !est ? registrationFields(p, registrations[ca.id] || [], values.registrationCertificateId, returned && { note: returned.ca === ca.id && returned.note }) : []),
       ...(publicCA ? [{ name: 'dnsProfileIds', label: 'DNS providers', section: 'Allowed names', type: 'choices', required: true, requiredText: 'Choose at least one DNS provider.',
         options: dnsProfiles.map((d) => ({ value: d.id, label: d.name, hint: `${V.ui.ENVIRONMENTS[d.environment] || d.environment}; ${d.challenge ? d.challenge.toUpperCase() + ', names' : 'zones'}: ${d.zones.join(', ')}` })),
         value: p?.dnsProfileIds || (dnsProfiles.length === 1 ? [dnsProfiles[0].id] : []), hint: 'VERNIMP proves each name to the CA. Every allowed name must be in one of these zones, and a wildcard needs a provider that writes DNS records.' }] : []),
@@ -226,7 +295,7 @@
           profiles.map((p) => [
             html`<a href="${profileHref(p.id)}"><strong>${p.name}</strong></a>${p.pending > 0 && html`<small>${plural(p.pending, 'request')} waiting</small>`}`,
             protocolName(p), caProfiles.find((ca) => ca.id === p.caId)?.name || p.caId, authorizationName(p),
-            statusChip(p.status), environment(p.environment),
+            html`${statusChip(p.status)}${endsSoon(p) && html`<small>${daysLeft(p) < 1 ? 'Grant ends today' : `Grant ends in ${plural(daysLeft(p), 'day')}`}</small>`}`, environment(p.environment),
           ]), 'SCEP and EST profiles') : may('manage')
             ? empty('No profiles', 'A profile has its own address and decides which devices get a certificate, for which names and from which CA.')
             : empty('No profiles', 'A VERNIMP administrator creates the profiles. Ask one for the address your device should use.'), { count: profiles.length })}`;
@@ -238,12 +307,12 @@
     title: 'New SCEP or EST profile',
     description: 'Choose who can enroll, the names a device may request and the certificate it receives.',
     wide: true,
-    load: () => Promise.all([load('caProfiles'), load('dnsProfiles'), load('scepProfiles')]).then(async ([{ caProfiles }, { dnsProfiles }, { estAvailable }]) => ({ caProfiles, dnsProfiles, estAvailable, registrations: await registrationsOf(caProfiles) })),
+    load: () => Promise.all([load('caProfiles'), load('dnsProfiles'), load('scepProfiles')]).then(async ([{ caProfiles }, { dnsProfiles }, { estAvailable, serverAddressSet }]) => ({ caProfiles, dnsProfiles, estAvailable, serverAddressSet, registrations: await registrationsOf(caProfiles) })),
     destination: (profile) => profileHref(profile.id),
     unavailable: ({ caProfiles, dnsProfiles }) => !issuingChoices(caProfiles, dnsProfiles).length && html`<p>Create and activate a VERNIMP issuing CA first, add Microsoft AD CS, or add an ACME CA and a DNS provider.</p>
       <p>${linkButton('Certificate authorities', '#settings/ca')}</p>`,
-    bind(_root, data, _route, { host, labelledBy, onSaved, onCancel }) {
-      V.forms.mount(host, {
+    bind(root, data, _route, { host, labelledBy, onSaved, onCancel }) {
+      const form = V.forms.mount(host, {
         id: 'scep-profile', labelledBy, submit: 'Create profile', onCancel, columns: true,
         fields: (values) => profileFields(null, data, values), redrawOn: ['caId', 'protocol'],
         onSubmit: (v, { keyFor }) => { const body = profileBody(v, null, data); return api.call('createSCEPProfile', { body, idempotencyKey: keyFor(body) }); },
@@ -253,6 +322,7 @@
           if (secret) showChallenge(secret, `Enter it on every device that enrolls through ${result.name}.`);
         },
       });
+      bindRegistration(root, form, data);
     },
   };
 
@@ -305,10 +375,18 @@
         ${p.environment === 'production' && p.grantId && panel('Production grant', html`<dl class="facts">
           <div><dt>State</dt><dd>${p.grantState === 'active' ? chip('success', 'Active') : chip('warning', { expired: 'Expired', scope_changed: 'Does not cover the change' }[p.grantState] || 'Ended')}</dd></div>
           <div><dt>Ends</dt><dd>${dateTime(p.grantExpiresAt)}</dd></div></dl>
-          <div class="actions">${admin && p.grantState === 'active' && html`${button('Extend…', { action: 'grant-scep-profile' })} ${button('End grant…', { action: 'revoke-scep-grant' })}`}
+          ${p.grantState === 'active' && html`<p>${endsIn(p)}${daysLeft(p) >= GRANT_SOON && ' Devices then receive no certificates, and renewals are refused, until you approve the profile again.'}</p>`}
+          <div class="actions">${admin && p.grantState === 'active' && html`${button('Extend…', { action: 'grant-scep-profile', data: { extend: 1 } })} ${button('End grant…', { action: 'revoke-scep-grant' })}`}
             <a href="#approvals">Approvals</a></div>`)}`;
     },
   };
+
+  const timeLeft = (p) => (Date.parse(p.grantExpiresAt) - V.ui.clock.now()) / 864e5;
+  const daysLeft = (p) => Math.floor(timeLeft(p));
+  // Rounded, so that a grant of 365 days does not read as 364 a moment after its approval.
+  const endsIn = (p) => (daysLeft(p) < 1 ? 'The production grant ends in less than a day.' : `The production grant ends in ${plural(Math.round(timeLeft(p)), 'day')}.`);
+  const GRANT_SOON = 14; // days, as the alert of the server starts by default
+  const endsSoon = (p) => p.status !== 'disabled' && p.grantState === 'active' && daysLeft(p) < GRANT_SOON;
 
   // The certificates that AD CS issued and VERNIMP withheld, each with its link and the ID to revoke.
   const withheldItems = (list) => html`<ul>${list.map((c) => html`<li>${c.adcsRequestId ? `CA request ${c.adcsRequestId}` : 'A request without a known ID'}: <a class="break" href="#certificates/${c.certificateId}">${c.names.join(', ') || 'Open certificate'}</a></li>`)}</ul>`;
@@ -327,12 +405,13 @@
     if (p.status === 'grant_needed') return notice(p.grantState === 'scope_changed'
       ? 'The CA configuration or the template has changed, or none of the approved Windows agents is left. Nothing is sent to the CA until you approve the profile again.' : p.grantId
       ? 'The production grant has ended. Devices receive no certificates, and renewals are refused, until you approve a new one.'
-      : 'This profile issues production certificates. Devices can enroll after you approve it for up to 90 days.',
+      : 'This profile issues production certificates. Devices can enroll after you approve it. You choose for how long, 90 days by default.',
     button('Approve enrollment…', { action: 'grant-scep-profile', tone: 'primary' }));
     if (p.status === 'connect_needed') return notice(`This profile is not connected to Intune yet, so devices cannot enroll. ${admin ? 'Run the script below.' : 'An administrator connects it on this page.'}`);
     if (p.status === 'credential_needed') return notice('The certificate for the app registration has expired or is missing. VERNIMP cannot ask Intune, and devices receive no certificates.',
       button('Create certificate…', { action: 'replace-scep-intune-certificate', tone: 'primary' }));
-    if (p.status === 'listener_needed') return notice(`This server does not accept EST connections, so devices cannot enroll or renew. ${V.ui.settingOpen('server') ? 'Turn on the EST listener.' : 'Ask a platform administrator to turn on the EST listener.'}`, linkButton('Open Server settings', '#settings/server/listeners?setting=est_listen'));
+    if (p.status === 'listener_needed') return notice(`This profile has no EST address for devices. It needs the address of the EST listener and the server address. ${V.ui.settingOpen('server') ? 'Check both in the server settings.' : 'Ask a platform administrator to check both.'}`,
+      V.ui.settingOpen('server') && linkButton('Open Server settings', '#settings/server/listeners?setting=est_listen'));
     if (p.status === 'agent_update_needed') return notice('No Windows agent that may take the requests is new enough for SCEP and EST. Requests of devices wait until one is updated.', linkButton('Open Agents', '#agents'));
     if (p.status === 'unavailable') return notice('The registration certificate of this profile has expired or is missing. VERNIMP renews it while the issuing CA is active.',
       linkButton('Open issuing CA', caHref(ca, p.caId)));
@@ -343,14 +422,15 @@
     if (r?.otherIssuer) return notice(html`${ca?.name || 'The CA'} now signs with a new CA certificate, but ${certificate} still comes from the previous one. Windows devices refuse new certificates until you renew it.`);
     if (p.unapprovedAgents?.length) return notice(`The production grant does not name ${new Intl.ListFormat('en-GB').format(p.unapprovedAgents)}. Requests of this profile go only to the approved Windows agents until you approve it again.`,
       button('Approve enrollment…', { action: 'grant-scep-profile' }));
-    if (p.authorization === 'intune' && isADCS(ca) && !p.registrationCertificateId && p.status !== 'disabled') return notice(html`Windows devices cannot enroll. They need a registration certificate from ${ca.name}, and this profile has none. ${REGISTRATION_HOW}`,
-      html`${button('Choose a certificate…', { action: 'edit-scep-profile' })} ${linkButton('New certificate', '#certificates/new')}`);
+    if (p.authorization === 'intune' && isADCS(ca) && !p.registrationCertificateId && p.status !== 'disabled') return notice(html`Windows devices cannot enroll. They need a registration certificate from ${ca.name}, and this profile has none. ${REGISTRATION_NEEDS}`,
+      button('Choose a certificate…', { action: 'edit-scep-profile' }));
+    if (endsSoon(p)) return notice(`${endsIn(p)} Devices then receive no certificates, and renewals are refused.${admin ? '' : ' An administrator can extend it.'}`, button('Extend…', { action: 'grant-scep-profile', data: { extend: 1 } }));
     if (p.status === 'disabled') return notice('This profile is off. Its address answers like one that does not exist. Issued certificates stay valid.');
     return '';
   }
 
   function connection(p, ca) {
-    if (!p.url && isEST(p)) return panel('Connection', html`<p>The enrollment address appears here when the server accepts EST connections.</p>`);
+    if (!p.url && isEST(p)) return panel('Connection', html`<p>The enrollment address appears here when both addresses are set.</p>`);
     if (!p.url) return panel('Connection', html`<p>${may('manage') && V.ui.settingOpen('address') ? html`Set the <a href="#settings/address">server address</a>` : `Ask ${V.ui.inTenant() ? 'the server administrator' : 'an administrator'} to set the server address`} to get the enrollment address of this profile.</p>`);
     return panel('Connection', html`<dl class="facts">
         <div><dt>${protocolName(p)} URL</dt><dd><code class="break">${p.url}</code> ${copyButton(protocolName(p) + ' URL', p.url)}</dd></div>
@@ -481,6 +561,19 @@
     </ol>`;
   }
 
+  // An approval ends long before most certificates do, so the page says when the next one has to be there.
+  // Every time is an estimate, because a CA can issue for a shorter time.
+  function renewalStart(p, { renewalThreshold: share, validitySeconds, validityReadAt }) {
+    if (!share || !p.allowRenewal) return '';
+    const about = (seconds) => `about ${seconds < 86400 ? plural(Math.round(seconds / 3600), 'hour') : plural(Math.round(seconds / 86400), 'day')}`;
+    const left = validitySeconds * share / 100;
+    const ends = p.grantState === 'active' && validitySeconds && Date.parse(p.grantExpiresAt);
+    const covered = p.environment !== 'production' || ends > V.ui.clock.now() + (validitySeconds - left) * 1000;
+    return html`<p>With the Intune profile from the script, Windows starts to renew ${validitySeconds ? `${about(left)} before a certificate expires` : `when about ${share} % of the validity is left`}${
+      validityReadAt && ` (AD CS template read on ${date(validityReadAt)})`}${
+      !covered && html`, and the production grant has to be valid then${ends > 0 && html`: it ends on ${date(p.grantExpiresAt)}, and a certificate issued today is renewed after ${about(validitySeconds - left)}`}`}.</p>`;
+  }
+
   function intunePanel(p, ca, admin, script) {
     const c = p.intuneCertificate;
     const connected = !!p.intune;
@@ -491,9 +584,10 @@
       </dl>`}
       ${!connected && !admin && html`<p>Not connected.</p>`}
       ${connected && c?.replacing && html`<p class="notice" role="status">Run the script below again, or upload the new certificate to the app registration. VERNIMP uses the previous one until Entra ID accepts the new one.</p>`}
+      ${connected && script && renewalStart(p, script)}
       ${connected && admin && html`<div class="actions">${c && button('Check connection', { action: 'check-scep-intune' })}
         ${p.status !== 'credential_needed' && button('Create new certificate…', { action: 'replace-scep-intune-certificate' })}</div>`}
-      ${script && (connected ? html`<details class="destination"><summary>Set up again with a script</summary>${scriptSteps(p, script)}</details>` : scriptSteps(p, script))}
+      ${script && (connected ? html`<details class="destination"><summary>Set up again with a script</summary>${scriptSteps(p, script)}</details>` : html`${scriptSteps(p, script)}${renewalStart(p, script)}`)}
       ${admin && html`<details class="destination"><summary>Set up by hand</summary>
         <p>The script covers Windows only. Create the profiles for macOS, iOS and Android by hand.</p>
         <h3>App registration in Entra ID</h3>
@@ -640,11 +734,9 @@
     };
   }
 
-  const update = (p, changes) => {
-    const { name, protocol, caId, template, registrationCertificateId, dnsProfileIds, authorization, names, keyTypes, keyUsages, extendedKeyUsages, validityDays, allowRenewal, renewalDays, maxPerHour, allowHttp, allow3des, enabled, intune } = p;
-    return api.call('updateSCEPProfile', { params: { id: p.id },
-      body: { name, protocol, caId, ...(template && { template }), ...(registrationCertificateId && { registrationCertificateId }), dnsProfileIds, authorization, names, keyTypes, keyUsages, extendedKeyUsages, validityDays, allowRenewal, renewalDays, maxPerHour, allowHttp, ...(allow3des && { allow3des }), enabled, ...(intune && { intune }), ...changes } });
-  };
+  const settingsOf = ({ name, protocol, caId, template, registrationCertificateId, dnsProfileIds, authorization, names, keyTypes, keyUsages, extendedKeyUsages, validityDays, allowRenewal, renewalDays, maxPerHour, allowHttp, allow3des, enabled, intune }) =>
+    ({ name, protocol, caId, ...(template && { template }), ...(registrationCertificateId && { registrationCertificateId }), dnsProfileIds, authorization, names, keyTypes, keyUsages, extendedKeyUsages, validityDays, allowRenewal, renewalDays, maxPerHour, allowHttp, ...(allow3des && { allow3des }), enabled, ...(intune && { intune }) });
+  const update = (p, changes) => api.call('updateSCEPProfile', { params: { id: p.id }, body: { ...settingsOf(p), ...changes } });
 
   V.actions.register('edit-scep-profile', (el) => {
     const data = V.current.data;
@@ -837,24 +929,24 @@
     } catch (error) { toast(V.forms.explain(error, { write: false })); }
   });
 
-  V.actions.register('grant-scep-profile', () => {
+  V.actions.register('grant-scep-profile', (el) => {
     const { profile: p, ca } = V.current.data;
-    const root = openModal(html`<h2 id="modal-title">Approve enrollment for ${p.name}</h2>
-      <p>While the grant is active, every request that meets the policy of this profile receives a production certificate.</p><div id="scep-grant-form"></div>`);
-    const host = $('#scep-grant-form', root);
+    const root = V.ui.openEditor(`${el.dataset.extend ? 'Extend' : 'Approve'} enrollment for ${p.name}`, { owner: null, invoker: el,
+      description: html`${p.grantState === 'active' && `The present grant ends on ${dateTime(p.grantExpiresAt)}. The new one replaces it and counts from the approval. `}While the grant is active, every request that meets the policy of this profile receives a production certificate.` });
+    const host = $('#form-host', root);
     V.forms.mount(host, {
-      id: 'scep-grant', labelledBy: 'modal-title', submit: 'Continue to approval', onCancel: closeModal,
-      fields: [{ name: 'grantDays', label: 'Days', type: 'number', required: true, min: 1, max: 90, value: 90, hint: 'At most 90 days. VERNIMP raises an alert before the grant ends.' }],
+      id: 'scep-grant', labelledBy: 'modal-title', submit: 'Continue to approval', onCancel: () => V.ui.requestModalClose(),
+      fields: [V.ui.grantDuration.field()],
       onSubmit(body) {
         closeModal();
         const ref = { type: 'scep_profile', id: p.id };
         return V.approvals.perform({
-          question: { action: 'scep_grant_create', scepProfileId: p.id },
+          question: { action: 'scep_grant_create', scepProfileId: p.id, grantDays: body.grantDays },
           subjects: [{ ...ref, name: p.name, environment: p.environment }, { type: 'ca_profile', id: p.caId, name: ca?.name || p.caId, environment: p.environment }],
           confirmObject: ref, hasKey: false,
-          heading: 'Approve enrollment for ' + p.name,
-          body: html`<p>Devices can enroll and renew for ${plural(body.grantDays, 'day')}. You can end the grant here or in Approvals.</p>`,
-          confirm: 'Approve enrollment',
+          heading: 'Allow enrollment for ' + p.name,
+          body: html`<p>Devices can enroll and renew for ${V.ui.grantDuration.words(body.grantDays)}. You can end the grant here or in Approvals.</p>`,
+          confirm: 'Allow enrollment',
           request: () => ['grantSCEPProfile', { params: { id: p.id }, body }],
           after() { toast('Enrollment approved.', { tone: 'success' }); return V.app.reload(); },
         });

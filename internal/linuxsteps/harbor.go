@@ -7,6 +7,7 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/linuxservices"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
+	"github.com/Rismondo-NET/VERNIMP/internal/workerchan/linuxbinding"
 )
 
 const harborID = "harbor"
@@ -30,7 +31,7 @@ func (j *job) harborRefusal() string {
 // harbor delivers the files that harbor.yml names. The script of Harbor
 // copies them, and a person runs it, because it applies the whole harbor.yml
 // and stops all of Harbor.
-func (j *job) harbor(report *workerchan.LinuxServices, uids, gids []int) []Step {
+func (j *job) harbor(report *workerchan.LinuxServices, scope *linuxbinding.HostScope, uids, gids []int) []Step {
 	u, dir := j.use, path.Dir(j.use.Config)
 	compose := func(args ...string) string {
 		return sudo(append([]string{"docker", "compose", "-f", dir + "/docker-compose.yml"}, args...)...)
@@ -40,9 +41,17 @@ func (j *job) harbor(report *workerchan.LinuxServices, uids, gids []int) []Step 
 	grant := Step{Title: "Allow the agent to write the files",
 		Text: "This gives the agent write access to the directory of the files. It cannot run the script of Harbor or restart its containers. It does not start a delivery.",
 		Undo: &Undo{Text: "Withdraw the permission."}}
-	allow := func(dir string, uids, gids []int) {
+	var held []string
+	heldUIDs, heldGIDs := []int{0}, []int{0}
+	allow := func(dir string, u, g []int) {
+		if scope != nil && scope.CoversDirectory(dir) {
+			held = append(held, dir)
+			heldUIDs = append(heldUIDs, u...)
+			heldGIDs = append(heldGIDs, g...)
+			return
+		}
 		args := []string{"vernimp-agent", "allow", "--path", dir}
-		if owner, group := idList(uids), idList(gids); owner != "0" || group != "0" {
+		if owner, group := idList(u), idList(g); owner != "0" || group != "0" {
 			args = append(args, "--uids", owner, "--gids", group)
 		}
 		grant.Commands = append(grant.Commands, Command{Command: sudo(args...)})
@@ -78,6 +87,17 @@ func (j *job) harbor(report *workerchan.LinuxServices, uids, gids []int) []Step 
 			slices.Sort(dirs[at].gids)
 			allow(at, slices.Compact(dirs[at].uids), slices.Compact(dirs[at].gids))
 		}
+	}
+	if len(grant.Commands) == 0 && len(held) > 0 {
+		grant = Step{
+			Title: "Check the existing permission",
+			Text: plainList(held) + " " + isAre(held) + " already allowed on this computer. Check with the command below that the existing rule allows the owners of these files (" + ownerSummary(heldUIDs, heldGIDs) + "). " +
+				replaces,
+			Commands: []Command{{Command: sudo("vernimp-agent", "status")}},
+		}
+	} else if len(held) > 0 {
+		grant.Text += " " + plainList(held) + " " + isAre(held) + " already allowed on this computer, so no allow command is listed for it. Check with sudo vernimp-agent status that the existing rule allows the owners of these files (" + ownerSummary(heldUIDs, heldGIDs) + ")."
+		grant.Commands = append(grant.Commands, Command{Text: "Check the existing permission.", Command: sudo("vernimp-agent", "status")})
 	}
 	steps = append(steps, grant, Step{Title: "Set up the delivery in VERNIMP",
 		Text: "Add a place of the type Linux PEM certificate and key files, with " + cert + " for the certificate with its chain and " + key + " for the key. Then deliver. VERNIMP writes the files and does not restart Harbor, so Harbor keeps the previous certificate until the next step."})

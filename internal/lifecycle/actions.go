@@ -33,22 +33,22 @@ import (
 const ConditionExpiring = "expiring"
 
 func (s *Service) certificate(ctx context.Context, id string) (store.Certificate, error) {
-	return s.certificateForJob(ctx, id, "")
+	return s.certificateForJob(ctx, s.DB.SQL(), id, "")
 }
 
-func (s *Service) certificateForJob(ctx context.Context, id, job string) (store.Certificate, error) {
-	c, err := store.CertificateForJob(ctx, s.DB.SQL(), id, job)
+func (s *Service) certificateForJob(ctx context.Context, q store.Querier, id, job string) (store.Certificate, error) {
+	c, err := store.CertificateForJob(ctx, q, id, job)
 	if err != nil {
 		return c, err
 	}
 	if c.Archived {
 		return c, conflictf("restore the archived certificate first")
 	}
-	ca, err := store.GetCAProfile(ctx, s.DB.SQL(), c.CAProfileID)
+	ca, err := store.GetCAProfile(ctx, q, c.CAProfileID)
 	if err != nil {
 		return c, err
 	}
-	return c, s.Environments.CheckCAProfile(ctx, s.DB.SQL(), ca)
+	return c, s.Environments.CheckCAProfile(ctx, q, ca)
 }
 
 // ConditionApproval is the alert of work that waits for an approval nobody has
@@ -72,6 +72,9 @@ func (s *Service) admit(sc approval.Scope, actor string) func(context.Context, *
 			}
 			if err == nil && s.Clock.Now().Before(version.NotAfter) {
 				return "", conflictf("a valid version exists; redeploy it, or use force renewal for a new one")
+			}
+			if err := s.checkOrderNames(ctx, tx, sc.Certificate, jobID); err != nil {
+				return "", err
 			}
 		}
 		grant, err := s.Approvals.Admit(ctx, tx, sc, actor, jobID)
@@ -256,6 +259,9 @@ func (s *Service) forceRenewAs(ctx context.Context, actor string, cert store.Cer
 				return "", err
 			}
 		}
+		if err := s.checkOrderNames(ctx, tx, certificateID, id); err != nil {
+			return "", err
+		}
 		grant, err := admit(ctx, tx, id)
 		if err != nil {
 			return "", err
@@ -328,8 +334,10 @@ func (s *Service) deliverVersion(ctx context.Context, actor, key string, v store
 	if err != nil {
 		return store.Deployment{}, job, false, err
 	}
-	if adapter.Manifest().Capabilities.ReceivesPrivateKey && v.KeySecretID == "" {
-		return store.Deployment{}, job, false, invalid("this certificate version uses a private key held outside VERNIMP")
+	if adapter.Manifest().Capabilities.ReceivesPrivateKey {
+		if err := checkVersionKey(ctx, s.DB.SQL(), v, consumer.ConnectionProfileID); err != nil {
+			return store.Deployment{}, job, false, err
+		}
 	}
 	if _, atomic := adapter.(adapters.AtomicBindingAdapter); atomic {
 		if mode == deploy.ModeImport {
@@ -1058,8 +1066,7 @@ func (s *Service) jobScope(ctx context.Context, j engine.Job) (approval.Scope, e
 	case deploy.KindRetire:
 		return deploy.RetirementJobScope(ctx, s.DB.SQL(), j)
 	case acme.Kind:
-		c, err := s.certificateForJob(ctx, j.SubjectID, j.ID)
-		return issueScope(j.Params["action"], c), err
+		return s.issueJobScope(ctx, s.DB.SQL(), j)
 	case deploy.Kind, deploy.KindRollback:
 		dep, err := store.GetDeployment(ctx, s.DB.SQL(), j.SubjectID)
 		if err != nil {
@@ -1082,6 +1089,11 @@ func (s *Service) jobScope(ctx context.Context, j engine.Job) (approval.Scope, e
 	return approval.Scope{Action: j.Params["action"]}, nil
 }
 
+func (s *Service) issueJobScope(ctx context.Context, q store.Querier, j engine.Job) (approval.Scope, error) {
+	c, err := s.certificateForJob(ctx, q, j.SubjectID, j.ID)
+	return issueScope(j.Params["action"], c), err
+}
+
 // retry puts a job back in the queue. A production job that still runs under an
 // approval that covers it needs nothing more; one whose approval is gone needs a
 // standing approval that allows retrying it, or a single-use one for this retry.
@@ -1092,7 +1104,13 @@ func (s *Service) retry(ctx context.Context, actor string, j engine.Job, options
 	if err := rootChangeStartsAtCA(j); err != nil {
 		return j, err
 	}
-	scope, err := s.jobScope(ctx, j)
+	var scope approval.Scope
+	var err error
+	if options.repair != nil && options.repair.order != nil {
+		scope, err = s.issueJobScope(ctx, options.repair.order, j)
+	} else {
+		scope, err = s.jobScope(ctx, j)
+	}
 	if err != nil {
 		return j, err
 	}
@@ -1220,6 +1238,9 @@ func (s *Service) retry(ctx context.Context, actor string, j engine.Job, options
 		return grant, err
 	}
 	refusal := func(err error) error {
+		if errors.Is(err, errKeyReplaced) && actor == "system" {
+			return errRenewalChanged
+		}
 		if !errors.Is(err, acme.ErrOrderClosed) && !errors.Is(err, adcs.ErrRequestMoved) {
 			return err
 		}
@@ -1797,7 +1818,7 @@ func (s *Service) runRenewal(ctx context.Context, pass *approvalPass, certificat
 		if stop != nil {
 			return nil
 		}
-		return s.resumeAfterCAGenerationChange(ctx, cert, prev)
+		return s.resumeAfterCAChange(ctx, cert, prev)
 	}
 	if prev.State == engine.JobNeedsAttention && prev.CauseCode == causes.ClockOffset {
 		if stop != nil {
@@ -1816,7 +1837,14 @@ func (s *Service) runRenewal(ctx context.Context, pass *approvalPass, certificat
 	if err != nil {
 		return err
 	}
+	limits, err := store.CurrentIssuingCAPolicy(ctx, s.DB.SQL(), cert.CAProfileID)
+	if err != nil {
+		return err
+	}
 	next := prev.Updated.Add(spaced(renewalSpacing(policy, attempts, version.NotAfter.Sub(prev.Updated)), certificateID, attempts))
+	if limits.Revision > 1 && !limits.Created.Before(prev.Updated) {
+		next = now // the CA has said no, or not, under other limits
+	}
 	if attempts >= policy.RenewalAttempts {
 		// The job is parked, and the one alert of this certificate asks for a
 		// person. The renewal is still tried until the certificate expires.
@@ -1998,15 +2026,19 @@ func (s *Service) resumeParkedForceRenewal(ctx context.Context, c store.Certific
 	if job.Params[store.ChangeParam] != "" || job.CauseCode != causes.IssuingCAExpiring {
 		return false, nil
 	}
-	return true, s.resumeAfterCAGenerationChange(ctx, c, job)
+	return true, s.resumeAfterCAChange(ctx, c, job)
 }
 
-func (s *Service) resumeAfterCAGenerationChange(ctx context.Context, c store.Certificate, job engine.Job) error {
+func (s *Service) resumeAfterCAChange(ctx context.Context, c store.Certificate, job engine.Job) error {
 	generation, err := store.ActiveIssuingCAGeneration(ctx, s.DB.SQL(), c.CAProfileID)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil
 	}
-	if err != nil || generation.ID == job.CauseEvidence["generation"] {
+	if err != nil {
+		return err
+	}
+	policy, err := store.CurrentIssuingCAPolicy(ctx, s.DB.SQL(), c.CAProfileID)
+	if err != nil || generation.ID == job.CauseEvidence["generation"] && policy.ID == job.CauseEvidence["policy"] {
 		return err
 	}
 	return s.resumeRenewal(ctx, job)

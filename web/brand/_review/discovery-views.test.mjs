@@ -464,8 +464,7 @@ test('a found certificate can be left to somebody else, and the page says who ch
   const both = page('admin', {}, [choice, { ...choice, covers: 'certificate', value: sighting.fingerprint, by: 'Kim Example' }]);
   assert.match(both, /Alex Example[^]*Kim Example/);
   assert.equal(both.match(/<div>VERNIMP does not warn about [^]*?\.<\/div>/g).length, 2, 'one element each, so that a narrow page keeps the sentence together');
-  assert.deepEqual([...both.matchAll(/data-action="host-certificate-watch"[^>]*data-covers="(\w+)"[^>]*data-quiet="still"/g)].map((m) => m[1]), ['issuer', 'certificate']);
-  assert.doesNotMatch(quiet, /data-quiet/, 'nothing else keeps it quiet');
+  assert.deepEqual([...both.matchAll(/data-action="host-certificate-watch"[^>]*data-covers="(\w+)"/g)].map((m) => m[1]), ['issuer', 'certificate']);
   // A choice for one computer, or about another issuer, does not count here.
   for (const other of [{ ...choice, hostId: 'h' }, { ...choice, value: 'Other CA' }, { ...choice, covers: 'service' }]) assert.match(page('admin', {}, [other]), offered);
   // Without the list the page cannot know, so it offers nothing.

@@ -17,6 +17,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/dbfixture"
 )
 
 type bench struct {
@@ -36,7 +37,9 @@ func raw(s string) json.RawMessage { return json.RawMessage(s) }
 
 func newBench(t *testing.T) *bench {
 	t.Helper()
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "settings.sqlite"))
+	path := filepath.Join(t.TempDir(), "settings.sqlite")
+	dbfixture.Seed(t, path)
+	db, err := store.Open(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}

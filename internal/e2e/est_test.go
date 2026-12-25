@@ -18,6 +18,7 @@ import (
 
 	"github.com/smallstep/pkcs7"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/app"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/pebbletest"
 )
 
@@ -142,6 +143,23 @@ func estBody(ca, name string) map[string]any {
 
 func TestESTFromTheConsoleToTheInventory(t *testing.T) { exerciseEST(t) }
 
+// A listener alone is not enough: devices need the server address too.
+func TestESTListenerWithoutServerAddress(t *testing.T) {
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true, configure: func(cfg *app.Config) { cfg.ESTListen = "127.0.0.1:8446" }})
+	if err := w.app.Service.EnableSCEP("", 14, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	w.app.API.SCEP = w.app.Service.SCEP
+	admin := w.admin()
+	if out := admin.must(200, "GET", scepProfiles, nil); out["estAvailable"] != false || out["serverAddressSet"] != false {
+		t.Fatalf("a listener without a server address: %v", out)
+	}
+	ca := id(w, admin.must(201, "POST", issuingCAsPath, map[string]any{"name": "EST Lab CA", "environment": "lab"}))
+	if out := admin.must(400, "POST", scepProfiles, estBody(ca, "Switches")); !strings.Contains(out["error"].(string), "set the server address") {
+		t.Fatalf("a profile without a server address: %v", out)
+	}
+}
+
 func exerciseEST(t *testing.T) *world {
 	t.Helper()
 	w := newWorld(t)
@@ -149,7 +167,7 @@ func exerciseEST(t *testing.T) *world {
 	admin, viewer := w.admin(), w.user("viewer")
 	ca := id(w, admin.must(201, "POST", issuingCAsPath, map[string]any{"name": "EST Lab CA", "environment": "lab",
 		"issuerUrl": "http://pki.example.test/est.crt", "crlUrl": "http://pki.example.test/est.crl"}))
-	if out := admin.must(200, "GET", scepProfiles, nil); out["estAvailable"] != false {
+	if out := admin.must(200, "GET", scepProfiles, nil); out["estAvailable"] != false || out["serverAddressSet"] != true {
 		t.Fatalf("without a listener: %v", out)
 	}
 	if out := admin.must(400, "POST", scepProfiles, estBody(ca, "Switches")); !strings.Contains(out["error"].(string), "Settings > Server settings > Listeners") {

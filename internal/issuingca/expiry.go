@@ -46,10 +46,14 @@ func (a *Authority) expiryStop(ctx context.Context, q store.Querier, g store.Iss
 	if err != nil {
 		return err
 	}
+	policy, err := store.CurrentIssuingCAPolicy(ctx, q, g.CAProfileID)
+	if err != nil {
+		return err
+	}
 	expiry := end.UTC().Format(time.RFC3339)
 	return &engine.Parked{
 		Code: cause.IssuingCAExpiring, Reason: fmt.Sprintf("The chain for issuing CA %s expires at %s. %s.", profile.Name, expiry, why),
-		Evidence: map[string]any{"caProfileId": profile.ID, "caName": profile.Name, "notAfter": expiry, "generation": g.ID},
+		Evidence: map[string]any{"caProfileId": profile.ID, "caName": profile.Name, "notAfter": expiry, "generation": g.ID, "policy": policy.ID},
 	}
 }
 
@@ -138,7 +142,8 @@ func expiryWindow(candidate store.IssuingCAExpiry) (time.Time, time.Duration, er
 	if days == 0 {
 		days = 30
 	}
-	notice := max(time.Duration(days)*day, renewalwindow.Headroom(time.Duration(policy.LeafValidityDays)*day, 0), time.Duration(candidate.RenewBeforeDays)*day)
+	validity := time.Duration(policy.LeafValidityDays) * day
+	notice := max(time.Duration(days)*day, renewalwindow.Headroom(validity, 0), renewalwindow.Headroom(validity, candidate.RenewBeforeDays))
 	end, err := ChainEnd(candidate.NotAfter, candidate.ChainPEM)
 	return end, notice, err
 }

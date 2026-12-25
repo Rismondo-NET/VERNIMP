@@ -13,16 +13,30 @@
   const list = (names) => new Intl.ListFormat('en-GB', { type: 'conjunction' }).format(names);
   const days = (n) => `${n} day${n === 1 ? '' : 's'}`;
 
+  const reports = (h) => h.state === 'active' && h.agent_version && !h.linux && h.connection_profile_id && Date.parse(h.not_after) > V.ui.clock.now();
   /** Windows agents that can take certificate requests: the rule the server applies when a profile is saved. */
-  const usable = (hosts) => hosts.filter((h) => h.state === 'active' && h.mode === 'deliver' &&
-    h.agent_version && !h.linux && h.connection_profile_id && Date.parse(h.not_after) > V.ui.clock.now());
+  const usable = (hosts) => hosts.filter((h) => reports(h) && h.mode === 'deliver');
+  /** Those that lack only the permission. A person looks for them here, so they are named with the way to allow it. */
+  const inspecting = (hosts) => hosts.filter((h) => reports(h) && h.mode !== 'deliver');
+  const shownName = (h) => h.display_name || h.hostname;
+  const allowFirst = (hosts) => hosts.length === 1
+    ? html`<a href="#hosts/${encodeURIComponent(hosts[0].id)}">${shownName(hosts[0])}</a> only inspects, so it cannot request certificates. Allow delivery on its page first.`
+    : html`${hosts.length} computers only inspect, so they cannot request certificates. Allow delivery on the page of the computer first: ${hosts.slice(0, 3).map((h, i) => html`${i > 0 && ', '}<a href="#hosts/${encodeURIComponent(h.id)}">${shownName(h)}</a>`)}${hosts.length > 3 && html` or another one under <a href="#agents">Agents</a>`}.`;
 
+  // Only a local administrator can allow requests. The console says how, and has no switch for it.
+  const ALLOW = html`A local administrator runs <code>VERNIMP-Setup.exe</code> there and chooses <strong>Allow requests</strong>. If setup opens with another page, choose <strong>Certificate requests…</strong> first.`;
   const PERMISSION = {
-    off: ['warning', 'Certificate requests are not allowed on this computer yet. Run the agent setup there as an administrator and choose Allow requests.'],
+    off: ['warning', html`Certificate requests are not allowed on this computer yet. ${ALLOW}`],
     invalid: ['warning', 'Its local file adcs-operations.json cannot be used, so it refuses every request.'],
     file: ['', 'Its local file adcs-operations.json limits which CAs and templates it may use.'],
     '': ['', 'This agent version allows only what its local file adcs-operations.json lists.'],
   };
+
+  const limit = (h) => PERMISSION[h.adcs_permission || '']?.[1] || '';
+  /** What the computer allows, and how that changes. Empty for an agent that does not report it. */
+  const permission = (h) => h.adcs_permission && html`${{ on: 'Allowed', file: 'Limited by a local file', invalid: 'Local file cannot be used', off: 'Not allowed' }[h.adcs_permission]}
+    <small>${h.adcs_permission === 'off' ? ALLOW : PERMISSION[h.adcs_permission]?.[1] || 'A local administrator allowed it. The CAs that name this computer decide which templates it uses.'}</small>
+    ${h.adcs_permission === 'off' && h.state === 'active' && may('manage') && !api.isSample() && html`<div class="actions">${V.ui.button('Get the setup…', { action: 'agent-downloads', data: { id: h.id, purpose: 'requests' } })}</div>`}`;
 
   // ---- what the agents read --------------------------------------------------------------------
   /**
@@ -75,7 +89,7 @@
     let asked = ''; // 'list' or 'typed' once the person chose
     let filled = [];
     const original = { ...pair };
-    const readings = new Map(); // agent id -> { state: loading | none | reading | silent | ready | old | failed, directory, readAt, text }
+    const readings = new Map(); // agent id -> { state: loading | none | reading | silent | ready | old | off | failed, directory, readAt, closed, text }
 
     return function enhance(wrap, _form, show) {
       const base = $('[data-custom]', wrap).id;
@@ -112,7 +126,10 @@
             const view = await get();
             if (!alive()) return;
             if (!view.supported) return set({ state: 'old' });
-            if (view.directory) return set({ state: 'ready', directory: view.directory, readAt: view.readAt });
+            // A computer that takes no requests is not asked for anything. What it read before stays.
+            const closed = view.permission === 'off';
+            if (view.directory) return set({ state: 'ready', directory: view.directory, readAt: view.readAt, closed });
+            if (closed) return set({ state: 'off', closed });
             // Reading changes nothing. It starts by itself only while there is nothing to choose or to keep.
             if (entered()) return set({ state: 'none' });
           }
@@ -140,7 +157,7 @@
           if (alive()) set({ state: 'failed', text: V.forms.explain(error, { write: false }) });
         }
       }
-      const readAgain = () => current().filter((r) => !['old', 'loading', 'reading', 'silent'].includes(r.state)).forEach((r) => load(r.id, true));
+      const readAgain = () => current().filter((r) => !r.closed && !['old', 'loading', 'reading', 'silent'].includes(r.state)).forEach((r) => load(r.id, true));
 
       // ---- drawing
       const action = (name, label) => html`<button type="button" id="${base}-${name}" data-adcs="${name}">${label}</button>`;
@@ -156,9 +173,10 @@
         const silent = names('silent');
         return html`${silent.length > 0 && html`<p class="notice" role="status"><strong>${list(silent)} ${silent.length === 1 ? 'is' : 'are'} not answering.</strong> The list appears here once ${silent.length === 1 ? 'the agent answers' : 'they answer'}. Until then, enter the ${ca ? 'name' : 'names'}.</p>`}
           ${old.length > 0 && html`<p class="hint">${list(old)} ${old.length === 1 ? 'runs an agent version' : 'run agent versions'} that cannot read Active Directory. Update ${old.length === 1 ? 'the agent' : 'the agents'} to check ${old.length === 1 ? 'its' : 'their'} access.</p>`}
+          ${names('off').map((name) => html`<p class="notice" role="status"><strong>Certificate requests are not allowed on ${name} yet.</strong> ${ALLOW} Then open this form again to choose from a list. Until then, enter the ${ca ? 'name' : 'names'}.</p>`)}
           ${current().filter((r) => r.state === 'failed').map((r) => html`<p class="notice" role="alert"><strong>${r.name} could not read Active Directory.</strong> ${r.text}</p>`)}`;
       };
-      const canRead = () => current().some((r) => ['none', 'failed', 'ready'].includes(r.state));
+      const canRead = () => current().some((r) => !r.closed && ['none', 'failed', 'ready'].includes(r.state));
 
       function row(t, i) {
         const facts = [t.name !== t.displayName && t.name, t.validityDays > 0 && `valid for ${days(t.validityDays)}`].filter(Boolean).join(' · ');
@@ -195,7 +213,7 @@
           ${filled.length > 0 && html`<p class="hint" role="status">Filled in from the template: ${list(filled)}.</p>`}
           ${progress()}${troubles()}
           <p class="hint">Read from Active Directory ${when(times[0])}.${ready().some((r) => r.directory.truncated) && ' The list is incomplete. A name that is missing can be entered.'}</p>
-          <div class="actions">${action('read', 'Read again')}${action('typed', ca ? 'Enter the name' : 'Enter the names')}</div>`;
+          <div class="actions">${canRead() && action('read', 'Read again')}${action('typed', ca ? 'Enter the name' : 'Enter the names')}</div>`;
       }
 
       function typed() {
@@ -294,7 +312,7 @@
   // ---- the ordered agents ----------------------------------------------------------------------
   /** A form field for the agents of a CA in the order they are asked. Its value is a list of host IDs. */
   function agentList({ hosts, chosen, known = [] }) {
-    const candidates = usable(hosts);
+    const candidates = usable(hosts), readers = inspecting(hosts);
     let ids = [...chosen];
     const hostOf = (id) => hosts.find((h) => h.id === id);
     const nameOf = (id) => { const h = hostOf(id); return h ? h.display_name || h.hostname : known.find((a) => a.id === id)?.name || 'Removed computer'; };
@@ -312,18 +330,20 @@
         const move = (to, label) => html`<button type="button" id="${base}-${label}-${i}" data-adcs-move="${to}" data-id="${id}" aria-label="Move ${name} ${label}">${label === 'up' ? '↑' : '↓'}</button>`;
         return html`<li><div><strong>${name}</strong>
             <small>${h ? html`${V.ui.ENVIRONMENTS[h.environment] || h.environment} · last contact ${when(h.last_seen, { none: 'never' })}` : 'This computer no longer exists.'}</small>
-            ${mismatch(id) ? html`<small class="adcs-warning">It belongs to another environment than this CA.</small>` : saved?.cause && html`<small class="adcs-warning">Not available now: ${saved.text}</small>`}
+            ${mismatch(id) ? html`<small class="adcs-warning">It belongs to another environment than this CA.</small>` : h && inspecting([h]).length ? html`<small class="adcs-warning">${allowFirst([h])}</small>` : saved?.cause && html`<small class="adcs-warning">Not available now: ${saved.text}</small>`}
             ${h && permission && html`<small class="${tone && 'adcs-warning'}">${permission}</small>`}</div>
           <div class="actions">${i > 0 && move(i - 1, 'up')}${i < ids.length - 1 && move(i + 1, 'down')}
             <button type="button" id="${base}-remove-${i}" data-adcs-remove="${id}" aria-label="Remove ${name}">Remove</button></div></li>`;
       }
       function draw() {
         const restore = V.ui.rememberFocus?.(wrap);
-        const free = candidates.filter((h) => !ids.includes(h.id));
+        const free = candidates.filter((h) => !ids.includes(h.id)), locked = readers.filter((h) => !ids.includes(h.id));
+        const option = (h, off) => html`<option value="${h.id}" ${off && html`disabled`}>${shownName(h)} (${off ? 'only inspects' : V.ui.ENVIRONMENTS[h.environment] || h.environment})</option>`;
         put($('[data-custom]', wrap), html`${ids.length > 0 && html`<ol class="adcs-agents">${ids.map(row)}</ol>`}
-          ${free.length > 0 && ids.length < MAX_AGENTS && html`<select id="${base}-add" data-adcs-add aria-label="${ids.length ? 'Add another agent' : 'Add an agent'}">
+          ${free.length > 0 && ids.length < MAX_AGENTS && html`<select id="${base}-add" data-adcs-add ${locked.length > 0 && html`aria-describedby="${base}-locked"`} aria-label="${ids.length ? 'Add another agent' : 'Add an agent'}">
             <option value="">${ids.length ? 'Add another agent…' : 'Add an agent…'}</option>
-            ${free.map((h) => html`<option value="${h.id}">${h.display_name || h.hostname} (${V.ui.ENVIRONMENTS[h.environment] || h.environment})</option>`)}</select>`}`);
+            ${free.map((h) => option(h))}${locked.map((h) => option(h, true))}</select>`}
+          ${locked.length > 0 && ids.length < MAX_AGENTS && html`<p class="hint" id="${base}-locked">${allowFirst(locked)}</p>`}`);
         restore?.(wrap, { preventScroll: true });
       }
       const changed = (focus) => {
@@ -370,7 +390,7 @@
     return html`${!blocked.length ? chip('success', one ? 'Agent ready' : `${agents.length} agents ready`)
       : blocked.length === agents.length ? chip('error', one ? 'Agent not available' : 'No agent available')
       : chip('warning', `${blocked.length} of ${agents.length} agents not available`)}
-      ${blocked.map((a) => html`<small>${a.name}: ${a.text}</small>`)}`;
+      ${blocked.map((a) => html`<small><a href="#hosts/${encodeURIComponent(a.id)}">${a.name}</a>: ${a.cause === 'adcs_permission_off' ? PERMISSION.off[1] : a.text}</small>`)}`;
   }
 
   // ---- the editor ------------------------------------------------------------------------------
@@ -390,8 +410,9 @@
       const settings = profile?.adcs || {};
       const active = usable(hosts);
       if (!active.length && !profile) {
-        put(host, html`<p>AD CS needs a domain-joined Windows computer with the VERNIMP agent. Add the computer, allow delivery and wait for its first check-in.</p>
-          <div class="actions">${linkButton('Open Agents', '#agents')}</div>`);
+        const readers = inspecting(hosts);
+        put(host, html`<p>AD CS needs a domain-joined Windows computer with the VERNIMP agent. ${readers.length ? allowFirst(readers) : 'Add the computer, allow delivery and wait for its first check-in.'}</p>
+          <div class="actions">${readers.length === 1 ? linkButton(`Open ${shownName(readers[0])}`, `#hosts/${encodeURIComponent(readers[0].id)}`) : linkButton('Open Agents', '#agents')}</div>`);
         return;
       }
       const agents = agentList({ hosts, known: settings.agents, chosen: settings.hostIds || (active.length === 1 ? [active[0].id] : []) });
@@ -423,6 +444,7 @@
             agents: agents.agents, value: settings,
             onChoose(authority, template) {
               const done = [];
+              $('[data-field="issuerRootsPem"]', host).hidden = false;
               if (authority.rootsPem) { set('issuerRootsPem', authority.rootsPem); done.push('trust anchor'); }
               known = { roots: authority.rootsPem, environment: authority.environment };
               const environment = $('[name="environment"]', host);
@@ -438,12 +460,22 @@
               return template ? done : [];
             },
           })) },
-          { name: 'allowedNames', label: 'Allowed DNS names', type: 'list', rows: 3, value: settings.allowedNames || [], hint: 'One exact name per line. Enter a wildcard explicitly to allow it.' },
-          { name: 'allowedSuffixes', label: 'Allowed DNS suffixes', type: 'list', rows: 3, value: settings.allowedSuffixes || [], hint: 'One suffix per line. A suffix allows its subdomains. Enter the suffix itself under Allowed DNS names to allow it too.' },
+          { name: 'allowedNames', group: 'Allowed names', groupHint: 'VERNIMP requests certificates from this CA only for these names. Fill in at least one of the two lists.',
+            label: 'Allowed DNS names', type: 'list', flag: false, rows: 3, value: settings.allowedNames || [], hint: 'One exact name per line. Enter a wildcard explicitly to allow it.' },
+          // The server wants 1 to 256 in both lists together. The second one says so: whoever leaves the first can still fill it in.
+          { name: 'allowedSuffixes', group: 'Allowed names', label: 'Allowed DNS suffixes', type: 'list', flag: false, rows: 3, value: settings.allowedSuffixes || [],
+            hint: 'One suffix per line. A suffix allows its subdomains. Enter the suffix itself under Allowed DNS names to allow it too.',
+            validateEmpty: true, live: true, validateWith: 'allowedNames', validate(suffixes, all) {
+              const count = suffixes.length + all.allowedNames.length;
+              return !count ? 'Enter at least one DNS name or one suffix.' : count > 256 ? `Enter at most 256 names and suffixes together. There are ${count}.` : '';
+            } },
           { ...right, name: 'renewalDays', label: 'Template renewal period in days', type: 'number', min: 0, max: 3650, value: settings.renewalDays || 0, hint: 'Use 0 for timing based on the issued certificate lifetime.' },
           { ...right, name: 'allowClientAuth', label: 'Allow client authentication', type: 'checkbox', value: !!settings.allowClientAuth,
             hint: 'Needed when the template adds client authentication. Use a dedicated template for this.' },
-          { ...right, name: 'issuerRootsPem', label: 'Trust anchors (PEM)', type: 'textarea', mono: true, rows: 5, required: true, value: profile?.issuerRootsPem },
+          { ...right, name: 'issuerRootsPem', label: 'Trust anchors (PEM)', type: 'textarea', mono: true, rows: 5, required: true, requiredText: 'Enter the trust anchors.', value: profile?.issuerRootsPem,
+            // Choosing a CA fills them in, so nobody is asked for them before.
+            showWhen: (v) => !!(profile || v.pair?.caConfig || v.issuerRootsPem),
+            hint: 'The self-signed root certificate of the CA, from -----BEGIN CERTIFICATE----- on. Choosing a CA above fills it in.' },
         ],
         onChange(_values, name) {
           if (name === 'environment') parts.agents.draw();
@@ -458,7 +490,7 @@
             if (error.cause?.code === 'ca_environment_required') {
               error.field = 'environment';
               known = { roots: v.issuerRootsPem, environment: error.cause.evidence?.environment };
-            }
+            } else if (/trust anchor/i.test(error.message)) error.field = 'issuerRootsPem';
             throw error;
           }
         },
@@ -470,5 +502,5 @@
     },
   };
 
-  V.adcs = { merge, chooser, agentList, availability, usable, PERMISSION };
+  V.adcs = { merge, chooser, agentList, availability, usable, permission, limit };
 })();

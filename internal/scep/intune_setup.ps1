@@ -181,7 +181,7 @@
             $scep = FindProfile $v.Scep.Marker
             if ($scep) { Write-Host "The Intune profile '$($scep.displayName)' already exists and was not changed. To get one with the current values, delete it and run the script again." }
             else {
-                $scep = Graph POST $profiles @{
+                $settings = @{
                     '@odata.type' = '#microsoft.graph.windows81SCEPCertificateProfile'
                     displayName = $v.Scep.Name; description = "Created by the VERNIMP script. $($v.Scep.Marker)"
                     certificateStore = 'machine'; keyStorageProvider = 'useTpmKspOtherwiseUseSoftwareKsp'; hashAlgorithm = 'sha2'
@@ -191,6 +191,8 @@
                     renewalThresholdPercentage = $v.Scep.RenewalThreshold; scepServerUrls = @($v.Scep.Url)
                     'rootCertificate@odata.bind' = "https://graph.microsoft.com/$profiles('$($root.id)')"
                 }
+                if ($v.Scep.DnsName) { $settings.customSubjectAlternativeNames = @(@{ sanType = 'domainNameService'; name = $v.Scep.DnsName }) }
+                $scep = Graph POST $profiles $settings
                 Write-Host "Created the Intune profile '$($v.Scep.Name)'."
             }
             $names += "$($scep.displayName) ($($scep.id))"

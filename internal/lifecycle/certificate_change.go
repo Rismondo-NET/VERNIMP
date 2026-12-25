@@ -46,6 +46,7 @@ type ChangePlan struct {
 	Places      []ChangePlace `json:"places"`
 
 	standing approval.Approval
+	policy   string // the version of the CA's policy that Review covers
 }
 
 type ChangeApproval struct {
@@ -130,7 +131,7 @@ func (a Acting) ChangeCertificate(ctx context.Context, id, requestKey string, in
 			}
 		}
 		if plan.Production {
-			if err := s.Approvals.GrantReissue(ctx, tx, a.who.ID, choice.ApprovalID, next.cert, choice.item); err != nil {
+			if err := s.Approvals.GrantReissue(ctx, tx, a.who.ID, choice.ApprovalID, next.cert, choice.item, now.policy); err != nil {
 				return err
 			}
 		}
@@ -198,7 +199,7 @@ func changeSource(ctx context.Context, q store.Querier, id string) (store.Certif
 	if err != nil {
 		return c, err
 	}
-	external, err := store.HasCertificatePublicCSR(ctx, q, id)
+	custody, err := store.CertificateKeyCustody(ctx, q, id)
 	if err != nil {
 		return c, err
 	}
@@ -209,7 +210,9 @@ func changeSource(ctx context.Context, q store.Querier, id string) (store.Certif
 		return c, conflictf("restore this certificate before you change it")
 	case src.Source != "":
 		return c, conflictf("the device or client that holds the key requests its names. Change them there")
-	case external:
+	case custody.ConnectionID != "":
+		return c, conflictf("the private key of this certificate is made on the computer that uses it. Add a new certificate with the names it needs")
+	case custody.Elsewhere:
 		return c, conflictf("this certificate was signed from a CSR. Submit a new CSR with the names it needs")
 	case c.ACMEPreauthorizedOnly:
 		return c, conflictf("this certificate relies on authorizations that its CA already has. Create a new certificate for other names")
@@ -303,7 +306,12 @@ func (s *Service) changePlan(ctx context.Context, q store.Querier, change change
 	if err != nil {
 		return plan, err
 	}
-	digest := sha256.Sum256([]byte(store.JSONString([]any{version.ID, old, next, config, change.dnsPlan, bindings, reissue.Scope, plan.standing.ID, plan})))
+	policy, err := store.CurrentIssuingCAPolicy(ctx, q, ca.ID)
+	if err != nil {
+		return plan, err
+	}
+	plan.policy = policy.ID
+	digest := sha256.Sum256([]byte(store.JSONString([]any{version.ID, old, next, config, plan.policy, change.dnsPlan, bindings, reissue.Scope, plan.standing.ID, plan})))
 	plan.Review = fmt.Sprintf("%x", digest)
 	return plan, nil
 }

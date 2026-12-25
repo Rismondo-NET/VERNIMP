@@ -109,7 +109,10 @@ type CAReissueCandidate struct {
 	// Blocker is why it cannot be reissued. Notes are what else changes.
 	Blocker string   `json:"blocker"`
 	Notes   []string `json:"notes"`
-	Review  string   `json:"review"`
+	// RenewalApproval says when later renewals at the same CA follow an older
+	// standing approval with different limits.
+	RenewalApproval string `json:"renewalApproval,omitempty"`
+	Review          string `json:"review"`
 
 	// version is the ID of the version that is replaced.
 	version string
@@ -368,6 +371,9 @@ func (s *Service) reissued(ctx context.Context, q store.Querier, c store.Certifi
 		}
 	}
 	err := checkCertificateIdentity(ctx, q, target, &check, true)
+	if err == nil {
+		err = s.checkIssuerNames(ctx, q, target, next)
+	}
 	if c.Identity != nil {
 		next.TemplateVersionID = check.TemplateVersionID
 	}
@@ -473,9 +479,11 @@ func (s *Service) reissueCandidate(ctx context.Context, q store.Querier, c store
 		if source.Source != "" {
 			return invalid("the key is held by the device or client that requested it. Request the new certificate there")
 		}
-		if external, err := store.HasCertificatePublicCSR(ctx, q, c.ID); err != nil {
+		if custody, err := store.CertificateKeyCustody(ctx, q, c.ID); err != nil {
 			return err
-		} else if external {
+		} else if custody.ConnectionID != "" {
+			return invalid("its private key is made on the computer that uses it. Add a new certificate with the other CA")
+		} else if custody.Elsewhere {
 			return invalid("it was signed from a CSR and VERNIMP does not hold its key. Submit a new CSR")
 		}
 		if to.refusal != nil {
@@ -524,9 +532,115 @@ func (s *Service) reissueCandidate(ctx context.Context, q store.Querier, c store
 		return out, err
 	}
 	out.generation = generation
-	out.Review = fmt.Sprintf("%x", sha256.Sum256([]byte(store.JSONString([]any{out.version, c.CAProfileID, c.KeyPolicy, c.OwnerTeamID, c.Identity,
-		plan.Scope, plan.Targets, plan.Production, config}))))
+	policy, err := store.CurrentIssuingCAPolicy(ctx, q, target.ID)
+	if err != nil {
+		return out, err
+	}
+	if out.Blocker == "" && c.CAProfileID == target.ID && target.Source == store.CASourceVernimp && out.Production {
+		if out.RenewalApproval, err = s.reissueRenewalApproval(ctx, q, out.next, policy.ID); err != nil {
+			return out, err
+		}
+	}
+	out.Review = reviewUnder(fmt.Sprintf("%x", sha256.Sum256([]byte(store.JSONString([]any{out.version, c.CAProfileID, c.KeyPolicy, c.OwnerTeamID, c.Identity,
+		plan.Scope, plan.Targets, plan.Production, config})))), policy.ID)
 	return out, nil
+}
+
+// reissueRenewalApproval says when later unattended renewals at the same
+// VERNIMP CA follow an older standing approval with different limits.
+func (s *Service) reissueRenewalApproval(ctx context.Context, q store.Querier, c store.Certificate, policyID string) (string, error) {
+	grants, err := s.Approvals.StandingFor(ctx, q, c.ID)
+	if err != nil {
+		return "", err
+	}
+	var renewal []approval.Approval
+	for _, g := range grants {
+		if slices.Contains(g.Actions, approval.ActionRenew) {
+			if g.CAPolicy == policyID {
+				return "", nil
+			}
+			renewal = append(renewal, g)
+		}
+	}
+	if len(renewal) == 0 {
+		return "", nil
+	}
+	outlook, err := s.IssuingCA.Outlook(ctx, q, c.CAProfileID)
+	if err != nil {
+		return "", err
+	}
+	current, err := s.IssuingCA.LeafPolicy(ctx, q, c.CAProfileID)
+	if err != nil {
+		return "", err
+	}
+	order, err := issuingca.OrderOf(ctx, q, c, nil)
+	if err != nil {
+		return "", refusedAlready(err)
+	}
+	replaced, err := outlook.Sign(ctx, q, current, "", order)
+	var refusal *issuingca.Refusal
+	if errors.As(err, &refusal) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	repUses, repKeys := replaced.Uses()
+	repDays := wholeDays(replaced)
+	var limited *issuingca.Leaf
+	var refused bool
+	for _, g := range renewal {
+		leaf, err := outlook.Sign(ctx, q, current, g.CAPolicy, order)
+		if errors.As(err, &refusal) {
+			refused = refused || refusal.Approval
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		uses, keys := leaf.Uses()
+		if slices.Equal(repUses, uses) && slices.Equal(repKeys, keys) && repDays == wholeDays(leaf) {
+			return "", nil
+		}
+		if limited == nil {
+			copy := leaf
+			limited = &copy
+		}
+	}
+	if limited != nil {
+		uses, keys := limited.Uses()
+		parts := []string{strings.Join(uses, " and "), countOf(wholeDays(*limited), "day", "days")}
+		if !slices.Equal(repKeys, keys) {
+			parts = append(parts, strings.Join(keys, " and "))
+		}
+		return fmt.Sprintf("Later renewals follow its older approval: %s.", strings.Join(parts, ", ")), nil
+	}
+	if refused {
+		return "Later renewals wait for a new approval because the older one does not cover these limits.", nil
+	}
+	return "", nil
+}
+
+// The review of a certificate also names the version of the policy of its
+// VERNIMP CA. A person approves what they saw, so a start has to repeat all of
+// it. The order comes later, under the version that was approved.
+func reviewUnder(digest, policy string) string {
+	if policy == "" {
+		return digest
+	}
+	return digest + "." + policy
+}
+
+func reviewedPolicy(review string) string {
+	_, policy, _ := strings.Cut(review, ".")
+	return policy
+}
+
+// sameReview leaves the policy out.
+func sameReview(a, b string) bool {
+	a, _, _ = strings.Cut(a, ".")
+	b, _, _ = strings.Cut(b, ".")
+	return a == b
 }
 
 // ReviewCAReissue lists every certificate of a CA, or of all, with what a
@@ -654,6 +768,8 @@ func (s *Service) reissueNeeds(ctx context.Context, q store.Querier, items []sto
 		case i.State != store.ReissueItemWaiting:
 		case strings.HasPrefix(i.Reason, reissueSourceFails):
 			out[i.ID] = reissueNeedsSource
+		case i.Reason == approval.OtherLimits:
+			out[i.ID] = reissueNeedsApproval
 		case i.Reason != "" && i.Reason != reissueApprovalEnded:
 			// An order that is under way ends by itself.
 			if !ordered[i.CertificateID] {
@@ -703,7 +819,7 @@ func (s *Service) chosenForReissue(ctx context.Context, q store.Querier, id stri
 			return nil, err
 		}
 		if seen[c.ID] || id != "" && c.CAProfileID != id || c.Archived || item.Blocker != "" || item.Review != choice.Review ||
-			in.ReissueID != "" && approve[c.ID].Review != choice.Review {
+			in.ReissueID != "" && !sameReview(approve[c.ID].Review, choice.Review) {
 			return nil, conflictf("%s changed since you opened the list. Review it again", c.Name)
 		}
 		seen[c.ID] = true
@@ -748,7 +864,7 @@ func (a Acting) StartCAReissue(ctx context.Context, id string, in CAReissueInput
 			item := store.CAReissueItem{ID: store.NewID("rit"), CertificateID: c.CertificateID, VersionID: c.version, Review: c.Review}
 			if c.Production {
 				item.ApprovalID = store.NewID("apv")
-				if err = s.Approvals.GrantReissue(ctx, tx, a.who.ID, item.ApprovalID, c.next, reissueItemRef(item)); err != nil {
+				if err = s.Approvals.GrantReissue(ctx, tx, a.who.ID, item.ApprovalID, c.next, reissueItemRef(item), reviewedPolicy(c.Review)); err != nil {
 					return err
 				}
 			}
@@ -793,7 +909,7 @@ func (s *Service) approveReissueItems(ctx context.Context, tx *sql.Tx, actor, id
 			return r, err
 		}
 		grant := store.NewID("apv")
-		if err := s.Approvals.GrantReissue(ctx, tx, actor, grant, c.next, reissueItemRef(item)); err != nil {
+		if err := s.Approvals.GrantReissue(ctx, tx, actor, grant, c.next, reissueItemRef(item), reviewedPolicy(c.Review)); err != nil {
 			return r, err
 		}
 		if err := store.ApproveCAReissueItem(ctx, tx, item.ID, grant); err != nil {
@@ -1451,14 +1567,19 @@ func (s *Service) checkReissueItem(ctx context.Context, q store.Querier, r store
 		return c, item, store.ReissueItemSkipped, "It was renewed after the review. Start another reissue for the new certificate.", nil
 	case item.Blocker != "":
 		return c, item, store.ReissueItemWaiting, item.Blocker, nil
-	case item.Review != i.Review:
+	case !sameReview(item.Review, i.Review):
 		return c, item, store.ReissueItemSkipped, "Its settings, its places or the configuration of the CA changed after the review.", nil
 	}
 	if item.Production {
-		if holds, err := s.Approvals.ReissueHolds(ctx, q, i.ApprovalID); err != nil {
+		holds, allows, err := s.Approvals.ReissueHolds(ctx, q, i.ApprovalID, item.next)
+		if err != nil {
 			return c, item, "", "", err
-		} else if !holds {
+		}
+		if !holds {
 			return c, item, store.ReissueItemWaiting, reissueApprovalEnded, nil
+		}
+		if !allows {
+			return c, item, store.ReissueItemWaiting, approval.OtherLimits, nil
 		}
 	}
 	return c, item, store.ReissueItemOrdered, "", nil

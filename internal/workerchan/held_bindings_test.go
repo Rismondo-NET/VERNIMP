@@ -87,13 +87,14 @@ func TestCertificatesInUse(t *testing.T) {
 		Discovery: &Discovery{
 			Uses: []CertificateUse{
 				{Provider: "iis", Place: "Default Web Site *:443:", Fingerprint: fp("b")}, {Provider: "http_sys", Place: "ip 0.0.0.0:443", Fingerprint: fp("b")},
-				{Provider: "adfs", Place: "Token-Signing primary", Fingerprint: fp("c")}, {Provider: "adfs", Place: "Token-Signing secondary", Fingerprint: fp("d")}},
+				{Provider: "adfs", Place: "Token-Signing primary", Fingerprint: fp("c")}, {Provider: "adfs", Place: "Token-Signing secondary", Fingerprint: fp("d")}, {Provider: "exchange", Place: "Exchange SMTP assigned", Fingerprint: fp("c")}},
 			Services: []ServiceCertificates{
 				{Service: "nps", Uses: []ServiceUseSeen{{Place: "Policy 1", Policy: "1", Manual: "form", Fingerprint: fp("a"), NotAfter: &end}, {Place: "Network policy 2", Fingerprint: fp("a"), NotAfter: &end},
 					{Place: "Network policy B_ro _ TLS a:443", Policy: "Büro & TLS a:443", Fingerprint: fp("a"), NotAfter: &end}, {Place: "Network policy 4", Policy: "4", Manual: "form", Fingerprint: fp("a"), NotAfter: &end},
 					{Place: "Network policy 5", Manual: "name", Fingerprint: fp("a"), NotAfter: &end}, {Place: "Policy 3", Note: "missing"}}},
 				{Service: "wsus", Uses: []ServiceUseSeen{{Place: "WSUS Administration *:8531:", Fingerprint: fp("b"), NotAfter: &end}}},
 				{Service: "sql_server", Uses: []ServiceUseSeen{{Place: "Instance PROD01", Fingerprint: fp("e"), NotAfter: &end}, {Place: "Instance OLD", Fingerprint: fp("f")}}},
+				{Service: "exchange", Uses: []ServiceUseSeen{{Place: frontend, Fingerprint: fp("8"), NotAfter: &end}, {Place: "IMAP", Fingerprint: fp("8"), NotAfter: &end}, {Place: "Send connector: Outbound", Fingerprint: fp("8"), NotAfter: &end}}},
 				{Service: "web_hosting_store", Uses: []ServiceUseSeen{{Place: "Web Hosting", Fingerprint: fp("d"), NotAfter: &end}}}},
 		},
 	}, end)
@@ -106,9 +107,11 @@ func TestCertificatesInUse(t *testing.T) {
 		seen = append(seen, fmt.Sprintf("%s %t %q %s", c.Fingerprint[:1], c.Installed, c.Name, strings.Join(places, ",")))
 	}
 	// A replaced token certificate, a certificate that only lies in a store and
-	// one whose end nobody reported are not in the list. A network policy can be
+	// one whose end nobody reported are not in the list. A delivery changes the mail
+	// services of Exchange, not what its snapshot names. A network policy can be
 	// changed only if the agent gave its exact name and no reason against it.
-	want := []string{`a true "radius.example.test" nps/,nps/,nps/nps,nps/,nps/`, `b true "" iis/iis,http_sys/,wsus/`, `c true "" adfs/`, `e false "" sql_server/sql_server`}
+	want := []string{`a true "radius.example.test" nps/,nps/,nps/nps,nps/,nps/`, `b true "" iis/iis,http_sys/,wsus/`, `c true "" adfs/,exchange/`, `e false "" sql_server/sql_server`,
+		`8 false "" exchange/exchange,exchange/exchange,exchange/exchange`}
 	if !slices.Equal(seen, want) {
 		t.Fatalf("got  %q\nwant %q", seen, want)
 	}
@@ -116,6 +119,8 @@ func TestCertificatesInUse(t *testing.T) {
 		t.Fatalf("the place of a policy: %+v", at)
 	}
 }
+
+const frontend = "Receive connector on port 25: Default Frontend EX1"
 
 // Only a positive reading of a place replaces what is known about it.
 func TestUnreadPlacesStayInUse(t *testing.T) {
@@ -152,6 +157,10 @@ func TestUnreadPlacesStayInUse(t *testing.T) {
 	named := func(place, name, fp, note string) ServiceUseSeen {
 		return ServiceUseSeen{Place: place, Policy: name, Fingerprint: fp, Note: note}
 	}
+	mail := func(state string, uses ...ServiceUseSeen) InventoryResult {
+		return catalogue("exchange", state, uses...)
+	}
+	relay := func(name, fp, note string) ServiceUseSeen { return named("Send connector: B_ro", name, fp, note) }
 	policies := func(a, b ServiceUseSeen) InventoryResult { return catalogue("nps", "read", a, b) }
 	for name, c := range map[string]struct {
 		last, now InventoryResult
@@ -178,6 +187,21 @@ func TestUnreadPlacesStayInUse(t *testing.T) {
 		"NPS partial, nothing found":     {nps, catalogue("nps", "partial"), true},
 		"NPS unavailable":                {nps, catalogue("nps", "unavailable"), true},
 		"NPS removed":                    {nps, catalogue("sql_server", "read"), false},
+		"Exchange connector replaced":    {catalogue("exchange", "read", seen(frontend, old, "")), catalogue("exchange", "read", seen(frontend, fresh, "")), false},
+		"Exchange port does not answer":  {catalogue("exchange", "read", seen(frontend, old, "")), catalogue("exchange", "partial", seen(frontend, "", ""), seen("IMAP", fresh, "")), true},
+		"Exchange connector without TLS": {catalogue("exchange", "read", seen(frontend, old, "")), catalogue("exchange", "read", seen(frontend, "", "no_tls")), false},
+		"Exchange port with a guess":     {mail("read", seen(frontend, old, "")), mail("read", ServiceUseSeen{Place: frontend, Names: "<I>CN=Example CA<S>CN=mail.example.test"}), true},
+		"Exchange connector not asked":   {mail("read", seen(frontend, old, "")), mail("read", seen(frontend, "", "automatic")), true},
+		"Exchange connector asked":       {mail("read", seen(frontend, old, "")), mail("truncated", seen(frontend, fresh, "")), false},
+		"Exchange connector removed":     {mail("read", seen(frontend, old, "")), mail("read", seen("IMAP", fresh, "")), false},
+		"Exchange list cut short":        {mail("read", seen(frontend, old, "")), mail("truncated", seen("IMAP", fresh, "")), true},
+		"Exchange unavailable":           {mail("read", seen("IMAP", old, "")), mail("unavailable"), true},
+		"Exchange removed":               {mail("read", seen("IMAP", old, "")), mail("absent"), false},
+		"IMAP, agent does not look":      {mail("read", seen("IMAP", old, "")), catalogue("sql_server", "read"), true},
+		"IMAP, agent finds no service":   {mail("read", seen("IMAP", old, "")), InventoryResult{Discovery: &Discovery{Services: []ServiceCertificates{}}}, true},
+		"connector with a similar name":  {mail("read", relay("Büro", old, "")), mail("partial", relay("Bäro", fresh, "")), true},
+		"connector with this name":       {mail("read", relay("Büro", old, "")), mail("partial", relay("Büro", fresh, "")), false},
+		"Exchange of an older agent":     {windows("read", use("exchange", "IIS Exchange Back End *:444:", old)), windows("read", use("rdgw", "RD Gateway", fresh)), true},
 		"no catalogue":                   {nps, windows("read", use("iis", site, fresh)), true},
 		"SQL picks its own certificate":  {catalogue("sql_server", "read", seen("Instance A", old, "")), catalogue("sql_server", "read", seen("Instance A", "", "automatic")), false},
 		"SQL certificate not found":      {catalogue("sql_server", "read", seen("Instance A", old, "")), catalogue("sql_server", "partial", seen("Instance A", "", "missing")), true},
@@ -250,6 +274,9 @@ func TestUnmanagedPlaces(t *testing.T) {
 		"deployment role":                {[]PlaceInUse{place("rds_role", "RDS RDWebAccess deployment"), place("rds_role", "RDS RDPublishing deployment")}, []Binding{{Kind: RDSRoleBinding, Params: map[string]string{"role": "RDWebAccess"}}}, "rds_role"},
 		"AD FS tokens":                   {[]PlaceInUse{place(FederationBinding, "TLS sts.example.test:443"), {Service: FederationBinding, Place: "Token-Signing primary"}}, []Binding{{Kind: FederationBinding}}, FederationBinding},
 		"Linux file":                     {[]PlaceInUse{{Service: "nginx", Place: "/etc/tls/a.pem", Kind: "nginx"}, {Service: "nginx", Place: "/etc/tls/b.pem", Kind: "nginx"}}, []Binding{{Kind: "nginx", Params: map[string]string{"fullchain_path": "/etc/tls/a.pem"}}}, "nginx"},
+		"Exchange and its website":       {[]PlaceInUse{place("iis", "Default Web Site *:443:"), place("exchange", "IIS Default Web Site *:443:"), place("http_sys", "ip 0.0.0.0:443"), place("exchange", "IMAP")}, nil, "iis,exchange"},
+		"named like an address":          {[]PlaceInUse{place("exchange", frontend+" 0.0.0.0:443:"), place("iis", "Default Web Site *:443:")}, nil, "exchange,iis"},
+		"managed mail services":          {[]PlaceInUse{place("exchange", frontend), place("exchange", "IMAP"), {Service: "exchange", Place: "IIS Default Web Site *:443:"}}, []Binding{{Kind: ExchangeBinding}}, "exchange"},
 		"managed network policy":         {[]PlaceInUse{place("nps", "Network policy Büro & Gast"), place("nps", "Network policy büro & gast"), place("nps", "Network policy Bäro & Gast")}, []Binding{{Kind: NPSBinding, Params: map[string]string{"policy": "Büro & Gast"}}}, "nps,nps"},
 	} {
 		var got []string

@@ -172,7 +172,7 @@ func (a *App) keepListener(ctx context.Context, object, address string, closeAle
 // serveHTTPValidation gives a client one short request per connection. The
 // handler is the whole surface: no mux, no redirect, no file, no log entry.
 func (a *App) serveHTTPValidation(ctx context.Context, l net.Listener) error {
-	srv := &http.Server{Handler: a.validation, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second,
+	srv := &http.Server{Handler: a.logPanics("http_validation", a.validation), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second,
 		MaxHeaderBytes: 8 << 10, DisableGeneralOptionsHandler: true, ErrorLog: slog.NewLogLogger(a.Log.Handler(), slog.LevelDebug)}
 	srv.SetKeepAlivesEnabled(false)
 	stop := context.AfterFunc(ctx, func() { _ = srv.Close() })

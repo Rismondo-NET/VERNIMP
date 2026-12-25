@@ -195,6 +195,7 @@ type standingSnapshot struct {
 	DNS                                  map[string]string
 	Pairings                             []standingPairing
 	TemplateVersion                      string `json:",omitempty"`
+	KeyComputer                          string `json:",omitempty"`
 }
 
 func (s standingSnapshot) digest() string {
@@ -209,11 +210,17 @@ func readStandingScopes(ctx context.Context, q store.Querier, certs []store.Cert
 		return nil, err
 	}
 	ids := make([]string, len(certs))
-	out := make(map[string]standingSnapshot, len(certs))
 	for i, c := range certs {
 		ids[i] = c.ID
+	}
+	computers, err := store.LocalKeyConnections(ctx, q, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]standingSnapshot, len(certs))
+	for _, c := range certs {
 		v := standingSnapshot{Name: c.Name, Environment: c.Environment, CA: c.CAProfileID, Names: slices.Clone(c.Names),
-			DNS: map[string]string{}, TemplateVersion: c.TemplateVersionID}
+			DNS: map[string]string{}, TemplateVersion: c.TemplateVersionID, KeyComputer: computers[c.ID]}
 		slices.Sort(v.Names)
 		if v.CAEnvironment, err = environments.of("ca_profiles", c.CAProfileID); err != nil {
 			return nil, err
@@ -396,9 +403,20 @@ func (s *Service) StandingForAll(ctx context.Context, q store.Querier, certifica
 	if err != nil {
 		return nil, err
 	}
+	other := map[string]bool{}
+	if s.PolicyAllows != nil {
+		if other, err = store.ApprovalsUnderFormerPolicy(ctx, q, certificateIDs); err != nil {
+			return nil, err
+		}
+	}
 	grants := map[string][]Approval{}
 	for i, a := range list {
 		if matches[i] {
+			if other[a.ID] {
+				if _, err := s.allowsOrder(ctx, q, a, Scope{Action: ActionRenew, Certificate: a.CertificateID}, "", &a.otherLimits); err != nil {
+					return nil, err
+				}
+			}
 			grants[a.CertificateID] = append(grants[a.CertificateID], a)
 		}
 	}

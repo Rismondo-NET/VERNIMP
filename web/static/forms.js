@@ -53,12 +53,14 @@
 
   function fieldMarkup(formId, f, value) {
     const id = `${formId}-${f.name}`;
-    const hintId = f.hint ? `${id}-hint` : '';
+    // `hintFor` says what the present value means, and follows it while somebody types.
+    const hint = f.hintFor ? f.hintFor(value) : f.hint;
+    const hintId = hint ? `${id}-hint` : '';
     const stateId = f.state ? `${id}-state` : '';
     const errorId = `${id}-error`;
     const described = [hintId, stateId, errorId].filter(Boolean).join(' ');
-    const flag = f.type === 'checkbox' || f.type === 'period' || f.flag === false ? '' : html` <span class="field-flag">${f.required ? FLAG.required : FLAG.optional}</span>`;
-    const common = html`id="${id}" name="${f.name}" aria-describedby="${described}" ${f.required && html`aria-required="true"`}`;
+    const flag = ['checkbox', 'period', 'display'].includes(f.type) || f.flag === false ? '' : html` <span class="field-flag">${f.required ? FLAG.required : FLAG.optional}</span>`;
+    const common = html`id="${id}" name="${f.name}" aria-describedby="${described}" ${f.required && html`aria-required="true"`} ${f.disabled && html`disabled`}`;
     let control;
     switch (f.type) {
       case 'textarea':
@@ -79,8 +81,8 @@
         control = V.picker.markup(id, f, value, described);
         break;
       case 'radio':
-        control = html`<div class="radio-choices" role="radiogroup" aria-labelledby="${id}-legend" aria-describedby="${described}">
-          ${f.options.map((o, i) => html`<label class="check"><input type="radio" id="${i ? `${id}-${o.value}` : id}" name="${f.name}" value="${o.value}" ${o.value === value && html`checked`} /><span>${o.label}</span></label>`)}
+        control = html`<div class="radio-choices ${f.options.some((o) => o.hint) && 'stacked'}" role="radiogroup" aria-labelledby="${id}-legend" aria-describedby="${described}">
+          ${f.options.map((o, i) => html`<label class="check"><input type="radio" id="${i ? `${id}-${o.value}` : id}" name="${f.name}" value="${o.value}" ${o.value === value && html`checked`} ${o.disabled && html`disabled`} /><span>${o.label}${o.hint && html`<small>${o.hint}</small>`}</span></label>`)}
         </div>`;
         break;
       case 'period':
@@ -152,7 +154,7 @@
     const body = html`${grouped ? html`<p class="field-legend" id="${id}-legend">${f.label}${flag}</p>` : label}
       ${control}
       ${f.state && html`<p class="secret-state" id="${stateId}">${chip(f.state.stored ? 'success' : 'neutral', f.state.stored ? 'Stored' : 'Not stored')} <span>${f.state.text}</span></p>`}
-      ${f.hint && html`<p class="hint" id="${hintId}">${f.hint}</p>`}${f.help}`;
+      ${hint && html`<p class="hint" id="${hintId}" ${f.hintFor && html`aria-live="polite"`}>${hint}</p>`}${f.help}`;
     // A folded field starts open when it has a value, unless folded says that the value is the usual one. Its error stays outside, so closing never hides it.
     return html`<div class="field ${f.type === 'checkbox' ? 'field-check' : ''} ${f.half && 'editor-half'}" data-field="${f.name}" ${f.hidden && html`hidden`}>
       ${f.fold ? html`<details class="field-fold" ${!f.folded && String(value ?? '').trim() && html`open`}><summary>${f.fold}</summary>${body}</details>` : body}
@@ -614,10 +616,16 @@
         }
         const wrap = event.target.closest?.('[data-field]');
         const name = wrap?.dataset.field;
+        const follows = fieldsNow().find((f) => f.hintFor && f.name === name);
+        if (follows) document.getElementById(`${formId}-${name}-hint`).textContent = follows.hintFor(read()[name]);
         const live = fieldsNow().filter((f) => f.live && (f.name === name || f.validateWith === name));
         if (live.length) {
           const all = read();
-          for (const f of live) show(f.name, problem(f, all[f.name], all));
+          for (const f of live) {
+            // As a function, `live` names what is worth saying before the field is left. What it already says stays until solved.
+            const early = typeof f.live === 'function' && !field(f.name)?.classList.contains('has-error');
+            show(f.name, early ? f.live(all[f.name], all) : problem(f, all[f.name], all));
+          }
         }
         if (wrap?.classList.contains('has-error')) {
           const f = fieldsNow().find((x) => x.name === wrap.dataset.field);
@@ -818,7 +826,7 @@
             if (fold) fold.open = true;
             if (reported.isConnected) (fold ? control(failure.field) : reported).focus();
             // After the focus: leaving a field checks it again, which would clear what the server said about it.
-            if (failure instanceof api.ApiError && failure.field) show(failure.field, failure.fieldMessage || failure.message);
+            if (failure instanceof api.ApiError && failure.field) show(failure.field, failure.fieldMessage || plain(failure.message));
             return;
           } finally {
             clearPasswords();

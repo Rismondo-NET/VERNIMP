@@ -39,7 +39,7 @@ func (a Acting) PrepareIssuingRootActivation(ctx context.Context, id string, in 
 			return out, err
 		}
 	}
-	err = s.DB.Tx(ctx, func(tx *sql.Tx) error {
+	err = s.issuingCATx(ctx, id, func(tx *sql.Tx) error {
 		var err error
 		out, err = s.IssuingCA.PrepareRootActivation(ctx, tx, id, in, prepared)
 		return err
@@ -51,7 +51,7 @@ func rootActivationError(err error) error {
 	switch {
 	case errors.Is(err, issuingca.ErrRenewalPolicy):
 		return invalid("%v", err)
-	case errors.Is(err, issuingca.ErrActivationDraft), errors.Is(err, issuingca.ErrRenewalConflict),
+	case errors.Is(err, issuingca.ErrActivationDraft), errors.Is(err, issuingca.ErrRenewalConflict), errors.Is(err, issuingca.ErrDraftMayHaveBeenActive),
 		errors.Is(err, issuingca.ErrPublicationInUse):
 		return conflictf("%v", err)
 	default:
@@ -76,6 +76,9 @@ func (a Acting) activateReviewedRoot(ctx context.Context, tx *sql.Tx, id string,
 func (s *Service) activationPreview(ctx context.Context, q store.Querier, question ApprovalQuestion) (approval.Scope, error) {
 	id := question.CAProfileID
 	scope := issuingCAActivationScope(id)
+	if err := checkProfilesInUse(ctx, q, id, nil); err != nil {
+		return scope, err
+	}
 	kind, err := store.IssuingCAKind(ctx, q, id)
 	if err != nil {
 		return scope, err
@@ -88,6 +91,9 @@ func (s *Service) activationPreview(ctx context.Context, q store.Querier, questi
 		scope.CAActivation, err = issuingca.SignedActivationPreview(ctx, q, id, *question.SignedCA)
 		if errors.Is(err, issuingca.ErrSignedCertificate) {
 			err = invalid("%v", err)
+		}
+		if errors.Is(err, issuingca.ErrNoRequest) {
+			err = conflictf("%v", err)
 		}
 		return scope, err
 	}

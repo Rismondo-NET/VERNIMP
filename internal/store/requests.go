@@ -46,6 +46,9 @@ type CertificateRequest struct {
 	Created, Updated                                  time.Time
 	RequesterName                                     string
 	RequesterHasTeamGrant                             bool
+	// PolicyVersion is the version of its VERNIMP CA's policy. The approval of a
+	// request is given under the one that its reviewer saw.
+	PolicyVersion string
 }
 
 const requestCols = `id,requester_id,team_id,kind,state,environment,production,input,
@@ -62,7 +65,10 @@ const requestCols = `id,requester_id,team_id,kind,state,environment,production,i
  AND (certificate_requests.result_version_id='' OR p.version_id=certificate_requests.result_version_id)),
  (SELECT json_array('changed','','') FROM request_links WHERE request_id=certificate_requests.id),'[]'),
  EXISTS (SELECT 1 FROM users u JOIN team_member_sources m ON m.team_id=certificate_requests.team_id
-		WHERE u.id=certificate_requests.requester_id AND u.disabled=0 AND ` + teamMemberSQL + `)`
+		WHERE u.id=certificate_requests.requester_id AND u.disabled=0 AND ` + teamMemberSQL + `),
+	COALESCE((SELECT v.id FROM issuing_ca_policy_versions v WHERE v.ca_profile_id=COALESCE(
+		(SELECT ca_profile_id FROM certificates WHERE id=json_extract(certificate_requests.input,'$.certificateId')),
+		json_extract(certificate_requests.input,'$.caProfileId')) ORDER BY v.revision DESC LIMIT 1),'')`
 
 func scanRequest(row interface{ Scan(...any) error }) (CertificateRequest, error) {
 	var req CertificateRequest
@@ -70,7 +76,7 @@ func scanRequest(row interface{ Scan(...any) error }) (CertificateRequest, error
 	var created, updated int64
 	err := row.Scan(&req.ID, &req.RequesterID, &req.TeamID, &req.Kind, &req.State, &req.Environment, &req.Production, &input,
 		&req.ReviewerID, &req.ActingTeamID, &req.ApprovalID, &req.JobID, &req.ResultVersionID, &req.Reason, &created, &updated,
-		&req.RequesterName, &progress, &req.RequesterHasTeamGrant)
+		&req.RequesterName, &progress, &req.RequesterHasTeamGrant, &req.PolicyVersion)
 	if err != nil {
 		return req, notFound(err)
 	}
@@ -218,6 +224,26 @@ func listCertificateRequests(ctx context.Context, q Querier, where string, args 
 	}
 	defer rows.Close()
 	out := []CertificateRequest{}
+	for rows.Next() {
+		req, err := scanRequest(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, req)
+	}
+	return out, rows.Err()
+}
+
+// OpenRequests are the requests that still want a certificate from a CA.
+func OpenRequests(ctx context.Context, q Querier, caID string) ([]CertificateRequest, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+requestCols+` FROM certificate_requests
+		WHERE state IN ('submitted','approved','running') AND kind<>'revoke'
+			AND COALESCE((SELECT ca_profile_id FROM certificates WHERE id=json_extract(input,'$.certificateId')),json_extract(input,'$.caProfileId'))=? ORDER BY created_ms,id`, caID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []CertificateRequest
 	for rows.Next() {
 		req, err := scanRequest(rows)
 		if err != nil {

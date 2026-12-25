@@ -16,6 +16,13 @@
     return at < 0 ? { kind: String(key), params: {} } : { kind: key.slice(0, at), params: Object.fromEntries(new URLSearchParams(key.slice(at + 1))) };
   };
 
+  /** The place in a link. It also says which certificate shall be replaced, where a place can have several. */
+  function placeLink(kind, params = {}) {
+    const key = placeKey(kind, params);
+    return params[REPLACES] ? `${key}${key.includes('?') ? '&' : '?'}${REPLACES}=${params[REPLACES]}` : key;
+  }
+  const REPLACES = 'option.replaces';
+
   /** How the files of a place are stored. A link leaves it out, and it does not say which place is meant. */
   const isStorage = (name) => /^(?:key|chain)_path$|_(?:uid|gid|mode)$/.test(name);
   /** The place a link means. It may name only the kind, if there is one place of it, or leave out how the files are stored. */
@@ -59,9 +66,9 @@
   }
 
   /** How the server can see the result at a place, and the address it uses for that. */
-  function checkOf(kind, connection, hint = {}) {
+  function checkOf(kind, connection, params, hint = {}) {
     if (model.isStore(kind)) return { check: 'store', endpoint: null };
-    if (kind.read_back_only || model.isUnchecked(kind)) return { check: 'readback', endpoint: null };
+    if (model.readBackOnly(kind, params) || model.isUnchecked(kind)) return { check: 'readback', endpoint: null };
     if (kind.endpoint_from_target) return { check: 'target', endpoint: null };
     const host = hint.host || connection.host || '';
     const port = Number(hint.port) || (kind.affects_control_channel ? connection.port : 0) || kind.default_port || 0;
@@ -105,12 +112,21 @@
   /** The parameter that stands for a stored password, if a place of this kind has one. */
   const secretOf = (kind) => kind.params?.find((p) => /_secret_id$/.test(p)) || '';
   const place = (kind, params, more) => {
-    const options = (kind.options || []).filter((o) => o.name !== 'option.probe_protocol');
+    const options = (kind.options || []).filter((o) => o.name !== 'option.probe_protocol' && !o.certificate);
+    // A place where several services can have different certificates. The inspection says which.
+    const replaces = (kind.options || []).find((o) => o.certificate)?.name || '';
     const defaults = Object.fromEntries(options.map((o) => [o.name, o.default]));
     return { key: placeKey(kind.kind, params), kind: kind.kind, params: { ...defaults, ...params }, label: placeWords(kind).label, detail: paramWords(kind, params), note: placeWords(kind).note,
-      certificate: null, managed: null, reason: '', effect: kind.effect || '', controlChannel: !!kind.affects_control_channel, read: true,
+      certificate: null, managed: null, replaces, reason: replaces && 'VERNIMP has to read first which certificates these services use.', effect: kind.effect || '', controlChannel: !!kind.affects_control_channel, read: true,
       options: options.filter((o) => !o.unlisted || more?.typed), snippets: kind.snippets || [], secret: secretOf(kind), ...more };
   };
+
+  /** Chooses which certificate a place replaces. The names, the end and the address to check follow it. */
+  function replaceAt(p, fingerprint, keepAddress = false) {
+    const next = p.choices.find((c) => c.fingerprint === fingerprint) || p.choices[0];
+    if (p.endpoint && !keepAddress && (!p.replacing || String(p.endpoint.port) === p.replacing.port)) p.endpoint = { ...p.endpoint, port: next.port };
+    return Object.assign(p, { params: { ...p.params, [p.replaces]: next.fingerprint }, certificate: next.certificate, replacing: next });
+  }
 
   const managedAt = (bindings, key) => bindings.find((b) => b.key === key) || null;
   /** What VERNIMP already delivers to on this system. A place that waits for its first delivery is still to be secured, unless a setup stands there. */
@@ -150,7 +166,7 @@
         const url = new URL(p.external_url);
         hint = { host: url.hostname, port: url.port || 443 };
       } catch { /* the target named no address */ }
-      const row = place(kind, params, { ...checkOf(kind, connection, hint), managed: managedAt(managed, placeKey(name, params)), detail: p.name || paramWords(kind, params),
+      const row = place(kind, params, { ...checkOf(kind, connection, params, hint), managed: managedAt(managed, placeKey(name, params)), detail: p.name || paramWords(kind, params),
         certificate: certificate(known, { fingerprint: p.thumbprint, names: p.dns_names || objects.get(answer.inventory.bindings?.[p.binding]?.[0])?.dns_names, subject: p.subject, notAfter: p.not_after }), read: !p.cause });
       if (hint.host?.includes('.') && !isAddress(hint.host)) row.reported = hint.host;
       if (p.managed === false && p.cause) row.reason = p.cause.summary;
@@ -161,7 +177,7 @@
       const kind = kinds.get(name);
       if (!kind || rows.has(placeKey(name, params))) continue;
       const object = objects.get(selected?.[0]);
-      rows.set(placeKey(name, params), place(kind, params, { ...checkOf(kind, connection), managed: managedAt(managed, placeKey(name, params)),
+      rows.set(placeKey(name, params), place(kind, params, { ...checkOf(kind, connection, params), managed: managedAt(managed, placeKey(name, params)),
         certificate: object ? certificate(known, { fingerprint: object.fingerprint, names: object.dns_names, notAfter: object.not_after, object: object.name })
           : selected?.length ? certificate(known, { subject: selected[0] }) : null }));
     }
@@ -170,7 +186,7 @@
 
   /** The places that can be named without a report from the system. Kinds with a parameter have to be filled in. */
   const unreadPlaces = ({ adapter, connection, managed = [], platform }) => model.bindingKinds({ agentPlatform: platform }, adapter)
-    .filter((k) => !(k.params || []).some((p) => !k.optional_params?.includes(p))).map((k) => place(k, {}, { ...checkOf(k, connection), managed: managedAt(managed, k.kind), read: false }));
+    .filter((k) => !(k.params || []).some((p) => !k.optional_params?.includes(p))).map((k) => place(k, {}, { ...checkOf(k, connection, {}), managed: managedAt(managed, k.kind), read: false }));
   const fillInKinds = ({ adapter, platform }) => model.bindingKinds({ agentPlatform: platform }, adapter)
     .filter((k) => (k.params || []).some((p) => !k.optional_params?.includes(p)))
     .flatMap((k) => k.one_of ? k.one_of.map((choice) => ({ ...k, id: `${k.kind} ${choice.param}`, params: [choice.param], choice })) : { ...k, id: k.kind });
@@ -180,7 +196,7 @@
   const missingOf = (kind, params) => kind.params.filter((p) => !params[p] && p !== secretOf(kind) &&
     (!kind.optional_params?.includes(p) || (p === 'key_uid' && templateOf(kind, params)?.key_owner === 'service')));
   /** One place the person described. */
-  const typedPlace = (kind, params, { connection, managed = [] }) => place(kind, { ...params, ...(templateOf(kind, params)?.probe_protocol && { 'option.probe_protocol': templateOf(kind, params).probe_protocol }) }, { ...checkOf(kind, connection, { port: params.port || templateOf(kind, params)?.port }), managed: managedAt(managed, placeKey(kind.kind, params)), read: false, typed: true });
+  const typedPlace = (kind, params, { connection, managed = [] }) => place(kind, { ...params, ...(templateOf(kind, params)?.probe_protocol && { 'option.probe_protocol': templateOf(kind, params).probe_protocol }) }, { ...checkOf(kind, connection, params, { port: params.port || templateOf(kind, params)?.port }), managed: managedAt(managed, placeKey(kind.kind, params)), read: false, typed: true });
 
   /** Where a service of a server listens, in the words of this page. */
   const listener = ({ params: p, label }) => p?.site ? paramWords({}, p) : label.replace(/^(?:Local )?TLS (?=\S+$)/, '');
@@ -199,25 +215,51 @@
       for (const r of V.hostInventory.adoptionRows({ host, leaf, services: consumers, adapter })) {
         const kind = kinds.get(r.kind);
         const id = `${r.kind}:${r.key}`;
+        const choice = r.uses && cert && { fingerprint: r.params[REPLACES], certificate: cert, port: r.port || '', between: r.uses.every((u) => V.hostInventory.mailOf(u).kind === 'hub'), services: r.uses.map(V.hostInventory.mailWords), named: r.uses.filter((u) => u.named) };
+        if (choice && rows.has(id)) rows.get(id).choices.push(choice);
         if (rows.has(id)) continue;
         const params = { ...r.params, ...r.fill };
-        const row = kind ? place(kind, params, checkOf(kind, connection, { port: r.port, sni: r.sni || (r.kind === 'iis' ? r.params?.hostname : '') }))
+        const row = kind ? place(kind, params, checkOf(kind, connection, params, { port: r.port, sni: r.sni || (r.kind === 'iis' ? r.params?.hostname : '') }))
           : { key: r.key, kind: '', params: {}, certificate: null, managed: null, effect: '', check: 'readback', endpoint: null, read: true };
-        Object.assign(row, { key: kind ? row.key : id, label: r.service || (kind ? placeWords(kind).label : r.kind === 'http_sys' ? 'Another application' : ''), detail: row.kind === 'nps' && row.detail || listener(r), certificate: cert,
-          reason: kind ? r.reason || '' : r.kind === 'http_sys' ? 'Windows does not name the application. If you know it, choose HTTP.sys application under “The place is not listed”.' : r.kind ? 'VERNIMP cannot change the certificate of this service.' : r.reason, note: r.note || '',
+        Object.assign(row, { key: kind ? row.key : id, label: r.service || (kind ? placeWords(kind).label : r.kind === 'http_sys' ? 'Another application' : ''), detail: choice ? '' : row.kind === 'nps' && row.detail || listener(r), certificate: cert, ...(choice && { choices: [choice] }),
+          reason: kind ? r.reason || '' : r.kind === 'http_sys' ? 'Windows does not name the application. If you know it, choose HTTP.sys application under “The place is not listed”.' : r.kind ? 'VERNIMP cannot change the certificate of this service.' : r.reason, note: r.note || '', access: r.access || null,
           bindingId: r.paired?.b.id, managed: (r.paired ? managed.find((m) => m.bindingId === r.paired.b.id) : managedAt(managed, row.key)) || null });
         rows.set(id, row);
       }
     }
+    for (const p of rows.values()) if (p.choices) {
+      // What clients see comes first. Exchange servers normally keep a certificate of their own between each other.
+      p.choices.sort((a, b) => a.between - b.between || b.services.length - a.services.length || (Date.parse(a.certificate.notAfter) || Infinity) - (Date.parse(b.certificate.notAfter) || Infinity));
+      replaceAt(p, '');
+    }
     return [...rows.values()];
   }
 
+  /** What is missing when the agent could not read every mail service of Exchange. */
+  function mailUnread(host) {
+    const { state, uses = [] } = host.observations?.inventory?.result?.discovery?.services?.find((s) => s.service === 'exchange') || {};
+    if (state === 'unavailable') return { summary: 'The connectors, IMAP and POP of Exchange are missing here. Check that the Exchange Management Shell opens on this computer. Then read again.' };
+    const silent = state === 'partial' ? uses.filter((u) => !u.fingerprint && !u.note).map(V.hostInventory.mailWords) : [];
+    return silent.length ? { summary: `The computer got no answer from ${new Intl.ListFormat('en-GB', { type: 'disjunction' }).format(silent)}. Check that the Exchange services run. Then read again.` } : null;
+  }
+  /** The website of Exchange with the certificate that the mail services give up. It keeps that one until it gets its own delivery. */
+  const websiteBeside = (places, p) => p.replacing ? places.filter((x) => x.kind === 'iis' && !x.managed && !x.reason && !/^Exchange Back End$/i.test(x.params.site) && x.certificate?.fingerprint?.toLowerCase() === p.replacing.fingerprint) : [];
+  /** Names that a certificate has only through a wildcard. Exchange takes a certificate for SMTP only with the exact name. */
+  const onlyByWildcard = (names, wanted) => wanted.filter((n) => !names.some((have) => have.toLowerCase() === n.toLowerCase()) && names.some((have) => covers(have, n)));
+
+  const everyAddress = ({ params }) => ['*', '0.0.0.0', '::'].includes(params.ip);
+  const ownAddress = ({ params }) => /^127\.|^::1$/.test(params.ip);
+  /** The same website on the same port for all addresses and for the computer itself, each with a certificate of its own: every Exchange server has *:443 and 127.0.0.1:443. */
+  const siteElsewhere = (places, place) => place?.kind !== 'iis' || place.params.hostname ? [] : places.filter((p) => p.kind === 'iis' && !p.params.hostname
+    && p.params.site === place.params.site && p.params.port === place.params.port && (everyAddress(p) && ownAddress(place) || ownAddress(p) && everyAddress(place)));
   /**
-   * The network policies that use the same certificate as this place, itself included. They are renewed together:
-   * whoever signs in through one of them checks the same certificate as before.
+   * The places that are renewed together with this one because they use the same certificate, itself included: the network
+   * policies, as whoever signs in through one of them checks the same certificate as before, and the addresses of one website.
    */
-  const samePolicies = (places, place) => place?.kind === 'nps' && place.certificate?.fingerprint
-    ? places.filter((p) => p.kind === 'nps' && !p.managed && !p.reason && p.certificate?.fingerprint === place.certificate.fingerprint) : place ? [place] : [];
+  const renewedTogether = (places, place) => {
+    const related = place?.kind === 'nps' ? places.filter((p) => p.kind === 'nps' && p.key !== place.key) : siteElsewhere(places, place);
+    return place ? places.filter((p) => p.key === place.key || related.includes(p) && !p.managed && !p.reason && place.certificate?.fingerprint && p.certificate?.fingerprint === place.certificate.fingerprint) : [];
+  };
 
   /** The issuers in use now that did not issue the chosen certificate. Empty if VERNIMP does not know its issuer yet. */
   const otherIssuers = (seen, next) => next ? [...new Set(seen.filter((c) => c.issuer && !c.selfSigned && c.issuer !== next).map((c) => c.issuer))] : [];
@@ -260,7 +302,7 @@
       return { ...p, params, further, consumerId, endpoint: p.endpoint && (first ? { ...first, sni: first.sni || null } : { ...p.endpoint, port: '' }) };
     });
     return { read: { state: 'none' }, places, chosen: new Set(places.map((p) => p.key)), names: (saved?.names || []).map((name) => ({ name, on: true, typed: true })),
-      certificateId: saved ? saved.certificateId || '' : null, caProfileId: saved?.caProfileId || '', unattended: saved?.unattended, decided: !!saved, saved, setupId: saved?.setupId || '', version: saved?.version || '',
+      certificateId: saved ? saved.certificateId || '' : null, caProfileId: saved?.caProfileId || '', unattended: saved?.unattended, keyOn: saved?.keyOn || '', decided: !!saved, saved, setupId: saved?.setupId || '', version: saved?.version || '',
       check: null, checking: false, editing: '', error: '', placeErrors: {}, sequence: 0 };
   }
 
@@ -278,6 +320,7 @@
       p.params = { ...p.params, ...Object.fromEntries(Object.entries(params || {}).filter(([k]) => isSetting(k))) };
       if (further) Object.assign(p, { params, endpoint, further });
       else if (p.endpoint && endpoint?.port) p.endpoint = endpoint;
+      if (p.choices) replaceAt(p, p.params[p.replaces], !!further || !!endpoint?.port);
     }
     draft.places = [...reported, ...draft.places.filter((p) => (p.typed || p.further) && !reported.some((r) => r.key === p.key))];
     draft.chosen = new Set([...draft.chosen].filter((k) => draft.places.some((p) => p.key === k && !p.managed && !p.reason)));
@@ -306,13 +349,13 @@
         const sni = serverName(state, p, names);
         const first = p.endpoint?.host && p.endpoint.port ? [{ host: p.endpoint.host, port: Number(p.endpoint.port), ...(sni ? { sni } : {}) }] : [];
         const consumerId = p.consumerId || state.consumerId;
-        return { kind: p.kind, params: p.params, endpoints: [...first, ...p.further || []], ...(consumerId ? { consumerId } : {}) };
+        return { kind: p.kind, params: p.params, endpoints: p.check === 'readback' ? [] : [...first, ...p.further || []], ...(consumerId ? { consumerId } : {}) };
       }),
       names: wanted,
-      ...(existing ? { certificateId: existing } : { caProfileId: state.caProfileId || check.caProfileId || '', dnsProfileIds: (sameCertificate(state) && !state.dns ? state.saved : check).dnsProfileIds || [] }),
+      ...(existing ? { certificateId: existing } : { caProfileId: state.caProfileId || check.caProfileId || '', dnsProfileIds: (sameCertificate(state) && !state.dns ? state.saved : check).dnsProfileIds || [], ...(state.keyOn ? { keyOn: state.keyOn } : {}) }),
       unattended: state.unattended !== false,
     };
   }
 
-  V.secureModel = { placeWords, placeText, rowNames, placeKey, parseKey, linkedPlace, covers, isAddress, systems, checkOf, managedPlaces, connectionPlaces, unreadPlaces, fillInKinds, missingOf, typedPlace, placeOfBinding, secretOf, withWaiting, hostPlaces, samePolicies, otherIssuers, order, wantedNames, draftOf, wasSaved, takeRead, serverName, planOf };
+  V.secureModel = { REPLACES, placeWords, placeText, rowNames, placeKey, placeLink, parseKey, replaceAt, mailUnread, websiteBeside, onlyByWildcard, linkedPlace, covers, isAddress, systems, checkOf, managedPlaces, connectionPlaces, unreadPlaces, fillInKinds, missingOf, typedPlace, placeOfBinding, secretOf, withWaiting, hostPlaces, siteElsewhere, renewedTogether, otherIssuers, order, wantedNames, draftOf, wasSaved, takeRead, serverName, planOf };
 })();

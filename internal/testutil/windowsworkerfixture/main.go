@@ -369,7 +369,7 @@ func main() {
 			case 0:
 				w.Header().Del("Vernimp-Worker-Features")
 			case 4:
-				w.Header().Set("Vernimp-Worker-Features", "future, shared-binding, failure-reason, failure-detail")
+				w.Header().Set("Vernimp-Worker-Features", "future, shared-binding, failure-reason, failure-detail, "+workerchan.ExchangeFeature+", "+workerchan.ExchangePlanFeature)
 			case 7:
 				w.Header().Set(requestCodeHeader, "abcdefghjk")
 			case 8:

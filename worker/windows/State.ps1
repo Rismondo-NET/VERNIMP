@@ -750,7 +750,9 @@ $script:WorkerLaterRecords = @(
     @{ Kind = 'adfs'; Since = '1.1.43'; File = 'service-changes-2.jsonl'; Mark = 'service_changes_2_started'; Lost = 'binding_adfs_record_missing'
         Label = 'AD FS'; Check = 'Check the certificates of AD FS on every server.' }
     @{ Kind = 'nps'; Since = '1.1.46'; File = 'service-changes-3.jsonl'; Mark = 'service_changes_3_started'; Lost = 'binding_nps_record_missing'
-        Label = 'Network Policy Server'; Check = 'Check the certificate of each network policy in nps.msc.' })
+        Label = 'Network Policy Server'; Check = 'Check the certificate of each network policy in nps.msc.' }
+    @{ Kind = 'exchange'; Since = '1.1.48'; File = 'service-changes-4.jsonl'; Mark = 'service_changes_4_started'; Lost = 'binding_exchange_record_missing'
+        Label = 'the mail services of Exchange'; Check = 'Check the certificate of each connector, of IMAP and of POP.' })
 function Get-WorkerLaterRecord([string] $Kind) { return ($script:WorkerLaterRecords | Where-Object { $_.Kind -ceq $Kind }) }
 function Get-WorkerChangePath($Journal, [string] $Kind) {
     $record = Get-WorkerLaterRecord $Kind
@@ -872,7 +874,10 @@ function Set-WorkerServiceEvent($Journal, $Row) {
         }
         'service_held' {
             Assert-WorkerShape $Row @('phase','id','binding','reason','down')
-            if ($Row.reason -cnotin $script:WorkerServiceHoldReasons -or $Row.down -isnot [array] -or @($Row.down | Where-Object { $_ -cnotin @($intent.services | ForEach-Object { $_.name }) }).Count) { throw 'journal_invalid' }
+            if ($Row.reason -cnotin $script:WorkerServiceHoldReasons -or $Row.down -isnot [array] -or
+                # Exchange has no service here that the agent stops. Its row names what cannot be read, or the port that does not show its former certificate.
+                ($Row.reason -cin @('binding_exchange_not_back','binding_exchange_unreadable')) -ne ($intent.binding.kind -ceq 'exchange' -and $Row.down.Count -eq 1 -and $Row.down[0] -cmatch ('\A' + $script:WorkerExchangeDetail + '\z')) -or
+                ($intent.binding.kind -cne 'exchange' -and @($Row.down | Where-Object { $_ -cnotin @($intent.services | ForEach-Object { $_.name }) }).Count)) { throw 'journal_invalid' }
             $intent['held'] = $Row.reason
             $intent['down'] = $Row.down
             # Another selection could have been in place, so the recorded processes prove nothing now.
@@ -889,6 +894,8 @@ function Set-WorkerServiceEvent($Journal, $Row) {
                 foreach ($leaf in @($intent.previous, $intent.written)) { Set-WorkerServiceRightsOver $Journal $key $leaf ($leaf -cne $(if ($Row.outcome -ceq 'applied') { $intent.written } else { $intent.previous })) }
             }
             if ($Row.outcome -ceq 'unapplied') { [void]$Journal.RoleBindIntents.Remove($key); return }
+            # Going back needs what each service of Exchange had before.
+            if ($intent.binding.kind -ceq 'exchange') { $Journal['ExchangeLast'] = $(if ($Row.outcome -ceq 'applied') { $intent }) }
             # Cleared by a host administrator (Clear-WorkerHold.ps1): the service can have either
             # certificate, so the keys of both stay protected as after a write.
             Set-WorkerJournalEffect $Journal $Row.id @{ kind = 'bind'; binding = $intent.binding; previous = $intent.previous; written = $intent.written }
@@ -1003,6 +1010,7 @@ function Sync-WorkerServiceIntents($Journal) {
         $key = Get-WorkerBindingKey $intent.binding
         if ($stored.RoleBindIntents.ContainsKey($key)) { continue }
         [void]$Journal.RoleBindIntents.Remove($key)
+        if ($key -ceq 'exchange') { $Journal['ExchangeLast'] = $stored['ExchangeLast'] }
         foreach ($table in @('Previous','Written')) { if ($stored[$table].ContainsKey($key)) { $Journal[$table][$key] = $stored[$table][$key] } }
     }
 }
@@ -1015,6 +1023,7 @@ function Get-WorkerServiceLabel($Binding) {
     $name = switch -CaseSensitive ($Binding.kind) {
         'sql_server' { 'SQL Server' }; 'reporting_services' { 'Report server' }; 'wmsvc' { 'IIS Management Service' }; 'adfs' { 'AD FS' }; 'wap' { 'Web Application Proxy' }
         'nps' { 'Network Policy Server, policy ' + $Binding.params.policy }
+        'exchange' { 'Mail services of Exchange' }
         'ldaps' { 'LDAPS' }; 'winrm_https' { 'WinRM over HTTPS' }; 'sstp' { 'SSTP' }; 'rds_role' { 'Remote Desktop role ' + $Binding.params.role }
         default { $Binding.kind }
     }
@@ -1075,7 +1084,7 @@ function Get-WorkerUnsettled([string] $Directory, $Journal) {
 function Get-WorkerServiceHoldLines($Intent) {
     # What a host administrator needs to settle a held change: the reason, and both states.
     Format-WorkerServiceIntent $Intent
-    Get-WorkerEventText $(if ($Intent['held']) { $Intent.held } else { 'binding_service_unfinished' })
+    Get-WorkerEventText $(if ($Intent.binding.kind -ceq 'exchange' -and $Intent['held']) { Get-WorkerServiceHoldReason $Intent } elseif ($Intent['held']) { $Intent.held } else { 'binding_service_unfinished' })
     for ($i = 0; $i -lt @($Intent.from).Count; $i++) {
         $place, $before = Split-WorkerServiceFact $Intent.from[$i]
         $after = (Split-WorkerServiceFact $Intent.to[$i])[1]
@@ -1390,7 +1399,9 @@ function Write-WorkerJournalRow($Journal, $Row) {
     } finally { $stream.Dispose() }
 }
 # Why a certificate change of a service stays open. Each text says what an administrator does.
-$script:WorkerServiceHoldReasons = @('binding_service_blocked','binding_service_changed','binding_service_unreadable','binding_service_not_restored','binding_service_restart_left','binding_service_down','binding_service_dependents','binding_service_stop_uncertain','binding_service_settings_changed','binding_nps_differs','binding_nps_files','binding_nps_unreadable')
+$script:WorkerServiceHoldReasons = @('binding_service_blocked','binding_service_changed','binding_service_unreadable','binding_service_not_restored','binding_service_restart_left','binding_service_down','binding_service_dependents','binding_service_stop_uncertain','binding_service_settings_changed','binding_nps_differs','binding_nps_files','binding_nps_unreadable','binding_exchange_not_back','binding_exchange_unreadable')
+# A service of Exchange, an authority or a command. Any other character is replaced (Get-WorkerExchangeLabel).
+$script:WorkerExchangeDetail = '[A-Za-z0-9 _.,()*-]{1,256}'
 # The fixed operation codes are shared by the report classifier and log writer.
 $script:WorkerFailureCodes = @(
     'binding_ldaps_initialize_pending',
@@ -1442,6 +1453,8 @@ $script:WorkerFailureCodes = @(
     'binding_adfs_mode_unclear','binding_adfs_node_unchanged','binding_adfs_out_of_time','binding_adfs_record_missing',
     'binding_nps_missing','binding_nps_not_running','binding_nps_policy_missing','binding_nps_unsupported','binding_nps_unreadable',
     'binding_nps_files','binding_nps_subject','binding_nps_not_applied','binding_nps_stopped','binding_nps_replaced','binding_nps_differs','binding_nps_changed','binding_nps_held','binding_nps_record_missing',
+    'binding_exchange_missing','binding_exchange_shell','binding_exchange_not_used','binding_exchange_untrusted','binding_exchange_loses','binding_exchange_moves','binding_exchange_unclear',
+    'binding_exchange_named','binding_exchange_internal','binding_exchange_unexpected','binding_exchange_no_answer','binding_exchange_not_taken','binding_exchange_not_back','binding_exchange_unreadable','binding_exchange_record_missing',
     'adcs_directory_unavailable','artifact_unavailable','binding_certificate_missing_or_ambiguous','binding_certificate_not_delivered',
     'binding_certificate_usage','binding_certificate_validity','binding_clear_requires_operator',
     'binding_desired_key_missing','binding_failed','binding_http_sys_absent_sni',
@@ -1459,7 +1472,7 @@ $script:WorkerFailureCodes = @(
     'binding_site_missing','binding_ssl_flags','binding_unknown',
     'dns_worker_module_missing','dns_worker_read_failed','dns_worker_write_unknown','dns_worker_zone_refused',
     'hold_state_unreadable',
-    'identity_required','import_leaf_foreign_key','import_leaf_selected',
+    'identity_required','import_exchange_leaf','import_leaf_foreign_key','import_leaf_selected',
     'import_selection_unreadable','inventory_certificate_expiry','inventory_limit',
     'lease_expired','operation_failed','operation_refused',
     'pfx_chain_limit','pfx_concurrent_leaf','pfx_failed',
@@ -1496,6 +1509,7 @@ function Write-WorkerLog($Context, $Code, [string] $Detail = '') {
     # refusal code, or a CLR exception type. A service change names services.
     $safe = '\A(?:|(?:disable_[a-z0-9_]+)(?:\+disable_[a-z0-9_]+){0,4}|[a-z0-9.-]{1,253}:[0-9]{1,5}|(?:\*|\[[0-9a-f:.]+\]):[0-9]{1,5}|(?:0\.0\.0\.0|\[::\]):[0-9]{1,5}(?:\+(?:0\.0\.0\.0|\[::\]):[0-9]{1,5})?|[a-z0-9_]{1,80}|' + $script:WorkerExceptionType + ')\z'
     if ($Code -clike 'binding_service_*' -or $Code -clike 'binding_adfs_*' -or $Code -ceq 'service_next_start') { $safe = '\A(?:|' + $script:WorkerServiceNames + ')\z' }
+    if ($Code -clike 'binding_exchange_*') { $safe = '\A(?:|' + $script:WorkerExchangeDetail + ')\z' }
     if ($Code -ceq 'binding_adfs_mode_unclear') { $safe = '\A(?:|' + $script:WorkerPlaceNames + ')\z' }
     if ($Detail -cnotmatch $safe) { throw [ArgumentException]::new('Invalid worker log detail.') }
     $path = Join-Path $Context.Directory 'worker.log'
@@ -1558,7 +1572,7 @@ $script:WorkerEventText = @{
     binding_service_unfinished = 'A certificate change of this service was interrupted. The agent settles it at its next start, or with the next delivery.'
     binding_service_too_many = 'Refused: the service has more bindings than the agent reads completely. Change its certificate with its own configuration tool.'
     binding_sql_topology_unknown = 'Refused before any change: the agent cannot tell whether this SQL Server instance belongs to a failover cluster or an availability group, so it must not restart it. Remove the role Restart SQL Server from this host, deliver again, and restart the instance yourself.'
-    service_change_held = 'An unfinished certificate change of a service is held. To see the service, the reason and both states, run {Status-Worker} in an elevated console. Correct the cause. The next start of the agent or the next delivery checks again. To release it after your own check, run {Clear-WorkerHold -ServiceChange} there.'
+    service_change_held = 'An unfinished certificate change of a service is held. To see the service, the reason and both states, run {Status-Worker} in an elevated console. Correct the cause. The next start of the agent or the next delivery checks again. To release it after your own check, run {Clear-WorkerHold -ServiceChange} there. Check every service it lists before you type CLEAR. It releases all of them.'
     service_change_cleared = 'A host administrator released a held certificate change of a service.'
     service_key_right_left = 'A service no longer uses a certificate, and the read access to its private key that the agent gave to the service could not be taken back. Check the key file.'
     binding_service_key = 'Refused: the account of the service could not be given read access to the private key.'
@@ -1582,6 +1596,22 @@ $script:WorkerEventText = @{
     binding_adfs_node_unchanged = 'The AD FS command ended without an error, but a server of the farm did not take the certificate. The previous certificate is back. Check the AD FS event log and PowerShell remoting on that server, then deliver again.'
     binding_adfs_out_of_time = 'The farm took too long to change, so the time of the operation was over before the service communications certificate could follow. The previous certificate is back. Check why a server answers slowly, then deliver again.'
     binding_adfs_record_missing = 'Refused: the record of AD FS changes (service-changes-2.jsonl) is missing on this host, for example after an incomplete restore. A change may have stopped halfway. Restore the file, or compare Get-AdfsSslCertificate on every server and Get-AdfsCertificate -CertificateType Service-Communications, set the certificate you want, and run {Clear-WorkerHold -ServiceChange} in an elevated console.'
+    import_exchange_leaf = 'This certificate is already in the certificate store without its private key. With the key Exchange would use it at once, before anything was checked. Remove it from the store, then deliver again.'
+    binding_exchange_missing = 'Exchange Server 2019 or Subscription Edition is not installed on this host as a mailbox server.'
+    binding_exchange_shell = 'Refused, or not known: a command of Exchange failed on this server or did not answer. Check that the Exchange services run and that the Exchange Management Shell opens on this server.'
+    binding_exchange_not_used = 'Refused: no mail service of this server uses the certificate that is to be replaced, or it is no longer in the certificate store with its key. Choose the one that is in use now.'
+    binding_exchange_untrusted = 'Refused: this server does not trust the certificate, and Exchange would then not use it. Add the missing certificate of the authority to this server, then deliver again.'
+    binding_exchange_loses = 'Refused before any change: this service uses the old certificate and would not get the new one. Exchange looks for the exact name of the service, and a connector that names a certificate takes the one with the highest thumbprint. Issue the certificate with the names of the old one, or remove another certificate that would be taken instead.'
+    binding_exchange_moves = 'Refused before any change: this service uses another certificate and would change to the new one, because the new one has its name. Leave that name out of the certificate, or set another name at the service.'
+    binding_exchange_unclear = 'Refused before any change: the agent cannot tell which certificate this service would take. Two of them began on the same day, or one has ended and is still in the certificate store. Remove the one that nothing needs, then deliver again.'
+    binding_exchange_named = 'Refused before any change: this connector names its certificate by issuer and subject, and those of the new one are different. VERNIMP does not write to connectors. Issue the certificate with the same issuer and subject, or remove the name from the connector (TlsCertificateName) in the Exchange Management Shell, then deliver again.'
+    binding_exchange_internal = 'Refused before any change: Exchange does not say which certificate the transport service uses between the servers. The agent never puts that one out of sight, so it has to know it. Check that Get-TransportService shows InternalTransportCertificateThumbprint, then deliver again.'
+    binding_exchange_unexpected = 'Refused before any change: the port of this service shows another certificate than the settings of Exchange say. Restart the service, then deliver again.'
+    binding_exchange_no_answer = 'Refused before any change: this port did not answer, so the agent could not check it after the change either. Check that the service runs. The delivery is tried again.'
+    binding_exchange_not_back = 'Held: the previous settings are back, but this port does not answer or does not show its former certificate yet. The agent asks it again by itself. If it stays, restart the service.'
+    binding_exchange_unreadable = 'Held or refused: the agent could not read this, so it changes nothing more at the mail services of Exchange. It looks again by itself. Check that the Exchange services run and that the Exchange Management Shell opens on this server.'
+    binding_exchange_not_taken = 'Exchange did not take the new certificate, and the previous one is in use again. The new certificate is hidden again, unless IIS or the connection between Exchange servers uses it. If it stays visible, check the connectors between servers. The access to its key that the agent gave NETWORK SERVICE stays. Read the event log of the server, then deliver again.'
+    binding_exchange_record_missing = 'Refused: the record of changes to the mail services of Exchange (service-changes-4.jsonl) is missing on this host, for example after an incomplete restore. A change may have stopped halfway. Restore the file, or check the certificate of each connector, of IMAP and of POP, and run {Clear-WorkerHold -ServiceChange} in an elevated console. Check every service it lists before you type CLEAR. It releases all of them.'
     binding_nps_missing = 'Network Policy Server is not installed on this host.'
     binding_nps_not_running = 'Refused: the service Network Policy Server (IAS) does not run, so its certificate can be neither confirmed nor changed. Start it, then choose Check again in VERNIMP.'
     binding_nps_policy_missing = 'Network Policy Server has no network policy with this name and an EAP certificate. It was renamed or deleted, or no longer uses EAP.'
@@ -1612,7 +1642,7 @@ $script:WorkerEventText = @{
     binding_http_sys_other_unverified = 'IIS wrote the certificate, but another HTTP.sys entry of this port could not be read back, so whether it changed is unknown. Check netsh http show sslcert now.'
     binding_iis_tls_flags_unsupported = 'IIS write refused: this binding has TLS settings but no HTTP.sys entry yet, and a new entry would start without them. Assign the first certificate by hand.'
     binding_certificate_not_delivered = 'Bind refused: the certificate was not delivered by this worker or its key link is not the delivered key.'
-    binding_shared_iis_endpoint = 'IIS write refused: another binding shares this HTTP.sys entry, so the change would also change it.'
+    binding_shared_iis_endpoint = 'IIS write refused: another binding uses the same HTTP.sys entry, or its address has no entry of its own, so the change would also change its certificate.'
     binding_iis_other_changed = 'IIS write changed another binding. Inspect IIS now.'
     binding_iis_other_unverified = 'IIS wrote the certificate, but the IIS configuration could not be read back, so whether something else changed is unknown. Inspect IIS now.'
     binding_iis_commit_failed = 'The IIS certificate write failed, and part of the change may have been written. Inspect HTTP.sys and IIS now.'
@@ -1651,6 +1681,7 @@ function Get-WorkerEventText([string] $Code, [string] $Folder = $PSScriptRoot) {
     elseif ($name -like 'iis_hold_*' -or $name -cin @('binding_iis_write_held','http_sys_settings_unread')) { if ($detail) { $text += ' Address and port: ' + $detail + '.' } }
     elseif ($name -like 'binding_service_*') { if ($detail) { $text += ' Ran before the change and did not run when the agent looked: ' + $detail.Replace('+', ', ') + '. Start them in this order before you release the change.' } }
     elseif ($name -ceq 'binding_adfs_mode_unclear') { if ($detail) { $text += ' Found: ' + $detail.Replace('+', ', ') + '.' } }
+    elseif ($name -like 'binding_exchange_*') { if ($detail) { $text += ' ' + $(if ($name -ceq 'binding_exchange_shell') { 'Command: ' } elseif ($name -ceq 'binding_exchange_untrusted') { 'Missing: ' } elseif ($name -ceq 'binding_exchange_named') { 'Connectors: ' } elseif ($name -ceq 'binding_exchange_unreadable') { 'Not read: ' } else { 'Service: ' }) + $detail + '.' } }
     elseif ($name -like 'binding_adfs_*') { if ($detail) { $text += ' Servers: ' + $detail.Replace('+', ', ') + '.' } }
     elseif ($name -ceq 'service_next_start') { if ($detail) { $text += ' Service: ' + $detail + '.' } }
     elseif ($name -ceq 'upgrade_dead_intent') { if ($detail) { $text += ' Operation: ' + $detail + '.' } }

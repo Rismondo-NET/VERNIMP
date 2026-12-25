@@ -161,6 +161,9 @@ func (a Acting) prepareNewRequest(ctx context.Context, tx *sql.Tx, req *store.Ce
 	if err := checkName(in.Name); err != nil {
 		return err
 	}
+	if err := a.s.checkIssuerNames(ctx, tx, profile, store.Certificate{Names: names}); err != nil {
+		return err
+	}
 	slices.Sort(dnsIDs)
 	req.Input = store.RequestInput{
 		CertificateID: "crt_" + strings.TrimPrefix(req.ID, "req_"), CertificateName: in.Name,
@@ -253,6 +256,13 @@ func (a Acting) prepareExistingRequest(ctx context.Context, tx *sql.Tx, req *sto
 		} else if leaked {
 			return invalid("%s", cause.KeyLeakedReason())
 		}
+		ca, err := store.GetCAProfile(ctx, tx, c.CAProfileID)
+		if err != nil {
+			return err
+		}
+		if err := a.s.checkIssuerNames(ctx, tx, ca, c); err != nil {
+			return err
+		}
 	}
 	req.Input = store.RequestInput{CertificateID: c.ID, CertificateName: c.Name, Names: c.Names, CAProfileID: c.CAProfileID, DNSProfileIDs: c.DNSProfileIDs, TemplateID: c.TemplateID, TemplateVersionID: c.TemplateVersionID, KeyPolicy: c.KeyPolicy}
 	if req.Kind == store.RequestRevoke {
@@ -323,7 +333,7 @@ func (a Acting) CertificateRequest(ctx context.Context, id string) (store.Certif
 	return req, err
 }
 
-func (a Acting) ReviewCertificateRequest(ctx context.Context, id string, approve bool, reason string, confirmed bool) (store.CertificateRequest, error) {
+func (a Acting) ReviewCertificateRequest(ctx context.Context, id string, approve bool, reason string, confirmed bool, policyVersion string) (store.CertificateRequest, error) {
 	if err := a.allow(authz.Requests); err != nil {
 		return store.CertificateRequest{}, err
 	}
@@ -382,7 +392,7 @@ func (a Acting) ReviewCertificateRequest(ctx context.Context, id string, approve
 		if req.State != store.RequestSubmitted {
 			return conflictf("this request already has a decision")
 		}
-		req.ReviewerID, req.ActingTeamID = reviewer.ID, team
+		req.ReviewerID, req.ActingTeamID, req.PolicyVersion = reviewer.ID, team, policyVersion
 		if approve {
 			if err := approval.CheckConfirmation(ctx, tx); err != nil {
 				return err

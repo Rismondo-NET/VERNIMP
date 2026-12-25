@@ -27,7 +27,7 @@ func (a Acting) PutIssuingCACertificate(ctx context.Context, id string, in issui
 		return IssuingCA{}, err
 	}
 	s := a.s
-	err := s.DB.Tx(ctx, func(tx *sql.Tx) error {
+	err := s.issuingCATx(ctx, id, func(tx *sql.Tx) error {
 		admit := func(target approval.CAActivation) error {
 			scope := issuingCAActivationScope(id)
 			scope.RequireSingleUse = true
@@ -44,7 +44,7 @@ func (a Acting) PutIssuingCACertificate(ctx context.Context, id string, in issui
 	switch {
 	case errors.Is(err, issuingca.ErrSignedCertificate):
 		return IssuingCA{}, invalid("%v", err)
-	case errors.Is(err, issuingca.ErrAlreadyActive), errors.Is(err, issuingca.ErrSubordinateOnly),
+	case errors.Is(err, issuingca.ErrAlreadyActive), errors.Is(err, issuingca.ErrSubordinateOnly), errors.Is(err, issuingca.ErrNoRequest),
 		errors.Is(err, issuingca.ErrPreviouslyActive), errors.Is(err, issuingca.ErrPublicationInUse):
 		return IssuingCA{}, conflictf("%v", err)
 	case err != nil:

@@ -2,6 +2,7 @@
 # The in-place upgrade and the agent version, on throwaway directories under TestDrive. No task,
 # no real installation directory and no certificate store is touched.
 BeforeAll {
+    Set-StrictMode -Version 3
     $base = Split-Path -Parent $PSScriptRoot
     . "$base/Windows.ps1"
     . "$base/Clock.ps1"

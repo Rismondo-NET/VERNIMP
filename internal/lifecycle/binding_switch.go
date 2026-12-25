@@ -69,7 +69,7 @@ func (a Acting) bindingSwitch(ctx context.Context, consumerID, bindingID, certif
 	if err := requireGlobalAdministrator(ctx, s.DB.SQL(), a.who.ID); err != nil {
 		return out, err
 	}
-	if err := s.allowEnrollmentPairing(ctx, certificateID); err != nil {
+	if err := allowPairing(ctx, s.DB.SQL(), certificateID); err != nil {
 		return out, err
 	}
 	place := adapters.Binding{Kind: b.Kind, Params: b.Params}
@@ -111,6 +111,9 @@ func (a Acting) bindingSwitch(ctx context.Context, consumerID, bindingID, certif
 		}
 		to, err := store.GetCertificate(ctx, tx, certificateID)
 		if err != nil {
+			return err
+		}
+		if err := allowPairing(ctx, tx, to.ID); err != nil {
 			return err
 		}
 		if to.Archived || to.Paused || current.Paused {
@@ -227,10 +230,8 @@ func (s *Service) checkSwitchVersion(ctx context.Context, q store.Querier, adapt
 		return conflictf("this certificate has been revoked, is on hold for ACME revocation, or its private key leaked")
 	}
 	if adapter.Manifest().Capabilities.ReceivesPrivateKey {
-		if _, err := store.CertificatePublicCSR(ctx, q, c.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+		if err := checkVersionKey(ctx, q, v, b.ConnectionProfileID); err != nil {
 			return err
-		} else if err == nil || v.KeySecretID == "" {
-			return invalid("the replacement key must be held by VERNIMP")
 		}
 	}
 	certs, err := pki.ParseCertificatesPEM([]byte(v.LeafPEM))

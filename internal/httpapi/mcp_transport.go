@@ -212,7 +212,8 @@ func (s *Server) serveMCP(w http.ResponseWriter, r *http.Request, limiter *ratel
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
-	mcp.Serve(w, r, s.Version, catalogue.tools, func(name string, args mcp.Arguments) (json.RawMessage, bool) {
+	shown := func(name string) bool { return identity.MayUse(name, catalogue.byName[name].needs) }
+	mcp.Serve(w, r, s.Version, catalogue.tools, shown, func(name string, args mcp.Arguments) (json.RawMessage, bool) {
 		tool := catalogue.byName[name]
 		return s.invokeMCP(r, catalogue.api[tool.routeFor(args)], identity, tool, args)
 	})
@@ -240,6 +241,19 @@ func (s *Server) invokeMCP(outer *http.Request, rt route, identity store.MCPIden
 	user, tokenID := identity.User, identity.TokenID
 	ctx := authn.WithMCPTeamGrants(outer.Context(), user.TeamGrants)
 	ctx = approval.WithMCPToken(context.WithValue(ctx, mcpCallerKey{}, user), tokenID, user.Role)
+	ctx = approval.WithMCPTool(ctx, tool.Name, tool.needs)
+	detail := map[string]any{"tool": tool.Name, "via": "mcp", "token_id": tokenID, "created_by": identity.CreatedBy}
+	event := audit.Event{Actor: user.ID, ObjectType: "mcp_token", ObjectID: tokenID, Detail: detail}
+	if !identity.MayUse(tool.Name, tool.needs) {
+		event.Action, event.Outcome = "mcp.tool_called", audit.OutcomeDenied
+		detail["status"], detail["code"] = http.StatusForbidden, "scope_required"
+		if err := s.Audit.Append(ctx, event); err != nil {
+			s.Log.Error("could not audit MCP tool outcome", "tool", tool.Name, "token_id", tokenID)
+		}
+		data, _ := json.Marshal(map[string]any{"code": "scope_required", "status": http.StatusForbidden, "scope": tool.needs,
+			"error": "This token has no permission for " + tool.Name + ". An administrator can allow it in the console under Settings, MCP."})
+		return data, true
+	}
 	// A fixed route template avoids routing on external input. The API handler
 	// receives its path value separately, just as from net/http's ServeMux.
 	r, err := http.NewRequestWithContext(ctx, rt.method, rt.path, http.NoBody)
@@ -253,8 +267,6 @@ func (s *Server) invokeMCP(outer *http.Request, rt route, identity store.MCPIden
 	if key := args.String("idempotencyKey"); key != "" {
 		r.Header.Set("Idempotency-Key", key)
 	}
-	detail := map[string]any{"tool": tool.Name, "via": "mcp", "token_id": tokenID, "created_by": identity.CreatedBy}
-	event := audit.Event{Actor: user.ID, ObjectType: "mcp_token", ObjectID: tokenID, Detail: detail}
 	reply := &mcpResponse{ResponseRecorder: httptest.NewRecorder()}
 	handler := rt.handle
 	rt.handle = func(c *call) (int, any, error) {

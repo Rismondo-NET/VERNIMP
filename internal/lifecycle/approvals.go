@@ -12,6 +12,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/deploy"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/issuingca"
+	"github.com/Rismondo-NET/VERNIMP/internal/monitor"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
@@ -41,6 +42,7 @@ type ApprovalQuestion struct {
 	CAFingerprint             string
 	TemplateAssignment        TemplateAssignment
 	SignedCA                  *issuingca.SignedCertificate
+	CAPolicy                  *CAPolicyInput // the change of what a CA may issue
 	// BindingKind and BindingParams are the place a pairing would create.
 	BindingKind   string
 	BindingParams map[string]string
@@ -52,6 +54,16 @@ type ApprovalQuestion struct {
 	// TrustRoot and WorkerHostIDs are the root certificate and the computers.
 	TrustRoot     string
 	WorkerHostIDs []string
+	// GrantDays is how long an enrollment grant is to last. Zero is the default.
+	GrantDays int
+}
+
+// grantScope adds how long the enrollment grant is to last.
+func (q ApprovalQuestion) grantScope(sc approval.Scope, err error) (approval.Scope, error) {
+	if err == nil {
+		sc.EnrollmentDays, err = approval.EnrollmentDays(q.GrantDays)
+	}
+	return sc, err
 }
 
 // ScopeOf builds the scope of an action from the objects it is about, reading
@@ -136,7 +148,11 @@ func (s *Service) actionScope(ctx context.Context, q ApprovalQuestion) (approval
 		return s.expiredKeyScope(ctx, s.DB.SQL(), q.CertificateID)
 	}
 	if q.Action == approval.ActionExportKey {
-		return s.Monitor.ExportScope(ctx, s.DB.SQL(), q.CertificateID, q.VersionID)
+		sc, err := s.Monitor.ExportScope(ctx, s.DB.SQL(), q.CertificateID, q.VersionID)
+		if errors.Is(err, monitor.ErrInvalid) {
+			err = invalid("%s", strings.TrimPrefix(err.Error(), monitor.ErrInvalid.Error()+": "))
+		}
+		return sc, err
 	}
 	var sc approval.Scope
 	if q.Action == approval.ActionTemplateAssign {
@@ -150,6 +166,15 @@ func (s *Service) actionScope(ctx context.Context, q ApprovalQuestion) (approval
 		sc, _, err := rootTrustScope(ctx, s.DB.SQL(), s.Clock.Now(), q.CAProfileID, q.Action, q.TrustRoot, q.WorkerHostIDs)
 		return sc, err
 	}
+	if q.Action == approval.ActionCARetire {
+		if q.MCPPreview || approval.IsMCP(ctx) {
+			return sc, invalid("retire a CA in the console")
+		}
+		return s.retirementPreview(ctx, s.DB.SQL(), q.CAProfileID)
+	}
+	if q.Action == approval.ActionCAPolicyChange {
+		return s.caPolicyPreview(ctx, q)
+	}
 	if q.Action == approval.ActionCATemplateLogon {
 		return templateLogonScope(ctx, s.DB.SQL(), q.CAProfileID)
 	}
@@ -160,13 +185,13 @@ func (s *Service) actionScope(ctx context.Context, q ApprovalQuestion) (approval
 		if q.MCPPreview || approval.IsMCP(ctx) {
 			return sc, invalid("renew enrollment grants from a console session")
 		}
-		return s.Enrollment.GrantRenewalScope(ctx, q.ACMEProfileID, q.ACMEAccountID)
+		return q.grantScope(s.Enrollment.GrantRenewalScope(ctx, q.ACMEProfileID, q.ACMEAccountID))
 	}
 	if q.Action == approval.ActionACMEActivate || q.Action == approval.ActionACMEEAB {
 		if s.Enrollment == nil {
 			return sc, store.ErrNotFound
 		}
-		return s.Enrollment.ProfileApprovalScope(ctx, s.DB.SQL(), q.Action, q.ACMEProfileID)
+		return q.grantScope(s.Enrollment.ProfileApprovalScope(ctx, s.DB.SQL(), q.Action, q.ACMEProfileID))
 	}
 	if q.Action == approval.ActionSCEPGrant {
 		if s.SCEP == nil {
@@ -175,7 +200,7 @@ func (s *Service) actionScope(ctx context.Context, q ApprovalQuestion) (approval
 		if q.MCPPreview || approval.IsMCP(ctx) {
 			return sc, invalid("approve a SCEP or EST enrollment grant from a console session")
 		}
-		return s.SCEP.GrantScope(ctx, s.DB.SQL(), q.SCEPProfileID)
+		return q.grantScope(s.SCEP.GrantScope(ctx, s.DB.SQL(), q.SCEPProfileID))
 	}
 	if q.Action == approval.ActionImportExisting {
 		c, err := store.GetCertificate(ctx, s.DB.SQL(), q.CertificateID)
@@ -220,21 +245,26 @@ func (s *Service) actionScope(ctx context.Context, q ApprovalQuestion) (approval
 		if err != nil {
 			return sc, err
 		}
+		// The preview refuses as the confirmation would, with the reason.
+		stored := h
+		if h, err = s.adoptionPlace(h, q.AdoptionEnvironment); err != nil {
+			return sc, err
+		}
 		if h.Unassigned {
-			// A network configured since the request decides the environment:
-			// the preview refuses as the confirmation would, with the reason.
-			if err := s.adoptionNetworkClaimed(h); err != nil {
-				return sc, err
-			}
 			if err := checkEnvironment(q.AdoptionEnvironment); err != nil {
 				return sc, invalid("choose the environment for the host requesting adoption from an unassigned network")
 			}
 			h.Environment = q.AdoptionEnvironment
-		} else if q.AdoptionEnvironment != "" {
+		} else if q.AdoptionEnvironment != "" && !stored.Unassigned {
 			return sc, invalid("only a host requesting adoption from an unassigned network takes an environment")
 		}
-		// The same scope the confirmation itself is admitted under.
-		return WorkerConfirmScope(h), nil
+		// The same scope the confirmation itself is admitted under. It stores
+		// the environment of the address first; the preview only says it.
+		sc = WorkerConfirmScope(h)
+		if !h.Unassigned && (stored.Unassigned || stored.Environment != h.Environment) {
+			sc.NetworkEnvironment = h.Environment
+		}
+		return sc, nil
 	case approval.ActionEnableWorkerDelivery:
 		h, err := workerchan.GetHost(ctx, db, q.WorkerHostID)
 		if err != nil {
@@ -257,7 +287,7 @@ func (s *Service) actionScope(ctx context.Context, q ApprovalQuestion) (approval
 			return sc, err
 		}
 		if q.Action == approval.ActionPair {
-			if err := s.allowEnrollmentPairing(ctx, c.ID); err != nil {
+			if err := allowPairing(ctx, db, c.ID); err != nil {
 				return sc, err
 			}
 		}
@@ -294,6 +324,9 @@ func (s *Service) actionScope(ctx context.Context, q ApprovalQuestion) (approval
 			sc.Bindings = nil
 			if a, aerr := s.Adapters.Get(cn.Adapter); aerr == nil {
 				sc.ForcePair = a.Manifest().Capabilities.ReceivesPrivateKey
+			}
+			if err == nil && sc.ForcePair {
+				err = checkKeyReaches(ctx, db, c.ID, cn.ConnectionProfileID)
 			}
 			if err == nil {
 				err = s.workerPairScope(ctx, &sc)

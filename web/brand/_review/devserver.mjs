@@ -12,13 +12,13 @@ import { patience } from './browser.mjs';
 const name = process.platform === 'win32' ? 'vernimp-devserver.exe' : 'vernimp-devserver';
 
 /** The one program that check.mjs or check-console.ps1 built for all tests. Nobody writes to it or removes it here. */
-const shared = () => process.env.VERNIMP_CHECK_SERVER || (process.env.VERNIMP_LOCAL_QA_FAST === '1' && process.env.VERNIMP_TEST_SERVER);
+const shared = () => process.env.VERNIMP_CHECK_SERVER || (process.env.VERNIMP_LOCAL_QA_FAST !== '0' && process.env.VERNIMP_TEST_SERVER);
 
 /** Builds the development server into `outDir` and returns the file. */
 export async function buildDevServer({ root, go, outDir }) {
   mkdirSync(outDir, { recursive: true });
   const exe = join(outDir, name);
-  const build = spawn(go, ['build', '-o', exe, './cmd/vernimp-devserver'], { cwd: root, stdio: 'inherit' });
+  const build = spawn(go, ['build', '-trimpath', '-o', exe, './cmd/vernimp-devserver'], { cwd: root, stdio: 'inherit' });
   const code = await new Promise((done) => build.on('exit', done));
   if (code !== 0) throw new Error('go build of the development server failed');
   return exe;

@@ -130,6 +130,8 @@ type Status struct {
 	LdapsSetup string `json:"ldaps_setup,omitempty"`
 	// ClockOffset as in Reply, from the last answer of the server.
 	ClockOffset int64 `json:"clock_offset,omitempty"`
+	// StopExit is the exit code of a stopped service. Only the tray sets it.
+	StopExit uint32 `json:"-"`
 }
 
 // ClockOff is ClockOffset as a duration.
@@ -271,7 +273,7 @@ func (l *Loop) command(req Request, budget time.Duration) (Reply, error) {
 		}
 		return answer, nil
 	default:
-		return Reply{}, errors.New("agent operation state requires recovery")
+		return Reply{}, workerStop(answer.Failure)
 	}
 }
 

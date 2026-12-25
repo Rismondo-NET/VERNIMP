@@ -76,9 +76,10 @@ var notShipped = []string{"internal/testutil", "internal/devserver"}
 // handler until it has been put behind Acting.
 var handlerReads = map[string][]string{
 	"As": nil, "DB": nil, "Clock": nil, "ConnectionPins": nil, "WhatApproval": nil, "ScopeOf": nil, "PlanDNS": nil, "DNSCheck": nil,
-	"RollbackAvailable": nil, "DeploymentRollbackAvailable": nil, "Policy": nil, "ConnectionPreparedCertificate": nil, "UpdateView": nil, "HeldExpiryWarnings": nil, "UnmanagedHostCertificate": nil, "CertificateWarnings": nil, "WarningOptions": nil, "HostCertificateStates": nil, "CheckUpdateAllowed": nil, "UpdatePending": nil, "UpdateDrained": nil, "CheckUpdateRequest": nil,
+	"RollbackAvailable": nil, "DeploymentRollbackAvailable": nil, "Policy": nil, "ConnectionPreparedCertificate": nil, "UpdateView": nil, "HeldExpiryWarnings": nil, "UnmanagedHostCertificate": nil, "CertificateWarnings": nil, "WarningOptions": nil, "HostCertificateStates": nil, "SelfRenewingServices": nil, "QuietComputers": nil, "CheckUpdateAllowed": nil, "UpdatePending": nil, "UpdateDrained": nil, "CheckUpdateRequest": nil,
 	"DNSDraft": nil, "PreviewStanding": nil, "RenewalPlan": nil, "RenewalApprovals": nil, "RenewalPlanForReport": nil, "RenewalPlansForReport": nil, "CustomerReportSource": nil, "CustomerReport": nil, "ReportFiles": nil,
 	"IssueRecovery": nil, "CurrentIssueJob": nil, "RenewalHold": nil, "ClosableOrders": nil, "RedeliveryStatus": nil, "RedeliveryStatusFrom": nil, "RedeliveryFacts": nil, "HeldDeliveries": nil, "DeliveryApproved": nil, "RenewalApproved": nil, "FirstDeliveryStep": nil,
+	"CheckOrderNames":     nil, // Compares names with the stored rules of the CA.
 	"RepairNeedsApproval": nil, // Asks WhatApproval for one job.
 	"BlackoutEffects":     nil, // What waits for a period, calculated from stored facts.
 	"DraftBlackout":       nil, // Checks a period without saving it.
@@ -94,7 +95,7 @@ var handlerReads = map[string][]string{
 	"Adapters":     {"Get", "Manifests"}, "DNS": {"Definitions"}, "Engine": {"Job", "Jobs", "JobsAt", "Steps"},
 	// Refused writes the audit row of a request an approval was missing for; it
 	// changes no object.
-	"Approvals": {"List", "Get", "Refused", "CheckCreate", "CheckStandingConfirmation", "StandingFor", "PlanReissue", "DeliveryAfterReissue"},
+	"Approvals": {"List", "Get", "Refused", "CheckCreate", "CheckStandingConfirmation", "StandingFor", "PlanReissue", "DeliveryAfterReissue", "PolicyVersion"},
 	// EnrollmentBlock answers why an agent cannot take a certificate request,
 	// RootCA gives the public part of the agents' root, and Trouble says what
 	// stands between a host and its work. Releases is the catalog of the agents

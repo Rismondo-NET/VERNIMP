@@ -106,6 +106,8 @@ const request = async (path, body, method = 'POST') => {
   assert.ok(status < 300, `${path} returned ${status}: ${js(result)}`);
   return result;
 };
+/** The new version is there before its order has ended. Until then the page shows the order and not the next step. */
+const renewed = (version) => until('version ' + version, () => get('certificates/' + at.certificate), (c) => c.currentVersion === version && c.next.kind !== 'running');
 const until = (what, read, ok, timeout = 30000) => { let last; return poll(async () => `${what}: ${js(last)?.slice(0, 1500)}`, async () => { last = await read(); return ok(last) && last; }, timeout); };
 const says = (selector, pattern, timeout = 15000, p = page) => p.wait(`(() => { const e = document.querySelector(${js(selector)}); return !!e && ${pattern}.test(e.innerText.replace(/\\s+/g, ' ')); })()`, `${selector} to say ${pattern}`, timeout);
 const wait = (selector, timeout = 12000) => page.wait(`document.querySelector(${js(selector)})?.getClientRects().length`, selector, timeout);
@@ -253,7 +255,7 @@ test('in the period the renewed certificate waits, and every page says until whe
   await change(at.period, { starts: local(Date.now() - HOUR), ends: local(Date.now() + 5 * DAY) });
   await dev.control('POST', '/fixture/orders-aged?certificate=' + at.certificate);
   await request(`certificates/${at.certificate}/force-renew`);
-  await until('version 2', () => get('certificates/' + at.certificate), (c) => c.currentVersion === 2);
+  await renewed(2);
   await go('#certificates/' + at.certificate, /^fw/);
   await says('#main', /Version 2 is ready and waits\. Blackout period “Year end”\. Nothing new is delivered until/);
   await shot('07-certificate-waits');
@@ -269,7 +271,7 @@ test('in the period the renewed certificate waits, and every page says until whe
 
 test('Deliver now is the ordinary delivery, once, and the next version waits again', async () => {
   await go('#certificates/' + at.certificate, /^fw/);
-  await page.wait(`[...document.querySelectorAll('#main button')].some((b) => b.textContent.trim() === 'Deliver now…')`, 'the button');
+  await page.wait(`[...document.querySelectorAll('#main button')].some((b) => b.getClientRects().length && b.textContent.trim() === 'Deliver now…')`, 'the button');
   await press('Deliver now…');
   await says('#modal', /Deliver to Example firewall now.*Blackout period “Year end”.*This one delivery goes out anyway\. Later ones wait again\./);
   await page.wait(`[...document.querySelectorAll('#modal button')].some((b) => b.textContent.trim() === 'Deliver now' && !b.disabled)`, 'the confirmation');
@@ -295,7 +297,7 @@ test('Deliver now is the ordinary delivery, once, and the next version waits aga
   assert.match(started, /To deliver earlier, end the blackout period\./);
   await dev.control('POST', '/fixture/orders-aged?certificate=' + at.certificate);
   await request(`certificates/${at.certificate}/force-renew`);
-  await until('version 3', () => get('certificates/' + at.certificate), (c) => c.currentVersion === 3);
+  await renewed(3);
   await go('#systems/' + at.connection, /^Example firewall/);
   await says('#main', /Version 3 is ready and waits/);
 });

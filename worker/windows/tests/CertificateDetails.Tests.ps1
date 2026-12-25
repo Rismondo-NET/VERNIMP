@@ -2,6 +2,7 @@
 # Display names for an explicit inspection (feature certificate-details). Synthetic
 # certificates only, generated in memory at test time: no store, no key file, no network.
 BeforeAll {
+    Set-StrictMode -Version 3
     $base = Split-Path -Parent $PSScriptRoot
     . "$base/Clock.ps1"
     . "$base/Wire.ps1"
@@ -30,7 +31,7 @@ BeforeAll {
         $context = New-WorkerContext $TestDrive $null $null (New-WorkerClock)
         if ($Details) { $context.CertificateDetails = $true }
         if ($Labels) { $context.CertificateLabels = $true }
-        $inventory = Invoke-WorkerOperation $context @{ operation = $Operation } 120 @{ Imported = @{} } @{}
+        $inventory = Invoke-WorkerOperation $context @{ id = 'op_x'; lease = 'lease_x'; operation = $Operation } 120 @{ Imported = @{} } @{}
         # Through the wire encoding and back, as the server would read the report.
         $body = ConvertTo-Json -InputObject @{ result = $inventory } -Compress -Depth 12
         return (ConvertFrom-WorkerJson ($script:WorkerUtf8.GetBytes($body))).result
@@ -103,7 +104,6 @@ Describe 'Certificate details for an explicit inspection' {
         $d.name | Should -BeExactly $script:hostName
         $d.Contains('dns_names') | Should -BeFalse
         $d.Contains('more_dns_names') | Should -BeFalse
-        Set-StrictMode -Version 3
         (Get-WorkerCertificateDetails ([pscustomobject]@{})).Count | Should -Be 0
     }
     It 'refuses names the server would refuse, using the same character class and bounds' {
@@ -186,7 +186,7 @@ Describe 'Inventory with certificate details' {
     }
     It 'stops adding details at the budget and stays below the report limit' {
         $many = @(foreach ($n in 1..300) {
-            $leaf = [pscustomobject]@{ RawData = [BitConverter]::GetBytes([int64]$n); HasPrivateKey = $true; NotAfter = [datetime]::new(2040, 1, 1, 0, 0, 0, [DateTimeKind]::Utc) }
+            $leaf = [pscustomobject]@{ RawData = [BitConverter]::GetBytes([int64]$n); HasPrivateKey = $true; Archived = $false; NotAfter = [datetime]::new(2040, 1, 1, 0, 0, 0, [DateTimeKind]::Utc) }
             $leaf | Add-Member ScriptMethod Dispose {}
             $leaf
         })
@@ -199,7 +199,7 @@ Describe 'Inventory with certificate details' {
         $context.CertificateDetails = $true
         $context.BindingDiscovery = $true
         Mock Read-WorkerBindingDiscovery { @{ coverage = @{ personal_store = 'read' }; uses = @() } }
-        $inventory = Invoke-WorkerOperation $context @{ operation = @{ kind = 'inventory' } } 120 @{ Imported = @{} } @{}
+        $inventory = Invoke-WorkerOperation $context @{ id = 'op_x'; lease = 'lease_x'; operation = @{ kind = 'inventory' } } 120 @{ Imported = @{} } @{}
         $inventory.certificates.Count | Should -Be 256
         $with = @($inventory.certificates | Where-Object { $_.Contains('details') })
         $with.Count | Should -BeGreaterThan 0
@@ -218,7 +218,7 @@ Describe 'Inventory with certificate details' {
         $context.CertificateDetails = $true
         Mock Get-WorkerCertificateDetails { throw 'must not be called' }
         $deadline = (& $clock.Elapsed) + 14
-        $inventory = Invoke-WorkerOperation $context @{ operation = @{ kind = 'inventory' } } $deadline @{ Imported = @{} } @{}
+        $inventory = Invoke-WorkerOperation $context @{ id = 'op_x'; lease = 'lease_x'; operation = @{ kind = 'inventory' } } $deadline @{ Imported = @{} } @{}
         @($inventory.certificates).Count | Should -Be 2
         foreach ($c in $inventory.certificates) { $c.Contains('details') | Should -BeFalse }
         Should -Invoke Get-WorkerCertificateDetails -Times 0 -Exactly
@@ -229,7 +229,7 @@ Describe 'Negotiation per lease' {
     It 'follows the current poll and drops the feature when the next poll does not offer it' {
         $ctx = New-WorkerContext $TestDrive $null $null (New-WorkerClock)
         $ctx.Client = @{ NotAfter = (& $ctx.Clock.Utc).AddDays(30) }
-        $ctx.CertificateDetails | Should -BeNullOrEmpty
+        $ctx['CertificateDetails'] | Should -BeNullOrEmpty
         $script:offer = @{ Status = 204; RetryAfter = 0; CertificateDetails = $true }
         Mock Invoke-WorkerRequest { $script:offer }
         $null = Invoke-WorkerCycle $ctx @{} @{}

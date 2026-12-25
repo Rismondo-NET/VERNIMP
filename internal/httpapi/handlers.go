@@ -368,7 +368,9 @@ type caProfileView struct {
 
 	// HasHistory says that records refer to the profile: it can be retired but
 	// not deleted.
-	HasHistory       bool             `json:"hasHistory,omitempty"`
+	HasHistory bool `json:"hasHistory,omitempty"`
+	// Draft says what of a VERNIMP CA was never active: ca or renewal.
+	Draft            string           `json:"draft,omitempty"`
 	PrivateDirectory bool             `json:"privateDirectory,omitempty"`
 	ADCS             *adcsProfileView `json:"adcs,omitempty"`
 	IssuerRootsPEM   string           `json:"issuerRootsPem,omitempty"`
@@ -490,10 +492,21 @@ func (s *Server) listCAProfiles(c *call) (int, any, error) {
 	if err != nil {
 		return failed(err)
 	}
+	drafts, err := store.IssuingCADraftKinds(c.r.Context(), s.db())
+	if err != nil {
+		return failed(err)
+	}
 	out, retired := []caProfileView{}, []retiredProfileView{}
 	for _, p := range all {
 		if !p.Retired.IsZero() {
 			retired = append(retired, retiredProfileView{ID: p.ID, Name: p.Name, Environment: p.Environment, Type: p.Source, Scope: list(present(p.DirectoryURL)), RetiredAt: stamp(p.Retired)})
+			if p.Source == store.CASourceVernimp {
+				end, err := store.GetIssuingCAEnd(c.r.Context(), s.db(), p.ID, s.Service.Clock.Now())
+				if err != nil {
+					return failed(err)
+				}
+				retired[len(retired)-1].ValidUntil = stamp(end.PublishedUntil)
+			}
 			continue
 		}
 		offset, err := s.clockOffset(c.r.Context(), p.ID)
@@ -503,7 +516,7 @@ func (s *Server) listCAProfiles(c *call) (int, any, error) {
 		out = append(out, caProfileView{ID: p.ID, Source: p.Source, Name: p.Name, DirectoryURL: p.DirectoryURL, Environment: p.Environment, ContactEmail: p.ContactEmail,
 			AllowLoopback: p.AllowLoopback, Status: p.Status, StatusDetail: p.StatusDetail, AbandonedOrders: p.AbandonedOrders, ClockOffset: offset,
 			CatalogueID: p.CatalogueID, PrivateDirectory: p.PrivateDirectory, EABConfigured: p.EABSecretID != "", EABRejected: acme.EABRejected(p),
-			AccountRegistered: p.AccountURL != "", HasHistory: past[p.ID]})
+			AccountRegistered: p.AccountURL != "", HasHistory: past[p.ID], Draft: drafts[p.ID]})
 		if authz.Allow(authz.Role(c.user.Role), authz.Manage) {
 			out[len(out)-1].EABKid = p.EABKid
 			if p.Source == store.CASourceACME {
@@ -1417,6 +1430,10 @@ func (s *Server) getCertificate(c *call) (int, any, error) {
 	if c.user.Role == string(authz.Scoped) {
 		renewalReason = "Renewal requires Manage access to the certificate and its delivery targets."
 		issueReason = "Issuance requires Manage access to the certificate and its delivery targets, and no valid version."
+		if _, made := sn.facts.keyComputers[cert.ID]; made {
+			renewalReason = "Renewal requires Manage access to the certificate and its delivery targets, and the team needs the computer that makes the private key."
+			issueReason = "Issuance requires Manage access to the certificate and its delivery targets, the computer that makes the private key, and no valid version."
+		}
 	}
 	out.Actions = map[string]allowedView{
 		"forceRenew": allowed(renewalPermission == nil, renewalReason),
@@ -1435,13 +1452,16 @@ func (s *Server) getCertificate(c *call) (int, any, error) {
 		for action := range out.Actions {
 			out.Actions[action] = allowed(false, "Renew this certificate through its ACME, SCEP or EST client or by submitting a new CSR.")
 		}
-	} else if out.RequesterKey, err = store.HasCertificatePublicCSR(ctx, s.db(), cert.ID); err != nil {
+	} else if custody, err := store.CertificateKeyCustody(ctx, s.db(), cert.ID); err != nil {
 		return failed(err)
 	} else if held, err := store.LeakedRequest(ctx, s.db(), cert.ID); err != nil {
 		return failed(err)
-	} else if held {
+	} else {
+		out.RequesterKey = custody.Elsewhere
 		for action := range out.Actions {
-			out.Actions[action] = allowed(false, cause.KeyLeakedReason())
+			if held {
+				out.Actions[action] = allowed(false, cause.KeyLeakedReason())
+			}
 		}
 	}
 	// What is on its way comes first. That holds a new order, not the retry of the last one.
@@ -1466,6 +1486,7 @@ func (s *Server) createCertificate(c *call) (int, any, error) {
 		DNSProfileIDs         []string     `json:"dnsProfileIds"`
 		ACMEPreauthorizedOnly bool         `json:"acmePreauthorizedOnly"`
 		KeyPolicy             string       `json:"keyPolicy"`
+		KeyConnectionID       string       `json:"keyConnectionId"`
 		RenewBeforeDays       int          `json:"renewBeforeDays"`
 		Environment           string       `json:"environment"`
 		OwnerTeamID           string       `json:"ownerTeamId"`
@@ -1498,8 +1519,8 @@ func (s *Server) createCertificate(c *call) (int, any, error) {
 	cert, err := s.as(c).CreateCertificate(c.r.Context(), lifecycle.CertificateInput{RequestID: in.RequestID, RequestConsumerID: in.RequestConsumerID, Name: in.Name, Names: in.Names,
 		TemplateID: in.TemplateID, TemplateVersionID: in.TemplateVersionID, Identity: identity,
 		CAProfileID: in.CAProfileID, DNSProfileIDs: in.DNSProfileIDs, KeyPolicy: in.KeyPolicy, RenewBeforeDays: in.RenewBeforeDays,
-		ACMEPreauthorizedOnly: in.ACMEPreauthorizedOnly,
-		Environment:           in.Environment, OwnerTeamID: in.OwnerTeamID})
+		ACMEPreauthorizedOnly: in.ACMEPreauthorizedOnly, KeyConnectionID: in.KeyConnectionID,
+		Environment: in.Environment, OwnerTeamID: in.OwnerTeamID})
 	if err != nil {
 		return failed(err)
 	}
@@ -1843,7 +1864,7 @@ func (s *Server) describeConsumer(c *call, sn *snapshot, consumer store.Consumer
 			}
 			bv.NotOnNewDevice = slices.Contains(missing, b.ID)
 		}
-		kind, known := adapter.Manifest().BindingKind(b.Kind)
+		kind, known := adapter.Manifest().KindAt(b.Kind, b.Params)
 		if known {
 			bv.Label = kind.Description
 		}

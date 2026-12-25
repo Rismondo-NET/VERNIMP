@@ -103,7 +103,7 @@ func (a *Authority) issue(ctx context.Context, job engine.Job) error {
 	}
 	var key crypto.Signer
 	var publicKey crypto.PublicKey
-	der, err := store.CertificatePublicCSR(ctx, q, cert.ID)
+	der, err := store.CertificateRequestForOrder(ctx, q, cert.ID, job.ID)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		key, err = a.generateSigner(keyPolicy)
@@ -114,9 +114,9 @@ func (a *Authority) issue(ctx context.Context, job engine.Job) error {
 	case err != nil:
 		return err
 	default:
-		var policy pki.KeyPolicy
-		publicKey, policy, err = pki.CSRPublicKey(der)
-		if err != nil || policy != keyPolicy {
+		// The names were checked with the request. Only its key is used here.
+		publicKey, err = pki.RequestedKey(der)
+		if err != nil || pki.KeyPolicyOf(publicKey) != keyPolicy {
 			return remote.Errorf(remote.Terminal, "the CSR public key does not match the certificate key policy")
 		}
 	}
@@ -137,7 +137,16 @@ func (a *Authority) issue(ctx context.Context, job engine.Job) error {
 		if err := a.checkProfile(ctx, tx, c.CAProfileID); err != nil {
 			return err
 		}
-		if _, err := a.Approvals.Check(ctx, tx, job, issueScope(c)); err != nil {
+		approvalID, err := a.Approvals.Check(ctx, tx, job, issueScope(c))
+		if err != nil {
+			return err
+		}
+		// Check has decided whether this job needs an approval at all.
+		approved, err := approvedPolicy(ctx, tx, c.CAProfileID, approvalID, false)
+		if errors.Is(err, errNotApproved) {
+			return refuseApproval(nil, err)
+		}
+		if err != nil {
 			return err
 		}
 		g, err := store.ActiveIssuingCAGeneration(ctx, tx, c.CAProfileID)
@@ -154,99 +163,48 @@ func (a *Authority) issue(ctx context.Context, job engine.Job) error {
 		if err != nil {
 			return err
 		}
-		return a.signLeaf(ctx, tx, job, c, g, p, publicKey, key, nil)
+		return a.signLeaf(ctx, tx, job, c, g, p, approved, publicKey, key, nil)
 	})
 }
 
-func (a *Authority) signLeaf(ctx context.Context, tx *sql.Tx, job engine.Job, c store.Certificate, g store.IssuingCAGeneration, p Policy, public crypto.PublicKey, key crypto.Signer, csr *CSRLeaf) error {
+func (a *Authority) signLeaf(ctx context.Context, tx *sql.Tx, job engine.Job, c store.Certificate, g store.IssuingCAGeneration, p Policy, approved *Policy, public crypto.PublicKey, key crypto.Signer, csr *CSRLeaf) error {
 	if key == nil && c.TemplateID != "" {
-		return fmt.Errorf("%w: a named certificate template requires managed issuance", ErrCSRPolicy)
-	}
-	policy, err := store.CheckCertificateTemplate(ctx, tx, c)
-	if err != nil {
-		var refusal *templates.Refusal
-		if errors.As(err, &refusal) {
-			return remote.New(remote.Terminal, "certificate template refused issuance", err)
+		custody, err := store.CertificateKeyCustody(ctx, tx, c.ID)
+		if err != nil {
+			return err
 		}
-		return err
-	}
-	fields, err := leafIdentity(c, csr)
-	if err != nil {
-		return remote.New(remote.Terminal, "invalid certificate identity", err)
+		if custody.ConnectionID == "" {
+			return fmt.Errorf("%w: a named certificate template requires managed issuance", ErrCSRPolicy)
+		}
 	}
 	chain, err := leafChain(g)
 	if err != nil {
 		return err
 	}
-	issuer := chain[0]
+	issuer, now := chain[0], a.now()
+	order, err := OrderOf(ctx, tx, c, csr)
+	if err != nil {
+		return err
+	}
 	if csr != nil {
 		public = csr.Request.PublicKey
 	}
-	if err := allowedLeafNames(p, chain, fields.DNSNames, fields.IPAddresses); err != nil {
-		return remote.New(remote.Terminal, "issuing CA refused certificate names", err)
+	_, order.rsa = public.(*rsa.PublicKey)
+	template, err := p.decide(approved, chain, now, order)
+	if errors.Is(err, errChainEnded) {
+		return a.expiryStop(ctx, tx, g, chainExpiry(chain), "the chain has no remaining validity")
 	}
-	now := a.Clock.Now().UTC().Truncate(time.Second)
-	notBefore := now.Add(-5 * time.Minute)
-	days := p.LeafValidityDays
-	if policy.ValidityDays > 0 {
-		days = min(days, policy.ValidityDays)
+	if err != nil {
+		return err
 	}
-	validity := time.Duration(days) * day
-	chainEnd := chainExpiry(chain)
-	notAfter := now.Add(validity)
-	if c.TemplateID != "" {
-		// Count backdating against the configured validity of a named template.
-		notAfter = notBefore.Add(validity)
-	}
-	if chainEnd.Before(notAfter) {
-		notAfter = chainEnd
-	}
-	if !now.Before(chainEnd) {
-		return a.expiryStop(ctx, tx, g, chainEnd, "the chain has no remaining validity")
-	}
-	if action := job.Params["action"]; csr == nil && action != approval.ActionForceRenew {
-		if err := a.checkReplacementValidity(ctx, tx, action, c, fields, g, notAfter, chainEnd, validity, now); err != nil {
-			return err
-		}
-	}
-	if csr != nil {
-		var start time.Time
-		start, notAfter, err = csr.window(now, chainEnd, p.LeafValidityDays)
+	if csr == nil {
+		chainEnd := chainExpiry(chain)
+		_, why, err := replacementWait(ctx, tx, job.Params["action"], c, order.fields, template, chainEnd, now)
 		if err != nil {
 			return err
 		}
-		// Otherwise it stays backdated like every other certificate, because the
-		// clock of a device is often a little slow. That counts against the
-		// validity: some clients refuse a certificate that is longer by a second.
-		length := time.Duration(csr.ValidityDays) * day
-		if csr.NotBefore != nil {
-			notBefore = start
-		} else if csr.NotAfter != nil {
-			// The requested end stays, so the start moves instead.
-			if earliest := notAfter.Add(-length); notBefore.Before(earliest) {
-				notBefore = earliest
-			}
-		} else if end := notBefore.Add(length); end.Before(notAfter) {
-			notAfter = end
-		}
-	}
-	for _, parent := range chain {
-		if now.Before(parent.NotBefore) || !now.Before(parent.NotAfter) {
-			return remote.Errorf(remote.Terminal, "the issuing CA chain is outside its validity period")
-		}
-		if parent.NotBefore.After(notBefore) {
-			notBefore = parent.NotBefore
-		}
-	}
-	var usages x509.KeyUsage
-	for _, u := range p.KeyUsages {
-		switch u {
-		case "digital_signature":
-			usages |= x509.KeyUsageDigitalSignature
-		case "key_encipherment":
-			if _, rsaLeaf := public.(*rsa.PublicKey); rsaLeaf {
-				usages |= x509.KeyUsageKeyEncipherment
-			}
+		if why != "" {
+			return a.expiryStop(ctx, tx, g, chainEnd, why)
 		}
 	}
 	caKey, err := a.signer(ctx, tx, g, issuer)
@@ -261,20 +219,9 @@ func (a *Authority) signLeaf(ctx context.Context, tx *sql.Tx, job engine.Job, c 
 	if err != nil {
 		return err
 	}
-	template := &x509.Certificate{SerialNumber: serial, Subject: fields.Subject,
-		DNSNames: fields.DNSNames, IPAddresses: fields.IPAddresses, NotBefore: notBefore, NotAfter: notAfter, SubjectKeyId: ski, BasicConstraintsValid: true, KeyUsage: usages, ExtKeyUsage: p.extendedKeyUsages(),
-		CRLDistributionPoints: []string{g.CRLURL}, IssuingCertificateURL: []string{g.IssuerURL}}
-	if c.TemplateID != "" {
-		if err := applyTemplateUsageBounds(template, p, chain, policy); err != nil {
-			return remote.New(remote.Terminal, "certificate template exceeds CA policy", err)
-		}
-	}
-	if csr != nil && csr.Enrolled != nil {
-		if err := csr.Enrolled.apply(template, p, chain); err != nil {
-			return err
-		}
-	}
-	der, err := x509.CreateCertificate(rand.Reader, template, issuer, public, caKey)
+	template.SerialNumber, template.SubjectKeyId = serial, ski
+	template.CRLDistributionPoints, template.IssuingCertificateURL = []string{g.CRLURL}, []string{g.IssuerURL}
+	der, err := x509.CreateCertificate(rand.Reader, template.Certificate, issuer, public, caKey)
 	if err != nil {
 		return err
 	}
@@ -286,6 +233,9 @@ func (a *Authority) signLeaf(ctx context.Context, tx *sql.Tx, job engine.Job, c 
 		if err := checkChainConstraints(leaf, chain, now); err != nil {
 			return err
 		}
+	}
+	if err := template.limit.checkFinished(leaf, chain, now); err != nil {
+		return remote.New(remote.Terminal, "the issuing CA discarded the certificate", err)
 	}
 	secretID := ""
 	if key != nil {
@@ -348,35 +298,43 @@ func leafIdentity(c store.Certificate, csr *CSRLeaf) (x509.CertificateRequest, e
 	return fields, nil
 }
 
-func (a *Authority) checkReplacementValidity(ctx context.Context, tx *sql.Tx, action string, c store.Certificate, identity x509.CertificateRequest, g store.IssuingCAGeneration, notAfter, chainEnd time.Time, validity time.Duration, now time.Time) error {
-	short := chainEnd.Sub(now) < renewalwindow.Headroom(validity, c.RenewBeforeDays)
-	current, err := store.LatestVersion(ctx, tx, c.ID)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return err
+// replacementWait says why a managed certificate would wait for its CA instead
+// of being signed at now. Force renewal is exempt. It has no side effects, so
+// signing and the policy review both use it.
+func replacementWait(ctx context.Context, q store.Querier, action string, c store.Certificate, identity x509.CertificateRequest, next Leaf, chainEnd, now time.Time) (ReplacementWait, string, error) {
+	if action == approval.ActionForceRenew {
+		return WaitNone, "", nil
 	}
-	sameEnd := err == nil && action == approval.ActionRenew && !notAfter.After(current.NotAfter)
+	short := chainEnd.Sub(now) < renewalwindow.Headroom(next.validity, c.RenewBeforeDays)
+	current, err := store.LatestVersion(ctx, q, c.ID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return WaitNone, "", err
+	}
+	// Only a new CA certificate helps if the chain sets the end. A shorter
+	// validity does not: that certificate is issued, and the next one follows it.
+	sameEnd := err == nil && action == approval.ActionRenew && next.NotAfter.Equal(chainEnd) && !next.NotAfter.After(current.NotAfter)
 	if !short && !sameEnd {
-		return nil
+		return WaitNone, "", nil
 	}
 	if err == nil {
-		revoked, err := store.IsVersionRevoked(ctx, tx, current.ID)
+		revoked, err := store.IsVersionRevoked(ctx, q, current.ID)
 		if err != nil || revoked {
-			return err
+			return WaitNone, "", err
 		}
 		leaf, err := pki.ParseCertificatesPEM([]byte(current.LeafPEM))
 		if err != nil {
-			return err
+			return WaitNone, "", err
 		}
 		if !slices.Equal(leaf[0].DNSNames, identity.DNSNames) ||
 			!slices.EqualFunc(leaf[0].IPAddresses, identity.IPAddresses, net.IP.Equal) ||
 			!matchesLeafKeyPolicy(leaf[0].PublicKey, pki.KeyPolicy(c.KeyPolicy)) {
-			return nil
+			return WaitNone, "", nil
 		}
 	}
 	if short {
-		return a.expiryStop(ctx, tx, g, chainEnd, "the chain has too little remaining validity for the certificate's renewal window")
+		return WaitShort, "the chain has too little remaining validity for the certificate's renewal window", nil
 	}
-	return a.expiryStop(ctx, tx, g, chainEnd, "a new certificate would not extend the current certificate's validity")
+	return WaitSameEnd, "a new certificate would not extend the current certificate's validity", nil
 }
 
 func matchesLeafKeyPolicy(publicKey crypto.PublicKey, policy pki.KeyPolicy) bool {

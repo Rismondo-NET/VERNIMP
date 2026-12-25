@@ -213,6 +213,10 @@ func (s *Service) observeAlert(ctx context.Context, tx *sql.Tx, a audit.Event, a
 		m.Subject = "Resolved: " + m.Object.Name
 		m.Cause = &MessageCause{Code: m.Cause.Code, Severity: "info", Summary: "The alert is no longer open. It reported: " + m.Cause.Summary, Evidence: m.Cause.Evidence}
 		m.NextAction = "No action is required unless the condition returns."
+		if stringField(a.Detail, "reason") == audit.NotWatched {
+			m.Cause.Summary = "VERNIMP does not warn about this any more. It reported: " + strings.TrimPrefix(m.Cause.Summary, "The alert is no longer open. It reported: ")
+			m.NextAction = "VERNIMP does not know whether the certificate was renewed. No action is required if somebody else takes care of it."
+		}
 	} else if !firstLive && a.Action == "alert.updated" && m.Cause.Code == beforeCode && m.Cause.Severity == beforeSeverity {
 		// Preserve current safe evidence for a later resolution or summary without
 		// treating a change in the detail alone as a new notification.
@@ -501,7 +505,7 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 	rolledBack := false
 	var services, host string
 	switch code {
-	case cause.ManualCSRReady, "chain_problem", "name_mismatch", "expiring", cause.UnmanagedExpiring, cause.FoundExpiring, "live_stale", "live_expiring", "delivery_window_expiry", "delivery_window_invalid", "renewal_not_extended", cause.ApprovalMissing, ApprovalDue, cause.HostIdentityExpiring, cause.HostIdentityCopied, cause.HostIdentityReturned, cause.NameUnreachable:
+	case cause.ManualCSRReady, "chain_problem", "name_mismatch", "expiring", cause.UnmanagedExpiring, cause.RenewalUnseen, cause.FoundExpiring, "live_stale", "live_expiring", "delivery_window_expiry", "delivery_window_invalid", "renewal_not_extended", cause.ApprovalMissing, ApprovalDue, cause.HostIdentityExpiring, cause.HostIdentityCopied, cause.HostIdentityReturned, cause.NameUnreachable:
 		sev = "warning"
 	case cause.SetupWaits:
 		sev = "warning"

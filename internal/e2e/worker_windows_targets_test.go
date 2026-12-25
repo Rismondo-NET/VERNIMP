@@ -4,8 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -91,6 +95,62 @@ func TestWindowsWorkerTargetsIISModeNeedsPayload(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Every Exchange server has *:443 and 127.0.0.1:443. An address that only the
+// computer itself reaches is read back, never verified by what another address
+// serves, and it does not keep the delivery from ending.
+func TestWindowsWorkerTargetsLoopbackIsReadBack(t *testing.T) {
+	w := workerSetup(t, false)
+	local := adapters.Binding{Kind: "iis", Params: map[string]string{"site": "Default Web Site", "ip": "127.0.0.1", "port": "4443", "hostname": ""}}
+	bindings, err := store.ListBindings(w.ctx, w.app.DB.SQL(), w.consumer, w.certID)
+	backupOK(t, err)
+	body := map[string]any{"certificateId": w.certID, "kind": local.Kind, "params": local.Params, "endpoints": bindings[0].Endpoints}
+	w.expectCause(w.admin().must(400, "POST", "/api/v1/consumers/"+w.consumer+"/bindings", body)["cause"], "binding_read_back_only", "warning")
+	delete(body, "endpoints")
+	w.pairService(w.consumer, local, body)
+	w.worker.Seed(local, discoveryCertificate(t, w.clk.Now()))
+	w.issue()
+	w.run(func() bool { return w.dep().State == engine.JobSucceeded })
+	states := map[string]string{}
+	places, err := store.ListDeploymentBindings(w.ctx, w.app.DB.SQL(), w.dep().ID)
+	backupOK(t, err)
+	for _, p := range places {
+		states[p.Params["ip"]] = p.State
+	}
+	if states["127.0.0.1"] != store.BindBound || states[bindings[0].Params["ip"]] != store.BindVerified {
+		t.Fatalf("places %v", states)
+	}
+
+	// Before the update that takes the address away, a live check of it could
+	// open an alert. Nothing else would close it again.
+	reconcile := func(want string) {
+		t.Helper()
+		for range 2 {
+			backupOK(t, w.app.Service.ReconcileBindingAlerts(w.ctx))
+			w.expect(w.alertFor("not_serving"), "state", want)
+		}
+	}
+	saw := func(ip string, match bool) {
+		t.Helper()
+		seen, err := store.ListObservations(w.ctx, w.app.DB.SQL(), w.dep().ID)
+		backupOK(t, err)
+		o := seen[0] // of the place that is probed
+		o.ID, o.FingerprintMatch = store.NewID("obs"), match
+		for _, p := range places {
+			if p.Params["ip"] == ip {
+				o.BindingID = p.BindingID
+			}
+		}
+		backupOK(t, store.CreateObservation(w.ctx, w.app.DB.SQL(), o))
+	}
+	backupOK(t, w.app.Audit.RaiseAlert(w.ctx, w.app.DB.SQL(), "consumer", w.consumer, "not_serving:"+w.certID, "Something else than a live check."))
+	reconcile("open")
+	saw("127.0.0.1", false)
+	saw(bindings[0].Params["ip"], false)
+	reconcile("open")
+	saw(bindings[0].Params["ip"], true)
+	reconcile("closed")
 }
 
 // Another application on HTTP.sys, from the refusal on an older agent to the
@@ -698,6 +758,193 @@ func TestSystemSetupWithTwoNetworkPolicies(t *testing.T) {
 	// The first policy took the system that stood empty.
 	if !slices.Equal(names, []string{"Network Policy Server Gaeste Buero"}) {
 		t.Fatalf("systems %q", names)
+	}
+}
+
+// mailPort answers as a receive connector does: STARTTLS first, then what the
+// agent of this test presents.
+func (w *workerDelivery) mailPort() int {
+	w.t.Helper()
+	l, err := net.Listen("tcp", net.JoinHostPort(w.worker.Source, "0"))
+	backupOK(w.t, err)
+	w.t.Cleanup(func() { _ = l.Close() })
+	hello := lineNegotiation("220 mail.example.test\r\n", [2]string{"EHLO vernimp.invalid\r\n", "250-local\r\n250 STARTTLS\r\n"}, [2]string{"STARTTLS\r\n", "220 Go ahead\r\n"})
+	behind := net.JoinHostPort(w.worker.Source, strconv.Itoa(w.probePort))
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				if hello(conn) != nil {
+					return
+				}
+				back, err := net.Dial("tcp", behind)
+				if err != nil {
+					return
+				}
+				defer back.Close()
+				go func() { _, _ = io.Copy(back, conn); _ = back.Close() }()
+				_, _ = io.Copy(conn, back)
+			}()
+		}
+	}()
+	return l.Addr().(*net.TCPAddr).Port
+}
+
+// The mail services of Exchange: refused on an older agent, waiting while a
+// service would lose its certificate, then delivered and seen live. The way back
+// is to a certificate that VERNIMP never delivered: the agent only hid it.
+func TestWindowsWorkerTargetsExchange(t *testing.T) {
+	binding := adapters.Binding{Kind: workerchan.ExchangeBinding, Params: map[string]string{}}
+	w := workerSetup(t, false)
+	system, body := w.serviceConsumer(binding, "1.1.48")
+	before := w.worker.Selected(binding)
+	binding.Params[workerchan.ExchangeReplacesOption] = before
+	body["params"] = binding.Params
+	body["endpoints"] = []store.Endpoint{{Host: w.worker.Source, Port: w.mailPort(), SNI: "agent.lab.example.test"}}
+	path := "/api/v1/consumers/" + system + "/bindings"
+	poll := func(payload string) {
+		t.Helper()
+		w.worker.PayloadVersion = payload
+		_, status, err := w.worker.Poll(w.ctx)
+		wantWorkerStatus(t, 204, status, err)
+	}
+	poll("1.1.47")
+	w.expectCause(w.admin().must(409, "POST", path, body)["cause"], "binding_service_payload_required", "warning")
+	poll("1.1.48")
+	w.pairService(system, binding, body)
+	// The other system of this computer waits: its import would be the same one.
+	_, err := w.app.DB.SQL().ExecContext(w.ctx, "UPDATE consumers SET paused=1 WHERE id=?", w.consumer)
+	backupOK(t, err)
+	// A connector names another issuer: the agent does not even import it.
+	w.worker.ExchangeRefuses, w.worker.ExchangeNames = "binding_exchange_named", "Default Frontend EX1 (port 25), send connector Outbound"
+	w.issue()
+	w.run(func() bool { return w.consumerJob(system).State == engine.JobNeedsAttention })
+	job := w.consumerJob(system)
+	if job.CauseCode != "binding_exchange_named" || !strings.Contains(job.LastError, "Connectors: Default Frontend EX1 (port 25), send connector Outbound.") || w.worker.Writes[workerchan.ImportPFX] != 0 {
+		t.Fatalf("%s: %s, writes %v", job.CauseCode, job.LastError, w.worker.Writes)
+	}
+	c := w.admin()
+	w.worker.ExchangeRefuses, w.worker.ExchangeNames = "binding_exchange_loses", "receive connector Client Frontend EX1 (port 587)"
+	c.must(202, "POST", "/api/v1/jobs/"+job.ID+"/retry", nil)
+	w.run(func() bool {
+		return w.consumerJob(system).CauseCode == "binding_exchange_loses" && w.consumerJob(system).State == engine.JobNeedsAttention
+	})
+	job = w.consumerJob(system)
+	if job.CauseCode != "binding_exchange_loses" || !strings.Contains(job.LastError, "Client Frontend EX1 (port 587)") || w.worker.Selected(binding) != before {
+		t.Fatalf("%s: %s", job.CauseCode, job.LastError)
+	}
+	w.worker.ExchangeRefuses = ""
+	c.must(202, "POST", "/api/v1/jobs/"+job.ID+"/retry", nil)
+	w.run(func() bool { return w.consumerJob(system).State == engine.JobSucceeded })
+	latest := func() store.Deployment {
+		t.Helper()
+		all, err := store.ListDeployments(w.ctx, w.app.DB.SQL(), system)
+		backupOK(t, err)
+		return all[0]
+	}
+	if d := latest(); d.Stage != "verified" {
+		t.Fatalf("stage %q", d.Stage)
+	}
+	if got := w.worker.ImportReplaces; got == nil || *got != before {
+		t.Errorf("the import did not say what it replaces: %v", got)
+	}
+	c.must(202, "POST", "/api/v1/deployments/"+latest().ID+"/rollback", nil)
+	w.run(func() bool { return latest().State == "rolled_back" })
+	if w.worker.Selected(binding) != before {
+		t.Error("the certificate from before did not come back")
+	}
+}
+
+// The review of the first setup names the certificate that is replaced, who uses
+// it by the settings of Exchange, which of its names are gone, and which services
+// can move by themselves. A later inspection does not change what a person reads,
+// but nothing starts before the review shows what is there now, and nothing is
+// reviewed without the complete list.
+func TestSystemSetupReplacesTheCertificateOfExchange(t *testing.T) {
+	w := workerSetup(t, false)
+	binding := adapters.Binding{Kind: workerchan.ExchangeBinding, Params: map[string]string{}}
+	w.serviceConsumer(binding, "1.1.48")
+	old := w.worker.Selected(binding)
+	n := 0
+	service := func(kind, name string, ports []int, fp string) workerchan.PlannedService {
+		n++
+		return workerchan.PlannedService{ID: fmt.Sprintf("00000000-0000-0000-0000-%012d", n), Kind: kind, Name: name, Ports: ports, Moves: kind == "hub", Certificates: []string{fp}}
+	}
+	inspected := func(plan ...workerchan.PlannedService) {
+		t.Helper()
+		n++
+		id := fmt.Sprintf("wop_plan_%d", n)
+		r := workerchan.InventoryResult{Bindings: []workerchan.Selection{}, Certificates: []workerchan.Installed{{Fingerprint: old, NotAfter: w.clk.Now().Add(time.Hour),
+			Details: &workerchan.CertificateDetails{CommonName: "Mail", Issuer: "Example CA", DNSNames: []string{"agent.lab.example.test", "old.example.test"}}}},
+			Discovery: &workerchan.Discovery{Coverage: map[string]string{}, Uses: []workerchan.CertificateUse{}, Services: []workerchan.ServiceCertificates{{Service: "exchange", State: "read", Uses: []workerchan.ServiceUseSeen{}, Plan: plan}}}}
+		for _, q := range []string{`INSERT INTO jobs(id,kind,idempotency_key,subject_type,subject_id,state,next_run_ms,created_ms,updated_ms) SELECT ?1,'inspect',?1,'host',?2,'succeeded',0,0,0 WHERE ?3!=''`,
+			`INSERT INTO worker_operations(id,call_key,host_id,job_id,state,operation,offered_ms) SELECT ?1,?1,?2,?1,'reported','{}',0 WHERE ?3!=''`,
+			`INSERT INTO worker_observations(operation_id,host_id,job_id,observed_ms,kind,binding,result) SELECT ?1,?2,job_id,0,'inventory','',?3 FROM worker_operations WHERE id=?1`} {
+			_, err := w.app.DB.SQL().ExecContext(w.ctx, q, id, w.worker.ID, store.JSONString(r))
+			backupOK(t, err)
+		}
+	}
+	front, hub, send := service("front", "Default Frontend EX1", []int{25}, old), service("hub", "Relay", []int{2600}, strings.Repeat("b", 64)), service("send", "Outbound", []int{}, old)
+	send.Named = true
+	c := w.admin()
+	place := map[string]any{"kind": binding.Kind, "params": map[string]string{workerchan.ExchangeReplacesOption: old}, "endpoints": []map[string]any{{"host": w.worker.Source, "port": w.mailPort(), "sni": "agent.lab.example.test"}}}
+	plan := map[string]any{"connectionProfileId": w.connection, "plan": map[string]any{"places": []map[string]any{place}, "certificateId": w.certID, "unattended": true}}
+	for want, services := range map[string][]workerchan.PlannedService{"setup_services_unread": nil, "setup_certificate_unused": {hub}} {
+		inspected(services...)
+		out := c.must(200, "POST", setups+"/check", map[string]any{"connectionProfileId": w.connection, "plan": plan["plan"]})
+		if !strings.Contains(fmt.Sprint(out["problems"]), want) {
+			t.Errorf("%s: %v", want, out["problems"])
+		}
+		c.must(409, "POST", setups, plan)
+	}
+	inspected(front, hub, send)
+	setup := id(w.world, c.must(201, "POST", setups, plan))
+	read := func() (map[string]any, string) {
+		review := reviewOf(w.readSetup(c, setup))
+		facts, _, _ := strings.Cut(review["revision"].(string), ".")
+		return review, facts
+	}
+	review, facts := read()
+	at := review["places"].([]any)[0].(map[string]any)
+	before, _ := at["before"].(map[string]any)
+	words := func(list any) (out []string) {
+		for _, one := range list.([]any) {
+			s := one.(map[string]any)
+			out = append(out, fmt.Sprint(s["kind"], " ", s["name"], " ", s["ports"], " ", s["named"]))
+		}
+		return out
+	}
+	if got := fmt.Sprintf("%v %q %q %v %v", review["missingNames"], words(before["usedBy"]), words(before["canChange"]), before["issuer"], at["options"]); got !=
+		`[old.example.test] ["front Default Frontend EX1 [25] false" "send Outbound [] true"] ["hub Relay [2600] false"] Example CA map[]` {
+		t.Fatal(got)
+	}
+	// A connector without the name in its settings, another one with the same name,
+	// and a change of the send connector alone: each is another review.
+	unnamed, twin, moved := send, front, send
+	unnamed.Named, twin.ID, moved.Certificates = false, "00000000-0000-0000-0000-999999999999", []string{strings.Repeat("b", 64)}
+	for name, services := range map[string][]workerchan.PlannedService{"name removed": {front, hub, unnamed}, "another connector": {twin, hub, send}, "send connector": {front, hub, moved}} {
+		inspected(services...)
+		if _, now := read(); now != facts {
+			t.Fatalf("%s: an inspection changed the review", name)
+		}
+		review, _ := read()
+		w.expectCause(c.must(409, "POST", setups+"/"+setup+"/continue", map[string]any{"revision": review["revision"]})["cause"], "setup_changed", "warning")
+		inspected(front, hub, send)
+		review, _ = read()
+		w.expectCause(c.must(409, "POST", setups+"/"+setup+"/continue", map[string]any{"revision": review["revision"]})["cause"], "setup_changed", "warning")
+	}
+	if _, now := read(); now != facts {
+		t.Fatal("the same report gives another review")
+	}
+	w.issue()
+	w.runSetup(c, setup)
+	w.run(func() bool { return w.readSetup(c, setup)["state"] == "finished" })
+	if w.worker.Selected(binding) == old {
+		t.Fatal("nothing was delivered")
 	}
 }
 

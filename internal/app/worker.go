@@ -47,7 +47,7 @@ func (a *App) workerServer() *http.Server {
 	if a.updateGate != nil {
 		handler = a.updateGate.handler(handler, false)
 	}
-	return &http.Server{Handler: handler, TLSConfig: &tls.Config{
+	return &http.Server{Handler: a.logPanics("agents", handler), TLSConfig: &tls.Config{
 		MinVersion: tls.VersionTLS12, Time: a.Service.Clock.Now,
 		// The server name says which root the agent trusts. Any other name, or
 		// none, gets the installation's certificate and nothing that says why.

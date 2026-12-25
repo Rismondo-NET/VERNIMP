@@ -16,7 +16,7 @@ export async function productionPart(c) {
     await setEnabled(true);
     let tokenId;
     try {
-      const minted = await api.call('POST', tokens, { name: 'Approval review client', ownPassword: ADMIN.password });
+      const minted = await api.call('POST', tokens, { name: 'Approval review client', scopes: ['certificates:renew', 'delivery:deliver', 'work:retry'], ownPassword: ADMIN.password });
       if (minted.status !== 201) throw new Error(`MCP token creation answered ${minted.status}`);
       tokenId = minted.body.id;
       const reply = await dev.client().call('POST', '/mcp', {

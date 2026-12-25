@@ -441,6 +441,7 @@ worker-binding:wmsvc
 worker-binding:adfs
 worker-binding:wap
 worker-binding:nps
+worker-binding:exchange
 worker-binding:pem_files
 worker-binding:pkcs12_file
 worker-binding:pkcs12_unit
@@ -631,7 +632,7 @@ api:POST /api/v1/customer-reports/{id}/note
 api:POST /api/v1/customer-reports/{id}/send
 api:GET /api/v1/customer-reports/{id}/document
 `},
-	{step: "excluded", reason: "Which certificates VERNIMP does not warn about is decided when a warning is there, or on the page Renewal policy.", items: `
+	{step: "excluded", reason: "Which certificates outside VERNIMP it warns about, and about which services that renew their certificate themselves, is decided on the page of a computer, when a warning is there, or on the page Renewal policy.", items: `
 api:GET /api/v1/certificates-elsewhere
 api:PUT /api/v1/certificates-elsewhere
 `},
@@ -867,6 +868,8 @@ api:POST /api/v1/mcp/tokens/{id}/delete
 api:GET /api/v1/mcp/tokens
 api:POST /api/v1/mcp/tokens
 api:POST /api/v1/mcp/tokens/reauth
+api:PUT /api/v1/mcp/tokens/{id}/scopes
+api:POST /api/v1/mcp/tokens/{id}/scopes/reauth
 `},
 	{step: "excluded", reason: "Starting, cancelling or recovering maintenance requires the checks in the platform update or restore runbook.", items: `
 api:POST /api/v1/restore/acknowledge
@@ -885,6 +888,17 @@ api:PUT /api/v1/setup-guide
 api:PUT /api/v1/dns-profiles/{id}/zones
 api:DELETE /api/v1/dns-profiles/{id}
 api:DELETE /api/v1/ca-profiles/{id}
+api:GET /api/v1/issuing-cas/{id}/draft
+api:GET /api/v1/issuing-cas/{id}/policy
+api:POST /api/v1/issuing-cas/{id}/policy/review
+api:PUT /api/v1/issuing-cas/{id}/policy
+setting:POST /api/v1/issuing-cas/{id}/policy/review#policy
+setting:POST /api/v1/issuing-cas/{id}/policy/review#reviewed
+setting:POST /api/v1/issuing-cas/{id}/policy/review#revision
+setting:PUT /api/v1/issuing-cas/{id}/policy#policy
+setting:PUT /api/v1/issuing-cas/{id}/policy#reviewed
+setting:PUT /api/v1/issuing-cas/{id}/policy#revision
+api:DELETE /api/v1/issuing-cas/{id}/draft
 api:GET /api/v1/dns-profiles/{id}/retirement
 api:GET /api/v1/ca-profiles/{id}/retirement
 api:POST /api/v1/dns-profiles/{id}/retire

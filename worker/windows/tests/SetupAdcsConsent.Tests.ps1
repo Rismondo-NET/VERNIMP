@@ -1,6 +1,7 @@
 #Requires -Version 5.1
 # The local consent to certificate requests in the interactive setup and in Install-Worker.
 # No enrolment, task, registry, service, network or visible window; state only in TestDrive.
+BeforeAll { Set-StrictMode -Version 3 }
 Describe 'Setup: consent to certificate requests' {
     BeforeAll {
         $worker = [IO.Path]::GetFullPath("$PSScriptRoot/..")

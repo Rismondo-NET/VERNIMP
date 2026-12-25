@@ -1,5 +1,6 @@
 # Unattended setup, the protected code file and adoption requests. No real enrolment, task,
 # registry, service, network or elevated process: every machine step is a local fake.
+BeforeAll { Set-StrictMode -Version 3 }
 Describe 'Unattended Windows setup' {
     BeforeAll {
         $worker = [IO.Path]::GetFullPath("$PSScriptRoot/..")
@@ -346,9 +347,10 @@ exit ([int][IO.File]::ReadAllText((Join-Path $PSScriptRoot 'installer-exit.txt')
             $codes = @(10, 11, 16, 16, 12, 13, 16, 16, 16, 17, 12, 13, 15, 14, 22, 23, 0)
             $state = Join-Path $script:Flow 'state'
             [void](New-Item -ItemType Directory $state)
+            [IO.File]::WriteAllText((Join-Path $state 'identity.json'), 'damaged')
             for ($i = 0; $i -lt $order.Count; $i++) {
                 $bad = { param([string] $What) [array]::IndexOf($order, $What) -ge $i }
-                if (!(& $bad 'unreadable') -and [IO.Directory]::Exists($state)) { [IO.Directory]::Delete($state) }
+                if (!(& $bad 'unreadable') -and [IO.Directory]::Exists($state)) { [IO.Directory]::Delete($state, $true) }
                 $root = if (& $bad 'end') { 'c' * 63 + '0' } else { $script:Root }
                 $line = '/S' + $(if (& $bad 'arguments') { ' /UNKNOWN' }) + $(if (!(& $bad 'root')) { " /ROOTSHA256=$root" })
                 $change = @{ NotAdmin = & $bad 'admin'; Service = $(if (& $bad 'service') { 'VERNIMPAgent' }); Task = $(if (& $bad 'task') { @{} })
@@ -360,6 +362,45 @@ exit ([int][IO.File]::ReadAllText((Join-Path $PSScriptRoot 'installer-exit.txt')
                 if ($i -lt [array]::IndexOf($order, 'installer')) { Get-InstallerCall | Should -BeExactly ''; $script:Fake.Calls | Should -Not -Contain 'service' }
                 if ($i -lt [array]::IndexOf($order, 'unreachable')) { $script:Fake.Calls.Count | Should -Be 0 }
             }
+        }
+
+        It 'takes an empty folder for no agent, and anything in it or a link for one' {
+            $line = "/S /ROOTSHA256=$script:Root"
+            $state = Join-Path $script:Flow 'state'; $elsewhere = Join-Path $script:Flow 'elsewhere'
+            [void][IO.Directory]::CreateDirectory($state)
+            # Every reason to stop before the installation leaves the folder there.
+            Invoke-Case $line @{ Fqdn = '' } | Should -Be 15
+            [IO.Directory]::Exists($state) | Should -BeTrue
+            # The installer refuses any folder, so it has to be gone.
+            Invoke-Case $line | Should -Be 0
+            [IO.Directory]::Exists($state) | Should -BeFalse
+            Get-InstallerCall | Should -Not -BeNullOrEmpty
+            foreach ($name in 'operation.lock', 'folder', 'link') {
+                switch ($name) {
+                    'folder' { [void][IO.Directory]::CreateDirectory("$state/$name") }
+                    'link' { [void][IO.Directory]::CreateDirectory($elsewhere); [void](New-Item -ItemType Junction -Path $state -Target $elsewhere) }
+                    default { [void][IO.Directory]::CreateDirectory($state); [IO.File]::WriteAllText("$state/$name", '') }
+                }
+                try {
+                    Invoke-Case $line | Should -Be 16 -Because $name
+                    [IO.Directory]::Exists($state) | Should -BeTrue -Because $name
+                    Get-InstallerCall | Should -BeExactly '' -Because $name
+                } finally { [IO.Directory]::Delete($state, $name -cne 'link') }
+            }
+            # Something came into the folder while the server was asked.
+            [void][IO.Directory]::CreateDirectory($state)
+            Mock Get-WorkerLocalFqdn { [IO.File]::WriteAllText("$state/identity.json", ''); 'web01.example.test' }
+            Invoke-Case $line | Should -Be 16
+            Get-InstallerCall | Should -BeExactly ''
+            [IO.File]::Exists("$state/identity.json") | Should -BeTrue
+            [IO.Directory]::Delete($state, $true)
+            # The folder became a link while the server was asked. Its deletion alone would only remove the link and go on.
+            [void][IO.Directory]::CreateDirectory($state)
+            Mock Get-WorkerLocalFqdn { [IO.Directory]::Delete($state); [void](New-Item -ItemType Junction -Path $state -Target $elsewhere); 'web01.example.test' }
+            Invoke-Case $line | Should -Be 16
+            Get-InstallerCall | Should -BeExactly ''
+            [IO.File]::GetAttributes($state) -band [IO.FileAttributes]::ReparsePoint | Should -Not -Be 0
+            [IO.Directory]::Delete($state)
         }
 
         It 'installs a kept agent again without its settings, so also when the server gives none' {

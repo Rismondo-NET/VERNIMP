@@ -39,6 +39,7 @@ type AgentPoll struct {
 	LinuxReceiptQuarantined bool
 	Root                    string    // see ValidAgentRoot
 	TrustRoots              string    // see validTrustRoots
+	LocalKeys               bool      // see LocalKeysHeader
 	Time                    time.Time // of the host's clock, zero from an older agent
 }
 
@@ -99,21 +100,33 @@ func readAgentUpdate(row interface{ Scan(...any) error }) (agentUpdateRecord, er
 }
 
 func (c *Channel) AgentUpdateStatus(ctx context.Context, id string) (AgentUpdateStatus, error) {
-	var out AgentUpdateStatus
 	q := c.DB.SQL()
+	if id == "" {
+		return c.agentUpdateStatus(ctx, q, nil)
+	}
+	h, err := get(ctx, q, id)
+	if err != nil {
+		return AgentUpdateStatus{}, err
+	}
+	out, err := c.agentUpdateStatus(ctx, q, &h)
+	if err != nil {
+		return out, err
+	}
+	return out, explainWaitingUpdate(ctx, q, h, &out)
+}
+
+func (c *Channel) agentUpdateStatus(ctx context.Context, q store.Querier, host *identity) (AgentUpdateStatus, error) {
+	var out AgentUpdateStatus
 	if err := q.QueryRowContext(ctx, `SELECT automatic FROM worker_agent_update_policy WHERE id=1`).Scan(&out.Automatic); err != nil {
 		return out, err
 	}
-	if id == "" {
+	if host == nil {
 		if artifact, err := c.AgentReleases.Latest(); err == nil {
 			out.Available, out.AvailableSHA256 = artifact.Version, artifact.SHA256
 		}
 		return out, nil
 	}
-	h, err := get(ctx, q, id)
-	if err != nil {
-		return out, err
-	}
+	h, id := *host, host.ID
 	if artifact, err := c.AgentReleases.LatestFor(h.AgentPlatform()); err == nil {
 		out.Available, out.AvailableSHA256 = artifact.Version, artifact.SHA256
 	}

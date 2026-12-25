@@ -341,8 +341,8 @@
 
   V.rootTrust = {
     ALLOW,
-    /** The button at a CA with roots of its own. Who only reads sees the same list without a choice. */
-    button: (ca) => shown(ca) && button(may('manage') ? 'Trust on computers…' : 'Trusted on computers', { action: 'trust-root', data: { id: ca.id, name: ca.name, source: ca.source || '' } }),
+    /** The button at a CA with roots of its own. Who only reads sees the same list without a choice. The root of a retired CA can only be removed. */
+    button: (ca) => shown(ca) && button(may('manage') && !ca.retiredAt ? 'Trust on computers…' : 'Trusted on computers', { action: 'trust-root', data: { id: ca.id, name: ca.name, source: ca.source || '' } }),
     offers: shown,
     /** On the page of a CA whose root was replaced: the computers that only trust the previous one. */
     notice(ca, view) {

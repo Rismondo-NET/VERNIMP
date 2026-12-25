@@ -8,10 +8,12 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/internalca"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
@@ -39,6 +41,15 @@ const (
 	// npsPolicyPlace begins the place of a network policy. A connection request
 	// policy with EAP is reported without it.
 	npsPolicyPlace = "Network policy "
+	// ExchangeBinding is one certificate at the mail services of this Exchange
+	// server: every connector, IMAP and POP that uses the certificate to be
+	// replaced gets the new one, and every other service keeps its own. Exchange
+	// chooses among all certificates of the computer, so no service can change
+	// alone. The website of Exchange is an ordinary IIS place.
+	ExchangeBinding = "exchange"
+	// ExchangeReplacesOption is the SHA-256 fingerprint of the certificate that
+	// the first delivery replaces. Later ones replace what VERNIMP delivered.
+	ExchangeReplacesOption = "option.replaces"
 
 	// ServiceWindowsRolesHeader carries the granted roles of the services
 	// below. A server before worker 1.1.41 ignores it.
@@ -52,6 +63,7 @@ const (
 	serviceTargetPayload = "1.1.41"
 	federationPayload    = "1.1.43"
 	npsPayload           = "1.1.46"
+	exchangePayload      = "1.1.48"
 	maxFederationNodes   = 32
 	maxFederationParam   = 2048
 	restartRole          = "_restart"
@@ -72,6 +84,7 @@ func serviceTargets() map[string]serviceTarget {
 		FederationBinding:        {legacyKey: true, payload: federationPayload},
 		SQLServerBinding:         {restarts: true, legacyKey: true},
 		NPSBinding:               {payload: npsPayload},
+		ExchangeBinding:          {legacyKey: true, payload: exchangePayload},
 		ReportingServicesBinding: {},
 		ManagementServiceBinding: {},
 		FederationProxyBinding:   {},
@@ -178,6 +191,32 @@ func needsLegacyKey(ctx context.Context, tx *sql.Tx, delivery string) (bool, err
 	return needed, err
 }
 
+// importReplaces is the certificate that the import of this job replaces at the
+// mail services of Exchange, empty if there is none. It is nil for an import for
+// another service, which stays as it is.
+func importReplaces(ctx context.Context, tx *sql.Tx, job string) (*string, error) {
+	var replaces string
+	err := tx.QueryRowContext(ctx, `SELECT b.replaces_fp FROM jobs j JOIN deployment_bindings b ON b.deployment_id=j.subject_id
+		WHERE j.id=? AND j.subject_type='deployment' AND b.kind=?`, job, ExchangeBinding).Scan(&replaces)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return &replaces, err
+}
+
+// importWaits is the wait of an import that this agent would not hide. It would
+// carry out the import all the same, and Exchange would use the certificate
+// before anything was checked. So it is not even offered.
+func (h Host) importWaits(ctx context.Context, tx *sql.Tx, job string, o Operation) (error, error) {
+	if o.Kind != ImportPFX || h.payloadFrom(exchangePayload) {
+		return nil, nil
+	}
+	if replaces, err := importReplaces(ctx, tx, job); err != nil || replaces == nil {
+		return nil, err
+	}
+	return &engine.Wait{After: time.Minute, Reason: "Waiting for an update of the agent on " + h.Label() + ". The mail services of Exchange need version " + exchangePayload + " or later.", Free: true}, nil
+}
+
 // FederationNodes is the farm that an AD FS binding names: complete DNS names in
 // lower case, sorted, each once. One farm has one spelling, so an approval of it
 // cannot be read in two ways. Nil means the list is not valid.
@@ -219,7 +258,7 @@ func (c *Channel) FarmServers(ctx context.Context, h Host, nodes []string) (Farm
 	return farmServers(ctx, c.DB.SQL(), h, nodes)
 }
 
-// policyName reports whether the name of a network policy can be sent, kept and
+// policyName reports whether the name of a network policy or connector can be sent, kept and
 // shown exactly: 1 to 256 UTF-16 units that a person can see, with no space at
 // the ends. The agent has the same rule (Test-WorkerPolicyName in Wire.ps1).
 func policyName(name string) bool {
@@ -234,17 +273,82 @@ func policyName(name string) bool {
 // IssuerInUse is the name of the issuer of a certificate that a service of the
 // host uses, as its inspections said it. It is empty if none did.
 func (c *Channel) IssuerInUse(ctx context.Context, h Host, fingerprint string) (string, error) {
-	var raw string
-	if err := c.DB.SQL().QueryRowContext(ctx, `SELECT certificates_in_use FROM worker_hosts WHERE id=?`, h.ID).Scan(&raw); err != nil {
-		return "", err
-	}
-	list, err := ParseCertificatesInUse(raw)
+	list, err := inUse(ctx, c.DB.SQL(), h.ID)
 	for _, used := range list {
 		if used.Fingerprint == fingerprint {
 			return used.Issuer, nil
 		}
 	}
 	return "", err
+}
+
+func inUse(ctx context.Context, q store.Querier, hostID string) ([]CertificateInUse, error) {
+	var raw string
+	if err := q.QueryRowContext(ctx, `SELECT certificates_in_use FROM worker_hosts WHERE id=?`, hostID).Scan(&raw); err != nil {
+		return nil, err
+	}
+	return ParseCertificatesInUse(raw)
+}
+
+// ErrNoPlan: the last inspection of a host does not say everything that a
+// delivery can change. ErrNotUsed: it does, and nothing uses the certificate.
+var (
+	ErrNoPlan  = errors.New("the last inspection does not name every service")
+	ErrNotUsed = errors.New("no service uses this certificate")
+)
+
+// ReplacedInUse is what a delivery of this kind changes on a host, by the
+// settings that its last inspection read: who uses the certificate that is
+// replaced, and who can change to the new one without having used it.
+func ReplacedInUse(ctx context.Context, q store.Querier, hostID, kind, fingerprint string) (*store.SetupBefore, error) {
+	r, plan, err := lastPlan(ctx, q, hostID, kind)
+	if err != nil {
+		return nil, err
+	}
+	i := slices.IndexFunc(r.Certificates, func(c Installed) bool { return c.Fingerprint == fingerprint })
+	if len(plan) == 0 || i < 0 {
+		return nil, ErrNoPlan
+	}
+	u := r.Certificates[i].described()
+	out := &store.SetupBefore{Name: u.Name, Issuer: u.Issuer, NotAfter: u.NotAfter, Names: append([]string{}, u.Names...), MoreNames: u.More, UsedBy: []store.SetupService{}, CanChange: []store.SetupService{}}
+	for _, p := range plan {
+		one := store.SetupService{ID: p.ID, Kind: p.Kind, Name: p.Name, Ports: p.Ports, Named: p.Named}
+		if slices.Contains(p.Certificates, fingerprint) {
+			out.UsedBy = append(out.UsedBy, one)
+		} else if p.Moves {
+			out.CanChange = append(out.CanChange, one)
+		}
+	}
+	if len(out.UsedBy) == 0 {
+		return nil, ErrNotUsed
+	}
+	return out, nil
+}
+
+// lastPlan is the last inspection that looked at this service, and its plan.
+// Other inventories do not ask for services and say nothing about them.
+func lastPlan(ctx context.Context, q store.Querier, hostID, kind string) (InventoryResult, []PlannedService, error) {
+	rows, err := q.QueryContext(ctx, `SELECT result FROM worker_observations WHERE host_id=? AND kind=? AND binding='' ORDER BY rowid DESC`, hostID, Inventory)
+	if err != nil {
+		return InventoryResult{}, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return InventoryResult{}, nil, err
+		}
+		var r InventoryResult
+		if json.Unmarshal([]byte(raw), &r) != nil || r.Discovery == nil {
+			continue
+		}
+		for _, s := range r.Discovery.Services {
+			if s.Service == kind {
+				return r, s.Plan, nil
+			}
+		}
+	}
+	return InventoryResult{}, nil, rows.Err()
 }
 
 func farmServers(ctx context.Context, q store.Querier, h Host, nodes []string) (FarmServers, error) {

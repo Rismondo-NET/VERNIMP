@@ -934,6 +934,9 @@ type approvalRequest struct {
 	ExpiresInMinutes int            `json:"expiresInMinutes"`
 	ExpiresAt        *time.Time     `json:"expiresAt,omitempty"`
 	Reason           string         `json:"reason"`
+	// PolicyVersion is the policyVersion of the preview: what the VERNIMP CA may
+	// issue under this approval.
+	PolicyVersion string `json:"policyVersion,omitempty"`
 	// SetupID and Revision name an approval a setup waits for; see fromSetup.
 	SetupID  string `json:"setupId,omitempty"`
 	Revision string `json:"revision,omitempty"`
@@ -947,7 +950,7 @@ func (r approvalRequest) canonical() approvalRequest {
 func (r approvalRequest) input() approval.CreateInput {
 	in := approval.CreateInput{Kind: r.Kind, Reason: r.Reason, TTL: lifecycle.ApprovalTTL(r.ExpiresInMinutes),
 		Action: r.Action, Objects: r.Objects, CertificateID: r.CertificateID, ScopeHash: r.ScopeHash, BindingIDs: r.BindingIDs, Actions: r.Actions}
-	in.RenewalJobID = string(r.RenewalJobID)
+	in.RenewalJobID, in.PolicyVersion = string(r.RenewalJobID), r.PolicyVersion
 	if r.ExpiresAt != nil {
 		in.End = *r.ExpiresAt
 	}

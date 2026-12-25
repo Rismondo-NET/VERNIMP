@@ -98,7 +98,7 @@ func (a Acting) ActivateIssuingRoot(ctx context.Context, id, fingerprint string)
 		return IssuingCA{}, err
 	}
 	if ca.Environment == store.EnvProduction {
-		err := s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		err := s.issuingCATx(ctx, id, func(tx *sql.Tx) error {
 			if _, err := store.ActiveIssuingCAGeneration(ctx, tx, id); !errors.Is(err, store.ErrNotFound) {
 				return err
 			}
@@ -121,7 +121,7 @@ func (a Acting) ActivateIssuingRoot(ctx context.Context, id, fingerprint string)
 	if err != nil {
 		return IssuingCA{}, err
 	}
-	err = s.DB.Tx(ctx, func(tx *sql.Tx) error {
+	err = s.issuingCATx(ctx, id, func(tx *sql.Tx) error {
 		if _, err := store.ActiveIssuingCAGeneration(ctx, tx, id); !errors.Is(err, store.ErrNotFound) {
 			return err // a repeat after a lost response returns the committed activation
 		}
@@ -165,7 +165,12 @@ type IssuingCA struct {
 	CRLNext              *time.Time            `json:"crlNextUpdate,omitempty"`
 	CRLThis              *time.Time            `json:"crlThisUpdate,omitempty"`
 	CRLPublicationParked bool                  `json:"crlPublicationParked,omitempty"`
-	Policy               issuingca.Policy      `json:"policy"`
+	Draft                string                `json:"draft,omitempty"` // what can be discarded: ca or renewal
+	RetiredAt            *time.Time            `json:"retiredAt,omitempty"`
+	// Restored and Unpublished are given for a retired CA only.
+	Restored    bool                    `json:"restored,omitempty"`
+	Unpublished []UnpublishedGeneration `json:"unpublished,omitempty"`
+	Policy      issuingca.Policy        `json:"policy"`
 }
 
 func (a Acting) GetIssuingCA(ctx context.Context, id string) (IssuingCA, error) {
@@ -194,6 +199,14 @@ func (s *Service) issuingCAInfo(ctx context.Context, id string) (IssuingCA, erro
 		return IssuingCA{}, err
 	}
 	if err := s.populateIssuingCAGenerations(ctx, &info); err != nil {
+		return IssuingCA{}, err
+	}
+	if !p.Retired.IsZero() {
+		if err := s.describeRetired(ctx, q, p, &info); err != nil {
+			return IssuingCA{}, err
+		}
+	}
+	if info.Draft, err = store.IssuingCADraftKind(ctx, q, id); err != nil {
 		return IssuingCA{}, err
 	}
 	info.CRLPublicationParked, err = store.IssuingCRLPublicationParked(ctx, q, id)

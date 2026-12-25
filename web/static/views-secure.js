@@ -60,7 +60,7 @@
     render(data, { embedded } = {}) {
       if (data.refused) return refusal();
       if (data.first) return views['secure-new'].render(data, { embedded });
-      if (data.sample) return html`${title(NAME)}${empty('Not part of the sample', 'Sign in to a VERNIMP server to add a certificate to a system.')}`;
+      if (data.sample) return html`${title(NAME)}${empty('Not part of the sample', 'Sign in to a VERNIMP server to add a certificate to a system.', linkButton('Back to Certificates', '#certificates'))}`;
       const chosen = data.certificate;
       const add = may('manage') && linkButton('Add a system', '#secure/new' + keeping(chosen?.id), data.systems.length ? '' : 'primary');
       return html`${!embedded && title(NAME, !data.systems.length ? '' : chosen ? html`Which system gets <strong class="break">${chosen.name}</strong>?${data.at && html` It was found at <code class="break">${data.at}</code>.`}` : 'Which system needs a certificate?', data.systems.length ? add : '')}
@@ -152,17 +152,23 @@
     return { managed: logic.managedPlaces(own, systemSetups), consumers: own };
   }
 
+  // Ten minutes of asking, not counting the time in which the window is hidden.
+  const GRANT_POLL = 5000, GRANT_ROUNDS = 120, GRANT_FAILURES = 3;
   const wait = (ms) => new Promise((done) => setTimeout(done, ms));
   /** Reads what the system uses today. Nothing is changed on it. */
   async function readSystem(data, draft, alive, step) {
     const { connection, adapter, managed } = data;
     const unread = (more) => ({ places: logic.unreadPlaces({ adapter, connection: data.host ? { host: data.host.hostname } : connection, managed, platform: platformOf(data) }), ...more });
-    if (data.team) return unread({ state: 'team' });
+    if (data.team) {
+      const { places } = unread();
+      for (const p of places) if (p.replaces) p.reason = 'Only a global administrator can set this up, because VERNIMP has to read which certificate it replaces.';
+      return { state: 'team', places };
+    }
     if (data.host) {
       let host = await load('hostCertificateReview', { id: data.host.id });
       let inventory = host.observations?.inventory;
       if (draft.again || !inventory?.result) {
-        draft.again = false;
+        draft.again = true; // until the computer was read, also after leaving this page
         step('asking');
         const { jobId } = await load('inspectHost', { id: data.host.id });
         const until = clock.now() + 90e3;
@@ -176,9 +182,10 @@
         }
         host = await load('hostCertificateReview', { id: data.host.id });
         inventory = host.observations?.inventory;
+        draft.again = false;
       }
       const places = logic.hostPlaces({ host, adapter, consumers: data.consumers, managed });
-      return { state: 'read', places, at: inventory?.observed_at };
+      return { state: 'read', places, at: inventory?.observed_at, partial: logic.mailUnread(host), host };
     }
     try {
       const answer = await load('connectionInventory', { id: connection.id });
@@ -238,6 +245,30 @@
       ${V.snippets.markup(allow, p.key)}`;
   }
 
+  /** Which certificate a place with several services replaces, and who uses it now. */
+  function replacesText(draft, p) {
+    if (!p.choices) return '';
+    const website = logic.websiteBeside(draft.places, p).filter((x) => !draft.chosen.has(x.key));
+    return html`${p.choices.length === 1 ? html`<p>Used now by ${list(p.replacing.services)}. All of them get the new certificate.</p>`
+      : html`<fieldset class="secure-options secure-replaces"><legend>Which certificate should be replaced?</legend>
+        ${p.choices.map((c) => html`<label class="secure-option"><input type="radio" name="replaces-${draft.places.indexOf(p)}" value="${c.fingerprint}" data-replaces data-key="${p.key}" ${c === p.replacing && html`checked`} />
+          <span class="secure-name"><strong class="break">${c.certificate.title || 'Certificate without a name'}</strong><small class="break">Used by ${list(c.services)}</small></span>
+          <span class="secure-now"><small class="break">${c.certificate.selfSigned ? 'Self-signed' : c.certificate.issuer}</small></span><span class="secure-when">${c.certificate.notAfter && ends(c.certificate.notAfter)}</span></label>`)}
+        </fieldset>${p.replacing.between && html`<p class="notice">Only Exchange servers use this certificate, between each other. Normally they keep it.</p>`}`}
+      ${website.length > 0 && html`<p>The website of Exchange uses this certificate too and keeps it. Tick it as well to renew both.</p>`}`;
+  }
+
+  /** What a website at several addresses needs to be said: each address has its own certificate. */
+  function siteText(draft, p) {
+    const others = logic.siteElsewhere(draft.places, p);
+    const where = (list) => list.map(({ params }) => params.ip === '*' ? 'all other addresses' : model.addressOf({ host: params.ip, port: params.port })).join(' and ');
+    const alike = logic.renewedTogether(draft.places, p);
+    const ticked = others.filter((o) => draft.chosen.has(o.key) && alike.includes(o));
+    const left = others.filter((o) => !draft.chosen.has(o.key));
+    return html`${draft.together?.key === p.key && ticked.length > 0 && html`<p>This site uses the same certificate on ${where(ticked)}. That is ticked too. Clear it to leave it as it is.</p>`}
+      ${left.length > 0 && html`<p>This site also answers on ${where(left)}, with a certificate of its own.</p>`}`;
+  }
+
   function placeRow(draft, p, names, issuer) {
     const on = draft.chosen.has(p.key);
     const id = 'place-' + draft.places.indexOf(p);
@@ -248,7 +279,7 @@
         <span class="secure-name">${placeName(p)}</span>
         <span class="secure-now">${certificateToday(p, issuer)}</span>
         <span class="secure-when">${p.certificate?.notAfter && ends(p.certificate.notAfter)}</span></label>
-      ${on && html`<div class="secure-check">${draft.together?.key === p.key && html`<p>${draft.together.others === 1 ? 'The other policy with this certificate is ticked too. Clear it' : `The other ${draft.together.others} policies with this certificate are ticked too. Clear one`} to leave it as it is.</p>`}${!p.endpoint ? html`<p>${CHECKS[p.check]}</p>`
+      ${on && html`<div class="secure-check">${replacesText(draft, p)}${p.kind === 'iis' ? siteText(draft, p) : draft.together?.key === p.key && html`<p>${draft.together.others === 1 ? 'The other policy with this certificate is ticked too. Clear it' : `The other ${draft.together.others} policies with this certificate are ticked too. Clear one`} to leave it as it is.</p>`}${!p.endpoint ? html`<p>${CHECKS[p.check]}</p>`
         : editing ? html`<div class="secure-address" role="group" aria-label="Address of ${p.label}">
             <label>Address clients use<input type="text" data-address="host" data-key="${p.key}" value="${p.endpoint.host}" autocomplete="off" spellcheck="false" /></label>
             <label class="secure-port">Port<input type="text" inputmode="numeric" data-address="port" data-key="${p.key}" value="${p.endpoint.port || ''}" autocomplete="off" /></label></div>
@@ -257,7 +288,8 @@
             <button type="button" class="link" data-edit-address="${p.key}">${p.endpoint.port ? 'Change' : 'Enter it'}<span class="visually-hidden"> the address for ${p.label}</span></button></p>`}
         ${settingsMarkup(p)}
         ${problem && html`<p class="error-text" role="alert">${problem.text}</p>${problem.use && html`<div class="actions"><button type="button" data-use-address="${problem.use}" data-key="${p.key}">Use ${problem.use}</button></div>`}
-          ${problem.link && html`<div class="actions">${linkButton(problem.link.label, problem.link.href)}</div>`}
+          ${problem.allow ? html`<div class="actions"><button type="button" data-allow-address="${p.key}">Allow this address…</button></div><div class="secure-allow" data-allow-review tabindex="-1" hidden></div>`
+            : problem.link && html`<div class="actions">${linkButton(problem.link.label, problem.link.href)}</div>`}
           ${problem.again && html`<div class="actions">${button('Try again', { type: 'submit' })}</div>`}`}</div>`}
     </li>`;
   }
@@ -268,7 +300,8 @@
     if (problem.code === 'endpoint_not_allowed' && problem.evidence?.reason === 'unresolved')
       return { text: `VERNIMP does not find ${place.endpoint.host} in DNS, so it could not check the result. Enter an address it can reach.`, use: address && address !== place.endpoint.host ? address : '' };
     const step = V.causes.CODES[problem.code]?.step?.({ code: problem.code, evidence: problem.evidence }, {});
-    return { text: asSentence(problem.message), link: step?.href && step, again: step?.want === 'retry' };
+    const outside = problem.code === 'endpoint_not_allowed' && problem.evidence?.reason === 'outside' && may('manage') && !V.ui.inTenant();
+    return { text: asSentence(problem.message), link: step?.href && step, again: step?.want === 'retry', allow: outside };
   }
 
   /** The cause with the system under the name the person gave it, and its address said once. */
@@ -279,6 +312,28 @@
     return { ...cause, summary: cause.summary.replace('The system', () => name), evidence };
   }
 
+  const retiredGrantMarkup = (data) => html`<p class="muted">Permissions on ${data.name} changed, so the earlier commands are hidden.</p>`;
+  /** What an administrator runs on the computer to allow a place. The console only shows it: the consent is given there. */
+  function grantMarkup(data, draft, p) {
+    if (draft.follow?.stale) return html`<div class="secure-grant">${retiredGrantMarkup(data)}</div>`;
+    const { commands, wide, review, silent } = p.access;
+    const command = (text) => html`<div class="host-command"><pre class="update-command">${text}</pre>${button(html`Copy<span class="visually-hidden"> the command for ${p.label}</span>`, { action: 'copy-snippet' })}</div>`;
+    return html`<div class="secure-grant">
+      ${commands.length > 0 && html`<p>To allow it, an administrator runs this on ${data.name}${wide ? `. ${wide}` : ':'}</p>${commands.map(command)}`}
+      ${review && html`<p>${review}</p>${command(V.hostInventory.LINUX_STATUS)}`}
+      ${silent && html`<p>${data.name} does not report this change by itself. ${button(html`Read again<span class="visually-hidden"> after the change for ${p.label}</span>`, { action: 'secure-read', tone: 'link' })}</p>`}</div>`;
+  }
+  const readLineMarkup = (draft, followStopped) => html`Read ${when(draft.read.at)}.${!followStopped && html` ${button('Read again', { action: 'secure-read', tone: 'link' })}`}`;
+  const blockedHere = (data, p) => !!data.host && !p.managed && !!(p.reason || !p.kind);
+  const windowsStopped = (data) => !data.host.linux && data.host.windows_role_report === 'blocked';
+  /** Only somebody at the computer can open this place. */
+  const needsGrant = (data, p) => blockedHere(data, p) && (p.access?.commands.length > 0 || !!p.access?.review || windowsStopped(data));
+  /** The agent reports it as soon as it is done, so the page can wait for it. */
+  const waitsForGrant = (data, p) => blockedHere(data, p) && (!!p.access?.reported || windowsStopped(data));
+  /** What the page does about it now. It promises nothing after it stopped asking. */
+  const followMarkup = (data, draft) => draft.follow?.stopped ? html`<p>${draft.follow.stopped}</p><div class="actions">${button('Read again', { action: 'secure-read' })}</div>`
+    : draft.follow?.held ? `${data.name} reported a change. The list changes when you have finished your entry.`
+    : `Waiting until ${data.name} reports that a place is allowed. The list then changes by itself.`;
   const isReading = (draft) => ['none', 'reading', 'asking'].includes(draft.read.state);
   function placesMarkup(data, draft, names) {
     const { read } = draft;
@@ -288,11 +343,17 @@
     const issuer = V.ui.issuers(open.map((p) => p.certificate?.issuer));
     const unfinished = draft.places.filter((p) => p.managed?.unfinished);
     const blocked = draft.places.filter((p) => !p.managed && (p.reason || !p.kind));
+    const grants = blocked.filter((p) => needsGrant(data, p));
+    const followStopped = grants.some((p) => waitsForGrant(data, p)) && !!draft.follow?.stopped;
     const kinds = read.state === 'failed' && read.cause && !draft.manual ? [] : logic.fillInKinds({ adapter: data.adapter, platform: platformOf(data) });
     const failed = read.state === 'failed';
     const credential = read.cause?.code === 'credential_rejected';
     const repair = failed && credential && may('manage') && button('Replace credential…',
       { action: 'replace-connection', data: { id: data.connection.id, name: data.connection.name, format: data.adapter.connection ? 'json' : 'token' }, tone: 'primary' });
+    // The content of the page if nothing can be chosen yet, otherwise what is left.
+    const blockedMarkup = html`${blocked.length > 0 && html`<details class="secure-more" data-detail="secure-blocked" ${!open.length && html`open`}><summary>${count(blocked.length, 'place')} VERNIMP cannot change${grants.length > 0 && ' yet'}</summary>
+          <ul class="secure-list">${[...grants, ...blocked.filter((p) => !grants.includes(p))].map((p) => html`<li class="secure-row"><div class="secure-name">${placeName(p)}<small>${p.reason}</small>${p.access && needsGrant(data, p) && grantMarkup(data, draft, p)}</div></li>`)}</ul></details>`}
+        ${grants.some((p) => waitsForGrant(data, p)) && html`<div class="secure-wait" id="secure-follow" role="status">${followMarkup(data, draft)}</div>`}`;
     return html`
       ${failed && draft.manual && html`<p class="notice">${data.name} could not be read, so this list may be incomplete. ${button('Read again', { action: 'secure-read', tone: 'link' })}</p>`}
       ${failed && !draft.manual && html`<div class="secure-cause">${V.causes.block(named(read.cause, data.name), { text: read.text, step: !repair, here: location.hash, retry: '' })}
@@ -305,12 +366,12 @@
           <span class="secure-name">${placeName(p)}<small>${p.managed.certificateName} was not delivered here yet</small></span><span class="secure-tail">${s.id && chip(...setupState(s))}<span class="secure-go">Continue</span></span></a></li>`; })}</ul>`}
         ${open.length > 0 ? html`<ul class="secure-places" aria-label="Places on ${data.name}">${open.map((p) => placeRow(draft, p, names, issuer))}</ul>`
           : !unfinished.length && (!kinds.length || managed.length) ? html`<p class="secure-note"><strong>${managed.length ? 'VERNIMP already renews every certificate it found here.' : 'No place for a certificate was found.'}</strong></p>` : ''}
-        ${kinds.length > 0 && typedPlaceMarkup(data, draft, kinds, open.length === 0)}
+        ${!open.length && blockedMarkup}
+        ${kinds.length > 0 && typedPlaceMarkup(data, draft, kinds, open.length === 0 && !grants.length)}
         ${managed.length > 0 && html`<details class="secure-more" data-detail="secure-managed"><summary>${count(managed.length, 'place')} VERNIMP already renews</summary>
           <ul class="secure-list">${managed.map((p) => html`<li><a class="secure-row" href="#certificates/${encodeURIComponent(p.managed.certificateId)}"><span class="secure-name">${placeName(p)}</span><span class="secure-tail">${p.managed.certificateName}</span></a></li>`)}</ul></details>`}
-        ${blocked.length > 0 && html`<details class="secure-more" data-detail="secure-blocked"><summary>${count(blocked.length, 'place')} VERNIMP cannot change</summary>
-          <ul class="secure-list">${blocked.map((p) => html`<li class="secure-row"><span class="secure-name">${placeName(p)}<small>${p.reason}</small></span></li>`)}</ul></details>`}`}
-      ${read.at && html`<p class="secure-read">Read ${when(read.at)}. ${button('Read again', { action: 'secure-read', tone: 'link' })}</p>`}`;
+        ${open.length > 0 && blockedMarkup}`}
+      ${read.at && html`<p class="secure-read">${readLineMarkup(draft, followStopped)}</p>`}`;
   }
 
   const fieldOf = (kind, param) => {
@@ -350,7 +411,19 @@
     return html`<li><label class="secure-dns"><input type="checkbox" data-name="${n.name}" ${n.on && html`checked`} aria-describedby="${id}" />
       <span class="break">${n.name}</span></label>
       <small id="${id}" class="${n.on && status && !status.ok && !status.unchecked ? 'secure-bad' : 'muted'}">${!status ? (draft.checking ? 'Checking…' : '')
-        : status.beyondTeam ? `${status.reason}. An administrator can allow it in the settings of the team.` : status.choices && !status.ok && !status.dnsProfileId ? 'Choose the DNS provider for it below.' : status.ok ? (status.dnsProfile ? `Validated through ${status.dnsProfile}` : 'The CA accepts it') : status.unchecked ? status.reason && `Could not be checked now: ${status.reason}` : `Cannot be validated: ${status.reason}.`}</small></li>`;
+        : status.beyondTeam ? `${status.reason}. An administrator can allow it in the settings of the team.` : status.choices && !status.ok && !status.dnsProfileId ? 'Choose the DNS provider for it below.' : status.ok ? (status.dnsProfile ? `Validated through ${status.dnsProfile}` : 'Needs no DNS validation') : status.unchecked ? status.reason && `Could not be checked now: ${status.reason}` : `Cannot be validated: ${status.reason}.`}</small></li>`;
+  }
+
+  /** Folded, because the first answer is right for most. An answer that is not possible stays in sight and says why. */
+  function keyChoice(data, draft) {
+    const { possible, reason } = draft.check.keyChoice || {};
+    const there = draft.keyOn === 'computer';
+    return html`<details class="secure-more" data-detail="secure-key" ${there && html`open`}><summary>Private key: made ${there ? html`on ${data.name}` : 'by VERNIMP'}</summary>
+      <fieldset class="secure-options"><legend class="secure-label">Where is the private key made?</legend>
+        <label class="secure-option"><input type="radio" name="secure-key" value="vernimp" ${!there && html`checked`} /><span class="secure-name"><strong>By VERNIMP</strong><small>You can use the certificate on several systems.</small></span></label>
+        <label class="secure-option"><input type="radio" name="secure-key" value="computer" aria-describedby="secure-key-more" ${there && html`checked`} ${!possible && html`disabled`} /><span class="secure-name"><strong>On ${data.name}</strong><small>The key never leaves this computer.</small></span></label>
+      </fieldset>
+      <p class="secure-note" id="secure-key-more">${!possible ? reason : there && `VERNIMP cannot download or back up this key, and no other system can use it. If ${data.name} is lost, order a new certificate.`}</p></details>`;
   }
 
   function certificateMarkup(data, draft) {
@@ -371,11 +444,13 @@
         ${draft.names.length > 0 ? html`<ul class="secure-names" aria-labelledby="secure-names-label">${draft.names.map((n) => nameRow(draft, n))}</ul>` : html`<p class="muted">The system showed no name. Enter the name people type to reach it.</p>`}
         <div class="secure-add-name"><input type="text" id="secure-name" aria-label="Another name" placeholder="${draft.names.length ? 'Another name' : 'www.example.com'}" autocomplete="off" autocapitalize="off" spellcheck="false" /><button type="button" data-add-name>Add name</button></div>
         ${draft.places.some((p) => draft.chosen.has(p.key) && p.certificate?.moreNames) && html`<p class="notice">The certificate in use has more names than ${data.name} reported. Compare them before you go on, and add what is missing.</p>`}
+        ${mailMarkup(draft)}
         <p class="error-text" id="secure-name-error" role="alert"></p>
         ${noDNS && html`<p class="notice">${may('manage') ? html`Enter another name, or <a href="#settings/dns/new">add a DNS provider</a> for ${draft.names.find((n) => n.on).name} and come back. Your choice stays here.` : `Enter another name, or ask an administrator to give your team the DNS provider for ${draft.names.find((n) => n.on).name}.`}</p>`}
         ${providers.map((s) => html`<label class="secure-ca">DNS provider for ${s.zone}<select data-dns="${s.zone}">${!s.dnsProfileId && html`<option value="">Choose…</option>`}${s.choices.map((c) => html`<option value="${c.id}" ${c.id === s.dnsProfileId && html`selected`}>${c.name}</option>`)}</select></label>`)}
         ${caField}
         ${ca && ca.environment !== 'production' && html`<p class="hint">${ca.environment === 'staging' ? 'A trial certificate: browsers do not trust it. Use it to see that everything works, then change the authority.' : 'For the lab only. Other computers may not trust it.'}</p>`}
+        ${keyChoice(data, draft)}
       </div>`;
     if (!existing.length) return form;
     const [shown, rest] = [existing.slice(0, 3), existing.slice(3)];
@@ -399,6 +474,45 @@
     return html`<div class="notice"><p><strong>Devices check this certificate when they sign in.</strong> They must trust the authority of the new one and accept its name. Otherwise they lose Wi-Fi, VPN or wired access.</p>
       ${(issuers.length > 0 || names.length > 0) && html`<p>In use now${names.length > 0 && html`: <span class="break">${list(names)}</span>`}${issuers.length > 0 && html`, issued by <span class="break">${list(issuers)}</span>`}.</p>`}
       ${left.length > 0 && html`<p>The issuer changes from <span class="break">${list(left)}</span> to <span class="break">${next}</span>. Give the devices the root certificate of the new issuer first.</p>`}</div>`;
+  }
+
+  /** Exchange picks the certificate of a connector itself, by its exact name. That decides whether a delivery can work, so it is said where the certificate is chosen. */
+  function mailMarkup(draft) {
+    const p = draft.places.find((x) => x.replacing && draft.chosen.has(x.key));
+    if (!p) return '';
+    const chosen = draft.certificateId && draft.check?.existing.find((c) => c.id === draft.certificateId);
+    const names = chosenNames(draft), ca = !draft.certificateId && draft.check?.cas.find((c) => c.id === (draft.caProfileId || draft.check.caProfileId));
+    const loose = logic.onlyByWildcard(names, (p.certificate?.names || []).filter((n) => n.includes('.') && !n.startsWith('*.')));
+    // A name goes into a command only after it was checked, as those of an existing certificate were.
+    return html`${namedMarkup(p.replacing.named, names.map((n) => chosen || draft.status?.[n]?.ok ? n : ''), { acme: chosen ? chosen.acme : ca?.source === 'acme', issuer: chosen ? chosen.issuer : ca?.name })}
+      <div class="notice"><p><strong>Exchange looks for the exact name of each connector.</strong> A wildcard counts only for IMAP and POP. Keep every name that a connector uses.</p>
+      ${loose.length > 0 && html`<p>${chosen ? html`“${chosen.name}”` : 'The new certificate'} has <span class="break">${list(loose)}</span> only through a wildcard. If a connector needs ${loose.length === 1 ? 'that name' : 'one of these names'}, the agent changes nothing and says which one.</p>`}</div>`;
+  }
+
+  /**
+   * Connectors that name their certificate by issuer and subject. VERNIMP does not write to them, so a person needs to
+   * know before the first delivery what stops it, and the commands that take the name out.
+   */
+  function namedMarkup(named, names, { acme, issuer, newName } = {}) {
+    if (!named.length) return '';
+    const words = V.hostInventory.mailWords, one = named.length === 1;
+    // Between single quotes PowerShell reads every character as it is, except a quote. Neither pattern has room for one.
+    const id = (s) => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(s.id) ? s.id : '<Guid>';
+    // With several names only the administrator knows which one belongs to the connector.
+    const exact = names.filter((n) => !n.startsWith('*.'));
+    const fqdn = exact.length === 1 && exact[0].length < 254 && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i.test(exact[0]) ? exact[0] : '<name in the certificate>';
+    const has = (kind) => named.some((s) => (s.kind === 'send') === kind);
+    const show = ' | Where-Object TlsCertificateName | Format-List Name,Guid,Fqdn,TlsCertificateName';
+    const steps = [{ title: `See what ${one ? 'it names' : 'they name'} now`, text: [has(false) && 'Get-ReceiveConnector -Server $env:COMPUTERNAME' + show, has(true) && 'Get-SendConnector' + show].filter(Boolean).join('\n') },
+      ...named.map((s) => s.kind === 'send'
+        ? { title: `Remove the name from ${words(s)}`, text: `Set-SendConnector -Identity '${id(s)}' -Fqdn '${fqdn}' -TlsCertificateName $null`, hint: 'It gives other servers the name after -Fqdn. The change counts for every server that uses the connector.' }
+        : { title: `Remove the name from ${words(s)}`, text: `Set-ReceiveConnector -Identity '${id(s)}' -TlsCertificateName $null` })];
+    return html`<div class="notice"><p class="break"><strong>${one ? 'A connector names its' : `${named.length} connectors name their`} certificate by issuer and subject:</strong> ${list(named.map(words))}.</p>
+      <p>VERNIMP does not change connectors. If the new certificate has another issuer or subject, the agent refuses it and changes nothing.${newName && html` <span class="break">The new one has the subject <code>${newName.subject || 'empty'}</code> and the issuer <code>${newName.issuer}</code>.</span>`}</p>
+      ${acme && html`<p>${issuer || 'This authority'} can change its issuer at any renewal. VERNIMP cannot renew this server by itself while a connector names an issuer.</p>`}
+      <details class="snippet" data-detail="named-connectors"><summary>Remove the ${one ? 'name from the connector' : 'names from the connectors'}</summary>
+        <p class="hint">An Exchange administrator runs ${one ? 'this' : 'these'} in the Exchange Management Shell. Exchange then looks for the FQDN of the connector, which has to be in the certificate.</p>
+        ${V.causes.commands(steps)}</details></div>`;
   }
 
   const chosenNames = (draft) => draft.certificateId ? draft.check?.existing.find((c) => c.id === draft.certificateId)?.names || [] : draft.names.filter((n) => n.on).map((n) => n.name);
@@ -436,17 +550,23 @@
       const link = [params.place, params.certificate, params.consumer, params.names].flat().filter(Boolean).join(' ');
       const arrives = () => link && link !== draft.link;
 
+      // What the person cleared is never ticked for them again.
+      draft.cleared ||= new Set();
       const secretField = (key) => `[data-secret][data-key="${CSS.escape(key)}"]`;
+      const left = new Map();
       /** Draws one part again and leaves focus where it was. */
       function part(selector, markup) {
         const host = $(selector, root);
         const active = host.contains(document.activeElement) ? document.activeElement : null;
         const find = active && ['data-place', 'data-name', 'data-address', 'data-ca', 'data-dns', 'data-typed-kind', 'data-typed-param', 'data-option', 'data-secret', 'id', 'value'].filter((n) => active.hasAttribute(n))
           .map((n) => `[${n}="${CSS.escape(active.getAttribute(n))}"]` + (active.dataset.key ? `[data-key="${CSS.escape(active.dataset.key)}"]` : ''))[0];
+        // What was typed outlives the seconds in which the list is read again. A password does not.
+        if (isReading(draft)) for (const i of host.querySelectorAll('input[data-typed-param]')) if (i.value) { left.set(i.dataset.typedParam, i.value); draft.typedOpen = true; }
         const typed = [...host.querySelectorAll('[data-typed-param], [data-secret], #secure-name')].map((i) => [i.id ? '#' + i.id : i.dataset.typedParam ? `[data-typed-param="${i.dataset.typedParam}"]` : secretField(i.dataset.key), i.value]);
         const open = [...host.querySelectorAll('details[data-detail]')].map((d) => [d.dataset.detail, d.open]);
         put(host, markup);
         for (const [at, value] of typed) { const i = host.querySelector(at); if (i && value) i.value = value; }
+        for (const [name, value] of left) { const i = host.querySelector(`input[data-typed-param="${name}"]`); if (i) { i.value = value; left.delete(name); } }
         for (const [name, was] of open) { const d = host.querySelector(`details[data-detail="${CSS.escape(name)}"]`); if (d) d.open = was; }
         if (find) host.querySelector(find)?.focus({ preventScroll: true });
       }
@@ -460,8 +580,9 @@
         $('#secure-submit', root).hidden = !any && (isReading(draft) || unread || !draft.places.some((p) => !p.managed && !p.reason && p.kind));
         const head = $('#secure-places', root).closest('.panel')?.querySelector('h2');
         if (head) head.textContent = unread ? `${data.name} could not be read` : 'Which places get the certificate?';
-        if (any) part('#secure-certificate-body', html`${certificateMarkup(data, draft)}${signInMarkup(draft)}`);
+        if (any) part('#secure-certificate-body', html`${certificateMarkup(data, draft)}${signInMarkup(draft)}${draft.certificateId && mailMarkup(draft)}`);
         $('#secure-error', root).textContent = draft.error;
+        $('#secure-submit button', root).classList.add('primary');
       }
 
       // The names follow the chosen places until the person changes one of them. A saved plan has its names already.
@@ -471,7 +592,7 @@
         for (const name of wanted) if (!kept.some((n) => n.name === name)) kept.push({ name, on, touched: !on });
         draft.names = kept;
       }
-      const checkPlan = () => ({ ...logic.planOf({ ...draft, certificateId: '' }, {}), places: [], dnsProfileIds: draft.saved?.dnsProfileIds || [], caProfileId: draft.caProfileId || undefined });
+      const checkPlan = () => ({ ...logic.planOf({ ...draft, certificateId: '', keyOn: '' }, {}), places: [], dnsProfileIds: draft.saved?.dnsProfileIds || [], caProfileId: draft.caProfileId || undefined });
       async function recheck() {
         const sequence = ++draft.sequence;
         draft.checking = true;
@@ -501,6 +622,9 @@
           if (draft.wantedCertificate && fits(draft.wantedCertificate)) draft.certificateId = draft.wantedCertificate;
           else if (draft.certificateId === null || (draft.certificateId && !fits(draft.certificateId)) || (!draft.decided && !draft.names.some((n) => n.typed)))
             draft.certificateId = draft.decided ? '' : fits(draft.certificateId) ? draft.certificateId : check.certificateId;
+          // Exchange does not take a wildcard for a connector, so that one is only a choice and never the suggestion.
+          const mail = !draft.decided && !draft.wantedCertificate && chosen().find((p) => p.replacing);
+          if (mail && draft.certificateId && logic.onlyByWildcard(check.existing.find((c) => c.id === draft.certificateId)?.names || [], mail.certificate.names).length) draft.certificateId = '';
         } catch (error) {
           if (sequence !== draft.sequence || !alive() || error.status === 401) return;
           draft.checkError = words(error);
@@ -517,6 +641,8 @@
 
       async function read() {
         const run = ++draft.sequence;
+        follower++;
+        draft.follow = null;
         draft.read = { state: 'reading' };
         draw();
         let result;
@@ -527,15 +653,96 @@
           result = { state: 'failed', text: words(error), places: [] };
         }
         if (!result || run !== draft.sequence) return;
-        logic.takeRead(draft, logic.withWaiting(logic.order(result.places, clock.now()), data.consumers));
-        draft.read = { state: result.state, at: result.at, cause: result.cause, text: result.text, partial: result.partial };
+        if (result.host && data.host) data.host = { ...data.host, linux: result.host.linux, windows_role_report: result.host.windows_role_report };
+        take(result);
         if (draft.saved && !arrives()) followNames(false);
         else preselect();
         if (alive()) choose(true);
+        followGrants();
+      }
+      /** What the computer allows, as its agent reported it. The commands of the places hold only for that. */
+      const reported = (host) => JSON.stringify([host?.linux || null, host?.windows_role_report || '']);
+      function take(result) {
+        draft.scope = reported(data.host);
+        logic.takeRead(draft, logic.withWaiting(logic.order(result.places, clock.now()), data.consumers));
+        draft.read = { state: result.state, at: result.at, cause: result.cause, text: result.text, partial: result.partial };
+      }
+
+      /** The focus is nowhere: what had it was drawn again. */
+      const adrift = () => [document.body, document.querySelector('main')].includes(document.activeElement);
+      let submitting = false;
+      /** Nobody is in the middle of something that a new list would disturb. */
+      const undisturbed = () => !document.hidden && !submitting && !form.querySelector('[inert], [data-allow-review]:not([hidden])');
+      const TYPED = 'input:not([type=checkbox], [type=radio]), select, textarea';
+      const entering = () => form.contains(document.activeElement) && document.activeElement.matches(TYPED)
+        || [...form.querySelectorAll('input[data-typed-param], [data-secret], #secure-name')].some((i) => i.value)
+        || [...form.querySelectorAll('[data-address]')].some((i) => i.value.trim() !== String(draft.places.find((p) => p.key === i.dataset.key)?.endpoint?.[i.dataset.address] ?? ''));
+      // The agent reports with every contact what is allowed on its computer. After a change the computer is read again,
+      // behind the list that is shown. The new list is taken over in one step, at a moment that disturbs nobody.
+      let follower = 0;
+      async function followGrants() {
+        const mine = ++follower;
+        const waits = () => mine === follower && alive() && draft.read.state === 'read' && draft.places.some((p) => waitsForGrant(data, p));
+        const say = (follow) => {
+          draft.follow = follow;
+          const line = $('#secure-follow', root);
+          if (line) put(line, followMarkup(data, draft));
+          const readLine = $('.secure-read', root);
+          if (readLine && draft.read.at) put(readLine, readLineMarkup(draft, !!follow.stopped));
+        };
+        const retireGrants = () => {
+          draft.follow = { ...draft.follow, stale: true };
+          for (const el of root.querySelectorAll('.secure-grant')) {
+            if (el.querySelector('pre, [data-action=copy-snippet]')) put(el, retiredGrantMarkup(data));
+          }
+        };
+        const stop = (why) => say({ ...draft.follow, stopped: html`${why} The list no longer changes by itself.` });
+        if (waits()) say({});
+        for (let round = 0, failed = 0; waits();) {
+          if (round === GRANT_ROUNDS) return stop(`${data.name} has not reported a change for 10 minutes.`);
+          await wait(GRANT_POLL);
+          if (!waits()) return;
+          if (!undisturbed()) continue;
+          round++;
+          let host;
+          try { host = await api.call('host', { params: { id: data.host.id } }); failed = 0; } catch (error) {
+            if (error.status === 401 || !waits()) return;
+            if ([403, 404].includes(error.status) || ++failed === GRANT_FAILURES) return stop(asSentence(words(error)));
+            continue;
+          }
+          if (!waits()) return;
+          if (reported(host) === reported(data.host)) continue;
+          retireGrants();
+          let result;
+          try { result = await readSystem(data, { again: true }, waits, () => {}); } catch (error) {
+            if (error.status === 401 || !waits()) return;
+            result = { state: 'failed', text: words(error) };
+          }
+          if (!result) return;
+          if (result.state !== 'read') return stop(result.text ? html`${data.name} reported a change, but could not be read. ${result.text}` : `${data.name} reported a change, but could not be read.`);
+          while (waits() && (!undisturbed() || entering())) {
+            if (!draft.follow.held && entering()) say({ ...draft.follow, held: true });
+            await wait(200);
+          }
+          if (!waits()) return;
+          // The places belong to the permissions of this reading. They can differ from the answer before it.
+          data.host = { ...data.host, linux: result.host.linux, windows_role_report: result.host.windows_role_report };
+          draft.follow = null;
+          const closed = draft.places.filter((p) => p.reason).map((p) => p.key);
+          const here = adrift() || $('#secure-places', root).contains(document.activeElement);
+          const before = [...draft.chosen].join();
+          take(result);
+          if (!draft.chosen.size) preselect();
+          if (before === [...draft.chosen].join()) draw();
+          else choose(true);
+          const opened = here && draft.places.find((p) => closed.includes(p.key) && !p.reason);
+          if (opened) root.querySelector(`[data-place="${CSS.escape(opened.key)}"]`)?.focus();
+          return followGrants();
+        }
       }
       /** The place and what is ticked with it. That happens once: after that every tick is the person's own. */
       function together(key) {
-        const places = logic.samePolicies(draft.places, draft.places.find((p) => p.key === key));
+        const places = logic.renewedTogether(draft.places, draft.places.find((p) => p.key === key)).filter((p) => p.key === key || !draft.cleared.has(p.key));
         if (places.length > 1) draft.together = { key, others: places.length - 1 };
         return places;
       }
@@ -549,14 +756,32 @@
           if (manifest?.params?.some((p) => !wanted[p] && !manifest.optional_params?.includes(p))) Object.assign(draft, { typedKind: kind, typedOpen: !same.length });
           else if (manifest) { draft.places.push(logic.typedPlace(manifest, wanted, { connection: target, managed: data.managed })); draft.manual = true; }
           if (draft.places.some((p) => p.key === at && !p.managed && !p.reason)) draft.chosen = new Set(together(at).map((p) => p.key));
+          const linked = draft.places.find((p) => p.key === at);
+          if (linked?.choices) logic.replaceAt(linked, wanted[logic.REPLACES]);
           for (const name of params.names || []) if (!draft.names.some((n) => n.name === name)) draft.names.push({ name, on: true, typed: true });
         } else if (!draft.chosen.size) {
           const waiting = open.filter((p) => p.waits && (!params.certificate || p.waits === params.certificate));
-          for (const p of waiting.length ? waiting : draft.read.state !== 'failed' && logic.samePolicies(open, open[0]).length === open.length ? open : []) draft.chosen.add(p.key);
+          for (const p of waiting.length ? waiting : draft.read.state !== 'failed' && logic.renewedTogether(open, open[0]).length === open.length ? open : []) if (!draft.cleared.has(p.key)) draft.chosen.add(p.key);
         }
         draft.consumerId = params.consumer || draft.consumerId || '';
         draft.link = link || draft.link;
         draft.wantedCertificate = params.certificate || chosen().find((p) => p.waits)?.waits || draft.wantedCertificate;
+      }
+
+      /** The review of Settings, Device addresses, at the place. Everything that is chosen stays, and the check goes on. */
+      async function allowAddress(opener) {
+        const p = draft.places.find((x) => x.key === opener.dataset.allowAddress), box = opener.closest('.secure-check').querySelector('[data-allow-review]');
+        const { environment, allowLoopback } = data.connection, host = p.endpoint.host;
+        const current = () => alive() && box.isConnected && p.endpoint.host === host;
+        opener.parentElement.hidden = true;
+        box.hidden = false;
+        $('#secure-submit button', root).classList.remove('primary'); // one main button: the one of the review
+        const view = await V.connections.reviewAddress(box, { environment, host, allowLoopback }, () => { draft.allowed = [...new Set([...draft.allowed || [], host])]; if (alive()) form.requestSubmit(); }, current);
+        if (!current()) return;
+        // One address and one way: its review opens at once. The person still confirms it there.
+        const picks = box.querySelectorAll('[data-pick-address]');
+        if (view && picks.length === 1 && !box.querySelector('[data-move-ip]')) { picks[0].checked = true; picks[0].onchange(); }
+        else (box.querySelector('input, button') || box).focus();
       }
 
       function addName() {
@@ -582,6 +807,7 @@
       form.addEventListener('change', (event) => {
         const el = event.target;
         if (el.dataset.place !== undefined) {
+          draft.cleared[el.checked ? 'delete' : 'add'](el.dataset.place);
           if (el.checked && !draft.together && !draft.saved) for (const p of together(el.dataset.place)) draft.chosen.add(p.key);
           draft.chosen[el.checked ? 'add' : 'delete'](el.dataset.place);
           if (!el.checked && draft.together) draft.together = {};
@@ -596,6 +822,11 @@
           const p = draft.places.find((x) => x.key === el.dataset.key);
           p.endpoint[el.dataset.address] = el.value.trim();
           p.endpoint.sni = '';
+        } else if (el.dataset.replaces !== undefined) {
+          const p = draft.places.find((x) => x.key === el.dataset.key);
+          logic.replaceAt(p, el.value);
+          delete draft.placeErrors[p.key];
+          choose(true);
         } else if (el.dataset.option) {
           const p = draft.places.find((x) => x.key === el.dataset.key);
           p.params = { ...p.params, [el.dataset.option]: el.value };
@@ -613,6 +844,10 @@
           draft.certificateId = el.value;
           draft.decided = true;
           draft.wantedCertificate = '';
+          draw();
+        } else if (el.name === 'secure-key') {
+          draft.keyOn = el.value === 'computer' ? el.value : '';
+          draft.error = '';
           draw();
         } else if (el.dataset.typedKind !== undefined) {
           draft.typedKind = el.value;
@@ -637,7 +872,8 @@
           draft.error = '';
           draw();
           $('#secure-submit button', root).focus();
-        } else if (el.dataset.addName !== undefined) addName();
+        } else if (el.dataset.allowAddress) allowAddress(el);
+        else if (el.dataset.addName !== undefined) addName();
         else if (el.dataset.action === 'secure-add-place') {
           const kinds = logic.fillInKinds({ adapter: data.adapter, platform: platformOf(data) });
           const kind = typedKind(draft, kinds);
@@ -665,7 +901,8 @@
           root.querySelector('[data-place]')?.focus();
         } else if (el.dataset.action === 'secure-read') {
           draft.again = true;
-          read();
+          // The button goes with the list. Its place in the order of the keyboard stays.
+          read().then(() => { if (alive() && adrift()) root.querySelector('#secure-places :is([data-place], [data-action=secure-read])')?.focus(); });
         } else if (el.dataset.action === 'secure-check') recheck();
       });
       form.addEventListener('keydown', (event) => {
@@ -675,6 +912,11 @@
       });
       form.addEventListener('submit', async (event) => {
         event.preventDefault();
+        submitting = true;
+        // After a success the page is left, so nothing may change in it any more.
+        submitting = await sendPlan() === true;
+      });
+      async function sendPlan() {
         const submit = $('#secure-submit button', root);
         // What is sent is what the page shows: nothing changes while it is on its way.
         const busy = (on) => {
@@ -712,6 +954,7 @@
         if (!plan.certificateId) {
           if (!plan.names.length) return stop('Enter at least one name for the certificate.', '#secure-name');
           if (!plan.caProfileId) return stop('Choose who issues the certificate.', '[data-ca]');
+          if (plan.keyOn && !draft.check.keyChoice.possible) return stop(`The private key cannot be made on ${data.name}. ${draft.check.keyChoice.reason}`, '[name="secure-key"][value="vernimp"]');
           if (plan.names.some((n) => draft.status?.[n]?.choices && !draft.status[n].ok)) return stop('Choose the DNS provider for the names.', '[data-dns]');
           const refused = plan.names.find((n) => draft.status?.[n] && !draft.status[n].ok && !draft.status[n].unchecked);
           if (refused && draft.status[refused].beyondTeam) return stop(`${data.team} may not use ${refused}. Clear it, or ask an administrator to allow it in the settings of the team.`, `[data-name="${CSS.escape(refused)}"]`);
@@ -754,20 +997,26 @@
             logic.wasSaved(draft, plan, id, made.version);
           }
           location.hash = setupHref(id);
+          return true;
         } catch (error) {
           if (error.status === 401 || !alive()) return;
           stop(words(error));
         }
-      });
+      }
       draft.keyFor ||= api.keyed();
 
-      // A page that comes back shows what was chosen; a failed read is tried again.
-      if (draft.read.state === 'read' || draft.read.state === 'team') {
+      // A page that comes back shows what was chosen; a failed read is tried again, and so is one from before the computer allowed something else.
+      if (['read', 'team'].includes(draft.read.state) && draft.scope === reported(data.host)) {
         const known = new Map(data.managed.map((m) => [m.key, m]));
         for (const p of draft.places) if (known.has(p.key)) { p.managed = known.get(p.key); draft.chosen.delete(p.key); }
         if (arrives()) preselect();
         choose(true);
-      } else read();
+        followGrants();
+      } else {
+        // The list that the server keeps can be older than the changed permission, so the computer is asked again.
+        if (draft.scope && draft.scope !== reported(data.host)) draft.again = true;
+        read();
+      }
     },
   };
   async function waitForCheck(draft) {
@@ -787,13 +1036,16 @@
     const r = setup.review;
     const place = r.places[a.place] && placeOf(data, r.places[a.place]);
     const certificate = html`<strong>${r.certificate.name}</strong>`;
+    // A key that the computer makes is never put there.
+    const put = html`Put ${certificate}${!r.keyOnComputer && ' and its private key'} on <strong>${r.system}</strong>, ${place}`;
+    const stays = r.keyOnComputer && '. Its private key is made there and never sent';
     switch (a.action) {
       case 'enable_worker_delivery': return html`Let VERNIMP change certificates on <strong>${r.system}</strong>`;
-      case 'pair': return html`Put ${certificate} and its private key on <strong>${r.system}</strong>, ${place}`;
+      case 'pair': return html`${put}${stays}`;
       case 'first_delivery': return html`Install ${certificate} on <strong>${r.system}</strong> for the first time`;
-      case 'standing': return html`Renew ${certificate} and install each new version ${reached(r) === 1 ? 'there' : `in ${reached(r)} places`} without asking again`;
+      case 'standing': return html`Renew ${certificate}${r.keyOnComputer ? html`, make each new key on <strong>${r.system}</strong>` : ''} and install each new version ${reached(r) === 1 ? 'there' : `in ${reached(r)} places`} without asking again`;
       case 'deliver': return html`Install ${certificate} on <strong>${r.system}</strong> once`;
-      case 'first': return html`Put ${certificate} and its private key on <strong>${r.system}</strong>, ${place}, now`;
+      case 'first': return html`${put}, now${stays}`;
       case 'issue': return html`Order ${certificate}${r.certificate.issuer && html` from <strong>${r.certificate.issuer}</strong>`}`;
       default: return V.approvals.ACTION_WORDS[a.action] || a.action;
     }
@@ -865,6 +1117,16 @@
 
   const beyondTeam = (r) => r.beyondTeam.length > 0 && html`<p class="notice">This goes beyond what ${r.ownerTeam} may do: ${list(r.beyondTeam)}. Only a global administrator can go on with it.</p>`;
 
+  /** Who gets the new certificate at a place with several services, by their settings: no port was asked for this. */
+  function beforeFacts(b, r) {
+    const words = V.hostInventory.mailWords;
+    const one = b.canChange.length === 1, c = r.certificate;
+    return html`<ul class="plain">${b.usedBy.map((s) => html`<li class="break">${words(s)}</li>`)}</ul>
+      <small class="break">By the settings of Exchange they use “${b.name || 'a certificate without a name'}”${b.issuer && ` from ${b.issuer}`} now, valid until ${date(b.notAfter)}.</small>
+      ${namedMarkup(b.usedBy.filter((s) => s.named), c.names, { acme: c.acme, issuer: c.issuer, newName: r.newName })}
+      ${b.canChange.length > 0 && html`<p class="notice"><strong>Exchange can change these too:</strong> <span class="break">${list(b.canChange.map(words))}</span>. ${one ? 'It does' : 'They do'} not use the old certificate. Exchange moves ${one ? 'it' : 'them'} by itself if the new one has the right name.</p>`}`;
+  }
+
   /** The facts a person agrees to, all from the review of the server. */
   function reviewFacts(data) {
     const { setup, kinds } = data;
@@ -876,17 +1138,22 @@
     const own = r.port ? html`<code>${model.addressOf(r)}</code>` : r.system;
     const live = [...new Map(r.places.flatMap((p) => p.check === 'target' ? [['', own]] : p.check === 'wire' ? p.endpoints.map((e) => [model.addressOf(e) + ' ' + (e.sni || ''), addressText(e, e.sni)]) : [])).values()];
     const quiet = r.places.filter((p) => !['target', 'wire'].includes(p.check));
+    const unseen = r.places.flatMap((p) => p.before?.usedBy.filter((s) => s.kind === 'send') || []);
     return html`<dl class="definition secure-summary">${[
       ['Certificate', html`<span class="break">${c.names.join(', ')}</span>
         <small>${c.id ? html`“${c.name}”, already in VERNIMP` : 'New'}${c.issuer && html`, issued by ${c.issuer}`} ${environment(c.issuerEnvironment || c.environment)}</small>
         ${r.validatedBy.length > 0 && html`<small>Names validated through ${list(r.validatedBy)}</small>`}
-        ${r.missingNames.length > 0 && html`<p class="notice">It does not cover ${list(r.missingNames)}. People who use ${r.missingNames.length === 1 ? 'this name' : 'these names'} get a warning.</p>`}`],
+        ${r.missingNames.length > 0 && html`<p class="notice"><strong>No longer in the certificate:</strong> <span class="break">${list(r.missingNames)}</span>. People who use ${r.missingNames.length === 1 ? 'this name' : 'these names'} get a warning.</p>`}
+        ${r.places.some((p) => p.before?.moreNames) && html`<p class="notice">The old certificate has more names than the computer reported. Compare them before you go on.</p>`}`],
       ['Goes to', html`${r.system}${r.port > 0 && html` <small class="secure-inline"><code>${model.addressOf(r)}</code></small>`}
         <ul class="plain">${r.places.map((p) => html`<li>${text(p)}${Object.entries(p.options).map(([k, v]) => html`<small>${k}: ${v}</small>`)}</li>`)}</ul>`],
+      ...r.places.filter((p) => p.before).map(({ before: b }) => ['Gets the new certificate', beforeFacts(b, r)]),
+      r.keyOnComputer && ['Private key', html`Made on ${r.system} and never sent<small>VERNIMP cannot download or back up this key, and no other system can use it. If ${r.system} is lost, order a new certificate.</small>`],
       r.ownerTeam && ['Belongs to', html`${r.ownerTeam}${beyondTeam(r)}`],
       ['During the change', effects.length === 1 ? effects[0] : html`<ul class="plain">${effects.map((what) => html`<li>${list(r.places.filter((p) => effectOf(p) === what).map(text))}: ${what}</li>`)}</ul>`],
       ['Afterwards', html`${live.length > 0 && html`VERNIMP connects to ${live.map((x, i) => html`${i > 0 && (i === live.length - 1 ? ' and ' : ', ')}${x}`)} and checks that the new certificate is served.`}
-        ${quiet.length > 0 && html`${live.length > 0 && html`<br>${list(quiet.map(text))}: `}VERNIMP reads the setting back. ${quiet.some((p) => p.check === 'none') ? 'It has no address to check the result over the network.' : 'The network does not show it.'}`}`],
+        ${quiet.length > 0 && html`${live.length > 0 && html`<br>${list(quiet.map(text))}: `}VERNIMP reads the setting back. ${quiet.some((p) => p.check === 'none') ? 'It has no address to check the result over the network.' : 'The network does not show it.'}`}
+        ${unseen.length > 0 && html`<small class="break">VERNIMP cannot check ${list(unseen.map(V.hostInventory.mailWords))}, because no port shows ${unseen.length === 1 ? 'its certificate' : 'their certificates'}.</small>`}`],
       ['Renewal', renewalWords(data)],
       V.approvals.agentsRow(r.agents),
       ['Production', r.production.length ? html`${V.ui.label('Production', 'warning')} ${list(r.production.map((o) => `${objectWords[o.type] || ''} ${o.name}`.trim()))}`
@@ -1034,11 +1301,11 @@
       : linkButton('Open the delivery', `#consumers/${encodeURIComponent(consumer.id)}?binding=${encodeURIComponent(binding.id)}`, tone);
   }
 
-  /** A service that the host holds: which one it is, and "Check again" beside the sentence that says when VERNIMP goes on. */
+  /** The service that stopped, and for one that the host holds "Check again" beside the sentence that says when VERNIMP goes on. */
   function heldPlace({ consumer, binding }) {
     const delivery = model.bindingDelivery(binding);
-    return model.nextStep(binding, consumer).again && { ...V.pieces.serviceOf(binding.kind, binding.params, consumer.worker),
-      again: button('Check again', { action: 'retry-delivery', data: { consumer: consumer.id, binding: binding.id, deployment: delivery.id, again: 'yes' },
+    return { ...V.pieces.serviceOf(binding.kind, binding.params, consumer.worker),
+      again: model.nextStep(binding, consumer).again && button('Check again', { action: 'retry-delivery', data: { consumer: consumer.id, binding: binding.id, deployment: delivery.id, again: 'yes' },
         ...V.pieces.deliveryAccess(delivery.mode, binding.teamManaged ?? consumer.teamManaged) }) };
   }
 
@@ -1068,7 +1335,11 @@
 
   function heading({ setup, cert }) {
     const name = setup.connectionName || setup.review.system || 'a system';
-    if (setup.state === 'draft') return [html`Add a certificate to ${name}`, 'Nothing has changed yet.'];
+    if (setup.state === 'draft') {
+      // The address was a decision of its own, saved before this review.
+      const allowed = [...drafts.values()].find((d) => d.setupId === setup.id)?.allowed || [];
+      return [html`Add a certificate to ${name}`, `Nothing is ordered or delivered yet.${allowed.length ? ` ${list(allowed)} ${allowed.length > 1 ? 'stay' : 'stays'} allowed, also if you discard this.` : ''}`];
+    }
     if (setup.state === 'finished' && !secured(setup)) {
       const gone = setup.steps.find((s) => s.state === 'gone');
       return [gone ? html`${{ prepare: 'The connection to', issue: 'The certificate for' }[gone.key] || 'A place on'} ${name} is gone` : setup.needs ? html`${name} needs attention` : name, html`Finished on ${date(setup.updatedAt)}.`];
@@ -1170,7 +1441,7 @@
     if (said) toast(said, { carry: true });
     location.hash = to(V.current.data.setup);
   };
-  V.actions.register('secure-discard', leave('Discarded. Nothing had been changed.', () => '#secure'));
+  V.actions.register('secure-discard', leave('Discarded. Nothing was ordered or delivered.', () => '#secure'));
   V.actions.register('secure-restart', leave('', (s) => s?.steps.some((x) => x.problem?.evidence?.removed === 'connection') ? '#secure' : systemHref({ id: s.connectionProfileId, teamId: s.ownerTeamId })));
   V.actions.register('secure-end', (el) => {
     const { setup, cert } = V.current.data;
@@ -1190,5 +1461,5 @@
     for (const n of names) query.append('name', n);
     for (const [key, value] of Object.entries({ certificate, consumer, team })) if (value) query.set(key, value);
     return `#secure/system/${encodeURIComponent(connectionId)}${String(query) && '?' + query}`;
-  }, drafts, run, approvalWords, reviewFacts, stepText };
+  }, drafts, run, approvalWords, reviewFacts, mailMarkup, stepText };
 })();

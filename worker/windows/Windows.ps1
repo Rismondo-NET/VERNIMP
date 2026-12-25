@@ -381,6 +381,8 @@ function Open-WorkerStore([string] $Name, [bool] $Write = $false, [bool] $Machin
     $store = [Security.Cryptography.X509Certificates.X509Store]::new($Name, $location)
     try {
         $flags = [Security.Cryptography.X509Certificates.OpenFlags]::OpenExistingOnly
+        # Also what a delivery to Exchange has put out of sight: another service of this computer can still use it.
+        if ($Name -cnotin @('Root','Disallowed')) { $flags = $flags -bor [Security.Cryptography.X509Certificates.OpenFlags]::IncludeArchived }
         if ($Write) { $flags = $flags -bor [Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite }
         $store.Open($flags)
         return $store
@@ -1006,13 +1008,15 @@ function Undo-WorkerPfx($Intent, [bool] $Machine = $true, [string] $Personal = '
         if ($null -ne $my) { $my.Dispose() }
     }
 }
-function Install-WorkerPfx([byte[]] $Bytes, [Vernimp.Windows.Secret] $Password, [string] $Fingerprint, [scriptblock] $MayWrite, $Journal, [string] $Id, [bool] $Machine = $true, [string] $Personal = 'My', [string] $Intermediate = 'CA', [bool] $LegacyKey = $false) {
+function Install-WorkerPfx([byte[]] $Bytes, [Vernimp.Windows.Secret] $Password, [string] $Fingerprint, [scriptblock] $MayWrite, $Journal, [string] $Id, [bool] $Machine = $true, [string] $Personal = 'My', [string] $Intermediate = 'CA', [bool] $LegacyKey = $false, [scriptblock] $Aside = $null) {
+    # With $Aside the certificate stays out of sight. That is also a check of the leaf before the first write.
     if ([Security.Cryptography.X509Certificates.X509Certificate2]::GetCertContentType($Bytes) -ne 'Pfx') { throw 'pfx_type' }
     $temporary = $null; $mine = $null; $my = $null; $ca = $null; $check = $null
     try {
         $flags = [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet -bor [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::Exportable
         $temporary = Open-WorkerPfx $Bytes $Password $flags
         $leaf = Find-WorkerPfxLeaf $temporary $Fingerprint
+        if ($null -ne $Aside) { & $Aside $leaf; & $MayWrite }
         # Only an RSA key can go into the older provider. The service that needs one refuses another key itself.
         if ($leaf.PublicKey.Oid.Value -cne '1.2.840.113549.1.1.1') { $LegacyKey = $false }
         $issuers = @($temporary | Where-Object { !$_.HasPrivateKey -and $_.Subject -cne $_.Issuer })
@@ -1062,10 +1066,13 @@ function Install-WorkerPfx([byte[]] $Bytes, [Vernimp.Windows.Secret] $Password, 
                 }
                 if (!$own) { throw 'import_leaf_foreign_key' }
             }
+            # Exchange would use one that is in sight as soon as it has a key, before anything was checked.
+            if ($null -ne $Aside -and $null -ne $mine -and !$mine.HasPrivateKey -and !$mine.Archived) { throw 'import_exchange_leaf' }
             if ($intent.had_leaf -ne ($null -ne $mine)) { throw 'pfx_concurrent_leaf' }
             if ($null -eq $mine) {
                 $mine = [Security.Cryptography.X509Certificates.X509Certificate2]::new($leaf.RawData)
                 [Vernimp.Windows.DeliveryKey]::WriteLink($mine, $intent.key, $provider, $type, $scope, $spec)
+                if ($null -ne $Aside) { $mine.Archived = $true }
                 if (![Vernimp.Windows.DeliveryKey]::AddNew($my, $mine, $null)) { throw 'pfx_concurrent_leaf' }
             } else { [Vernimp.Windows.DeliveryKey]::WriteLink($mine, $intent.key, $provider, $type, $scope, $spec) }
             $mine.Dispose(); $mine = $null
@@ -1084,7 +1091,7 @@ function Install-WorkerPfx([byte[]] $Bytes, [Vernimp.Windows.Secret] $Password, 
             }
         } catch {
             # Thrown before the first write, so there is nothing to undo.
-            if ($_.Exception.Message -ceq 'import_leaf_foreign_key') { throw 'import_leaf_foreign_key' }
+            if ($_.Exception.Message -cin @('import_leaf_foreign_key','import_exchange_leaf')) { throw $_.Exception.Message }
             try { Undo-WorkerPfx $intent $Machine $Personal $Intermediate } catch { throw 'pfx_rollback_uncertain' }
             # The rollback finished. Let the report preserve the original refusal or exception type.
             throw
@@ -1273,7 +1280,8 @@ function Test-WorkerOtherIisBinding($Site, $Binding, $Params, $Target) {
 }
 function Test-WorkerSharedIisEndpoint($Params, $Binding, [switch] $IncludeWildcardOverlap) {
     # The SNI bit, not the presence of a host header, identifies an IP:port
-    # endpoint. The write guard also treats wildcard overlap conservatively.
+    # endpoint. -IncludeWildcardOverlap also counts one address and "all addresses" of a port, which
+    # may share an entry. Get-WorkerIisNeighborEntry tells for IIS writes. Every other caller refuses.
     if (([int]$Binding.SslFlags -band 1) -ne 0 -or (!$IncludeWildcardOverlap -and ([int]$Binding.SslFlags -band 2) -ne 0)) { return $false }
     if ($Binding.BindingInformation -cnotmatch '\A(\[[^\]]+\]|[^:]+):([0-9]+):[^:]*\z') { throw 'binding_iis_endpoint_invalid' }
     $ip = $Matches[1].Trim('[', ']')
@@ -1282,6 +1290,25 @@ function Test-WorkerSharedIisEndpoint($Params, $Binding, [switch] $IncludeWildca
     $otherAddress = [Net.IPAddress]::Parse($(if ($ip -eq '*') { '0.0.0.0' } else { $ip }))
     $targetAddress = [Net.IPAddress]::Parse($(if ($Params.ip -eq '*') { '0.0.0.0' } else { $Params.ip }))
     return ($targetAddress.Equals($otherAddress) -or ($IncludeWildcardOverlap -and ($ip -in @('*','0.0.0.0','::') -or $Params.ip -in @('*','0.0.0.0','::'))))
+}
+function Get-WorkerIisNeighborEntry($Params, $Neighbor) {
+    # What HTTP.sys holds for a binding that overlaps the target of a write without SNI, or '' if the
+    # write would change its certificate too. Measured on Exchange Server SE, whose website has both
+    # *:443 and 127.0.0.1:443: each has its own entry, and changing one left the other as it was. An
+    # address without its own entry is served by the one for all addresses. The central store
+    # has one entry for the whole port. Any other single address beside all addresses stays refused:
+    # the live check of the one could be answered by the other.
+    if (([int]$Neighbor.SslFlags -band 2) -ne 0) { return '' }
+    $all = @('0.0.0.0','::')
+    $address = @(foreach ($ip in $Params.ip, ($Neighbor.BindingInformation -creplace ':[0-9]+:[^:]*\z', '').Trim('[', ']')) {
+        if ($ip -eq '*') { '0.0.0.0' } else { [Net.IPAddress]::Parse($ip).ToString() }
+    })
+    # A write for all addresses changes the [::] entry with 0.0.0.0.
+    if (@($address | Where-Object { $_ -cin $all }).Count -ne 1 -or !@($address | Where-Object { [Net.IPAddress]::IsLoopback([Net.IPAddress]::Parse($_)) })) { return '' }
+    $state = Get-WorkerHttpSysState (Read-WorkerHttpSysEntry $address[1] ([int]$Params.port))
+    # Whether a target with an address has its own entry is up to Assert-WorkerHttpSysOwner.
+    if ($address[0] -cin $all -and $state.Length -ne 40) { return '' }
+    return $state
 }
 function Test-WorkerSharedSniEntry($Params, $Binding) {
     # HTTP.sys keeps one entry per host name and port, whatever the IP. Two SNI
@@ -1296,11 +1323,15 @@ function Get-WorkerIisSnapshot($Manager, $Params) {
     foreach ($site in $Manager.Sites) {
         foreach ($b in $site.Bindings) {
             if (!(Test-WorkerOtherIisBinding $site $b $Params $target)) { continue }
-            if (([int]$target.SslFlags -band 1) -eq 0 -and (Test-WorkerSharedIisEndpoint $Params $b -IncludeWildcardOverlap)) { throw 'binding_shared_iis_endpoint' }
+            $entry = ''
+            if (([int]$target.SslFlags -band 1) -eq 0 -and (Test-WorkerSharedIisEndpoint $Params $b -IncludeWildcardOverlap)) {
+                $entry = Get-WorkerIisNeighborEntry $Params $b
+                if ($entry -ceq '') { throw 'binding_shared_iis_endpoint' }
+            }
             if (([int]$target.SslFlags -band 1) -ne 0 -and (Test-WorkerSharedSniEntry $Params $b)) { throw 'binding_shared_iis_endpoint' }
             $key = $site.Name + [char]0 + $b.BindingInformation
             if ($snapshot.ContainsKey($key)) { throw 'binding_place_missing_or_ambiguous' }
-            $snapshot.Add($key, ([Convert]::ToBase64String([byte[]]@($b.CertificateHash | Where-Object { $null -ne $_ })) + '|' + $b.CertificateStoreName + '|' + [int]$b.SslFlags))
+            $snapshot.Add($key, ([Convert]::ToBase64String([byte[]]@($b.CertificateHash | Where-Object { $null -ne $_ })) + '|' + $b.CertificateStoreName + '|' + [int]$b.SslFlags + '|' + $entry))
         }
     }
     return ,$snapshot
@@ -1520,8 +1551,10 @@ function Get-WorkerGatewayPorts($Row = $null) {
     $ports = @{}
     foreach ($pair in @(@('Http', 1), @('Rpc', 0))) {
         $answer = Invoke-CimMethod -InputObject $Row -MethodName GetIPAndPort -Arguments @{ TransportType = [uint16]$pair[1] } -OperationTimeoutSec 8
-        if ($answer.ReturnValue -ne 0 -or [int]$answer.Port -lt 1 -or [int]$answer.Port -gt 65535) { throw 'binding_role_state_unknown' }
-        $ports[$pair[0]] = [int]$answer.Port
+        $port = 0
+        try { if ($answer.ReturnValue -eq 0) { $port = [int]$answer.Port } } catch { } # a field is missing or no number
+        if ($port -lt 1 -or $port -gt 65535) { throw 'binding_role_state_unknown' }
+        $ports[$pair[0]] = $port
     }
     return $ports
 }

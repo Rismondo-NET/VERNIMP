@@ -2,6 +2,7 @@
 # server code: which root it asks for, how it changes to its tenant's root, what an ended
 # identity is still good for, and a clock that is wrong.
 BeforeAll {
+    Set-StrictMode -Version 3
     $base = Split-Path -Parent $PSScriptRoot
     . "$base/Clock.ps1"
     . "$base/Wire.ps1"

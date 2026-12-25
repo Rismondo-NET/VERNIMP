@@ -306,7 +306,7 @@ function Read-WorkerLdapsPreflight([string] $Fqdn, [string] $Target, $Journal, [
         if ($null -eq $certs) { $result.machine = [ordered]@{ state = 'unavailable'; count = 0 } }
         else {
             $candidates = @(foreach ($cert in $certs) {
-                if (!(Test-WorkerLdapsQuickCandidate $cert $Utc)) { continue }
+                if ($cert.Archived -or !(Test-WorkerLdapsQuickCandidate $cert $Utc)) { continue }
                 & $MayRead
                 $facts = Get-WorkerLdapsLeafFacts $cert $Fqdn $Utc $Journal
                 if (Test-WorkerLdapsCandidate $facts) { $facts }
@@ -383,7 +383,7 @@ function Get-WorkerLdapsInitializationState($Preflight, [string] $Target) {
         if ($Target -cne '' -and $Target -cne $s.fingerprint) { return (& $refuse 'refused' 'binding_ldaps_served_not_target') }
         $out.state = 'adopt_served'; $out.baseline = $s.fingerprint; return $out
     }
-    $candidates = if ($Preflight.machine.Contains('candidates')) { @($Preflight.machine.candidates) } else { @() }
+    $candidates = @(if ($Preflight.machine.Contains('candidates')) { $Preflight.machine.candidates })
     if ($Preflight.machine.count -gt $candidates.Count) { return (& $refuse 'refused' 'binding_ldaps_candidates_present') }
     foreach ($c in $candidates) {
         if (!($t.present -and $c.fingerprint -ceq $Target)) { return (& $refuse 'refused' 'binding_ldaps_candidates_present') }

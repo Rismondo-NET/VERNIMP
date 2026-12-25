@@ -80,8 +80,8 @@ test('trust on computers', () => runConsoleWalk('root trust', async ({ page, dev
   const home = 'settings/ca/vernimp/' + ca.id;
   await signIn(admin, home);
   await seen(`document.querySelector('#main [data-action=trust-root]')`, 'the button on the page of the CA');
-  assert.equal(await page.eval(`[...document.querySelectorAll('#main .page-title :is(button, .button):not([popover] *, [popovertarget])')].length`), 1, 'one button in the head, the others behind it');
-  assert.equal(await page.eval(`[...document.querySelectorAll('#main .page-title [popover] :is(button, .button)')].map((e) => e.textContent).join('|')`), 'Trust on computers…|Replace certificates…|Plan CA change');
+  assert.equal(await page.eval(`[...document.querySelectorAll('#main .page-title :is(button, .button):not([popover] *, [popovertarget])')].length`), 0, 'nothing is due, so the head has only the menu; renewing stands beside what it renews');
+  assert.equal(await page.eval(`[...document.querySelectorAll('#main .page-title [popover] :is(button, .button)')].map((e) => e.textContent).join('|')`), 'Trust on computers…|Replace certificates…|Plan CA change|Retire…');
   await page.click('#main .page-title [popovertarget]');
   await looks('root-trust-head');
   await page.key('Escape', 27);
@@ -123,7 +123,8 @@ test('trust on computers', () => runConsoleWalk('root trust', async ({ page, dev
   await seen(`document.querySelector('#approval-password')`, 'the approval with a password');
   assert.match(await modal(), /Approve: Trust Example Root CA on 2 computers.*A computer that trusts a root accepts every certificate of its CA.*Certificate authority ?Example Root CA.*Root certificate.*app01\.example\.test.*app02\.example\.test/);
   assert.ok((await modal()).replaceAll(' ', '').includes(root.fingerprint), 'the approval shows the whole SHA-256');
-  assert.doesNotMatch(await modal(), /db01|private key/);
+  // SHA-256 and ids are other ones in each run and can contain these four characters by chance.
+  assert.doesNotMatch((await modal()).replace(/[0-9a-f]{8,}/g, ''), /db01|private key/);
   await looks('root-trust-approve');
   await page.click('#action-cancel');
   await seen(`document.querySelector('#root-trust-add')?.textContent === 'Trust on 2 computers…'`, 'back in the list with the same choice');

@@ -42,6 +42,7 @@ type portalRequestView struct {
 	RequesterID           string   `json:"requesterId"`
 	RequesterName         string   `json:"requesterName"`
 	RequesterHasTeamGrant bool     `json:"requesterHasTeamGrant"`
+	PolicyVersion         string   `json:"policyVersion,omitempty"`
 }
 
 func viewPortalRequest(c *call, req store.CertificateRequest) portalRequestView {
@@ -51,10 +52,15 @@ func viewPortalRequest(c *call, req store.CertificateRequest) portalRequestView 
 	if authz.Allow(c.scope().Global, authz.Manage) {
 		binding, delivery = req.BindingID, req.DeliveryID
 	}
+	canReview, policy := reviewErr == nil && !mine && req.State == store.RequestSubmitted, ""
+	if canReview && req.Production {
+		policy = req.PolicyVersion
+	}
 	return portalRequestView{Progress: req.Progress, BindingID: binding, DeliveryID: delivery,
 		ID: req.ID, TeamID: req.TeamID, Type: req.Kind, State: req.State, Environment: req.Environment, Production: req.Production,
 		Name: req.Input.CertificateName, Names: list(req.Input.Names), Reason: req.Reason, Mine: mine,
-		CanReview:         reviewErr == nil && !mine && req.State == store.RequestSubmitted,
+		CanReview:         canReview,
+		PolicyVersion:     policy,
 		CanDownload:       mine && req.State == store.RequestDone && req.Input.ConsumerID == "" && req.ResultVersionID != "",
 		ConsumerRequested: req.Input.ConsumerID != "",
 		VersionID:         req.Input.VersionID,
@@ -115,11 +121,12 @@ func (s *Server) approvePortalRequest(c *call) (int, any, error) {
 	if req.RequesterID == c.user.ID {
 		return failed(authz.ErrRole)
 	}
-	confirmed := false
+	confirmed, version := false, ""
 	if req.Production && c.r.ContentLength != 0 && authz.Allow(authz.Role(c.user.Role), authz.Manage) {
 		var in struct {
 			confirmation
 			oldConfirmation
+			PolicyVersion string `json:"policyVersion"`
 		}
 		defer func() { in.OwnPassword.value.Zero() }()
 		if err := decode(c, &in); err != nil {
@@ -130,9 +137,9 @@ func (s *Server) approvePortalRequest(c *call) (int, any, error) {
 		if err != nil {
 			return failed(err)
 		}
-		confirmed = true
+		confirmed, version = true, in.PolicyVersion
 	}
-	req, err = s.as(c).ReviewCertificateRequest(ctx, req.ID, true, "", confirmed)
+	req, err = s.as(c).ReviewCertificateRequest(ctx, req.ID, true, "", confirmed, version)
 	if err != nil {
 		return failed(err)
 	}
@@ -146,7 +153,7 @@ func (s *Server) rejectPortalRequest(c *call) (int, any, error) {
 	if err := decode(c, &in); err != nil {
 		return failed(err)
 	}
-	req, err := s.as(c).ReviewCertificateRequest(c.r.Context(), c.id(), false, in.Reason, false)
+	req, err := s.as(c).ReviewCertificateRequest(c.r.Context(), c.id(), false, in.Reason, false, "")
 	if err != nil {
 		return failed(err)
 	}

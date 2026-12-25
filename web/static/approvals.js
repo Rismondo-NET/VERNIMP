@@ -48,6 +48,8 @@
     ca_activate: 'Activate a VERNIMP CA certificate',
     acme_revoke_version: 'Revoke an ACME certificate version',
     ca_revoke: 'Revoke an issued certificate version',
+    ca_retire: 'Retire a VERNIMP CA for good',
+    ca_policy_change: 'Change what a VERNIMP CA may issue',
     ca_template_logon: 'Allow Kerberos KDC authentication and smart card logon on a CA',
     certificate_delete: 'Delete the certificate and its private keys permanently',
     expired_key_erase: 'Erase the private keys of expired certificate versions',
@@ -63,6 +65,14 @@
     trust_root: 'Trust a root certificate on computers',
     untrust_root: 'Remove a root certificate from the trusted roots of computers',
   };
+  /** Why an action needs an approval outside production too. An action without a sentence here gets no reason, never a wrong one. */
+  const LEAD = {
+    agent_update: (target) => html`This decides which program runs with administrator rights on ${target}, so it needs a named approval in every environment.`,
+    device_replace: () => 'From then on the new device can receive the certificates and private keys of the recorded one, so this needs a named approval in every environment.',
+    adcs_resubmit: () => 'The CA may already have issued a certificate for this request, and could now issue a second one. So this needs a named approval in every environment.',
+    ca_activate: () => 'From then on VERNIMP can issue certificates from this CA, so this needs a named approval in every environment.',
+    trust_root: () => 'A computer that trusts a root accepts every certificate of its CA, so this needs a named approval in every environment.',
+  };
   /** The unattended actions a standing approval can allow, in the words of the person who gives it. */
   const STANDING_WORDS = {
     renew: ['Renew the certificate when it is due', 'Orders a new certificate from the CA without anyone present.'],
@@ -76,7 +86,7 @@
   const agentNote = (agent) => agent?.text && html`<p class="notice">${agent.name} cannot take the request now. ${agent.text} The approved request waits for this agent.</p>`;
   const TYPE_WORDS = {
     agent_release: 'Agent release', device: 'Device', device_key: 'Key of the device', device_ca: 'CA certificate the device is trusted by',
-    certificate: 'Certificate', consumer: 'System', binding: 'Place', job: 'Job', connection_profile: 'Target connection',
+    key_computer: 'Private key made on', certificate: 'Certificate', consumer: 'System', binding: 'Place', job: 'Job', connection_profile: 'Target connection',
     dns_profile: 'DNS provider', ca_profile: 'Certificate authority', deployment: 'Delivery', binding_place: 'Place', worker_host: 'Computer', renewal_job: 'Scheduled renewal', job_attempt: 'Job attempt',
     adoption_environment: 'Environment on adoption',
     windows_role: 'New Windows service role',
@@ -85,10 +95,12 @@
     version: 'Certificate version',
     certificate_template_version: 'Template version',
     ca_certificate: 'CA certificate',
+    ca_policy: 'New limits',
     acme_profile: 'ACME profile',
     scep_profile: 'SCEP or EST profile',
     adcs_template: 'AD CS template',
     scep_settings: 'Profile settings',
+    enrollment_days: 'Duration',
     acme_account: 'ACME account',
     certificate_request: 'Certificate request',
     trust_root: 'Root certificate',
@@ -151,9 +163,10 @@
       // A host is named by its host name, never by its identifier. Best effort: without the list the name falls back.
       const hosts = await (api.isSample() ? Promise.resolve({ hosts: [] }) : api.call('hosts')).catch(() => ({ hosts: [] }));
       for (const h of hosts.hosts || []) map.set('worker_host:' + h.id, { name: h.hostname, environment: h.environment });
-      add('ca_profile', ca.caProfiles);
+      add('ca_profile', [...ca.caProfiles, ...(ca.retired || [])]);
       add('dns_profile', dns.dnsProfiles);
       add('connection_profile', con.connectionProfiles);
+      add('key_computer', con.connectionProfiles);
       // Best effort as well: a list that cannot be read must not take the names already found with it.
       const enrollment = (name) => (api.isSample() ? Promise.resolve({ profiles: [] }) : api.call(name)).catch(() => ({ profiles: [] }));
       const [acme, scep] = await Promise.all([enrollment('acmeProfiles'), enrollment('scepProfiles'), loadPeople().catch(() => {})]);
@@ -302,8 +315,10 @@
     return new Promise((resolve) => {
       const keyFor = api.keyed();
       const state = { phase: 'checking', need: null, map: null, objects: [], details: null, typed: '', acknowledged: false, error: '', cause: null, aftermath: '', approved: null, busy: false, sequence: 0 };
-      let settled = false;
+      let settled = false, own = null;
       const modal = $('#modal');
+      // Every dialog of the page is the same element. This one is there only while its own form is.
+      const here = () => modal.open && (!own || own.isConnected);
 
       const settle = (value) => {
         if (settled) return;
@@ -313,16 +328,17 @@
         resolve(value);
       };
       function onClose() {
-        if (settled) return;
+        // A dialog that was closed just before this one opened reports it only now.
+        if (settled || here()) return;
         if (V.app.expired) return settle(CANCELLED); // reopen to review with the next session
-        put($('#modal-body'), '');
+        if (!modal.open) put($('#modal-body'), ''); // else another dialog has it now
         settle(CANCELLED);
       }
       function stopSensitiveAttempt(message, approvalId) {
         spec.discard();
         if (settled) return;
-        if (V.app.expired || !modal.open) {
-          closeModal();
+        if (V.app.expired || !here()) {
+          if (V.app.expired || !modal.open) closeModal();
           settle(CANCELLED);
           return;
         }
@@ -402,15 +418,15 @@
         const unassigned = state.objects.some((o) => o.type === 'adoption_environment') || spec.question?.adoptionEnvironment;
         const lead = need.production
           ? html`<p class="approval-lead"><strong>This changes something in production.</strong> VERNIMP does nothing until an administrator has named exactly this in an approval.</p>`
+          : need.action === 'pair' && state.objects.some((o) => o.type === 'key_computer')
+            ? html`<p class="approval-lead"><strong>Named approval required.</strong> ${target} makes the private key of this certificate and never sends it. Where a certificate goes needs a single-use approval in every environment.</p>`
           : need.action === 'pair'
             ? html`<p class="approval-lead"><strong>Private-key approval required.</strong> Pairing allows ${target} to receive this certificate’s private key, so VERNIMP requires a single-use approval in every environment.</p>`
             : need.action === 'enable_worker_delivery'
               ? html`<p class="approval-lead"><strong>Private-key approval required.</strong> Allowing delivery lets ${target} receive certificates and their private keys, so VERNIMP requires a named approval.</p>`
               : need.action === 'confirm_worker' && unassigned
                 ? html`<p class="approval-lead"><strong>Named approval required.</strong> This computer comes from a network that belongs to no environment, so adopting it always needs a named approval.</p>`
-                : need.action === 'trust_root'
-                  ? html`<p class="approval-lead"><strong>Named approval required.</strong> A computer that trusts a root accepts every certificate of its CA, so this needs a named approval in every environment.</p>`
-                : html`<p class="approval-lead"><strong>Named approval required.</strong> This action decides where a private key may go, so it needs a named approval in every environment.</p>`;
+                : html`<p class="approval-lead"><strong>Named approval required.</strong> ${LEAD[need.action]?.(target) || 'VERNIMP does nothing until an administrator has named exactly this in an approval.'}</p>`;
         const technical = html`<details class="destination approval-technical" data-detail="approval-technical"><summary>Technical details</summary>
           ${need.message && html`<p class="muted">The server’s reason: ${need.message}</p>`}
           <ul class="plain">${(need.named || []).map((n) => html`<li><code class="break">${n.type}: ${n.id ?? ''}</code></li>`)}</ul>
@@ -475,6 +491,7 @@
 
       /** Draws the dialog again, keeping what was typed or chosen in the page's own controls. */
       function draw({ focus = '' } = {}) {
+        if (!here()) return settle(CANCELLED); // a late answer never draws over the dialog that came after
         const body = $('#modal-body');
         const kept = {};
         body.querySelectorAll('select[id], input[id]:not([type=password]), textarea[id]').forEach((el) => {
@@ -488,6 +505,7 @@
         // A wait for a sign-in at Microsoft outlives the redraw.
         const waiting = $('.sign-in-wait', body);
         put(body, markup());
+        own = $('#action-form', body);
         if (waiting) $('.dialog-footer', body)?.before(waiting);
         for (const [id, value] of Object.entries(kept)) {
           const el = document.getElementById(id);
@@ -646,7 +664,7 @@
         }
         if (spec.revalidate) {
           await spec.revalidate();
-          if (settled || !modal.open) return;
+          if (settled || !here()) return;
         }
         const root = $('#modal-body');
         const [name, options] = spec.request(root, state.approved);
@@ -658,7 +676,7 @@
         } finally {
           if (spec.discard) options.body = undefined;
         }
-        if (settled || !modal.open) return;
+        if (settled || !here()) return;
         if (spec.followUp) {
           modal.removeEventListener('close', onClose);
           const closed = new Promise((done) => modal.addEventListener('close', done, { once: true }));
@@ -717,6 +735,7 @@
           let approval;
           try {
             const request = { kind: 'single_use', action: state.need.action, objects: state.need.named, expiresInMinutes: state.need.limits?.singleUse?.defaultMinutes || LIMITS.singleUseMinutes };
+            if (state.need.policyVersion) request.policyVersion = state.need.policyVersion;
             // A reason is kept only when a person typed one: the heading of the dialog says nothing the approval does not.
             if (reason) request.reason = reason.slice(0, 500);
             if (spec.approvalOnly?.renewalJob) request.renewalJobId = spec.approvalOnly.renewalJob;
@@ -724,10 +743,10 @@
             const cancel = $('#action-cancel', root);
             approval = await V.confirm.guarded({ covered: !!recent, values: { ownPassword: password }, passwordAs: 'password', route: 'reauthApproval',
               body: request, host: $('#action-form', root), unchanged: '' }, async (proof) => {
-              if (settled || !modal.open) return CANCELLED;
+              if (settled || !here()) return CANCELLED;
               const body = { ...request, ...proof };
               await spec.revalidate?.();
-              if (settled || !modal.open) return CANCELLED;
+              if (settled || !here()) return CANCELLED;
               if (spec.approvalOnly?.renewalJob) {
                 cancel.disabled = true;
                 modal.addEventListener('cancel', guard);
@@ -762,7 +781,7 @@
             ($('#approval-password', root) || $('#action-submit', root))?.focus();
             return;
           }
-          if (settled || !modal.open) return; // cancel while the password check was in flight
+          if (settled || !here()) return; // cancel while the password check was in flight
           if (approval === CANCELLED) {
             state.busy = false;
             const again = $('#action-submit', root);
@@ -814,7 +833,7 @@
       }
 
       modal.addEventListener('close', onClose);
-      openModal(markup(), { wide: !!spec.wide });
+      own = $('#action-form', openModal(markup(), { wide: !!spec.wide }));
       bind();
       check();
     });
@@ -949,7 +968,7 @@
 
   // An approval always names binding IDs. URLs help identify the destinations
   // but can change independently and never replace the IDs in the request.
-  function standingDestinations(rows, kindWords) {
+  function standingDestinations(rows, kindWords, keyComputer) {
     const groups = new Map(), current = new Map(), attempted = new Set();
     rows.forEach((row, i) => {
       if (!groups.has(row.consumerId)) groups.set(row.consumerId, { name: row.consumerName, indices: [] });
@@ -966,7 +985,7 @@
         return `${h.includes(':') ? `[${h}]` : h}:${e.port}`;
       }).join(', ') || kindWords.get(r.kind) || r.kind;
     };
-    const keyNote = (r) => r.receivesPrivateKey ? 'Receives the private key.' : 'Does not receive the private key.';
+    const keyNote = (r) => keyComputer ? 'Its private key is made there and never sent.' : r.receivesPrivateKey ? 'Receives the private key.' : 'Does not receive the private key.';
     function groupChoices(choices) {
       return systems.map(({ indices }, i) => {
         const first = rows[indices[0]];
@@ -1108,7 +1127,7 @@
       const rows = preview.bindings;
       const previous = preview.previous;
       const confirmed = V.confirm.recent(session, 'standing');
-      const destinations = standingDestinations(rows, kindWords);
+      const destinations = standingDestinations(rows, kindWords, c.keyComputer);
       const gap = c.approvalGap === 'deliver' && !replacement;
       // Delivery without a place would approve nothing, so it is offered only with one. Every place is chosen for a first
       // approval and when a delivery is what this is about. Any other edit starts with what was approved.
@@ -1126,6 +1145,7 @@
           <div><dt>Certificate</dt><dd><strong>${preview.certificateName}</strong> ${environment(preview.environment)}<small>${preview.certificateNames.join(', ')}</small></dd></div>
           <div><dt>Certificate authority</dt><dd>${preview.caProfileName}<small>The approval is for orders at this CA only.</small></dd></div>
           ${agentsRow(preview.enrollmentAgents)}
+          ${c.keyComputer && html`<div><dt>Private key</dt><dd>${c.keyComputer.name ? `Each new one is made on ${c.keyComputer.name}` : 'Each new one is made on the computer that uses it'}</dd></div>`}
           ${preview.templateVersion && html`<div><dt>Template</dt><dd>${preview.templateName}, version ${preview.templateVersion}</dd></div>`}
         </dl>
         ${previous && html`<section class="notice">
@@ -1165,6 +1185,7 @@
           }
           try {
             const request = { kind: 'standing', certificateId, scopeHash: preview.scopeHash, bindingIds: v.bindingIds, actions: v.actions, reason: v.reason };
+            if (preview.policyVersion) request.policyVersion = preview.policyVersion;
             if (v.endDate) request.expiresAt = v.endDate === endDate && end ? end.toISOString() : new Date(v.endDate).toISOString();
             return await V.confirm.guarded({ covered: !!confirmed, values: v, passwordAs: 'password', route: 'reauthApproval', body: request, host, unchanged: '' }, (proof) => {
               const body = { ...request, ...proof };
@@ -1379,7 +1400,7 @@
     if (type === 'ca_certificate') {
       try { return 'Generation ' + JSON.parse(id).generation; } catch { return 'Generation unavailable'; }
     }
-    if (['certificate_template_version', 'adoption_environment', 'windows_role', 'binding_initialization', 'binding_place', 'adcs_template', 'scep_settings', 'device', 'device_key', 'device_ca'].includes(type))
+    if (['certificate_template_version', 'adoption_environment', 'windows_role', 'binding_initialization', 'binding_place', 'adcs_template', 'scep_settings', 'ca_policy', 'enrollment_days', 'device', 'device_key', 'device_ca'].includes(type))
       return nameOf(map, type, id, templates);
     return map.get(type + ':' + id)?.name || 'Name not available';
   }
@@ -1446,6 +1467,11 @@
     const at = String(id).lastIndexOf('\\');
     return `${id.slice(at + 1)} at ${id.slice(0, at)}`;
   }
+  /** The review that the person saw lists them. Any other change needs an approval of its own. */
+  const reviewedPolicy = (id) => {
+    try { return `as reviewed (${JSON.parse(id).sha256.slice(0, 8)})`; } catch { return 'as reviewed'; }
+  };
+
   function nameOf(map, type, id, templateVersionLabels) {
     if (type === 'certificate_template_version') return templateVersionLabels?.[id] || 'Unavailable template version';
     if (type === 'adoption_environment') return V.ui.ENVIRONMENTS[id] || (id ? String(id) : 'Unassigned');
@@ -1453,7 +1479,9 @@
     if (type === 'binding_initialization') return initializationName(id);
     if (type === 'adcs_template') return adcsTemplateName(id);
     // The profile page shows the settings. A later change makes this approval useless.
+    if (type === 'ca_policy') return reviewedPolicy(id);
     if (type === 'scep_settings') return `as of the approval (${String(id).slice(0, 8)})`;
+    if (type === 'enrollment_days') return `${id} days`;
     if (type === 'binding_place') return placeName(id, map?.get(type + ':' + id)?.name);
     return map?.get(type + ':' + id)?.name || (type === 'worker_host' ? 'Computer (name not available)' : id);
   }

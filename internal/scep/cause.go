@@ -51,7 +51,7 @@ const (
 	causeIntuneReport    = "intune_report"
 	causeOrder           = "acme_order"
 	causeAccount         = "account_identifier"
-	causeContent         = "request_content"
+	causeContent         = "request_content" // or request_content:OID for a part that is not passed on
 	causeBinding         = "channel_binding"
 )
 
@@ -68,6 +68,9 @@ func causeText(cause string) string {
 	}
 	if field, ok := strings.CutPrefix(cause, causeSubject+":"); ok {
 		return "The profile does not allow the value of the subject field " + field + " in the request. Remove the field on the device, or allow the value: edit the profile and add it under Advanced, Other subject fields."
+	}
+	if id, ok := strings.CutPrefix(cause, causeContent+":"); ok {
+		return "The request contains a part that VERNIMP does not know or does not pass on (identifier " + id + "). It would go to the CA unchanged, so VERNIMP does not send it. Remove it on the device."
 	}
 	switch cause {
 	case "":

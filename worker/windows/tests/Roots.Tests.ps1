@@ -1,4 +1,5 @@
 BeforeAll {
+    Set-StrictMode -Version 3
     $base = Split-Path -Parent $PSScriptRoot
     . "$base/Windows.ps1"
     . "$base/Clock.ps1"

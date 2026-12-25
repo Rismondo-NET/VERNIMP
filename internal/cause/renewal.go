@@ -1,10 +1,14 @@
 package cause
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 const (
 	ClockOffset                  = "clock_offset"
 	CANameRefused                = "ca_name_refused"
+	CANamesNotAllowed            = "ca_names_not_allowed"
 	CAAuthorizationRequired      = "ca_authorization_required"
 	CACSRRefused                 = "ca_csr_refused"
 	CAEABRequired                = "ca_eab_required"
@@ -26,6 +30,11 @@ func init() {
 	registerSentences(map[string]func(Cause, bool) string{
 		CertificateEnvironmentTooLow: func(c Cause, _ bool) string {
 			return fmt.Sprintf("Choose %s or higher for a certificate that uses these profiles.", text(c.Evidence, "minimumEnvironment"))
+		},
+		CANamesNotAllowed: func(c Cause, _ bool) string {
+			names := evidenceNames(c.Evidence)
+			return fmt.Sprintf("The certificate authority %s does not allow %s. Change the %s, or have the allowed names of this CA changed.",
+				text(c.Evidence, "caName"), strings.Join(names, ", "), map[bool]string{true: "name", false: "names"}[len(names) == 1])
 		},
 		ClockOffset: func(c Cause, _ bool) string {
 			ev := c.Evidence

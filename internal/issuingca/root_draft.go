@@ -12,7 +12,13 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
-var ErrActivationDraft = errors.New("prepare and review the current CA certificate before activation")
+var (
+	ErrActivationDraft = errors.New("prepare and review the current CA certificate before activation")
+	// ErrDraftMayHaveBeenActive keeps the key of a prepared certificate that the
+	// server may have activated in the time that a restore lost. Only Discard,
+	// which asks a person about that time, deletes such a key.
+	ErrDraftMayHaveBeenActive = errors.New("this server was restored from a backup, or an update was undone, after this CA certificate was prepared, so the certificate may have been active. Discard it first. That asks what VERNIMP can't know")
+)
 
 func rootActivationTarget(draft store.IssuingCARootDraft, cert *x509.Certificate) approval.CAActivation {
 	key := "new"
@@ -102,6 +108,16 @@ func (a *Authority) PrepareRootActivation(ctx context.Context, q store.Querier, 
 			return rootActivationTarget(previous, cert), nil
 		}
 	}
+	replacesKey := previous.KeySecretID != "" && !previous.ReuseKey
+	if replacesKey {
+		past, err := store.GetIssuingCADraftPast(ctx, q, id)
+		if err != nil {
+			return approval.CAActivation{}, err
+		}
+		if len(past.Restores) != 0 {
+			return approval.CAActivation{}, ErrDraftMayHaveBeenActive
+		}
+	}
 	// Unlike a renewal there is no active row from which to get the profile
 	// ID on first activation. renewalKey only needs it to seal a fresh key.
 	active.CAProfileID = id
@@ -117,7 +133,7 @@ func (a *Authority) PrepareRootActivation(ctx context.Context, q store.Querier, 
 	if err := store.SaveIssuingCARootDraft(ctx, q, want); err != nil {
 		return approval.CAActivation{}, err
 	}
-	if previous.KeySecretID != "" && !previous.ReuseKey {
+	if replacesKey {
 		if err := store.DeleteSecret(ctx, q, previous.KeySecretID); err != nil {
 			return approval.CAActivation{}, err
 		}

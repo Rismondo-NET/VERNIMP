@@ -146,7 +146,7 @@ func splitUserReferences(ctx context.Context, tx *sql.Tx) ([sha256.Size]byte, bo
 		`SELECT json_array(id,owner_team_id) FROM main.consumers ORDER BY id`,
 		`SELECT json_array(id,requester_id,reviewer_id,team_id,acting_team_id,approval_id,state) FROM main.certificate_requests ORDER BY id`,
 		`SELECT json_array(user_id,alert_id,revision) FROM main.alert_clearances ORDER BY user_id,alert_id`,
-		`SELECT json_array(id,user_id,created_by,global_role,team_grants,expires_ms,revoked_ms) FROM main.mcp_tokens ORDER BY id`,
+		`SELECT json_array(id,user_id,created_by,global_role,team_grants,scopes,expires_ms,revoked_ms) FROM main.mcp_tokens ORDER BY id`,
 		`SELECT json_array(id,state,created_by,json_extract(objects,'$.confirmedBy'),used_by,revoked_by,superseded_by) FROM main.approvals ORDER BY id`,
 		`SELECT json_array(attempt_id,installation_id,approval_id,phase,revision) FROM main.split_attempts ORDER BY attempt_id`,
 		`SELECT json_array(id,activation_approval_id) FROM main.acmes_profiles ORDER BY id`,

@@ -74,13 +74,18 @@ const (
 	// ServiceRestartNeeded: the service has the new selection and reads it
 	// only when it starts.
 	ServiceRestartNeeded = "service_restart_needed"
+	// LocalKeyMissing: the computer that made the key of a version has lost it.
+	LocalKeyMissing = "local_key_missing"
+	// ExchangeElsewhere: every port on the computer presents the new certificate,
+	// and the address that VERNIMP checks still the previous one.
+	ExchangeElsewhere = "exchange_elsewhere"
 )
 
 func init() {
 	registerFixedSentences(map[string]string{
 		HTTPSysAppPayloadRequired: "Certificates of other HTTP.sys applications require Windows worker payload 1.1.40 or later. Update the agent and wait for the computer to poll before retrying.",
 
-		ServiceTargetPayloadRequired: "This Windows service requires a newer Windows worker payload: 1.1.43 or later for AD FS, 1.1.41 or later for the others. Update the agent and wait for the computer to poll before retrying.",
+		ServiceTargetPayloadRequired: "This Windows service requires a newer Windows worker payload: 1.1.48 or later for the mail services of Exchange, 1.1.46 or later for Network Policy Server, 1.1.43 or later for AD FS, 1.1.41 or later for the others. Update the agent and wait for the computer to poll before retrying.",
 
 		HostSuspended:       "The restore paused this computer. An administrator must compare its key fingerprint and resume it.",
 		HostRevoked:         "The computer was removed. Deliveries to it are parked until an approved computer is available.",
@@ -120,6 +125,16 @@ func init() {
 		FederationNodeShortName: func(c Cause, _ bool) string {
 			return farmNotRestored(c.Evidence) + "A computer joined with a short name that matches a server of the AD FS farm: " + text(c.Evidence, "servers") + ". VERNIMP cannot tell whether it is that server, so its settings may be passed over. Let that computer join again with its complete DNS name before retrying, or remove it if it no longer exists."
 		},
+		LocalKeyMissing: func(c Cause, _ bool) string {
+			what, where := "The key for this version", text(c.Evidence, "computer")
+			if n := text(c.Evidence, "version"); n != "" {
+				what = "The key for version " + n
+			}
+			if where == "" {
+				where = "the computer"
+			}
+			return what + " is no longer on " + where + ". Renew the certificate."
+		},
 		WorkerImportRefused: func(c Cause, _ bool) string {
 			return "The agent reported that import did not complete; check local read-only mode, artifact availability and the Windows certificate store before retrying." + hostReported(c.Evidence)
 		},
@@ -144,6 +159,9 @@ func init() {
 		},
 		ServiceRestartNeeded: func(Cause, bool) string {
 			return "The new certificate is selected, and the service still serves the previous one. It reads the selection only when it starts. Restart the service at a suitable time, then retry the check. To let the agent restart it on the next delivery, allow the restart under Windows service roles of the computer."
+		},
+		ExchangeElsewhere: func(Cause, bool) string {
+			return "The mail services of Exchange present the new certificate on the computer itself, but the address that VERNIMP checks still presents the previous one. Another server or a load balancer answers there. Correct the address of the place, then retry the check."
 		},
 		GatewayRestartNeeded: func(c Cause, _ bool) string {
 			ev := c.Evidence
@@ -170,11 +188,15 @@ var hostRefusals = map[string]struct{ what, next string }{
 	"linux_activation_failed":             {"the service did not reload, restart or keep running, so the agent restored the previous files and tried to activate them again", "Check the service's journal on the computer and correct the cause before retrying."},
 	"linux_container_not_ready":           {"the container is not ready for a restart, so the agent restored the previous files and did not restart it", "Run sudo journalctl -u 'vernimp-config-test@*' -n 20 on the computer. It names the cause: another container under the same name, a container that does not run, or files that it does not read from a bind mount."},
 	"linux_file_set_changed":              {"the Linux certificate files do not match the previous selection or the agent's delivery record", "Review the current files and previous delivery on the computer."},
+	"linux_first_certificate_is_ca":       {"the first certificate in the file at this place is a CA, so the agent does not replace it", "Put the certificate of the service first in the file. A self-signed certificate that is marked as a CA is replaced only if it is alone in the file, is not marked for signing certificates or revocation lists and its private key is at the same place."},
+	"linux_previous_files_not_restorable": {"a rollback could not put the current files back, so it changed nothing", "Correct the files at this place on the computer, then retry. There must be a private key beside the certificate that belongs to it. The key needs mode 0600, 0640, 0400 or 0440, and the account of the service must be able to read both files."},
 	"linux_file_owner_not_allowed":        {"a file owner or group is outside the Linux computer's delivery scope", "Check the file's numeric UID and GID against the place and the computer's scope."},
 	"linux_chain_not_allowed":             {"the certificate chain is unsuitable for delivery to the Linux computer", "Check that the chain contains only the issuing intermediates, in order, and leave the root out."},
+	"local_key_unreadable":                {"the agent cannot read a private key that it keeps, so it cannot tell whether it has the one for this certificate", "Check that the files in /var/lib/vernimp-agent belong to root and have mode 0600, then retry. If the key cannot be restored, renew the certificate."},
 	"linux_password_unavailable":          {"the computer's PKCS#12 password is unavailable", "Check the password reference on this computer's place."},
 	"worker_read_only":                    {"the computer is set to read-only, so it imports and binds nothing", "An administrator of the computer turns delivery on by running the installer again with -EnableDelivery; then retry."},
 	"powershell_logging_active":           {"PowerShell Module Logging or Transcription is on there, or whether it is cannot be read", "Turn it off for that computer by policy, or leave the computer read-only; then retry."},
+	"import_exchange_leaf":                {"the certificate is already in the certificate store, but without its private key. With the key, Exchange would use it at once, before anything is checked", "Remove it from the store, then deliver again."},
 	"import_leaf_foreign_key":             {"the certificate is already installed with a key VERNIMP did not deliver", "Check what uses it and remove it on the computer, or deliver a new certificate."},
 	"import_leaf_selected":                {"the RDP listener or RD Gateway uses the installed certificate, and importing would replace its key", "Select another certificate there by hand, then retry."},
 	"adcs_directory_unavailable":          {"the agent could not read the certificate authorities in Active Directory", "Check that the computer is joined to the domain and reaches a domain controller, then detect again. You can also enter the CA and the template name."},
@@ -191,7 +213,7 @@ var hostRefusals = map[string]struct{ what, next string }{
 	"binding_certificate_not_delivered":   {"the certificate was not delivered by this agent, or its key link has changed", "Deliver the certificate again; if it was installed by hand, remove it first."},
 	"binding_certificate_validity":        {"the certificate is not valid at the computer's time", "Check the computer's clock and the certificate's dates, then retry."},
 	"binding_certificate_usage":           {"the certificate is not usable for server authentication", "Issue a certificate for server authentication."},
-	"binding_shared_iis_endpoint":         {"another IIS binding shares this HTTP.sys entry, so the change would also change it", "Give the place its own address, port or SNI host name, or assign the certificate by hand."},
+	"binding_shared_iis_endpoint":         {"another IIS binding uses the same HTTP.sys entry, or its address has no entry of its own, so the change would also change its certificate", "On the computer, compare the IIS bindings with netsh http show sslcert. If a binding with an address has no entry, select its certificate in IIS once, then retry. Otherwise give the place its own address, port or SNI host name. An agent before 1.1.46 refuses every site that answers on all addresses and on 127.0.0.1 at the same port. Update it first."},
 
 	"binding_http_sys_extended_unreadable": {"extended settings of an HTTP.sys registration on this port, such as HTTP/2 limits, cannot be read, so whether a change keeps them cannot be checked", "Check netsh http show sslcert on the computer, then retry or assign the certificate by hand."},
 }

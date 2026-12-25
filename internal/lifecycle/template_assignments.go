@@ -3,7 +3,6 @@ package lifecycle
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"slices"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/acmeserver"
@@ -64,10 +63,12 @@ func templateAssignmentScope(ctx context.Context, q store.Querier, caID string, 
 		if source.Source != "" {
 			return sc, nil, invalid("externally enrolled certificates use the CA profile policy")
 		}
-		if _, err := store.CertificatePublicCSR(ctx, q, c.ID); err == nil {
-			return sc, nil, invalid("externally enrolled certificates use the CA profile policy")
-		} else if !errors.Is(err, store.ErrNotFound) {
+		if custody, err := store.CertificateKeyCustody(ctx, q, c.ID); err != nil {
 			return sc, nil, err
+		} else if custody.ConnectionID != "" {
+			return sc, nil, invalid("the private key of %s is made on the computer that uses it. Add a new certificate with the other template", c.Name)
+		} else if custody.Elsewhere {
+			return sc, nil, invalid("externally enrolled certificates use the CA profile policy")
 		}
 		if c.TemplateVersionID == in.VersionID {
 			if c.TemplateID != targetID {
@@ -164,7 +165,7 @@ func (a Acting) EnableCATemplateLogon(ctx context.Context, caID string) error {
 		if _, err := s.Approvals.Admit(ctx, tx, sc, a.who.ID, "ca_template_logon:"+caID); err != nil {
 			return err
 		}
-		if err := s.IssuingCA.EnableTemplateLogon(ctx, tx, caID); err != nil {
+		if err := s.IssuingCA.EnableTemplateLogon(ctx, tx, caID, a.who.ID); err != nil {
 			return err
 		}
 		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: a.who.ID, Action: "ca_profile.template_logon_enabled", ObjectType: "ca_profile", ObjectID: caID})

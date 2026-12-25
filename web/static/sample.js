@@ -21,9 +21,11 @@
       return out;
     };
 
-    const session = { user: { id: 'usr_sample', name: 'sample-admin', role: 'admin', disabled: false, source: 'local' }, csrfToken: 'sample', version: 'sample', serverTime: at(0) };
     // The public demo signs in as a viewer. As the server would, the fixture then allows no change.
     const changes = globalThis.document?.documentElement?.dataset?.publicDemo !== 'true';
+    const admin = { id: 'usr_sample', name: 'sample-admin', role: 'admin', disabled: false, source: 'local' };
+    const viewer = { id: 'usr_viewer', name: 'sample-viewer', role: 'viewer', disabled: false, source: 'local' };
+    const session = { user: changes ? admin : viewer, csrfToken: 'sample', version: 'sample', serverTime: at(0) };
 
     // ---- profiles ---------------------------------------------------------------------------
     const caProfiles = [
@@ -293,13 +295,17 @@
       mcpSettings: { enabled: false, endpoint: 'https://console.example.test/mcp', labApprovalRequired: true, productionApprovalRequired: true, directoryVerificationDays: 7 },
       mcpTokens: { tokens: [
         { id: 'mcpt_sample', name: 'Certificate inventory', userId: session.user.id, userName: session.user.name, role: session.user.role,
-          createdBy: session.user.id, createdByName: session.user.name, createdAt: at(-3 * day), lastUsedAt: at(-hour), expiresAt: null, revokedAt: null, directory: false, directoryVerifiedUntil: null },
+          createdBy: session.user.id, createdByName: session.user.name, createdAt: at(-3 * day), lastUsedAt: at(-hour), expiresAt: null, revokedAt: null, directory: false, directoryVerifiedUntil: null, scopes: [], beforeScopes: true },
+        { id: 'mcpt_reads', name: 'Weekly report', userId: session.user.id, userName: session.user.name, role: session.user.role, scopes: ['certificates:read', 'systems:read', 'work:read'], beforeScopes: false,
+          createdBy: session.user.id, createdByName: session.user.name, createdAt: at(-2 * day), lastUsedAt: null, expiresAt: at(88 * day), revokedAt: null, directory: false, directoryVerifiedUntil: null },
+        { id: 'mcpt_acts', name: 'Renewal assistant', userId: session.user.id, userName: session.user.name, role: session.user.role, scopes: ['certificates:read', 'certificates:renew', 'work:read', 'work:retry'], beforeScopes: false,
+          createdBy: session.user.id, createdByName: session.user.name, createdAt: at(-2 * day), lastUsedAt: null, expiresAt: null, revokedAt: null, directory: false, directoryVerifiedUntil: null },
         { id: 'mcpt_revoked', name: 'Old automation', userId: session.user.id, userName: session.user.name, role: session.user.role,
-          createdBy: session.user.id, createdByName: session.user.name, createdAt: at(-13 * day), lastUsedAt: at(-3 * day), expiresAt: at(day), revokedAt: at(-2 * day), directory: false, directoryVerifiedUntil: null },
+          createdBy: session.user.id, createdByName: session.user.name, createdAt: at(-13 * day), lastUsedAt: at(-3 * day), expiresAt: at(day), revokedAt: at(-2 * day), directory: false, directoryVerifiedUntil: null, scopes: ['certificates:read'], beforeScopes: false },
       ] },
       approvals: { approvals, limits, objectLabels: { 'certificate:crt_prod': 'shop.example.test', 'ca_profile:ca_s2': 'Production CA (sample)' } },
       hosts: { hosts: [] },
-      certificatesElsewhere: { choices: [{ hostId: '', covers: 'service', value: 'nps', name: 'Network Policy Server (RADIUS)', by: session.user.name, at: at(-3 * day), count: 2 }] },
+      certificatesElsewhere: { choices: [{ hostId: '', covers: 'service', value: 'nps', name: 'Network Policy Server (RADIUS)', by: admin.name, at: at(-3 * day), count: 2 }], selfRenewing: [{ id: 'entra_connector', name: 'Microsoft Entra private network connector', quietOn: [] }] },
       updates: { state: 'Up to date', installedVersion: 'sample', changedAt: '0001-01-01T00:00:00Z', lastCheck: '0001-01-01T00:00:00Z', nextCheck: '0001-01-01T00:00:00Z', daily: false, tokenConfigured: false, repository: '', hold: { active: false, since: '0001-01-01T00:00:00Z', effects: [] } },
       notificationKinds: { kinds: [] }, notificationChannels: { channels: [] }, notificationRules: { rules: [] }, notificationOutbox: { messages: [] }, overviewMail: { sends: [], mail: null },
       customerReports: { provider: { revision: 1, name: 'Example Services', contact: 'Service desk', email: 'service@example.test', phone: '', website: 'https://example.test', logoType: '', logo: '' },
@@ -315,7 +321,7 @@
       caCatalogue: { publicationOrigin: 'http://vernimp.example.test', entries: [{ id: 'example-ca', name: 'Example CA (sample)', directoryUrl: 'https://acme.staging.example.test/directory', eab: 'optional', environment: 'staging', docsUrl: 'https://example.test/acme', eabHelp: 'Your account at the CA shows both.', notes: '' }] },
       caProfiles: { caProfiles, retired: [] }, dnsProfiles: { dnsProfiles, retired: [] }, connectionProfiles: { connectionProfiles }, adapters: { adapters },
       certificates: { certificates: certificateRows }, consumers: { consumers: consumers.map((c) => ({ ...c, lastDeliveryAt: deployments.find((d) => d.consumerId === c.id).updatedAt })) }, deployments: { deployments }, jobs: { jobs }, finishedJobs: { jobs: finishedJobs, total: finishedJobs.length, all: finishedJobs.length, next: '' }, alerts: { alerts }, incidents: { incidents, count: incidents.length },
-      users: { users: [session.user, { id: 'usr_op', name: 'sample-operator', role: 'operator', disabled: false, source: 'local' }] },
+      users: { users: [admin, { id: 'usr_op', name: 'sample-operator', role: 'operator', disabled: false, source: 'local' }] },
       ldapConfig: { directory: { mode: 'ad_upn', transport: 'ldaps', servers: [], groups: [] }, version: 0, active: false, directorySessionMinutes: 60, bindCredentialSet: false, testedAt: null, canActivate: false },
       signInConfig: { protocol: 'oidc', loginLabel: '', roleSources: { appRoles: true, groupMapping: false, groups: [] }, tenantId: '', clientId: '', localSignIn: 'break_glass_only', directorySessionMinutes: 60, active: false, redirectUri: 'https://console.example.test/api/v1/auth/entra/callback', redirectUriIsIpAddress: false, redirectUriHostAllowed: true, certificate: null, prepared: null, testedAt: null, canActivate: false },
       secretStores: { secretStores: [{ id: 'sst_sample', name: 'OpenBao (sample)', address: 'https://bao.example.test:8200', trustedRootsPem: '', namespace: '', roleId: 'sample', revision: 1, usedBy: [{ kind: 'connection_profile', id: 'con_vpn', name: 'VPN gateway (sample)' }] }] },
@@ -368,7 +374,7 @@
     };
 
     const handler = (name, params, query) => {
-      if (query) return asked(name, query);
+      if (query?.sort) return asked(name, query);
       switch (name) {
         case 'session': return session;
         case 'search': case 'searchMore': {

@@ -47,7 +47,7 @@ test('machine TLS uses the CA default and only reads enrollment profiles for thi
   const { panel, calls } = await detail({ profiles: [
     { ...profile, name: '<Lab clients>', id: 'profile/1' }, { ...profile, caId: 'ca_2', name: 'Other issuer' },
   ] });
-  assert.deepEqual(calls, ['issuingCa', 'issuingRevocations', 'acmeProfiles']);
+  assert.deepEqual(calls, ['issuingCa', 'issuingRevocations', 'acmeProfiles', 'alerts', 'caPolicy']);
   assert.match(panel, /Client authentication only/);
   assert.match(panel, /DNS.*45 days/);
   assert.match(panel, /#settings\/acme\/profile%2F1">&lt;Lab clients&gt;/);
@@ -80,7 +80,7 @@ test('server use, absent signing generation, expiry and incomplete policy do not
     const { panel, calls } = await detail({ role: 'admin', issuer: { ...ca, ...changes }, profiles: [profile] });
     assert.match(panel, reason);
     assert.doesNotMatch(panel, /#certificates\/sign-csr|Directory configured/);
-    assert.deepEqual(calls, ['issuingCa', 'issuingRevocations']);
+    assert.deepEqual(calls, ['issuingCa', 'issuingRevocations', ...(changes.activeGeneration === 0 ? [] : ['alerts', 'caPolicy'])]);
   }
 });
 
@@ -132,7 +132,7 @@ test('the CA list distinguishes AD CS tolerance from a dedicated client CA', () 
   ], entries: [] }).text;
   assert.match(list(true), /Server authentication required.*client authentication allowed/);
   assert.match(list(false), /Server authentication only/);
-  assert.match(list(false), /TLS client/);
+  assert.match(list(false), /Devices and people/);
 });
 
 function machineFlow({ role = 'admin', issuer = ca, source = 'vernimp', environment = ca.environment, sample = false } = {}) {

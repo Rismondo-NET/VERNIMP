@@ -77,6 +77,8 @@
     mcpTokens: ['GET', '/api/v1/mcp/tokens'],
     createMCPToken: ['POST', '/api/v1/mcp/tokens'],
     reauthMCPToken: ['POST', '/api/v1/mcp/tokens/reauth'],
+    setMCPTokenScopes: ['PUT', '/api/v1/mcp/tokens/{id}/scopes'],
+    reauthMCPTokenScopes: ['POST', '/api/v1/mcp/tokens/{id}/scopes/reauth'],
     revokeMCPToken: ['DELETE', '/api/v1/mcp/tokens/{id}'],
     deleteMCPToken: ['POST', '/api/v1/mcp/tokens/{id}/delete'],
     reauthApproval: ['POST', '/api/v1/approvals/reauth'],
@@ -141,6 +143,11 @@
     prepareIssuingRoot: ['POST', '/api/v1/issuing-cas/{id}/prepare-activation'],
     retryIssuingCrl: ['POST', '/api/v1/issuing-cas/{id}/retry-crl'],
     uploadIssuingCertificate: ['PUT', '/api/v1/issuing-cas/{id}/signed-certificate'],
+    caPolicy: ['GET', '/api/v1/issuing-cas/{id}/policy'],
+    reviewCAPolicy: ['POST', '/api/v1/issuing-cas/{id}/policy/review'],
+    changeCAPolicy: ['PUT', '/api/v1/issuing-cas/{id}/policy'],
+    issuingDraft: ['GET', '/api/v1/issuing-cas/{id}/draft'],
+    discardIssuingDraft: ['DELETE', '/api/v1/issuing-cas/{id}/draft'],
     renewIssuingCa: ['POST', '/api/v1/issuing-cas/{id}/renewal'],
     issuingRevocations: ['GET', '/api/v1/issuing-cas/{id}/revocations'],
     revokeACMEVersion: ['POST', '/api/v1/certificates/{id}/versions/{versionId}/revoke-acme'],
@@ -624,21 +631,14 @@ ${JSON.stringify(body)}`);
     return Number.isFinite(n) && n > 0 ? n : 0;
   }
 
-  function readSample(name, method, params, query) {
-    if (method !== 'GET')
-      throw new ApiError('Sample data: nothing was sent and nothing changed.', { sample: true });
-    return sample(name, params, query);
-  }
-
   /**
    * @param {keyof typeof ENDPOINTS | 'tenantFile'} name
    * @param {{params?: Record<string, string>, body?: unknown, idempotencyKey?: string, signal?: AbortSignal}} [options]
    */
   async function call(name, { params = {}, query, body, idempotencyKey, signal } = {}) {
-    if (globalThis.document?.documentElement?.dataset?.publicDemo === 'true') {
-      if (!sample) throw new ApiError('The public demo can only read its local sample data.', { sample: true });
-      return readSample(name, ENDPOINTS[name]?.[0], params, query);
-    }
+    // The static public demo has no server: only its fixture answers, and only a read.
+    if (globalThis.document?.documentElement?.dataset?.publicDemo === 'true' && !(sample && ENDPOINTS[name]?.[0] === 'GET'))
+      throw new ApiError('The public demo is read-only: nothing was sent and nothing changed.', { sample: true });
     const chosen = name === 'tenantFile' && files.get(params.kind);
     const customerReport = chosen && /^customerReport/.test(params.kind);
     const file = chosen && [chosen[0], chosen[1], chosen[2]?.replace('{platform}', params.platform), chosen[3]];
@@ -667,7 +667,11 @@ ${JSON.stringify(body)}`);
     if (name === 'setTenantState' && (!body?.id || body.id === V.app.session.activeTenantId ||
         !['active>suspended', 'suspending>active', 'suspended>active', 'deleting>suspended'].includes(`${body.previousState}>${body.state}`)))
       throw new ApiError('Choose another tenant and review its status.', { status: 400 });
-    if (sample) return readSample(name, method, params, query);
+    if (sample) {
+      if (method !== 'GET')
+        throw new ApiError('Sample data: nothing was sent and nothing changed.', { sample: true });
+      return sample(name, params, query);
+    }
     // Assert the page that initiated the request, never a form value or the destination.
     const shown = V.app?.session;
     const tenant = shown?.activeTenantId;
@@ -777,7 +781,7 @@ ${JSON.stringify(body)}`);
       );
       if (response.status === 409 && data?.code === 'networks_changed') error.code = data.code;
       if (response.status === 400 && data?.code === 'confirmation_needed') error.code = data.code;
-      if (response.status === 400 && SERVER_CALLS.has(name) && typeof data?.field === 'string') error.field = data.field;
+      if (response.status === 400 && (SERVER_CALLS.has(name) || ['reviewCAPolicy', 'changeCAPolicy'].includes(name)) && typeof data?.field === 'string') error.field = data.field;
       if (response.status === 409 && name === 'startTenantConversion' && Array.isArray(data?.blockers))
         error.conversionBlockers = data.blockers;
       if (response.status === 409 && (name === 'saveSetupGuide' || name === 'finishSetupGuide'))

@@ -1,4 +1,5 @@
 BeforeAll {
+    Set-StrictMode -Version 3
     $base = Split-Path -Parent $PSScriptRoot
     . "$base/Clock.ps1"
     . "$base/Wire.ps1"
@@ -16,7 +17,6 @@ BeforeAll {
         return $request.Create([Security.Cryptography.X509Certificates.X500DistinguishedName]::new("CN=$Issuer"), $generator, $from, $to, [byte[]](1,2,3))
     }
     function Get-TestCatalogue($Clock = (New-WorkerClock), $Deadline = 120) {
-        Set-StrictMode -Version 3
         $list = Read-WorkerServiceCatalogue $script:certs $Clock $Deadline
         $script:catalogue = $list
         $index = @{}
@@ -393,7 +393,6 @@ Describe 'Service catalogue offer' {
         @{ offered = 'no names'; details = $false; services = $true; expected = $false }
     ) {
         param($details, $services, $expected)
-        Set-StrictMode -Version 3
         $context = New-WorkerContext $TestDrive $null $null (New-WorkerClock)
         $context.BindingDiscovery = $true; $context.CertificateDetails = $details; $context.ServiceCatalogue = $services
         $result = Invoke-WorkerOperation $context @{ id = ''; lease = ''; operation = @{ kind = 'inventory' } } 120 @{} @{}

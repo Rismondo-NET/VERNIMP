@@ -28,7 +28,41 @@ type SetupPlace struct {
 	// KeepsKey is the key policy of the certificate there, if the place takes no
 	// other key. It counts also where nothing is lost. Only the server writes it.
 	KeepsKey string `json:"keepsKey,omitempty"`
+	// Before is the certificate that an option of the place names, for a kind
+	// whose binding covers several services. Only the server writes it.
+	Before *SetupBefore `json:"before,omitempty"`
 }
+
+// SetupBefore is a certificate that services of a computer use and that a
+// delivery replaces, as the last inspection had it when the plan was saved. It
+// stays the same afterwards, so a review does not change with each inspection.
+type SetupBefore struct {
+	Name     string    `json:"name"`
+	Issuer   string    `json:"issuer"`
+	NotAfter time.Time `json:"notAfter"`
+	// Names are its DNS names. The agent reports only some; then MoreNames is set.
+	Names     []string `json:"names"`
+	MoreNames bool     `json:"moreNames"`
+	// UsedBy use it now, by their settings. CanChange do not, and can take the new
+	// one by themselves.
+	UsedBy    []SetupService `json:"usedBy"`
+	CanChange []SetupService `json:"canChange"`
+}
+
+// SetupService is one service that a delivery can change. All of it is part of
+// what a person agrees to.
+type SetupService struct {
+	ID    string `json:"id"`
+	Kind  string `json:"kind"` // front, hub, send or mail
+	Name  string `json:"name"`
+	Ports []int  `json:"ports"`
+	// Named: its settings name the certificate by issuer and subject. VERNIMP does
+	// not change that, so the new one needs the same.
+	Named bool `json:"named"`
+}
+
+// KeyOnComputer is the value of SetupPlan.KeyOn.
+const KeyOnComputer = "computer"
 
 // SetupPlan is what the person chose. Either CertificateID names a certificate
 // that exists, or the names and profiles describe a new one. With an existing
@@ -39,6 +73,9 @@ type SetupPlan struct {
 	Names         []string     `json:"names,omitempty"`
 	CAProfileID   string       `json:"caProfileId,omitempty"`
 	DNSProfileIDs []string     `json:"dnsProfileIds,omitempty"`
+	// KeyOn is KeyOnComputer if the computer makes the private key of the new
+	// certificate and keeps it. Otherwise VERNIMP makes it.
+	KeyOn string `json:"keyOn,omitempty"`
 	// Unattended asks for the standing approval of renewal and delivery where
 	// production needs one.
 	Unattended bool `json:"unattended"`

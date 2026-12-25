@@ -1,6 +1,7 @@
 package workerchan
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -22,13 +23,19 @@ type CertificateInUse struct {
 	// Name is what the certificate is called, empty when the agent did not say.
 	Name string `json:"name,omitempty"`
 	// Issuer is the name of the issuer, empty when the agent did not say.
-	Issuer   string    `json:"issuer,omitempty"`
+	Issuer string `json:"issuer,omitempty"`
+	// Names are the DNS names the agent said. More: it has others too.
+	Names    []string  `json:"names,omitempty"`
+	More     bool      `json:"more,omitempty"`
 	NotAfter time.Time `json:"notAfter"`
 	// Installed: the certificate is in the inventory of the host, so it can be
 	// taken over from there.
 	Installed bool `json:"installed,omitempty"`
 	// Seen is when the host last said that a service uses it.
-	Seen   time.Time    `json:"seen"`
+	Seen time.Time `json:"seen"`
+	// Named is when an inspection last said that a self-renewing service uses it.
+	// To find it in a store is less, and does not count. Zero if that is not known.
+	Named  time.Time    `json:"named,omitzero"`
 	Places []PlaceInUse `json:"places"`
 }
 
@@ -40,6 +47,9 @@ type PlaceInUse struct {
 	Place   string `json:"place,omitempty"`
 	// Kind is the binding kind that can change this place, empty if none can.
 	Kind string `json:"kind,omitempty"`
+	// Connector is the receive connector of Exchange and its port. Place has only
+	// its name, which can change or go to another connector.
+	Connector string `json:"connector,omitempty"`
 }
 
 const (
@@ -59,6 +69,118 @@ const (
 // this place is still in use.
 func (p PlaceInUse) Unsure() bool {
 	return p.Service == connector && p.Place == connectorUnsure
+}
+
+// SelfRenewing names the services that renew their certificate by themselves, so
+// that nobody has to. VERNIMP warns about their certificates only where somebody
+// chose to watch them. A service belongs here only if its vendor says so for every
+// installation of it:
+//   - the Microsoft Entra private network connector: "automatically renewed every
+//     couple of months", https://learn.microsoft.com/entra/global-secure-access/concept-connectors#connector-authentication
+//
+// AD FS renews its token certificates only while AutoCertificateRollover is on,
+// and the inspection does not read that.
+func SelfRenewing() []string { return []string{connector} }
+
+// RenewsItself reports whether a service renews its certificate by itself.
+func RenewsItself(service string) bool { return slices.Contains(SelfRenewing(), service) }
+
+// What the latest inspection says about the certificate of a self-renewing service.
+const (
+	SelfRenewalRead   = "read"   // it names the one in use
+	SelfRenewalUnread = "unread" // the service names one that the agent could not read
+	SelfRenewalUnsure = "unsure" // it cannot tell which one is in use
+)
+
+// SelfRenewal is what is known about a service that renews its certificate by itself.
+type SelfRenewal struct {
+	Service string `json:"service"`
+	Name    string `json:"name"`
+	State   string `json:"state"`
+	// Last is the certificate in use, or else the last one that was seen in use.
+	Last *LastSeen `json:"last,omitempty"`
+}
+
+// LastSeen is a certificate and when an inspection last found it.
+type LastSeen struct {
+	Fingerprint string    `json:"fingerprint"`
+	NotAfter    time.Time `json:"notAfter"`
+	// Leftover: no inspection saw it in use. It lies in the store of the computer,
+	// where a replaced one stays too.
+	Leftover bool `json:"leftover,omitempty"`
+	// SeenAt is missing if the time is not known.
+	SeenAt *time.Time `json:"seenAt,omitempty"`
+}
+
+// LastInUse is the certificate that a service has as far as anybody knows: the
+// one that was last seen in use, and only without one the latest that merely lies
+// in the store, which is the case if the place is Unsure. Equal expiry dates
+// break ties by the smaller fingerprint, matching alert ordering.
+func LastInUse(uses []CertificateInUse, service string) (last CertificateInUse, place PlaceInUse, ok bool) {
+	unsureRank := func(u bool) int {
+		if u {
+			return 0
+		}
+		return 1
+	}
+	for _, u := range uses {
+		for _, p := range u.Places {
+			if p.Service != service {
+				continue
+			}
+			if !ok || cmp.Or(
+				unsureRank(p.Unsure())-unsureRank(place.Unsure()),
+				u.NotAfter.Compare(last.NotAfter),
+				strings.Compare(last.Fingerprint, u.Fingerprint),
+				strings.Compare(place.Place, p.Place),
+			) > 0 {
+				last, place, ok = u, p, true
+			}
+		}
+	}
+	return last, place, ok
+}
+
+// SelfRenewals lists the self-renewing services of a host, from its latest
+// inspection and the list of the certificates in use. One that the inspection does
+// not mention stays, unknown, as long as the list has a certificate of it.
+func SelfRenewals(uses []CertificateInUse, r InventoryResult) []SelfRenewal {
+	out := []SelfRenewal{}
+	for _, service := range SelfRenewing() {
+		v := SelfRenewal{Service: service, Name: ServiceLabel(service), State: SelfRenewalUnsure}
+		last, place, found := LastInUse(uses, service)
+		if d := r.Discovery; d != nil {
+			for _, s := range d.Services {
+				if s.Service != service || s.State == "absent" {
+					continue
+				}
+				found = true
+				for _, u := range s.Uses {
+					if u.Place == connectorInUse && u.Fingerprint != "" {
+						v.State = SelfRenewalRead
+					} else if u.Place == connectorInUse {
+						v.State = SelfRenewalUnread
+					}
+				}
+			}
+		}
+		if !found {
+			continue
+		}
+		if last.Fingerprint != "" {
+			v.Last = &LastSeen{Fingerprint: last.Fingerprint, NotAfter: last.NotAfter, Leftover: place.Unsure()}
+			// Another service that uses the same certificate has a time of its own.
+			at := last.Named
+			if v.Last.Leftover && !slices.ContainsFunc(last.Places, func(p PlaceInUse) bool { return p.Service != service }) {
+				at = last.Seen
+			}
+			if !at.IsZero() {
+				v.Last.SeenAt = &at
+			}
+		}
+		out = append(out, v)
+	}
+	return out
 }
 
 // KeepCertificatesInUse takes the last inspection of a host into the list of the
@@ -114,6 +236,20 @@ func ParseCertificatesInUse(raw string) ([]CertificateInUse, error) {
 	return out, nil
 }
 
+// described is an installed certificate as a person reads it.
+func (c Installed) described() CertificateInUse {
+	u := CertificateInUse{Fingerprint: c.Fingerprint, NotAfter: c.NotAfter, Installed: true}
+	if d := c.Details; d != nil {
+		u.Issuer, u.Names, u.More = d.Issuer, d.DNSNames, d.MoreDNSNames
+		names := append([]string{d.CommonName}, d.DNSNames...)
+		names = append(names, d.Name, d.FriendlyName)
+		if i := slices.IndexFunc(names, func(n string) bool { return n != "" }); i >= 0 {
+			u.Name = names[i]
+		}
+	}
+	return u
+}
+
 // certificatesInUse lists the certificates that the services of a host use and
 // whose end is known, each with all its places. A place of the last list stays
 // until the host says what is there now.
@@ -128,16 +264,7 @@ func certificatesInUse(last []CertificateInUse, r InventoryResult, now time.Time
 		return known[fp]
 	}
 	for _, c := range r.Certificates {
-		u := at(c.Fingerprint)
-		u.NotAfter, u.Installed = c.NotAfter, true
-		if d := c.Details; d != nil {
-			u.Issuer = d.Issuer
-			names := append([]string{d.CommonName}, d.DNSNames...)
-			names = append(names, d.Name, d.FriendlyName)
-			if i := slices.IndexFunc(names, func(n string) bool { return n != "" }); i >= 0 {
-				u.Name = names[i]
-			}
-		}
+		*at(c.Fingerprint) = c.described()
 	}
 	use := func(fp string, end *time.Time, p PlaceInUse) {
 		if fp == "" {
@@ -148,6 +275,9 @@ func certificatesInUse(last []CertificateInUse, r InventoryResult, now time.Time
 			u.NotAfter = *end
 		}
 		u.Seen = now
+		if RenewsItself(p.Service) && !p.Unsure() {
+			u.Named = now
+		}
 		if !slices.Contains(u.Places, p) {
 			u.Places = append(u.Places, p)
 		}
@@ -161,7 +291,8 @@ func certificatesInUse(last []CertificateInUse, r InventoryResult, now time.Time
 				continue
 			}
 			p := PlaceInUse{Service: u.Provider, Label: ServiceLabel(u.Provider), Place: u.Place}
-			if windowsPlace(u.Provider) && !strings.HasPrefix(u.Place, "Token-") {
+			// The mail services of Exchange are in the catalogue. Here is its website.
+			if windowsPlace(u.Provider) && u.Provider != ExchangeBinding && !strings.HasPrefix(u.Place, "Token-") {
 				p.Kind = u.Provider
 			}
 			use(u.Fingerprint, nil, p)
@@ -176,8 +307,8 @@ func certificatesInUse(last []CertificateInUse, r InventoryResult, now time.Time
 					replacedBy[u.Fingerprint] = s.Service
 					continue
 				}
-				p := PlaceInUse{Service: s.Service, Label: ServiceLabel(s.Service), Place: PolicyPlace(u.Place, u.Policy)}
-				if windowsPlace(s.Service) && (s.Service != NPSBinding || u.changeable()) {
+				p := PlaceInUse{Service: s.Service, Label: ServiceLabel(s.Service), Place: PolicyPlace(u.Place, u.Policy), Connector: u.connectorPort()}
+				if windowsPlace(s.Service) && (s.Service != NPSBinding || u.changeable()) && (s.Service != ExchangeBinding || p.exchangeMail()) {
 					p.Kind = s.Service
 				}
 				use(u.Fingerprint, u.NotAfter, p)
@@ -217,8 +348,14 @@ func certificatesInUse(last []CertificateInUse, r InventoryResult, now time.Time
 		if u.Issuer == "" {
 			u.Issuer = old.Issuer
 		}
+		if u.Names == nil {
+			u.Names, u.More = old.Names, old.More
+		}
 		if u.Seen.IsZero() {
 			u.Seen = old.Seen
+		}
+		if u.Named.IsZero() {
+			u.Named = old.Named
 		}
 		u.Places = append(u.Places, kept...)
 	}
@@ -241,6 +378,9 @@ func (r InventoryResult) complete(p PlaceInUse, named bool) bool {
 	if named && (strings.HasPrefix(p.Place, "/") || p.listener(nil) != "") {
 		return true
 	}
+	if p.exchangeMail() {
+		return r.mailComplete(p)
+	}
 	state := r.reading(p)
 	switch {
 	case p.Unsure() && r.namesConnector():
@@ -252,11 +392,12 @@ func (r InventoryResult) complete(p PlaceInUse, named bool) bool {
 	return state == "read" || state == "absent"
 }
 
-// namesConnector reports whether the agent read which certificate the Entra
-// private network connector uses, also when it could not read that certificate.
+// namesConnector reports whether the agent read the certificate that the Entra
+// private network connector uses. If the settings name one that it could not read,
+// an earlier one can still be it. One that is replaced the agent names itself.
 func (r InventoryResult) namesConnector() bool {
 	return r.Discovery != nil && slices.ContainsFunc(r.Discovery.Services, func(s ServiceCertificates) bool {
-		return s.Service == connector && slices.ContainsFunc(s.Uses, func(u ServiceUseSeen) bool { return u.Place == connectorInUse })
+		return s.Service == connector && slices.ContainsFunc(s.Uses, func(u ServiceUseSeen) bool { return u.Place == connectorInUse && u.Fingerprint != "" })
 	})
 }
 
@@ -296,7 +437,7 @@ func (r InventoryResult) reading(p PlaceInUse) string {
 	if p.Place == ldapsCandidate && d.servesLDAPS() {
 		return "read"
 	}
-	if !KnownService(p.Service) {
+	if !KnownService(p.Service) || p.Service == ExchangeBinding {
 		return d.Coverage[p.Service]
 	}
 	if d.Services == nil {
@@ -313,6 +454,35 @@ func (r InventoryResult) reading(p PlaceInUse) string {
 		return "partial"
 	}
 	return d.Services[i].State
+}
+
+// exchangeMail reports whether the place is a connector, IMAP or POP of Exchange.
+// Its website, and what an inspection file names, have other words.
+func (p PlaceInUse) exchangeMail() bool {
+	return p.Service == ExchangeBinding && (p.Place == "IMAP" || p.Place == "POP" || mailConnector.MatchString(p.Place))
+}
+
+// mailComplete reports whether the inventory ends what was known at a mail place
+// of Exchange, which is a connector and one of its ports, IMAP or POP: its row has
+// a certificate or says that the port has none, or the list is complete and has no
+// such row. A report without the entry is from an agent that did not look.
+func (r InventoryResult) mailComplete(p PlaceInUse) bool {
+	if r.Discovery == nil {
+		return false
+	}
+	for _, s := range r.Discovery.Services {
+		if s.Service != ExchangeBinding {
+			continue
+		}
+		i := slices.IndexFunc(s.Uses, func(u ServiceUseSeen) bool {
+			return u.connectorPort() == p.Connector && (p.Connector != "" || PolicyPlace(u.Place, u.Policy) == p.Place)
+		})
+		if i >= 0 {
+			return s.Uses[i].Fingerprint != "" || s.Uses[i].Note == "no_tls"
+		}
+		return s.State == "read" || s.State == "absent"
+	}
+	return false
 }
 
 // UnmanagedPlaces leaves the places that none of the bindings delivers to. What
@@ -409,8 +579,8 @@ func (b Binding) listener() string {
 // tell whether an IIS site with a host name has one of its own.
 func (p PlaceInUse) listener(registered []string) string {
 	switch {
-	case p.Service == NPSBinding:
-		// The name of a policy is free text and can read like an address.
+	case p.Service == NPSBinding || p.exchangeMail():
+		// The name of a policy or connector is free text and can read like an address.
 	case p.Service == "iis" || ThroughIIS(p.Service):
 		if m := iisPlace.FindStringSubmatch(p.Place); m != nil {
 			if name := listenerOf(m[4], m[3]); slices.Contains(registered, name) {
@@ -442,7 +612,7 @@ func (p PlaceInUse) listener(registered []string) string {
 // ThroughIIS reports whether a service uses the certificate of its IIS site.
 func ThroughIIS(service string) bool {
 	switch service {
-	case "wsus", "mecm", "rd_web", "adcs_web", "storefront", "exchange":
+	case "wsus", "mecm", "rd_web", "adcs_web", "storefront", ExchangeBinding:
 		return true
 	}
 	return false
@@ -485,7 +655,7 @@ func ServiceLabel(service string) string {
 		return "AD FS"
 	case FederationProxyBinding:
 		return "Web Application Proxy"
-	case "exchange":
+	case ExchangeBinding:
 		return "Exchange"
 	case "tomcat":
 		return "Tomcat"

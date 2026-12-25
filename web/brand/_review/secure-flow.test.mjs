@@ -51,6 +51,21 @@ test('secure a system', () => runConsoleWalk('secure a system', async ({ page, d
   await page.fill('#signin-password', admin.password);
   await page.click('#sign-in-submit');
 
+  // The advice of a cause keeps its words in the line, also inside a step of the progress.
+  // Beside the page, which is still being drawn after the sign-in.
+  await page.eval(`document.body.insertAdjacentHTML('beforeend', '<ol class="track secure-track" id="advice"><li class="is-failed"><span class="track-icon">!</span><div class="track-copy"><strong>Deliver</strong>' + Vernimp.causes.commands([Vernimp.causes.releaseCommand('Release it')], 'advice').text + '</div></li></ol>'); document.querySelector('#advice details').open = true`);
+  assert.equal(await page.eval(`getComputedStyle(document.querySelector('#advice .hint strong')).display`), 'inline');
+  assert.equal(await page.eval(`getComputedStyle(document.querySelector('#advice .track-copy > strong')).display`), 'block');
+  for (const [width, scheme] of capture ? [[1920, 'light'], [1280, 'dark'], [390, 'light']] : []) {
+    await page.size(width, 900);
+    await page.scheme(scheme);
+    await page.eval(`document.querySelector('#advice').scrollIntoView({ block: 'center' })`);
+    await page.shot(`advice-${scheme}-${width}`, { viewport: true });
+  }
+  await page.size(1280, 900);
+  await page.scheme('light');
+  await page.eval(`document.querySelector('#advice').remove()`);
+
   // ---- a new system: one form, no list with nothing in it ----
   const f = '#secure-system-form';
   await seen(`!document.querySelector('#shell').hidden`, 'the shell');
@@ -80,7 +95,7 @@ test('secure a system', () => runConsoleWalk('secure a system', async ({ page, d
   await looks('secure-places');
   await step('Review');
   await seen(`document.querySelector('#secure-confirm')`, 'the review');
-  assert.match(await main(), /Nothing has changed yet\./);
+  assert.match(await main(), /Nothing is ordered or delivered yet\./);
   assert.deepEqual((await must('GET', 'certificates')).certificates, [], 'the review creates nothing');
   await looks('secure-review');
 

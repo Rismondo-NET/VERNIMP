@@ -1,6 +1,6 @@
 // Apply before styles load to avoid flashing the wrong theme on navigation.
 (() => {
-  const key = document.documentElement.dataset.publicDemo === 'true' ? 'vernimp-public-demo-theme' : 'vernimp-theme';
+  const key = 'vernimp-theme';
   const system = window.matchMedia('(prefers-color-scheme: dark)');
   const valid = (value) => ['light', 'dark', 'system'].includes(value);
   const options = () => document.querySelectorAll('[data-theme-option]');

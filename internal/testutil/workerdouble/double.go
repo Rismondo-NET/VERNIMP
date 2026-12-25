@@ -4,6 +4,7 @@ package workerdouble
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -64,6 +65,12 @@ type Double struct {
 	// FarmWaits names the other servers of an AD FS farm that do not have the
 	// new certificate yet, joined with a plus sign.
 	FarmWaits string
+	// ExchangeRefuses is why the agent changes no mail service of Exchange, and
+	// ExchangeNames the service it names with that. A connector that names another
+	// issuer or subject is a reason to import nothing.
+	ExchangeRefuses, ExchangeNames string
+	// ImportReplaces is what the last import for Exchange said that it replaces.
+	ImportReplaces *string
 	// SlowBinds is how many changes of a service the agent gives up before the
 	// write, because the time of the lease is over. FarmUnreadable: a server of
 	// the farm does not answer. FarmStale names servers with another certificate.
@@ -119,8 +126,13 @@ type Double struct {
 	// an older one. HostRoots are the trusted ones; true: this agent added it.
 	// RootSource is the file that a Linux agent names for a root of somebody else.
 	TrustRoots string
-	HostRoots  map[string]bool
-	RootSource string
+	// LocalKeys: the agent can make keys. MadeKeys has them by job, and
+	// AlterRequest changes what it answers.
+	LocalKeys    bool
+	MadeKeys     map[string]LocalKey
+	AlterRequest func(workerchan.KeyRequest, crypto.Signer) ([]byte, error)
+	HostRoots    map[string]bool
+	RootSource   string
 	// Offers records, for every lease received, what it was and which
 	// features its response named.
 	Offers       []Offer
@@ -149,6 +161,7 @@ type Lease struct {
 		workerchan.Operation
 		Password         string            `json:"password"`
 		Token            string            `json:"artifact_token"`
+		Replaces         *string           `json:"replaces"`
 		BindingPasswords map[string]string `json:"binding_passwords"`
 	} `json:"operation"`
 }
@@ -245,6 +258,9 @@ func (d *Double) request(ctx context.Context, path string, body any, peer *tls.C
 			header = workerchan.LinuxTrustRootsHeader
 		}
 		r.Header.Set(header, d.TrustRoots)
+	}
+	if path == prefix+"poll" && d.LocalKeys {
+		r.Header.Set(workerchan.LocalKeysHeader, "1")
 	}
 	if path == prefix+"poll" && d.PayloadVersion != "" {
 		r.Header.Set("Vernimp-Worker-Payload", d.PayloadVersion)
@@ -539,9 +555,18 @@ func (d *Double) Apply(ctx context.Context, l Lease) (any, error) {
 			clear(data)
 			return nil, errArtifactLost
 		}
-		password := vault.SecretString(l.Operation.Password)
-		key, b, err := pki.DecodePFX(data, password)
-		password.Zero()
+		var key crypto.Signer
+		var b pki.Bundle
+		if o.LocalKey {
+			key, b, err = d.joinLocalKey(data)
+		} else {
+			password := vault.SecretString(l.Operation.Password)
+			key, b, err = pki.DecodePFX(data, password)
+			password.Zero()
+		}
+		if errors.As(err, new(refusal)) {
+			return nil, err
+		}
 		clear(data)
 		if err != nil || pki.Fingerprint(b.Leaf) != o.Fingerprint || pki.KeyMatchesCertificate(key, b.Leaf) != nil {
 			return nil, errors.New("artifact cannot be imported for this fingerprint")
@@ -618,7 +643,15 @@ func (d *Double) Apply(ctx context.Context, l Lease) (any, error) {
 		}
 		fp := d.bound[key(*o.Binding)]
 		return workerchan.ReadResult{Fingerprint: &fp}, nil
+	case workerchan.CreateRequest:
+		return d.localKey(*o.Request)
 	case workerchan.ImportPFX:
+		if l.Operation.Replaces != nil {
+			d.ImportReplaces = l.Operation.Replaces
+		}
+		if l.Operation.Replaces != nil && d.ExchangeRefuses == "binding_exchange_named" {
+			return nil, refusal{reason: d.ExchangeRefuses, detail: d.ExchangeNames}
+		}
 		if d.Faults.Lie != o.Kind {
 			d.installed[o.Fingerprint] = imported
 			d.owned[o.Fingerprint] = true
@@ -635,6 +668,9 @@ func (d *Double) Apply(ctx context.Context, l Lease) (any, error) {
 				return nil, refusal{reason: cause.NetworkPolicyServerStopped}
 			}
 			return nil, refusal{reason: "binding_nps_not_running"}
+		}
+		if o.Binding.Kind == workerchan.ExchangeBinding && d.ExchangeRefuses != "" {
+			return nil, refusal{reason: d.ExchangeRefuses, detail: d.ExchangeNames}
 		}
 		if workerchan.ServiceTarget(o.Binding.Kind) && d.SlowBinds > 0 {
 			d.SlowBinds--

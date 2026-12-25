@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"testing"
 	"unicode/utf16"
@@ -381,9 +380,10 @@ func TestRunWritesOnceAndRefusesOverwrite(t *testing.T) {
 // Go toolchain running this test and reads the resources back from the PE
 // image, through the section address the linker assigned.
 func TestLinkedExecutable(t *testing.T) {
-	goTool := filepath.Join(runtime.GOROOT(), "bin", "go")
-	if runtime.GOOS == "windows" {
-		goTool += ".exe"
+	// go test puts its own toolchain first in PATH. runtime.GOROOT is empty with -trimpath.
+	goTool, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
 	}
 	for k, v := range map[string]string{"CGO_ENABLED": "0", "GOFLAGS": "", "GOWORK": "off", "GOPROXY": "off", "GOTOOLCHAIN": "local", "GOOS": "windows"} {
 		t.Setenv(k, v)

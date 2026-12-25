@@ -6,19 +6,44 @@
   const { html, put, clock, dateTime, title, openModal, closeModal, toast, expiryInner, agoText, $ } = V.ui;
   const { api } = V;
   const views = (V.views = V.views || {});
-  const publicDemo = document.documentElement?.dataset?.publicDemo === 'true';
 
-  const app = (V.app = { session: null, mode: 'live', publicDemo, expired: false, reload: ({ behind } = {}) => refresh({ force: true, behind }), redraw: () => navigate() });
+  const app = (V.app = { session: null, mode: 'live', expired: false, reload: ({ behind } = {}) => refresh({ force: true, behind }), redraw: () => navigate() });
   const current = (V.current = { name: '', params: {}, data: null, json: '', token: 0, loadedAt: 0 });
 
+  // Only the static build sets this, in its own copy of index.html. No address and no stored value can.
+  const publicDemo = document.documentElement?.dataset?.publicDemo === 'true';
+  app.publicDemo = publicDemo;
+  if (publicDemo) {
+    // The one rule for the whole demo: no field here takes a password, a secret or a file, whichever view draws it and
+    // however a visitor got there. The view keeps its elements. The visitor sees a sentence in place of the form.
+    const TAKES = 'input[type=password], input[type=file], textarea.secret-text';
+    const closeFields = () => document.querySelectorAll(TAKES).forEach((field) => {
+      const box = (!field.matches(':disabled') && field.form) || field.closest('.field, label') || field;
+      const name = box !== field.form && box.querySelector('label')?.firstChild.textContent.trim();
+      const focused = box.contains(document.activeElement);
+      field.value = '';
+      field.classList.remove('secret-text');
+      if (field.matches('input')) field.type = 'hidden';
+      field.disabled = true;
+      if (box.hidden) return;
+      box.hidden = true;
+      const note = document.createElement('p');
+      note.className = 'notice';
+      note.dataset.demoClosed = '';
+      note.tabIndex = -1;
+      note.textContent = `${name ? `“${name}”` : 'This part'} is closed in the public demo. On a server it asks for a password, a secret or a file. The demo takes none of them.`;
+      box.before(note);
+      if (focused) note.focus();
+    });
+    new MutationObserver(closeFields).observe(document.documentElement, { subtree: true, childList: true, attributeFilter: ['type'] });
+  }
   const sampleRequested = () => publicDemo || new URLSearchParams(location.search).has('sample');
-  const demoSections = new Set(['overview', 'certificates', 'systems', 'deployments', 'jobs', 'history', 'alerts', 'approvals', 'reports']);
-  const demoDetails = new Set(['certificate', 'system', 'deployment', 'job', 'reports-inventory']);
 
   // ---- routes ---------------------------------------------------------------------------------
   const TOP = ['overview', 'certificates', 'consumers', 'hosts', 'deployments', 'jobs', 'alerts', 'approvals', 'history', 'requests'];
   const SETTINGS = ['ca', 'acme', 'scep', 'dns', 'policy', 'blackouts', 'secret-stores', 'users', 'teams', 'signin', 'trust', 'backup', 'monitoring', 'notifications', 'reports', 'address', 'server', 'devices', 'updates', 'mcp', 'cleanup'];
 
+  const objectId = /^[A-Za-z0-9_.-]{1,128}$/;
   const requestId = /^(?:drq|req)_[0-9a-f]{24}$/;
   const requestedDestination = /^[a-z_]{1,32}$/;
 
@@ -120,10 +145,11 @@
         return { ...editor('settings-ca', 'settings-ca-adcs', d === 'new' ? {} : { id: d }), resume: d === 'new' ? resumeCertificate(selected).resume : '' };
       if (b === 'ca' && c === 'vernimp' && d && parts.length === 4) {
         const context = resumeCertificate(selected);
-        return d === 'new' ? { ...editor('settings-ca', 'issuing-ca-new', context), resume: context.resume }
+        const like = objectId.test(selected.get('like') || '') ? { like: selected.get('like'), use: selected.get('use') || '' } : {};
+        return d === 'new' ? { ...editor('settings-ca', 'issuing-ca-new', { ...context, ...like }), resume: context.resume }
           : { name: 'issuing-ca', params: { id: d, ...context } };
       }
-      if (b === 'ca' && c === 'vernimp' && d && parts.length === 5 && ['upload', 'renew', 'change-plan'].includes(parts[4]))
+      if (b === 'ca' && c === 'vernimp' && d && parts.length === 5 && ['upload', 'renew', 'change-plan', 'policy'].includes(parts[4]))
         return { name: 'issuing-ca-' + parts[4], params: { id: d, ...resumeCertificate(selected) } };
       if (b === 'ca' && c === 'reissue' && d && parts.length === 4)
         return V.ui.may('manage') && !api.isSample() ? { name: 'settings-ca-reissue', params: { id: d } } : { name: 'settings-ca', params: {}, redirect: '#settings/ca' };
@@ -193,6 +219,8 @@
         ...(/^[A-Za-z0-9_.-]{1,128}$/.test(selected.get('check') || '') ? { check: selected.get('check') } : {}) } };
     if (a === 'requests' && !b && selected.has('host')) return { name: 'requests', params: { host: selected.get('host').slice(0, 253),
       ...requestLink, device: selected.get('device') || '', destination: selected.get('destination') || '' } };
+    // One request opens on its page, for example from what still needs a CA.
+    if (a === 'requests' && !b && /^req_/.test(requestLink.request || '')) return { name: 'requests', params: { open: requestLink.request } };
     if (a === 'hosts' && b && c === 'certificates' && parts.length === 4 &&
         /^[a-f0-9]{64}$/i.test(d) && V.ui.may('read') && !api.isSample())
       return { name: 'host-certificate', params: { id: b, fingerprint: d.toLowerCase(), inspection: selected.get('inspection') || '' } };
@@ -247,28 +275,12 @@
     section: '',
     title: 'Not found',
     load: async () => ({}),
-    render: () => title(publicDemo ? 'Page unavailable in this demo' : 'This page does not exist',
-      publicDemo ? 'Use the menu to explore the sample inventory and activity.' : 'The address does not lead anywhere in the console.',
-      html`<a class="button primary" href="#overview">Go to the overview</a>`),
+    render: () => title('This page does not exist', 'The address does not lead anywhere in the console.', html`<a class="button primary" href="#overview">Go to the overview</a>`),
   };
-
-  function resolveRoute(hash) {
-    if (!publicDemo) return parseRoute(hash);
-    if (V.model.listHash(hash).split('?')[0] === '#reports')
-      return { name: 'reports-inventory', params: {}, redirect: '#reports/inventory' };
-    try {
-      const route = parseRoute(hash);
-      if (!route.dialog && (demoSections.has(route.name) && route.name !== 'reports' || demoDetails.has(route.name))) return route;
-    } catch (error) {
-      if (!(error instanceof URIError)) throw error;
-    }
-    return { name: 'not-found', params: {} };
-  }
 
   // ---- chrome ---------------------------------------------------------------------------------
   const teamSections = new Set(['certificates', 'systems', 'deployments', 'jobs', 'alerts', 'approvals', 'hosts', 'requests']);
-  const sectionVisible = (role, section) => publicDemo ? demoSections.has(section)
-    : V.ui.tenantDirectoryReadOnly?.() ? section === 'certificates'
+  const sectionVisible = (role, section) => V.ui.tenantDirectoryReadOnly?.() ? section === 'certificates'
     : section === 'alerts' && V.ui.canManageTenants?.() ? true
     : section === 'retention' ? V.ui.may('manage') && !api.isSample()
     : section === 'connections' || (section === 'hosts' && role !== 'scoped') ? false // part of the list of systems
@@ -310,8 +322,7 @@
     windowTitle();
   }
   function windowTitle(name = pageName) {
-    document.title = publicDemo ? `${name} · VERNIMP public demo`
-      : V.ui.inTenant() ? `${name} · ${V.ui.tenantName()} · VERNIMP` : `${name} · VERNIMP`;
+    document.title = V.ui.inTenant() ? `${name} · ${V.ui.tenantName()} · VERNIMP` : `${name} · VERNIMP`;
   }
 
   // Page shortcuts and inventory results only navigate. The destination checks access again.
@@ -508,7 +519,7 @@
         return;
       }
     }
-    const route = resolveRoute(hash);
+    const route = parseRoute(hash);
     const address = V.model.canonicalHash(route.redirect || hash);
     if (address !== location.hash) history.replaceState(null, '', address);
     // An action from the search, or a link to the downloads: the button of the page opens its own dialog.
@@ -1256,15 +1267,71 @@
     if (!form.hidden) $('#signin-username').focus();
   });
 
+  // The window for the sign-in knows by this mark that it is no console. The mark belongs to that window alone, stays
+  // while the directory has it, and decides only what is drawn: who is signed in is up to the server. It counts for one
+  // return, so that a window that stays open is a console again after a reload.
+  const SIGN_IN_WINDOW = 'vernimp-sign-in-window';
+  function markSignInWindow(win) {
+    try {
+      win.sessionStorage.setItem(SIGN_IN_WINDOW, '1');
+    } catch { /* no window, or no storage: it opens the console, as the link does */ }
+  }
+  function isSignInWindow() {
+    try {
+      const marked = sessionStorage.getItem(SIGN_IN_WINDOW) === '1';
+      sessionStorage.removeItem(SIGN_IN_WINDOW);
+      return marked;
+    } catch {
+      return false;
+    }
+  }
+  /** What the window for the sign-in shows when the directory sends it back. The page that waits asks the server itself. */
+  async function showSignedIn(problem) {
+    const say = (heading, body) => showGate(html`<div class="gate-panel" id="signed-in"><h1>${heading}</h1>${body}</div>`);
+    const close = (tone) => html`<button class="${tone}" type="button" data-action="close-window" ${tone && html`autofocus`}>Close</button>`;
+    say('Signing in…', '');
+    let failure = null;
+    if (!problem) {
+      try {
+        await api.call('session');
+      } catch (error) {
+        failure = error;
+      }
+    }
+    if (!problem && !failure) {
+      say('You are signed in', html`<p>This window closes by itself.</p>`);
+      return setTimeout(() => {
+        window.close();
+        // Still here a moment later: the browser does not let the page close it.
+        setTimeout(() => say('You are signed in', html`<p>This window could not close itself. Close it and go on in the console.</p>${close('primary')}`), 500);
+      }, 1200);
+    }
+    const options = await api.call('authOptions', { params: { problem, directory: '' } }).catch(() => null);
+    const why = options?.problem?.message || (failure && failure.status !== 401 ? V.forms.explain(failure, { write: false }) : 'The sign-in was not completed.');
+    say('Not signed in', html`<p id="sign-in-problem" role="alert">${why}</p><p>The console in the other window still waits.</p>
+      <div class="actions">${options?.startUrl && html`<a class="button primary" href="${options.startUrl}" autofocus>Try again</a>`}${close(options?.startUrl ? '' : 'primary')}</div>`);
+    const again = $('#signed-in a');
+    if (again) again.onclick = () => markSignInWindow(window);
+  }
+
   /**
    * A Microsoft user whose session ended signs in again in a window of its own, so that what was typed on
    * the page stays: this page waits until the server knows the session.
    */
   function signInInAWindow(url) {
-    const win = window.open('', '_blank', 'popup,width=520,height=720');
-    const sent = V.confirm.sendWindow(win, url);
+    let win;
+    const send = () => {
+      const opened = window.open('', '_blank', 'popup,width=520,height=720');
+      markSignInWindow(opened);
+      if (!V.confirm.sendWindow(opened, url)) return false;
+      win = opened;
+      return true;
+    };
+    const sent = send();
     const status = $('#sign-in-wait');
     put(status, html`${sent ? 'A window has opened for the sign-in.' : 'Your browser did not open a window.'} This page waits and carries on by itself. <a href="${url}" target="_blank" rel="noopener">Open the sign-in page</a>`);
+    // The link opens the same window again. Where the browser allows none, it stays a link.
+    status.querySelector('a').onclick = (event) => { if (send()) event.preventDefault(); };
     clearInterval(signInWait);
     const mine = gateShown;
     let asking = false;
@@ -1803,7 +1870,7 @@
     if (!app.pageVersion && app.mode === 'live' && session.version) app.pageVersion = session.version;
     const resumed = app.expired;
     app.expired = false;
-    if (!publicDemo && !session.activeTenantId && !resumed && !requestHost() && await V.setupGuide.shouldOpen()) history.replaceState(null, '', '#settings/setup');
+    if (!session.activeTenantId && !resumed && !requestHost() && await V.setupGuide.shouldOpen()) history.replaceState(null, '', '#settings/setup');
     if (app.tenantClosed) return;
     tenantContext(session);
     clock.sync(session.serverTime);
@@ -1821,17 +1888,15 @@
     $('#sign-out').hidden = app.mode !== 'live';
     $('#change-password').hidden = app.mode !== 'live' || session.user.source !== 'local';
     // The role is said once, next to the name; the footer keeps the version.
-    const who = publicDemo ? 'Public demo' : app.mode === 'sample' ? 'Sample data' : `Version ${session.version || 'unknown'}`;
+    const who = app.mode === 'sample' ? 'Sample data' : `Version ${session.version || 'unknown'}`;
     $('#sidebar-status').textContent = who;
     $('#sidebar-status').title = who; // a long version string is cut with an ellipsis; the whole string is here
     $('.status-dot').classList.toggle('offline', app.mode === 'sample');
     if (publicDemo) {
-      $('#operator-identity').hidden = true;
-      $('#account').setAttribute('aria-label', 'Appearance');
       const { demoTag, demoCommit } = document.documentElement.dataset;
       put($('#banners'), html`<div class="banner">
-        <span><strong>Public demo.</strong> Explore a fictional certificate inventory. All actions stay in this browser.</span>
-        <span class="break" id="demo-source">${demoTag ? html`Release <strong>${demoTag}</strong> · Commit <code>${demoCommit}</code>` : 'Local working tree build'}</span>
+        <span><strong>Public demo.</strong> All data is fictional and read-only. Nothing you press is sent.</span>
+        <span id="demo-source">${demoTag ? html`Release <strong>${demoTag}</strong> · Commit <code title="${demoCommit}">${demoCommit.slice(0, 12)}</code>` : 'Local working tree build'}</span>
       </div>`);
     } else if (app.mode === 'sample')
       put($('#banners'), html`<div class="banner" role="status"><strong>Sample data.</strong> Nothing shown here is real and nothing you press is sent. <a href="${location.pathname}">Leave sample mode</a></div>`);
@@ -1872,7 +1937,7 @@
   api.on('unauthorized', expire);
 
   async function loadSample() {
-    await new Promise((resolve, reject) => {
+    if (!V.sample) await new Promise((resolve, reject) => {
       const script = document.createElement('script');
       script.src = 'sample.js';
       script.onload = resolve;
@@ -1880,15 +1945,9 @@
       document.head.append(script);
     });
     const data = V.sample(clock.now());
+    api.useSample(data.handler);
     app.mode = 'sample';
-    // The server's existing ?sample mode still shows the administrator perspective.
-    const session = publicDemo ? {
-      user: { id: 'usr_public_demo', name: 'Demo viewer', role: 'viewer' },
-      version: data.session.version,
-      serverTime: data.session.serverTime,
-    } : data.session;
-    api.useSample(publicDemo ? (name, ...args) => name === 'session' ? session : data.handler(name, ...args) : data.handler);
-    return session;
+    return data.session;
   }
 
   async function start() {
@@ -1900,7 +1959,7 @@
         return await enter(await loadSample());
       } catch (error) {
         if (publicDemo) return showGate(html`<div class="gate-panel" role="alert"><h1>The demo could not open</h1>
-          <p>Reload the page to try again.</p><button class="primary" type="button" data-action="reload-view" autofocus>Try again</button></div>`);
+          <p>Its sample data did not load. Try again.</p><button class="primary" type="button" data-action="reload-view" autofocus>Try again</button></div>`);
         return showUnreachable(error);
       }
     }
@@ -1911,6 +1970,7 @@
     const problem = query.get('problem') || '';
     if (flow || problem) history.replaceState(null, '', location.pathname + location.hash);
     if (flow) return showReturned(flow);
+    if (isSignInWindow()) return showSignedIn(problem);
     let health;
     try {
       health = await api.call('health');
@@ -1949,8 +2009,8 @@
   }
 
   document.addEventListener('DOMContentLoaded', () => {
-    if (!publicDemo) takeSetupLink(); // first: nothing may see or send the token
-    if (!publicDemo && location.protocol !== 'file:') {
+    takeSetupLink(); // first: nothing may see or send the token
+    if (location.protocol !== 'file:' && !publicDemo) {
       // A manifest cannot be fetched from disk, so it is only linked when served.
       const link = document.createElement('link');
       link.rel = 'manifest';
@@ -2003,7 +2063,7 @@
     });
     window.addEventListener('hashchange', () => {
       // The link can also be opened in the tab that already shows this page.
-      if (!publicDemo && takeSetupLink() && !app.session) return start();
+      if (takeSetupLink() && !app.session) return start();
       if (app.session && !$('#shell').hidden) navigate({ focus: true });
       else if (!app.session && ($('#device-form') || requestHost()) && !app.bootstrapRequired) start();
     });

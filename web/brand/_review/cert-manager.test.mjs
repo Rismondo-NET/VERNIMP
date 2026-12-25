@@ -122,8 +122,8 @@ test('closing the one-time EAB display clears the value before refreshing the pr
     const result = { id: credential.id, hmacKey: 'synthetic' };
     const form = s.createEAB();
     if (env === 'production') {
-      s.V.approvals = { perform: (approval) => approval.after(result) };
-      form.onSubmit({ label: 'Portal', grantDays: 15 });
+      s.V.approvals = { perform: (approval) => { assert.equal(approval.question.grantDays, 365); approval.after(result); } };
+      form.onSubmit({ label: 'Portal', grantDays: 365 });
       s.events.close(); // Queued event from closing the previous approval.
     } else form.onSuccess(result);
     assert.equal(result.hmacKey, '');

@@ -17,7 +17,8 @@ func (a Acting) GetWorkerHost(ctx context.Context, id string) (workerchan.Host, 
 	if err := a.allow(authz.Read); err != nil {
 		return workerchan.Host{}, err
 	}
-	return workerchan.GetHost(ctx, a.s.DB.SQL(), id)
+	h, err := workerchan.GetHost(ctx, a.s.DB.SQL(), id)
+	return a.s.Workers.Placed(h), err
 }
 
 func (a Acting) WorkerInventory(ctx context.Context, id string) (workerchan.InspectionView, error) {

@@ -166,6 +166,27 @@ func retirementView(found lifecycle.ProfileRetirement, err error) (int, any, err
 	if len(found.Records) != 0 {
 		out["records"] = found.Records
 	}
+	if r := found.Issuing; r != nil {
+		type hold struct {
+			Need string `json:"need"`
+			ID   string `json:"id,omitempty"`
+			Name string `json:"name,omitempty"`
+		}
+		holds, losing, unsigned := []hold{}, []certificate{}, []certificate{}
+		for _, h := range r.Holds {
+			holds = append(holds, hold(h))
+		}
+		// A CA can have signed for thousands of devices. The longest valid ones
+		// are first, so the first one says how long any of them is valid.
+		for _, c := range r.Losing[:min(len(r.Losing), 100)] {
+			losing = append(losing, certificate{c.ID, c.Name, stamp(c.NotAfter)})
+		}
+		for _, u := range r.Unsigned {
+			unsigned = append(unsigned, certificate{ID: u.ID, Name: u.Name})
+		}
+		out["issuing"] = map[string]any{"restored": r.Restored, "unsignedRequests": unsigned, "unpublished": append([]lifecycle.UnpublishedGeneration{}, r.Unpublished...), "kind": r.Kind, "validUntil": stamp(r.NotAfter), "production": r.Production, "holds": holds,
+			"withoutRenewal": map[string]any{"count": len(r.Losing), "certificates": losing}}
+	}
 	return ok(out)
 }
 
@@ -180,6 +201,8 @@ type retiredProfileView struct {
 	// Scope is the directory of an ACME CA, or the zones or names.
 	Scope     []string `json:"scope"`
 	RetiredAt *string  `json:"retiredAt"`
+	// ValidUntil is the latest end of the certificates that a VERNIMP CA publishes.
+	ValidUntil *string `json:"validUntil,omitempty"`
 }
 
 func (s *Server) issuanceSettings(c *call) (int, any, error) {

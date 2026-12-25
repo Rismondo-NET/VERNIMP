@@ -719,3 +719,41 @@ func init() {
 		c.must(204, "DELETE", setup, nil)
 	})
 }
+
+// A plan whose certificate has its key on another computer opens and says so. It
+// has to be found and removed, and the other setups are in the same list.
+func TestSystemSetupNamesAKeyOnAnotherComputer(t *testing.T) {
+	w := setupWorld(t)
+	c := w.admin()
+	w.certID = w.mustCert("Shop", []string{"fw.example.test"}, w.dnsID)
+	c.must(201, "POST", "/api/v1/consumers", map[string]any{"name": "Firewall", "connectionProfileId": w.connID, "adapter": "fortios"})
+	setup := setups + "/" + id(w, c.must(201, "POST", setups, w.setupBody(map[string]any{"places": []map[string]any{authPlace(w)}, "certificateId": w.certID, "unattended": true})))
+	enableWorkers(w)
+	other := activateWorker(t, w, pendingWorker(t, w, workerServer(t, w), "other.lab.example.test", "lab"))
+	adcsExec(w, `INSERT INTO certificate_local_keys(certificate_id,connection_profile_id,created_ms) VALUES(?,?,0)`, w.certID, other)
+	c = w.admin()
+	status, answer := c.do("GET", setup, nil, nil)
+	if status != 200 || !strings.Contains(fmt.Sprint(answer), "is on other.lab.example.test and cannot leave it") {
+		t.Errorf("the draft: %d %v", status, answer)
+	}
+	c.must(200, "GET", setups, nil)
+	adcsExec(w, `UPDATE system_setups SET state='open' WHERE id=?`, strings.TrimPrefix(setup, setups+"/"))
+	status, answer = c.do("GET", setup, nil, nil)
+	if status != 200 || !strings.Contains(fmt.Sprint(answer["steps"]), "is on other.lab.example.test and cannot leave it") {
+		t.Errorf("the started setup: %d %v", status, answer)
+	}
+	c.must(200, "GET", setups, nil)
+
+	// A team that may not use the other computer does not read its name.
+	member := w.user("scoped")
+	team := id(w, c.must(201, "POST", "/api/v1/teams", map[string]any{"name": "Engineering", "caProfileIds": []string{w.caID}, "dnsProfileIds": []string{w.dnsID}, "connectionProfileIds": []string{w.connID},
+		"allowedNamePatterns": []string{"*.example.test"}, "memberSources": []map[string]any{{"source": "local", "principal": w.userID("scoped-user"), "access": "manage"}}}))
+	for _, table := range []string{"system_setups", "certificates", "consumers"} {
+		adcsExec(w, `UPDATE `+table+` SET owner_team_id=?`, team)
+	}
+	status, answer = member.do("GET", setup, nil, nil)
+	if says := fmt.Sprint(answer); status != 200 || strings.Contains(says, "other.lab.example.test") || !strings.Contains(says, "cannot leave the computer that made it") {
+		t.Errorf("the team reads: %d %v", status, answer)
+	}
+	c.must(204, "DELETE", setup, nil)
+}

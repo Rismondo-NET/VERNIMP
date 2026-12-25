@@ -147,6 +147,13 @@
 .cause-commands .host-command {
   margin-top: var(--space-1);
 }
+/* In a notice the commands stand below each other: each title belongs to the line under it. */
+.notice .cause-commands {
+  gap: var(--space-4);
+}
+.notice .cause-command-title {
+  margin: 0;
+}
 .cause-commands .snippet .hint {
   margin: 0 0 var(--space-2);
 }

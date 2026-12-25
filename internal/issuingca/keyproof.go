@@ -72,8 +72,17 @@ func eachKeyProof(ctx context.Context, q store.Querier, keys *keystore.Keystore,
 }
 
 func proveSnapshotKey(ctx context.Context, q store.Querier, keys *keystore.Keystore, caID, keyID string, der []byte, csr bool) error {
-	// A backup is proved in the schema it was made with. Get needs the current one.
-	secret, err := keys.Typed(ctx, q, keyID, caID, keyPurpose)
+	// A backup is proved in the schema it was made with. One that knows secret
+	// stores is read as the server reads it: an issuing key that a credential of
+	// a store names does not open there, although its sealed value does.
+	read := keys.Get
+	var stores bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='secret_store_credentials')`).Scan(&stores); err != nil {
+		return err
+	} else if !stores {
+		read = keys.Typed
+	}
+	secret, err := read(ctx, q, keyID, caID, keyPurpose)
 	if err != nil {
 		return errors.New("cannot open the issuing CA key")
 	}

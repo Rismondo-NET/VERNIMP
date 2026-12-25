@@ -28,13 +28,16 @@
   };
   const text = (none) => ({
     show: (value) => value ? code(value) : none,
-    fields: (key, d, value) => [{ name: key, label: d.label, value: value || '', hint: about(d), placeholder: d.example, required: d.required, flag: false, list: d.suggest?.() }],
+    fields: (key, d, value, start, view) => [{ name: key, label: d.label, value: value || '', hint: about(d), placeholder: d.example, required: d.required, flag: false, list: d.suggest?.(view) }],
     read: (key, values) => values[key],
   });
-  /** The addresses of this server with a port, as the server found them. Any other can be typed. */
-  const own = (port, usable = () => true) => () => (V.current?.data?.serverAddresses || []).filter(usable)
+  /** The addresses of this server with a port, as the server found them. Any other can be typed. The address of the console
+      comes first: the others may belong to a bridge that nobody outside reaches. */
+  const own = (port, usable = () => true) => (view = V.current?.data) => (view?.serverAddresses || []).filter(usable)
+    .sort((a, b) => (b === consoleIp(view)) - (a === consoleIp(view)))
     .map((ip) => `${ip.includes(':') ? `[${ip}]` : ip}:${typeof port === 'function' ? port() : port}`);
   const valueOf = (key) => V.current?.data?.settings?.find((s) => s.key === key)?.value;
+  const consoleIp = (view) => String(view.settings?.find((s) => s.key === 'listen')?.value || '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
   const consolePort = () => String(valueOf('listen') || '').split(':').pop() || '8443';
   const list = (none) => ({
     show: (value) => isList(value).length ? lines(value) : none,
@@ -437,10 +440,10 @@
     return error;
   }
   /** The form for some settings. The dialog of a group and the editor in a row use the same one. */
-  function mountForm(host, view, settings, draft, { labelledBy, onCancel, back }) {
+  function mountForm(host, view, settings, draft, { labelledBy, onCancel, back, then }) {
     // A saved value that is not used is offered again: saving it is how it applies.
     const current = (s) => draft && s.key in draft ? draft[s.key] : s.notApplied ? s.savedValue : s.value;
-    const fields = fieldsOf(settings, current);
+    const fields = fieldsOf(settings, current, view);
     V.forms.mount(host, {
       id: 'server-form', labelledBy, submit: settings.length > 1 ? 'Review changes' : 'Review change', previewOnly: true, onCancel, fields,
       async onSubmit(entered) {
@@ -454,10 +457,10 @@
         if (!Object.keys(values).length) throw new api.ApiError('Nothing is changed yet.');
         return review(view, values).catch((error) => { throw atField(error, fields); });
       },
-      onSuccess: ({ values, result }) => confirm(view, values, result, () => back(values)),
+      onSuccess: ({ values, result }) => confirm(view, values, result, () => back(values), undefined, then),
     });
   }
-  const fieldsOf = (settings, current) => settings.flatMap((s) => known(s.key).fields(s.key, known(s.key), current(s), s.startValue).map((field) => ({ ...field, key: s.key,
+  const fieldsOf = (settings, current, view) => settings.flatMap((s) => known(s.key).fields(s.key, known(s.key), current(s), s.startValue, view).map((field) => ({ ...field, key: s.key,
     ...(s.key === 'disable_unassigned_worker_adoption' && { showWhen: (values) => values.disable_worker_adoption !== false }) })));
   function edit(group, draft) {
     const view = shown();
@@ -470,6 +473,31 @@
     mountForm(host, view, settings, draft, { labelledBy: 'modal-title', onCancel: closeModal, back: (values) => edit(group, { ...draft, ...values }) });
     footer(host);
     $('input, textarea, select', host)?.focus();
+  }
+  /**
+   * One setting where another page needs it: its form with `value(view)` as the proposal, then the same review and
+   * restart. `then` goes on after that. What cannot be changed there now is shown on its own page.
+   */
+  async function askFor(key, { heading, intro, then, value, draft }) {
+    if (!allowed()) return;
+    const root = openModal(html`<h2 id="modal-title" tabindex="-1">${heading}</h2><p class="hint">${intro}</p><div id="server-edit"><p role="status">Reading the settings of the server…</p></div>`);
+    const host = $('#server-edit', root);
+    let view;
+    try {
+      view = await api.call('serverSettings');
+    } catch (error) {
+      if (host.isConnected) put(host, html`<p class="error-text" role="alert">${V.forms.explain(error, { write: false })}</p><div class="dialog-footer">${button('Try again', { data: { again: '' } })}</div>`);
+      const again = $('[data-again]', host);
+      if (again) { again.onclick = () => askFor(key, { heading, intro, then, value, draft }); again.focus(); }
+      return;
+    }
+    if (!host.isConnected || !host.closest('dialog').open) return;
+    const s = settingOf(view, key);
+    if (!s || s.fixed || s.restored || s.notApplied || view.trial || view.restarting) { closeModal(); location.hash = `#settings/server/${s?.group || ''}?setting=${key}`; return; }
+    mountForm(host, view, [s], draft || { [key]: value?.(view) || s.value }, { labelledBy: 'modal-title', onCancel: closeModal, then,
+      back: (values) => askFor(key, { heading, intro, then, value, draft: values }) });
+    footer(host);
+    $('input', host)?.focus();
   }
   /** Edits a single value in its row. The entry stays there while the review is open. */
   function editInPlace(opener) {
@@ -532,7 +560,7 @@
       <p data-server-restart><strong>VERNIMP restarts.</strong> The console, agents and enrolling devices have no connection for a few seconds. Deliveries and orders finish their current step first.${result.workingJobs > 0 ? ` ${plural(result.workingJobs, 'job is', 'jobs are')} in a step now.` : ''}</p>
       ${result.trial && html`<p data-server-trial>Then confirm the change ${result.address && result.address !== location.origin ? html`at ${code(result.address)}` : 'on this page'} within 5 minutes. Otherwise the previous values return by themselves.</p>`}`;
   }
-  async function confirm(view, values, result, back, detail) {
+  async function confirm(view, values, result, back, detail, then) {
     const root = openModal(html`<h2 id="modal-title" tabindex="-1">${result.trial ? 'Try new access' : 'Review changes'}</h2>
       <div class="server-review">${impact(result, detail)}</div><div id="server-confirm"></div>`);
     const host = $('#server-confirm', root);
@@ -552,7 +580,7 @@
           throw error;
         }
       }),
-      onSuccess: (saved) => settle(root, view.revision, result, saved),
+      onSuccess: (saved) => settle(root, view.revision, result, saved, undefined, then),
     });
     const actions = $('.form-actions', host);
     footer(host);
@@ -570,8 +598,8 @@
 
   const wait = (ms) => new Promise((done) => setTimeout(done, ms));
   const POLL_MS = 1000, GIVE_UP = 90;
-  /** Waits until the server runs with the change. A lost answer never counts as success. */
-  async function settle(root, before, result, saved, done = 'Saved. VERNIMP runs with the new settings.') {
+  /** Waits until the server runs with the change. A lost answer never counts as success. `then` goes on where the change was asked for. */
+  async function settle(root, before, result, saved, done = 'Saved. VERNIMP runs with the new settings.', then) {
     const elsewhere = result.trial && result.address && result.address !== location.origin;
     put(root, html`<h2 id="modal-title" tabindex="-1">${elsewhere ? 'Open the new address' : 'VERNIMP restarts'}</h2>
       ${elsewhere && html`<p>The server now starts at ${code(result.address)}. Open it, sign in if asked and choose <strong>Keep this address</strong>. If you cannot reach it, wait: the previous address works again after 5 minutes.</p>`}
@@ -580,7 +608,7 @@
       <div class="dialog-footer"><button type="button" data-close>Close</button>
         ${elsewhere && html`<a class="button primary" href="${result.address}/#settings/server" target="_blank" rel="noopener">Open the new address</a>`}</div>`);
     const opening = root.firstElementChild;
-    const onPage = () => opening.isConnected && !!shown();
+    const onPage = () => opening.isConnected && (then ? root.closest('dialog').open : !!shown());
     $('[data-close]', root).onclick = () => { closeModal(); V.app.reload(); };
     ($('a.primary', root) || $('#modal-title', root)).focus();
     const at = (step, jobs) => put($('#server-steps', root), restartSteps(step, jobs, elsewhere));
@@ -611,7 +639,10 @@
         if (view.trial) toast('The new values are active. Confirm them on this page.');
         else if (view.reverted && result.trial) toast('The previous values were restored. The page says why.', { tone: 'error' });
         else if (held.length) toast(`${names(held.map((s) => s.key))}: the saved value is not used. The page says why.`, { tone: 'error' });
-        else toast(done, { tone: 'success' });
+        else {
+          toast(done, { tone: 'success' });
+          if (then) return void then();
+        }
         return void V.app.reload();
       }
       at(view?.restarting ? 1 : 2, view?.workingJobs);
@@ -760,5 +791,9 @@
     $('input', host).focus();
   }
 
-  V.serverSettings = { allowed, find, restored, isGroup: (id) => GROUPS.some(([key]) => key === id) };
+  // Private addresses only: the server refuses every other one, and tests the chosen one before it saves it.
+  const agentPort = (then) => askFor('worker_listen', { heading: 'Turn on the port for agents', intro: 'Agents connect to this address. Check that it is the one that your computers reach.', then,
+    value: (view) => known('worker_listen').suggest(view)[0] });
+
+  V.serverSettings = { allowed, find, restored, agentPort, isGroup: (id) => GROUPS.some(([key]) => key === id) };
 })();

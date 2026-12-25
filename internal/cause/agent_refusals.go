@@ -77,7 +77,7 @@ var agentFailureSentences = map[string]string{
 	InitializeRecoveryUnproven:                "The agent could not confirm that it removed the entry it had added to the NTDS Personal store. Inspect the store and port 636 on the domain controller before retrying the same first setup.",
 	InitializeWriteFailed:                     "The agent could not add the certificate to the empty NTDS Personal store, and the store shows that nothing was added.",
 	InitializePrestateChanged:                 "The domain controller changed since the last check. The agent did not change the selection. Check LDAPS setup again.",
-	InitializeTargetUnusable:                  "Check that the certificate is valid, names this domain controller exactly, allows server authentication and has a working private key.",
+	InitializeTargetUnusable:                  "VERNIMP’s own copy of the certificate on the domain controller is missing or cannot be used. The certificate must be valid, name this domain controller exactly, allow server authentication and have a working private key.",
 	InitializeConsentRequired:                 "The computer needs local consent for first setup. On the domain controller, open VERNIMP Setup and allow first setup, then check again.",
 	"binding_ldaps_restored":                  "LDAPS could not serve the requested certificate. The worker restored the previous NTDS certificate and confirmed it on port 636.",
 	"binding_ldaps_restore_not_serving":       "The worker could not confirm the previous LDAPS certificate on port 636. Check the NTDS store and LDAPS listener before retrying.",
@@ -165,6 +165,21 @@ var agentFailureSentences = map[string]string{
 	"binding_nps_changed":                     "Somebody changed the configuration of Network Policy Server directly before the import. The agent changed nothing. Finish the work in nps.msc first.",
 	"binding_nps_held":                        "A change of a network policy on this computer is not settled. Each import replaces the whole configuration, so the agent changes no policy until then. To see the change and why it is open, run " + HostScript("Status-Worker") + " in an elevated console on the computer. Compare the policy in nps.msc, then run " + HostScript("Clear-WorkerHold", "-ServiceChange") + " there to release the change.",
 	"binding_nps_record_missing":              "The record of changes to Network Policy Server is missing on this computer, for example after an incomplete restore, so a change may have stopped halfway. Restore service-changes-3.jsonl, or check in nps.msc that each network policy has the certificate you want, and run " + HostScript("Clear-WorkerHold", "-ServiceChange") + " in an elevated console on this computer.",
+	"binding_exchange_missing":                "This computer has no Exchange Server 2019 or Subscription Edition with the mailbox role. The agent does not manage Edge servers or older versions.",
+	"binding_exchange_shell":                  "A command of Exchange failed on this computer or did not answer. Check that the Exchange services run and that the Exchange Management Shell opens there. Then retry the delivery.",
+	"binding_exchange_not_used":               "No mail service of this computer uses the certificate that is to be replaced, or it is no longer in the certificate store with its key. Nothing was changed. Inspect the computer, then choose the certificate that is in use now.",
+	"binding_exchange_untrusted":              "This computer does not trust the new certificate, so Exchange would not use it. Nothing was changed. Add the missing certificate of the authority to the computer, then retry the delivery.",
+	"binding_exchange_loses":                  "A mail service uses the old certificate and would not get the new one. Nothing was changed. Exchange looks for the exact name of the service, and a connector that names its certificate takes the one with the highest thumbprint. Issue the certificate with every name of the old one, or remove another certificate that Exchange would take instead.",
+	"binding_exchange_moves":                  "A mail service uses another certificate and would change to the new one, because the new one has its name. Nothing was changed. Leave that name out of the certificate, or give the service another name in Exchange.",
+	"binding_exchange_unclear":                "The agent cannot tell which certificate a mail service would take. Nothing was changed. Two certificates with its name began at the same moment, or one has ended and is still in the certificate store. Remove the one that nothing needs, then retry the delivery.",
+	"binding_exchange_named":                  "A connector names its certificate by issuer and subject, and those of the new certificate are different. Nothing was changed. Issue the certificate with the same issuer and subject, or remove the name from the connector in Exchange. Then retry the delivery.",
+	"binding_exchange_internal":               "Exchange does not say which certificate its servers use between each other. The agent never hides that one, so it changed nothing. Check in the Exchange Management Shell that Get-TransportService shows InternalTransportCertificateThumbprint, then retry the delivery.",
+	"binding_exchange_unexpected":             "A mail service shows another certificate than the settings of Exchange say. Nothing was changed. Restart that service, then retry the delivery.",
+	"binding_exchange_no_answer":              "A mail port did not answer the agent, so it could not check that port after the change either. Nothing was changed. Check that the service runs, then retry the delivery.",
+	"binding_exchange_not_taken":              "Exchange did not take the new certificate, and the previous one is in use again. The new certificate is hidden again, unless IIS or the connection between Exchange servers uses it. If it stays visible, check the connectors between servers. The access to its key that the agent gave NETWORK SERVICE stays. Read the event log of the computer, then retry the delivery.",
+	"binding_exchange_not_back":               "The delivery failed, and the agent put the previous settings of Exchange back. But a mail port does not answer or does not show its former certificate yet. The agent asks it again by itself and changes no mail service until then. If it stays like this, restart the service of this port.",
+	"binding_exchange_unreadable":             "The agent could not read everything it needs to know about the mail services of Exchange. It changes nothing more there until it can, and it looks again by itself. Check that the Exchange services run and that the Exchange Management Shell opens on the computer.",
+	"binding_exchange_record_missing":         "The record of changes to the mail services of Exchange is missing on this computer, for example after an incomplete restore, so a change may have stopped halfway. Restore service-changes-4.jsonl, or check the certificate of each connector, of IMAP and of POP, and run " + HostScript("Clear-WorkerHold", "-ServiceChange") + " in an elevated console on this computer. Check every service it lists before you type CLEAR. It releases all of them.",
 	"binding_certificate_names":               "The certificate lacks a host name that the service uses now. Renew it with every name of the service, then deliver the new version.",
 	AgentArtifactUnavailable:                  "The Windows agent could not download the certificate. Check the worker connection and artifact response, then retry the delivery to get a new artifact lease.",
 	AgentBindingCertificateMissingOrAmbiguous: "The selected certificate is missing or ambiguous. Check the selected thumbprint against LocalMachine\\My. Restore the matching certificate or correct the selection on the computer.",
@@ -232,7 +247,11 @@ var agentFailureSentences = map[string]string{
 
 func init() {
 	registerSentence(AgentOperationFailed, func(c Cause, _ bool) string {
-		return "The Windows worker could not complete its read. Inspect the computer’s certificate stores and role configuration before retrying." + hostReported(c.Evidence)
+		next := " Check the reason and the computer before retrying."
+		if refusal, ok := hostRefusals[text(c.Evidence, "hostReason")]; ok {
+			next = " " + refusal.next
+		}
+		return "The agent could not read what this step needs on the computer." + hostReported(c.Evidence) + next
 	})
 	for code, sentence := range agentFailureSentences {
 		registerSentence(code, func(c Cause, _ bool) string {
@@ -247,6 +266,19 @@ func init() {
 				s += " Servers: " + strings.ReplaceAll(names, "+", ", ") + "."
 			} else if names != "" && code == "binding_nps_held" {
 				s = strings.Replace(s, "a network policy", "the network policy “"+text(c.Evidence, "hostDetail")+"”", 1)
+			} else if names != "" && strings.HasPrefix(code, "binding_exchange_") {
+				what := "Service"
+				switch code {
+				case "binding_exchange_shell":
+					what = "Command"
+				case "binding_exchange_named":
+					what = "Connectors"
+				case "binding_exchange_untrusted":
+					what = "Missing authority"
+				case "binding_exchange_unreadable":
+					what = "Not read"
+				}
+				s += " " + what + ": " + names + "."
 			} else if names != "" && strings.HasPrefix(code, "binding_service_") {
 				s += " These services ran before the change and did not run when the agent checked: " + strings.ReplaceAll(names, "+", ", ") + ". Start them in this order before you release the change on the computer."
 			}

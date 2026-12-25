@@ -284,7 +284,7 @@ func read(ctx context.Context, q store.Querier, now time.Time, registry *adapter
 			&r.Fingerprint, &r.ObjectName, &r.Ownership, &r.state, &r.mode, &r.bound, &r.imported, &r.expected, &r.binding, &r.selection, &r.configured, &r.read, &r.previous, &r.paired, &r.endpoints, &r.endpointsChanged, &kind, &configuredEndpoints, &r.matched, &r.pending, &archivedUse); err != nil {
 			return Report{}, err
 		}
-		if registry.ReadBackOnly(r.Adapter, kind) {
+		if registry.ReadBackOnly(r.Adapter, kind, nil) {
 			r.endpoints, r.matched, r.endpointsChanged = 0, 0, false
 			if r.selection == store.BindVerified {
 				r.selection = store.BindBound

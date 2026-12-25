@@ -87,12 +87,16 @@ func (p *statusWindow) requestContent() (statusContent, pageParts) {
 // listContent shows the requests of this Windows sign-in, and either offers a
 // new one or says why none is possible.
 func (p *statusWindow) listContent() (statusContent, pageParts) {
-	c := statusContent{title: "Requests", summary: "You have not requested a certificate since you signed in to Windows."}
+	c := statusContent{title: "Requests", summary: "What you asked for on this computer."}
 	parts := pageParts{list: len(p.requests) > 0}
-	if parts.list {
-		c.summary = "What you asked for on this computer."
-	} else if p.latest != "" && p.latest != "none" {
-		c.rows[0] = p.latestRow()
+	if !parts.list {
+		c.summary = "No requests are saved for this Windows sign-in."
+		if !p.historyKnown {
+			c.summary = "This window does not know your earlier requests yet."
+		}
+		if p.latest != "" && p.latest != "none" {
+			c.rows[0] = p.latestRow()
+		}
 	}
 	since, waiting := p.waitingRequest()
 	switch {
@@ -105,7 +109,7 @@ func (p *statusWindow) listContent() (statusContent, pageParts) {
 	case waiting:
 		c.note = "A request from this computer is waiting for approval. A new one is possible after the decision."
 	case parts.list && (p.history.entries[0].decision == "" || p.history.entries[0].decision == "unknown"):
-		c.note = "VERNIMP has not confirmed your last request yet. Open it before you send another."
+		c.note = "The state of your last request is not known yet. Open it before you send another."
 	case parts.list && p.history.entries[0].decision == "declined", !parts.list && p.latest == "declined":
 		c.note = "The last request was declined. Ask an administrator why before you send another."
 	case !parts.list && p.latest == "approved":
@@ -212,7 +216,7 @@ func (p *statusWindow) resultContent() statusContent {
 func (p *statusWindow) trackedContent() statusContent {
 	a := p.history.entries[p.history.selected-1]
 	c := statusContent{title: destinationLabel(submittedChoice(a.destination)), tone: a.tone()}
-	c.state, c.summary = a.guidance()
+	c.state, c.summary = a.guidance(p.checks)
 	c.rows[0] = [2]string{"Computer", p.history.host}
 	c.rows[1] = [2]string{"Sent", trayTime(a.at)}
 	if a.draft != 0 || a.purpose != "" {

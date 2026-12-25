@@ -3,6 +3,7 @@ package e2e_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/netip"
@@ -506,11 +507,14 @@ func TestAnEndpointOutsideTheAllowlistIsRefusedByAddress(t *testing.T) {
 	w := newWorld(t)
 	binding := w.authOnly(endpoint{w.dev.AuthPort, "auth.lab.example.test"})
 	// A name with one address inside the list and one outside is refused.
-	w.app.Service.Guard.Resolver = fixedResolver{"two.lab.example.test": {netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("192.0.2.77")}}
+	w.app.Service.Guard.Resolver = fixedResolver{"two.lab.example.test": {netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("192.0.2.77")},
+		// Some resolvers give an IPv4 address in its IPv6 form.
+		"mapped.lab.example.test": {netip.MustParseAddr("::ffff:192.0.2.1")}}
 	c := w.admin()
 	for _, tt := range []struct{ host, address string }{
 		{"192.0.2.10", "192.0.2.10"},
 		{"two.lab.example.test", "192.0.2.77"},
+		{"mapped.lab.example.test", "192.0.2.1"},
 		{"gone.lab.example.test", ""},
 	} {
 		status, out := c.do("PUT", endpointsPath(w.consumerID, binding), map[string]any{"endpoints": []map[string]any{{"host": tt.host, "port": 443, "sni": ""}}}, nil)
@@ -524,6 +528,9 @@ func TestAnEndpointOutsideTheAllowlistIsRefusedByAddress(t *testing.T) {
 		}
 		if tt.address != "" && (ev["address"] != tt.address || !strings.Contains(msg, "The address "+tt.address)) {
 			t.Errorf("%s: the address is not named: %q %v", tt.host, msg, ev)
+		}
+		if strings.Contains(fmt.Sprint(msg, ev), "::ffff:") {
+			t.Errorf("%s: an IPv4 address in its IPv6 form: %q %v", tt.host, msg, ev)
 		}
 	}
 	if got := objects(w.bindingView(w.consumerID, binding)["endpoints"]); len(got) != 1 || got[0]["port"] != float64(w.dev.AuthPort) {

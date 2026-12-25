@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { connect } from 'node:tls';
 import { fileURLToPath } from 'node:url';
 import { launch, sleep } from './browser.mjs';
+import { CONTRAST, OVERFLOW } from './layout-audit.mjs';
 
 const freePort = () => new Promise((done, fail) => {
   const server = createServer().once('error', fail).listen(0, '127.0.0.1', () => { const { port } = server.address(); server.close(() => done(port)); });
@@ -191,12 +192,64 @@ async function walk(page, { first, token, password, capture }) {
   await page.wait(`!document.querySelector('#modal')?.open && /lab\\.example\\.test/.test(document.querySelector('[data-setting=dns_zone_servers] dd')?.textContent)`, 'the restart with the zone');
   await shot('08-changed');
 
+  // The port for agents is turned on from "Install an agent…", which goes on after the restart.
+  await page.eval(`location.hash = '#systems?show=agents'`);
+  await page.wait(`!!document.querySelector('#main [data-action=agent-downloads]')`, 'the agents');
+  await page.click('#main [data-action=agent-downloads]');
+  await inDialog('no port is set');
+  await page.click('#modal [data-action=agent-port]');
+  await page.wait(`!!document.querySelector('#modal [name=worker_listen]')`, 'the address for agents');
+  await page.fill('[name=worker_listen]', '203.0.113.9:8444');
+  await review();
+  await inDialog('Nothing was changed.', 'the refusal of an address that this server does not have');
+  const agents = await freePort();
+  await page.fill('[name=worker_listen]', `127.0.0.1:${agents}`);
+  await review();
+  await inDialog('VERNIMP restarts.');
+  await save();
+  await page.wait(`document.querySelector('#modal')?.open && !!document.querySelector('#setup-steps') && !document.querySelector('#modal [data-action=agent-port]')`, 'the setup of the agent after the restart');
+  assert.equal(await page.eval(`Vernimp.api.call('hosts').then((h) => h.worker_port)`), String(agents));
+  await page.key('Escape', 27);
+  await open(first);
+
   // Back to the start value.
   await show('background');
   await page.click('[data-action="server-setting-start"][data-key="tick_seconds"]');
   await inDialog('Start value from the installation');
   await save();
   await page.wait(`!document.querySelector('#modal')?.open && /2 seconds/.test(document.querySelector('[data-setting=tick_seconds] dd')?.textContent)`, 'the start value');
+
+  // A new enrollment profile. EST needs its listener and the server address, and this server has no address yet.
+  const settings = async () => {
+    await page.eval(`location.hash = '#settings/server'`);
+    await page.wait(`!!document.querySelector('.setting-row')`, 'the server settings');
+  };
+  const newProfile = async () => {
+    await page.eval(`location.hash = '#settings/scep/new'`);
+    await page.wait(`!!document.querySelector('#scep-profile [name=protocol]')`, 'the form of a new profile');
+  };
+  const protocol = () => page.eval(`[...document.querySelectorAll('#scep-profile [name=protocol]')].map((o) => [o.value, o.checked, o.disabled].join(' '))`);
+  const explained = () => page.eval(`document.querySelector('#scep-profile [name=protocol]').closest('[role=radiogroup]').getAttribute('aria-describedby').split(' ').map((id) => document.getElementById(id)?.innerText || '').join(' ').trim()`);
+  /** Creates what the open form says, and returns the protocol that its page shows. */
+  const create = async (name) => {
+    await page.fill('#scep-profile [name=name]', name);
+    await page.fill('#scep-profile [name=dns]', '*.printers.example.test');
+    await page.eval(`(() => { const ca = document.querySelector('#scep-profile [name=caId]'); ca.value = [...ca.options].find((o) => o.text.includes('Example Lab CA')).value; ca.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await page.click('#scep-profile-submit');
+    await page.wait(`/^#settings\\/scep\\/(?!new)/.test(location.hash) && document.querySelector('#main h1')?.textContent.includes(${JSON.stringify(name)})`, `the page of ${name}`);
+    return page.eval(`[...document.querySelectorAll('#main dt')].find((dt) => dt.textContent === 'Protocol').nextElementSibling.textContent`);
+  };
+  await page.eval(`Vernimp.api.call('createIssuingRoot', { body: { name: 'Example Lab CA', environment: 'lab' } }).then(() => true)`);
+  await change('listeners');
+  await page.fill('[name=est_listen]', `127.0.0.1:${await freePort()}`);
+  await review();
+  await save();
+  await page.wait(`!document.querySelector('#modal')?.open && /127/.test(document.querySelector('[data-setting=est_listen] dd')?.textContent)`, 'the restart with the listener');
+  await newProfile();
+  assert.deepEqual(await protocol(), ['scep true false', 'est false true']);
+  assert.match(await explained(), /^The server address is not set\. SCEP and EST profiles both need it\. Set it under Settings → Server settings → Console access → Server address\./);
+  await shot('12-no-server-address', { viewport: true });
+  await settings();
 
   // A new console address is tried first. Taken back, the old one stays.
   // The port is chosen right before it is used, so nothing else takes it in between.
@@ -231,4 +284,46 @@ async function walk(page, { first, token, password, capture }) {
   await page.clickText('Keep this address', '.server-trial');
   await page.wait(`!document.querySelector('.server-trial') && /Set by admin/.test(document.querySelector('[data-setting=listen]')?.textContent)`, 'the kept address');
   assert.match(await row('listen'), new RegExp(`127\\.0\\.0\\.1:${kept}.*Start value: 127\\.0\\.0\\.1:${first}`));
+
+  // Now there is a server address too, so EST can be chosen, with the keyboard as well.
+  await newProfile();
+  assert.deepEqual(await protocol(), ['scep true false', 'est false false']);
+  assert.match(await explained(), /^The device must support the protocol\./);
+  await shot('13-est-on', { viewport: true });
+  await page.eval(`document.querySelector('#scep-profile [name=protocol]').focus()`);
+  await page.key('ArrowDown', 40);
+  await page.wait(`!!document.querySelector('#scep-profile [name=estKeyTypes]')`, 'the fields of EST');
+  assert.deepEqual(await protocol(), ['scep false false', 'est true false']);
+  assert.equal(await create('Access points'), 'EST');
+
+  // With the listener off EST stays visible. The form says what is missing and leads there.
+  await settings();
+  await show('listeners');
+  await page.click('[data-action="server-setting-start"][data-key="est_listen"]');
+  await inDialog('Start value from the installation');
+  await save();
+  await page.wait(`!document.querySelector('#modal')?.open && !/127/.test(document.querySelector('[data-setting=est_listen] dd')?.textContent)`, 'the restart without the listener');
+  await newProfile();
+  assert.deepEqual(await protocol(), ['scep true false', 'est false true']);
+  assert.match(await explained(), /^EST is not available because its listener has no address\. Set it under Settings → Server settings → Listeners → EST\. The device must support/);
+  for (const width of [390, 1280, 1920]) for (const scheme of ['light', 'dark']) {
+    await page.size(width, 900);
+    await page.scheme(scheme);
+    assert.deepEqual((await page.eval(CONTRAST)).bad, [], `contrast of the form at ${width} in ${scheme}`);
+    assert.deepEqual((await page.eval(OVERFLOW)).over, [], `the form at ${width} in ${scheme}`);
+  }
+  await page.size(1280, 900);
+  await page.scheme('light');
+  await shot('14-est-off', { viewport: true });
+  // The arrow skips what cannot be chosen, and the next stop is the way to turn it on.
+  await page.eval(`document.querySelector('#scep-profile [name=protocol]').focus()`);
+  await page.key('ArrowDown', 40);
+  assert.deepEqual(await protocol(), ['scep true false', 'est false true']);
+  await page.key('Tab', 9);
+  assert.equal(await page.eval(`document.activeElement.getAttribute('href')`), '#settings/server/listeners?setting=est_listen');
+  await page.key('Enter', 13, '\r');
+  await page.wait(`document.activeElement?.closest('[data-setting]')?.dataset.setting === 'est_listen'`, 'the setting of the listener');
+  await newProfile();
+  assert.equal(await create('Office printers'), 'SCEP', 'SCEP needs no EST listener');
+  await settings();
 }

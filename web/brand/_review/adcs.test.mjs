@@ -62,7 +62,7 @@ test('the AD CS editor in a browser', () => runConsoleWalk('adcs', async ({ page
   const value = (name) => page.eval(`(() => { const e = document.querySelector('#adcs-form [name=${name}]'); return e.type === 'checkbox' ? e.checked : e.value; })()`);
   const pick = (label) => page.eval(`[...document.querySelectorAll('.adcs-templates label')].find((l) => l.querySelector('span').firstChild.textContent === ${JSON.stringify(label)}).querySelector('input').click()`);
   const looks = async (name) => {
-    for (const width of [1280, 390]) {
+    for (const width of capture ? [1920, 1280, 390] : [1280, 390]) {
       await page.size(width, 900);
       assert.ok(await page.eval(`(() => { const d = document.querySelector('#modal'); return document.documentElement.scrollWidth <= innerWidth && d.scrollWidth <= d.clientWidth + 1; })()`), `${name} at ${width}`);
       assert.deepEqual((await page.eval(SPACING)).tight, [], `${name} at ${width}: button spacing`);
@@ -81,6 +81,13 @@ test('the AD CS editor in a browser', () => runConsoleWalk('adcs', async ({ page
   await visit('#settings/ca/adcs/new');
   await page.wait(`/domain-joined Windows computer/.test(document.querySelector('#modal').textContent)`, 'the explanation without a host', 8000);
 
+  // A computer that only inspects is named with the page where delivery is allowed. Nothing is switched here.
+  await serve({ hosts: { hosts: [host('reader', { mode: 'inspect' })] } });
+  await visit('#settings/ca/adcs/new');
+  await page.wait(`document.querySelector('#modal a[href="#hosts/reader"]')?.textContent === 'reader.example.test'`, 'the computer that only inspects', 8000);
+  assert.match(await page.text('#modal'), /reader\.example\.test only inspects, so it cannot request certificates\. Allow delivery on its page first\./);
+  await looks('only-inspects');
+
   // Two agents, one with an earlier reading, one that reads now.
   const web = template('WebServer2', 'Web servers');
   const slow = template('Approved', 'Approved web servers', { warnings: ['A CA manager has to approve each request, renewals included.'], clientAuth: true, renewalDays: 0 });
@@ -96,7 +103,15 @@ test('the AD CS editor in a browser', () => runConsoleWalk('adcs', async ({ page
   const jobRule = { match: (url, m) => m === 'GET' && new URL(url).pathname === '/api/v1/jobs/j2', get fulfill() { return { body: job }; } };
   await serve({ hosts }, [...directoryRules(), jobRule, answer('POST', 'ca-profiles/adcs', { code: 201, body: { id: 'ca1' } })]);
   await editor('#settings/ca/adcs/new', 'Add Microsoft AD CS');
-  assert.deepEqual(await page.eval(`[...document.querySelectorAll('[data-adcs-add] option')].map((o) => o.value)`), ['', 'one', 'two', 'old', 'prod'], 'only agents that may deliver');
+  assert.deepEqual(await page.eval(`[...document.querySelectorAll('[data-adcs-add] option')].map((o) => o.value)`), ['', 'one', 'two', 'old', 'prod', 'reader']);
+  assert.deepEqual(await page.eval(`[...document.querySelectorAll('[data-adcs-add] option:disabled')].map((o) => o.textContent)`), ['reader.example.test (only inspects)'], 'only agents that may deliver can be chosen');
+  assert.equal(await page.eval(`document.querySelector('#' + document.querySelector('[data-adcs-add]').getAttribute('aria-describedby') + ' a').getAttribute('href')`), '#hosts/reader');
+  // The trust anchors come with the CA, so nobody is asked for them before.
+  const anchors = () => page.eval(`(() => { const f = document.querySelector('#adcs-form [data-field=issuerRootsPem]'); return f.hidden ? 'hidden' : f.querySelector('.field-error').textContent; })()`);
+  await page.click('#adcs-form-submit');
+  await seen('Add at least one agent.');
+  assert.equal(await anchors(), 'hidden');
+  await looks('nothing-chosen');
   await seen('Add an agent first.');
   await page.fill('[data-adcs-add]', 'one');
   await seen('Read from Active Directory');
@@ -135,6 +150,28 @@ test('the AD CS editor in a browser', () => runConsoleWalk('adcs', async ({ page
   await seen('Choose a template.');
   await pick('Approved web servers');
   await page.fill('#adcs-form [name=name]', 'Lab AD CS');
+  // One of the two lists is enough, none is not. The form says so before anything is sent.
+  const names = () => page.text('#adcs-form [data-field=allowedSuffixes] .field-error'), many = (n) => Array.from({ length: n }, (_, i) => `h${i}.example.test`).join('\n');
+  assert.doesNotMatch(await page.text('#adcs-form .editor-field-group'), /optional/);
+  await page.click('#adcs-form-submit');
+  await seen('One field needs attention');
+  assert.equal(await names(), 'Enter at least one DNS name or one suffix.');
+  assert.equal(await page.eval('document.activeElement.name'), 'allowedSuffixes');
+  await looks('no-names');
+  for (const field of ['allowedSuffixes', 'allowedNames']) {
+    await page.fill(`#adcs-form [name=${field}]`, 'example.test');
+    assert.equal(await names(), '', `one entry in ${field} is enough`);
+    await page.fill(`#adcs-form [name=${field}]`, '');
+    assert.equal(await names(), 'Enter at least one DNS name or one suffix.');
+  }
+  await page.fill('#adcs-form [name=allowedSuffixes]', 'example.test');
+  await page.fill('#adcs-form [name=allowedNames]', many(256));
+  assert.equal(await names(), 'Enter at most 256 names and suffixes together. There are 257.');
+  await page.click('#adcs-form-submit');
+  assert.equal(sent('POST', 'ca-profiles/adcs').length, 0);
+  await page.fill('#adcs-form [name=allowedNames]', many(255));
+  assert.equal(await names(), '');
+  await page.fill('#adcs-form [name=allowedSuffixes]', '');
   await page.fill('#adcs-form [name=allowedNames]', 'www.example.test');
   await looks('two-agents');
   // An agent of another environment is refused before anything is sent.
@@ -158,9 +195,12 @@ test('the AD CS editor in a browser', () => runConsoleWalk('adcs', async ({ page
   await seen('Enter the server name, a backslash and the CA name.');
   await page.fill('[data-adcs-part=caConfig]', 'far.example.test\\Far CA');
   await page.fill('[data-adcs-part=template]', 'FarWeb');
+  await page.click('#adcs-form-submit');
+  await page.wait(`document.querySelector('#adcs-form [data-field=issuerRootsPem] .field-error').textContent === 'Enter the trust anchors.'`, 'the trust anchors of a typed CA', 8000);
   await looks('typed');
   await page.fill('#adcs-form [name=name]', 'Far AD CS');
   await page.fill('#adcs-form [name=issuerRootsPem]', root.rootsPem);
+  await page.fill('#adcs-form [name=allowedSuffixes]', 'example.test');
   const before = sent('POST', 'ca-profiles/adcs').length;
   await page.click('#adcs-form-submit');
   await page.wait(`!document.querySelector('#modal').open`, 'the typed CA to be saved', 8000);
@@ -257,26 +297,81 @@ test('the AD CS editor in a browser', () => runConsoleWalk('adcs', async ({ page
   assert.doesNotMatch(await page.text('#modal'), /cannot take the request/);
   phase('resubmit');
 
+  // An approval outside production says what it is about, and claims nothing where it does not know.
+  for (const [action, words] of [['agent_update', 'This decides which program runs with administrator rights on one.example.test'], ['adcs_resubmit', 'could now issue a second one'],
+    ['initialize_binding', 'VERNIMP does nothing until an administrator has named exactly this in an approval.']]) {
+    const preview = { match: (url, m) => m === 'POST' && url.endsWith('/approvals/preview'), fulfill: { body: { action, required: 'single_use', production: false, named: [{ type: 'worker_host', id: 'one' }] } } };
+    await serve({ hosts, certificates: { certificates: [] }, consumers: { consumers: [] }, 'dns-profiles': { dnsProfiles: [] }, 'connection-profiles': { connectionProfiles: [] } }, [preview]);
+    await visit('#settings/ca');
+    await page.wait(`!!window.Vernimp?.pieces?.confirmAction && !!document.querySelector('main h1, main h2')`, 'the page', 8000);
+    await page.eval(`void Vernimp.pieces.confirmAction({ heading: 'Approve', question: { action: ${JSON.stringify(action)}, workerHostId: 'one' }, confirm: 'Go on', request: () => [] })`);
+    await shown(words);
+    assert.doesNotMatch(await page.text('.approval-lead'), /private key/i, action);
+    await looks('approval-' + action);
+  }
+
   // The list shows a missing agent while the other still works. The editor keeps an agent that is offline.
   const profile = { id: 'ca1', name: 'Lab AD CS', source: 'adcs-agent', environment: 'staging', issuerRootsPem: root.rootsPem,
-    adcs: { hostId: 'one', hostIds: ['one', 'gone'], caConfig: 'ca.example.test\\Lab CA', template: 'User', allowedNames: ['www.example.test'], allowedSuffixes: [], renewalDays: 10, allowClientAuth: false,
-      agents: [{ id: 'one', name: 'one.example.test' }, { id: 'gone', name: 'gone.example.test', cause: 'adcs_agent_offline', text: 'The Windows agent is offline.' }] } };
-  await serve({ hosts: { hosts: [host('one'), host('gone', { state: 'suspended' })] }, 'ca-profiles': { caProfiles: [profile] } }, [...directoryRules(), answer('PUT', 'ca-profiles/ca1/adcs', { code: 204, body: {} }),
+    adcs: { hostId: 'one', hostIds: ['one', 'gone', 'reader'], caConfig: 'ca.example.test\\Lab CA', template: 'User', allowedNames: ['www.example.test'], allowedSuffixes: [], renewalDays: 10, allowClientAuth: false,
+      agents: [{ id: 'one', name: 'one.example.test' }, { id: 'gone', name: 'gone.example.test', cause: 'adcs_agent_offline', text: 'The Windows agent is offline.' }, { id: 'reader', name: 'reader.example.test' }] } };
+  await serve({ hosts: { hosts: [host('one'), host('gone', { state: 'suspended' }), host('reader', { mode: 'inspect' })] }, 'ca-profiles': { caProfiles: [profile] } }, [...directoryRules(), answer('PUT', 'ca-profiles/ca1/adcs', { code: 204, body: {} }),
     answer('GET', 'ca-profiles/ca1/templates', { body: { templates: [{ id: 'default', name: 'Default', sanTypes: ['dns'] }] } })]);
   await visit('#settings/ca');
-  await page.wait(`/1 of 2 agents not available/.test(document.querySelector('#main').textContent)`, 'the availability', 8000);
+  await page.wait(`/1 of 3 agents not available/.test(document.querySelector('#main').textContent)`, 'the availability', 8000);
   assert.match(await page.text('#main'), /gone\.example\.test: The Windows agent is offline\./);
   await page.eval(`document.querySelector('a[href="#settings/ca/adcs/ca1"]').click()`);
   await page.wait(`document.querySelector('#modal-title')?.textContent === 'Edit Microsoft AD CS' && !!document.querySelector('.adcs-templates')`, 'the editor of the profile', 8000);
-  assert.deepEqual(await order(), ['one', 'gone']);
+  assert.deepEqual(await order(), ['one', 'gone', 'reader']);
   await seen('Not available now: The Windows agent is offline.');
+  assert.equal(await page.eval(`document.querySelector('.adcs-agents a[href="#hosts/reader"]')?.textContent`), 'reader.example.test', 'a chosen computer that only inspects now leads to the page where delivery is allowed');
   assert.equal(await page.eval(`document.querySelector('.adcs-templates input:checked').value`), 'User', 'a template in use stays selected although it no longer fits');
   await looks('edit');
   await page.click('#adcs-form-submit');
   await page.wait(`!document.querySelector('#modal').open`, 'the profile to be saved', 8000);
   const saved = JSON.parse(sent('PUT', 'ca-profiles/ca1/adcs')[0].body);
-  assert.deepEqual([saved.hostIds, saved.template, saved.renewalDays], [['one', 'gone'], 'User', 10]);
+  assert.deepEqual([saved.hostIds, saved.template, saved.renewalDays], [['one', 'gone', 'reader'], 'User', 10]);
   phase('edit');
+
+  // A computer that does not allow requests: the row names the local step and leads to the computer, which repeats it and offers the setup.
+  const closed = { ...profile, adcs: { ...profile.adcs, hostIds: ['shut'], agents: [{ id: 'shut', name: 'shut.example.test', cause: 'adcs_permission_off', text: 'Certificate requests are not enabled on the Windows agent.' }] } };
+  const shut = host('shut', { adcs_permission: 'off' });
+  const setup = { worker_port: '9443', worker_names: ['agents.example.test'], agent_root_sha256: 'e'.repeat(64), agent_windows_setup_file: { 'agents.example.test': 'VERNIMP-Setup_agents.example.test_9443_' + 'e'.repeat(16) + '.exe' },
+    agent_packages: [{ platform: 'windows-amd64', version: '1.0.0', setup_sha256: 'a'.repeat(64), binary_sha256: 'b'.repeat(64), source: 'https://source.example.test' }] };
+  await serve({ hosts: { hosts: [shut], ...setup }, 'ca-profiles': { caProfiles: [closed] }, 'connection-profiles': { connectionProfiles: [] }, consumers: { consumers: [] }, 'hosts/shut': shut,
+    'systems/shut': { id: 'shut', name: 'shut', address: 'shut.example.test', type: 'windows', environment: 'staging', via: 'agent', hostId: 'shut', status: { level: 'unknown', label: 'No certificates' },
+      agent: { state: 'active', lastSeenAt: at, version: '1.0.0' }, consumers: [], places: [], incidents: [] } }, directoryRules());
+  await visit('#settings/ca');
+  await page.wait(`/Agent not available/.test(document.querySelector('#main').textContent)`, 'the closed computer', 8000);
+  assert.match(await page.text('#main'), /shut\.example\.test: Certificate requests are not allowed on this computer yet\. A local administrator runs VERNIMP-Setup\.exe there and chooses Allow requests\./);
+  await looks('not-allowed');
+  await page.click('a[href="#hosts/shut"]');
+  await page.wait(`/AD CS certificate requests/.test(document.querySelector('#main').textContent)`, 'the page of the computer', 8000);
+  assert.equal(await page.eval(`!!document.querySelector('.system-access [data-action=agent-downloads]').offsetParent`), true, 'the step is visible without opening the details');
+  await looks('computer-not-allowed');
+  await page.click('.system-access [data-action=agent-downloads]');
+  await page.wait(`document.querySelector('#modal').open`, 'the setup', 8000);
+  await page.wait(`/Waiting until shut/.test(document.querySelector('#modal').textContent)`, 'the wait for the computer', 8000);
+  assert.match(await page.text('#modal'), /^Allow certificate requests on shut\.example\.test.*Choose Allow requests\..*Only this choice on the computer allows it\./);
+  await looks('computer-setup');
+  // A contact alone is no permission: a local file that cannot be used, one that limits, or no report at all.
+  for (const [at, more, says] of [['01', { adcs_permission: 'invalid' }, 'cannot be used, so it refuses every request'], ['02', { adcs_permission: undefined }, 'This agent version allows only'], ['03', { adcs_permission: 'file' }, 'limits which CAs and templates']]) {
+    state.hosts.hosts[0] = { ...shut, ...more, last_seen: `2026-12-11T09:00:${at}Z` };
+    await page.wait(`document.querySelector('#setup-compare').textContent.includes(${JSON.stringify(says)})`, says, 9000);
+    assert.match(await page.text('#setup-status'), /Waiting until shut/);
+  }
+  // The notice is the same at each poll, so it is drawn once.
+  await page.eval(`(() => { window.drawn = window.polls = 0; const send = window.fetch; window.fetch = (url, ...more) => { if (new URL(url, location).pathname === '/api/v1/hosts') window.polls += 1; return send(url, ...more); }; new MutationObserver(() => { window.drawn += 1; }).observe(document.querySelector('#setup-compare'), { childList: true }); })()`);
+  await page.wait('window.polls >= 2', 'two more polls', 15000);
+  assert.equal(await page.eval('window.drawn'), 0, 'the notice was drawn again');
+  // It ends when the computer itself reports the permission.
+  state.hosts.hosts[0] = { ...shut, adcs_permission: 'on', last_seen: '2026-12-11T09:01:00Z' };
+  await page.wait(`/shut\\.example\\.test allows certificate requests/.test(document.querySelector('#setup-status').textContent)`, 'the permission', 9000);
+  assert.equal(await page.text('#setup-compare'), '');
+  await page.eval(`document.querySelector('#modal').close()`);
+  await serve({ hosts: { hosts: [host('one'), host('gone', { state: 'suspended' })] }, 'ca-profiles': { caProfiles: [profile] } }, [...directoryRules(),
+    answer('GET', 'ca-profiles/ca1/templates', { body: { templates: [{ id: 'default', name: 'Default', sanTypes: ['dns'] }] } })]);
+  await visit('#settings/ca');
+  phase('not allowed');
 
   // The same choice in a certificate template, for the CA of the profile only.
   await page.wait(`!!document.querySelector('[data-action=certificate-templates]')`, 'the list', 8000);
@@ -287,6 +382,16 @@ test('the AD CS editor in a browser', () => runConsoleWalk('adcs', async ({ page
   assert.equal(await page.exists('[data-adcs-ca]'), false);
   await pick('Web servers');
   await looks('template');
+
+  // The state of an order at the CA is the longest one of the list. On a phone it wraps beside the system.
+  await serve({ systems: { systems: [] }, certificates: { certificates: [{ id: 'c1', name: 'app1.example.test', names: ['app1.example.test'], environment: 'production', caProfile: 'Lab AD CS', state: 'valid', notAfter: '2027-02-21T00:00:00Z',
+    currentVersion: 1, totalBindings: 1, systems: [{ id: 's1', name: 'Load balancer' }], dnsProfiles: [], status: { level: 'amber', code: 'ca_decides' }, next: { kind: 'ca_decides', at: null }, actions: {} }] } });
+  await visit('#certificates');
+  await page.wait(`document.querySelector('.certificate-list .state')?.textContent.includes('Waits for approval at the CA')`, 'the waiting certificate', 8000);
+  await page.size(390, 900);
+  assert.deepEqual(await page.eval(`[...document.querySelectorAll('.certificate-list td')].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.dataset.label)`), []);
+  if (capture) await page.shot('certificate-list-light-390', { viewport: true });
+  await page.size(1280, 900);
 
   // The setup guide embeds the same form.
   const steps = Object.fromEntries(['welcome', 'administrator', 'platform', 'signin', 'sources', 'dns', 'targets', 'notifications', 'policies', 'review'].map((id) => [id, 'open']));

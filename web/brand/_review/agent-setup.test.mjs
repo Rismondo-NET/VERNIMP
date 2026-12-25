@@ -31,8 +31,8 @@ async function look(name) {
     await page.scheme(scheme);
     await page.size(width, 900);
     for (const [what, audit] of [['contrast', CONTRAST], ['overflow', OVERFLOW]]) {
-      const found = await page.eval(audit);
-      if (found?.length) problems.push(`${name} ${scheme} ${width} ${what}: ${JSON.stringify(found).slice(0, 400)}`);
+      const result = await page.eval(audit), found = result.bad ?? result.over;
+      if (found.length) problems.push(`${name} ${scheme} ${width} ${what}: ${JSON.stringify(found).slice(0, 400)}`);
     }
     if (shots) {
       // The dialog scrolls inside the window. A picture shows all of it.

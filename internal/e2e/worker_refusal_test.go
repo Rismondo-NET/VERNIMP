@@ -43,6 +43,9 @@ func TestWorkerRefusalSaysWhatAndWhatNext(t *testing.T) {
 	}{
 		{workerchan.Bind, "binding_http_sys_rdgw_unconfigured", "", []string{"RD Gateway is installed but not configured", "RD Gateway place"}},
 		{workerchan.Bind, "binding_http_sys_foreign_owner", "portal.example.net:443", []string{"another application", "portal.example.net:443", "netsh http show sslcert"}},
+		{workerchan.ImportPFX, "import_exchange_leaf", "", []string{"without its private key", "Remove it from the store"}},
+		{workerchan.Bind, "linux_first_certificate_is_ca", "", []string{"is a CA", "Put the certificate of the service first in the file"}},
+		{workerchan.Bind, "linux_previous_files_not_restorable", "", []string{"could not put the current files back, so it changed nothing", "mode 0600, 0640, 0400 or 0440"}},
 		{workerchan.ImportPFX, "import_leaf_foreign_key", "", []string{"already installed with a key", "remove it on the computer"}},
 		{workerchan.ImportPFX, "worker_read_only", "", []string{"read-only", "-EnableDelivery"}},
 	} {

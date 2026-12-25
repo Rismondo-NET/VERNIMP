@@ -2,6 +2,7 @@
 # The interactive setup's separate local consent to the first LDAPS setup of a domain controller.
 # No real enrolment, task, registry, service, network, consent
 # outside TestDrive, or visible window. The clock is fixed; the domain-controller check is replaced.
+BeforeAll { Set-StrictMode -Version 3 }
 Describe 'Setup wizard: first LDAPS setup consent' {
     BeforeAll {
         $worker = [IO.Path]::GetFullPath("$PSScriptRoot/..")

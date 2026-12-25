@@ -23,7 +23,8 @@ function replaceOnce(text, from, to) {
   return text.replace(from, to);
 }
 
-export async function build({ tag = '', commit = '' } = {}) {
+/** Every file of the demo by its path. Nothing is written. */
+export async function assemble({ tag = '', commit = '' } = {}) {
   if ((tag || commit) && (!/^v\d+\.\d+\.\d+$/.test(tag) || !/^[0-9a-f]{40}$/.test(commit)))
     throw new Error('Provide a stable release tag and its full commit, or omit both for a local build.');
 
@@ -67,7 +68,11 @@ export async function build({ tag = '', commit = '' } = {}) {
   }
   for (const path of ['LICENSE', 'NOTICE', 'THIRD-PARTY-NOTICES', 'LICENSES/OFL-1.1.txt'])
     assets.set('legal/' + path.split('/').at(-1), await read(join(root, path)));
+  return assets;
+}
 
+export async function build(release) {
+  const assets = await assemble(release);
   // A fresh output directory prevents old artifacts surviving a rebuild. Refuse redirected paths.
   await mkdir(outputParent, { recursive: true });
   if (await realpath(outputParent) !== outputParent) throw new Error('The build output parent must be inside this worktree.');

@@ -124,6 +124,10 @@ func (b Binding) Validate() error {
 		if len(b.Params) == 1 && policyName(b.Params[NPSPolicyParam]) {
 			return nil
 		}
+	case ExchangeBinding:
+		if len(b.Params) == 0 || len(b.Params) == 1 && fingerprint(b.Params[ExchangeReplacesOption]) {
+			return nil
+		}
 	case HTTPSysAppBinding:
 		address := b.Params["address"]
 		if len(b.Params) == 3 && canonicalPort(b.Params["port"]) && applicationID.MatchString(b.Params["app_id"]) &&
@@ -180,6 +184,9 @@ type Operation struct {
 	Enrollment  *EnrollmentOperation `json:"enrollment,omitempty"`
 	DNS         *DNSRecord           `json:"dns,omitempty"`
 	Root        *RootTrust           `json:"root,omitempty"`
+	Request     *KeyRequest          `json:"request,omitempty"`
+	// LocalKey: the key of this import_pfx is on the computer already.
+	LocalKey bool `json:"local_key,omitempty"`
 	// Initialize is the explicit choice of an initialize_binding operation:
 	// InitializeAdoptServed or InitializeFirstActivation. Every other kind
 	// leaves it empty, so their stored JSON is unchanged.
@@ -188,6 +195,15 @@ type Operation struct {
 
 func (o Operation) Validate() error {
 	if o.Initialize != "" && o.Kind != InitializeBinding {
+		return ErrInvalid
+	}
+	if o.Request != nil || o.Kind == CreateRequest {
+		if o.keyRequestValid() {
+			return nil
+		}
+		return ErrInvalid
+	}
+	if o.LocalKey && o.Kind != ImportPFX {
 		return ErrInvalid
 	}
 	if o.Root != nil || o.Kind == TrustRoot || o.Kind == ReadRoot {
@@ -459,6 +475,8 @@ func resultForLease(o Operation, r Report, details bool) (string, error) {
 				return "", ErrInvalid
 			}
 			into = &DirectoryResult{}
+		case CreateRequest:
+			into = &RequestResult{}
 		default:
 			into = &struct{}{}
 		}
@@ -516,6 +534,10 @@ func resultForLease(o Operation, r Report, details bool) (string, error) {
 		}
 	case *EnrollmentResult:
 		if !v.valid(*o.Enrollment) {
+			return "", ErrInvalid
+		}
+	case *RequestResult:
+		if len(v.CSR) == 0 || len(v.CSR) > maxKeyRequest {
 			return "", ErrInvalid
 		}
 	case *PreflightResult:

@@ -224,6 +224,36 @@ test('Network Policy Server says what stops a change, and never restarts the ser
     assert.doesNotMatch(said('binding_nps_' + code), /Restart-Service|Stop-Service|Remove-Item|by itself/, code);
 });
 
+test('Exchange names the service that stops a change, and what to do', () => {
+  const said = (code, detail = '') => causeBlock('binding_exchange_' + code, { detail, service: 'Mail services of Exchange', kind: 'exchange', host: { hostname: 'ex1.example.test', href: '#hosts/h1' } });
+  const service = 'receive connector Client Frontend EX1 (port 587)';
+  for (const code of ['loses', 'moves', 'unclear', 'unexpected', 'not_taken', 'no_answer', 'not_back', 'unreadable']) assert.match(said(code, service), /receive connector Client Frontend EX1 \(port 587\)/, code);
+  for (const code of ['shell', 'not_used', 'untrusted', 'loses', 'moves', 'unclear', 'named', 'internal', 'unexpected', 'not_taken', 'no_answer', 'not_back', 'unreadable', 'record_missing']) {
+    assert.match(said(code), /Check again/, code);
+    assert.doesNotMatch(said(code, service), /undefined|Archived|Restart-Service|Remove-Item/, code);
+  }
+  assert.doesNotMatch(said('missing'), /Check again/);
+  assert.match(said('loses', service), /A wildcard counts only for IMAP and POP[\s\S]*every name of the old one[\s\S]*Get-ReceiveConnector/);
+  assert.match(said('named', 'Default Frontend EX1 (port 25), send connector Outbound'), /these connectors name: Default Frontend EX1 \(port 25\), send connector Outbound[\s\S]*VERNIMP changed nothing and does not write to connectors[\s\S]*Set-ReceiveConnector[\s\S]*Set-SendConnector/);
+  // The reason and the names stand there once. A list that was cut says so, and the first command shows all.
+  const cut = said('named', 'Default Frontend EX1 (port 25), send connector Outbound and 12 more');
+  assert.equal(cut.split('</summary>')[0].match(/another issuer or subject/g).length, 1);
+  assert.equal(cut.match(/Default Frontend EX1/g).length, 1);
+  assert.match(cut, /This list is not complete\. The first command shows all of them\.[\s\S]*Format-List Name,Guid,Fqdn,TlsCertificateName[\s\S]*Set-ReceiveConnector/);
+  assert.doesNotMatch(said('named', 'Relay 2 (port 25)'), /not complete/);
+  assert.match(said('not_taken'), /Exchange did not take the new certificate[\s\S]*The new one is hidden again, unless IIS or the connection between Exchange servers uses it\. If it stays visible, check the connectors between servers\. The access to its key that the agent gave NETWORK SERVICE stays\./);
+  assert.match(said('unreadable', 'settings of Exchange'), /the agent could not read the settings of Exchange\.[\s\S]*The agent changes nothing more here until it can, and it looks again by itself[\s\S]*under “Keep the present state instead”[\s\S]*Clear-WorkerHold/);
+  assert.match(said('unreadable', 'certificate between the servers'), /could not read which certificate the servers use between each other\./);
+  for (const code of ['not_back', 'unreadable', 'record_missing']) assert.match(said(code), /Check every service it lists before you type CLEAR\. It releases all of them\./, code);
+  assert.match(said('unreadable', 'IMAP'), /the agent could not read IMAP\./);
+  assert.match(said('unreadable'), /the agent could not read everything it needs\./);
+  assert.match(said('internal'), /never hides that certificate[\s\S]*Get-TransportService/);
+  assert.match(said('shell', 'Get-SendConnector'), /the Exchange command Get-SendConnector failed/);
+  assert.match(said('untrusted', 'Example Issuing CA 2'), /Install the certificate of Example Issuing CA 2/);
+  assert.match(said('record_missing'), /service-changes-4\.jsonl[\s\S]*Clear-WorkerHold\.ps1(?:"|&quot;) -ServiceChange/);
+  assert.match(causeBlock('binding_service_payload_required', { service: 'Mail services of Exchange', kind: 'exchange', host: { hostname: 'ex1.example.test', href: '#hosts/h1' } }), /Update the agent to 1\.1\.48 or later/);
+});
+
 test('AD FS with two sign-in places: both are compared, and one is recommended only where the facts agree', () => {
   const mode = (detail) => causeBlock('binding_adfs_mode_unclear', { detail });
   const remove = (page) => [...page.matchAll(/<pre class="update-command">netsh http delete sslcert hostnameport=([^<]*)</g)].map((m) => m[1]);

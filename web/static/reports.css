@@ -251,7 +251,6 @@
 }
 .rp-side .link-button, .rp-page .rp-side p .link-button {
   min-height: 28px;
-  margin-inline: calc(-1 * var(--space-1));
   font-size: inherit;
   text-align: start;
   text-decoration: none;

@@ -3,49 +3,55 @@
 # execution of the Windows worker Pester suite (VERNIMP_LOCAL_QA_FAST=1).
 
 # Seconds under Windows PowerShell 5.1 and PowerShell 7 on the four cores of a CI
-# machine. The first column and the sums of the second are half of what the run of
-# 2026-12-24 took with eight processes at a time. Upgrade and the two Binary files
-# are estimates. The suite prints the seconds of every file, so a later run can replace these.
+# machine, from three green runs of 2026-12-25. The suite prints the seconds of every
+# file, so a later run can replace these.
 function Get-WorkerTestShardWeights([string] $Shell = 'powershell.exe') {
     $seconds = @{
-        'Binary-Takeover'       = @(350, 0)
-        'Binary-Journal'        = @(240, 240)
-        'ServiceTargets'        = @(503, 133)
-        'Upgrade'               = @(300, 52)
-        'Pfx'                   = @(165, 26)
-        'AgentRoot'             = @(90, 31)
-        'Transport'             = @(76, 44)
-        'HttpSysApp'            = @(41, 12)
-        'InventoryCapacity'     = @(37, 15)
-        'SystemPaths'           = @(28, 43)
-        'SetupWizard'           = @(24, 14)
-        'Guards'                = @(21, 17)
-        'Discovery'             = @(20, 8)
-        'LdapsRecovery'         = @(20, 23)
-        'AdcsDevices'           = @(19, 20)
-        'Adcs'                  = @(19, 9)
-        'LdapsInitialization'   = @(16, 22)
-        'WindowsTargets'        = @(14, 8)
-        'AdcsDirectory'         = @(13, 7)
-        'ClockWait'             = @(12, 8)
-        'Safety'                = @(10, 17)
-        'IisWrites'             = @(9, 3)
-        'Roles'                 = @(7, 2)
-        'Services'              = @(6, 2)
-        'Dns'                   = @(5, 6)
+        'ServiceTargets'        = @(735, 157)
+        'Binary-Takeover'       = @(430, 0)
+        'Binary-Journal'        = @(381, 366)
+        'ExchangeDelivery'      = @(233, 45)
+        'SetupLook'             = @(176, 127)
+        'Upgrade'               = @(69, 40)
+        'SetupWizard'           = @(58, 20)
+        'Nps'                   = @(57, 15)
+        'Exchange'              = @(55, 44)
+        'SetupAside'            = @(55, 18)
+        'InventoryCapacity'     = @(47, 19)
+        'HoldTools'             = @(45, 26)
+        'SystemPaths'           = @(44, 29)
+        'Transport'             = @(38, 21)
+        'AgentRoot'             = @(36, 29)
+        'HttpSysApp'            = @(36, 14)
+        'LdapsRecovery'         = @(32, 11)
+        'WindowsTargets'        = @(31, 9)
+        'LdapsInitialization'   = @(26, 15)
+        'AdcsDevices'           = @(23, 20)
+        'Discovery'             = @(21, 11)
+        'Guards'                = @(21, 12)
+        'Roles'                 = @(19, 6)
+        'Safety'                = @(18, 6)
+        'ClockWait'             = @(15, 11)
+        'Services'              = @(15, 4)
+        'IisWrites'             = @(14, 5)
+        'SetupLdapsConsent'     = @(13, 7)
+        'Pfx'                   = @(13, 12)
+        'AdcsDirectory'         = @(12, 6)
+        'Adcs'                  = @(11, 9)
+        'Operations'            = @(10, 2)
+        'SetupAdcsConsent'      = @(7, 6)
+        'Dns'                   = @(6, 3)
         'FailureReasons'        = @(5, 5)
-        'Operations'            = @(4, 2)
-        'Roots'                 = @(4, 3)
-        'Bindings'              = @(3, 2)
+        'Roots'                 = @(4, 2)
+        'UnattendedSetup'       = @(4, 2)
         'CertificateDetails'    = @(3, 2)
-        'SetupLdapsConsent'     = @(3, 3)
+        'LoadedFunctions'       = @(3, 1)
+        'Bindings'              = @(3, 2)
         'InventoryDetailsFit'   = @(2, 1)
-        'SetupAdcsConsent'      = @(1, 4)
         'HeldBindings'          = @(1, 1)
-        'SetupAgent'            = @(1, 1)
-        'UnattendedSetup'       = @(1, 1)
         'WindowsTargetsNative'  = @(1, 1)
         'WorkerShards'          = @(1, 1)
+        'SetupAgent'            = @(1, 1)
     }
     $weights = @{}
     foreach ($name in $seconds.Keys) { $weights[$name + '.Tests.ps1'] = [double]$seconds[$name][[int]($Shell -ceq 'pwsh.exe')] }
@@ -62,7 +68,9 @@ function Get-WorkerOneShellTestNames {
 function Get-WorkerHostStateTestNames {
     # Tests that create/remove per-run HKCU registry keys, CurrentUser certificate stores,
     # or start the loopback Go fixture are conservatively kept in one serial shard per shell.
-    return @('Transport.Tests.ps1', 'AgentRoot.Tests.ps1', 'Pfx.Tests.ps1', 'Roots.Tests.ps1', 'Safety.Tests.ps1')
+    # The second line has files that nobody has reviewed for that yet.
+    return @('Transport.Tests.ps1', 'AgentRoot.Tests.ps1', 'Pfx.Tests.ps1', 'Roots.Tests.ps1', 'Safety.Tests.ps1',
+        'Exchange.Tests.ps1', 'ExchangeDelivery.Tests.ps1', 'HoldTools.Tests.ps1', 'LoadedFunctions.Tests.ps1', 'Nps.Tests.ps1', 'SetupAside.Tests.ps1', 'SetupLook.Tests.ps1')
 }
 
 function Split-WorkerTestShards {

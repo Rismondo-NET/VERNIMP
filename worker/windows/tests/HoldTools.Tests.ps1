@@ -2,6 +2,7 @@
 # The scripts for administrators in the folder that the agent writes at every start. Everything is in
 # throwaway folders under TestDrive: no service, no task and no certificate store is touched.
 BeforeAll {
+    Set-StrictMode -Version 3
     $base = Split-Path -Parent $PSScriptRoot
     . "$base/Windows.ps1"
     . "$base/Clock.ps1"
@@ -52,10 +53,10 @@ function Get-WorkerAgentVersion { 'fixture' }
         foreach ($name in @($service -clike '*.ps1' -cnotmatch '\A(Status-Worker|Clear-WorkerHold|Uninstall-Worker)\.ps1')) {
             $text = [IO.File]::ReadAllText("$Code/$name")
             foreach ($gone in @('Get-WorkerScriptCommand', 'Get-WorkerLostRecords', 'Remove-WorkerNpsFiles', 'Get-WorkerNpsParent')) { $text = $text.Replace($gone, "$gone`Then") }
-            $text = [regex]::Replace($text, "\r?\n    @\{ Kind = 'nps'; Since[^}]+\}\)", ')')
+            $text = [regex]::Replace($text, "\r?\n    @\{ Kind = 'nps'; Since[^}]+\}(\r?\n    @\{ Kind = 'exchange'; Since[^}]+\})?\)", ')')
             [IO.File]::WriteAllText("$Code/$name", $text)
         }
-        [IO.File]::ReadAllText("$Code/State.ps1").Contains("Kind = 'nps'") | Should -BeFalse
+        [IO.File]::ReadAllText("$Code/State.ps1") -cmatch "Kind = '(nps|exchange)'" | Should -BeFalse
     }
     function Get-Open([string] $State) { return @(Get-WorkerServiceIntents (Open-WorkerJournal $State) -Kind service).Count }
     function Invoke-Script([string] $Path, [string[]] $Options = @()) {

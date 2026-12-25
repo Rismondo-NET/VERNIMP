@@ -12,8 +12,13 @@ func init() {
 		"CreateIssuingSubordinate":     authz.Manage,
 		"IssuingCACSR":                 authz.Read,
 		"PutIssuingCACertificate":      authz.Manage,
+		"DiscardIssuingCADraft":        authz.Manage,
+		"ReviewIssuingCADraft":         authz.Manage,
 		"RenewIssuingCA":               authz.Manage,
 		"ListIssuingRevocations":       authz.Read,
 		"RevokeIssuingVersion":         authz.Manage,
+		"GetCAPolicy":                  authz.Read,
+		"ReviewCAPolicy":               authz.Manage,
+		"ChangeCAPolicy":               authz.Manage,
 	})
 }

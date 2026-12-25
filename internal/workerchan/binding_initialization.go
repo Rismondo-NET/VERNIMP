@@ -557,6 +557,7 @@ var settledReads = map[string]bool{
 	"binding_adfs_mode_unclear":         true,
 	"binding_adfs_record_missing":       true,
 	"binding_nps_record_missing":        true,
+	"binding_exchange_record_missing":   true,
 }
 
 // SettledReadReason reports whether a failed read_binding, inventory or

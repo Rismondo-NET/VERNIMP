@@ -193,7 +193,7 @@
     binding_ldaps_served_key_unusable: { settled: true, text: () => 'Repair the private key of the served certificate on the computer, or replace that certificate, then check again.' },
     binding_ldaps_served_not_eligible: { settled: true, text: (f) => `Replace the served certificate with one that names ${f.dcName || 'the domain controller'} exactly (a wildcard alone is not enough), allows server authentication and is valid now. Then check again.` },
     binding_ldaps_candidates_present: { settled: true, text: () => 'Windows has a certificate it can use. Check which certificate the domain controller serves on port 636 before changing its selection.' },
-    binding_initialize_target_unusable: { settled: true, text: () => 'Remove that copy of the chosen version from Local Computer Personal on the computer, then check again. A first activation imports it itself.' },
+    binding_initialize_target_unusable: { settled: true, text: () => 'If Local Computer Personal on the computer holds a copy that VERNIMP did not import, remove it. Then check again. A first activation imports the version itself.' },
     binding_ldaps_initialize_pending: { settled: true, jobs: true, text: () => 'Do not start another first setup. Open the job of the earlier one and resume it, or let the agent finish its recovery.' },
     binding_ldaps_served_not_target: { served: true, text: () => 'Only what is served can be adopted. A newer version is delivered afterwards the normal way.' },
   };

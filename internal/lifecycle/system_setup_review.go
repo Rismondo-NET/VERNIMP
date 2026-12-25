@@ -17,6 +17,7 @@ import (
 	causes "github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/namepolicy"
+	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -31,7 +32,9 @@ type SetupFacts struct {
 	Environment string           `json:"environment"`
 	OwnerTeam   string           `json:"ownerTeam"`
 	Certificate SetupCertificate `json:"certificate"`
-	// MissingNames are in use on the system and not in the chosen certificate.
+	// KeyOnComputer: the computer makes the private key and never sends it.
+	KeyOnComputer bool `json:"keyOnComputer,omitempty"`
+	// MissingNames are in use on the system and not in the certificate.
 	MissingNames []string `json:"missingNames"`
 	// ValidatedBy are the DNS providers that validate a new certificate.
 	ValidatedBy []string          `json:"validatedBy"`
@@ -56,6 +59,9 @@ type SetupPlaceFacts struct {
 	Check string `json:"check"`
 	// Replaces is the certificate there now, if it cannot be brought back.
 	Replaces *SetupReplaces `json:"replaces"`
+	// Before is the certificate that the services at this place use now, if the
+	// person chose it from several.
+	Before *store.SetupBefore `json:"before"`
 }
 
 // SetupReplaces is a certificate that VERNIMP has no key for. The fingerprint is
@@ -103,10 +109,19 @@ type SetupReview struct {
 	// Approvals are the ones still missing, in the order they are asked for.
 	Approvals  []SetupApproval `json:"approvals"`
 	Production []SetupObject   `json:"production"`
+	// NewName is the name of the new certificate for a service that names its
+	// certificate by issuer and subject, if it is issued already.
+	NewName *SetupNewName `json:"newName"`
 	// Previous is the standing approval that is replaced, if there is one.
 	Previous *SetupPrevious `json:"previous"`
 	// Problems keep a draft from starting.
 	Problems []store.SetupProblem `json:"problems"`
+}
+
+// SetupNewName is the complete issuer and subject of a certificate.
+type SetupNewName struct {
+	Issuer  string `json:"issuer"`
+	Subject string `json:"subject"`
 }
 
 // SetupPrevious is what changes of a standing approval that exists.
@@ -146,38 +161,47 @@ func (a Acting) setupReview(ctx context.Context, n *setupNow) (*SetupReview, err
 		r.Host, r.Port = "", 0 // An agent calls in. What is stored for it is no address.
 	}
 	r.Unattended, r.MissingNames, r.Places, r.BeyondTeam = n.setup.Plan.Unattended, []string{}, []SetupPlaceFacts{}, []string{}
-	r.ValidatedBy = []string{}
+	r.ValidatedBy, r.KeyOnComputer = []string{}, n.keyHere
 	if n.setup.Plan.CertificateID == "" {
 		for _, d := range n.dns {
 			r.ValidatedBy = append(r.ValidatedBy, d.Name)
 		}
 	}
-	r.Certificate = SetupCertificate{ID: n.setup.Plan.CertificateID, Name: n.cert.Name, Names: append([]string{}, n.cert.Names...), Environment: n.cert.Environment, Issuer: n.ca.Name, IssuerEnvironment: n.ca.Environment, SignedByHand: n.ca.Source == store.CASourceManual}
+	r.Certificate = SetupCertificate{ID: n.setup.Plan.CertificateID, Name: n.cert.Name, Names: append([]string{}, n.cert.Names...), Environment: n.cert.Environment, Issuer: n.ca.Name, IssuerEnvironment: n.ca.Environment, SignedByHand: n.ca.Source == store.CASourceManual, ACME: n.ca.Source == store.CASourceACME}
 	if n.gone != "" {
 		r.Certificate.ID = ""
 		if n.setup.State == store.SetupDraft {
 			r.Problems = append(r.Problems, setupProblem("", -1, setupGone(n.gone)))
 		}
 	}
+	var used []string
+	for _, p := range n.setup.Plan.Places {
+		if p.Before != nil {
+			used = append(used, p.Before.Names...)
+		}
+	}
 	if n.setup.Plan.CertificateID != "" {
-		used := slices.Clone(n.setup.Plan.Names)
+		used = append(used, n.setup.Plan.Names...)
 		for _, p := range n.setup.Plan.Places {
 			if p.Replaced != nil && !p.Replaced.SelfSigned {
 				used = append(used, p.Replaced.Names...)
 			}
 		}
-		slices.Sort(used)
-		r.MissingNames = append(r.MissingNames, uncovered(slices.Compact(used), n.cert.Names)...)
 	}
+	slices.Sort(used)
+	r.MissingNames = append(r.MissingNames, uncovered(slices.Compact(used), n.cert.Names)...)
 	for i, p := range n.places {
 		if p.err != nil {
 			r.Problems = append(r.Problems, setupProblem(SetupStepPlace, i, p.err))
 		}
 		f := SetupPlaceFacts{Kind: p.want.Kind, Params: placeSelector(p.kind, p.want.Params), Options: map[string]string{}, Endpoints: append([]store.Endpoint{}, p.want.Endpoints...),
-			Replaces: setupReplaces(n.setup.Plan.Places[i].Replaced)}
+			Replaces: setupReplaces(n.setup.Plan.Places[i].Replaced), Before: n.setup.Plan.Places[i].Before}
 		for _, o := range p.kind.Options {
 			if o.Unlisted && (p.lost == nil || len(p.lost.Current) != 0) {
 				continue // it is about a place that is not there
+			}
+			if o.Certificate && f.Before != nil {
+				continue // Before names it
 			}
 			if v := p.want.Params[o.Name]; v != o.Default {
 				f.Options[o.Label] = o.Say(v)
@@ -196,6 +220,13 @@ func (a Acting) setupReview(ctx context.Context, n *setupNow) (*SetupReview, err
 			f.Check = "wire"
 		}
 		r.Places = append(r.Places, f)
+	}
+	if n.valid && slices.ContainsFunc(r.Places, func(p SetupPlaceFacts) bool { return p.Before != nil }) {
+		leaf, err := pki.ParseCertificatesPEM([]byte(n.version.LeafPEM))
+		if err != nil {
+			return r, err
+		}
+		r.NewName = &SetupNewName{Issuer: leaf[0].Issuer.String(), Subject: leaf[0].Subject.String()}
 	}
 	for _, t := range n.todo {
 		if t.approval != "" {
@@ -248,12 +279,18 @@ func (a Acting) setupReview(ctx context.Context, n *setupNow) (*SetupReview, err
 	} else if n.gone == "" {
 		r.Problems = []store.SetupProblem{} // the steps say it
 	}
+	policy, err := store.CurrentIssuingCAPolicy(ctx, s.DB.SQL(), n.setup.Plan.CAProfileID)
+	if err != nil {
+		return r, err
+	}
+	n.policy = policy.ID
 	facts := struct {
 		SetupFacts
+		Policy          string `json:",omitempty"`
 		Certificate, CA string
 		DNS             []string
 		Replaced        []string
-	}{r.SetupFacts, n.setup.Plan.CertificateID, n.setup.Plan.CAProfileID, n.setup.Plan.DNSProfileIDs, setupReplaced(n.setup.Plan)}
+	}{r.SetupFacts, n.policy, n.setup.Plan.CertificateID, n.setup.Plan.CAProfileID, n.setup.Plan.DNSProfileIDs, setupReplaced(n.setup.Plan)}
 	r.Revision = digest(facts) + "." + digest(r.Approvals)
 	if !authz.Allow(a.teamScope().Global, authz.Read) {
 		r.Agents = []EnrollmentAgent{} // hosts are not the business of a team
@@ -397,7 +434,7 @@ func (a Acting) setupStandingFacts(ctx context.Context, n *setupNow, r *SetupRev
 		if err != nil {
 			return err
 		}
-		kind, err := s.setupKind(conn.Adapter, b.Kind)
+		kind, err := s.setupKind(conn.Adapter, b.Kind, b.Params)
 		if err != nil {
 			kind.Kind = b.Kind
 		}
@@ -435,6 +472,11 @@ func (a Acting) checkSetupDraft(ctx context.Context, n *setupNow, r *SetupReview
 			err = nil // a person who only reads learns the rest from the facts
 		}
 		if err := refused(SetupStepCertificate, -1, err); err != nil {
+			return err
+		}
+	}
+	if n.cert.ID != "" {
+		if err := refused(SetupStepCertificate, -1, checkKeyReaches(ownerView(ctx, n.setup.OwnerTeamID), db, n.cert.ID, n.conn.ID)); err != nil {
 			return err
 		}
 	}
@@ -557,7 +599,7 @@ func (a Acting) SetupApprovalInput(ctx context.Context, id, revision string) (in
 	} else if in, _, err = a.s.setupStandingInput(ctx, n); err != nil {
 		return in, err
 	}
-	in.Reason = "Secure " + n.conn.Name
+	in.Reason, in.PolicyVersion = "Secure "+n.conn.Name, n.policy
 	return in, nil
 }
 

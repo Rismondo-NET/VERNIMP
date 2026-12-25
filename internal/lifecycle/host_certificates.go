@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
@@ -19,15 +20,18 @@ const unmanagedExpiring = cause.UnmanagedExpiring + ":"
 
 type inspectedHost struct {
 	id, hostname, connection string
+	// name is what people call the host.
+	name string
 	// inspection is the job of the latest inventory.
 	inspection string
 	uses       []workerchan.CertificateInUse
 }
 
-// inspectedHosts are the enrolled hosts that an agent has inspected: only one,
-// or with an empty id all of them.
+// inspectedHosts are the enrolled hosts that an agent has inspected: only one, or
+// with an empty id all of them. A restore suspends every host. Their certificates
+// still end, so VERNIMP goes on warning about what it saw last.
 func inspectedHosts(ctx context.Context, q store.Querier, only string) ([]inspectedHost, error) {
-	rows, err := q.QueryContext(ctx, `SELECT h.id,h.hostname,COALESCE(h.connection_id,''),o.job_id,h.certificates_in_use FROM worker_hosts h
+	rows, err := q.QueryContext(ctx, `SELECT h.id,h.hostname,COALESCE(NULLIF(h.display_name,''),h.hostname),COALESCE(h.connection_id,''),o.job_id,h.certificates_in_use FROM worker_hosts h
 		JOIN worker_observations o ON o.rowid=(SELECT MAX(rowid) FROM worker_observations WHERE host_id=h.id AND kind='inventory')
 		WHERE h.state='active' AND h.deleted_ms IS NULL AND ?1 IN ('',h.id) ORDER BY h.id`, only)
 	if err != nil {
@@ -38,7 +42,7 @@ func inspectedHosts(ctx context.Context, q store.Querier, only string) ([]inspec
 	for rows.Next() {
 		var h inspectedHost
 		var raw string
-		if err := rows.Scan(&h.id, &h.hostname, &h.connection, &h.inspection, &raw); err != nil {
+		if err := rows.Scan(&h.id, &h.hostname, &h.name, &h.connection, &h.inspection, &raw); err != nil {
 			return nil, err
 		}
 		if h.uses, err = workerchan.ParseCertificatesInUse(raw); err != nil {
@@ -106,24 +110,40 @@ func (s *Service) unmanagedExpiry(ctx context.Context, tx *sql.Tx, policy store.
 	}
 	warnings := map[hostCondition]warning{}
 	for _, h := range hosts {
-		list, err := check.host(ctx, h, rules)
+		list, err := check.evaluate(ctx, h, rules)
 		if err != nil {
 			return err
 		}
-		for _, u := range list {
-			services := strings.Join(serviceLabels(u.places), ", ")
-			end, ended, name := u.NotAfter.UTC().Format(time.RFC3339), !u.NotAfter.After(now), plainName(u.Name)
+		for _, item := range list {
+			end, ended := item.use.NotAfter.UTC().Format(time.RFC3339), !item.use.NotAfter.After(now)
+			if item.condition == cause.RenewalUnseen {
+				warnings[hostCondition{h.id, item.condition}] = warning{cause.RenewalUnseenSentence(item.service, h.hostname, end, ended),
+					map[string]any{"service": item.service, "expires_at": end, "ended": ended}}
+				continue
+			}
+			services := strings.Join(serviceLabels(item.places), ", ")
+			name := plainName(item.use.Name)
 			w := warning{cause.UnmanagedSentence(services, h.hostname, name, end, ended),
 				map[string]any{"service": services, "expires_at": end, "ended": ended}}
 			if name != "" {
 				w.evidence["certificateName"] = name
 			}
-			warnings[hostCondition{h.id, unmanagedExpiring + u.Fingerprint}] = w
+			warnings[hostCondition{h.id, item.condition}] = w
 		}
 	}
 	for k, a := range check.open {
 		if w, ok := warnings[k]; !ok {
-			if err := s.Audit.CloseAlert(ctx, tx, "worker_host", k.host, k.condition); err != nil {
+			// The certificate can be renewed or gone, or only nobody wants to be
+			// warned about it any more. Whoever reads the history has to see which.
+			due, err := check.due(ctx, hosts, k)
+			if err != nil {
+				return err
+			}
+			reason := ""
+			if due {
+				reason = audit.NotWatched
+			}
+			if err := s.Audit.CloseAlertWithReason(ctx, tx, "worker_host", k.host, k.condition, reason); err != nil {
 				return err
 			}
 		} else if w.message == a.Message && (a.RenewalEvidence["ended"] == true) == w.evidence["ended"] {
@@ -139,6 +159,17 @@ func (s *Service) unmanagedExpiry(ctx context.Context, tx *sql.Tx, policy store.
 		}
 	}
 	return nil
+}
+
+// due reports whether the reason of an alert is still there, whatever anybody
+// chose to be warned about.
+func (c *warningCheck) due(ctx context.Context, hosts []inspectedHost, k hostCondition) (bool, error) {
+	i := slices.IndexFunc(hosts, func(h inspectedHost) bool { return h.id == k.host })
+	if i < 0 {
+		return false, nil
+	}
+	list, err := c.evaluate(ctx, hosts[i], watchEverything())
+	return slices.ContainsFunc(list, func(w hostAlert) bool { return w.condition == k.condition }), err
 }
 
 // serviceLabels names each service once.

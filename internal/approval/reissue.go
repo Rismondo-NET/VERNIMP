@@ -121,6 +121,13 @@ func (s *Service) PlanReissueOf(ctx context.Context, q store.Querier, c store.Ce
 	for _, agent := range agents {
 		plan.Objects = append(plan.Objects, Ref{Type: workerHostType, ID: agent})
 	}
+	custody, err := store.CertificateKeyCustody(ctx, q, id)
+	if err != nil {
+		return plan, err
+	}
+	if custody.ConnectionID != "" {
+		plan.Objects = append(plan.Objects, Ref{Type: KeyComputerType, ID: custody.ConnectionID})
+	}
 	digest, err := standingScope(ctx, q, c)
 	if err != nil {
 		return plan, err
@@ -159,8 +166,9 @@ func (s *Service) draftReissue(ctx context.Context, q store.Querier, a *Approval
 // administrator reviewed and confirmed it as part of a CA reissue or as
 // the change of one certificate. item names it and what was reviewed: only its
 // order can spend the approval. It holds until then, because a rate limit or a
-// pause can outlast any date, or until the reissue is stopped.
-func (s *Service) GrantReissue(ctx context.Context, tx *sql.Tx, actor, id string, next store.Certificate, item string) error {
+// pause can outlast any date, or until the reissue is stopped. policy is the
+// version of the policy of its CA that the review showed.
+func (s *Service) GrantReissue(ctx context.Context, tx *sql.Tx, actor, id string, next store.Certificate, item, policy string) error {
 	if err := RequireConfirmation(ctx, tx, s.Clock.Now(), ActionReissueDeliver); err != nil {
 		return err
 	}
@@ -178,7 +186,7 @@ func (s *Service) GrantReissue(ctx context.Context, tx *sql.Tx, actor, id string
 	for _, target := range plan.Targets {
 		a.BindingIDs = append(a.BindingIDs, target.BindingIDs...)
 	}
-	return s.insert(ctx, tx, a)
+	return s.insert(ctx, tx, a, asGiven(policy))
 }
 
 // ChangeItem is the item of the approval that changes one certificate. standing
@@ -246,7 +254,7 @@ func (s *Service) KeepStanding(ctx context.Context, v store.Version) error {
 		}
 		actor := r.Approval.CreatedBy
 		next, err := s.create(ctx, tx, actor, CreateInput{Kind: Standing, CertificateID: v.CertificateID, BindingIDs: old.BindingIDs,
-			Actions: old.Actions, End: old.Expires, Reason: old.Reason, keepAgents: true, agents: agents})
+			Actions: old.Actions, End: old.Expires, Reason: old.Reason, keepAgents: true, agents: agents}, asGiven(r.Approval.CAPolicy)) // as reviewed with the change
 		if err != nil {
 			return err
 		}
@@ -255,10 +263,19 @@ func (s *Service) KeepStanding(ctx context.Context, v store.Version) error {
 	})
 }
 
-// ReissueHolds says whether an approval from GrantReissue can still be spent.
-func (s *Service) ReissueHolds(ctx context.Context, q store.Querier, id string) (bool, error) {
+// ReissueHolds says whether an approval from GrantReissue can still be spent on
+// next. allows is false if only its CA issues more by now than when it was given.
+func (s *Service) ReissueHolds(ctx context.Context, q store.Querier, id string, next store.Certificate) (holds, allows bool, err error) {
 	held, err := s.ReissuesHold(ctx, q, []string{id})
-	return held[id], err
+	if err != nil || !held[id] || s.PolicyAllows == nil {
+		return held[id], true, err
+	}
+	a, err := s.Get(ctx, q, id)
+	if err != nil {
+		return true, true, err
+	}
+	allows, err = s.PolicyAllows(ctx, q, a.CAPolicy, next)
+	return true, allows, err
 }
 
 // ReissuesHold names those of the approvals from GrantReissue that can still be

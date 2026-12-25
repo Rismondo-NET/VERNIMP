@@ -146,11 +146,17 @@ func checkPlatformUpgrade94(t *testing.T, interrupt bool) {
 		if table == "ca_profiles" { // migration 0152
 			before.columns, added = append(before.columns, "replace_failures"), append(added, int64(0))
 		}
+		if table == "approvals" { // migration 0159; none of these is about a VERNIMP CA
+			before.columns, added = append(before.columns, "ca_policy"), []any{""}
+		}
 		if table == "scep_profiles" { // migration 0123
 			before.columns, added = append(before.columns, "stopped_ms"), []any{nil}
 		}
 		if table == "bindings" { // migration 0139
 			before.columns, added = append(before.columns, "replaced"), []any{""}
+		}
+		if table == "mcp_tokens" { // migration 0158 marks every token that is there
+			before.columns, added = append(before.columns, "scopes"), []any{`["before-scopes"]`}
 		}
 		if table == "discovery_sightings" { // migration 0145
 			before.columns, added = append(before.columns, "serving"), []any{int64(0)}
@@ -161,7 +167,7 @@ func checkPlatformUpgrade94(t *testing.T, interrupt bool) {
 		case "jobs":
 			before.columns, added = append(before.columns, "yielded"), []any{int64(0)}
 		case "worker_hosts":
-			before.columns, added = append(before.columns, "certificates_in_use", "trust_roots"), append(added, "", "") // and 0149
+			before.columns, added = append(before.columns, "certificates_in_use", "trust_roots", "local_keys"), append(added, "", "", int64(0)) // and 0149, 0153
 		}
 		for i := range before.rows {
 			before.rows[i] = append(before.rows[i], added...)

@@ -29,14 +29,13 @@ func (s *Service) RenewACMEEnrollment(ctx context.Context, tx *sql.Tx, actor, pr
 }
 
 func (s *Service) grantACMEEnrollment(ctx context.Context, tx *sql.Tx, actor, usedBy string, sc Scope, days int) (string, error) {
-	const maxDays = 90
-	if days == 0 {
-		days = maxDays
+	days, err := EnrollmentDays(days)
+	if err != nil {
+		return "", err
 	}
-	if days < 1 || days > maxDays {
-		return "", invalid("an ACME enrollment grant lasts between 1 and %d days", maxDays)
-	}
-	if _, err := s.Admit(ctx, tx, sc, actor, usedBy); err != nil {
+	sc.EnrollmentDays = days
+	policy, err := s.admitGrant(ctx, tx, sc, actor, usedBy)
+	if err != nil {
 		return "", err
 	}
 	now := s.Clock.Now()
@@ -46,7 +45,7 @@ func (s *Service) grantACMEEnrollment(ctx context.Context, tx *sql.Tx, actor, us
 		Actions: []string{ActionACMEEnroll}, CreatedBy: actor, Created: now,
 		Expires: now.Add(time.Duration(days) * 24 * time.Hour),
 	}
-	return grant.ID, s.insert(ctx, tx, grant)
+	return grant.ID, s.insert(ctx, tx, grant, policy)
 }
 
 func (s *Service) CheckACMEEnrollment(ctx context.Context, q store.Querier, id, profile, ca string) error {

@@ -23,6 +23,8 @@
     setup_waits: once('approval', 'a setup waits for an approval', 'Open the setup, read what it does and approve it. It then goes on by itself.', to('secure', 'setupId'), 'Open the setup'),
     setup_issuer_unsuitable: once('certificate', 'the authority signs with a key the system does not take', ''),
     setup_key_differs: once('certificate', 'the system takes only the key it has already', ''),
+    setup_services_unread: once('alert', 'the last inspection does not list every connector of Exchange', 'Update the agent if it is older than 1.1.48. Then open the computer and choose Inspect now.', () => '#hosts', 'Open Agents'),
+    setup_certificate_unused: once('swap', 'no mail service uses this certificate any more', 'Go back, read the computer again and choose the certificate that is in use now.'),
     setup_not_seen: once('alert', 'not seen at its address yet', 'Check it now. This only reads.'),
   });
 })();

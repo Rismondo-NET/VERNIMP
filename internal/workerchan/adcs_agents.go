@@ -55,11 +55,11 @@ func (c *Channel) EnrollmentBlock(ctx context.Context, q store.Querier, hostID, 
 	return c.enrollmentBlock(h.Host, environment), nil
 }
 
-// DeviceEnrollmentBlock says why an agent cannot take the request of a SCEP or
+// DeviceEnrollmentBlock says why an agent cannot take this request of a SCEP or
 // EST device, although it can take others.
-func (c *Channel) DeviceEnrollmentBlock(ctx context.Context, q store.Querier, hostID string) (string, error) {
+func (c *Channel) DeviceEnrollmentBlock(ctx context.Context, q store.Querier, hostID string, csr []byte) (string, error) {
 	h, err := GetHost(ctx, q, hostID)
-	if err != nil || h.SupportsDeviceEnrollment() {
+	if err != nil || h.supportsDeviceRequest(csr) {
 		return "", err
 	}
 	return cause.ADCSAgentUpdate, nil

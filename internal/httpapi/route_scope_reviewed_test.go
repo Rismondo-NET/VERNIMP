@@ -31,6 +31,7 @@ DELETE /api/v1/dns-profiles/{id} tenant session
 DELETE /api/v1/hosts/enrollment-codes/{id} tenant session
 DELETE /api/v1/hosts/enrollment-codes/{id}/record tenant session
 DELETE /api/v1/installation/notification-channels/{id} platform none
+DELETE /api/v1/issuing-cas/{id}/draft tenant session
 DELETE /api/v1/mcp/tokens/{id} tenant session
 DELETE /api/v1/notification-channels/{id} tenant session
 DELETE /api/v1/notification-rules/{id} tenant session
@@ -136,6 +137,8 @@ GET /api/v1/internal-ca platform none
 GET /api/v1/issuing-cas/{id} tenant session
 GET /api/v1/issuing-cas/{id}/change-plan tenant session
 GET /api/v1/issuing-cas/{id}/csr tenant session
+GET /api/v1/issuing-cas/{id}/draft tenant session
+GET /api/v1/issuing-cas/{id}/policy tenant session
 GET /api/v1/issuing-cas/{id}/publications/{file} tenant session
 GET /api/v1/issuing-cas/{id}/revocations tenant session
 GET /api/v1/jobs tenant session
@@ -372,6 +375,7 @@ POST /api/v1/installation/restore/acknowledge platform none
 POST /api/v1/issuing-cas tenant session
 POST /api/v1/issuing-cas/subordinate tenant session
 POST /api/v1/issuing-cas/{id}/activate tenant session
+POST /api/v1/issuing-cas/{id}/policy/review tenant session
 POST /api/v1/issuing-cas/{id}/prepare-activation tenant session
 POST /api/v1/issuing-cas/{id}/renewal tenant session
 POST /api/v1/issuing-cas/{id}/retry-crl tenant session
@@ -385,6 +389,7 @@ POST /api/v1/jobs/{id}/run-now tenant session
 POST /api/v1/mcp/tokens tenant session +platform
 POST /api/v1/mcp/tokens/reauth tenant session +platform
 POST /api/v1/mcp/tokens/{id}/delete tenant session
+POST /api/v1/mcp/tokens/{id}/scopes/reauth tenant session +platform
 POST /api/v1/notification-channels tenant session
 POST /api/v1/notification-channels/{id}/test tenant session
 POST /api/v1/notification-rules tenant session
@@ -504,7 +509,9 @@ PUT /api/v1/installation/confirm-again platform none
 PUT /api/v1/installation/console-places/{bindingId} platform none
 PUT /api/v1/installation/notification-channels/{id} platform none
 PUT /api/v1/installation/shared-names platform none
+PUT /api/v1/issuing-cas/{id}/policy tenant session
 PUT /api/v1/issuing-cas/{id}/signed-certificate tenant session
+PUT /api/v1/mcp/tokens/{id}/scopes tenant session +platform
 PUT /api/v1/notification-channels/{id} tenant session
 PUT /api/v1/notification-rules/{id} tenant session
 PUT /api/v1/policy tenant session

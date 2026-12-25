@@ -1,4 +1,5 @@
 BeforeAll {
+    Set-StrictMode -Version 3
     $base = Split-Path -Parent $PSScriptRoot
     . "$base/Clock.ps1"
     . "$base/Wire.ps1"
@@ -51,6 +52,8 @@ Describe 'Windows binding guards before role writes' {
         $script:after = $script:before
     }
     It 'refuses a shared non-SNI IIS endpoint across sites before setting either certificate' {
+        # The address of the other site has no entry of its own: it uses the one for all addresses.
+        Mock Read-WorkerHttpSysEntry { @{ Found = $false; Hash = [byte[]]@(); AppId = '' } } -ParameterFilter { $Ip -ceq '127.0.0.1' }
         { Set-WorkerBindingHash $binding $desired {} @() '' } | Should -Throw -ExpectedMessage 'binding_shared_iis_endpoint'
         $binding.params.hostname = 'a.example.test'
         $target.BindingInformation = '*:443:a.example.test' # host header, SNI remains off

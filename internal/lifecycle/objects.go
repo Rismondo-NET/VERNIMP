@@ -80,6 +80,7 @@ type Service struct {
 	nextHostWatch     time.Time
 	nextStoreCheck    time.Time
 	storeAsked        map[string]time.Time // when the store was asked about the refused credential of a DNS provider or connection
+	ordersSeen        int64                // the stopped order that the last look at the stores ended with
 	nextFoundWatch    time.Time
 	foundWatch        sync.Mutex   // one comparison of the alerts about found certificates at a time
 	heldExpiryAt      atomic.Int64 // Last complete local expiry pass, in ms. Read without the scheduler mutex.
@@ -982,10 +983,13 @@ type CertificateInput struct {
 	ACMEPreauthorizedOnly bool
 	Names                 []string
 	RenewBeforeDays       int
-	setupID               string // the system setup this certificate is made for
-	externalID            string
-	externalCSR           []byte
-	changes               bool // it describes an existing certificate, see ChangeCertificate
+	// KeyConnectionID is the computer that makes every private key of the
+	// certificate and never sends one. Without it VERNIMP makes them.
+	KeyConnectionID string
+	setupID         string // the system setup this certificate is made for
+	externalID      string
+	externalCSR     []byte
+	changes         bool // it describes an existing certificate, see ChangeCertificate
 }
 
 // maxDNSProfiles bounds the profiles one certificate may use.
@@ -1199,6 +1203,9 @@ func (s *Service) prepareCertificate(ctx context.Context, actor, actingTeam stri
 		}
 		return c, invalid("keyPolicy must be one of %s", strings.Join(choices, ", "))
 	}
+	if err := s.checkKeyConnection(ctx, s.DB.SQL(), actingTeam, in); err != nil {
+		return c, err
+	}
 	if in.RenewBeforeDays != 0 && !UnissuedRenewalRange().allows(in.RenewBeforeDays) {
 		return c, invalid("renewBeforeDays must be zero for automatic timing or 1 to %d days before expiry", maxRenewBeforeDays)
 	}
@@ -1215,6 +1222,9 @@ func (s *Service) prepareCertificate(ctx context.Context, actor, actingTeam stri
 	}
 	// Refuse locally before following any DNS challenge CNAMEs.
 	if err := checkCertificateIdentity(ctx, s.DB.SQL(), ca, &c, false); err != nil {
+		return c, err
+	}
+	if err := s.checkIssuerNames(ctx, s.DB.SQL(), ca, c); err != nil {
 		return c, err
 	}
 	// For DNS-01 every name needs a matching profile now. The CA decides
@@ -1241,6 +1251,9 @@ func (s *Service) prepareCertificate(ctx context.Context, actor, actingTeam stri
 	if actingTeam != "" {
 		detail["actingTeamId"] = actingTeam
 	}
+	if in.KeyConnectionID != "" {
+		detail["key_made_on"] = in.KeyConnectionID
+	}
 	err = save(ctx, actor, "certificate", c.ID, detail, func(tx *sql.Tx) error {
 		if err := checkPlannedZones(ctx, tx, plannedZones); err != nil {
 			return err
@@ -1254,11 +1267,22 @@ func (s *Service) prepareCertificate(ctx context.Context, actor, actingTeam stri
 		if err := checkCertificateIdentity(ctx, tx, ca, &c, false); err != nil {
 			return err
 		}
+		if err := s.checkIssuerNames(ctx, tx, ca, c); err != nil {
+			return err
+		}
 		if in.changes {
 			return nil
 		}
 		if err := store.CreateCertificate(ctx, tx, c); err != nil {
 			return err
+		}
+		if in.KeyConnectionID != "" {
+			if err := s.checkKeyConnection(ctx, tx, actingTeam, in); err != nil {
+				return err
+			}
+			if err := store.SetCertificateLocalKey(ctx, tx, c.ID, in.KeyConnectionID, c.Created); err != nil {
+				return err
+			}
 		}
 		if in.setupID != "" {
 			return store.SetSetupCertificate(ctx, tx, in.setupID, c.ID)
@@ -1409,7 +1433,7 @@ func (s *Service) doCreateBinding(ctx context.Context, actor string, in BindingI
 	if cert.Archived {
 		return b, conflictf("restore the archived certificate before adding a binding")
 	}
-	if err := s.allowEnrollmentPairing(ctx, cert.ID); err != nil {
+	if err := allowPairing(ctx, s.DB.SQL(), cert.ID); err != nil {
 		return b, err
 	}
 	adapter, err := s.Adapters.Get(consumer.Adapter)
@@ -1417,13 +1441,11 @@ func (s *Service) doCreateBinding(ctx context.Context, actor string, in BindingI
 		return b, err
 	}
 	if adapter.Manifest().Capabilities.ReceivesPrivateKey {
-		if _, err := store.CertificatePublicCSR(ctx, s.DB.SQL(), cert.ID); err == nil {
-			return b, invalid("this certificate uses a private key held outside VERNIMP")
-		} else if !errors.Is(err, store.ErrNotFound) {
+		if err := checkKeyReaches(ctx, s.DB.SQL(), cert.ID, consumer.ConnectionProfileID); err != nil {
 			return b, err
 		}
 	}
-	kind, ok := adapter.Manifest().BindingKind(in.Kind)
+	kind, ok := adapter.Manifest().KindAt(in.Kind, in.Params)
 	if !ok {
 		return b, invalid("unknown binding kind %q", in.Kind)
 	}
@@ -1544,6 +1566,10 @@ func (s *Service) doCreateBinding(ctx context.Context, actor string, in BindingI
 				return conflictf("the consumer changed. Reload it and review the destination before adding this binding")
 			}
 			if err := requireUnarchived(ctx, tx, cert.ID); err != nil {
+				return err
+			}
+			// A SCEP profile may have taken it since.
+			if err := allowPairing(ctx, tx, cert.ID); err != nil {
 				return err
 			}
 			if err := checkHold(tx); err != nil {
@@ -1671,7 +1697,15 @@ func (s *Service) doSetPaused(ctx context.Context, actor, objectType, id string,
 		if _, err := tx.ExecContext(ctx, `UPDATE `+table+` SET paused=? WHERE id=?`, v, id); err != nil {
 			return err
 		}
-		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: objectType + ".paused_set", ObjectType: objectType, ObjectID: id, Detail: map[string]any{"paused": paused}})
+		if err := s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: objectType + ".paused_set", ObjectType: objectType, ObjectID: id, Detail: map[string]any{"paused": paused}}); err != nil {
+			return err
+		}
+		if objectType != "certificate" || paused || s.checkRestoreIn(ctx, tx) != nil {
+			return nil
+		}
+		// The credential of its DNS provider can have changed during the pause.
+		_, err := s.continueOrders(ctx, tx, id, 0)
+		return err
 	})
 }
 

@@ -144,7 +144,7 @@ func TestTenantAccounts(t *testing.T) {
 	configureAlpha(t, s.world, s.a, provider)
 	s.want(provider, 200, "PUT", "/api/v1/settings/mcp", joined(map[string]any{"enabled": true}, proof))
 	session.must(t, 201, "POST", tenantApprovals, joined(s.issueApproval(), map[string]any{"password": adminPassword}))
-	token := session.must(t, 201, "POST", "/api/v1/mcp/tokens", joined(map[string]any{"name": "assistant"}, proof))["token"].(string)
+	token := session.must(t, 201, "POST", "/api/v1/mcp/tokens", joined(map[string]any{"name": "assistant", "scopes": []string{"certificates:read"}}, proof))["token"].(string)
 	if s.mcp(token) != 200 {
 		t.Fatal("the token does not work")
 	}
@@ -202,7 +202,7 @@ func TestTenantSharedAccounts(t *testing.T) {
 	s.want(cellLogin(t, s.a.API.Handler()).enter(t, "/api/v1/session/switch", map[string]string{"tenantId": "beta"}), 200, "PUT", "/api/v1/settings/mcp", joined(map[string]any{"enabled": true}, proof))
 	mint := func() string {
 		t.Helper()
-		return engineer.must(t, 201, "POST", "/api/v1/mcp/tokens", joined(map[string]any{"name": "assistant"}, proof))["token"].(string)
+		return engineer.must(t, 201, "POST", "/api/v1/mcp/tokens", joined(map[string]any{"name": "assistant", "scopes": []string{"certificates:read"}}, proof))["token"].(string)
 	}
 	token := mint()
 
@@ -356,7 +356,7 @@ func TestTenantAccountChangeInPart(t *testing.T) {
 	id := s.userID("engineer")
 	mint := func(c cellClient) string {
 		t.Helper()
-		return c.must(t, 201, "POST", "/api/v1/mcp/tokens", joined(map[string]any{"name": "assistant"}, proof))["token"].(string)
+		return c.must(t, 201, "POST", "/api/v1/mcp/tokens", joined(map[string]any{"name": "assistant", "scopes": []string{"certificates:read"}}, proof))["token"].(string)
 	}
 	enabled := func(db *sql.DB) bool {
 		t.Helper()
@@ -421,7 +421,7 @@ func TestTenantAccountChangeInPart(t *testing.T) {
 		t.Fatal(code)
 	}
 	proof2 := map[string]any{"ownPassword": secondPassword}
-	token = engineer.must(t, 201, "POST", "/api/v1/mcp/tokens", joined(map[string]any{"name": "assistant"}, proof2))["token"].(string)
+	token = engineer.must(t, 201, "POST", "/api/v1/mcp/tokens", joined(map[string]any{"name": "assistant", "scopes": []string{"certificates:read"}}, proof2))["token"].(string)
 
 	// And at an account that is disabled: it stays closed until it has followed.
 	alphaDB := s.cell("alpha")

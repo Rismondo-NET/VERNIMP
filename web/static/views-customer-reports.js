@@ -282,7 +282,7 @@
   /** The kinds of report. */
   const tabs = (active) => V.ui.tabs('Kinds of report', [
     { href: '#reports', label: 'Reports to send', current: active === 'reports' },
-    { href: '#reports/weekly', label: 'Weekly mail', current: active === 'weekly' },
+    ...(api.isSample() ? [] : [{ href: '#reports/weekly', label: 'Weekly mail', current: active === 'weekly' }]),
     { href: '#reports/inventory', label: 'All certificates', current: active === 'inventory' }]);
 
   // ---- dialogs --------------------------------------------------------------------------------

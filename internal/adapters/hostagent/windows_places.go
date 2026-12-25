@@ -83,6 +83,7 @@ var windowsPlaces = map[string]func(map[string]string) []string{
 	workerchan.NPSBinding: func(p map[string]string) []string {
 		return []string{"Network Policy Server policy " + p[workerchan.NPSPolicyParam]}
 	},
+	workerchan.ExchangeBinding: func(map[string]string) []string { return []string{"Mail services of Exchange"} },
 	workerchan.HTTPSysAppBinding: func(p map[string]string) []string {
 		if _, err := netip.ParseAddr(p["address"]); err != nil {
 			return []string{httpSysName(p["address"], p["port"])}

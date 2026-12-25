@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
@@ -17,6 +18,7 @@ type mcpRequestKey struct{}
 
 type mcpRequest struct {
 	tokenID, role string
+	tool, needs   string
 	approval      Approval
 }
 
@@ -24,6 +26,16 @@ type mcpRequest struct {
 // transport. Admission checks current credentials and policy in its transaction.
 func WithMCPToken(ctx context.Context, tokenID, role string) context.Context {
 	return context.WithValue(audit.WithMCPToken(ctx, tokenID), mcpRequestKey{}, &mcpRequest{tokenID: tokenID, role: role})
+}
+
+// WithMCPTool names the tool that runs and the permission the server requires
+// for it. Admission refuses a request without them.
+func WithMCPTool(ctx context.Context, tool, needs string) context.Context {
+	req := requestMCP(ctx)
+	if req == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, mcpRequestKey{}, &mcpRequest{tokenID: req.tokenID, role: req.role, tool: tool, needs: needs})
 }
 
 func requestMCP(ctx context.Context) *mcpRequest {
@@ -56,6 +68,9 @@ func CheckMCPAdmission(ctx context.Context, tx *sql.Tx, actor string, now time.T
 	if err != nil {
 		return policy, err
 	}
+	if !identity.MayUse(req.tool, req.needs) {
+		return policy, fmt.Errorf("%w: the permissions of the MCP token changed during the request", ErrUnavailable)
+	}
 	if err := authn.CheckMCPAccount(ctx, tx, identity, policy.DirectoryVerificationDays, now); err != nil {
 		return policy, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
@@ -71,18 +86,51 @@ func (s *Service) mcpCovering(ctx context.Context, tx *sql.Tx, req *mcpRequest, 
 	if n.Production {
 		required = policy.ProductionApprovalRequired
 	}
-	// A first setup is never approved automatically (Need refuses it over MCP
-	// before this point; this keeps it so if that changes).
-	if n.Covering != nil || required || !authz.Allow(authz.Role(req.role), authz.Manage) || sc.Action == ActionInitializeBinding {
+	if n.Covering != nil || required || !authz.Allow(authz.Role(req.role), authz.Manage) {
 		return n.Covering, nil
+	}
+	if automatic, err := mcpAutomatic(ctx, tx, sc); err != nil || !automatic {
+		return nil, err
 	}
 	a, err := s.draft(ctx, tx, actor, CreateInput{Kind: SingleUse, Action: sc.Action, Objects: n.Named})
 	if err != nil {
 		return nil, err
 	}
 	a.Auto, a.Via = true, "mcp"
-	if err := s.insert(ctx, tx, a); err != nil {
+	reviewed, known, err := lastReviewed(ctx, tx, a, n.Production)
+	if err != nil || !known {
+		return nil, err
+	}
+	if err := s.insert(ctx, tx, a, asGiven(reviewed)); err != nil {
 		return nil, err
 	}
 	return &a, nil
+}
+
+// mcpAutomatic is the closed list of what the approval settings may let an
+// administrator's token do without a person, in the lab as in production. A new
+// action, a new kind of job and a new action of a retried job need a person.
+func mcpAutomatic(ctx context.Context, tx *sql.Tx, sc Scope) (bool, error) {
+	switch sc.Action {
+	case ActionForceRenew, ActionRenew, ActionDeliver, ActionRetireImport:
+		return true, nil
+	case ActionRetry:
+	default:
+		return false, nil
+	}
+	var kind string
+	if err := tx.QueryRowContext(ctx, `SELECT kind FROM jobs WHERE id=?`, sc.Job).Scan(&kind); err != nil {
+		return false, err
+	}
+	switch kind {
+	case "issue":
+		return slices.Contains([]string{ActionIssue, ActionForceRenew, ActionRenew}, sc.JobAction), nil
+	case "deploy":
+		return sc.JobAction == ActionDeliver || sc.JobAction == ActionImportOnly, nil
+	case "rollback":
+		return sc.JobAction == ActionRollback || sc.JobAction == ActionRollbackCompensating, nil
+	case "inspect_host", "preflight_binding", "windows_dns_cleanup", "monitor_probe", "discovery_scan", "discovery_ct_poll":
+		return sc.JobAction == "", nil
+	}
+	return false, nil
 }

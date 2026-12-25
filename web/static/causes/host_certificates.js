@@ -65,6 +65,8 @@
     elsewhereButton: (...args) => elsewhereButton(...args),
     choiceWords: (...args) => choiceWords(...args),
     many: (n) => many(n),
+    blockWords: (...args) => blockWords(...args),
+    quietComputers: (...args) => quietComputers(...args),
     list: (...args) => list(...args),
   };
   const HANDLED = 'Handled elsewhere…';
@@ -83,15 +85,42 @@
     return html`Only this certificate${c.name && html`: <strong class="break">${c.name}</strong>`} <small>SHA-256 ${shortFp(c.value)}</small>`;
   }
 
-  /** Everything that is quiet, on the page Renewal policy. */
-  function list({ choices }) {
+  const listed = (words) => new Intl.ListFormat('en-GB').format(words);
+  /** Why no warning comes about a service although somebody turned them on: the choices that keep it quiet. */
+  const blockWords = (choices) => listed([...new Set(choices.map((c) => c.covers === 'computer' ? 'all warnings are off for the whole computer' : c.covers === 'service' ? 'this service is handled elsewhere'
+    : c.covers === 'issuer' ? `certificates from ${c.name || c.value} are handled elsewhere` : 'this certificate is handled elsewhere'))]);
+  /** Computers that stay quiet although the warnings are on for all, each with the reason. */
+  const quietComputers = (quiet) => listed([...quiet.slice(0, 5).map((q) => `${q.host} (${blockWords(q.blockedBy)})`), ...(quiet.length > 5 ? [`${quiet.length - 5} more`] : [])]);
+
+  /** Everything that is quiet, on the page Renewal policy, and the services that are quiet until somebody wants warnings. */
+  function list({ choices: all, selfRenewing = [] }) {
+    const choices = all.filter((c) => !c.watched);
     const { html, table, fit, button, when, may } = V.ui;
     const change = (label, name, data) => may('manage') && !V.api.isSample() && button(html`${label}<span class="visually-hidden"> about ${name}</span>`, { action: 'host-certificate-watch', data, tone: 'link' });
     const now = (n) => n ? many(n) : html`<span class="muted">None</span>`;
+    const act = (label, name, action, data) => may('manage') && !V.api.isSample() && button(html`${label}<span class="visually-hidden">: ${name}</span>`, { action, data, tone: 'link' });
+    const selfById = new Map(selfRenewing.map((s) => [s.id, s]));
+    const watched = selfRenewing.flatMap(({ id, name, quietOn = [] }) => {
+      const some = all.filter((c) => c.watched && c.value === id), every = some.find((c) => !c.hostId);
+      const stop = (c) => act('Stop warning', name, 'service-unwatch', { id: c.hostId || '', host: c.host || '', service: id, name });
+      const here = (c) => quietOn.find((q) => q.hostId === c.hostId)?.blockedBy;
+      const line = (c, where) => [html`<span class="break">${name}</span>`, where, html`${here(c) ? `Warnings on, but none come: ${blockWords(here(c))}` : 'Warnings on'}
+        ${!c.hostId && quietOn.length > 0 && html`<div class="break">Not on ${quietComputers(quietOn)}</div>`}<small>${c.by}, ${when(c.at)}</small>`, stop(c)];
+      return [every ? line(every, 'All computers') : [html`<span class="break">${name}</span>`, 'All computers', html`<span class="muted">Warnings off</span>`, act('Turn on warnings…', name, 'service-watch', { service: id, name })],
+        ...some.filter((c) => c.hostId).map((c) => line(c, html`<a class="break" href="#hosts/${encodeURIComponent(c.hostId)}">${c.host || 'Computer'}</a>`))];
+    });
     return html`<p>These are certificates outside VERNIMP that services on your computers use or that a scan found. Certificates that VERNIMP manages always warn.</p>
-      ${choices.length ? table(['Certificates', 'Computers', fit('Covers now'), 'Chosen by', ''], choices.map((c) => [html`<div>${choiceWords(c)}</div>`,
-        c.hostId ? html`<a class="break" href="#hosts/${encodeURIComponent(c.hostId)}">${c.host || 'Computer'}</a>` : 'All computers', now(c.count), html`${c.by}<small>${when(c.at)}</small>`,
-        change('Warn again', c.name || c.host || 'this certificate', { id: c.hostId || '', covers: c.covers, value: c.value })]), 'Chosen by an administrator')
-        : html`<p class="muted">Nothing yet. A warning about a certificate outside VERNIMP has the button Handled elsewhere.</p>`}`;
+      ${choices.length ? table(['Certificates', 'Computers', fit('Covers now'), 'Chosen by', ''], choices.map((c) => {
+        const self = c.covers === 'service' ? selfById.get(c.value) : null;
+        const buttonCell = self
+          ? act('Warn again…', self.name, 'service-watch', { id: c.hostId || '', host: c.host || '', service: self.id, name: self.name })
+          : change('Warn again', c.name || c.host || 'this certificate', { id: c.hostId || '', covers: c.covers, value: c.value });
+        return [html`<div>${choiceWords(c)}</div>`,
+          c.hostId ? html`<a class="break" href="#hosts/${encodeURIComponent(c.hostId)}">${c.host || 'Computer'}</a>` : 'All computers', now(c.count), html`${c.by}<small>${when(c.at)}</small>`, buttonCell];
+      }), 'Chosen by an administrator')
+        : html`<p class="muted">Nothing yet. A warning about a certificate outside VERNIMP has the button Handled elsewhere.</p>`}
+      ${watched.length > 0 && html`<h3>Services that renew their certificate by themselves</h3>
+        <p>VERNIMP warns about these only where you turn that on.</p>
+        ${table(['Service', 'Computers', 'Warnings', ''], watched, 'Services that renew their certificate by themselves')}`}`;
   }
 })();

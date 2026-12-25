@@ -24,6 +24,8 @@ jobs:
     if: github.repository == 'Rismondo-NET/VERNIMP' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      commit: ${{ steps.demo.outputs.commit }}
     steps:
       - name: Require a published stable release
         env:
@@ -40,11 +42,12 @@ jobs:
         with:
           ref: refs/tags/${{ inputs.release_tag }}
           persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '24'
           package-manager-cache: false
-      - name: Test the fixture and build the demo from the tag
+      - name: Build the demo from the tag
+        id: demo
         env:
           VERNIMP_DEMO_TAG: ${{ inputs.release_tag }}
         run: |
@@ -54,16 +57,33 @@ jobs:
             exit 1
           fi
           export VERNIMP_DEMO_COMMIT="$(git rev-parse HEAD)"
-          node --test web/brand/_review/public-demo-contract.mjs
           node tools/public-demo.mjs build
+          echo "commit=$VERNIMP_DEMO_COMMIT" >> "$GITHUB_OUTPUT"
       - name: Upload the demo
         uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: dist/public-demo
 
+  # On Windows, because the contract opens the built files in Edge, as the console tests of CI do.
+  # It checks out the commit that was built, not the tag again.
+  contract:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.build.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: node --test web/brand/_review/public-demo.test.mjs
+
   deploy:
     if: inputs.publish
-    needs: build
+    needs: [build, contract]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

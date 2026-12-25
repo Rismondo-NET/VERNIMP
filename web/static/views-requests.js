@@ -26,7 +26,7 @@
       : 'Request a certificate for a service your team owns. An administrator or your team reviews it before anything is issued.');
     if (disabled) return empty('No requests yet', 'New requests can be submitted when an administrator resumes them.');
     if (admin) return empty('No requests yet', 'Requests from enrolled computers and from team members appear here for review. Create a team to let its members request certificates.',
-      linkButton('Open Teams', '#settings/teams'));
+      !api.isSample() && linkButton('Open Teams', '#settings/teams'));
     return empty('No requests yet', issuerMissing
       ? 'Your team has no certificate authority for this environment yet. Ask an administrator to assign one.'
       : 'To request a certificate, ask an administrator to add you to a team that owns the service.');
@@ -603,7 +603,13 @@
         .filter(t => t.consumers.length);
       return { ...list, ...options, host, destinations, issuerMissing: !!matching.length && !destinations.length };
     },
-    bind() {
+    bind(main, _data, params = {}) {
+      if (params.open) {
+        const trigger = main.ownerDocument.createElement('button');
+        trigger.dataset.id = params.open;
+        params.open = ''; // once, not at every refresh
+        V.actions.run('open-request', trigger);
+      }
       for (const id of ['#request-service', '#request-place']) {
         const el = $(id);
         if (el) el.onchange = () => { el.dataset.edited = 'true'; };
@@ -630,7 +636,7 @@
         ${host && !disabled && !issuerMissing && html`<p class="notice">${available ? 'Confirm the server and team before submitting. The link only filters your authorized choices.'
           : `Your account (${roleName}) doesn’t have team access to request certificates for ${host}. You can still send a request with the code that the agent on the computer shows.`}</p>`}
         ${review.length > 0 && panel('Review requests', rows(review, 'Review requests'), { count: review.length })}
-        ${quietTeam ? panel(manager ? 'Team requests' : 'My requests', html`<p class="muted">No team requests yet. ${!disabled && ui.may('manage') ? html`Create a team in <a href="#settings/teams">Settings → Teams</a> to let its members request certificates.` : ''}</p>`, { count: 0 })
+        ${quietTeam ? panel(manager ? 'Team requests' : 'My requests', html`<p class="muted">No team requests yet. ${!disabled && ui.may('manage') && !api.isSample() ? html`Create a team in <a href="#settings/teams">Settings → Teams</a> to let its members request certificates.` : ''}</p>`, { count: 0 })
           : html`<section class="panel">${rows(mine, 'My requests', { available, disabled, host, issuerMissing, admin: manager })}</section>`}`;
     },
   };
@@ -790,6 +796,8 @@
     async function sendDecision(body, reject = false) {
       const current = $('#confirm-form', root) || form;
       try {
+        // For production the server says which limits of the CA are shown here. The approval covers no others.
+        if (!reject && req.policyVersion) body = { ...body, policyVersion: req.policyVersion };
         return await api.call(reject ? 'rejectPortalRequest' : 'approvePortalRequest', { params, body });
       } catch (problem) {
         if (problem.status === 403 || problem.status === 409) {
@@ -798,6 +806,11 @@
           ]).catch(() => []);
           if (current.isConnected && request && (!request.canReview || (!reject && latest.disabled))) {
             refreshReview(latest, request);
+            return V.forms.CANCELLED;
+          }
+          if (current.isConnected && request && !reject && request.policyVersion !== req.policyVersion) {
+            refreshReview(latest, request);
+            $('#review-request-error', root).textContent = V.forms.explain(problem);
             return V.forms.CANCELLED;
           }
         }

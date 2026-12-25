@@ -14,7 +14,7 @@ func TestWhatAlwaysAsksAgain(t *testing.T) {
 	t.Parallel()
 	want := []string{
 		ActionCertificateDelete, ConfirmAgainExtend, ActionExpiredKeyErase, ActionExportKey,
-		"ldap.activate", "ldap.configure", "ldap.deactivate", "ldap.remove", "mcp.change_settings", "mcp.token_create", RetentionChange,
+		"ldap.activate", "ldap.configure", "ldap.deactivate", "ldap.remove", "mcp.change_settings", "mcp.token_create", "mcp.token_scopes", RetentionChange,
 		"sign_in.activate", "sign_in.configure", "sign_in.deactivate", "sign_in.prepare", "sign_out_others", "tenant.delete",
 		authn.ChangePassword, authn.ChangeRole, "user.create", "user.enable", authn.ResetPassword, authn.RetireAccount, authn.DeleteAccount,
 		ActionACMEActivate, ActionACMEEAB, ActionACMERenewGrant, ActionSCEPGrant, ActionCATemplateLogon, ActionTrustRoot, "access.configure", ServerSettingsAccess,
@@ -47,7 +47,7 @@ func TestEveryApprovedActionIsDecided(t *testing.T) {
 		ActionDeviceReplace: "one system, like adding it and approving its first delivery",
 		ActionDNSTest:       "one test", ActionConfirmWorker: "one host that a person has looked at", ActionEnableWorkerDelivery: "one host, and it can be turned off",
 		ActionAgentUpdate: "one host", ActionCAActivate: "one CA, and it can be paused", ActionADCSResubmit: "one request", ActionConfirmUploadNotApplied: "one delivery",
-		ActionTemplateAssign: "one template of a CA, without logon", ActionCARevoke: "typed name", ActionUntrustRoot: "takes trust away, and it can be given again", ActionACMERevoke: "typed name",
+		ActionTemplateAssign: "one template of a CA, without logon", ActionCARevoke: "typed name", ActionCARetire: "one CA, and its key, lists and certificates stay", ActionCAPolicyChange: "one CA within the limits of its certificate, and it can be changed back", ActionUntrustRoot: "takes trust away, and it can be given again", ActionACMERevoke: "typed name",
 	}
 	for _, action := range allActions {
 		if (covered[action] == "") == !RuleFor(action).Fresh {

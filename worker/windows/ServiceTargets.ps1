@@ -542,16 +542,18 @@ function Add-WorkerAdfsState($State, [string[]] $Nodes, [string[]] $Rows, [strin
         $communications = @(Get-WorkerAdfsCommunications)
         if ($communications.Count -ne 1 -or $communications[0] -cnotmatch '\A[0-9A-Fa-f]{40}\z') { throw 'operation_failed' }
     } catch { throw 'binding_adfs_farm_unreadable' }
+    # Without a TLS binding there is none, and nothing equals it.
+    $hash = if ($Hashes.Count) { $Hashes[0] } else { '' }
     # A service communications certificate of its own stays. In the middle of a change the record says
     # which of the two it was.
-    $own = if (@($Recorded).Count) { @($Recorded | Where-Object { $_ -clike 'comm-own=*' }).Count -gt 0 } else { $communications[0] -ine $Hashes[0] }
+    $own = if (@($Recorded).Count) { @($Recorded | Where-Object { $_ -clike 'comm-own=*' }).Count -gt 0 } else { $communications[0] -ine $hash }
     $State.Communications = if ($own) { '' } else { $communications[0].ToLowerInvariant() }
     $State.Facts = @(('comm' + $(if ($own) { '-own' }) + '=' + $communications[0])) + @($farm | ForEach-Object { 'node|' + $_ + '=member' })
     $differ = @()
     foreach ($answer in $answers) {
         if ($answer.Rows.Count -gt $script:WorkerFederationRows) { throw 'binding_service_too_many' }
         $State.Facts += @($answer.Rows | ForEach-Object { 'tls|' + $answer.Node + '|' + $_ })
-        if ($answer.Rows.Count -eq 0 -or @($answer.Rows | Where-Object { (Split-WorkerServiceFact $_)[1] -ine $Hashes[0] }).Count) { $differ += $answer.Node }
+        if ($answer.Rows.Count -eq 0 -or @($answer.Rows | Where-Object { (Split-WorkerServiceFact $_)[1] -ine $hash }).Count) { $differ += $answer.Node }
     }
     if (!$State['Problem'] -and $differ.Count) { $State.Problem = 'binding_adfs_node_differs:' + ($differ -join '+') }
     if ($Rows.Count) {
@@ -831,6 +833,576 @@ function Complete-WorkerNpsChange($Journal, $Intent, $Clock, [bool] $Wrote) {
     }
     Add-WorkerServiceEvent $Journal @{ phase = 'service_closed'; id = $Intent.id; binding = $binding; outcome = $(if ($now.Digest -ceq $to.configuration) { 'applied' } else { 'unapplied' }) }
     return [string]$reason
+}
+
+# Exchange Server 2019 and Subscription Edition: the certificate of the mail services of this server.
+#
+# An administrator selects a certificate only at some connectors, by its issuer and subject (TlsCertificateName). For
+# everything else Exchange looks through the certificate store of the computer. So one service cannot be changed alone,
+# and the place of a delivery is the whole server: every service that uses the old certificate gets the new one, and every
+# other one keeps what it has. Get-WorkerExchangeChoice says what Exchange takes, Get-WorkerExchangePlan whether that is
+# possible, and nothing is written before the plan allows it. The steps are in Move-WorkerExchange.
+#
+# The agent changes three things: the new certificate comes in sight, NETWORK SERVICE may read its key, and the old one goes
+# out of sight. It never writes to a connector, to IMAP or to POP. So a connector that names the old certificate can only
+# get one with the same issuer and subject.
+#
+# The access to the key stays, also after a delivery that was taken back: that certificate is out of sight then, and its key
+# goes when VERNIMP removes it. So nobody has to know who gave it.
+#
+# The record of a change is the only one of what each service had. Test-WorkerExchangeHolds says whether one of its two
+# states is in place, for the way forward and back, after an interruption, and for one that is in use already. Only its
+# "yes" ends a change. While something cannot be read the agent writes nothing, and the change stays open.
+#
+# A certificate is put out of sight with the mark "archived" of Windows. Exchange does not find it then. HTTP.sys and
+# everything that has its thumbprint goes on using it, and it can come back.
+#
+# The commands come from the snap-in of Exchange on this server. Microsoft does not support that way in, but the
+# remote shell refuses SYSTEM on the server itself. The snap-in runs in a process of its own, because it loads files
+# of Exchange that would otherwise stay in use in the agent during an Exchange update. It lives for one operation.
+$script:WorkerExchangeWait = 30  # seconds for the snap-in and an answer
+$script:WorkerExchangeSize = 4MB # characters of an answer
+$script:WorkerExchangeShell = $null
+$script:WorkerExchangeMost = 60  # ports of connectors and send connectors, as many as the server can show before a delivery (maxPlannedServices).
+function Start-WorkerExchangeHost([int] $Parent, [string] $Load = 'Add-PSSnapin', [string] $From = 'Microsoft.Exchange.Management.PowerShell.SnapIn') {
+    # The other process. It only reads: it answers each line with what Exchange has set now, and ends with its input. The
+    # answer is Base64, because the names of connectors and in certificates can hold any character.
+    $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
+    # A command of Exchange can hang. This process ends with the agent all the same.
+    $null = [PowerShell]::Create().AddScript('param($Agent) $Agent.WaitForExit(); [Diagnostics.Process]::GetCurrentProcess().Kill()').AddArgument([Diagnostics.Process]::GetProcessById($Parent)).BeginInvoke()
+    $server = [Environment]::MachineName
+    $run = { param([string] $Name, [hashtable] $Parameters) try { & $Name @Parameters -ErrorAction Stop -WarningAction SilentlyContinue } catch { throw ('shell:' + $Name) } }
+    $answer = { param([string] $State, $Value) [Console]::Out.WriteLine('VERNIMP ' + $State + ' ' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject @{ value = $Value } -Compress -Depth 6)))); [Console]::Out.Flush() }
+    $connector = {
+        param($Row)
+        @{ id = ([Guid][string]$Row.Guid).ToString(); label = [string]$Row.Name; name = [string]$Row.TlsCertificateName; host = [string]$Row.Fqdn
+            tls = [string]$Row.AuthMechanism -match '\bTls\b'; front = [string]$Row.TransportRole -match 'Frontend'; bindings = @($Row.Bindings | ForEach-Object { [string]$_ })
+            # A range that is written with a mask names its two ends as well.
+            ranges = @($Row.RemoteIPRanges | ForEach-Object { if ([string]$_ -match '\A[^-/(]+(?:-[^-/(]+)?\z') { [string]$_ } else { [string]$_.LowerBound + '-' + [string]$_.UpperBound } }) }
+    }
+    $mail = { param($Rows) @{ host = [string]$Rows[0].X509CertificateName; bindings = @($Rows[0].SSLBindings | ForEach-Object { [string]$_ }) } }
+    try { & $run $Load @{ Name = $From } | Out-Null } catch { & $answer 'error' 'shell:Add-PSSnapin'; [Environment]::Exit(0) }
+    & $answer 'ok' ''
+    while ($null -ne [Console]::In.ReadLine()) {
+        try {
+            & $answer 'ok' @{ internal = [string]@(& $run 'Get-TransportService' @{ Identity = $server })[0].InternalTransportCertificateThumbprint
+                imap = & $mail @(& $run 'Get-ImapSettings' @{ Server = $server })
+                pop = & $mail @(& $run 'Get-PopSettings' @{ Server = $server })
+                receive = @(& $run 'Get-ReceiveConnector' @{ Server = $server } | Where-Object { $_.Enabled } | ForEach-Object { & $connector $_ })
+                send = @(& $run 'Get-SendConnector' @{} | Where-Object { [string]$_.TlsCertificateName -and @($_.SourceTransportServers | ForEach-Object { [string]$_.Name }) -contains $server } |
+                    ForEach-Object { @{ id = ([Guid][string]$_.Guid).ToString(); label = [string]$_.Name; name = [string]$_.TlsCertificateName; host = [string]$_.Fqdn } }) }
+        } catch { & $answer 'error' $(if ($_.TargetObject -is [string]) { $_.TargetObject } else { 'shell:read' }) }
+    }
+    # The watch above would keep the process open.
+    [Environment]::Exit(0)
+}
+function Test-WorkerExchange {
+    # A mailbox server of 2019 or Subscription Edition (15.2). An Edge server has no such service.
+    $key = 'SOFTWARE\Microsoft\ExchangeServer\v15\Setup'
+    return ($null -ne (Get-WorkerLocalService 'MSExchangeFrontEndTransport') -and (Get-WorkerRegistryValue $key 'MsiProductMajor') -eq 15 -and (Get-WorkerRegistryValue $key 'MsiProductMinor') -eq 2)
+}
+function Open-WorkerExchange {
+    $start = [Diagnostics.ProcessStartInfo]::new([IO.Path]::Combine([Environment]::SystemDirectory, 'WindowsPowerShell\v1.0\powershell.exe'),
+        ('-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ". ''' + [IO.Path]::Combine($PSScriptRoot, 'ServiceTargets.ps1').Replace("'", "''") + '''; Start-WorkerExchangeHost ' + $PID + '"'))
+    $start.UseShellExecute = $false; $start.CreateNoWindow = $true
+    $start.RedirectStandardInput = $true; $start.RedirectStandardOutput = $true
+    return [Diagnostics.Process]::Start($start)
+}
+function Close-WorkerExchange([int] $Wait = 2000) {
+    # After an answer it ends by itself with its input. One that did not answer gets no more time.
+    $shell = $script:WorkerExchangeShell; $script:WorkerExchangeShell = $null
+    if ($null -eq $shell) { return }
+    try { $shell.StandardInput.Close() } catch { }
+    try { if (!$shell.WaitForExit($Wait)) { $shell.Kill(); [void]$shell.WaitForExit(5000) } } catch { }
+    $shell.Dispose()
+}
+function Read-WorkerExchangeAnswer($Shell) {
+    # One line, after others that do not count. All of it together has one limit of time and one of size.
+    $watch = [Diagnostics.Stopwatch]::StartNew(); $text = [Text.StringBuilder]::new(); $part = [char[]]::new(65536)
+    do {
+        $read = $Shell.StandardOutput.ReadAsync($part, 0, $part.Length); $left = 1000 * $script:WorkerExchangeWait - $watch.ElapsedMilliseconds
+        if ($left -le 0 -or !$read.Wait([int]$left) -or !$read.Result -or $text.Length + $read.Result -gt $script:WorkerExchangeSize) { throw 'binding_exchange_shell' }
+        [void]$text.Append($part, 0, $read.Result)
+    } until ([Array]::IndexOf($part, [char]10, 0, $read.Result) -ge 0 -and $text.ToString() -cmatch '(?m)^VERNIMP (ok|error) ([A-Za-z0-9+/=]+)\r?$')
+    $state = $Matches[1]
+    $value = (ConvertFrom-Json -InputObject ($script:WorkerUtf8.GetString([Convert]::FromBase64String($Matches[2])))).value
+    if ($state -ceq 'ok') { return $value }
+    throw $(if ($value -cmatch '\Ashell:([A-Za-z-]{1,64})\z') { 'binding_exchange_shell:' + $Matches[1] } else { 'binding_exchange_shell' })
+}
+function Read-WorkerExchange {
+    # What Exchange has set now.
+    $answered = $false
+    try {
+        if ($null -eq $script:WorkerExchangeShell) {
+            if (!(Test-WorkerExchange)) { throw 'binding_exchange_missing' }
+            $script:WorkerExchangeShell = Open-WorkerExchange
+            $null = Read-WorkerExchangeAnswer $script:WorkerExchangeShell
+        }
+        $script:WorkerExchangeShell.StandardInput.WriteLine('read')
+        $script:WorkerExchangeShell.StandardInput.Flush()
+        $value = Read-WorkerExchangeAnswer $script:WorkerExchangeShell
+        $answered = $true
+        return $value
+    } catch {
+        $code = [string]$_.TargetObject
+        $answered = $code -clike 'binding_exchange_shell:*' -and $code -cne 'binding_exchange_shell:Add-PSSnapin'
+        throw $(if ($code -clike 'binding_*') { $code } else { 'binding_exchange_shell' })
+    } finally { if (!$answered) { Close-WorkerExchange 0 } }
+}
+function Get-WorkerExchangeListener([string] $Binding) {
+    # Where the agent reaches this binding of Exchange. All addresses: the one of this computer itself.
+    if ($Binding -cnotmatch '\A\[?([0-9A-Fa-f:.%]+?)\]?:([0-9]{1,5})\z') { throw 'operation_failed' }
+    $address = [Net.IPAddress]::Parse($Matches[1]); $all = $address.Equals([Net.IPAddress]::Any) -or $address.Equals([Net.IPAddress]::IPv6Any)
+    if ($all) { $address = if ($address.AddressFamily -eq 'InterNetwork') { [Net.IPAddress]::Loopback } else { [Net.IPAddress]::IPv6Loopback } }
+    return @{ Address = $address; Port = [int]$Matches[2]; All = $all }
+}
+function Test-WorkerRange([string] $Range, [Net.IPAddress] $Address) {
+    # One that cannot be read may hold the address.
+    try { $low, $high = $Range.Split('-') | ForEach-Object { [Net.IPAddress]::Parse($_) } } catch { return $true }
+    if (!$high) { $high = $low }
+    if ($low.AddressFamily -ne $Address.AddressFamily) { return $false }
+    $low, $own, $high = foreach ($ip in $low, $Address, $high) { $bytes = $ip.GetAddressBytes(); [Array]::Reverse($bytes); [bigint]::new([byte[]]($bytes + [byte]0)) }
+    return ($own -ge $low -and $own -le $high)
+}
+function Get-WorkerExchangeConnectors($Rows, [scriptblock] $Check) {
+    # One row for each receive connector and each of its ports, with every address of that port.
+    foreach ($row in $Rows) {
+        $at = [ordered]@{}
+        foreach ($binding in $row.bindings) {
+            & $Check
+            $one = Get-WorkerExchangeListener $binding; $number = [string]$one.Port
+            if (!$at.Contains($number)) { $at[$number] = [Collections.Generic.List[object]]::new() }
+            $at[$number].Add($one)
+        }
+        foreach ($number in @($at.Keys)) { [pscustomobject]@{ User = $row; At = $at[$number]; Port = [int]$number } }
+    }
+}
+function Find-WorkerExchangeListener($Connectors, $Row, [scriptblock] $Check) {
+    # Where only this connector can answer the agent, or nothing. Which one of several takes a call depends on the
+    # address of the caller (Microsoft: Receive connectors in Exchange Server). The agent calls from the address that it
+    # connects to. A connector on all addresses is a candidate at each of them.
+    foreach ($at in $Row.At) {
+        $able = @(foreach ($other in $Connectors) {
+            & $Check
+            if (!@($other.At | Where-Object { $_.Port -eq $at.Port -and ($_.All -or $_.Address.Equals($at.Address)) }).Count) { continue }
+            foreach ($range in $other.User.ranges) { & $Check; if (Test-WorkerRange $range $at.Address) { $other; break } }
+        })
+        if ($able.Count -eq 1 -and $able[0].User.id -ceq $Row.User.id) { return @{ Address = $at.Address; Port = $at.Port; Smtp = $true } }
+    }
+}
+function Read-WorkerMailPort($At) {
+    # The certificate that this port presents now, or nothing if it does not name STARTTLS. No answer throws.
+    $raw = [Vernimp.Windows.DirectoryCertificate]::ReadMailLeaf($At.Address, $At.Port, $At['Smtp'] -eq $true)
+    if ($null -ne $raw) { return [Security.Cryptography.X509Certificates.X509Certificate2]::new($raw) }
+}
+
+function Get-WorkerExchangeName($Certificate) { return '<I>' + $Certificate.Issuer + '<S>' + $Certificate.Subject }
+function Get-WorkerExchangeLabel([string] $Text) { return (($Text -creplace '[^A-Za-z0-9 _.,()*-]', '_') -creplace '\A(.{200}).+\z', '$1') }
+function Get-WorkerExchangeTrust($Certificate) {
+    # '' if this computer trusts the certificate, else the name of the authority that is missing. The dates do not count.
+    $chain = [Security.Cryptography.X509Certificates.X509Chain]::new($true)
+    try {
+        $chain.ChainPolicy.RevocationMode = 'NoCheck'
+        $chain.ChainPolicy.VerificationFlags = 'IgnoreNotTimeValid'
+        $chain.ChainPolicy.UrlRetrievalTimeout = [TimeSpan]::FromSeconds(5)
+        if ($chain.Build($Certificate)) { return '' }
+        $last = $chain.ChainElements[$chain.ChainElements.Count - 1].Certificate
+        # An incomplete chain ends below the missing one, a complete one with a root that is not trusted.
+        return ($last.GetNameInfo('SimpleName', $last.Issuer -cne $last.Subject) + ' ').Trim() + $(if (!$last.Issuer) { 'unknown' })
+    } finally { $chain.Dispose() }
+}
+function Test-WorkerNetworkServiceRead($Certificate) {
+    # NETWORK SERVICE runs the transport service. It also has the rights of these groups. $null: the file cannot be read.
+    try { $rules = @((Get-Acl -LiteralPath (Get-WorkerKeyFile $Certificate) -ErrorAction Stop).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) } catch { return $null }
+    $rules = @($rules | Where-Object { $_.IdentityReference.Value -cin @('S-1-5-20','S-1-1-0','S-1-5-6','S-1-5-11','S-1-5-32-545') -and ($_.FileSystemRights -band 1) })
+    return ($rules.Count -gt 0 -and !@($rules | Where-Object { $_.AccessControlType -eq 'Deny' }).Count)
+}
+function Get-WorkerExchangeLeaves($Users, [string[]] $Pair, $Clock, [hashtable] $Trust, [scriptblock] $Check = { }) {
+    # The certificates that a service of this server could take, and the two of a delivery ($Pair) in any case. One that is
+    # out of sight and not of the delivery does not count.
+    # key: without one nobody can take it. The two of a delivery count all the same, because it can get its key again.
+    try { $certificates = Get-WorkerCertificates } catch { throw 'binding_exchange_unreadable:certificate store' }
+    try {
+        $all = @(foreach ($cert in $certificates) {
+            $fingerprint = Get-WorkerSha256 $cert.RawData; $own = $fingerprint -cin $Pair
+            if (!$own -and ($cert.Archived -or !$cert.HasPrivateKey)) { continue }
+            @{ id = $cert.Thumbprint.ToUpperInvariant(); fingerprint = $fingerprint; own = $own; key = $cert.HasPrivateKey; seen = !$cert.Archived; name = Get-WorkerExchangeName $cert; cert = $cert
+                names = @(@(Get-WorkerSanDnsNames $cert) + $cert.GetNameInfo('SimpleName', $false) | Where-Object { $_ }) }
+        })
+        $wanted = @(@($Users | ForEach-Object { $_.name }) + @($all | Where-Object { $_.own } | ForEach-Object { $_.name }) | Where-Object { $_ })
+        $hosts = @($Users | ForEach-Object { $_.host; if ($_.kind -ceq 'mail') { $_.host -creplace '\A[^.]+', '*' } })
+        foreach ($leaf in $all) {
+            if (!$leaf.own -and $leaf.name -inotin $wanted -and !@($leaf.names | Where-Object { $_ -iin $hosts }).Count) { continue }
+            $cert = $leaf.cert; $leaf.Remove('cert')
+            $leaf.since = $cert.NotBefore.ToUniversalTime().Ticks
+            $leaf.ended = $null -ne $Clock -and ((& $Clock.Utc) -ge $cert.NotAfter.ToUniversalTime() -or (& $Clock.Utc) -lt $cert.NotBefore.ToUniversalTime())
+            $leaf.self = $cert.Issuer -ceq $cert.Subject
+            & $Check
+            if (!$Trust.ContainsKey($leaf.id)) { $Trust[$leaf.id] = Get-WorkerExchangeTrust $cert }
+            $leaf.trusted = $Trust[$leaf.id] -ceq ''
+            $leaf.reads = if ($leaf.key) { Test-WorkerNetworkServiceRead $cert } else { $false }
+            $leaf
+        }
+    } finally { foreach ($cert in $certificates) { $cert.Dispose() } }
+}
+function Get-WorkerExchangeUsers($Seen) {
+    # Every service of this server that presents a certificate, by the settings of Exchange alone.
+    #   kind     front: a receive connector of clients. hub: one between servers (as 2525 and 465). mail: IMAP and POP. send
+    #   host     the name that Exchange looks for if no certificate is named. name: the TlsCertificateName
+    #   title    what people call it. label: that with its port, in the characters that a reason can have
+    #   stopped  IMAP or POP that does not run. Its settings count, but it presents nothing and takes a certificate only
+    #            when it starts. late: it does not run or is about to start, so no answer says nothing about a certificate
+    $own = Get-WorkerLocalFqdn
+    $users = @(foreach ($row in $Seen.receive) {
+        if (!$row.tls) { continue }
+        $numbers = @($row.bindings | ForEach-Object { $_.Split(':')[-1] } | Select-Object -Unique)
+        @{ id = $row.id; kind = $(if ($row.front) { 'front' } else { 'hub' }); host = $(if ($row.host) { $row.host } else { $own }); name = $row.name; title = $row.label; numbers = $numbers
+            label = Get-WorkerExchangeLabel ($row.label + ' (port ' + ($numbers -join ', ') + ')'); ports = @() }
+    })
+    foreach ($row in $Seen.send) {
+        $users += @{ id = $row.id; kind = 'send'; host = ''; name = $row.name; title = $row.label; numbers = @(); label = Get-WorkerExchangeLabel ('send connector ' + $row.label); ports = @() }
+    }
+    # What a person cannot see before the delivery is not changed either. So this limit is the same for both.
+    $count = 0; foreach ($user in $users) { $count += [Math]::Max(1, $user.numbers.Count) }
+    if ($count -gt $script:WorkerExchangeMost) { throw 'binding_service_too_many' }
+    foreach ($mail in @(@('IMAP','MSExchangeIMAP4',$Seen.imap), @('POP','MSExchangePOP3',$Seen.pop))) {
+        $service = Get-WorkerLocalService $mail[1]
+        if ($null -eq $service) { continue }
+        $users += @{ id = $mail[0]; kind = 'mail'; host = $(if ($mail[2].host) { $mail[2].host } else { $own }); name = ''; title = $mail[0]; numbers = @(); label = $mail[0]; stopped = $service.Status -eq 'Stopped'; late = $service.Status -ne 'Running'; ports = @() }
+    }
+    return $users
+}
+function Read-WorkerExchangeState([string[]] $Pair, $Clock, [hashtable] $Trust = @{}, [switch] $Ports, [scriptblock] $TimeLeft) {
+    # The services of this server and the certificates that they can choose from. With -Ports each service has its ports,
+    # and at: where only this service answers the agent, if there is such an address.
+    $seen = Read-WorkerExchange; $users = @(Get-WorkerExchangeUsers $seen)
+    if ($Ports) {
+        $check = { Assert-WorkerServiceTime $TimeLeft 20 }
+        $connectors = @(Get-WorkerExchangeConnectors $seen.receive $check)
+        foreach ($user in $users) {
+            $user.ports = @(if ($user.kind -cne 'mail') { foreach ($one in $connectors) { if ($one.User.id -ceq $user.id) { @{ id = $user.id + '/' + $one.Port; label = Get-WorkerExchangeLabel ($user.title + ' (port ' + $one.Port + ')'); at = Find-WorkerExchangeListener $connectors $one $check } } } }
+                else { foreach ($at in @($(if ($user.id -ceq 'IMAP') { $seen.imap } else { $seen.pop }).bindings | ForEach-Object { Get-WorkerExchangeListener $_ } | Group-Object { $_.Port })) { @{ id = $user.id + '/' + $at.Name; label = $user.id; at = $at.Group[0] } } })
+        }
+    }
+    # Internal: a whole thumbprint, or '' for not known.
+    return @{ Users = $users; Internal = $(if ([string]$seen.internal -match '\A[0-9A-F]{40}\z') { $seen.internal.ToUpperInvariant() } else { '' }); Leaves = @(Get-WorkerExchangeLeaves $users $Pair $Clock $Trust) }
+}
+function Get-WorkerExchangeChoice($User, [string] $Name, $Leaves, [bool] $Ended) {
+    # The certificate that Exchange takes for this service out of $Leaves, as measured on Subscription Edition (15.2):
+    # with a TlsCertificateName the highest thumbprint of that issuer and subject. Without one those that have the exact
+    # name of the service, for IMAP and POP also a wildcard. One of an authority comes before a self-signed one, then
+    # the latest start date. It has to be trusted, and between servers NETWORK SERVICE has to be able to read the key.
+    # '' is none. Two with the same start date are 'A=B', because nobody knows which one it is. Nobody knows either if
+    # Exchange takes one that has ended, so $Ended says which of the two answers is asked for.
+    $wildcard = if ($User.kind -ceq 'mail') { $User.host -creplace '\A[^.]+', '*' } else { $User.host }
+    $fits = @(foreach ($leaf in $Leaves) {
+        if (!$leaf.key -or !$leaf.trusted -or ($leaf.ended -and !$Ended) -or ($User.kind -ceq 'hub' -and !$leaf.reads)) { continue }
+        if ($Name) { if ($leaf.name -ieq $Name) { $leaf } } elseif ($User.host -iin $leaf.names -or $wildcard -iin $leaf.names) { $leaf }
+    })
+    if (!$fits.Count) { return '' }
+    if ($Name) { return [string]($fits | ForEach-Object { $_.id } | Sort-Object | Select-Object -Last 1) }
+    $issued = @($fits | Where-Object { !$_.self }); if ($issued.Count) { $fits = $issued }
+    $latest = ($fits | ForEach-Object { $_.since } | Sort-Object)[-1]
+    return (@($fits | Where-Object { $_.since -eq $latest } | ForEach-Object { $_.id } | Sort-Object) -join '=')
+}
+function Test-WorkerExchangeMoves($User, [string] $One) {
+    # Whether this service may take the new certificate although it does not use the old one: it has none now, or it is a
+    # connector between servers, which takes every one with its name. The review of the server lists them by this answer.
+    return ($One -ceq '' -or $User.kind -ceq 'hub')
+}
+function Get-WorkerExchangeReport($Seen, $Clock, [scriptblock] $Check) {
+    # For the server: which certificate the settings of each service mean now. No port was asked for this. Not a list that is
+    # incomplete: a person decides by it what a delivery may change.
+    $users = @(Get-WorkerExchangeUsers $Seen | Where-Object { !$_['stopped'] })
+    $leaves = @(Get-WorkerExchangeLeaves $users @() $Clock @{} $Check)
+    foreach ($user in $users) {
+        $one = @(foreach ($ended in $true, $false) { Get-WorkerExchangeChoice $user $user.name $leaves $ended })
+        $ids = @($one | ForEach-Object { $_.Split('=') } | Where-Object { $_ })
+        $row = [ordered]@{ id = $user.id; kind = $user.kind; name = $(if (Test-WorkerPolicyName $user.title) { $user.title } else { Get-WorkerExchangeLabel $user.title }); ports = @($user.numbers | ForEach-Object { [int]$_ })
+            named = [bool]$user.name; moves = [bool]@($one | Where-Object { Test-WorkerExchangeMoves $user $_ }).Count; certificates = @($leaves | Where-Object { $_.id -cin $ids } | ForEach-Object { $_.fingerprint }) }
+        $row
+    }
+}
+function Get-WorkerExchangeNamed($State, $Old, [string] $Name, [string[]] $Else = @()) {
+    # A connector that names $Old by issuer and subject cannot get a certificate with another $Name, because the agent does
+    # not write to it. The refusal with every such connector, or ''. $Else: services that get back another certificate.
+    if ($Old.name -ieq $Name) { return '' }
+    $seen = @($State.Leaves | Where-Object { $_.seen })
+    $labels = @(foreach ($user in $State.Users) { if ($user.name -and $user.id -cnotin $Else -and $Old.id -cin @(foreach ($ended in $true, $false) { Get-WorkerExchangeChoice $user $user.name $seen $ended })) { $user.label } })
+    if (!$labels.Count) { return '' }
+    # The reason has room for 256 characters. It says how many are missing.
+    $text = $labels -join ', '; for ($n = 1; $text.Length -gt 256; $n++) { $text = ($labels[0..($labels.Count - 1 - $n)] -join ', ') + " and $n more" }
+    return 'binding_exchange_named:' + $text
+}
+function Assert-WorkerExchangeImport([string] $Replaces, $Certificate, $Clock) {
+    # Before the import writes anything: what the plan would refuse because of the name of the new certificate.
+    $state = Read-WorkerExchangeState @($Replaces) $Clock
+    if (!$state.Internal) { throw 'binding_exchange_internal' }
+    foreach ($old in @($state.Leaves | Where-Object { $_.fingerprint -ceq $Replaces })) { $refuse = Get-WorkerExchangeNamed $state $old (Get-WorkerExchangeName $Certificate); if ($refuse) { throw $refuse } }
+}
+function Get-WorkerExchangePlan($State, $Old, $New, $Before = $null, [bool] $Grant = $false) {
+    # Whether $New can take the place of $Old. Each service that uses $Old has to get $New, and each other one keeps what
+    # it has. Two may take $New as well: one that has no certificate now, and a connector between servers.
+    # $Before, only to go back: what each service had before the delivery that is taken back. $Grant: NETWORK SERVICE has
+    # access to the key of $New after this change. Whether it has it now is what the leaf says.
+    # Refuse: why not. Now, End: what each service can present before and after. The internal certificate of the transport
+    # service always stays in sight, so nothing is possible while nobody knows which one it is. A service that does not run
+    # does not count: it takes a certificate when it starts.
+    $plan = @{ Refuse = $(if ($State.Internal) { '' } else { 'binding_exchange_internal' }); Now = @{}; End = @{} }
+    if ($plan.Refuse) { return $plan }
+    $refuse = { param([string] $Why, $User) $plan.Refuse = 'binding_exchange_' + $Why + ':' + $User.label; $plan }
+    $seen = @($State.Leaves | Where-Object { $_.seen })
+    $after = @(foreach ($leaf in $State.Leaves) {
+        if ($leaf.id -ceq $New.id) { $leaf = $leaf.Clone(); if ($Grant) { $leaf.reads = $true }; $leaf }
+        elseif ($leaf.seen -and ($leaf.id -cne $Old.id -or $Old.id -ceq $State.Internal)) { $leaf }
+    })
+    $had = @{}; $users = @($State.Users | Where-Object { !$_['stopped'] })
+    foreach ($user in $users) { $had[$user.id] = if ($null -ne $Before -and $Before.ContainsKey($user.id) -and $Before[$user.id] -cne $Old.id) { $Before[$user.id] } else { $New.id } }
+    $plan.Refuse = Get-WorkerExchangeNamed $State $Old $New.name @($had.Keys | Where-Object { $had[$_] -cne $New.id })
+    if ($plan.Refuse) { return $plan }
+    foreach ($user in $users) { $plan.Now[$user.id] = @(); $plan.End[$user.id] = @() }
+    # Both answers about one that has ended have to allow it.
+    foreach ($ended in $true, $false) {
+        foreach ($user in $users) {
+            $one = Get-WorkerExchangeChoice $user $user.name $seen $ended; $plan.Now[$user.id] += $one.Split('=')
+            $end = Get-WorkerExchangeChoice $user $user.name $after $ended; $plan.End[$user.id] += $end.Split('=')
+            # Both of them are in sight and began on the same day: it has one of the two.
+            if ($one.Contains('=') -and !@($one.Split('=') | Where-Object { $_ -cnotin @($Old.id, $New.id) }).Count) { $one = $Old.id }
+            if ($one.Contains('=') -and $Old.id -cin $one.Split('=')) { return (& $refuse 'unclear' $user) }
+            if ($null -ne $Before -and $one -ceq $Old.id) {
+                if ($end -cne $had[$user.id]) { return (& $refuse 'loses' $user) }
+                continue
+            }
+            if ($end -ceq $(if ($one -ceq $Old.id) { $New.id } else { $one })) { continue }
+            if ($null -eq $Before -and $end -ceq $New.id -and (Test-WorkerExchangeMoves $user $one)) { continue }
+            return (& $refuse $(if ($end -ceq $New.id) { 'moves' } elseif ($one -ceq $Old.id) { 'loses' } else { 'unclear' }) $user)
+        }
+    }
+    return $plan
+}
+function Get-WorkerExchangePlace([string] $What, $User) { return ($What + ' of ' + $User.label + ' [' + $User.id + ']') }
+function Read-WorkerExchangePorts($State, [hashtable] $Want, [int] $Seconds, $Clock, [scriptblock] $TimeLeft, [string[]] $Never = @()) {
+    # Asks each port of $Want for its certificate. $Want: the thumbprints that it may show, '' for none. $null: every one but
+    # $Never. Exchange follows within some seconds, so each port that shows another one is asked again, until the time is
+    # over. That counts before every question, because one can take some seconds.
+    # Shown: what they presented. One that did not answer is not there. Left: the ports that still do not show it.
+    $shown = @{}
+    $left = @(foreach ($user in $State.Users) { foreach ($port in $user.ports) { if ($Want.ContainsKey($port.id)) { $port } } })
+    $end = (& $Clock.Elapsed) + $Seconds + $left.Count
+    while ($left.Count) {
+        $left = @(foreach ($port in $left) {
+            if ((& $Clock.Elapsed) -lt $end) {
+                Assert-WorkerServiceTime $TimeLeft 20
+                $shown.Remove($port.id)
+                try { $cert = Read-WorkerMailPort $port.at; try { $shown[$port.id] = $(if ($null -ne $cert) { $cert.Thumbprint.ToUpperInvariant() } else { '' }) } finally { if ($null -ne $cert) { $cert.Dispose() } } } catch { }
+            }
+            if (!$shown.ContainsKey($port.id) -or $(if ($null -eq $Want[$port.id]) { $shown[$port.id] -cin $Never } else { $shown[$port.id] -cnotin $Want[$port.id] })) { $port }
+        })
+        if (!$left.Count -or (& $Clock.Elapsed) -ge $end) { break }
+        & $Clock.Wait 1
+    }
+    return @{ Shown = $shown; Left = $left }
+}
+function Read-WorkerExchangeChange($Intent, $Clock, [hashtable] $Trust, [switch] $Ports) {
+    # The state of the server for an open change. Throws what cannot be read, and then the agent writes nothing.
+    try { $state = Read-WorkerExchangeState @($Intent.previous, $Intent.written) $Clock $Trust -Ports:$Ports }
+    catch { throw $(if ([string]$_.TargetObject -clike 'binding_exchange_unreadable:*') { $_.TargetObject } else { 'binding_exchange_unreadable:settings of Exchange' }) }
+    if (!$state.Internal) { throw 'binding_exchange_unreadable:certificate between the servers' }
+    $needed = @(@($Intent.from) + @($Intent.to) | Where-Object { $_ -cmatch '\Acertificate [0-9A-F]{40} read by NETWORK SERVICE=yes\z' } | ForEach-Object { $_.Substring(12, 40) })
+    if (@($state.Leaves | Where-Object { $_.id -cin $needed -and $null -eq $_.reads }).Count) { throw 'binding_exchange_unreadable:access to the key' }
+    return $state
+}
+function Test-WorkerExchangeHolds($Intent, [string[]] $Facts, $Clock, [hashtable] $Trust, [int] $Seconds = 15) {
+    # The one question about a change: is this state of its record ($Facts) in place now? Everything is read again.
+    # Is: yes, no or unknown. What: what cannot be read. Port: the service that shows a wrong certificate (no), or that runs
+    # and does not answer (unknown).
+    #   in sight          yes: it is there with its key. no: it is out of sight, or gone, or it stays because the transport
+    #                     service uses it between the servers. any: it had no key before, so nobody used it
+    #   read by NETWORK SERVICE   yes: it really can read the key. any: this state does not need it
+    #   port of           the certificate that the port shows. One that only the rule says is not asked
+    # A port that the record does not have, for example because its service did not run then, may show every certificate but
+    # the one that has to be out of sight.
+    try { $state = Read-WorkerExchangeChange $Intent $Clock $Trust -Ports } catch { return @{ Is = 'unknown'; What = ([string]$_.TargetObject).Split(':')[-1]; Port = '' } }
+    $no = $false; $never = @(); $want = @{}; $late = @()
+    foreach ($user in $state.Users) { if ($user['late']) { $late += @($user.ports | ForEach-Object { $_.id }) }; if (!$user['stopped']) { foreach ($port in $user.ports) { if ($null -ne $port.at) { $want[$port.id] = $null } } } }
+    foreach ($fact in $Facts) {
+        $place, $value = Split-WorkerServiceFact $fact
+        if ($place -cmatch '\Acertificate ([0-9A-F]{40}) (in sight|read by NETWORK SERVICE)\z') {
+            $leaf = $state.Leaves | Where-Object { $_.id -ceq $Matches[1] }
+            if ($value -ceq 'any') { continue }
+            if ($value -ceq 'no') { $never += $Matches[1]; $holds = $null -eq $leaf -or !$leaf.seen -or $leaf.id -ceq $state.Internal }
+            else { $holds = $null -ne $leaf -and $leaf.key -and $(if ($Matches[2] -ceq 'in sight') { $leaf.seen } else { $leaf.reads }) }
+            if (!$holds) { $no = $true }
+        } elseif ($place -cmatch '\Aport of (.+) \[(([^\]/]+)/[0-9-]+)\]\z' -and $value -cnotlike '* assumed') {
+            # A port that its connector no longer has is gone. A connector that Exchange does not name can be there all the
+            # same: it does not name everything for a while after a start of the computer.
+            $user = $state.Users | Where-Object { $_.id -ceq $Matches[3] }
+            if ($null -eq $user) { return @{ Is = 'unknown'; What = $Matches[1]; Port = '' } }
+            if ($Matches[2] -cin @($user.ports | ForEach-Object { $_.id })) { $want[$Matches[2]] = @($value.Split('/') -creplace '\Anone\z', '') }
+        }
+    }
+    if ($no) { return @{ Is = 'no'; What = ''; Port = '' } }
+    $asked = Read-WorkerExchangePorts $state $want $Seconds $Clock -Never $never
+    foreach ($port in $asked.Left) { if ($port.id -cin $late -and !$asked.Shown.ContainsKey($port.id)) { return @{ Is = 'unknown'; What = $port.label; Port = '' } } }
+    foreach ($port in $asked.Left) { if ($asked.Shown.ContainsKey($port.id)) { return @{ Is = 'no'; What = ''; Port = $port.label } } }
+    return $(if ($asked.Left.Count) { @{ Is = 'unknown'; What = ''; Port = $asked.Left[0].label } } else { @{ Is = 'yes'; What = ''; Port = '' } })
+}
+function Set-WorkerExchangeSight([string] $Thumbprint, [bool] $Seen) {
+    $store = Open-WorkerStore 'My' $true
+    try { (Find-WorkerThumbprint $store.Certificates (ConvertFrom-WorkerThumbprint $Thumbprint)).Archived = !$Seen } finally { $store.Dispose() }
+}
+function Move-WorkerExchange($Journal, $Intent, $Clock, [hashtable] $Trust, [scriptblock] $TimeLeft, $Context, [switch] $Back) {
+    # To one of the two states of the record: first the certificate that is needed comes in sight, then the other one goes
+    # out of sight. So at no moment a service is without a certificate. Everything is read again for each of the two, and
+    # nothing goes out of sight that the plan would refuse now, or that Exchange uses between the servers meanwhile.
+    $out = $Intent.previous; $in = $Intent.written; $want = Get-WorkerFactTable $Intent.to; $before = Get-WorkerExchangeBefore $Journal $out $in
+    if ($Back) { $out, $in = $in, $out; $want = Get-WorkerFactTable $Intent.from; $before = Get-WorkerExchangeHad $Intent.from }
+    foreach ($seen in $true, $false) {
+        $state = Read-WorkerExchangeChange $Intent $Clock $Trust
+        $old = $state.Leaves | Where-Object { $_.fingerprint -ceq $out }; $new = $state.Leaves | Where-Object { $_.fingerprint -ceq $in }
+        if (!$Back -and ($null -eq $new -or !$new.key -or ($want['certificate ' + $new.id + ' read by NETWORK SERVICE'] -ceq 'yes' -and !$new.reads))) { throw 'binding_service_key' }
+        $leaf = if ($seen) { $new } else { $old }
+        if ($null -eq $leaf -or $leaf.seen -eq $seen -or $want['certificate ' + $leaf.id + ' in sight'] -cne $(if ($seen) { 'yes' } else { 'no' })) { continue }
+        if (!$seen) {
+            if ($leaf.id -ceq $state.Internal) { continue }
+            if ($null -eq $new -or !$new.seen -or !$new.key) { throw 'binding_service_set_failed' }
+            $plan = Get-WorkerExchangePlan $state $old $new $before
+            if ($plan.Refuse) { throw $plan.Refuse }
+        }
+        # The local block can arrive at any time.
+        if (!(Test-WorkerServiceWrite $Context $Intent.binding)) { throw 'worker_role_consent_required' }
+        Assert-WorkerServiceTime $TimeLeft 10
+        Set-WorkerExchangeSight $leaf.id $seen
+    }
+}
+function Get-WorkerExchangeHad([string[]] $From) {
+    # What each service had in this state of a record. After a / is what it may have as well.
+    $had = @{}
+    foreach ($fact in $From) { $place, $value = Split-WorkerServiceFact $fact; if ($place -cmatch '\Aport of .+ \[([^\]/]+)/[^\]]+\]\z') { $had[$Matches[1]] = ($value.Split(' /'.ToCharArray())[0] -creplace '\Anone\z', '') } }
+    return $had
+}
+function Get-WorkerExchangeBefore($Journal, [string] $Previous, [string] $Written) {
+    # What each service had before the last delivery, if this change takes exactly that one back. Else nothing.
+    $last = $Journal['ExchangeLast']
+    if ($null -ne $last -and !$last.stamp -and $last.previous -ceq $Written -and $last.written -ceq $Previous) { return (Get-WorkerExchangeHad $last.from) }
+}
+function Complete-WorkerExchangeChange($Journal, $Intent, $Clock, $Context) {
+    # The end of a change, during the operation and after an interruption alike. '' when the new state holds. Else the agent
+    # goes back, and the change is over only when the state from before holds. Until then the record stays open: what each
+    # service had is in no other place.
+    $trust = @{}
+    $hold = { param([string] $Reason, [string[]] $Service = @()) Set-WorkerServiceHold $Journal $Intent $Clock $Reason $Service; Get-WorkerServiceHoldReason $Intent }
+    $new = Test-WorkerExchangeHolds $Intent $Intent.to $Clock $trust
+    if ($new.Is -ceq 'yes') {
+        Add-WorkerServiceEvent $Journal @{ phase = 'service_closed'; id = $Intent.id; binding = $Intent.binding; outcome = 'applied' }
+        return ''
+    }
+    if ($new.What) { return (& $hold 'binding_exchange_unreadable' @($new.What)) }
+    try { Move-WorkerExchange $Journal $Intent $Clock $trust $null $Context -Back }
+    catch {
+        $why, $what = ([string]$_.TargetObject).Split(':')
+        if ($why -ceq 'binding_exchange_unreadable') { return (& $hold $why @($what)) }
+        return (& $hold $(if ($why -ceq 'worker_role_consent_required') { 'binding_service_blocked' } elseif ($why -clike 'binding_exchange_*') { 'binding_service_changed' } else { 'binding_service_not_restored' }))
+    }
+    $old = Test-WorkerExchangeHolds $Intent $Intent.from $Clock $trust
+    if ($old.What) { return (& $hold 'binding_exchange_unreadable' @($old.What)) }
+    if ($old.Port) { return (& $hold 'binding_exchange_not_back' @($old.Port)) }
+    if ($old.Is -cne 'yes') { return (& $hold 'binding_service_not_restored') }
+    Add-WorkerServiceEvent $Journal @{ phase = 'service_closed'; id = $Intent.id; binding = $Intent.binding; outcome = 'unapplied' }
+    return 'binding_exchange_not_taken' + $(if ($new.Port) { ':' + $new.Port })
+}
+function Invoke-WorkerExchangeChange($Journal, $Change, [scriptblock] $MayWrite, [scriptblock] $TimeLeft, $Context) {
+    if ((& $TimeLeft) -lt 75) { throw 'lease_expired' }
+    $clock = $Context.Clock; $binding = $Change.Binding; $trust = @{}
+    $state = Read-WorkerExchangeState @($Change.Previous, $Change.Written) $clock $trust -Ports -TimeLeft $TimeLeft
+    $old = $state.Leaves | Where-Object { $_.fingerprint -ceq $Change.Previous }
+    $new = $state.Leaves | Where-Object { $_.fingerprint -ceq $Change.Written }
+    # Nobody uses the old one any more and it is gone from the store: then this only records what is in use.
+    if ($null -eq $old -and $Change['Adopt']) { $old = @{ id = '-'; name = '' } }
+    if ($null -eq $old -or $null -eq $new -or !$new.key -or (!$old['key'] -and !$Change['Adopt'])) { throw 'binding_exchange_not_used' }
+    if (!$new.trusted) { throw ('binding_exchange_untrusted:' + (Get-WorkerExchangeLabel $trust[$new.id])) }
+    # The send connectors and the ports between servers read the key as NETWORK SERVICE. The key of a certificate that
+    # VERNIMP did not deliver keeps its rights.
+    if (!$Change.Rollback -and $null -eq $new.reads) { throw 'binding_exchange_unreadable:access to the key' }
+    $before = Get-WorkerExchangeBefore $Journal $Change.Previous $Change.Written
+    $plan = Get-WorkerExchangePlan $state $old $new $before (!$Change.Rollback)
+    if ($plan.Refuse) { throw $plan.Refuse }
+    # Every port that the agent can ask has to show what the rule says. Else the rule does not describe this server. One
+    # that does not answer now could not be checked afterwards either.
+    $want = @{}; $users = @($state.Users | Where-Object { !$_['stopped'] })
+    foreach ($user in $users) { foreach ($port in $user.ports) { if ($null -ne $port.at) { $want[$port.id] = $plan.Now[$user.id] } } }
+    $shown = (Read-WorkerExchangePorts $state $want 8 $clock $TimeLeft).Shown
+    foreach ($user in $users) {
+        $asked = @($user.ports | Where-Object { $null -ne $_.at })
+        foreach ($port in $asked) {
+            if (!$shown.ContainsKey($port.id)) { throw ('binding_exchange_no_answer:' + $port.label) }
+            # Two ports of one connector have one certificate.
+            if ($shown[$port.id] -cnotin $plan.Now[$user.id] -or $shown[$port.id] -cne $shown[$asked[0].id]) { throw ('binding_exchange_unexpected:' + $port.label) }
+        }
+    }
+    $words = { param($Values) (@($Values | Select-Object -Unique | ForEach-Object { if ($_) { $_ } else { 'none' } }) -join '/') }
+    $from = [Collections.Generic.List[string]]::new(); $to = [Collections.Generic.List[string]]::new()
+    foreach ($leaf in @($new, $old)) {
+        if ($leaf.id -ceq '-') { continue }
+        $mine = $leaf.id -ceq $new.id; $place = 'certificate ' + $leaf.id + ' '
+        $from.Add($place + 'in sight=' + $(if (!$leaf.key) { 'any' } elseif ($leaf.seen) { 'yes' } else { 'no' })); $to.Add($place + 'in sight=' + $(if ($mine) { 'yes' } else { 'no' }))
+        $from.Add($place + 'read by NETWORK SERVICE=' + $(if ($leaf.seen -and $leaf.reads) { 'yes' } else { 'any' })); $to.Add($place + 'read by NETWORK SERVICE=' + $(if ($mine -and (!$Change.Rollback -or $leaf.reads)) { 'yes' } else { 'any' }))
+    }
+    # A new one that is in sight already, for example for IIS, stays there on the way back. A connector between servers can
+    # take it as soon as NETWORK SERVICE reads its key, and that access stays. So it may have either one then.
+    $able = @($state.Leaves | Where-Object { $_.seen } | ForEach-Object { if ($_.id -ceq $new.id) { $_ = $_.Clone(); $_.reads = $true }; $_ })
+    foreach ($user in $users) {
+        $asked = @($user.ports | Where-Object { $null -ne $_.at })
+        $may = @(if ($user.kind -ceq 'hub' -and !$Change.Rollback) { foreach ($ended in $true, $false) { (Get-WorkerExchangeChoice $user $user.name $able $ended).Split('=') | Where-Object { $_ -ceq $new.id } } })
+        foreach ($port in $asked) {
+            $from.Add((Get-WorkerExchangePlace 'port' $port) + '=' + (& $words (@($shown[$port.id]) + $may)))
+            $to.Add((Get-WorkerExchangePlace 'port' $port) + '=' + (& $words $plan.End[$user.id]))
+        }
+        # No port on which only this service answers: it is assumed to follow the rule, and nobody asks afterwards either.
+        if (!$asked.Count) {
+            $place = Get-WorkerExchangePlace 'port' @{ label = $user.label; id = $user.id + '/-' }
+            $from.Add($place + '=' + (& $words $plan.Now[$user.id][0]) + ' assumed'); $to.Add($place + '=' + (& $words $plan.End[$user.id]) + ' assumed')
+        }
+    }
+    & $MayWrite
+    # No service is restarted here. stamp 1: this change takes the last delivery back.
+    Add-WorkerServiceEvent $Journal @{ phase = 'service_intent'; id = $Change.Id; binding = $binding; previous = $Change.Previous; written = $Change.Written
+        from = ConvertTo-WorkerServiceFacts $from; to = ConvertTo-WorkerServiceFacts $to; settings = ''; grant = ''; services = @(); stamp = $(if ($null -ne $before) { '1' } else { '' }) }
+    $intent = $Journal.RoleBindIntents[(Get-WorkerBindingKey $binding)]; $cause = ''
+    try {
+        if (!$Change.Rollback) { Grant-WorkerServiceKeyRead 'S-1-5-20' $Change.Certificate $MayWrite }
+        Move-WorkerExchange $Journal $intent $clock $trust $TimeLeft $Context
+    } catch { $cause = if ($_.TargetObject -is [string]) { $_.TargetObject } else { 'binding_service_set_failed' } }
+    $reason = Complete-WorkerExchangeChange $Journal $intent $clock $Context
+    # Taken back, and no port was the reason. A refusal of the plan in between names the service that would not follow.
+    if ($reason -ceq 'binding_exchange_not_taken' -and $cause -cmatch '\Abinding_exchange_(?:loses|moves|unclear|named)(:.+)\z') { $reason += $Matches[1] }
+    elseif ($reason -ceq 'binding_exchange_not_taken' -and $cause -cmatch '\A(?:binding_service_key|lease_expired|worker_role_consent_required)\z') { throw $cause }
+    if ($reason) { throw $reason }
+}
+function Read-WorkerExchangeSelection($Binding, $Journal, [string] $Target = '') {
+    # The certificate that this place has, by the rule. While a service still uses the one from before the last delivery,
+    # it is that one: then the delivery did not reach everybody. 'option.replaces' is the choice of the first setup and
+    # counts until VERNIMP's own certificate is in use. '' is none of these: which other one this place could mean is not
+    # guessed. $Target asks only for that one: a delivery can find its own certificate in use already, for example because
+    # IIS got it first.
+    $order = @(if ($Target) { $Target } else { if ($null -ne $Journal) { $Journal.Previous['exchange']; $Journal.Written['exchange'] }; $Binding.params['option.replaces'] }) | Where-Object { $_ }
+    if (!@($order).Count) { return '' }
+    $state = Read-WorkerExchangeState @($order) $null
+    $seen = @($state.Leaves | Where-Object { $_.seen })
+    $used = @(foreach ($user in $state.Users) { if (!$user['stopped']) { (Get-WorkerExchangeChoice $user $user.name $seen $true).Split('=') } })
+    $used = @($seen | Where-Object { $_.id -cin $used } | ForEach-Object { $_.fingerprint })
+    foreach ($one in $order) { if ($one -cin $used) { return $one } }
+    return ''
+}
+function Confirm-WorkerExchangeSelection($Journal, $Change, [scriptblock] $MayWrite, [scriptblock] $TimeLeft, $Context) {
+    # The new certificate is in use already. That is all if the last delivery left it like this and it still holds. Else, for
+    # example because IIS got the certificate first, it is recorded as a delivery now, and the one that it replaces goes out
+    # of sight, or a later delivery would meet it.
+    $last = $Journal['ExchangeLast']
+    if ($null -ne $last -and $last.written -ceq $Change.Written -and (Test-WorkerExchangeHolds $last $last.to $Context.Clock @{} 2).Is -ceq 'yes') { return }
+    $Change.Previous = '' + (@($Journal.Written['exchange'], $Journal.Previous['exchange'], $Change.Binding.params['option.replaces']) | Where-Object { $_ -and $_ -cne $Change.Written } | Select-Object -First 1)
+    $Change.Adopt = $true
+    Invoke-WorkerExchangeChange $Journal $Change $MayWrite $TimeLeft $Context
 }
 
 function Get-WorkerServiceWriteTime($State) {
@@ -1170,6 +1742,7 @@ function Complete-WorkerServiceChange($Journal, $Intent, $Clock, [bool] $MayStop
     # written only if $Context allows it at that moment. Starting what the agent stopped needs no permission.
     # $Wrote: the new selection was written in this run.
     if ($Intent.binding.kind -ceq 'nps') { return (Complete-WorkerNpsChange $Journal $Intent $Clock $Wrote) }
+    if ($Intent.binding.kind -ceq 'exchange') { return (Complete-WorkerExchangeChange $Journal $Intent $Clock $Context) }
     $services = @($Intent.services)
     $asked = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $look = { try { $now = Read-WorkerServiceState $Intent.binding $Intent.from; @{ Is = Compare-WorkerServiceState $Intent $now.Facts; State = $now } } catch { @{ Is = 'unreadable' } } }
@@ -1238,17 +1811,27 @@ function Complete-WorkerServiceChange($Journal, $Intent, $Clock, [bool] $MayStop
 function Repair-WorkerServiceChanges($Journal, $Clock) {
     # The start of the agent, before it has spoken to the console. It can start what the agent had
     # stopped. It never stops a service, and never writes a selection or a setting: Resume-WorkerServiceChanges does.
-    foreach ($intent in @(Get-WorkerServiceIntents $Journal -Kind service)) { [void](Complete-WorkerServiceChange $Journal $intent $Clock $false $null) }
+    try { foreach ($intent in @(Get-WorkerServiceIntents $Journal -Kind service)) { [void](Complete-WorkerServiceChange $Journal $intent $Clock $false $null) } } finally { Close-WorkerExchange }
     Remove-WorkerUnusedRights $Journal $Clock
 }
 function Get-WorkerBlockedChanges($Journal, $Context) {
-    # Changes that were held only because the agent was not allowed to write, and now it is.
-    return @(Get-WorkerServiceIntents $Journal -Kind service | Where-Object { $_['held'] -ceq 'binding_service_blocked' -and (Test-WorkerServiceWrite $Context $_.binding) })
+    # Changes that were held only because the agent was not allowed to write, and now it is. Exchange starts later than
+    # the agent after a restart of the computer, and its ports follow later still. So a change that waits for one of them
+    # is asked again too, but not at every poll: one look takes some seconds of its server.
+    $late = {
+        if ($_.binding.kind -cne 'exchange' -or $_['held'] -cnotin @('binding_exchange_unreadable','binding_service_not_restored','binding_exchange_not_back') -or
+            (& $Context.Clock.Elapsed) -lt [double]$Journal['ExchangeNext']) { return $false }
+        try { (Get-WorkerLocalService 'MSExchangeFrontEndTransport').Status -eq 'Running' } catch { $false }
+    }
+    return @(Get-WorkerServiceIntents $Journal -Kind service | Where-Object { ($_['held'] -ceq 'binding_service_blocked' -or (& $late)) -and (Test-WorkerServiceWrite $Context $_.binding) })
 }
 function Resume-WorkerServiceChanges($Journal, $Context) {
     # After the console has said the mode and the roles. No running service is stopped here either.
     Sync-WorkerServiceIntents $Journal
-    foreach ($intent in @(Get-WorkerBlockedChanges $Journal $Context)) { [void](Complete-WorkerServiceChange $Journal $intent $Context.Clock $false $Context) }
+    foreach ($intent in @(Get-WorkerBlockedChanges $Journal $Context)) {
+        [void](Complete-WorkerServiceChange $Journal $intent $Context.Clock $false $Context)
+        if ($intent.binding.kind -ceq 'exchange') { $Journal['ExchangeNext'] = (& $Context.Clock.Elapsed) + 120 }
+    }
 }
 function Assert-WorkerServiceSettled($Journal, $Binding, [switch] $Complete, [bool] $MayStop = $false, $Context = $null) {
     # An open change of this service blocks it with its reason. Only a delivery (-Complete) tries again.
@@ -1324,6 +1907,7 @@ function Assert-WorkerServiceChange($State, $Change, [scriptblock] $TimeLeft) {
     }
 }
 function Invoke-WorkerServiceChange($Journal, $Change, [scriptblock] $MayWrite, [scriptblock] $TimeLeft, $Context) {
+    if ($Change.Binding.kind -ceq 'exchange') { Invoke-WorkerExchangeChange $Journal $Change $MayWrite $TimeLeft $Context; return }
     $clock = $Context.Clock; $binding = $Change.Binding; $certificate = $Change.Certificate
     $state = Read-WorkerServiceState $binding
     if ($state['Problem']) { throw $state.Problem }
