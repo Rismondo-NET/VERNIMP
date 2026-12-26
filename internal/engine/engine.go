@@ -236,14 +236,15 @@ type Engine struct {
 	// Random returns [0,1) for jitter.
 	Random func() float64
 
-	share     *processwork.Share
-	passLimit time.Duration // processwork.PassLimit, except in tests
-	handlers  map[string]Handler
-	mu        sync.Mutex
-	observes  map[string]bool       // kinds that only look, see RegisterObserver
-	inflight  map[string]runningJob // by job ID, the jobs running in this process
-	readLocks map[string]bool       // synchronous reads that hold a job lock key
-	running   sync.WaitGroup
+	share      *processwork.Share
+	passLimit  time.Duration // processwork.PassLimit, except in tests
+	handlers   map[string]Handler
+	mu         sync.Mutex
+	observes   map[string]bool       // kinds that only look, see RegisterObserver
+	inflight   map[string]runningJob // by job ID, the jobs running in this process
+	readLocks  map[string]bool       // synchronous reads that hold a job lock key
+	running    sync.WaitGroup
+	retryClock retryClock
 }
 
 // New builds an engine.
@@ -597,6 +598,17 @@ func (e *Engine) Journal(ctx context.Context, jobID string) ([]JournalLine, erro
 
 // PauseHost holds back every step that calls host until the given time.
 func (e *Engine) PauseHost(ctx context.Context, host string, until time.Time, reason string) error {
+	// Move older pauses before merging a delay measured on a new clock.
+	c := &e.retryClock
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if base := clock.Base(e.Clock); c.base.IsZero() {
+		c.base = base
+	} else if base.Sub(c.base).Abs() > clock.StepTolerance {
+		if _, err := e.retryScheduleLocked(ctx); err != nil {
+			return err
+		}
+	}
 	_, err := e.DB.SQL().ExecContext(ctx, `INSERT INTO host_pauses(host,until_ms,reason) VALUES(?,?,?)
 		ON CONFLICT(host) DO UPDATE SET until_ms=MAX(until_ms,excluded.until_ms), reason=excluded.reason`, host, store.Ms(until), reason)
 	return err
@@ -632,7 +644,7 @@ func (e *Engine) due(ctx context.Context) ([]Job, error) {
 			return nil, err
 		}
 	}
-	active, err := e.Active(ctx)
+	active, err := e.retrySchedule(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -680,7 +692,7 @@ func (e *Engine) due(ctx context.Context) ([]Job, error) {
 
 // NextDue returns the earliest time at which an active job may run.
 func (e *Engine) NextDue(ctx context.Context) (time.Time, bool, error) {
-	active, err := e.Active(ctx)
+	active, err := e.retrySchedule(ctx)
 	if err != nil {
 		return time.Time{}, false, err
 	}

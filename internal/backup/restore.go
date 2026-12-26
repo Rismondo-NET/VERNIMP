@@ -3,6 +3,7 @@ package backup
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -413,6 +414,44 @@ func pauseRestoredReissues(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
+// WithdrawnRenewal identifies a cancelled reservation, never a spent attempt.
+const WithdrawnRenewal = "The restore released this unstarted renewal. Resume the systems or renew now."
+
+// Only cancel reservations which have never recorded intent. Anything that
+// could have reached the CA must continue on the original job. The archive
+// may predate migrations, so use only columns present in the first schema.
+func pauseSystems(ctx context.Context, tx *sql.Tx, now time.Time) (systems, withdrawn []string, err error) {
+	var ids string
+	if err = tx.QueryRowContext(ctx, `SELECT json_group_array(id) FROM consumers WHERE paused=0`).Scan(&ids); err != nil {
+		return
+	}
+	if err = json.Unmarshal([]byte(ids), &systems); err != nil || len(systems) == 0 {
+		return
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE consumers SET paused=1 WHERE paused=0`); err != nil {
+		return
+	}
+	rows, err := tx.QueryContext(ctx, `UPDATE jobs SET state='cancelled',last_error=?,updated_ms=?
+		WHERE kind='issue' AND state IN ('queued','running') AND attempt=0
+		AND json_extract(params,'$.action')='renew' AND json_extract(params,'$.early_replacement') IS NOT 'true'
+		AND subject_id IN (SELECT certificate_id FROM bindings WHERE consumer_id IN (SELECT value FROM json_each(?)))
+		AND NOT EXISTS (SELECT 1 FROM journal WHERE job_id=jobs.id AND event='intent')
+		AND NOT EXISTS (SELECT 1 FROM acme_orders WHERE job_id=jobs.id)
+		RETURNING id`, WithdrawnRenewal, store.Ms(now), ids)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, nil, err
+		}
+		withdrawn = append(withdrawn, id)
+	}
+	return systems, withdrawn, rows.Err()
+}
+
 func markRestore(ctx context.Context, opt RestoreOptions, path string, m Manifest) error {
 	clk := opt.Clock
 	db, err := store.OpenExisting(ctx, path)
@@ -483,7 +522,8 @@ func markRestore(ctx context.Context, opt RestoreOptions, path string, m Manifes
 		}
 		// Acknowledging the instance does not authorize reverting a target.
 		// Require separate, explicit resumption of each restored consumer.
-		if _, err := tx.ExecContext(ctx, `UPDATE consumers SET paused=1 WHERE paused=0`); err != nil {
+		systems, withdrawn, err := pauseSystems(ctx, tx, clk.Now())
+		if err != nil {
 			return err
 		}
 		if err := pauseRestoredReissues(ctx, tx); err != nil {
@@ -497,6 +537,7 @@ func markRestore(ctx context.Context, opt RestoreOptions, path string, m Manifes
 		}
 		if err := aud.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "backup.restored", ObjectType: "instance", ObjectID: m.InstanceID,
 			Detail: map[string]any{"fork_head_seq": m.ChainHead.Seq, "fork_head_hash": m.ChainHead.Hash, "approvals_ended": ended,
+				"systems_paused": systems, "renewals_withdrawn": withdrawn,
 				"authenticated": m.FormatVersion != legacyFormat, "backup_created_at": m.CreatedAt.UTC().Format(time.RFC3339Nano),
 				"device_addresses_held": addressesHeld, "server_settings_restored": settingsHeld, "mcp_disabled": true, "mcp_tokens_revoked": mcpRevoked, "mcp_approval_modes_reset": true}}); err != nil {
 			return err

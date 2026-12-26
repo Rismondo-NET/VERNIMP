@@ -10860,7 +10860,7 @@ paths:
   /api/v1/consumers/{id}/redeploy:
     post:
       summary: Deliver an existing version again; never orders a certificate
-      description: A new delivery returns 409 with the blocking job ID while a service restart or atomic upload for one of the bindings is unresolved. A parked upload may start a bounded read-back job. Submit the request again once the earlier operation is settled. A new approved delivery covers all bindings of this certificate on the consumer and releases their first delivery holds in the job transaction. Replaying a request key releases no holds.
+      description: A new delivery returns 409 with the blocking job ID while a service restart or atomic upload for one of the bindings is unresolved. A parked upload may start a bounded read-back job. Submit the request again once the earlier operation is settled. A new approved delivery covers all bindings of this certificate on the consumer and releases their first delivery holds in the job transaction. Replaying a request key releases no holds. After a restore, archived jobs and automatic deliveries of archived versions stop before replacing an unfamiliar certificate for the same names with a later or equal expiry. Compare both fingerprints and dates before requesting a new delivery of the chosen version. The usual approval checks still apply.
       operationId: post_consumers_id_redeploy
       x-role: operator
       parameters:
@@ -13386,7 +13386,7 @@ paths:
   /api/v1/restore/acknowledge:
     post:
       summary: Release restore quarantine after reviewing all live targets
-      description: Confirm the host clock is synchronised before acknowledgement. CRL publication resumes, with a one-time seven-day margin on the CRL number of each restored signing key. Restored consumers remain paused until individually resumed. Also closes the warning erasures_after_backup_unknown, which says that certificate keys deleted after the backup may be back. This does not contact any target.
+      description: Confirm the host clock is synchronised before acknowledgement. CRL publication resumes, with a one-time seven-day margin on the CRL number of each restored signing key. Restored consumers remain paused until individually resumed. Also closes the warning erasures_after_backup_unknown, which says that certificate keys deleted after the backup may be back. This does not contact any target. Automatic renewal of an archived version waits for the systems paused by this restore to resume, at most until the last sixth of its lifetime begins. An early CA replacement, revocation, key exposure or a manual order takes precedence. Unstarted reservations give way to a fresh order. Submitted work is collected on its original job. Once released, a due certificate is renewed because the archive lacks the key of any later certificate.
       operationId: post_restore_acknowledge
       x-role: admin
       parameters:
@@ -23508,6 +23508,7 @@ components:
           deprecated: true
           description: Compatibility alias for renewalStartsAt.
         renewalStartsAt: {type: string, format: date-time, nullable: true, description: Clock-adjusted schedule for unattended renewal or manual CSR preparation. Null for ACME-server or CSR enrollments.}
+        renewalAfterRestore: {type: string, description: Systems still paused by this restore and the date when automatic renewal proceeds even if they stay paused.}
         renewalSource: {type: string, enum: ['', ari, default, fraction, override, manual, template, held]}
         renewal:
           type: string
@@ -24081,6 +24082,7 @@ components:
           deprecated: true
           description: Compatibility alias for renewalStartsAt.
         renewalStartsAt: {type: string, format: date-time, nullable: true, description: Clock-adjusted schedule for unattended renewal or manual CSR preparation. Null for ACME-server or CSR enrollments.}
+        renewalAfterRestore: {type: string, description: Systems still paused by this restore and the date when automatic renewal proceeds even if they stay paused.}
         renewalSource: {type: string, enum: ['', ari, default, fraction, override, manual, template, held]}
         renewal:
           type: string
@@ -25621,6 +25623,7 @@ components:
           type: string
           format: date-time
           nullable: true
+          description: A clock correction can move the next retry on this job. Attempts and submitted orders are retained.
         approvalId:
           type: string
           description: The approval a production job runs under; empty when none is needed.
@@ -25707,6 +25710,7 @@ components:
           type: string
           format: date-time
           nullable: true
+          description: A clock correction can move the next retry on this job. Attempts and submitted orders are retained.
         approvalId:
           type: string
           description: The approval a production job runs under; empty when none is needed.

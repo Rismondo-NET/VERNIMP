@@ -1,5 +1,0 @@
--- A SCEP profile can leave names to Intune (names.intune in its settings). An
--- earlier release does not know that setting: it would check such a profile
--- without the profile ID, and drop the setting when somebody saves the profile.
--- Nothing in the tables changes. This number makes earlier releases refuse to
--- open the database.

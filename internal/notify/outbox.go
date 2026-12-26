@@ -480,6 +480,15 @@ func (s *Service) Tick(ctx context.Context) error {
 	var batch []work
 	err := s.db.Tx(ctx, func(tx *sql.Tx) error {
 		now := s.clk.Now()
+		// A future retry is normal. A future result proves that the clock
+		// moved back. Preserve the wait and its attempt count exactly once.
+		if _, err := tx.ExecContext(ctx, `UPDATE notification_outbox
+			SET next_ms=?+max(0,next_ms-updated_ms),updated_ms=?
+			WHERE next_ms IS NOT NULL AND updated_ms>? AND
+				(state IN ('retrying','unknown') OR (state='pending' AND next_ms=updated_ms))`,
+			store.Ms(now), store.Ms(now), store.Ms(now.Add(clock.StepTolerance))); err != nil {
+			return err
+		}
 		// A channel change can end a group between ticks.
 		if err := s.settleGroups(ctx, tx); err != nil {
 			return err

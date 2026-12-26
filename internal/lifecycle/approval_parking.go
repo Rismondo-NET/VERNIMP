@@ -26,6 +26,8 @@ type approvalWait struct {
 }
 
 type approvalSchedule struct {
+	clockBase        time.Time
+	clockShift       time.Duration
 	nextCleanup      time.Time
 	nextManagedProbe time.Time
 	probed           map[string]time.Time // when a binding that is still due was last taken up

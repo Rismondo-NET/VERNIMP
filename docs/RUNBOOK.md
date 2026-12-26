@@ -1212,7 +1212,7 @@ Servers running 0.1.26 or 0.1.27 can report all of these conditions as a leased 
 
 Open **Systems → Agents** and choose **Manage…** beside **Codes for many computers**. The entry appears once there is a code. Expand the device count to see current states and open each host. **Revoke…** blocks further use and rejects pending requests. **Delete…** does the same and removes the code for good. Both preserve confirmed host identities and the audit history. A host that used a deleted code still names it under **Enrollment** on its own page. Revoke a host separately if it should lose access. A deleted code cannot be reactivated. For a new rollout, create a new code and replace the protected file in your deployment tool.
 
-Going back to an earlier release does not keep this history. An earlier server refuses to open a database that a later release has migrated, so it never shows newer records. To go back, restore the backup taken just before the update, using the release that wrote it. Follow [Restore an archive](#restore-an-archive) and the rollback limits under [A platform update stopped](#a-platform-update-stopped). The restored data knows nothing that happened after the backup: deleted codes, adoptions, device requests, renamed or removed consumers and deliveries are back in their earlier state or missing. A restore revokes every bulk code. Create fresh codes for any installations still to come, and review the hosts and requests before resuming work.
+Going back to an earlier release usually does not keep this history. An earlier server refuses to open a database that a later release has migrated, so it never shows newer records. The exception is [0.1.50 to 0.1.49](#go-back-from-0150-to-0149). In every other case restore the backup taken just before the update, using the release that wrote it. Follow [Restore an archive](#restore-an-archive) and the rollback limits under [A platform update stopped](#a-platform-update-stopped). The restored data knows nothing that happened after the backup: deleted codes, adoptions, device requests, renamed or removed consumers and deliveries are back in their earlier state or missing. A restore revokes every bulk code. Create fresh codes for any installations still to come, and review the hosts and requests before resuming work.
 
 ## Schedule automatic deliveries in a maintenance window
 
@@ -1994,7 +1994,44 @@ A managed update holds new work, drains active operations, stops the server, tak
 - **Metrics token and rollback.** Updaters through 0.1.36 cannot prove their own rollback when the pre-update backup holds a metrics token: the database is restored and the token revoked, but the update stops at `rollback_data` with **Recovery required**, and `recover rollback` repeats that result. The fix takes effect only after a successful update, because a failed update is rolled back by the updater that was installed before it. Before updating a server from 0.1.36 or earlier, revoke the metrics token in **Settings → Monitoring → Prometheus metrics**, update, then generate a new token. Without a metrics token nothing changes.
 - **Recovery required.** Leave the hold and boot protection intact. Confirm which release and data snapshot belong together. Read the recovery options from the matching updater. Preserve both releases and the backup until recovery is complete.
 - **Database changes after 0083.** Before upgrading, verify a backup and access to the matching keys and binaries. Migrations 0085 through 0093 add delivery holds, notification routing, request tracking, certificate revisions, binding switches, revocation records and indexes. Numbers 0084 and 0091 are unused. The upgrade records the existing destinations for pending deliveries without a plan. Reconcile all external changes, especially revocations and unresolved orders, before resuming from a restored backup.
-- **Manual downgrade.** An update can change the database, and an earlier release then refuses to start on it with `database schema … is newer than this release`. Do not run an older server in place. Use a compatible backup taken just before the update, its matching key material and the earlier release, and follow [Restore an archive](#restore-an-archive) on an isolated host. Keep the newest intact erasure ledger with the database. Releases through 0.1.36 ignore it; see [Updates, rollback and earlier releases](#updates-rollback-and-earlier-releases). Restoring loses database changes after the snapshot. It does not undo orders already placed or changes already written to targets. Review those external changes separately.
+- **Manual downgrade.** From 0.1.50 to 0.1.49 follow [the section below](#go-back-from-0150-to-0149). For every other pair of releases use a backup. An update can change the database, and an earlier release then refuses to start on it with `database schema … is newer than this release`. In that case, keep the older server offline. Use a compatible backup taken just before the update, its matching key material and the earlier release, and follow [Restore an archive](#restore-an-archive) on an isolated host. Keep the newest intact erasure ledger with the database. Releases through 0.1.36 ignore it; see [Updates, rollback and earlier releases](#updates-rollback-and-earlier-releases). Restoring loses database changes after the snapshot. It does not undo orders already placed or changes already written to targets. An earlier release may lack the delivery and renewal checks below. Compare live certificates with the inventory and check the CA’s order history before restarting automation.
+
+### Go back from 0.1.50 to 0.1.49
+
+Both releases use the same database format. If 0.1.50 does not work for you and you cannot wait for a correction, start 0.1.49 again on the current data. You need no backup for it, and no order or delivery is lost. If an update fails before it is finished, the updater goes back by itself. This section is for later.
+
+The installer cannot do this. `install.sh` of 0.1.49 refuses data of a newer release, and its `restore` refuses a backup made by 0.1.50. Do not work around that with `--purge`.
+
+**All of these must be true.** If one is not, stay on 0.1.50.
+
+| Condition | How to check | Otherwise |
+| --- | --- | --- |
+| This server was updated from 0.1.49, and it has no separate tenants. | `ls /opt/vernimp/releases` lists `0.1.49`. | There is no release to go back to. Separate tenants are not tested. |
+| No restore is unfinished. If you restored a backup with 0.1.50, every system that the restore paused is resumed, and each of its certificates has a version issued after the restore. | **Settings → Backup**, **Systems**, and **Versions** of each certificate | 0.1.49 can order again and put an older certificate back on a system. |
+| No certificate of a Windows CA is withheld. | Open alerts. Revoke the certificate at the CA first, as the alert says. | 0.1.49 shows only that the request was refused. |
+| The clock of the server is right. | `timedatectl` | Renewals can start early or late. |
+
+1. In **History**, choose **Check the history**. Go on only if it says **The history is intact.**
+2. Open each certificate and compare **Configured** and **Live check** of its systems with **Intended**. If an order is waiting, check at the CA whether the certificate was already issued.
+3. Choose **Back up now** under **Settings → Backup** and copy the backup and the key off the server.
+4. Stop the server, switch the program and start it again. In a test on Debian 13 this took a few seconds. A backup that is running is stopped and starts again at its next time.
+
+   ```sh
+   sudo systemctl stop vernimpd-backup.timer vernimpd-backup.service vernimp-updater.path vernimpd.service
+   sudo ln -sfn releases/0.1.49 /opt/vernimp/current
+   sudo systemctl start vernimpd.service vernimpd-backup.timer
+   ```
+
+5. Sign in. The version at the bottom of the menu is 0.1.49. Compare **Live check** with **Intended** again. Work that was running goes on.
+
+**While 0.1.49 runs:**
+
+- Do not retry a delivery that dates from before a restore. 0.1.49 does not check it.
+- Do not restore a backup with 0.1.49. Go forward to 0.1.50 first.
+- Do not start an update in the console and do not run `vernimp-installer repair`. The installer still has 0.1.50 on record. `status` therefore reports drift at `/opt/vernimp/current`.
+- Windows agents keep their version and go on working.
+
+**Go forward again** with the same checks and the same three commands and `releases/0.1.50`, then run `sudo systemctl start vernimp-updater.path`. After that, updates work as usual.
 
 ## Free disk space
 
@@ -2249,6 +2286,16 @@ A lost server comes back with [one command](#the-server-is-lost). Use the steps 
 
    The command never overwrites. It names the files that are in its way. If it is interrupted, run it again. Until it has finished, the service and `init` refuse to start. If it says that the database is already in place, that restore is complete.
 5. Start the server and continue with [what waits after a restore](#after-the-restore).
+
+Review each system before you resume it. A backup has no private key for a certificate renewed later. VERNIMP cannot manage that certificate from the backup alone. Once you resume the last system that the restore paused for a certificate, VERNIMP follows the backup’s schedule. If renewal is due, it orders one new certificate and delivers it to the systems you resumed. A live check alone does not release the pause. Check the CA’s order history for work missing from the archive.
+
+The certificate API lists the systems that still hold renewal in `renewalAfterRestore` and shows the date in `renewalStartsAt`. Even if those systems stay paused, the wait ends when the final sixth of the archived certificate’s lifetime begins. Delivery stays paused. VERNIMP withdraws queued automatic renewals that have never started so **Renew now** remains available. It keeps submitted orders for collection. The wait does not delay an early replacement requested by the CA, a replacement after revocation or key exposure, or an order you start yourself. A system paused before the restore or paused again after you resumed it does not hold renewal. A certificate without a system follows its normal schedule.
+
+Restoring a single tenant from a recovery point pauses no systems. The first due renewal can order one new certificate immediately. Both recovery points and archive restores protect against an old automatic delivery replacing an unfamiliar newer certificate.
+
+Before resuming delivery, compare **Served** and **Configured** with the proposed version. A job from the archive or an automatic delivery of a version from before the restore stops if the system has an unfamiliar certificate for the same names that expires later or at the same time. The delivery alert identifies both fingerprints and dates. To keep the current certificate, pause delivery to the system. To replace it, review both certificates and start a new delivery of the chosen version, or use **Renew now** for a fresh version. A retry of the old job keeps the check and never orders a certificate. An ordinary first delivery or switch without a restore works as before.
+
+If the server time was wrong, correct it and let the next pass run. For a clock step of more than five minutes, the running server uses elapsed time to count the remaining retry delay. After a restart a retry that appears to have started in the future can wait its full interval once. Check the existing job and its next run time. A submitted order stays with that job. Do not force a renewal to collect it. Check approvals and leases separately because their expiry dates stay fixed.
 
 ## After a restore or storage move
 

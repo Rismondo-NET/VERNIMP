@@ -68,6 +68,11 @@ func (d *Deployer) applyServices(ctx context.Context, job engine.Job, restoring,
 		if restoring {
 			c = adapters.Change{From: s.dep.ObjectName, To: rollbackSelection(p)}
 			pin = rollbackPin(s, p)
+		} else if write && st.ServedFingerprints[p.Key] != s.ver.Fingerprint {
+			// A staged selection need not be what a restart will displace.
+			if err := d.protectSelection(ctx, s, p, st, req.Bundle.Leaf); err != nil {
+				return false, err
+			}
 		}
 		done, err := d.applyService(ctx, job, a, t, s.conn.ID, p, c, pin, st, write)
 		if err != nil || !done {

@@ -389,6 +389,9 @@ func (d *Deployer) atomicBind(ctx context.Context, job engine.Job) error {
 				}
 			}
 		}
+		if err := d.protectSelection(ctx, s, p, st, req.Bundle.Leaf); err != nil {
+			return err
+		}
 		req.Endpoint = atomicEndpoint(a.Manifest(), p)
 		req.Key, err = d.Keys.Get(s.keyUse(ctx), d.DB.SQL(), s.ver.KeySecretID, s.ver.OrderID, keystore.PurposeCertificateKey)
 		if errors.Is(err, keystore.ErrHeld) {

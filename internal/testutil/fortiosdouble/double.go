@@ -122,6 +122,8 @@ type Double struct {
 	binds     int    // successful bind requests
 	calls     []string
 	factory   *x509.Certificate
+
+	authHandshakes int
 }
 
 // selfIssued makes a throw-away certificate for names.
@@ -202,6 +204,9 @@ func (d *Double) listen(t testing.TB, h http.Handler, listener string) int {
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		o := d.served[listener]
+		if listener == AuthPortal {
+			d.authHandshakes++
+		}
 		broken := d.faults.Broken == listener && o.name != FactoryName
 		if broken || (listener == Service && d.faults.DifferentSNI) {
 			c := d.other
@@ -258,6 +263,25 @@ func (d *Double) SetSerial(serial string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.serial = serial
+}
+
+// InstallAuthCertificate simulates a separate purchase or manual replacement.
+func (d *Double) InstallAuthCertificate(t testing.TB, names ...string) *x509.Certificate {
+	t.Helper()
+	cert, leaf := selfIssued(t, names...)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.auth = "manual"
+	d.objects = append(d.objects, &object{name: d.auth, source: "user", tls: cert, leaf: leaf})
+	d.follow()
+	return leaf
+}
+
+// AuthHandshakes counts TLS reads of the service, including pre-write checks.
+func (d *Double) AuthHandshakes() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.authHandshakes
 }
 
 // SetAuthSelection changes the configuration without reloading the listeners.

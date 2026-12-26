@@ -1440,6 +1440,9 @@ func (s *Service) Schedule(ctx context.Context) error {
 	if paused {
 		return errors.Join(staleErr, s.localExpiry(ctx, true))
 	}
+	if err := s.correctRetryTimes(ctx); err != nil {
+		return errors.Join(staleErr, err)
+	}
 	expiryErr := s.Approvals.Sweep(ctx)
 	pass, err := s.beginApprovalPass(ctx)
 	if err != nil {
@@ -1477,6 +1480,14 @@ func (s *Service) Schedule(ctx context.Context) error {
 	clocks := map[string]*clockState{}
 	profiles := map[string]bool{}
 	cas := map[string]store.CAProfile{}
+	ids := make([]string, len(certs))
+	for i := range certs {
+		ids[i] = certs[i].ID
+	}
+	restored, err := restoredTimings(ctx, s.DB.SQL(), ids)
+	if err != nil {
+		return errors.Join(append(errs, err)...)
+	}
 	for _, c := range certs {
 		if c.Archived {
 			continue
@@ -1555,7 +1566,7 @@ func (s *Service) Schedule(ctx context.Context) error {
 			errs = append(errs, s.clearRenewalApprovalAlerts(ctx, open, c.ID))
 			continue
 		}
-		known := renewalFacts{cas: cas, clocks: map[string]acme.ClockCheck{c.ID: check}}
+		known := renewalFacts{cas: cas, clocks: map[string]acme.ClockCheck{c.ID: check}, restored: restored}
 		if c.RenewBeforeDays == 0 && valid && cas[c.CAProfileID].Source == store.CASourceACME {
 			due, err := s.Issuer.RenewalInfoDue(ctx, v.ID)
 			if err == nil && due {
@@ -1596,7 +1607,7 @@ func (s *Service) Schedule(ctx context.Context) error {
 			switch {
 			case forcePending:
 				// The outstanding force renewal owns issuance for this certificate.
-			case plan.Starts.IsZero():
+			case plan.Starts.IsZero() || plan.RestoreNote != "" && at.Before(plan.OrderAt()):
 				// An ARI replacement admitted before the floor may already
 				// have been issued. Only collect that same order.
 				owner, err := acme.CollectionJob(ctx, s.DB.SQL(), c.ID)
@@ -1754,6 +1765,9 @@ func (s *Service) runRenewal(ctx context.Context, pass *approvalPass, certificat
 		}
 		if strings.HasPrefix(j.IdempotencyKey, prefix) {
 			submitted++
+			if j.State == engine.JobCancelled && j.LastError == backup.WithdrawnRenewal {
+				continue // the reservation used a key but never attempted issuance
+			}
 			spent := 1 + j.Attempt - releasedRenewalHolds(j)
 			if renewalHeld(j) {
 				spent--
@@ -1839,6 +1853,9 @@ func (s *Service) runRenewal(ctx context.Context, pass *approvalPass, certificat
 	}
 	limits, err := store.CurrentIssuingCAPolicy(ctx, s.DB.SQL(), cert.CAProfileID)
 	if err != nil {
+		return err
+	}
+	if current, err := s.correctRenewalWait(ctx, &prev, now); err != nil || !current {
 		return err
 	}
 	next := prev.Updated.Add(spaced(renewalSpacing(policy, attempts, version.NotAfter.Sub(prev.Updated)), certificateID, attempts))
