@@ -19627,6 +19627,14 @@ components:
       description: >-
         devices for a certificate that was issued through a SCEP or EST profile, can only be used as a client and that
         nothing in VERNIMP uses. services for every other one, also when any of this is not known.
+    CertificateCategoryReason:
+      type: string
+      enum: [not_issued, system, registration, console, watched, in_use, server, any, unlisted, ca, other, unreadable]
+      description: >-
+        Why a certificate from a SCEP or EST profile is listed with the servers and services. Nothing is issued yet, or
+        a system, the registration of devices, the console or a watched address uses it. in_use replaces these for a
+        caller who may not see what uses it. The others are the purpose of the certificate, unreadable if it is
+        not known.
     DeviceCertificateState:
       type: string
       enum: [in_order, ending, ended, waiting, revoked]
@@ -24031,14 +24039,7 @@ components:
         acmeAccountId: {type: string}
         scepProfileId: {type: string}
         category: {$ref: '#/components/schemas/CertificateCategory'}
-        categoryReason:
-          type: string
-          enum: [not_issued, system, registration, console, watched, in_use, server, any, unlisted, ca, other, unreadable]
-          description: >-
-            Why a certificate from a SCEP or EST profile is listed with the servers and services. Nothing is issued yet, or
-            a system, the registration of devices, the console or a watched address uses it. in_use replaces these for a
-            caller who may not see what uses it. The others are the purpose of the certificate, unreadable if it is
-            not known.
+        categoryReason: {$ref: '#/components/schemas/CertificateCategoryReason'}
         enrollmentProfile:
           allOf: [{$ref: '#/components/schemas/NameRef'}]
           description: The SCEP or EST profile it was issued through. Omitted for access through single teams.
@@ -24641,6 +24642,15 @@ components:
         acmeProfileId: {type: string}
         acmeAccountId: {type: string}
         scepProfileId: {type: string}
+        category: {$ref: '#/components/schemas/CertificateCategory'}
+        categoryReason: {$ref: '#/components/schemas/CertificateCategoryReason'}
+        enrollmentProfile:
+          allOf: [{$ref: '#/components/schemas/NameRef'}]
+          description: The SCEP or EST profile it was issued through. Omitted for access through single teams.
+        enrollmentProtocol: {type: string, enum: [scep, est]}
+        intuneReport: {type: string, enum: [pending, sent, failed], description: What became of the report to Intune about the newest request. It does not say that the device installed the certificate.}
+        deviceState: {$ref: '#/components/schemas/DeviceCertificateState'}
+        deviceReason: {type: string, description: Why the certificate of a device is not in order.}
         namesConfirmedByIntune: {type: boolean, description: 'Intune confirmed the names of the newest version under a profile with managed names. It does not say which variable of Intune a name comes from. Omitted otherwise.'}
         id:
           type: string
