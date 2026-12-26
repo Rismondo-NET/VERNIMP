@@ -852,9 +852,9 @@
           question: { action: 'scep_grant_create', scepProfileId: p.id },
           subjects: [{ ...ref, name: p.name, environment: p.environment }, { type: 'ca_profile', id: p.caId, name: ca?.name || p.caId, environment: p.environment }],
           confirmObject: ref, hasKey: false,
-          heading: 'Approve enrollment for ' + p.name,
+          heading: 'Allow enrollment for ' + p.name,
           body: html`<p>Devices can enroll and renew for ${plural(body.grantDays, 'day')}. You can end the grant here or in Approvals.</p>`,
-          confirm: 'Approve enrollment',
+          confirm: 'Allow enrollment',
           request: () => ['grantSCEPProfile', { params: { id: p.id }, body }],
           after() { toast('Enrollment approved.', { tone: 'success' }); return V.app.reload(); },
         });
