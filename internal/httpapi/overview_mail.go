@@ -354,7 +354,7 @@ func (s *Server) doneSince(c *call, w notify.OverviewWindow) (out notify.Overvie
 	for _, one := range by {
 		text, seen, person := "was renewed", len(one.to) > 0, len(one.to) > 0
 		if one.via != "" {
-			text = "was issued through " + one.via
+			text = "was issued through " + one.via + ". Installation is unconfirmed"
 		} else if len(one.to) > 0 {
 			if text += " and delivered"; !one.renewed {
 				text = "was delivered"
