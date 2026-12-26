@@ -54,6 +54,7 @@ type fleet struct {
 	incidents    []*incidentView
 	single       []*incidentView // the same, with a row for each computer that is silent, see joinSilent
 	held         bool            // a restore waits for its review, and nothing renews until then
+	alertsOf     map[string]deviceAlert
 	barred       map[string]bool // CA profiles that fail the check of the scheduler, which then passes their certificates over
 }
 
@@ -1249,7 +1250,7 @@ type nextView struct {
 
 // describe adds where a certificate is used, until when it is served there and
 // what is wrong with it.
-func (f *fleet) describe(v *certificateView) {
+func (f *fleet) describe(v *certificateView, enrolled map[string]store.Enrolled) {
 	places := f.placesOf[v.ID]
 	if p := f.first(places); p != nil {
 		v.ServedNotAfter, v.LastCheckedAt = p.ServedNotAfter, p.CheckedAt
@@ -1260,10 +1261,14 @@ func (f *fleet) describe(v *certificateView) {
 			v.Systems = append(v.Systems, ref)
 		}
 	}
+	v.category(enrolled, f.limited)
 	if !v.Archived {
 		v.Trouble = f.troubleOf(v.ID)
 	}
 	v.Renewal = f.renewalRule(*v)
+	if v.Category == store.Devices {
+		v.DeviceState, v.DeviceReason = f.deviceState(*v)
+	}
 	f.planned[v.ID] = !v.Archived && len(f.needs(*v)) == 0
 	status, next := f.certificateStatus(*v)
 	v.Status, v.Next = &status, &next

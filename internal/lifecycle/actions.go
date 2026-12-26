@@ -1451,6 +1451,7 @@ func (s *Service) Schedule(ctx context.Context) error {
 	if err := s.correctRetryTimes(ctx); err != nil {
 		return errors.Join(staleErr, err)
 	}
+	staleErr = errors.Join(staleErr, store.FillPurposes(ctx, s.DB))
 	expiryErr := s.Approvals.Sweep(ctx)
 	pass, err := s.beginApprovalPass(ctx)
 	if err != nil {

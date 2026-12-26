@@ -31,20 +31,22 @@ type incidentView struct {
 	// them, in whichever tenant they are.
 	Installation bool `json:"installation"`
 	// Hidden rows are not counted: this person has hidden them with ClearToken.
-	Hidden        bool                  `json:"hidden"`
-	ClearToken    string                `json:"clearToken,omitempty"`
-	Title         string                `json:"title"`
-	Summary       string                `json:"summary"`
-	Cause         *causeView            `json:"cause"`
-	NextStep      string                `json:"nextStep"`
-	Page          string                `json:"page"`
-	PageName      string                `json:"pageName,omitempty"`
-	Object        incidentObject        `json:"object"`
-	Certificates  []incidentCertificate `json:"certificates"`
-	Systems       []nameRef             `json:"systems"`
-	FirstEnd      *string               `json:"firstEnd"`
-	Since         *string               `json:"since"`
-	NextAttemptAt *string               `json:"nextAttemptAt"` // of VERNIMP, by itself
+	Hidden       bool                  `json:"hidden"`
+	ClearToken   string                `json:"clearToken,omitempty"`
+	Title        string                `json:"title"`
+	Summary      string                `json:"summary"`
+	Cause        *causeView            `json:"cause"`
+	NextStep     string                `json:"nextStep"`
+	Page         string                `json:"page"`
+	PageName     string                `json:"pageName,omitempty"`
+	Object       incidentObject        `json:"object"`
+	Certificates []incidentCertificate `json:"certificates"`
+	// Devices is how many of these certificates are of clients and devices.
+	Devices       int       `json:"devices,omitempty"`
+	Systems       []nameRef `json:"systems"`
+	FirstEnd      *string   `json:"firstEnd"`
+	Since         *string   `json:"since"`
+	NextAttemptAt *string   `json:"nextAttemptAt"` // of VERNIMP, by itself
 	// NextAttemptOf is the delivery or the order that is tried then. Others in
 	// the row may wait for a person.
 	NextAttemptOf *attemptOf      `json:"nextAttemptOf,omitempty"`
@@ -779,7 +781,7 @@ func (s *Server) whatNeedsSomebody(c *call) ([]*incidentView, []certificateView,
 	if err != nil {
 		return nil, nil, err
 	}
-	rows := f.needSomebody(certificates)
+	rows := f.joinDevices(f.needSomebody(certificates), certificates)
 	others, err := s.serverMatters(c, f)
 	if err != nil {
 		return nil, certificates, err

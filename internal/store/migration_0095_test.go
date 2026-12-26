@@ -121,7 +121,7 @@ func checkPlatformUpgrade94(t *testing.T, interrupt bool) {
 		}
 		query := `SELECT * FROM "` + table + `" ORDER BY ` + strings.Join(order, ",")
 		before := readMigrationRows(t, old, query)
-		for _, added := range map[string][]string{"sessions": {"active_tenant_id"}, "worker_hosts": {"deleted_ms"}, "versions": {"deleted_before", "renewal_hold_ms", "ca_profile_id", "key_policy"}}[table] {
+		for _, added := range map[string][]string{"sessions": {"active_tenant_id"}, "worker_hosts": {"deleted_ms"}, "versions": {"deleted_before", "renewal_hold_ms", "ca_profile_id", "key_policy", "purpose"}}[table] {
 			before.columns = append(before.columns, added)
 			for i := range before.rows {
 				before.rows[i] = append(before.rows[i], nil)

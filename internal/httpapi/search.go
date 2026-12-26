@@ -41,6 +41,7 @@ type searchResult struct {
 	Environment   string         `json:"environment,omitempty"`
 	State         string         `json:"state,omitempty"`
 	Type          string         `json:"type,omitempty"`
+	Category      store.Category `json:"category,omitempty"` // of a certificate: the list that shows it
 	Archived      bool           `json:"archived,omitempty"`
 	Version       *searchVersion `json:"version,omitempty"`
 	ConsumerID    string         `json:"consumerId,omitempty"`
@@ -236,7 +237,16 @@ func (s *Server) search(c *call) (int, any, error) {
 		page := found[from:min(from+limit, len(found))]
 		if source.kind == "certificate" {
 			// Read for the results of one answer only, never for every match.
+			ids := make([]string, len(page))
+			for i, found := range page {
+				ids[i] = found.ID
+			}
+			categories, err := store.Categories(c.r.Context(), s.db(), ids)
+			if err != nil {
+				return failed(err)
+			}
 			for i := range page {
+				page[i].Category = store.CategoryOf(categories, page[i].ID)
 				enrolled, err := acmeserver.CertificateSource(c.r.Context(), s.db(), page[i].ID)
 				if err != nil {
 					return failed(err)

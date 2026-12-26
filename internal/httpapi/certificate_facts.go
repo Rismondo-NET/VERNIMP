@@ -13,6 +13,7 @@ import (
 // row and versions, by certificate.
 type certificateFacts struct {
 	sources   map[string]acmeserver.InventorySource
+	enrolled  map[string]store.Enrolled
 	requested map[string]bool // whoever sent the CSR holds the key
 	// keyComputers have a name only for a person who may see the system.
 	keyComputers map[string]nameRef
@@ -34,6 +35,9 @@ func (s *Server) loadCertificateFacts(ctx context.Context, sn *snapshot, certs [
 	}
 	var err error
 	if f.sources, err = acmeserver.CertificateSources(ctx, q, ids); err != nil {
+		return err
+	}
+	if f.enrolled, err = store.Categories(ctx, q, ids); err != nil {
 		return err
 	}
 	if f.requested, err = store.PublicCSRHolders(ctx, q, ids); err != nil {

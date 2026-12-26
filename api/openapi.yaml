@@ -8839,6 +8839,13 @@ paths:
         in: query
         description: By default lists active inventory. binding_ids includes the IDs of current visible bindings. Administrators may request archived to include archived certificates as well.
         schema: {type: string, enum: [binding_ids, archived]}
+      - name: category
+        in: query
+        description: >-
+          Lists one of the two parts of the inventory, everything by default. devices are the certificates that clients
+          and devices got through a SCEP or EST profile, services are all others. The counts are of the complete
+          inventory in every case.
+        schema: {$ref: '#/components/schemas/CertificateCategory'}
       x-role: viewer
       responses:
         '200':
@@ -8851,10 +8858,19 @@ paths:
                 properties:
                   certificates:
                     type: array
+                    description: Empty with category=devices, see devices.
                     items:
                       $ref: '#/components/schemas/Certificate'
+                  devices:
+                    type: array
+                    description: Only with category=devices. The rows are short because there can be thousands.
+                    items:
+                      $ref: '#/components/schemas/DeviceCertificate'
+                  counts:
+                    $ref: '#/components/schemas/CertificateCounts'
                 required:
                 - certificates
+                - counts
         '401':
           $ref: '#/components/responses/Error'
         '403':
@@ -19103,6 +19119,22 @@ components:
         acmeProfileId: {type: string}
         acmeAccountId: {type: string}
         scepProfileId: {type: string}
+        category: {$ref: '#/components/schemas/CertificateCategory'}
+        categoryReason:
+          type: string
+          enum: [not_issued, system, registration, console, watched, in_use, server, any, unlisted, ca, other, unreadable]
+          description: >-
+            Why a certificate from a SCEP or EST profile is listed with the servers and services. Nothing is issued yet, or
+            a system, the registration of devices, the console or a watched address uses it. in_use replaces these for a
+            caller who may not see what uses it. The others are the purpose of the certificate, unreadable if it is
+            not known.
+        enrollmentProfile:
+          allOf: [{$ref: '#/components/schemas/NameRef'}]
+          description: The SCEP or EST profile it was issued through. Omitted for access through single teams.
+        enrollmentProtocol: {type: string, enum: [scep, est]}
+        intuneReport: {type: string, enum: [pending, sent, failed], description: What became of the report to Intune about the newest request. It does not say that the device installed the certificate.}
+        deviceState: {$ref: '#/components/schemas/DeviceCertificateState'}
+        deviceReason: {type: string, description: Why the certificate of a device is not in order.}
         namesConfirmedByIntune: {type: boolean, description: 'Intune confirmed the names of the newest version under a profile with managed names. It does not say which variable of Intune a name comes from. Omitted otherwise.'}
         id: {type: string}
         name: {type: string}
@@ -19591,6 +19623,61 @@ components:
               pattern: '^[a-f0-9]{64}$'
             rows:
               type: integer
+    CertificateCategory:
+      type: string
+      enum: [services, devices]
+      description: >-
+        devices for a certificate that was issued through a SCEP or EST profile, can only be used as a client and that
+        nothing in VERNIMP uses. services for every other one, also when any of this is not known.
+    DeviceCertificateState:
+      type: string
+      enum: [in_order, ending, ended, waiting, revoked]
+      description: >-
+        in_order is issued and valid. It does not say that the device has installed or uses the certificate. ending and
+        ended are without a renewal. waiting needs a person. Omitted for an archived certificate.
+    CertificateCounts:
+      type: object
+      additionalProperties: false
+      required: [total, services, devices, deviceStates]
+      description: What the caller may see, without archived certificates. services and devices add up to total, the states to devices.
+      properties:
+        total: {type: integer, minimum: 0}
+        services: {type: integer, minimum: 0}
+        devices: {type: integer, minimum: 0}
+        deviceStates:
+          type: object
+          additionalProperties: false
+          required: [in_order, ending, ended, waiting, revoked]
+          properties:
+            in_order: {type: integer, minimum: 0}
+            ending: {type: integer, minimum: 0}
+            ended: {type: integer, minimum: 0}
+            waiting: {type: integer, minimum: 0}
+            revoked: {type: integer, minimum: 0}
+    DeviceCertificate:
+      type: object
+      additionalProperties: false
+      required: [id, name, names, environment, caProfile, enrollmentProtocol, issuedAt, notAfter]
+      description: A certificate of a client or device in the list. GET /api/v1/certificates/{id} has the rest.
+      properties:
+        id: {type: string}
+        name: {type: string}
+        names: {type: array, items: {type: string}}
+        environment: {type: string, enum: [lab, staging, production]}
+        caProfile: {type: string}
+        serial: {type: string}
+        ownerTeamName: {type: string}
+        enrollmentProfile:
+          allOf: [{$ref: '#/components/schemas/NameRef'}]
+          description: Omitted for access through single teams.
+        enrollmentProtocol: {type: string, enum: [scep, est]}
+        issuedAt: {type: string, format: date-time, nullable: true}
+        notAfter: {type: string, format: date-time, nullable: true}
+        deviceState: {$ref: '#/components/schemas/DeviceCertificateState'}
+        deviceReason: {type: string}
+        intuneReport: {type: string, enum: [pending, sent, failed]}
+        archived: {type: boolean}
+        removableAfter: {type: string, format: date-time}
     SearchKind:
       type: string
       enum: [certificate, consumer, service, monitored_endpoint, host, connection, request, job, alert, approval, ca_profile, dns_profile, team, notification_channel]
@@ -19606,6 +19693,7 @@ components:
         state: {type: string, description: State of a host or work item and severity of an alert. Left out for an active standing approval because its scope is not checked here.}
         type: {type: string, description: 'Kind of job, request, CA, DNS provider or channel, condition of an alert, or action of an approval; standing for a standing approval. For a certificate the enrollment that renews it (csr, acme_server, scep, est), left out when VERNIMP does. For a connection supplied_secret or certificate_assertion, left out when no credential is entered.'}
         archived: {type: boolean, description: An archived certificate.}
+        category: {$ref: '#/components/schemas/CertificateCategory'}
         version:
           type: object
           additionalProperties: false
@@ -24377,6 +24465,12 @@ components:
               endsAt: {type: string, format: date-time, nullable: true, description: End of what is served there; of the newest version when that is not known.}
               failed: {type: boolean, description: False when it is only at risk.}
         systems: {type: array, items: {$ref: '#/components/schemas/NameRef'}}
+        devices:
+          type: integer
+          minimum: 1
+          description: >-
+            How many of the certificates are of clients and devices, left out without any. Those of one profile with
+            the same reason share a row, and its page lists exactly them.
         firstEnd: {type: string, format: date-time, nullable: true, description: First end of what the row is about. For a found certificate that VERNIMP does not manage it is the end of that certificate.}
         since: {type: string, format: date-time, nullable: true}
         nextAttemptAt: {type: string, format: date-time, nullable: true, description: 'When VERNIMP goes on by itself: the next attempt, or the start of the renewal.'}

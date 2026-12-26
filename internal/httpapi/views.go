@@ -253,6 +253,16 @@ type certificateView struct {
 	Status         *statusView  `json:"status,omitempty"`
 	Next           *nextView    `json:"next,omitempty"`
 	Trouble        *troubleView `json:"trouble,omitempty"`
+
+	// Category is decided by store.Categories and by nothing else.
+	Category store.Category `json:"category"`
+	// CategoryReason says why one that a device got is with the servers and services.
+	CategoryReason     string   `json:"categoryReason,omitempty"`
+	EnrollmentProfile  *nameRef `json:"enrollmentProfile,omitempty"` // not for a reader of single teams
+	EnrollmentProtocol string   `json:"enrollmentProtocol,omitempty"`
+	IntuneReport       string   `json:"intuneReport,omitempty"` // pending, sent or failed
+	DeviceState        string   `json:"deviceState,omitempty"`  // see fleet.deviceState
+	DeviceReason       string   `json:"deviceReason,omitempty"`
 }
 
 type renewalWindowView struct {
