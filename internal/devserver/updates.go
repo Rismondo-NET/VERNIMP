@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/updates"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
@@ -24,7 +25,8 @@ type releases struct{}
 
 func (releases) Latest(context.Context, string, vault.Secret) (*updates.Candidate, error) {
 	c := releaseStandIn
-	c.Notes = "Example release notes.\n<em>Plain text</em>"
+	c.Notes = "Example release notes.\n<em>Plain text</em>\n\n## Before you update\n\n- **Make a backup** and keep its matching key."
+	c.Published = time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC)
 	return &c, nil
 }
 

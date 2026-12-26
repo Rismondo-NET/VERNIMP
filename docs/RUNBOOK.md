@@ -3181,7 +3181,9 @@ Revoked and expired tokens stay listed under **Settings → MCP → Tokens** unt
 
 ## Read the release notes before downloading
 
-In **Settings → Platform updates**, administrators can expand **Release notes for** the offered version before choosing **Download & verify**. Notes come from the release source as plain text and carry no publisher verification. The console marks truncation at 16 KiB. Older cached offers may have no notes. Check again when available. Installation still requires separate confirmation.
+**Settings → Platform updates** shows the offered version, when it was published and, to administrators, **Release notes for** that version. Read them before choosing **Download & verify**. Long notes scroll in their own frame: with the keyboard, press **Tab** until the frame has the focus, then use the arrow keys, **Page Down** or **End**. A link shows the server it leads to in parentheses, unless its text is that address. If the text names another address or runs over several lines, there is no link and the address stands beside the text. Choose the title to fold the notes. In **Ready to install** they are folded. Choose the title to open them.
+
+Notes come from the release source and carry no publisher verification. The console formats headings, lists, emphasis, code and links to `https` addresses, and shows everything else as the text it is. It loads no images. Links open in a new tab. Longer notes end after 16 KiB with a mark and a link to all of them on GitHub. Offers that an older version stored have no publication date and may have no notes. Check again when available. Installation still requires separate confirmation.
 
 **Cancelling** means the server has recorded a request to discard the prepared release and is waiting for the updater. Refresh status to see its outcome. This status is shared across sessions.
 
