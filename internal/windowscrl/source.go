@@ -4,7 +4,10 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/asn1"
+	"errors"
 	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,6 +24,16 @@ type Source struct {
 	Review, BaseReview, Problem string
 	Key                         string
 	Members                     []Member
+	// Points are the addresses in the newest usable certificate, of any kind.
+	// A list that names its own scope must share one of them.
+	Points []string
+	// Certificate is the HTTP address in the certificate. Own says that Base is
+	// the administrator's address instead.
+	Certificate string
+	Own         bool
+	// Approved says that an administrator allowed Delta on another server.
+	Approved bool
+	saved    []string // what a review digest covers besides the address
 }
 
 const issued = ` FROM versions v JOIN adcs_requests r ON r.job_id=v.order_id
@@ -66,7 +79,7 @@ func Discover(ctx context.Context, q store.Querier, ca store.CAProfile, now time
 		if !ok {
 			i = len(sources)
 			byKey[key] = i
-			sources = append(sources, Source{Key: key, Signer: issuer})
+			sources = append(sources, Source{Key: key, Signer: issuer, saved: []string{ca.ID, ca.Environment, ca.IssuerRootsPEM, key}})
 		}
 		src := &sources[i]
 		src.Members = append(src.Members, member)
@@ -85,14 +98,18 @@ func Discover(ctx context.Context, q store.Querier, ca store.CAProfile, now time
 		}
 		src.Unread = nil
 		src.Base = src.selectHTTP(base)
+		if src.Base != "" || src.Points == nil {
+			src.Points = base
+		}
 		if src.Base == "" {
 			src.Problem = "Ask the CA administrator to include a full-list HTTP address in issued certificates."
 			continue
 		}
 		src.Problem = ""
 		src.Signer = issuer
-		src.BaseReview = digest([]byte(store.JSONString([]string{ca.ID, ca.Environment, ca.IssuerRootsPEM, key, src.Base})))
-		src.Review = src.BaseReview
+		src.Certificate = src.Base
+		src.Review = src.review(src.Base)
+		src.BaseReview = src.Review
 	}
 	if len(sources) == 0 {
 		sources = []Source{{Problem: problem}}
@@ -100,13 +117,83 @@ func Discover(ctx context.Context, q store.Querier, ca store.CAProfile, now time
 	return sources, rows.Err()
 }
 
+func (s Source) review(address string) string {
+	return digest([]byte(store.JSONString(append(slices.Clone(s.saved), address))))
+}
+
+// For applies what is saved for this key: the administrator's own address, the
+// delta address from the last full list, and the approval of that one.
+func (s Source) For(st Status) Source {
+	if st.Address != "" && s.Key != "" && s.Signer != nil {
+		s.Base, s.Own, s.Problem = st.Address, true, ""
+		s.BaseReview = s.review(st.Address)
+		s.Review = s.BaseReview
+	}
+	if s.BaseReview != "" && s.BaseReview == st.BaseReview {
+		s = s.WithDelta(st.Freshest)
+		s.Approved = s.Delta != "" && s.Review == st.Review
+	}
+	return s
+}
+
+// Same reports whether a result read from s still belongs to o.
+func (s Source) Same(o Source) bool {
+	return s.Key == o.Key && s.BaseReview == o.BaseReview && slices.Equal(s.Points, o.Points)
+}
+
 // WithDelta binds only an address learned from a verified base to its review.
+// One on the server of the full list comes first.
 func (s Source) WithDelta(addresses []string) Source {
-	s.Delta = s.selectHTTP(addresses)
+	s.Unread = slices.Clone(s.Unread)
+	s.Delta = ""
+	for _, addr := range addresses {
+		if usable(addr) && sameServer(addr, s.Base) {
+			s.Delta = addr
+			break
+		}
+	}
+	if s.Delta == "" {
+		s.Delta = s.selectHTTP(addresses)
+	} else {
+		for _, addr := range addresses {
+			if addr != s.Delta {
+				s.Unread = append(s.Unread, addr)
+			}
+		}
+	}
 	if s.Delta != "" && s.BaseReview != "" {
 		s.Review = digest([]byte(store.JSONString([]string{s.BaseReview, s.Delta})))
 	}
 	return s
+}
+
+// NeedsReview reports a delta address that waits for an administrator.
+func (s Source) NeedsReview() bool { return s.Delta != "" && !s.Approved && !s.ownServer() }
+
+func (s Source) ownServer() bool { return sameServer(s.Delta, s.Base) }
+
+func sameServer(a, b string) bool {
+	server := func(addr string) string {
+		u, err := url.Parse(addr)
+		if err != nil || u.Scheme != "http" || u.Hostname() == "" {
+			return ""
+		}
+		port := u.Port()
+		if port == "" {
+			port = "80"
+		}
+		return strings.ToLower(u.Hostname()) + " " + port
+	}
+	at := server(a)
+	return at != "" && at == server(b)
+}
+
+// Mark changes whenever Discover could find something else: with a newer
+// issued version, other trust anchors or another environment.
+func Mark(ctx context.Context, q store.Querier, ca store.CAProfile) (string, error) {
+	var newest string
+	err := q.QueryRowContext(ctx, `SELECT COALESCE((SELECT v.id`+issued+` ORDER BY v.rowid DESC LIMIT 1),'')`, ca.ID).Scan(&newest)
+	return digest([]byte(store.JSONString([]string{newest, ca.Environment, ca.IssuerRootsPEM}))), err
 }
 
 func requestsPoints(req *x509.CertificateRequest) bool {
@@ -167,12 +254,51 @@ func issuerOf(leafPEM, chainPEM, rootsPEM string, now time.Time) (*x509.Certific
 func (s *Source) selectHTTP(addresses []string) string {
 	var selected string
 	for _, addr := range addresses {
-		u, err := url.Parse(addr)
-		if selected == "" && err == nil && u.Scheme == "http" && u.Hostname() != "" && u.String() == addr && !strings.Contains(u.Host, "%") {
+		if selected == "" && usable(addr) {
 			selected = addr
 		} else {
 			s.Unread = append(s.Unread, addr)
 		}
 	}
 	return selected
+}
+
+func usable(addr string) bool {
+	u, err := url.Parse(addr)
+	return err == nil && u.Scheme == "http" && u.Hostname() != "" && u.String() == addr && !strings.Contains(u.Host, "%")
+}
+
+// OwnAddress checks an address that an administrator typed. The error says
+// what to change.
+func OwnAddress(addr string) (string, error) {
+	switch {
+	case len(addr) > 2048:
+		return "", errors.New("Enter at most 2048 characters.")
+	case strings.IndexFunc(addr, func(r rune) bool { return r < 33 || r > 126 }) >= 0:
+		return "", errors.New("Use only letters, digits and signs without spaces. Write a space as %20.")
+	case strings.Contains(addr, "\\"):
+		return "", errors.New("Use / instead of \\. A file share cannot be read.")
+	}
+	u, err := url.Parse(addr)
+	if err != nil || !strings.EqualFold(u.Scheme, "http") || u.Hostname() == "" || strings.Contains(u.Host, "%") {
+		if err == nil && strings.EqualFold(u.Scheme, "https") {
+			return "", errors.New("Use http://. The CA signs the list, so it is published without HTTPS.")
+		}
+		return "", errors.New("Enter an address that starts with http:// and names a server.")
+	}
+	if u.User != nil {
+		return "", errors.New("Leave out the user name and password.")
+	}
+	if strings.ContainsAny(addr, "?#") {
+		return "", errors.New("Leave out ? and # and what follows.")
+	}
+	if port := u.Port(); port != "" {
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+			return "", errors.New("Enter a port from 1 to 65535.")
+		}
+	}
+	if strings.Trim(u.Path, "/") == "" {
+		return "", errors.New("Add the path of the file after the server name.")
+	}
+	return u.String(), nil
 }

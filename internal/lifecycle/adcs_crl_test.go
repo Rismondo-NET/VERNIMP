@@ -38,6 +38,7 @@ type listWorld struct {
 	ca         *x509.Certificate
 	key        *ecdsa.PrivateKey
 	url        string
+	other      string // the same files on another server
 	body       atomic.Value
 	delta      atomic.Value
 	calls      atomic.Int32
@@ -50,7 +51,7 @@ func newListWorld(t *testing.T) *listWorld {
 	f.s.Engine.Concurrency = 1
 	f.s.Engine.Log = slog.New(slog.DiscardHandler)
 	w := &listWorld{initFixture: f}
-	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+	files := http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		w.calls.Add(1)
 		if hook := w.duringRead.Swap(nil); hook != nil {
 			if err := (*hook)(); err != nil {
@@ -72,9 +73,12 @@ func newListWorld(t *testing.T) *listWorld {
 			return
 		}
 		_, _ = rw.Write(body)
-	}))
-	t.Cleanup(srv.Close)
-	w.url = srv.URL + "/list.crl"
+	})
+	for _, address := range []*string{&w.url, &w.other} {
+		srv := httptest.NewServer(files)
+		t.Cleanup(srv.Close)
+		*address = srv.URL + "/list.crl"
+	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	f.must(err)
 	w.key = key
@@ -158,7 +162,7 @@ func (w *listWorld) expect(state string) {
 	}
 	view := w.view()
 	if state == windowscrl.Unknown {
-		if len(view.Certificates) != 1 || view.Certificates[0].State != windowscrl.Unknown || view.Enabled && view.UnknownSince == nil {
+		if len(view.Certificates) != 1 || view.Certificates[0].State != windowscrl.Unknown || view.NextRead != nil && view.UnknownSince == nil {
 			w.t.Fatalf("stale certificate status %+v", view)
 		}
 		return
@@ -178,19 +182,17 @@ func TestADCSListSchedule(t *testing.T) {
 	admin := w.as("admin", authz.Admin)
 	w.publish(4, true)
 	first := w.view()
-	if first.Enabled || first.Base != w.url || first.Review == "" || len(first.Unread) != 1 || first.Unread[0] != "ldap:///CN=Example" {
+	if !first.Automatic || !first.Enabled || first.State != windowscrl.StateWaiting || first.Base != w.url || first.Review != "" || len(first.Unread) != 1 || first.Unread[0] != "ldap:///CN=Example" {
 		t.Fatalf("review %+v", first)
 	}
-	w.drive(0)
 	w.expect(windowscrl.Unknown)
-	if err := w.as("user", authz.Viewer).SetADCSRevocationList(ctx, "ca", ADCSListChange{Enabled: true, Review: first.Review}); !errors.Is(err, authz.ErrRole) {
+	if err := w.as("user", authz.Viewer).SetADCSRevocationList(ctx, "ca", ADCSListChange{Enabled: new(false)}); !errors.Is(err, authz.ErrRole) {
 		t.Fatalf("viewer: %v", err)
 	}
-	if err := admin.SetADCSRevocationList(ctx, "ca", ADCSListChange{Enabled: true, Review: w.url}); !errors.Is(err, ErrConflict) {
-		t.Fatalf("arbitrary address: %v", err)
-	}
-	w.must(admin.SetADCSRevocationList(ctx, "ca", ADCSListChange{Enabled: true, Review: first.Review}))
 	w.drive(1)
+	if err := admin.SetADCSRevocationList(ctx, "ca", ADCSListChange{Key: first.Key, Review: w.url}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("arbitrary review: %v", err)
+	}
 	w.expect(windowscrl.Proven)
 	w.drive(1)
 	w.clk.Advance(70 * time.Minute)
@@ -226,9 +228,9 @@ func TestADCSListSchedule(t *testing.T) {
 	w.clk.Advance(7 * time.Hour)
 	w.expect(windowscrl.Unknown)
 	w.must(w.s.scheduleADCSLists(ctx))
-	w.must(admin.SetADCSRevocationList(ctx, "ca", ADCSListChange{Enabled: false, Review: ""}))
+	w.change(ADCSListChange{Enabled: new(false)})
 	w.drive(4)
-	w.must(admin.SetADCSRevocationList(ctx, "ca", ADCSListChange{Enabled: true, Review: first.Review}))
+	w.change(ADCSListChange{Enabled: new(true)})
 	w.publish(4, true)
 	w.drive(5)
 	w.expect(windowscrl.Unknown)
@@ -239,38 +241,44 @@ func TestADCSListSchedule(t *testing.T) {
 
 func TestADCSListSourceAndNetwork(t *testing.T) {
 	w := newListWorld(t)
-	ctx := t.Context()
-	admin := w.as("admin", authz.Admin)
-	first := w.view()
 	w.issue(true)
-	if got := w.view(); got.Review != "" || got.Base != "" {
-		t.Fatal("used a request carrying distribution points")
+	if got := w.view(); got.Base != "" || got.State != windowscrl.StateNoAddress || got.Problem == "" {
+		t.Fatal("used a request carrying distribution points", got)
 	}
-	if err := admin.SetADCSRevocationList(ctx, "ca", ADCSListChange{Enabled: true, Review: first.Review}); !errors.Is(err, ErrConflict) {
-		t.Fatalf("stale approval: %v", err)
-	}
+	w.drive(0)
 	w.issue(false)
-	w.must(admin.SetADCSRevocationList(ctx, "ca", ADCSListChange{Enabled: true, Review: first.Review}))
+	w.newerVersion()
 	w.publish(2, true)
 	w.s.Environments.LoopbackForTests = false
-	w.drive(0)
+	w.drive(0) // The refused address got no connection.
 	w.expect(windowscrl.Unknown)
-	if w.view().Problem == "" {
-		t.Fatal("no network refusal")
+	if v := w.view(); v.State != windowscrl.StateNeverRead || !strings.Contains(v.Problem, "Device addresses") {
+		t.Fatal("no network refusal", v)
 	}
+	w.expectReadAlert(false)
 	w.s.Environments.LoopbackForTests = true
 	w.clk.Advance(15 * time.Minute)
+	w.drive(0)
+	w.clk.Advance(75 * time.Minute)
 	w.drive(1)
 	w.expect(windowscrl.Proven)
-	w.url = "http://other.example.test/other.crl"
+	// A new certificate names another address. It is read by itself.
+	before := w.url
+	w.url = w.other
 	w.issue(false)
-	w.expect(windowscrl.Proven)
-	if !w.view().NeedsReview {
-		t.Fatal("address change not detected")
-	}
-	w.clk.Advance(2 * time.Hour)
 	w.drive(1)
+	w.newerVersion()
+	w.expect(windowscrl.Proven)
+	w.drive(2)
+	if v := w.view(); v.Base != w.other || v.Base == before || v.NeedsReview || v.State != windowscrl.StateCurrent {
+		t.Fatal("address change not followed", v)
+	}
+	w.expect(windowscrl.Proven)
 }
+
+// newerVersion makes the scheduler look at the certificates again, as after an
+// issuance. The fixture edits its one version in place.
+func (w *listWorld) newerVersion() { w.exec(`UPDATE adcs_profiles SET crl_seen=''`) }
 
 func (w *listWorld) signedList(number int64, until time.Duration, ext []pkix.Extension, entries ...x509.RevocationListEntry) []byte {
 	now := w.clk.Now()
@@ -314,7 +322,6 @@ func (w *listWorld) expectReadAlert(want bool) {
 
 func TestADCSListLDAPOnlyDelta(t *testing.T) {
 	w := newListWorld(t)
-	w.change(ADCSListChange{Enabled: true, Review: w.view().Review})
 	fresh := w.freshest("ldap:///CN=Example")
 	w.body.Store(w.signedList(7, 8*24*time.Hour, []pkix.Extension{fresh}))
 	w.drive(1)
@@ -334,13 +341,12 @@ func TestADCSListLDAPOnlyDelta(t *testing.T) {
 
 func TestADCSListReviewedDelta(t *testing.T) {
 	w := newListWorld(t)
-	changes := strings.TrimSuffix(w.url, "list.crl") + "changes.crl"
+	changes := strings.TrimSuffix(w.other, "list.crl") + "changes.crl"
 	fresh := w.freshest(changes)
 	first := w.view()
 	if first.Delta != "" {
 		t.Fatal(first)
 	}
-	w.change(ADCSListChange{Enabled: true, Review: first.Review})
 	now := w.clk.Now()
 	entry := x509.RevocationListEntry{SerialNumber: big.NewInt(171), RevocationTime: now.Add(-2 * time.Minute), ReasonCode: 6}
 	w.body.Store(w.signedList(7, 8*24*time.Hour, []pkix.Extension{fresh}, entry))
@@ -352,11 +358,11 @@ func TestADCSListReviewedDelta(t *testing.T) {
 		t.Fatal(proposed)
 	}
 	w.expectReadAlert(false)
-	if err := w.as("admin", authz.Admin).SetADCSRevocationList(t.Context(), "ca", ADCSListChange{Enabled: true, Review: first.Review}); !errors.Is(err, ErrConflict) {
+	if err := w.as("admin", authz.Admin).SetADCSRevocationList(t.Context(), "ca", ADCSListChange{Key: first.Key, Review: w.url}); !errors.Is(err, ErrConflict) {
 		t.Fatal(err)
 	}
 	w.delta.Store([]byte("unavailable"))
-	w.change(ADCSListChange{Enabled: true, Review: proposed.Review})
+	w.change(ADCSListChange{Key: proposed.Key, Review: proposed.Review})
 	w.drive(3)
 	w.expect(windowscrl.Proven)
 	w.expectReadAlert(true)
@@ -368,7 +374,7 @@ func TestADCSListReviewedDelta(t *testing.T) {
 	indicator := []pkix.Extension{{Id: asn1.ObjectIdentifier{2, 5, 29, 27}, Critical: true, Value: n}}
 	entry.ReasonCode = 8
 	w.delta.Store(w.signedList(7, time.Hour, indicator, entry))
-	read := ADCSListChange{Enabled: true, Review: proposed.Review, ReadNow: true}
+	read := ADCSListChange{Key: proposed.Key, ReadNow: true}
 	w.change(read)
 	w.drive(5)
 	w.expect(windowscrl.NotListed)
@@ -400,7 +406,6 @@ func TestADCSListDuplicateSerialAcrossPages(t *testing.T) {
 	w := newListWorld(t)
 	ctx := t.Context()
 	admin := w.as("admin", authz.Admin)
-	w.must(admin.SetADCSRevocationList(ctx, "ca", ADCSListChange{Enabled: true, Review: w.view().Review}))
 	w.publish(9, true)
 	w.drive(1)
 	w.expect(windowscrl.Proven)
@@ -435,14 +440,12 @@ func TestADCSListIgnoresReadAcrossDisable(t *testing.T) {
 	w := newListWorld(t)
 	ctx := t.Context()
 	admin := w.as("admin", authz.Admin)
-	review := w.view().Review
-	w.must(admin.SetADCSRevocationList(ctx, "ca", ADCSListChange{Enabled: true, Review: review}))
 	w.publish(9, true)
 	replace := func() error {
-		if err := admin.SetADCSRevocationList(ctx, "ca", ADCSListChange{Enabled: false, Review: ""}); err != nil {
+		if err := admin.SetADCSRevocationList(ctx, "ca", ADCSListChange{Enabled: new(false)}); err != nil {
 			return err
 		}
-		return admin.SetADCSRevocationList(ctx, "ca", ADCSListChange{Enabled: true, Review: review})
+		return admin.SetADCSRevocationList(ctx, "ca", ADCSListChange{Enabled: new(true)})
 	}
 	w.duringRead.Store(&replace)
 	w.drive(1)
@@ -457,8 +460,6 @@ func TestADCSListIgnoresReadAcrossDisable(t *testing.T) {
 func TestADCSListPermanentProofAndHistory(t *testing.T) {
 	w := newListWorld(t)
 	ctx := t.Context()
-	review := w.view().Review
-	w.change(ADCSListChange{Enabled: true, Review: review})
 	at := w.clk.Now().Add(-time.Minute)
 	w.body.Store(w.signedList(5, 8*24*time.Hour, nil,
 		x509.RevocationListEntry{SerialNumber: big.NewInt(171), ReasonCode: 1, RevocationTime: at},
@@ -490,12 +491,12 @@ func TestADCSListPermanentProofAndHistory(t *testing.T) {
 		t.Fatal(w.view())
 	}
 	check(w.db)
-	w.change(ADCSListChange{})
+	w.change(ADCSListChange{Enabled: new(false)})
 	check(w.db)
-	w.change(ADCSListChange{Enabled: true, Review: review})
-	w.url += ".new"
+	w.change(ADCSListChange{Enabled: new(true)})
+	w.url = w.other
 	w.issue(false)
-	if !w.view().NeedsReview {
+	if v := w.view(); v.Base != w.other {
 		t.Fatal("address change not visible")
 	}
 	check(w.db)
@@ -541,12 +542,10 @@ func TestADCSListPermanentProofAndHistory(t *testing.T) {
 func TestADCSListAcceptLower(t *testing.T) {
 	w := newListWorld(t)
 	ctx := t.Context()
-	start := ADCSListChange{Enabled: true, Review: w.view().Review}
-	w.change(start)
+	start := ADCSListChange{Key: w.view().Key, ReadNow: true}
 	w.publish(15, true)
 	w.drive(1)
 	w.publish(5, false)
-	start.ReadNow = true
 	w.change(start)
 	w.drive(2)
 	w.expect(windowscrl.Proven)
@@ -557,7 +556,7 @@ func TestADCSListAcceptLower(t *testing.T) {
 	if lower == nil || lower.Kind != "base" || lower.Previous != "15" || lower.Number != "5" || lower.Digest == "" {
 		t.Fatal(lower)
 	}
-	accept := ADCSListChange{Enabled: true, Review: start.Review, AcceptLower: lower.Review}
+	accept := ADCSListChange{Key: start.Key, AcceptLower: lower.Review}
 	if err := w.as("user", authz.Operator).SetADCSRevocationList(ctx, "ca", accept); !errors.Is(err, authz.ErrRole) {
 		t.Fatal(err)
 	}
@@ -594,7 +593,6 @@ func TestADCSListInUse(t *testing.T) {
 	w := newListWorld(t)
 	w.exec(`INSERT INTO deployments(id,version_id,consumer_id,certificate_id,state,created_ms,updated_ms) VALUES('dep','ver_new','cons','cert','succeeded',0,0)`)
 	w.exec(`INSERT INTO deployment_bindings(deployment_id,binding_key,binding_id,kind,state) VALUES('dep','k','bind','ldaps','verified')`)
-	w.change(ADCSListChange{Enabled: true, Review: w.view().Review})
 	w.publish(5, true)
 	w.drive(1)
 	w.drive(1)
@@ -614,7 +612,6 @@ func TestADCSListInUse(t *testing.T) {
 
 func TestADCSListRenewalKeepsCurrentPublication(t *testing.T) {
 	w := newListWorld(t)
-	w.change(ADCSListChange{Enabled: true, Review: w.view().Review})
 	w.body.Store(w.signedList(5, 6*24*time.Hour, nil))
 	w.drive(1)
 	w.clk.Advance(24 * time.Hour)
@@ -626,8 +623,8 @@ func TestADCSListRenewalKeepsCurrentPublication(t *testing.T) {
 	w.must(err)
 	renewed, err := x509.ParseCertificate(der)
 	w.must(err)
+	// Changed trust anchors start a read by themselves.
 	w.exec(`UPDATE ca_profiles SET issuer_roots_pem=? WHERE id='ca'`, string(pki.EncodeCertificatesPEM(w.ca, renewed)))
-	w.change(ADCSListChange{Enabled: true, Review: w.view().Review})
 	w.drive(2)
 	if v := w.view(); v.Signer != pki.Fingerprint(renewed) || v.Number != "5" || v.FailedSince != nil || v.Read == nil || !v.Read.Equal(w.clk.Now()) {
 		t.Fatal(v)
@@ -648,7 +645,7 @@ func TestADCSListIssuerKeys(t *testing.T) {
 	roots := string(pki.EncodeCertificatesPEM(first, renewed))
 	w.exec(`UPDATE ca_profiles SET issuer_roots_pem=? WHERE id='ca'`, roots)
 	v := w.view()
-	if v.Review == "" || v.Key != windowscrl.KeyID(first) || len(v.OtherSources) != 0 {
+	if v.Base == "" || v.Key != windowscrl.KeyID(first) || len(v.OtherSources) != 0 {
 		t.Fatal("same key renewal", v)
 	}
 	// Save another issued version under a separate key with the same subject.
@@ -673,26 +670,36 @@ func TestADCSListIssuerKeys(t *testing.T) {
 	if len(two.OtherSources) != 1 || two.OtherSources[0].Key != v.Key || two.Key == v.Key {
 		t.Fatal(two)
 	}
-	w.change(ADCSListChange{Enabled: true, Review: two.Review})
+	// Each key has its own row. One published file fits only one of them.
 	w.publish(5, false)
-	w.drive(1)
-	w.change(ADCSListChange{Enabled: true, Review: two.OtherSources[0].Review})
+	w.drive(2)
+	w.expectReadAlert(false)
+	if v := w.view(); v.State != windowscrl.StateCurrent || v.OtherSources[0].State != windowscrl.StateNeverRead {
+		t.Fatal(v)
+	}
 	w.ca, w.key = first, oldKey
 	w.publish(9, true)
-	w.drive(2)
+	w.change(ADCSListChange{Key: v.Key, ReadNow: true})
+	w.drive(3)
 	got := w.view()
 	if !got.Enabled || !got.OtherSources[0].Enabled || got.Total != 2 || got.Listed != 1 || got.Certificates[0].Key != v.Key || !got.Certificates[0].Held || got.Certificates[1].State != windowscrl.NotListed {
 		t.Fatal(got)
 	}
-	w.change(ADCSListChange{Key: v.Key})
-	if next := w.view(); !next.Enabled || next.OtherSources[0].Enabled || next.Listed != 0 {
+	// Off stops the reads. The last signed results count until they expire.
+	w.change(ADCSListChange{Enabled: new(false)})
+	w.clk.Advance(2 * time.Hour)
+	w.drive(3)
+	if next := w.view(); next.Automatic || next.Enabled || next.OtherSources[0].Enabled || next.Listed != 1 {
+		t.Fatal(next)
+	}
+	w.clk.Advance(5 * time.Hour)
+	if next := w.view(); next.Listed != 0 {
 		t.Fatal(next)
 	}
 }
 
 func TestADCSListClockHint(t *testing.T) {
 	w := newListWorld(t)
-	w.change(ADCSListChange{Enabled: true, Review: w.view().Review})
 	w.body.Store(w.signedList(5, 8*24*time.Hour, nil, x509.RevocationListEntry{SerialNumber: big.NewInt(171), ReasonCode: 6, RevocationTime: w.clk.Now().Add(20 * time.Minute)}))
 	w.drive(1)
 	w.expect(windowscrl.Proven)

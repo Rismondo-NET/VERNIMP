@@ -35,7 +35,6 @@ func TestADCSListReasonChange(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newListWorld(t)
-			w.change(ADCSListChange{Enabled: true, Review: w.view().Review})
 			w.publish(4, false)
 			w.drive(1)
 			first := w.clk.Now().Add(-time.Hour)
@@ -59,11 +58,10 @@ func TestADCSListReasonChangeInPair(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newListWorld(t)
-			w.change(ADCSListChange{Enabled: true, Review: w.view().Review})
 			fresh := []pkix.Extension{w.freshest(strings.TrimSuffix(w.url, "list.crl") + "changes.crl")}
-			w.body.Store(w.signedList(4, 8*24*time.Hour, fresh))
+			w.body.Store(w.signedList(4, 8*24*time.Hour, nil))
 			w.drive(1)
-			w.change(ADCSListChange{Enabled: true, Review: w.view().Review})
+			w.clk.Advance(70 * time.Minute)
 			first := w.clk.Now().Add(-time.Hour)
 			entry := x509.RevocationListEntry{SerialNumber: big.NewInt(171), ReasonCode: tc.full, RevocationTime: first}
 			w.body.Store(w.signedList(5, 8*24*time.Hour, fresh, entry))
@@ -83,7 +81,6 @@ func TestADCSListReasonChangeInPair(t *testing.T) {
 
 func TestADCSListFullRemovalOnlyAffectsOneSerial(t *testing.T) {
 	w := newListWorld(t)
-	w.change(ADCSListChange{Enabled: true, Review: w.view().Review})
 	w.publish(4, true)
 	w.drive(1)
 	w.expect(windowscrl.Proven)

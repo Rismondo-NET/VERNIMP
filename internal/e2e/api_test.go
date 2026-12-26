@@ -98,6 +98,7 @@ var minimumRole = map[string]string{
 	"GET /api/v1/ca-profiles/{id}/registration-certificates":         "admin",
 	"GET /api/v1/ca-profiles/{id}/adcs/revocation-list":              "admin",
 	"PUT /api/v1/ca-profiles/{id}/adcs/revocation-list":              "admin",
+	"POST /api/v1/ca-profiles/{id}/adcs/revocation-list/file":        "admin",
 	"POST /api/v1/csr-requests":                                      "admin",
 	"GET /api/v1/csr-requests/{id}":                                  "viewer",
 	"POST /api/v1/csr-requests/{id}/sign":                            "admin",

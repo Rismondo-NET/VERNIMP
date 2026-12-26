@@ -134,7 +134,7 @@ func TestEveryEndpointAnswers(t *testing.T) {
 	}
 
 	lists := exerciseADCSList(t)
-	for _, key := range []string{"GET /api/v1/ca-profiles/{id}/adcs/revocation-list", "PUT /api/v1/ca-profiles/{id}/adcs/revocation-list"} {
+	for _, key := range []string{"GET /api/v1/ca-profiles/{id}/adcs/revocation-list", "PUT /api/v1/ca-profiles/{id}/adcs/revocation-list", "POST /api/v1/ca-profiles/{id}/adcs/revocation-list/file"} {
 		w.exercised[key] = lists.exercised[key]
 	}
 

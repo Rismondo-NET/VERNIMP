@@ -35,6 +35,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/reports"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
+	"github.com/Rismondo-NET/VERNIMP/internal/windowscrl"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
 
@@ -537,6 +538,11 @@ func (s *Server) listCAProfiles(c *call) (int, any, error) {
 			}
 			if out[len(out)-1].ADCS, err = s.viewADCSProfile(c.r.Context(), p, profile); err != nil {
 				return failed(err)
+			}
+			if authz.Allow(authz.Role(c.user.Role), authz.Manage) && p.Retired.IsZero() {
+				if out[len(out)-1].ADCS.RevocationList, err = windowscrl.Summarize(c.r.Context(), s.db(), p.ID, s.Service.Clock.Now()); err != nil {
+					return failed(err)
+				}
 			}
 			if authz.Allow(authz.Role(c.user.Role), authz.Manage) && s.Service.Workers != nil {
 				view := out[len(out)-1].ADCS

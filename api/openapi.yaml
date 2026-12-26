@@ -5682,13 +5682,15 @@ paths:
       summary: Review the Windows CA's list addresses and last observation
       description: |-
         Administrator session only. Reads saved data without contacting the CA.
-        Returns the newest issuer source and any other sources by CA key.
-        Counts span all sources. Pages contain up to 20 saved versions with
+        The server reads the list of each CA key by itself, from the address in the newest
+        issued certificate or from the administrator's own one. One key is
+        described here and any others in otherSources.
+        Counts span all keys. Pages contain up to 20 saved versions with
         proven entries first, then newest first. The first permanent proof
-        survives list expiry, a CA key change and disabling the schedule.
-        Holds and absences require current signed evidence. A failed read
+        survives list expiry, a CA key change and switching off.
+        Holds and absences need a signed list that is still valid. A failed read
         does not discard it. An expired delta falls back to the signed full list.
-        An LDAP-only or unreviewed delta leaves the full list on its normal
+        An unread delta leaves the full list on its normal
         schedule, without a read failure. A removal in the full list alone
         leaves that serial unknown unless permanent proof is already saved.
         A serial missing from a list is not proof of certificate validity.
@@ -5711,8 +5713,9 @@ paths:
                 type: object
                 allOf:
                 - $ref: '#/components/schemas/ADCSListSource'
-                required: [total, listed, unknown]
+                required: [automatic, total, listed, unknown]
                 properties:
+                  automatic: {type: boolean, description: The server reads the lists of this CA by itself. This is the default.}
                   otherSources: {type: array, items: {$ref: '#/components/schemas/ADCSListSource'}}
                   total: {type: integer, description: Saved versions issued through this profile}
                   listed: {type: integer, description: Permanent revocations and current holds}
@@ -5734,16 +5737,18 @@ paths:
                         future: {type: boolean, description: Revocation date more than ten minutes ahead of the server}
         default: {$ref: '#/components/responses/Error'}
     put:
-      summary: Manage a Windows CA list schedule or request an immediate read
+      summary: Change how the lists of a Windows CA are read
       description: |-
-        Administrator session only. To enable, supply the review value returned
-        by GET after inspecting the exact HTTP addresses and issuer. If these
-        change, review them again. The verified base may propose a delta
-        address which requires a separate review before its first read.
-        Use enabled=true and review with either readNow or acceptLower for
-        an existing schedule. Accepting a lower number is audited and applies
-        only to the exact signed publication on the next read. Disabling stops
-        reads and clears temporary evidence. No action revokes a certificate.
+        Administrator session only. Send exactly one of enabled, address,
+        review, readNow and acceptLower. All but enabled need the key.
+        Switching off stops the reads of all keys of the CA. The last signed
+        results count until they expire. An own address is read at
+        once and replaces the one in the certificate, also after a new certificate.
+        A list that names its own scope still has to match the
+        certificate, not this address. A delta on another server than the full
+        list is read only after a review. A lower number applies
+        only to the exact signed publication on the next read. Every change
+        is in the audit log. None revokes a certificate or changes a renewal.
       operationId: setADCSRevocationList
       x-role: admin
       x-setup-setting: true
@@ -5760,18 +5765,94 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [enabled]
               properties:
-                enabled: {type: boolean}
-                review: {type: string}
-                key: {type: string, description: Issuer identifier required when disabling one of several schedules}
+                enabled: {type: boolean, description: 'The switch of the CA. With a key and true, only turns on a key with keyOff.'}
+                key: {type: string, description: Identifier of the CA key from GET}
+                address: {type: string, maxLength: 2048, description: 'Own HTTP address of the full list. Empty goes back to the address in the certificate.'}
+                review: {type: string, description: Allows the delta address on another server that GET showed with this value}
                 readNow: {type: boolean, description: Make the current ticket due now}
                 acceptLower: {type: string, description: Use lower.review only after confirming the restored publication}
       responses:
         '204':
           description: Setting saved
         '409':
-          description: Review missing or out of date, or restore in progress
+          description: The list changed since it was shown, or a restore is in progress
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/ca-profiles/{id}/adcs/revocation-list/file:
+    post:
+      summary: Upload a revocation list of a Windows CA
+      description: |-
+        Administrator session only. Takes a full list and optionally its
+        delta, each up to 16 MiB as DER or as one PEM block. The server finds the
+        CA key and checks the files like lists that it reads itself. It keeps
+        all of them or none. Needs a certificate issued by the CA,
+        but neither an address nor the automatic reads, and does not turn them on.
+        A newer list at the address replaces an uploaded one.
+        The audit log has the key, numbers and digests, never the file.
+      operationId: uploadADCSRevocationList
+      x-role: admin
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string}
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [full]
+              properties:
+                full: {type: string, format: byte}
+                delta: {type: string, format: byte}
+                acceptLower: {type: string, description: Value of review from the 409 answer for exactly these files}
+      responses:
+        '200':
+          description: The list counts from now on
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [key, number, nextUpdate]
+                properties:
+                  key: {type: string}
+                  number: {type: string}
+                  deltaNumber: {type: string}
+                  nextUpdate: {type: string, format: date-time}
+        '400':
+          description: A file is not usable. Nothing changed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error: {type: string}
+                  file: {type: string, enum: [full, delta], description: The file that the error is about}
+        '409':
+          description: No certificate yet, a restore in progress, or a lower number than the saved one
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error: {type: string}
+                  review: {type: string, description: Send it as acceptLower to accept these files}
+                  lower:
+                    type: array
+                    items:
+                      type: object
+                      required: [kind, number, digest]
+                      properties:
+                        kind: {type: string, enum: [base, delta]}
+                        number: {type: string}
+                        digest: {type: string, description: SHA-256 of the signed list}
+        '413':
+          $ref: '#/components/responses/Error'
         default: {$ref: '#/components/responses/Error'}
   /api/v1/ca-profiles/{id}/registration-certificates:
     get:
@@ -20705,14 +20786,27 @@ components:
       properties:
         name: {type: string, description: Root common name for display with any fingerprint-like suffix removed.}
         fingerprint: {type: string, description: SHA-256 of the root certificate.}
+    ADCSListState:
+      type: string
+      enum: [expired, never_read, failing, no_address, waiting, current, 'off', no_certificate]
+      description: >-
+        failing means the last read failed while a signed list is still valid. waiting means the
+        first read is due. no_address means the certificate names no HTTP address. off can
+        still have results from before.
     ADCSListSource:
       type: object
-      required: [enabled]
+      required: [enabled, state]
       properties:
         key: {type: string, description: SHA-256 identifier of issuer subject and public key}
-        enabled: {type: boolean}
-        review: {type: string, description: Approval digest for the displayed source}
-        needsReview: {type: boolean, description: New addresses require approval before use}
+        state: {$ref: '#/components/schemas/ADCSListState'}
+        enabled: {type: boolean, description: The server reads the list of this key}
+        keyOff: {type: boolean, description: This key was switched off before the CA had one switch for all keys}
+        address: {type: string, format: uri, description: The administrator's own address. It replaces that in the certificate.}
+        certificateAddress: {type: string, format: uri, description: HTTP address in the newest issued certificate}
+        uploaded: {type: boolean, description: The present result comes from an uploaded file}
+        digest: {type: string, description: SHA-256 of the signed full list}
+        review: {type: string, description: Approval value for the delta address. Only present with needsReview.}
+        needsReview: {type: boolean, description: The delta is on another server and is not read before an approval}
         signer: {type: string, description: SHA-256 fingerprint of the direct issuer certificate}
         base: {type: string, format: uri}
         delta: {type: string, format: uri}
@@ -21295,6 +21389,13 @@ components:
           - $ref: '#/components/schemas/ADCSProfileSettings'
           - type: object
             properties:
+              revocationList:
+                type: object
+                description: Administrators only. The state that needs attention first among the keys of the CA.
+                required: [state]
+                properties:
+                  state: {$ref: '#/components/schemas/ADCSListState'}
+                  since: {type: string, format: date-time, description: When the list expired}
               rootCheck:
                 type: object
                 description: Administrators only. A warning when recent complete reports from eligible agents verify a different root and no path reaches a selected root. Absent for missing, stale or uncertain evidence. Never changes trust, saving, ordering or renewal.

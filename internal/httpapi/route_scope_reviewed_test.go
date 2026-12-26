@@ -269,6 +269,7 @@ POST /api/v1/blackouts/preview tenant session
 POST /api/v1/bootstrap platform none
 POST /api/v1/ca-profiles tenant session
 POST /api/v1/ca-profiles/adcs tenant session
+POST /api/v1/ca-profiles/{id}/adcs/revocation-list/file tenant session
 POST /api/v1/ca-profiles/{id}/reissue tenant session
 POST /api/v1/ca-profiles/{id}/reissue/reauth tenant session
 POST /api/v1/ca-profiles/{id}/reissue/review tenant session

@@ -1,5 +1,6 @@
 // Package windowscrl verifies a direct, full-scope Windows CA revocation list
-// and its optional cumulative delta. Network reads require a reviewed source.
+// and its optional cumulative delta. Addresses come from issued
+// certificates, the signed full list or an administrator.
 package windowscrl
 
 import (
@@ -11,6 +12,7 @@ import (
 	"encoding/asn1"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"maps"
 	"math/big"
 	"time"
@@ -49,6 +51,8 @@ type Snapshot struct {
 	ThisUpdate, NextUpdate     time.Time
 	Entries                    map[string]Entry // positive serial in lowercase hexadecimal
 }
+
+var errDeltaAsFull = errors.New("the full list address returned a delta list")
 
 func digest(b []byte) string {
 	h := sha256.Sum256(b)
@@ -129,14 +133,14 @@ func canSign(ca *x509.Certificate) bool {
 func Verify(ctx context.Context, ca *x509.Certificate, now time.Time, baseDER, deltaDER []byte, previous Checkpoint) (*Snapshot, error) {
 	ctx, cancel := clock.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	snap, err := verifyBase(ctx, ca, now, baseDER, previous, "")
+	snap, err := verifyBase(ctx, ca, now, baseDER, previous)
 	if err != nil || len(deltaDER) == 0 {
 		return snap, err
 	}
-	return snap.withDelta(ctx, ca, now, deltaDER, "")
+	return snap.withDelta(ctx, ca, now, deltaDER)
 }
 
-func verifyBase(ctx context.Context, ca *x509.Certificate, now time.Time, der []byte, prev Checkpoint, address string) (*Snapshot, error) {
+func verifyBase(ctx context.Context, ca *x509.Certificate, now time.Time, der []byte, prev Checkpoint, scope ...string) (*Snapshot, error) {
 	if !canSign(ca) || len(ca.Raw) == 0 || now.Before(ca.NotBefore) || !now.Before(ca.NotAfter) || len(ca.UnhandledCriticalExtensions) > 0 {
 		return nil, errors.New("the saved CA certificate cannot sign a current list")
 	}
@@ -144,12 +148,12 @@ func verifyBase(ctx context.Context, ca *x509.Certificate, now time.Time, der []
 	if prev != (Checkpoint{}) && prev.Signer != signer {
 		return nil, errors.New("the saved CA key changed")
 	}
-	base, err := parse(ctx, ca, now, der, address)
+	base, err := parse(ctx, ca, now, der, scope)
 	if err != nil {
 		return nil, err
 	}
 	if base.deltaBase != nil {
-		return nil, errors.New("the full list address returned a delta list")
+		return nil, errDeltaAsFull
 	}
 	b := base.identity()
 	out := &Snapshot{Checkpoint: Checkpoint{Signer: signer, Base: b, Delta: prev.Delta}, ThisUpdate: base.ThisUpdate, NextUpdate: base.NextUpdate, Freshest: base.freshest, Entries: map[string]Entry{}}
@@ -169,8 +173,8 @@ func verifyBase(ctx context.Context, ca *x509.Certificate, now time.Time, der []
 	return out, nil
 }
 
-func (base *Snapshot) withDelta(ctx context.Context, ca *x509.Certificate, now time.Time, der []byte, address string) (*Snapshot, error) {
-	delta, err := parse(ctx, ca, now, der, address)
+func (base *Snapshot) withDelta(ctx context.Context, ca *x509.Certificate, now time.Time, der []byte, scope ...string) (*Snapshot, error) {
+	delta, err := parse(ctx, ca, now, der, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -201,7 +205,7 @@ func (base *Snapshot) withDelta(ctx context.Context, ca *x509.Certificate, now t
 	return &out, nil
 }
 
-func parse(ctx context.Context, ca *x509.Certificate, now time.Time, der []byte, address string) (publication, error) {
+func parse(ctx context.Context, ca *x509.Certificate, now time.Time, der []byte, scope []string) (publication, error) {
 	var p publication
 	if err := ctx.Err(); err != nil {
 		return p, err
@@ -230,8 +234,11 @@ func parse(ctx context.Context, ca *x509.Certificate, now time.Time, der []byte,
 	}
 	// A still-current list can predate a same-subject, same-key renewal.
 	// verifyBase checks the signing certificate's own validity separately.
-	if l.ThisUpdate.After(now) || !now.Before(l.NextUpdate) {
-		return p, errors.New("the list is outside its publication interval")
+	if l.ThisUpdate.After(now) {
+		return p, errors.New("the list starts in the future. Compare the clocks of the CA and this server")
+	}
+	if !now.Before(l.NextUpdate) {
+		return p, fmt.Errorf("the list expired on %s. Publish a new one at the CA", l.NextUpdate.UTC().Format("2006-01-02 15:04 UTC"))
 	}
 	if l.Number == nil || l.Number.Sign() < 0 || l.Number.BitLen() > 159 {
 		return p, errors.New("missing or invalid list number")
@@ -248,7 +255,7 @@ func parse(ctx context.Context, ca *x509.Certificate, now time.Time, der []byte,
 				return p, errors.New("invalid full list number in the delta")
 			}
 		case e.Id.Equal(asn1.ObjectIdentifier{2, 5, 29, 28}):
-			if !matchesAddress(e.Value, address) {
+			if !matchesScope(e.Value, scope) {
 				return p, errors.New("scoped, indirect or differently addressed lists are not supported")
 			}
 		case e.Id.Equal(asn1.ObjectIdentifier{2, 5, 29, 46}):

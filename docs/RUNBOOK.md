@@ -755,21 +755,32 @@ Before the first profile, prepare the template and the agents as described under
 
 #### Check a Windows CA's revocation list
 
-An administrator can open **Settings → Certificate authorities**, open **More** on a Microsoft AD CS row and choose **Revocation list…**. Checks are off by default. This option comes after setup because it needs a certificate issued through this profile.
+The server reads the revocation list of each Microsoft AD CS CA by itself, about once an hour. It starts once the CA has issued a certificate through VERNIMP. After an update it also starts for CAs added earlier, unless somebody had turned the checks off. Checks revoke nothing and never stop a renewal or delivery.
 
-1. Compare the issuer fingerprint and full list address with the CA’s publication settings. The newest eligible certificate issued through this profile supplies the address. A request carrying list addresses cannot supply it. Choose **Turn on checks** for each CA key in use. A renewed CA certificate with the same subject and key shares the same schedule. Review changes of trust, environment or address again.
-2. The server checks the signature and dates of the full list. If the CA publishes changes separately, the signed full list supplies a delta address. Compare an HTTP delta address with the CA’s settings, then choose **Use these addresses**. Until you do, or if the delta is available only through LDAP, only the full list counts. Reads continue on schedule without a failure alert. Both reads use HTTP within the environment’s allowed addresses. Redirects are refused. **Not read yet** includes LDAP, file shares and other unused addresses.
-3. Use **Reload status** for saved results or **Read now** to request a new read on the next scheduler pass. The server reads at most an hour apart while the list is current. Open **List addresses, issuer and schedule** for the last successful read and next scheduled read.
+An administrator sees the state in the CA's row under **Settings → Certificate authorities**. For details, open **More** there and choose **Revocation list…**.
 
-The count covers saved certificate versions across all keys. **On the list** appears first and includes temporary holds. A hold follows the signed list. **Not on the list of** gives the publication time, including after a hold was released. It says nothing about certificate validity. **Unknown** means there is no current evidence for that version. A removal (reason 8) in a full list alone leaves that serial unknown. Check it directly at the CA.
+| State | What to do |
+| --- | --- |
+| **Current** | Nothing. |
+| **Last check failed** | The last signed list still counts until the date shown. Correct the cause before then. |
+| **Expired** | Publish a new list at the CA and choose **Check now**. |
+| **Never read** | Correct the cause that the dialog names. The server tries again about every hour. |
+| **No address to read** | The certificates name no HTTP address, for example only LDAP. Enter your own address or upload the list. |
+| **Checks are off** | **Turn on checks** starts them for all keys of the CA. |
 
-**Last read failed since** gives the start of the failure. A signed list remains usable until **List valid until**. If the delta expires first, the server uses the dated full list alone. One warning per CA stays open through retries, about 10 to 13 minutes apart. Check the displayed address, HTTP status, server clock and CA publication. Serve the direct, signed DER files at those addresses, up to 16 MiB each. Partitioned and indirect lists are unsupported.
+**Where the list comes from.** Normally from the first HTTP address in the newest certificate that the CA issued. If the server cannot reach it, choose **Use own address…** and enter one that works. Issued certificates keep their address, and a list that names its own scope still has to fit it. **Use the certificate’s address** goes back. The server connects only to networks allowed under [Settings → Device addresses](#manage-device-addresses), follows no redirects and reads up to 16 MiB for each file over HTTP.
 
-The server remembers separate full and delta numbers for each key. If the number goes backwards, first check for an out-of-date copy. After a confirmed CA restore, choose **Accept the lower number…**, compare the signed content digest and number with the restored publication, then confirm **Accept list**. History records the decision. It applies only to that signed content on the next read. Different content reusing a number requires a new publication.
+**Delta lists.** A delta on the same server as the full list is read with it. For one on another server, compare the address with the CA's settings and choose **Use this address**.
 
-**Turn off checks** stops that schedule and clears holds and absences. A permanent revocation stays with the saved version, even after expiry or a restore from a backup containing the proof. A backup taken before the read cannot restore that proof. The first signed proof stays on record. A later report of key or CA compromise takes precedence over other reasons. If a certificate was permanently revoked by mistake, issue a new one.
+**Upload a list.** Export the current `.crl` file from the CA and choose **Upload a list…**, with the delta if there is one. This works without any address and while the checks are off. The server checks the files like those it reads. A newer list at the address replaces an uploaded one. Without an address, upload the next list before **Valid until**: no alert reminds you.
 
-A separate alert identifies a CA with a listed certificate still in use. Replace affected certificates. Checks do not revoke certificates or stop renewal or delivery. For a revoked device certificate, continue to use **Mark as revoked…**.
+**Lower numbers.** The server remembers the numbers of the full and delta list for each CA key. If a number goes backwards, first look for an old copy. Only after a confirmed restore of the CA choose **Accept the lower number…**, or **Use the older list** in an upload, and compare the digest. This applies only to that exact list. Other contents under a known number need a new publication.
+
+**Alerts.** One alert for each CA opens when a list that worked, or that you set up yourself, can no longer be read. A list that never worked by itself raises none. Another alert names a CA with a listed certificate that is still in use: replace the certificate.
+
+**Results.** **On the list** includes temporary holds. **Not on the list of** gives the publication time and says nothing about the validity of the certificate. **Unknown** means there is no current list for it. A permanent revocation stays with the certificate, also after the checks are turned off. **Turn off checks** only stops reading, and the last list counts until it expires. For a revoked device certificate, use **Mark as revoked…**.
+
+**History** records every change and upload. Partitioned and indirect lists are not supported.
 
 #### Registration certificate for Windows and Intune
 

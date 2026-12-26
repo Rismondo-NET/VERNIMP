@@ -27,32 +27,39 @@ func (s Source) Read(ctx context.Context, clk clock.Clock, guard *netguard.Guard
 	if err != nil {
 		return nil, fmt.Errorf("full list: %w", err)
 	}
-	snap, err := verifyBase(ctx, s.Signer, clk.Now(), base, prev, s.Base)
+	scope := []string{s.Base}
+	if s.Own {
+		scope = s.Points // What an administrator typed proves nothing about the scope.
+	}
+	snap, err := verifyBase(ctx, s.Signer, clk.Now(), base, prev, scope...)
 	var lower *LowerNumber
 	if accepted != nil && errors.As(err, &lower) && *lower == *accepted {
 		prev.Base = accepted.Publication
-		snap, err = verifyBase(ctx, s.Signer, clk.Now(), base, prev, s.Base)
+		snap, err = verifyBase(ctx, s.Signer, clk.Now(), base, prev, scope...)
 	}
-	if err != nil || len(snap.Freshest) == 0 {
+	if err != nil {
 		return snap, err
 	}
-	// A CA signature authenticates the proposed URL. Only a separate
-	// administrator review authorizes the network call, even on the first read.
-	var proposed Source
-	target := proposed.selectHTTP(snap.Freshest)
-	if target == "" || target != s.Delta {
+	// A CA signature authenticates the proposed URL. Only one on the server
+	// that just answered is used by itself. Any other needs an administrator.
+	next := s.WithDelta(snap.Freshest)
+	if next.Delta == "" || !next.ownServer() && (!s.Approved || next.Delta != s.Delta) {
 		// The dialog shows the unread delta. Only an attempted read
 		// should start failure retries or open a read alert.
 		return snap, nil
 	}
-	delta, err := download(ctx, client, target)
+	scope = []string{next.Delta}
+	if s.Own {
+		scope = append(scope, s.Points...)
+	}
+	delta, err := download(ctx, client, next.Delta)
 	if err == nil {
 		var merged *Snapshot
-		merged, err = snap.withDelta(ctx, s.Signer, clk.Now(), delta, target)
+		merged, err = snap.withDelta(ctx, s.Signer, clk.Now(), delta, scope...)
 		if accepted != nil && errors.As(err, &lower) && *lower == *accepted {
 			retry := *snap
 			retry.Checkpoint.Delta = accepted.Publication
-			merged, err = retry.withDelta(ctx, s.Signer, clk.Now(), delta, target)
+			merged, err = retry.withDelta(ctx, s.Signer, clk.Now(), delta, scope...)
 		}
 		if err == nil {
 			return merged, nil
@@ -64,19 +71,19 @@ func (s Source) Read(ctx context.Context, clk clock.Clock, guard *netguard.Guard
 func download(ctx context.Context, client *http.Client, address string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil || req.URL.Scheme != "http" || req.URL.User != nil || req.URL.RawQuery != "" || req.URL.Fragment != "" {
-		return nil, errors.New("check the HTTP list address in the issued certificate")
+		return nil, errors.New("check the HTTP list address")
 	}
 	req.Header.Set("Accept-Encoding", "identity")
 	response, err := client.Do(req)
 	if err != nil {
 		if errors.Is(err, netguard.ErrRefused) {
-			return nil, errors.New("check the allowed addresses for this CA's environment")
+			return nil, errors.New("this server may not connect to it. Allow its network under Settings, Device addresses")
 		}
 		return nil, errors.New("check that the server can reach the list address")
 	}
 	defer response.Body.Close()
 	if response.StatusCode >= 300 && response.StatusCode < 400 {
-		return nil, fmt.Errorf("HTTP %d redirect. Serve the file directly at the reviewed address", response.StatusCode)
+		return nil, fmt.Errorf("HTTP %d redirect. Serve the file directly at this address", response.StatusCode)
 	}
 	if response.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("HTTP %d. Check the file path and read permissions on the publication server", response.StatusCode)

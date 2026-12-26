@@ -631,7 +631,7 @@
                 environment(p.environment),
                 html`${V.adcs.availability(p.adcs)}<small>${p.adcs.allowClientAuth
                   ? 'Server authentication required, client authentication allowed'
-                  : 'Server authentication only'}</small>`,
+                  : 'Server authentication only'}</small>${p.adcs.revocationList && html`<small>${V.adcs.listSummary(p.adcs.revocationList)}</small>`}`,
                 caRow(p, may('manage') && linkButton('Edit', `#settings/ca/adcs/${p.id}`), [V.templates.templateButton(p), adcsListButton(p), V.caReissue?.button(p), V.rootTrust?.button(p), removeProfile(p, 'ca')]),
               ] : p.source === 'manual' ? [
                 html`<strong>${p.name}</strong>`,

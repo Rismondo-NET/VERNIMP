@@ -146,6 +146,9 @@ func checkPlatformUpgrade94(t *testing.T, interrupt bool) {
 		if table == "ca_profiles" { // migration 0152
 			before.columns, added = append(before.columns, "replace_failures"), append(added, int64(0))
 		}
+		if table == "adcs_profiles" { // migration 0169 reads the lists by default
+			before.columns, added = append(before.columns, "crl_checks", "crl_seen"), []any{int64(1), ""}
+		}
 		if table == "approvals" { // migration 0159; none of these is about a VERNIMP CA
 			before.columns, added = append(before.columns, "ca_policy"), []any{""}
 		}

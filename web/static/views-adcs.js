@@ -502,51 +502,101 @@
     },
   };
 
-  // The dialog submits the digest of a source that the server discovered.
-  // Never send an editable address to a scheduled job.
-  function listSource(v, multi) {
-    const field = (label, text) => text && html`<div><dt>${label}</dt><dd>${V.parts.copy(text, label)}</dd></div>`;
-    const pending = v.enabled && !v.read && !v.problem && !v.needsReview;
-    const state = !v.enabled ? chip('neutral', 'Checks are off')
-      : pending ? chip('info', 'Waiting for the first read')
-      : v.unknownSince ? html`${chip('warning', 'Unknown')}<span>since ${when(v.unknownSince)}</span>`
-      : html`<strong>List ${v.number}</strong><span>· Published ${when(v.published)}</span>`;
-    const details = html`<dl class="definition">
-      ${field('Full list', v.base)}${field('Delta list', v.delta)}
-      ${field('Issuer SHA-256', v.signer)}
-      ${v.unread?.map((address) => field('Not read yet', address))}
-      ${v.read && html`<div><dt>Last successful read</dt><dd>${when(v.read)}</dd></div>`}
-      ${v.baseNumber && v.baseNumber !== v.number && html`<div><dt>Full list number</dt><dd>${v.baseNumber}</dd></div>`}
-      ${v.nextRead && html`<div><dt>Next read</dt><dd>${Date.parse(v.nextRead) <= V.ui.clock.now() ? 'Due now' : when(v.nextRead)}</dd></div>`}
-    </dl>`;
+  const listTitle = (v) => 'CA key ' + v.key.slice(0, 12);
+  /** What a person sees first about the list of one CA key: a shape and a word, and since when. */
+  const LIST_STATE = {
+    current: () => [chip('success', 'Current')],
+    expired: (v) => [chip('error', 'Expired'), v.unknownSince && html`since ${when(v.unknownSince)}`],
+    failing: (v) => [chip('warning', 'Last check failed'), v.nextUpdate && html`The last list still counts until ${when(v.nextUpdate)}`],
+    never_read: (v) => [chip('warning', 'Never read'), v.unknownSince && html`tried since ${when(v.unknownSince)}`],
+    no_address: () => [chip('warning', 'No address to read')],
+    waiting: () => [chip('info', 'Waiting for the first check')],
+    off: () => [chip('neutral', 'Checks are off')],
+    no_certificate: () => [chip('neutral', 'Waiting for a certificate')],
+  };
+  /** The one short line in the list of CAs. */
+  const listSummary = (list) => ({
+    current: 'Revocation list current', expired: chip('error', 'Revocation list expired'), failing: chip('warning', 'Revocation list check failed'),
+    never_read: chip('warning', 'Revocation list never read'), no_address: chip('warning', 'Revocation list has no address'),
+    waiting: 'Revocation list not checked yet', off: 'Revocation list checks are off',
+  })[list?.state] || '';
+
+  function listAdvice(v) {
+    if (v.state === 'no_address') return 'The certificates of this CA name no web address for the list. Enter your own address, or upload the list as a file.';
+    if (v.problem) return v.problem;
+    if (v.state === 'expired') return v.uploaded && !v.base ? 'Upload the current list of the CA.' : 'Ask the CA administrator to publish a current list, then choose Check now.';
+    return '';
+  }
+
+  const addressForm = (v) => html`<form data-form="address" hidden novalidate>
+      <div class="field"><label for="adcs-list-address">Address of the full list</label>
+        <p class="hint" id="adcs-list-address-hint">An address that this server can reach, such as http://pki.example.test/ca.crl. Issued certificates keep their own address.</p>
+        <input id="adcs-list-address" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="2048" value="${v.address || v.certificateAddress || ''}"
+          aria-describedby="adcs-list-address-hint adcs-list-address-error">
+        <p class="field-error" role="alert" id="adcs-list-address-error"></p></div>
+      <div class="actions"><button type="button" data-close>Cancel</button><button type="submit" class="primary">Save and check</button></div>
+    </form>`;
+  const fileField = (kind, label, hint) => html`<div class="field"><label for="adcs-list-${kind}">${label}</label>
+      <p class="hint" id="adcs-list-${kind}-hint">${hint}</p>
+      <input type="file" id="adcs-list-${kind}" accept=".crl,.pem" aria-describedby="adcs-list-${kind}-hint adcs-list-${kind}-error">
+      <p class="field-error" role="alert" id="adcs-list-${kind}-error"></p></div>`;
+  const uploadForm = () => html`<form data-form="upload" hidden novalidate>
+      ${fileField('full', 'Full list', 'A .crl file from the CA, up to 16 MiB.')}
+      ${fileField('delta', 'Delta list (optional)', 'The file with the changes since then. Its name often ends in +.crl.')}
+      <div data-lower-files role="alert"></div>
+      <div class="actions"><button type="button" data-close>Cancel</button><button type="submit" class="primary">Upload</button></div>
+    </form>`;
+
+  function listSource(v, multi, automatic) {
+    const field = (label, text) => text && html`<div><dt>${label}</dt><dd>${text}</dd></div>`;
+    const copied = (label, text) => text && field(label, V.parts.copy(text, label));
+    const [state, more] = (LIST_STATE[v.state] || LIST_STATE.waiting)(v);
+    const advice = listAdvice(v);
+    const source = v.uploaded ? 'Uploaded file' : v.address ? 'Own address' : v.base ? 'Address in the certificate' : '';
+    const deltaNote = v.needsReview ? html`<p>The CA publishes changes since the full list on another server. Compare the address with the settings of the CA before you use it.</p>
+        <dl class="definition">${copied('Delta list', v.delta)}</dl>
+        <div class="actions"><button type="button" data-review>Use this address</button></div>`
+      : v.deltaMissing && ['current', 'failing'].includes(v.state) && html`<p>Only the full list counts. The CA also publishes changes, but no current delta list was read.</p>`;
     return html`<section data-source="${v.key || ''}">
-      ${multi && html`<h3>${v.key ? 'CA key ' + v.key.slice(0, 12) : 'Certificate issuer'}</h3>`}
-      <p class="adcs-list-state break">${state}</p>
-      ${v.nextUpdate && html`<p>${v.unknownSince ? 'Last list ' + v.number + ' was valid until' : 'List valid until'} ${when(v.nextUpdate)}</p>`}
-      ${v.deltaMissing && !v.unknownSince && html`<p>Only the full list counts. ${!v.delta || v.needsReview
-        ? 'Changes since publication are in a delta list that is not read yet.'
-        : 'No current delta list is available.'}</p>`}
-      ${v.failedSince && html`<p>Last read failed since ${when(v.failedSince)}.</p>`}
-      ${v.enabled && !pending && !v.needsReview && v.nextRead && Date.parse(v.nextRead) <= V.ui.clock.now() && html`<p>Waiting for the next read…</p>`}
-      ${v.problem && html`<p class="notice break">${v.problem}</p>`}
-      ${!v.problem && v.unknownSince && !pending && html`<p class="notice">Check the server clock and ask the CA administrator for a current list.</p>`}
-      ${v.enabled && !v.needsReview && !v.problem
-        ? html`<details class="destination" data-addresses><summary>List addresses, issuer and schedule</summary>${details}</details>`
-        : html`${v.review && (!v.enabled || v.needsReview) && html`<p>Compare the issuer and HTTP addresses with the CA’s publication settings before scheduling reads.</p>`}${details}`}
+      ${multi && v.key && html`<h3>${listTitle(v)}</h3>`}
+      <p class="adcs-list-state break" data-state="${v.state}">${state}${more && html`<span>${more}</span>`}</p>
+      ${advice && html`<p class="${v.state !== 'no_certificate' && 'notice'} break">${advice}</p>`}
+      ${v.key && html`<dl class="definition">
+        ${source && field('Source', html`${source}${!v.uploaded && v.base && html`<small>${V.parts.copy(v.base, 'list address')}</small>`}`)}
+        ${v.uploaded && v.base && field('Address checked', html`${v.address ? 'Own address' : 'Address in the certificate'}<small>${V.parts.copy(v.base, 'list address')}</small>`)}
+        ${v.read && field(v.uploaded ? 'Uploaded' : 'Last successful check', when(v.read))}
+        ${v.nextUpdate && field(v.state === 'expired' ? 'Was valid until' : 'Valid until', when(v.nextUpdate))}
+      </dl>`}
+      ${deltaNote}
       ${v.lower && html`<details class="destination" data-lower>
         <summary>Accept the lower number…</summary>
         <p class="break">The ${v.lower.kind === 'delta' ? 'delta' : 'full'} list went from ${v.lower.previous} to ${v.lower.number}.
           Confirm the restored publication with the CA administrator. An older copy could omit recent changes.</p>
-        <dl class="definition">${field('Signed content SHA-256', v.lower.digest)}</dl>
+        <dl class="definition">${copied('Signed content SHA-256', v.lower.digest)}</dl>
         <p>This records your decision in History. The server will check this exact publication again. Permanent revocations stay recorded.</p>
         <div class="actions"><button type="button" data-cancel>Cancel</button>
           <button type="button" data-accept>Accept list ${v.lower.number}</button></div>
       </details>`}
-      <div class="actions">
-        ${v.enabled && html`<button type="button" data-off>Turn off checks</button>`}
-        ${v.enabled && v.review && !v.needsReview && html`<button type="button" data-read>Read now</button>`}
-        ${v.review && (!v.enabled || v.needsReview) && html`<button type="button" class="primary" data-on>${v.enabled ? 'Use these addresses' : 'Turn on checks'}</button>`}
+      ${v.key && html`<div class="actions" data-choices>
+        ${v.enabled && v.base && html`<button type="button" data-read>Check now</button>`}
+        ${v.keyOff && automatic && html`<button type="button" data-key-on>Turn on checks for this key</button>`}
+        <button type="button" data-open="address">${v.address ? 'Change address…' : 'Use own address…'}</button>
+        ${v.address && html`<button type="button" data-certificate-address>Use the certificate’s address</button>`}
+        <button type="button" data-open="upload">Upload a list…</button>
       </div>
+      <div data-forms></div>
+      <details class="destination" data-addresses><summary>Issuer, numbers and schedule</summary><dl class="definition">
+        ${copied('Issuer SHA-256', v.signer)}
+        ${v.address && copied('Address in the certificate', v.certificateAddress)}
+        ${v.number && field('List number', v.number)}
+        ${v.baseNumber && v.baseNumber !== v.number && field('Full list number', v.baseNumber)}
+        ${v.published && field('Published', when(v.published))}
+        ${copied('Full list SHA-256', v.digest)}
+        ${!v.needsReview && copied('Delta list', v.delta)}
+        ${v.unread?.map((address) => copied('Not used', address))}
+        ${v.failedSince && field('Checks fail since', when(v.failedSince))}
+        ${v.nextRead && field('Next check', Date.parse(v.nextRead) <= V.ui.clock.now() ? 'Due now' : when(v.nextRead))}
+      </dl></details>`}
     </section>`;
   }
 
@@ -566,83 +616,216 @@
 
   function listStatus(v, offset, sources) {
     const multi = sources.length > 1;
-    const show = v.listed || sources.some((s) => s.enabled && (s.read || s.failedSince));
+    const show = v.listed || sources.some((s) => s.read);
     const rows = show ? v.certificates || [] : [];
-    const count = v.listed.toLocaleString('en-GB') + ' of ' + v.total.toLocaleString('en-GB') + ' on the list'
+    const count = v.listed.toLocaleString('en-GB') + ' of ' + v.total.toLocaleString('en-GB') + ' certificates on the list'
       + (v.unknown ? ' · ' + v.unknown.toLocaleString('en-GB') + ' unknown' : '');
-    const leading = rows.filter((c) => c.state === 'proven');
-    const others = rows.filter((c) => c.state !== 'proven');
-    return html`${show ? html`<h3 data-count tabindex="-1">${count}</h3>` : ''}
-      ${leading.length > 0 && listEvidence(leading, multi)}
-      ${sources.map((s) => listSource(s, multi))}
-      <p>Checks don’t stop renewal or delivery. For a revoked device certificate, use <strong>Mark as revoked…</strong> under Enrollments.</p>
-      ${others.length > 0 && html`<h3>${leading.length ? 'More certificates' : 'Certificates'}</h3>
-        ${listEvidence(others, multi)}`}
+    return html`${sources.map((s) => listSource(s, multi, v.automatic))}
+      ${show ? html`<h3 data-count tabindex="-1">${count}</h3>${listEvidence(rows, multi)}` : ''}
       ${offset > 0 && !rows.length && html`<p>No certificates on this page.</p>`}
-      <div class="dialog-footer">
-        <button type="button" data-refresh class="footer-lead">Reload status</button>
+      ${(offset > 0 || v.more) && html`<div class="actions">
         ${offset > 0 && html`<button type="button" data-page="${offset - 20}">Previous</button>`}
         ${v.more && html`<button type="button" data-page="${offset + 20}">Next</button>`}
+      </div>`}
+      <h3>Automatic checks</h3>
+      <p>${v.automatic ? 'This server reads the list of this CA by itself, about once an hour.' : 'This server does not read the list of this CA. The last results count until the list expires.'}
+        Checks never stop a renewal or delivery and revoke nothing.</p>
+      <div class="actions"><button type="button" data-switch>${v.automatic ? 'Turn off checks' : 'Turn on checks'}</button></div>
+      <div class="dialog-footer">
+        <button type="button" data-refresh class="footer-lead">Reload status</button>
       </div>`;
   }
+
+  // The file goes to the server as it is. Only its size is checked here.
+  const MAX_LIST = 16 * 1024 * 1024;
+  const base64 = (file) => new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
+    reader.onerror = () => reject(new Error('This file could not be read. Choose it again.'));
+    reader.readAsDataURL(file);
+  });
 
   function revocationList({ id, name }) {
     const root = V.ui.openModal(html`<h2 id="modal-title" tabindex="-1">Revocation list for ${name}</h2>
       <div role="status" class="visually-hidden" data-announcement></div>
-      <div data-list-view><p>Loading the last observation…</p></div>`);
+      <div data-list-view><p>Loading the last results…</p></div>`);
     const view = $('[data-list-view]', root);
     const notice = $('[data-announcement]', root);
     const dialog = root.closest('dialog');
     const open = () => V.ui.stillOpen(view);
+    const sectionOf = (key) => [...view.querySelectorAll('[data-source]')].find((s) => s.dataset.source === key);
     let timer;
-    dialog?.addEventListener('close', () => clearTimeout(timer), { once: true });
+    let changed = false;
+    dialog?.addEventListener('close', () => {
+      clearTimeout(timer);
+      if (changed) V.app?.reload?.();
+    }, { once: true });
     $('#modal-title', root).focus();
 
-    async function show(offset, body, focus, attempts = body?.enabled ? PATIENCE : 0) {
+    /** Opens one form in place. Another dialog on top would hide what the person compares. */
+    function openForm(section, source, kind, offset) {
+      const opener = $(`[data-open="${kind}"]`, section);
+      for (const other of view.querySelectorAll('[data-forms]')) put(other, '');
+      for (const choices of view.querySelectorAll('[data-choices]')) choices.hidden = choices.closest('[data-source]') === section;
+      put($('[data-forms]', section), kind === 'address' ? addressForm(source) : uploadForm());
+      const form = $('form', section);
+      form.hidden = false;
+      // Everything else in the dialog would replace the form and what is in it.
+      const lock = (on) => {
+        for (const b of view.querySelectorAll('[data-refresh], [data-switch], [data-page], [data-review], [data-accept]')) b.disabled = on;
+      };
+      lock(true);
+      const close = () => {
+        lock(false);
+        put($('[data-forms]', section), '');
+        $('[data-choices]', section).hidden = false;
+        opener.focus();
+      };
+      const busy = (on) => {
+        for (const control of form.elements) control.disabled = on;
+        form.toggleAttribute('aria-busy', on);
+      };
+      const fail = (field, text) => {
+        if (!open() || !form.isConnected) return;
+        busy(false);
+        const input = $('#adcs-list-' + field, form);
+        $(`#adcs-list-${field}-error`, form).textContent = text;
+        input.setAttribute('aria-invalid', 'true');
+        input.focus();
+      };
+      const clear = () => {
+        for (const p of form.querySelectorAll('.field-error')) p.textContent = '';
+        for (const input of form.querySelectorAll('[aria-invalid]')) input.removeAttribute('aria-invalid');
+      };
+      $('[data-close]', form).onclick = close;
+      form.onkeydown = (event) => {
+        if (event.key !== 'Escape') return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (!form.hasAttribute('aria-busy')) close();
+      };
+      const done = (words, body) => {
+        if (!open()) return;
+        changed = true;
+        put($('[data-forms]', section), '');
+        return show(offset, { said: words, key: source.key, focus: '[data-refresh]', attempts: PATIENCE, ...body });
+      };
+      if (kind === 'address') {
+        const input = $('#adcs-list-address', form);
+        input.focus();
+        input.select();
+        form.onsubmit = async (event) => {
+          event.preventDefault();
+          clear();
+          const address = input.value.trim();
+          if (!address) return fail('address', 'Enter the address of the full list.');
+          busy(true);
+          try {
+            await api.call('setAdcsRevocationList', { params: { id }, body: { key: source.key, address } });
+          } catch (error) {
+            return fail('address', V.forms.explain(error));
+          }
+          return done('Address saved. ');
+        };
+        return;
+      }
+      $('#adcs-list-full', form).focus();
+      const lowerFiles = $('[data-lower-files]', form);
+      form.onchange = () => put(lowerFiles, '');
+      const send = async (acceptLower) => {
+        clear();
+        put(lowerFiles, '');
+        const [full] = $('#adcs-list-full', form).files;
+        const [delta] = $('#adcs-list-delta', form).files;
+        if (!full) return fail('full', 'Choose the full list of the CA.');
+        for (const [field, file] of [['full', full], ['delta', delta]])
+          if (file?.size > MAX_LIST) return fail(field, 'This file is larger than 16 MiB.');
+        busy(true);
+        notice.textContent = 'Checking the files…';
+        try {
+          const body = { full: await base64(full), ...(delta && { delta: await base64(delta) }), ...(acceptLower && { acceptLower }) };
+          await api.call('uploadAdcsRevocationList', { params: { id }, body });
+        } catch (error) {
+          if (!error.lowerLists) return fail(error.field === 'delta' ? 'delta' : 'full', error instanceof api.ApiError ? V.forms.explain(error) : error.message);
+          if (!open()) return;
+          busy(false);
+          const names = error.lowerLists.map((l) => `${l.kind === 'delta' ? 'delta' : 'full'} list ${l.number}`).join(' and ');
+          put(lowerFiles, html`<p class="notice">This is ${names}, which is older than the saved one${source.number && html` (${source.number})`}. An older list can lack recent revocations. Use it only if the CA was restored from a backup.</p>
+            <dl class="definition">${error.lowerLists.map((l) => html`<div><dt>Signed content SHA-256</dt><dd>${V.parts.copy(l.digest, 'signed content')}</dd></div>`)}</dl>
+            <div class="actions"><button type="button" data-close>Cancel</button><button type="button" data-use-lower>Use the older list</button></div>`);
+          $('[data-close]', lowerFiles).onclick = close;
+          $('[data-use-lower]', form).onclick = () => send(error.review);
+          $('[data-use-lower]', form).focus();
+          return;
+        }
+        return done('List uploaded. ');
+      };
+      form.onsubmit = (event) => {
+        event.preventDefault();
+        return send();
+      };
+    }
+
+    async function show(offset, { body, key, focus, said = '', attempts = body ? PATIENCE : 0 } = {}) {
       if (!open() || view.hasAttribute('aria-busy')) return;
       clearTimeout(timer);
       view.setAttribute('aria-busy', 'true');
-      notice.textContent = body ? 'Saving the change…' : 'Loading the last observation…';
+      if (focus || body) notice.textContent = body ? 'Saving the change…' : 'Loading the last results…';
       let saving = !!body;
       try {
-        if (body) await api.call('setAdcsRevocationList', { params: { id }, body });
+        if (body) {
+          await api.call('setAdcsRevocationList', { params: { id }, body });
+          changed = true;
+        }
         if (!open()) return;
         saving = false;
         const v = await api.call('adcsRevocationList', { params: { id }, query: { offset } });
         if (!open()) return;
-        const sources = [v, ...(v.otherSources || [])];
+        // Nothing replaces what somebody is typing. The next pass asks again.
+        if (view.querySelector('[data-forms] form')) {
+          timer = setTimeout(() => show(offset, { attempts }), POLL);
+          return;
+        }
+        const sources = [v, ...(v.otherSources || [])].filter((s, i) => i > 0 || s.key || !v.otherSources?.length);
         const shown = [...view.querySelectorAll('[data-addresses][open]')].map((el) => el.closest('[data-source]').dataset.source);
         const active = document.activeElement;
         if (!focus && view.contains(active)) {
-          focus = active.hasAttribute('data-refresh') ? '[data-refresh]' : active.hasAttribute('data-read') ? '[data-read]' : '[data-count]';
+          key = active.closest('[data-source]')?.dataset.source;
+          const name = ['data-refresh', 'data-read', 'data-switch', 'data-open', 'data-count'].find((n) => active.hasAttribute(n));
+          focus = active.closest('[data-addresses]') ? '[data-addresses] summary' : name ? `[${name}${active.getAttribute(name) ? `="${active.getAttribute(name)}"` : ''}]` : '[data-refresh]';
         }
         put(view, listStatus(v, offset, sources));
         const pending = sources.some((s) => s.enabled && s.nextRead && Date.parse(s.nextRead) <= V.ui.clock.now());
-        const summary = $('[data-count]', view)?.textContent || $('[data-source] .adcs-list-state', view)?.textContent;
-        notice.textContent = (pending ? 'Waiting for a read. ' : '') + summary + (offset ? '. Page ' + (offset / 20 + 1) : '');
-        for (const b of view.querySelectorAll('[data-page]')) b.onclick = () => show(Number(b.dataset.page), null, '[data-count]');
-        view.querySelectorAll('[data-source]').forEach((section, i) => {
-          const s = sources[i];
-          const update = (changes) => show(0, { enabled: true, key: s.key, review: s.review, ...changes }, '[data-refresh]');
+        const words = said + (pending ? 'Waiting for a check. ' : '') + sources.map((s) => (sources.length > 1 ? listTitle(s) + ': ' : '') + (sectionOf(s.key || '')?.querySelector('.adcs-list-state')?.textContent || '')).join('. ')
+          + '. ' + ($('[data-count]', view)?.textContent || '') + (offset ? '. Page ' + (offset / 20 + 1) : '');
+        if (notice.textContent !== words) notice.textContent = words;
+        for (const b of view.querySelectorAll('[data-page]')) b.onclick = () => show(Number(b.dataset.page), { focus: '[data-count]' });
+        $('[data-switch]', view).onclick = () => show(offset, { body: { enabled: !v.automatic }, focus: '[data-switch]' });
+        sources.forEach((s) => {
+          const section = sectionOf(s.key || '');
+          const on = (selector, run) => $(selector, section)?.addEventListener('click', run);
+          const update = (change, back) => show(offset, { body: { key: s.key, ...change }, key: s.key, focus: back });
           if (shown.includes(s.key) && $('[data-addresses]', section)) $('[data-addresses]', section).open = true;
-          $('[data-on]', section)?.addEventListener('click', () => update({}));
-          $('[data-off]', section)?.addEventListener('click', () => show(0, { enabled: false, key: s.key }, '[data-refresh]'));
-          $('[data-read]', section)?.addEventListener('click', () => show(offset, { enabled: true, key: s.key, review: s.review, readNow: true }, '[data-read]'));
-          $('[data-accept]', section)?.addEventListener('click', () => update({ acceptLower: s.lower.review }));
-          $('[data-cancel]', section)?.addEventListener('click', () => {
+          on('[data-read]', () => update({ readNow: true }, '[data-read]'));
+          on('[data-key-on]', () => update({ enabled: true }, '[data-read]'));
+          on('[data-review]', () => update({ review: s.review }, '[data-read]'));
+          on('[data-certificate-address]', () => update({ address: '' }, '[data-open="address"]'));
+          on('[data-accept]', () => update({ acceptLower: s.lower.review }, '[data-read]'));
+          on('[data-cancel]', () => {
             $('[data-lower]', section).open = false;
             $('[data-lower] summary', section).focus();
           });
+          for (const b of section.querySelectorAll('[data-open]')) b.onclick = () => openForm(section, s, b.dataset.open, offset);
         });
         if (focus) {
-          const scope = body?.key && focus === '[data-read]' ? [...view.querySelectorAll('[data-source]')].find((s) => s.dataset.source === body.key) : view;
-          const control = (scope && $(focus, scope)) || $('[data-refresh]', view);
+          const control = (key && sectionOf(key) && $(focus, sectionOf(key))) || $(focus, view) || $('[data-refresh]', view);
           control.focus({ preventScroll: true });
-          if (focus === '[data-count]' || body && !body.readNow) dialog.scrollTop = 0;
+          if (focus === '[data-count]') control.scrollIntoView({ block: 'nearest' });
+          else if (said) dialog.scrollTop = 0;
         }
         const expiry = Math.min(...sources.filter((s) => s.nextUpdate && !s.unknownSince).map((s) => Date.parse(s.nextUpdate) - V.ui.clock.now()));
         const wait = pending && attempts > 0 ? Math.min(POLL, expiry) : expiry;
-        if (Number.isFinite(wait)) timer = setTimeout(() => show(offset, null, null, attempts - 1), Math.min(2147483647, Math.max(1000, wait)));
+        if (Number.isFinite(wait)) timer = setTimeout(() => show(offset, { attempts: attempts - 1 }), Math.min(2147483647, Math.max(1000, wait)));
       } catch (error) {
         if (!open()) return;
         put(view, html`<p role="alert" class="notice break">${saving ? 'Couldn’t confirm the change.' : 'Couldn’t load the list.'}
@@ -652,10 +835,10 @@
       } finally {
         view.removeAttribute('aria-busy');
       }
-      $('[data-refresh]', view).onclick = () => show(offset, null, '[data-refresh]');
+      if ($('[data-refresh]', view)) $('[data-refresh]', view).onclick = () => show(offset, { focus: '[data-refresh]' });
     }
     return show(0);
   }
 
-  V.adcs = { merge, chooser, agentList, availability, usable, permission, limit, revocationList };
+  V.adcs = { merge, chooser, agentList, availability, usable, permission, limit, revocationList, listSummary };
 })();

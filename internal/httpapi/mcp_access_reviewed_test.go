@@ -344,7 +344,7 @@ PUT /api/v1/settings/issuance
 PUT /api/v1/settings/metrics
 PUT /api/v1/setup-guide
 `},
-	{kind: mcpNever, why: "A person decides this in the console: it approves something, asks for a confirmation, or prepares one.", routes: `
+	{kind: mcpNever, why: "A person decides this in the console: it approves something, asks for a confirmation, prepares one, or gives the server a file.", routes: `
 POST /api/v1/acme-profiles/{id}/accounts/{account}/renew-grant
 POST /api/v1/acme-profiles/{id}/activate
 POST /api/v1/alerts/{id}/resume-enrollment
@@ -352,6 +352,7 @@ POST /api/v1/approvals
 POST /api/v1/approvals/reauth
 POST /api/v1/approvals/{id}/confirm
 POST /api/v1/approvals/{id}/confirm/reauth
+POST /api/v1/ca-profiles/{id}/adcs/revocation-list/file
 POST /api/v1/ca-profiles/{id}/reissue
 POST /api/v1/ca-profiles/{id}/reissue/reauth
 POST /api/v1/ca-profiles/{id}/reissue/review
