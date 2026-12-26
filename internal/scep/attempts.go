@@ -25,6 +25,9 @@ type AttemptSource struct {
 	Count   uint64    `json:"count"`
 	FirstAt time.Time `json:"firstAt"`
 	LastAt  time.Time `json:"lastAt"`
+	// Only the last failed proof at this source, never its other attempts.
+	// Unauthenticated input stays in memory and out of the API.
+	presented string
 }
 
 type DeviceAttempt struct {
@@ -63,7 +66,7 @@ func (a *Attempts) Handshake(now time.Time, remote, reason string) {
 		cause = "plain_http"
 	case strings.HasPrefix(reason, "tls: no cipher suite supported by both client and server"):
 		cause = "tls_cipher"
-	case strings.HasPrefix(reason, "tls: invalid signature by the client certificate: "):
+	case strings.HasPrefix(reason, InvalidClientSignature):
 		cause = "client_key"
 	case strings.HasPrefix(reason, "tls: client offered only unsupported versions: "):
 		cause = "tls_version"
@@ -75,7 +78,37 @@ func (a *Attempts) Handshake(now time.Time, remote, reason string) {
 	a.record(now, remote, ProtocolEST, "", cause)
 }
 
+const InvalidClientSignature = "tls: invalid signature by the client certificate: "
+
+// KeyFailure records a failed proof, not an authenticated device or profile.
+func (a *Attempts) KeyFailure(now time.Time, remote, fingerprint string) {
+	a.recordAttempt(now, remote, ProtocolEST, "", "client_key", fingerprint)
+}
+
+// FailedKeyProof is only for readers of unassigned attempts. Never infer
+// identity, ownership, or a request from a presented public certificate.
+func (a *Attempts) FailedKeyProof(fingerprint string, now time.Time) bool {
+	if a == nil || fingerprint == "" || !a.nonempty.Load() {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, row := range a.rows {
+		if row.Cause == "client_key" && row.ProfileID == "" {
+			return slices.ContainsFunc(row.Sources, func(src AttemptSource) bool {
+				age := now.Sub(src.LastAt)
+				return src.presented == fingerprint && age >= 0 && age < 24*time.Hour
+			})
+		}
+	}
+	return false
+}
+
 func (a *Attempts) record(now time.Time, remote, protocol, profile, cause string) {
+	a.recordAttempt(now, remote, protocol, profile, cause, "")
+}
+
+func (a *Attempts) recordAttempt(now time.Time, remote, protocol, profile, cause, fingerprint string) {
 	peer, err := netip.ParseAddrPort(remote)
 	if err != nil {
 		return
@@ -125,8 +158,9 @@ func (a *Attempts) record(now time.Time, remote, protocol, profile, cause string
 	}
 	src := row.Sources[i]
 	src.Count++
-	if now.After(src.LastAt) {
+	if !now.Before(src.LastAt) {
 		src.LastAt = now
+		src.presented = fingerprint
 	}
 	if now.Before(src.FirstAt) {
 		src.FirstAt = now
@@ -190,7 +224,7 @@ func (a *Attempts) Recent() []DeviceAttempt {
 func (r DeviceAttempt) explain() (string, string) {
 	switch r.Cause {
 	case "client_key":
-		return "The device could not prove it holds the key for its certificate.", "Check that the device signs with the private key of its current certificate. If they match, check the device firmware."
+		return "The device could not prove it holds the key for its certificate.", "Check that the device signs with the private key of its current certificate. If they match, check the device log."
 	case "server_certificate":
 		return "The device rejected this server’s certificate.", "Check the server name, the device clock and whether the device trusts the issuing CA."
 	case "tls_version":

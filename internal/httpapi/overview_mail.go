@@ -225,6 +225,7 @@ func addPlans(out *notify.Overview, rows []*incidentView, certificates []certifi
 // proven are the renewals that are complete and the deliveries that were seen
 // live, whoever or whatever started them.
 const proven = `SELECT c.id,c.name,x.version_id,x.consumer_id,x.at_ms,
+	EXISTS(SELECT 1 FROM scep_requests WHERE certificate_id=c.id),
 	EXISTS(SELECT 1 FROM observations o WHERE o.deployment_id=x.deployment_id AND o.purpose='deploy' AND o.fingerprint_match=1 AND o.error=''),
 	EXISTS(SELECT 1 FROM jobs j JOIN audit_log a ON a.ts_ms BETWEEN j.created_ms-60000 AND j.created_ms+60000 AND a.object_id=j.id
 		AND a.action='job.submitted' AND a.actor<>'system' WHERE j.id=x.job_id)
@@ -254,6 +255,7 @@ func (s *Server) doneSince(c *call, w notify.OverviewWindow) (out notify.Overvie
 	type done struct {
 		certificate     nameRef
 		renewed, person bool // a person started the renewal
+		device          bool
 		to              map[string]delivery
 		at              time.Time
 	}
@@ -290,14 +292,14 @@ func (s *Server) doneSince(c *call, w notify.OverviewWindow) (out notify.Overvie
 		var certificate nameRef
 		var version, consumer string
 		var at int64
-		var seen, person bool
-		if err := rows.Scan(&certificate.ID, &certificate.Name, &version, &consumer, &at, &seen, &person); err != nil {
+		var device, seen, person bool
+		if err := rows.Scan(&certificate.ID, &certificate.Name, &version, &consumer, &at, &device, &seen, &person); err != nil {
 			return out, err
 		}
 		certificate.Name = store.CertificateDisplayName(certificate.ID, certificate.Name)
 		one := add(version, certificate, store.T(at))
 		if consumer == "" {
-			one.renewed, one.person, one.at = true, person, store.T(at)
+			one.renewed, one.person, one.device, one.at = true, person, device, store.T(at)
 		} else if system, ok := systems[consumer]; ok {
 			deliver(one, &system, seen, person)
 		} else {
@@ -309,7 +311,9 @@ func (s *Server) doneSince(c *call, w notify.OverviewWindow) (out notify.Overvie
 	}
 	for _, one := range by {
 		text, seen, person := "was renewed", len(one.to) > 0, len(one.to) > 0
-		if len(one.to) > 0 {
+		if one.device {
+			text = "was issued for a device. Device installation is unconfirmed"
+		} else if len(one.to) > 0 {
 			if text += " and delivered"; !one.renewed {
 				text = "was delivered"
 			}
@@ -327,7 +331,7 @@ func (s *Server) doneSince(c *call, w notify.OverviewWindow) (out notify.Overvie
 				text += ", seen live"
 			}
 		}
-		if one.person || !one.renewed && person {
+		if !one.device && (one.person || !one.renewed && person) {
 			text += ", started by a person"
 		}
 		out.Items = append(out.Items, notify.OverviewItem{Title: one.certificate.Name, Text: text, At: &one.at, URL: "certificates/" + one.certificate.ID})

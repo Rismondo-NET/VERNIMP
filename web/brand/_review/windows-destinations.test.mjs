@@ -346,7 +346,7 @@ test('the tray route opens the Windows store ready to pair, with no service or e
   assert.equal(drawn.certificateId.value, 'cert');
   assert.equal(drawn.kind.value, 'windows_store');
   assert.match(drawn.kind.hint.text, /Local Computer → Personal/);
-  assert.match(drawn.kind.hint.text, /No service is changed/);
+  assert.match(drawn.kind.hint.text, /changes no service settings/);
   assert.match(drawn.kind.hint.text, /never shown as verified/);
   let request;
   V.approvals = { standingOf: () => [], perform: (asked) => { request = asked; return 'sent'; } };

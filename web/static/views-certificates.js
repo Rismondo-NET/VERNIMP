@@ -49,6 +49,7 @@
   };
   const CLIENTS = { acme_server: 'ACME client', scep: 'device', est: 'device', csr: 'requester' };
   const clientOf = (c) => CLIENTS[c.source] || 'client';
+  const deviceIssued = (c) => ['scep', 'est'].includes(c.source);
   // One that its client holds is stored as paused, because VERNIMP never renews it. The server does not call it that either.
   const isPaused = (c) => c.paused && !c.source;
 
@@ -87,6 +88,7 @@
     if (kind === 'ca_decides') return act('Ask the CA to approve it');
     if (kind === 'attempt') return { words: at ? html`Tries again ${moment(at)}` : 'Tries again by itself' };
     if (replaced(c)) return act('Revoke the old version…');
+    if (deviceIssued(c) && t?.kind === 'expiring' && !past(c.notAfter)) return act('Check device renewal');
     if (t && !APPROVAL.includes(t.kind) && (kind !== 'by_client' || troubled(c))) return act(toDo(t));
     if (APPROVAL.includes(t?.kind) || (kind === 'approve' && !early)) return act(at && !past(at) ? html`Approve by ${date(at)}` : 'Approve renewal…');
     if (unsigned(c)) return act('Sign the CSR…');
@@ -149,7 +151,7 @@
           cell: (c) => html`<a href="${hrefOf(c)}"><strong>${wrapped(c.name)}</strong></a>${others(c) > 0 && html` <span class="muted" title="${c.names.join(', ')}">+${others(c)}</span>`}
             ${parts.tag(c.environment)}${!readOnly() && V.consoleTLS?.inventoryLink(c, consoleNames)}` },
         { id: 'system', label: 'System', value: (c) => c.systems?.[0]?.name, cell: (c) => html`${(c.systems?.length
-          ? html`${c.systems[0].name}${c.systems.length > 1 && html` <span class="muted" title="${c.systems.map((s) => s.name).join(', ')}">+${c.systems.length - 1}</span>`}` : !enrolls(c) && html`<span class="muted">${c.source ? 'With its client' : 'None'}</span>`)}
+          ? html`${c.systems[0].name}${c.systems.length > 1 && html` <span class="muted" title="${c.systems.map((s) => s.name).join(', ')}">+${c.systems.length - 1}</span>`}` : !enrolls(c) && html`<span class="muted">${deviceIssued(c) ? 'Installation unknown' : c.source ? 'With its client' : 'None'}</span>`)}
             ${enrolls(c) && profilesOf(c).map((line) => html`<small class="break">${line}</small>`)}` },
         { id: 'state', label: 'State', type: 'severity', value: rank, cell: stateOf },
         { id: 'expires', label: 'Until', type: 'date', first: 'asc', value: (c) => (unknownEnd(c) ? null : lastDay(c)),
@@ -253,7 +255,8 @@
       return { says: 'VERNIMP withheld the certificate from the device.', proof: 'Review the withheld certificate under Versions and decide whether to revoke it.' };
     if (!c.currentVersion) return { says: 'No certificate has been issued yet.' };
     if (c.source && !places.length) return { says: past(c.notAfter) ? html`It ended on ${day(c.notAfter)}.` : html`It is valid until ${day(c.notAfter)}.`,
-      proof: `Its ${clientOf(c)} holds it${c.source === 'csr' ? ' and requests the next one' : past(c.notAfter) ? ' and has not renewed it' : ' and renews it'}. VERNIMP does not see where it is installed.` };
+      proof: deviceIssued(c) ? (past(c.notAfter) ? 'Enroll the device again. It cannot renew with an expired certificate.' : 'VERNIMP issued this certificate. Check installation on the device.')
+        : `Its ${clientOf(c)} holds it${c.source === 'csr' ? ' and requests the next one' : past(c.notAfter) ? ' and has not renewed it' : ' and renews it'}. VERNIMP does not see where it is installed.` };
     if (c.requesterKey && !places.length) return { says: !dated ? 'VERNIMP does not deliver it.' : past(c.notAfter) ? html`It ended on ${day(c.notAfter)}.` : html`It is valid until ${day(c.notAfter)}.`,
       proof: 'The requester holds its private key and installs it. VERNIMP does not see where.' };
     if (!places.length && enrolls(c)) {
@@ -317,6 +320,14 @@
     const ends = end && html` ${unknownEnd(c) ? `Version ${c.currentVersion}` : 'The certificate'} ${past(end) ? 'ended' : 'ends'} on ${day(end)}.`;
     if (ownRequest(c)?.state === 'pending') return below(`The ${c.currentVersion ? 'renewal' : 'order'} waits for the administrator of the CA.`);
     if (withheldReason(c)) return below('AD CS issued the certificate, but VERNIMP withheld it.');
+    if (deviceIssued(c) && c.trouble?.kind === 'expiring' && c.trouble.cause) {
+      const { summary, nextStep, page, evidence } = c.trouble.cause;
+      const until = evidence?.expiresAt;
+      const previous = until && time(until) !== time(c.notAfter);
+      const profile = !readOnly() && c.scepProfileId && page === `settings/scep/${c.scepProfileId}`;
+      return { says: summary, proof: html`${previous && html`The last certificate available to the device ${past(until) ? 'ended' : 'ends'} ${moment(until)}. `}${nextStep}
+        ${profile && html`<a href="#${page}">Open enrollment profile</a>`}` };
+    }
     if (isPaused(c) && (!t || ending)) return below(html`Renewal is paused.${ends}`, false);
     if (!t) return servedOf(c);
     if (t.kind === 'change') return below('The change of this certificate was not issued.');
@@ -327,6 +338,7 @@
       return below(by ? html`The next ${what} needs ${yours()} by ${day(c.approvalNeededBy)}.` : `The ${what} waits for ${yours()}.`);
     }
     if (t.kind === 'delivery') return below('The last delivery failed.');
+    if (deviceIssued(c) && t.kind === 'expiring') return servedOf(c);
     if (['expiring', 'live_expiring'].includes(t.kind)) return end ? below(html`${ends}`, false) : servedOf(c);
     if (t.kind === 'manual_csr_ready') return below('The renewal waits for your CA.');
     if (t.kind === 'leaked_key') {
@@ -360,6 +372,7 @@
     if (installed) return `installed${of(installed)}`;
     if (lastSeen) return `last seen in service${of(lastSeen)}`;
     if (all) return c.places.every((p) => ['right', 'old', 'other'].includes(p.seen)) ? 'not in service' : 'newest';
+    if (deviceIssued(c)) return 'issued for the device';
     return c.source ? `held by its ${clientOf(c)}` : c.requesterKey ? 'held by the requester' : enrolls(c) ? 'in use' : V.ui.role() === 'scoped' ? 'not on your systems' : 'on no system';
   }
   function lifeOf(c) {
@@ -673,7 +686,7 @@
         <div><dt>Environment</dt><dd>${V.ui.ENVIRONMENTS[c.environment] || c.environment}${c.environment === 'production' && html`<small>Each order or delivery needs an approval.</small>`}</dd></div>
         ${V.templates.certificateTemplateDetail(c)}
         ${c.source === 'acme_server' && html`<div><dt>Source</dt><dd>${leads(`#settings/acme/${c.acmeProfileId}`, 'ACME server')}<small>Account ${c.acmeAccountId}</small></dd></div>`}
-        ${['scep', 'est'].includes(c.source) && html`<div><dt>Source</dt><dd>${leads(`#settings/scep/${c.scepProfileId}`, `${c.source.toUpperCase()} profile`)}${c.namesConfirmedByIntune && html`<small>Name confirmed by Intune</small>`}</dd></div>`}
+        ${deviceIssued(c) && html`<div><dt>Source</dt><dd>${V.ui.role() === 'scoped' ? `${c.source.toUpperCase()} profile` : leads(`#settings/scep/${c.scepProfileId}`, `${c.source.toUpperCase()} profile`)}${c.namesConfirmedByIntune && html`<small>Name confirmed by Intune</small>`}</dd></div>`}
         ${c.source === 'csr' && html`<div><dt>Source</dt><dd>${leads(`#certificates/sign-csr/${c.id}`, 'CSR request and downloads')}</dd></div>`}
         ${dns && !c.acmePreauthorizedOnly && c.dnsProfiles?.length > 0 && html`<div><dt>DNS providers</dt><dd><ul class="plain">${c.dnsProfiles.map((p) => html`<li>${p.name}</li>`)}</ul></dd></div>`}
         ${enrolls(c) && html`<div><dt>Enrollment</dt><dd><ul class="plain">${profilesOf(c).map((line) => html`<li>${line}</li>`)}</ul></dd></div>`}

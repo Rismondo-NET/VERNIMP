@@ -77,4 +77,23 @@ test('the approval stays after the form that led to it has closed', () => runCon
     assert.equal(await text(), '<p>Second</p>', how);
     await page.eval(`Vernimp.ui.closeModal()`);
   }
+
+  // Another version can need another warning, so each choice asks the server again. The list keeps the focus, or the
+  // next Arrow Down would go nowhere.
+  await page.eval(`(() => {
+    const { html } = Vernimp.ui;
+    Vernimp.approvals.perform({ heading: 'Redeploy', body: html\`<select id="version-select"><option value="3">3</option><option value="2">2</option><option value="1">1</option></select>\`, confirm: 'Go', noDefault: true,
+      question: { action: 'deliver' }, selectedQuestion: () => ({ action: 'deliver', versionId: document.querySelector('#version-select').value }), detailsOn: '#version-select', subjects: [],
+      request: () => ['session', {}], details: async () => 'Read' });
+  })()`);
+  const chosen = () => page.eval(`[document.activeElement.id, document.querySelector('#version-select').value].join()`);
+  const asked = () => page.requests.filter((r) => r.method === 'POST' && path(r.url) === 'approvals/preview' && JSON.parse(r.body).versionId).map((r) => JSON.parse(r.body).versionId);
+  await page.wait(`/Read/.test(document.querySelector('#modal-body').textContent)`, 'the review', 8000);
+  await page.eval(`document.querySelector('#version-select').focus()`);
+  for (const version of ['2', '1']) {
+    await page.key('ArrowDown', 40);
+    await page.wait(`document.querySelector('#version-select')?.value === '${version}' && /Read/.test(document.querySelector('#modal-body').textContent)`, 'version ' + version, 8000);
+    assert.equal(await chosen(), 'version-select,' + version);
+  }
+  assert.deepEqual(asked().slice(-2), ['2', '1']);
 }));

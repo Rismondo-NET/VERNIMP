@@ -161,10 +161,19 @@ test('first-administrator', () => runConsoleWalk('first-administrator', async ({
     await looks(name);
     for (const answer of ANSWERS[name] || []) {
       await pick(name, answer);
+      if (answer === 'adcs') {
+        assert.ok(await page.visible('[data-setup-branch=adcs] a[href="#agents"]'), 'an unavailable computer list still leads to Agents');
+        assert.match(await page.text('[data-setup-branch=adcs]'), /Could not load/);
+      }
       assert.ok((await inView('.primary')).length <= 1, `${name}, ${answer}: ${await inView('.primary')}`);
       await looks(`${name}-${answer}`, [[390, ['light']], [1280, ['dark']]]);
     }
-    if (name === 'platform') assert.equal(await page.exists('.setup-panel details'), false, 'nothing else is needed before the first backup');
+    if (name === 'platform') {
+      assert.equal(await page.exists('.setup-panel details'), false, 'nothing else is needed before the first backup');
+      // An unavailable agent channel must not break the other sources or the way on.
+      await answers([['GET', 'hosts', { error: 'unavailable' }, 503]]);
+    }
+    if (name === 'sources') await page.rules([]);
     if (name === 'sources') assert.ok(await page.exists('.setup-more a[href="#settings/address"]'), 'the console certificate is offered');
     // Nothing is set up, so the only way on is honest about it.
     const open = /^Open/.test(await page.text('.setup-goal'));

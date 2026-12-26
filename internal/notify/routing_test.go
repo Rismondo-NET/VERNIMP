@@ -73,6 +73,18 @@ func routingInput() RuleInput {
 	return RuleInput{Name: "Lab errors", ChannelIDs: []string{"relay"}, Events: []string{Failure}, TeamID: "red", Environment: "lab", Delivery: Immediately}
 }
 
+func TestDeviceWarningTeamLink(t *testing.T) {
+	s, _, _ := routingFixture(t)
+	s.linkHint = "test tenant"
+	msg, err := s.alert(t.Context(), s.db.SQL(), "certificate", "a", "expiring", map[string]any{"deviceRenewal": "est", "scepProfileId": "est_0123456789abcdef01234567"})
+	checkRouting(t, err)
+	limited, ok, err := (Rule{TeamID: "red"}).limit(t.Context(), s.db.SQL(), msg)
+	checkRouting(t, err)
+	if !ok || limited.URL != s.consoleLink("certificates/a") || !strings.Contains(msg.URL, "#settings/scep/") {
+		t.Fatalf("links: %q, %q", limited.URL, msg.URL)
+	}
+}
+
 func TestRuleEventSetsAndFilters(t *testing.T) {
 	s, _, _ := routingFixture(t)
 	ctx := t.Context()

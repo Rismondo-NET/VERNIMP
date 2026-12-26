@@ -569,6 +569,11 @@ const facts = (fields) => {
   return words(V.secure.reviewFacts({ setup: inside(setup({ state: 'draft', review: fields })), kinds: new Map([[admin.kind, admin], [portal.kind, portal]]) }));
 };
 
+test('the setup review shows the delivery notice with the change before confirmation', () => {
+  const text = page(setup({ state: 'draft', review: { deliveryNotices: ['Exchange may also use this certificate. <label>'] } }));
+  assert.match(text, /During the change[\s\S]*class="notice[^"]*"[^>]*>Exchange may also use this certificate\. &lt;label&gt;[\s\S]*Afterwards[\s\S]*Order and deliver/);
+});
+
 test('a key that the computer makes is asked for, named in the review and never said to be sent', () => {
   const { logic, inside } = flow();
   const state = { places: [], chosen: new Set(), names: [{ name: 'web.example.test', on: true }], caProfileId: 'ca', keyOn: 'computer' };

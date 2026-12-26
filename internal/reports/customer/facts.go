@@ -1246,8 +1246,16 @@ func (r *Report) Unexplained() (out []*Interruption) {
 
 func (b *builder) texts(ctx context.Context) error {
 	var err error
-	if b.Note, err = ReadNote(ctx, b.src.DB, b.Definition, b.Period.Key()); err != nil {
+	if b.Note, err = ReadNote(ctx, b.db, b.Definition, b.Period.Key()); err != nil {
 		return err
+	}
+	// A single explanation can cover several interruptions. Keep it only
+	// when none belongs to a certificate omitted from the period.
+	for _, key := range b.Note.Covers {
+		if id, _, _ := strings.Cut(key, "/"); b.currentOnly[id] {
+			b.Note.Cause, b.Note.Covers = "", nil
+			break
+		}
 	}
 	labels := map[string]string{}
 	if err := b.rows(ctx, func(rows *sql.Rows) error {

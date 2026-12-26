@@ -115,6 +115,14 @@ func TestHeldExpiryWarningsSayWhenTheyWereChecked(t *testing.T) {
 	if own := out.kind(t, heldExpiring); !sameTime(own.ExpiresAt, store.T(newest)) || own.LastCheckedAt != nil || own.ConsumerName != "" || own.Endpoint != "" {
 		t.Fatalf("stored certificate: %+v", own)
 	}
+	// A device can still hold the version before the newest one. The alert names that end.
+	earlier := store.T(newest).Add(-48 * time.Hour).Truncate(time.Second)
+	_, err := f.db.SQL().ExecContext(ctx, `UPDATE alerts SET renewal_evidence=json_set(renewal_evidence,'$.expires_at',?) WHERE object_id='cert' AND condition=?`,
+		earlier.UTC().Format(time.RFC3339), ConditionExpiring)
+	f.must(err)
+	if own := f.held().kind(t, heldExpiring); !sameTime(own.ExpiresAt, earlier) {
+		t.Fatalf("certificate of a device: %+v", own)
+	}
 	for i := 1; i < len(out.Warnings); i++ {
 		if a, b := out.Warnings[i-1].ExpiresAt, out.Warnings[i].ExpiresAt; b != nil && (a == nil || a.After(*b)) {
 			t.Fatalf("the earliest expiry is not first: %+v", out.Warnings)

@@ -166,7 +166,7 @@ test('a delivery to a certificate store promises no selection, no target API and
   assert.match(list, />Installed</);
   assert.match(page, /Windows Certificate Store \(Local Computer → Personal\)/, 'the place is named, not its kind');
   assert.match(page, /Installed and read back/);
-  assert.match(page, /Installed with its private key and read back on the computer\. No service was changed\./);
+  assert.match(page, /Installed with its private key and read back on the computer\. The agent changed no service settings\./);
   assert.match(page, /No live check for a certificate store/);
   assert.match(page, /A certificate store has no live check\. The read-back on the computer is the last step\./);
   assert.doesNotMatch(page, /Every check made/, 'no empty panel');
@@ -228,7 +228,7 @@ test('the store binding detail says installing while a delivery runs, and no ins
   const identity = (deployment) => storeSummary([deployment]).page;
   assert.match(identity(null), /Not installed yet · changes no service/);
   assert.match(identity({ state: 'running', stage: 'staged', versionNumber: 2 }), /Installing · changes no service/);
-  assert.match(identity({ state: 'succeeded', versionNumber: 2 }), /Private key installed · no service changed/);
+  assert.match(identity({ state: 'succeeded', versionNumber: 2 }), /Private key installed · no service settings changed/);
 });
 
 // ---- the pair approval names the host ------------------------------------------------------------

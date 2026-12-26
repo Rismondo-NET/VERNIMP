@@ -1,0 +1,121 @@
+package hostagent
+
+import (
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/namepolicy"
+	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
+)
+
+// DeliveryNotice is for a review only. Other Windows places import into the
+// same store without Exchange's hidden import and checks. The catalogue has
+// connector labels, not their FQDNs. Compare only the enrolled computer name
+// and describe possible users, never a predicted selection. Without services
+// the text leaves out what the inspection found on the computer.
+func (*Adapter) DeliveryNotice(kind string, names []string, seen workerchan.ServiceInspection, now time.Time, services bool) string {
+	if kind == workerchan.ExchangeBinding || bindingPlatform(kind) != "windows" || seen.Hostname == "" {
+		return ""
+	}
+	host := strings.TrimSuffix(seen.Hostname, ".")
+	var exact, covered bool
+	for _, name := range names {
+		name = strings.TrimSuffix(name, ".")
+		exact = exact || strings.EqualFold(name, host)
+		covered = covered || namepolicy.MatchesDNSPattern(host, name)
+	}
+	if !covered {
+		return ""
+	}
+	var mail workerchan.ServiceCertificates
+	for _, s := range seen.Services {
+		if s.Service == workerchan.ExchangeBinding {
+			mail = s
+			break
+		}
+	}
+	// Exchange is not installed by the way, so a computer without it stays
+	// quiet however old the answer is.
+	if mail.State == "absent" {
+		return ""
+	}
+	// The server reads each computer again after a week. One more day, so that
+	// a computer it reads on time is not out of date.
+	stale := !seen.ObservedAt.IsZero() && (seen.ObservedAt.After(now) || now.Sub(seen.ObservedAt) >= 8*24*time.Hour)
+	fresh := !seen.ObservedAt.IsZero() && !stale
+	users := possibleMailServices(mail, exact)
+	if len(users) == 0 && len(mail.Plan) > 0 && fresh {
+		return ""
+	}
+	// The agent also says "unavailable" when it had no time left to look.
+	unknown := mail.Service == "" || mail.State == "unavailable" || seen.ObservedAt.IsZero()
+	const advice = " To manage the change, choose Mail services of Exchange. You can also use a certificate that doesn’t cover the server’s name or continue as planned."
+	notice := "Exchange on this computer may also use this certificate for mail as soon as the agent imports it, including at each renewal."
+	if unknown || !services {
+		notice = "If Exchange runs on this computer, it may also use this certificate for mail as soon as the agent imports it, including at each renewal."
+	}
+	if !services {
+		return notice + advice
+	}
+	if len(users) > 0 {
+		list := users[0]
+		if len(users) > 1 {
+			list = strings.Join(users[:len(users)-1], ", ") + " and " + users[len(users)-1]
+		}
+		notice += " The last inspection found " + list + ". Exchange decides which services switch."
+	}
+	switch {
+	case mail.Service == "" && !seen.ObservedAt.IsZero():
+		notice += " The last inspection did not report on Exchange. Open the computer and choose Inspect now. If this stays, update the agent."
+	case unknown:
+		notice += " This is not known yet. Open the computer and choose Inspect now to check."
+	case stale:
+		notice += " The inspection is out of date. Open the computer and choose Inspect now to check again."
+	case len(mail.Plan) == 0:
+		notice += " The full list of mail services is not known. Open the computer and choose Inspect now to check again."
+	}
+	if !exact {
+		notice += " Only IMAP and POP can use a wildcard."
+	}
+	return notice + advice
+}
+
+// Prefer the settings. Older reports have only the observed ports. A
+// connector that names its certificate selects by issuer and subject.
+func possibleMailServices(mail workerchan.ServiceCertificates, exact bool) []string {
+	var ports []int
+	var users []string
+	for _, p := range mail.Plan {
+		switch {
+		case p.Kind == "mail" && (p.ID == "IMAP" || p.ID == "POP"):
+			users = append(users, p.ID)
+		case exact && !p.Named && (p.Kind == "front" || p.Kind == "hub"):
+			ports = append(ports, p.Ports...)
+		}
+	}
+	if len(mail.Plan) == 0 {
+		for _, u := range mail.Uses {
+			if u.Place == "IMAP" || u.Place == "POP" {
+				users = append(users, u.Place)
+			} else if port, err := strconv.Atoi(u.MailPort()); exact && err == nil && u.Names == "" {
+				ports = append(ports, port)
+			}
+		}
+	}
+	slices.Sort(users)
+	if len(ports) > 0 {
+		slices.Sort(ports)
+		var numbers []string
+		for _, port := range slices.Compact(ports) {
+			numbers = append(numbers, strconv.Itoa(port))
+		}
+		label := "SMTP on port "
+		if len(numbers) > 1 {
+			label = "SMTP on ports "
+		}
+		users = append([]string{label + strings.Join(numbers, ", ")}, users...)
+	}
+	return slices.Compact(users)
+}

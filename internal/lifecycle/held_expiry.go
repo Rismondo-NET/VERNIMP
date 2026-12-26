@@ -69,7 +69,8 @@ func (s *Service) HeldExpiryWarnings(ctx context.Context) (HeldExpiry, error) {
 		return out, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT a.condition,COALESCE(own.name,paired.name,''),COALESCE(c.removed_name,c.name,''),v.not_after_ms
+	rows, err := tx.QueryContext(ctx, `SELECT a.condition,COALESCE(own.name,paired.name,''),COALESCE(c.removed_name,c.name,''),
+		COALESCE(unixepoch(json_extract(a.renewal_evidence,'$.expires_at'))*1000,v.not_after_ms) -- a device may still have the version before
 		FROM alerts a
 		LEFT JOIN certificates own ON a.object_type='certificate' AND own.id=a.object_id
 		LEFT JOIN versions v ON v.id=(SELECT id FROM versions WHERE certificate_id=own.id ORDER BY created_ms DESC,rowid DESC LIMIT 1)

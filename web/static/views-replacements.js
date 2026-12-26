@@ -353,6 +353,7 @@
             : p.later ? html`<small>Gets it once deliveries to it are resumed.</small>` : html`${system(p)?.deliveriesHeld ? html`<small>${V.model.heldText(system(p))}</small>` : system(p)?.deliveryWindow && html`<small>Gets it in its maintenance window.</small>`}`}
           ${p.uncovered?.length && html`<p class="notice"><strong>Still checked as ${p.uncovered.join(', ')}.</strong> The new certificate does not cover ${p.uncovered.length === 1 ? 'that name' : 'those names'}. If clients use a new name there, change the endpoint of this place afterwards.</p>`}</li>`)}</ul>`
           : html`<p>It is not used on any system yet.</p>`}
+        ${plan.deliveryNotices?.length && V.approvals.deliveryNotices(plan.deliveryNotices)}
         ${blocked ? html`<p role="alert">Go back and choose something that every system can use, or remove the certificate from that system first.</p>`
           : html`${c.currentVersion > 0 && html`<p>Every system keeps the present certificate until the new one is delivered there. If the CA refuses the order, nothing changes.</p>`}
           <p>${plan.renews ? 'Later renewals use the new settings.'

@@ -515,6 +515,8 @@ test('the history says when Intune has no report and the device has no certifica
   assert.equal(out.match(/Reporting to Intune/g).length, 1);
   assert.equal(out.match(/retries the report for up to 7 days after receiving the request/g)?.length, 1);
   assert.equal(out.match(/Issued, not delivered/g).length, 1);
+  assert.equal(out.match(/Reported to Intune/g)?.length, 1);
+  assert.match(out, /Check installation on the device/);
   assert.equal(out.match(/revoke-scep-certificate/g).length, 3);
 });
 

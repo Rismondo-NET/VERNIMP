@@ -84,6 +84,9 @@
   const agentsRow = (agents) => agents?.length > 0 && html`<div><dt>Requests sent by</dt><dd><ul class="plain">${agents.map((a) => html`<li>${a.name}</li>`)}</ul><small>An agent added later needs a new approval.</small></dd></div>`;
   /** An agent that cannot take the request now. The approval names this agent alone, so nothing happens until it can. */
   const agentNote = (agent) => agent?.text && html`<p class="notice">${agent.name} cannot take the request now. ${agent.text} The approved request waits for this agent.</p>`;
+  const deliveryNotices = (notes) => notes?.map((note) => html`<p class="notice break">${note}</p>`);
+  const approvedNotices = (preview, grant) => grant.actions?.includes('deliver') && deliveryNotices([...new Set((preview.bindings || [])
+    .filter((b) => b.deliveryNotice && grant.bindingIds.includes(b.id)).map((b) => b.consumerName + ' — ' + b.deliveryNotice))]);
   const TYPE_WORDS = {
     agent_release: 'Agent release', device: 'Device', device_key: 'Key of the device', device_ca: 'CA certificate the device is trusted by',
     key_computer: 'Private key made on', certificate: 'Certificate', consumer: 'System', binding: 'Place', job: 'Job', connection_profile: 'Target connection',
@@ -276,7 +279,7 @@
    */
   async function askServer(spec) {
     try {
-      return await api.call('approvalPreview', { body: spec.question });
+      return await api.call('approvalPreview', { body: spec.selectedQuestion?.() || spec.question });
     } catch (error) {
       if (spec.fallbackNeed && error.status === 400 && /not one the gate knows/i.test(error.message)) return spec.fallbackNeed();
       throw error;
@@ -297,7 +300,7 @@
         return gone() ? V.forms.CANCELLED : dialog(spec);
       }
       if (gone()) return V.forms.CANCELLED;
-      if (need.required !== 'none' || spec.followUp) return dialog(spec);
+      if (need.required !== 'none' || spec.followUp || need.deliveryNotices?.length) return dialog(spec);
       if (spec.prepareOnly) return need;
       const [name, options] = spec.request(document.body);
       const result = await api.call(name, { ...options, idempotencyKey: spec.hasKey === false ? undefined : silentKey([options.params, options.body], name) });
@@ -468,6 +471,7 @@
         return html`<form id="action-form" class="approval-dialog" novalidate>
           <h2 id="modal-title">${heading}</h2>
           ${spec.body}
+          ${!['checking', 'unknown'].includes(state.phase) && deliveryNotices(state.need?.deliveryNotices)}
           ${section()}
           ${typedName() && ['needs', 'covered', 'free'].includes(state.phase) && typedField()}
           ${spec.acknowledge && html`<label class="check"><input type="checkbox" id="acknowledge" ${state.acknowledged && html`checked`} /><span>${spec.acknowledge}</span></label>`}
@@ -518,7 +522,7 @@
         // An action that sends private keys has no default button: Enter right after opening confirms nothing.
         // Focus starts on the heading; Tab reaches Cancel before the confirm button.
         // A redraw (details read, a recheck) keeps that: the heading it had is focused again, never the confirm button.
-        const title = (spec.noDefault || spec.readFirst) && ['action-submit', 'modal-title'].includes(target) && document.getElementById('modal-title');
+        const title = (spec.noDefault || spec.readFirst || state.need?.deliveryNotices?.length) && ['action-submit', 'modal-title'].includes(target) && document.getElementById('modal-title');
         if (title) { title.tabIndex = -1; title.focus(); }
         else if (target) document.getElementById(target)?.focus();
       }
@@ -552,6 +556,7 @@
         if (spec.detailsOn)
           $(spec.detailsOn, root)?.addEventListener('change', () => {
             state.details = null;
+            if (spec.selectedQuestion) return check(spec.detailsOn.slice(1));
             loadDetails();
           });
         $('#action-form', root).onsubmit = (event) => {
@@ -563,7 +568,8 @@
         $('#approval-confirm', root)?.addEventListener('input', () => ($('#approval-confirm-error', root).textContent = ''));
       }
 
-      async function check() {
+      /** `keep` is the control that a person is still using. It has the focus again afterwards. */
+      async function check(keep) {
         const token = ++state.sequence;
         state.recovery = null;
         state.phase = 'checking';
@@ -614,7 +620,7 @@
           state.error = V.forms.explain(error, { write: false });
           return draw({ focus: 'approval-recheck' });
         }
-        draw({ focus: spec.readFirst ? 'modal-title' : typedName() ? 'approval-confirm' : state.phase === 'needs' && !proof() && !V.confirm.microsoft() ? 'approval-password' : 'action-submit' });
+        draw({ focus: keep && document.getElementById(keep) ? keep : spec.readFirst || state.need?.deliveryNotices?.length ? 'modal-title' : typedName() ? 'approval-confirm' : state.phase === 'needs' && !proof() && !V.confirm.microsoft() ? 'approval-password' : 'action-submit' });
         if (state.phase !== 'free' || spec.detailsRequired) await loadDetails();
       }
 
@@ -989,6 +995,7 @@
     function groupChoices(choices) {
       return systems.map(({ indices }, i) => {
         const first = rows[indices[0]];
+        const notices = new Map(indices.filter((j) => rows[j].deliveryNotice).map((j) => [rows[j].deliveryNotice, j]));
         const mixed = indices.some((j) => rows[j].receivesPrivateKey !== first.receivesPrivateKey);
         const published = indices.some((j) => rows[j].publishedApplication);
         return html`<section class="standing-system" data-system="${i}" aria-labelledby="standing-system-${i}">
@@ -1001,6 +1008,7 @@
             ? 'Computers from the last delivery plan. Read the connection inventory for current URLs.'
             : 'Read the connection inventory to see current URLs.'} Approval covers the selected apps even if their URLs change.</p>`}
           ${indices.map((j) => choices[j])}
+          ${[...notices].map(([note, j]) => html`<p class="notice break" data-delivery-notice="${j}">${note}</p>`)}
         </section>`;
       });
     }
@@ -1093,11 +1101,16 @@
         };
       }
     }
-    function counts(host, checked) {
+    function counts(host, checked, delivers) {
       const selected = new Set(checked);
       systems.forEach(({ indices }, i) => {
-        $(`[data-system="${i}"] [data-selected]`, host).textContent =
+        const group = $(`[data-system="${i}"]`, host);
+        $('[data-selected]', group).textContent =
           `${indices.filter((j) => selected.has(rows[j].id)).length} of ${indices.length} selected`;
+        for (const note of group.querySelectorAll('[data-delivery-notice]')) {
+          const text = rows[note.dataset.deliveryNotice].deliveryNotice;
+          note.hidden = !delivers || !indices.some((j) => selected.has(rows[j].id) && rows[j].deliveryNotice === text);
+        }
       });
     }
     return { options, groupChoices, name, address, bind, counts, reading: () => pending > 0 };
@@ -1238,7 +1251,7 @@
       dateInput.setAttribute('aria-describedby', `${dateInput.getAttribute('aria-describedby')} ${warning.id}`);
       const estimate = (refreshAddresses = false) => {
         const { endDate, bindingIds = [], actions = [] } = form.values();
-        destinations.counts(host, bindingIds);
+        destinations.counts(host, bindingIds, actions.includes('deliver'));
         if (previous) {
           // A deleted binding cannot be selected or receive a delivery. Keep its
           // history visible, but never transfer approval by host or place name.
@@ -1328,7 +1341,7 @@
           <div><dt>May be delivered to</dt><dd>${previous.bindingIds.length ? html`<ul class="plain">${previous.bindingIds.map((id) => html`<li>${nameOf(map, 'binding', id)}</li>`)}</ul>` : 'No places'}</dd></div>
           <div><dt>End date</dt><dd>${previous.expiresAt ? `${V.ui.dateTime(previous.expiresAt)}, unchanged` : 'No end date'}</dd></div>
         </dl>
-      </section>`,
+      </section>${approvedNotices(preview, previous)}`,
       note: confirmed ? V.confirm.recentNote(confirmed) : V.confirm.note(),
       fields: confirmed ? [] : V.confirm.passwordFields(`${V.confirm.passwordName()}, to approve it`),
       send(names, values, host) {
@@ -1356,15 +1369,15 @@
         const map = approvalMap(objectLabels);
         const a = approvals.find((item) => item.id === params.id && item.state === 'active');
         if (!a) throw new Error('This approval is no longer active.');
-        const c = await api.call('certificate', { params: { id: a.certificateId } });
+        const preview = await V.approvals.need({ action: 'standing', certificateId: a.certificateId });
         return html`<p>${removeEndDate ? `This approval currently ends on ${V.ui.dateTime(a.expiresAt)}. Removing the date keeps it in force while its scope matches, until revoked or replaced.` : 'Re-confirm this approval as the administrator responsible for it.'}</p>
           <dl class="definition">
-            <div><dt>Certificate</dt><dd><strong>${c.name}</strong> ${environment(c.environment)}<small>${c.names.join(', ')}</small></dd></div>
+            <div><dt>Certificate</dt><dd><strong>${preview.certificateName}</strong> ${environment(preview.environment)}<small>${preview.certificateNames.join(', ')}</small></dd></div>
             <div><dt>Certificate authority</dt><dd>${nameOf(map, 'ca_profile', a.caProfileId)}</dd></div>
             ${agentsRow(a.enrollmentAgentIds?.map((id) => ({ name: nameOf(map, 'worker_host', id) })))}
             <div><dt>May be delivered to</dt><dd>${a.bindingIds.length ? html`<ul class="plain">${a.bindingIds.map((id) => html`<li>${nameOf(map, 'binding', id)}</li>`)}</ul>` : 'No places'}</dd></div>
             <div><dt>Allowed actions</dt><dd>${actionList(a.actions)}</dd></div>
-          </dl>`;
+          </dl>${approvedNotices(preview, a)}`;
       })(),
       send: (proof) => api.call('confirmStandingApproval', { params, body: { removeEndDate, ...proof } }),
       done: () => { toast(removeEndDate ? 'End date removed.' : 'Standing approval re-confirmed.'); V.app.reload(); },
@@ -1620,6 +1633,7 @@
   };
 
   V.approvals = {
+    deliveryNotices,
     agentsRow, pendingRenewal, admittedRenewal, awaitingRenewal, renewalButton, loadPeople, perform, lookup, whatItNames, need: (question) => api.call('approvalPreview', { body: question }), certificatePanel, standingDialog, standingRename, standingOf, soon, ACTION_WORDS, LIMITS, objectsOf, objectList, approvalFailure };
   void ago; void may; void model;
 })();

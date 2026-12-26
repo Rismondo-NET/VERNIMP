@@ -62,7 +62,7 @@ test('a version that AD CS issued to a device can be marked as revoked by an adm
   assert.doesNotMatch(admin.page(), /The newest version is revoked/);
   admin.v.adcsDevice.revoked = true;
   assert.equal(marks(admin), 0);
-  assert.match(admin.page(), /The newest version is revoked\..*Renewed by the device through SCEP/s);
+  assert.match(admin.page(), /The newest version is revoked\..*The device requests renewal through SCEP/s);
   const operator = device('operator');
   assert.equal(marks(operator), 0);
   assert.match(operator.page(), /Revoked/);

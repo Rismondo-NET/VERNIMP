@@ -16,6 +16,20 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
+func TestDeviceAttemptsKeyProofIsRecentAndSpecific(t *testing.T) {
+	var a Attempts
+	at := time.Unix(1_800_000_000, 0)
+	const peer = "192.0.2.1:1234"
+	a.KeyFailure(at, peer, "first")
+	if !a.FailedKeyProof("first", at.Add(time.Hour)) || a.FailedKeyProof("first", at.Add(-time.Hour)) || a.FailedKeyProof("first", at.Add(25*time.Hour)) {
+		t.Fatal("proof outside its time window")
+	}
+	a.KeyFailure(at.Add(time.Hour), peer, "second")
+	if a.FailedKeyProof("first", at.Add(2*time.Hour)) || !a.FailedKeyProof("second", at.Add(2*time.Hour)) {
+		t.Fatal("a shared address attributed another certificate's attempt")
+	}
+}
+
 func TestDeviceAttemptsBeforeDecision(t *testing.T) {
 	w := estWorld(t, 0, store.EnvLab)
 	est := w.estProfile("Access points", nil)

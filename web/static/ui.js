@@ -135,6 +135,7 @@
   function certificateState(c) {
     const state = shownState(c);
     const [tone, label] = CERTIFICATE_STATES[state] || ['neutral', 'Status unavailable'];
+    if (state === 'client_renewed' && ['scep', 'est'].includes(c.source)) return [tone, 'Device handles renewal'];
     if (state === 'renewal_due' && c.manual && !c.manual.pending)
       return [tone, c.manual.renewalCSRCancelled ? 'CSR cancelled' : 'CSR due'];
     return [tone, state === 'renewal_due' && c.renewalSource === 'manual' ? 'Upload due' : label];

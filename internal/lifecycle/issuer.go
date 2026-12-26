@@ -344,5 +344,5 @@ type issuerSubmission interface {
 }
 
 type issuerRenewalPeriod interface {
-	RenewalPeriod(context.Context, string) (time.Duration, error)
+	RenewalPeriod(context.Context, store.Querier, string) (time.Duration, error)
 }

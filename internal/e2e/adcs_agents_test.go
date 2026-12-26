@@ -498,6 +498,21 @@ func TestADCSRefusalByEveryAgentEndsTheRequest(t *testing.T) {
 	}
 }
 
+// A CA profile can still list a removed computer. The reason of the one that
+// answered counts then, not that the other was removed.
+func TestADCSRefusalDoesNotWaitForARemovedAgent(t *testing.T) {
+	a := newADCSAgents(t, "lab")
+	a.c.must(204, "POST", "/api/v1/hosts/"+a.next.id+"/revoke", typedName(a.next.name))
+	path, job := a.issue("removed.svc.lab.test")
+	adcsTick(a.world)
+	adcsReport(a.world, a.first.peer, a.first.poll(a.world, workerchan.SubmitCSR), workerchan.EnrollmentResult{State: "refused", Disposition: "adcs_pair_not_allowed"})
+	a.settle(a.first)
+	assertADCSTerminal(a.world, job, "adcs_pair_not_allowed")
+	if state := a.c.must(200, "GET", path, nil)["adcsRequest"].(map[string]any)["state"]; state != "refused" {
+		t.Fatalf("state %v", state)
+	}
+}
+
 // Agents that could not reach the CA get another turn, a refusing one does not.
 func TestADCSAgentsTakeTurns(t *testing.T) {
 	a := newADCSAgents(t, "lab")

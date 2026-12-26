@@ -34,7 +34,8 @@ type SetupFacts struct {
 	OwnerTeam   string           `json:"ownerTeam"`
 	Certificate SetupCertificate `json:"certificate"`
 	// KeyOnComputer: the computer makes the private key and never sends it.
-	KeyOnComputer bool `json:"keyOnComputer,omitempty"`
+	KeyOnComputer   bool     `json:"keyOnComputer,omitempty"`
+	DeliveryNotices []string `json:"deliveryNotices,omitempty"`
 	// MissingNames are in use on the system and not in the certificate.
 	MissingNames []string `json:"missingNames"`
 	// ValidatedBy are the DNS providers that validate a new certificate.
@@ -191,7 +192,18 @@ func (a Acting) setupReview(ctx context.Context, n *setupNow) (*SetupReview, err
 	}
 	slices.Sort(used)
 	r.MissingNames = append(r.MissingNames, uncovered(slices.Compact(used), n.cert.Names)...)
+	names := deliveryNames(n.cert, "")
+	if n.valid {
+		names = deliveryNames(n.cert, n.version.LeafPEM)
+		if r.Unattended {
+			names = append(slices.Clone(names), deliveryNames(n.cert, "")...)
+		}
+	}
+	review := s.deliveryReview(ctx, s.DB.SQL(), names)
 	for i, p := range n.places {
+		if err := review.add(&r.DeliveryNotices, n.conn.Adapter, n.conn.ID, p.want.Kind, ""); err != nil {
+			return r, err
+		}
 		if p.err != nil {
 			r.Problems = append(r.Problems, setupProblem(SetupStepPlace, i, p.err))
 		}
@@ -257,7 +269,7 @@ func (a Acting) setupReview(ctx context.Context, n *setupNow) (*SetupReview, err
 		if err != nil {
 			return r, err
 		}
-		if err := a.setupStandingFacts(ctx, n, r, in); err != nil {
+		if err := a.setupStandingFacts(ctx, n, r, in, review); err != nil {
 			return r, err
 		}
 		if prev != nil {
@@ -295,6 +307,7 @@ func (a Acting) setupReview(ctx context.Context, n *setupNow) (*SetupReview, err
 	r.Revision = digest(facts) + "." + digest(r.Approvals)
 	if !authz.Allow(a.teamScope().Global, authz.Read) {
 		r.Agents = []EnrollmentAgent{} // hosts are not the business of a team
+		r.DeliveryNotices = review.forTeam(r.DeliveryNotices)
 		if r.Previous != nil {
 			r.Previous.AddedAgents = r.Agents
 		}
@@ -411,7 +424,7 @@ func (s *Service) setupStandingInput(ctx context.Context, n *setupNow) (approval
 	return in, prev, nil
 }
 
-func (a Acting) setupStandingFacts(ctx context.Context, n *setupNow, r *SetupReview, in approval.CreateInput) error {
+func (a Acting) setupStandingFacts(ctx context.Context, n *setupNow, r *SetupReview, in approval.CreateInput, review deliveryReview) error {
 	s, db := a.s, a.s.DB.SQL()
 	r.Standing = &SetupStanding{Actions: in.Actions, Places: []SetupReached{}}
 	if !in.End.IsZero() {
@@ -433,6 +446,13 @@ func (a Acting) setupStandingFacts(ctx context.Context, n *setupNow, r *SetupRev
 		}
 		conn, err := store.GetConnectionProfile(ctx, db, b.ConnectionProfileID)
 		if err != nil {
+			return err
+		}
+		system := ""
+		if conn.ID != n.conn.ID {
+			system = conn.Name
+		}
+		if err := review.add(&r.DeliveryNotices, conn.Adapter, conn.ID, b.Kind, system); err != nil {
 			return err
 		}
 		kind, err := s.setupKind(conn.Adapter, b.Kind, b.Params)

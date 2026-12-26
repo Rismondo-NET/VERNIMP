@@ -789,8 +789,15 @@ func TestCurrentNames(t *testing.T) {
 				f.look("watch", live, expiry, at(7, 1, 0), at(7, 1, 0).AddDate(0, 5, 0))
 				for _, r := range []*Report{f.november(scope, lang), f.month(scope, lang, "2027-04", day(12, 8, 1).AddDate(0, 5, 0))} {
 					out := outputs(t, r)
-					if r.Incomplete || r.Seen != 1 || !strings.Contains(out["subject"], pick(lang == "de", "in Ordnung", "in order")) || len(r.Certificates) != 1 || !strings.Contains(out["CSV"], shopName) || strings.Contains(out["CSV"], otherName) {
-						t.Error("old cleanup or old domain changed a later month")
+					if r.Incomplete || len(r.inventory()) != 1 || !strings.Contains(out["CSV"], shopName) || strings.Contains(out["CSV"], otherName) {
+						t.Error("lost today's names in a later month")
+					}
+					if scope == ScopeNames {
+						if r.Seen != 0 || len(r.Services) != 0 || !strings.Contains(out["subject"], strings.TrimSuffix(r.T("domains.history"), ".")) {
+							t.Error("claimed a service check after entry from another domain")
+						}
+					} else if r.Seen != 1 || !strings.Contains(out["subject"], pick(lang == "de", "in Ordnung", "in order")) {
+						t.Error("old cleanup changed a later month")
 					}
 				}
 			})

@@ -72,7 +72,7 @@ func (s *Service) expiryCheck(ctx context.Context, held bool) (func(context.Cont
 }
 
 func (s *Service) heldCertificateExpiry(ctx context.Context, tx *sql.Tx, policy store.Policy, now time.Time) error {
-	rows, err := tx.QueryContext(ctx, `SELECT c.id,c.ca_profile_id,ca.source,v.not_before_ms,v.not_after_ms,a.message
+	rows, err := tx.QueryContext(ctx, `SELECT c.id,c.ca_profile_id,ca.source,v.id,v.not_before_ms,v.not_after_ms,a.message
 		FROM certificates c JOIN ca_profiles ca ON ca.id=c.ca_profile_id
 		JOIN versions v ON v.id=`+store.CurrentVersionID+`
 		LEFT JOIN alerts a ON a.object_type='certificate' AND a.object_id=c.id AND a.condition=? AND a.state='open'
@@ -82,14 +82,14 @@ func (s *Service) heldCertificateExpiry(ctx context.Context, tx *sql.Tx, policy 
 	}
 	defer rows.Close()
 	type leaf struct {
-		id, ca, source string
-		start, end     int64
-		open           sql.NullString
+		id, ca, source, version string
+		start, end              int64
+		open                    sql.NullString
 	}
 	var leaves []leaf
 	for rows.Next() {
 		var v leaf
-		if err := rows.Scan(&v.id, &v.ca, &v.source, &v.start, &v.end, &v.open); err != nil {
+		if err := rows.Scan(&v.id, &v.ca, &v.source, &v.version, &v.start, &v.end, &v.open); err != nil {
 			return err
 		}
 		leaves = append(leaves, v)
@@ -113,20 +113,32 @@ func (s *Service) heldCertificateExpiry(ctx context.Context, tx *sql.Tx, policy 
 			}
 			clocks[v.ca] = at
 		}
-		end := store.T(v.end)
-		near, err := nearExpiry(ctx, tx, policy, v.id, v.source == store.CASourceManual, end.Sub(at), end.Sub(store.T(v.start)))
+		current := store.Version{ID: v.version, NotBefore: store.T(v.start), NotAfter: store.T(v.end)}
+		left := current.NotAfter.Sub(at)
+		report, err := expiryLeaf(ctx, tx, &current, &left)
+		if err != nil {
+			return err
+		}
+		near, err := nearExpiry(ctx, tx, policy, v.id, v.source == store.CASourceManual, left, current.NotAfter.Sub(current.NotBefore))
 		if err != nil {
 			return err
 		}
 		if near {
-			ended := !end.After(at)
-			message := newestExpiryMessage(end, ended)
+			message, facts, err := expiryWarning(ctx, tx, v.id, current.ID, current.NotAfter, left, report)
+			if err != nil {
+				return err
+			}
 			if v.open.String == message {
 				continue
 			}
-			err = s.Audit.RaiseAlertEpisode(ctx, tx, "certificate", v.id, ConditionExpiring, message, expiryEvidence(ended))
-			if err == nil {
-				err = store.SetAlertEvidence(ctx, tx, "certificate", v.id, ConditionExpiring, expiryEvidence(ended))
+			if err := deviceWindowNotice(ctx, tx, v.id, facts, true); err != nil {
+				return err
+			}
+			if err := s.Audit.RaiseAlertEpisode(ctx, tx, "certificate", v.id, ConditionExpiring, message, facts); err != nil {
+				return err
+			}
+			if err := store.SetAlertEvidence(ctx, tx, "certificate", v.id, ConditionExpiring, facts); err != nil {
+				return err
 			}
 		} else if v.open.Valid {
 			err = s.Audit.CloseAlert(ctx, tx, "certificate", v.id, ConditionExpiring)

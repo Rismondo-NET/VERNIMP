@@ -178,6 +178,7 @@ test('a VERNIMP CA is retired', () => runConsoleWalk('ca retire', async ({ page,
   await seen(`document.querySelector('[data-action="revoke-issuing-version"]')`, 'Revoke…');
   await page.click('[data-action="revoke-issuing-version"]');
   await seen(`document.querySelector('#ca-revocation-reason')`, 'the question');
+  await seen(`!document.querySelector('#modal-body').innerText.includes('Checking whether this needs an approval')`, 'the answer about the approval');
   assert.match(await dialog(), /Example Servers CA/, 'the CA is named, not its identifier');
   await page.key('Escape', 27);
 

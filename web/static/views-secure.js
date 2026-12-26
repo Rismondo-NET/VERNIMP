@@ -231,7 +231,7 @@
   const CHECKS = {
     target: 'Checked at the address of the connection.',
     readback: 'Cannot be seen over the network. VERNIMP reads the setting back.',
-    store: 'Installed only. No service changes.',
+    store: 'The agent installs the certificate without changing service settings.',
   };
   const addressText = (e, sni) => html`<code>${model.addressOf(e)}</code>${sni && sni !== e.host && html` as <code class="break">${sni}</code>`}`;
 
@@ -1171,7 +1171,8 @@
       ...r.places.filter((p) => p.before).map(({ before: b }) => ['Gets the new certificate', beforeFacts(b, r)]),
       r.keyOnComputer && ['Private key', html`Made on ${r.system} and never sent<small>VERNIMP cannot download or back up this key, and no other system can use it. If ${r.system} is lost, order a new certificate.</small>`],
       r.ownerTeam && ['Belongs to', html`${r.ownerTeam}${beyondTeam(r)}`],
-      ['During the change', effects.length === 1 ? effects[0] : html`<ul class="plain">${effects.map((what) => html`<li>${list(r.places.filter((p) => effectOf(p) === what).map(text))}: ${what}</li>`)}</ul>`],
+      ['During the change', html`${effects.length === 1 ? effects[0] : html`<ul class="plain">${effects.map((what) => html`<li>${list(r.places.filter((p) => effectOf(p) === what).map(text))}: ${what}</li>`)}</ul>`}
+        ${r.deliveryNotices?.length && V.approvals.deliveryNotices(r.deliveryNotices)}`],
       ['Afterwards', html`${live.length > 0 && html`VERNIMP connects to ${live.map((x, i) => html`${i > 0 && (i === live.length - 1 ? ' and ' : ', ')}${x}`)} and checks that the new certificate is served.`}
         ${quiet.length > 0 && html`${live.length > 0 && html`<br>${list(quiet.map(text))}: `}VERNIMP reads the setting back. ${quiet.some((p) => p.check === 'none') ? 'It has no address to check the result over the network.' : 'The network does not show it.'}`}
         ${unseen.length > 0 && html`<small class="break">VERNIMP cannot check ${list(unseen.map(V.hostInventory.mailWords))}, because no port shows ${unseen.length === 1 ? 'its certificate' : 'their certificates'}.</small>`}`],

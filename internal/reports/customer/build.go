@@ -12,6 +12,7 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters/tlsprobe"
+	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/deploy"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
@@ -37,11 +38,18 @@ type Report struct {
 	At           time.Time
 	loc          *time.Location
 	Certificates []*Certificate
-	Issues       []Issue
-	Deliveries   []Delivery
-	Superseded   int
-	Services     []Service
-	Incidents    []Incident
+	// A certificate that came into the selected domains goes only in the
+	// current inventory. Keep it out of the period's counts and conclusions.
+	currentOnly map[string]bool
+	// limited says so to the reader. A certificate archived before the
+	// period has nothing in this report that could be missing.
+	limited    bool
+	current    []*Certificate
+	Issues     []Issue
+	Deliveries []Delivery
+	Superseded int
+	Services   []Service
+	Incidents  []Incident
 	// Archived certificates of this customer are counted. Those that were in use
 	// in the period keep their history.
 	Archived       int
@@ -136,31 +144,46 @@ type Incident struct {
 }
 
 type Source struct {
-	DB       store.Querier
+	DB       *store.DB
 	Now      time.Time
-	Renewal  reports.RenewalPlanner
+	Renewal  func(context.Context, store.Querier, store.Certificate, store.Version, time.Time) (time.Time, string, error)
 	Registry *adapters.Registry
 }
 
-// Build collects the facts of one customer and period.
+// Build reads the names, their history and the current inventory from one snapshot.
 func Build(ctx context.Context, src Source, d Definition, p Period) (*Report, error) {
+	var r *Report
+	err := src.DB.Read(ctx, func(tx *sql.Tx) error {
+		var err error
+		r, err = build(ctx, tx, src, d, p)
+		return err
+	})
+	return r, err
+}
+
+func build(ctx context.Context, tx *sql.Tx, src Source, d Definition, p Period) (*Report, error) {
 	loc, err := location(d.TimeZone)
 	if err != nil {
 		return nil, err
 	}
 	if d.Scope == ScopeTeam {
-		if err := teamExists(ctx, src.DB, d.TeamID); err != nil {
+		if err := teamExists(ctx, tx, d.TeamID); err != nil {
 			return nil, err
 		}
 	}
 	r := &Report{Definition: d, Period: p, At: src.Now.Truncate(time.Millisecond), loc: loc}
-	if r.Provider, err = GetProvider(ctx, src.DB); err != nil {
+	if r.Provider, err = GetProvider(ctx, tx); err != nil {
 		return nil, err
 	}
-	if r.RecordsFrom, err = RecordsFrom(ctx, src.DB); err != nil {
+	if r.RecordsFrom, err = RecordsFrom(ctx, tx); err != nil {
 		return nil, err
 	}
-	b := builder{Report: r, src: src, byID: map[string]*Certificate{}}
+	b := builder{Report: r, db: tx, byID: map[string]*Certificate{}, registry: src.Registry}
+	if src.Renewal != nil {
+		b.renewal = func(ctx context.Context, c store.Certificate, v store.Version, at time.Time) (time.Time, string, error) {
+			return src.Renewal(ctx, tx, c, v, at)
+		}
+	}
 	for _, step := range []func(context.Context) error{b.certificates, b.issues, b.deliveries, b.services, b.incidents, b.facts, b.texts} {
 		if err := step(ctx); err != nil {
 			return nil, err
@@ -171,9 +194,11 @@ func Build(ctx context.Context, src Source, d Definition, p Period) (*Report, er
 
 type builder struct {
 	*Report
-	src  Source
-	byID map[string]*Certificate
-	ids  string
+	db       *sql.Tx
+	renewal  reports.RenewalPlanner
+	registry *adapters.Registry
+	byID     map[string]*Certificate
+	ids      string
 	// Facts that explain how an incident ended: issued by certificate, the
 	// others by system and certificate.
 	issued, live, delivered, restored map[string][]time.Time
@@ -373,17 +398,49 @@ func (b *builder) during(c *Certificate, t time.Time) (span, bool) {
 	return span{}, false
 }
 
+// For a domain report read the previous names in the same pass as the
+// archives. Once we know a name was outside, even an earlier stay inside
+// the domains cannot establish continuous coverage. No date is needed.
+func (b *builder) certificateEvents(ctx context.Context) (map[string]time.Time, map[string]bool, error) {
+	if b.Scope != ScopeNames {
+		archived, err := retention.ArchivedSince(ctx, b.db)
+		return archived, nil, err
+	}
+	archived, outside := map[string]time.Time{}, map[string]bool{}
+	err := b.rows(ctx, func(rows *sql.Rows) error {
+		var id, action, raw string
+		var at int64
+		if err := rows.Scan(&id, &action, &at, &raw); err != nil {
+			return err
+		}
+		if action == "certificate.archived" {
+			if t := store.T(at); t.After(archived[id]) {
+				archived[id] = t
+			}
+		} else if !outside[id] {
+			var names []string
+			if err := json.Unmarshal([]byte(raw), &names); err != nil {
+				outside[id] = true
+			} else if match, _ := b.match(names, ""); !match {
+				outside[id] = true
+			}
+		}
+		return nil
+	}, `SELECT object_id,action,ts_ms,COALESCE(detail->'names_before','[]') FROM audit_log
+		WHERE outcome='ok' AND (action='certificate.archived' OR (action='certificate.change_ordered' AND object_type='certificate'))`)
+	return archived, outside, err
+}
+
 func (b *builder) certificates(ctx context.Context) error {
-	// Read before the certificates: a move in between then leaves a gap.
 	moves, err := b.moves(ctx)
 	if err != nil {
 		return err
 	}
-	archived, err := retention.ArchivedSince(ctx, b.src.DB)
+	archived, outside, err := b.certificateEvents(ctx)
 	if err != nil {
 		return err
 	}
-	leaked, err := store.LeakedVersions(ctx, b.src.DB, "", b.At)
+	leaked, err := store.LeakedVersions(ctx, b.db, "", b.At)
 	if err != nil {
 		return err
 	}
@@ -392,8 +449,9 @@ func (b *builder) certificates(ctx context.Context) error {
 		b.leaked[v.CertificateID] = b.leaked[v.CertificateID] || v.Open
 	}
 	only, all, later := map[string]bool{}, map[string]bool{}, map[string]*Certificate{}
+	b.currentOnly = map[string]bool{}
 	var departed []string
-	err = eachCertificate(ctx, b.src.DB, func(in row) {
+	err = eachCertificate(ctx, b.db, func(in row) {
 		match, _ := b.match(in.names, in.team)
 		inPeriod := func(s span) bool { return s.overlaps(b.Period) }
 		var owned, gaps []span
@@ -414,6 +472,19 @@ func (b *builder) certificates(ctx context.Context) error {
 			return
 		}
 		c := &Certificate{id: in.id, names: in.names, Test: in.environment != store.EnvProduction, created: in.created}
+		if len(in.names) > 0 {
+			c.Name, c.Others = in.names[0], in.names[1:]
+		}
+		currentOnly := outside[in.id]
+		if currentOnly {
+			b.currentOnly[in.id] = true
+			b.limited = b.limited || !in.archived || archived[in.id].After(b.Period.From)
+			if in.archived || !authz.VisibleOwner(ctx, in.team) {
+				return
+			}
+			// The names are current even if the leaf cannot confirm its details.
+			b.current = append(b.current, c)
+		}
 		if former {
 			c.stays = stays
 			departed = append(departed, in.id)
@@ -435,6 +506,12 @@ func (b *builder) certificates(ctx context.Context) error {
 		c.owned, c.former = owned, former
 		if parsed, err := pki.ParseCertificatesPEM([]byte(in.leaf)); err == nil && len(parsed) > 0 {
 			parsed := parsed[0]
+			if currentOnly {
+				if match, _ := b.match(parsed.DNSNames, ""); !match {
+					return
+				}
+				c.NotAfter = &parsed.NotAfter
+			}
 			c.Serial, c.Issuer = serial(parsed.SerialNumber.Text(16)), parsed.Issuer.CommonName
 			c.lifetime = parsed.NotAfter.Sub(parsed.NotBefore)
 			if org := parsed.Issuer.Organization; len(org) > 0 {
@@ -447,8 +524,8 @@ func (b *builder) certificates(ctx context.Context) error {
 				c.Name = parsed.Subject.CommonName
 			}
 		}
-		if len(in.names) > 0 {
-			c.Name, c.Others = in.names[0], in.names[1:]
+		if currentOnly {
+			return
 		}
 		if !match {
 			// Only the leaf in force at departure may supply these names.
@@ -486,7 +563,7 @@ func (b *builder) certificates(ctx context.Context) error {
 			return err
 		}
 	}
-	inventory, err := reports.InventoryOf(ctx, b.src.DB, b.At, b.src.Renewal, b.src.Registry, only)
+	inventory, err := reports.InventoryOf(ctx, b.db, b.At, b.renewal, b.registry, only)
 	if err != nil {
 		return err
 	}
@@ -502,8 +579,24 @@ func (b *builder) certificates(ctx context.Context) error {
 		}
 		b.Certificates = append(b.Certificates, c)
 	}
-	slices.SortStableFunc(b.Certificates, func(x, y *Certificate) int { return strings.Compare(x.Name, y.Name) })
+	slices.SortStableFunc(b.Certificates, byName)
 	return nil
+}
+
+// currentState is what the dates of a certificate say on their own.
+func (r *Report) currentState(c *Certificate) string {
+	return r.T(pick(c.NotAfter != nil && !c.NotAfter.After(r.At), "domains.expired", "domains.current"))
+}
+
+func byName(x, y *Certificate) int { return strings.Compare(x.Name, y.Name) }
+
+func (r *Report) inventory() []*Certificate {
+	if len(r.current) == 0 {
+		return r.Certificates
+	}
+	all := slices.Concat(r.Certificates, r.current)
+	slices.SortStableFunc(all, byName)
+	return all
 }
 
 func keys[V any](set map[string]V) []string {
@@ -570,7 +663,7 @@ func (c *Certificate) clientSoon() time.Duration {
 }
 
 func (b *builder) rows(ctx context.Context, scan func(*sql.Rows) error, query string, args ...any) error {
-	rows, err := b.src.DB.QueryContext(ctx, query, args...)
+	rows, err := b.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}
@@ -819,7 +912,7 @@ func (b *builder) deliveries(ctx context.Context) error {
 		JOIN consumers u ON u.id=d.consumer_id
 		JOIN versions v ON v.id=d.version_id
 		WHERE d.mode=?3 AND d.created_ms<=?2
-		ORDER BY d.created_ms,d.rowid,p.rowid`, b.ids, store.Ms(b.At), "deploy", b.src.Registry.ReadBackOnlyKinds())
+		ORDER BY d.created_ms,d.rowid,p.rowid`, b.ids, store.Ms(b.At), "deploy", b.registry.ReadBackOnlyKinds())
 }
 
 // shown returns what the report may print for host: the name itself if the
@@ -857,6 +950,11 @@ func (b *builder) services(ctx context.Context) error {
 		s := Service{}
 		if err := rows.Scan(&s.id, &host, &s.Port, &sni, &paused, &certificate, &checked, &status, &served, &expected, &issued, &raw, &seen, &changed, &created, &edited); err != nil {
 			return err
+		}
+		// A linked monitor stays with its certificate even if its own name
+		// would qualify it as a standalone service.
+		if b.currentOnly[certificate] {
+			return nil
 		}
 		if sni == "" {
 			sni = host

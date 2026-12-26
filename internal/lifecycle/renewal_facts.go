@@ -31,7 +31,10 @@ type renewalFacts struct {
 // versions, their newest one. The caller may know cas, ordered and clocks
 // already: what is set in f is not read again.
 func (s *Service) readRenewalFacts(ctx context.Context, f renewalFacts, certs []store.Certificate, versions map[string]store.VersionHead) (renewalFacts, error) {
-	q := s.DB.SQL()
+	return s.readRenewalFactsIn(ctx, s.DB.SQL(), f, certs, versions)
+}
+
+func (s *Service) readRenewalFactsIn(ctx context.Context, q store.Querier, f renewalFacts, certs []store.Certificate, versions map[string]store.VersionHead) (renewalFacts, error) {
 	f.periods = map[string]time.Duration{}
 	var err error
 	if f.cas == nil {
@@ -64,7 +67,7 @@ func (s *Service) readRenewalFacts(ctx context.Context, f renewalFacts, certs []
 		if h, ok := s.issuers().bySource(ca.Source).(issuerRenewalPeriod); !ok {
 			windows = append(windows, head.Version.ID)
 		} else if _, read := f.periods[ca.ID]; !read {
-			if f.periods[ca.ID], err = h.RenewalPeriod(ctx, ca.ID); err != nil {
+			if f.periods[ca.ID], err = h.RenewalPeriod(ctx, q, ca.ID); err != nil {
 				return f, err
 			}
 		}
@@ -83,7 +86,7 @@ func (s *Service) readRenewalFacts(ctx context.Context, f renewalFacts, certs []
 		}
 	}
 	if len(windows) > 0 {
-		if f.info, err = s.Issuer.CachedRenewalInfos(ctx, windows); err != nil {
+		if f.info, err = acme.CachedRenewalInfos(ctx, q, windows); err != nil {
 			return f, err
 		}
 		if f.early, err = store.EarlyReplacements(ctx, q, ids); err != nil {
@@ -91,7 +94,7 @@ func (s *Service) readRenewalFacts(ctx context.Context, f renewalFacts, certs []
 		}
 	}
 	if f.clocks == nil {
-		if f.clocks, err = s.Issuer.CheckClocks(ctx, managed); err != nil {
+		if f.clocks, err = s.Issuer.CheckClocks(ctx, q, managed); err != nil {
 			return f, err
 		}
 	}
@@ -148,11 +151,15 @@ func (f renewalFacts) plan(c store.Certificate, v store.Version, share int, e cl
 // newest version in versions. It uses the scheduler's clock correction without
 // persisting observations while reading certificates or downloading a report.
 func (s *Service) RenewalPlansForReport(ctx context.Context, certs []store.Certificate, versions map[string]store.VersionHead, now time.Time) (map[string]RenewalPlan, error) {
-	policy, err := s.Policy(ctx)
+	return s.renewalPlansForReport(ctx, s.DB.SQL(), certs, versions, now)
+}
+
+func (s *Service) renewalPlansForReport(ctx context.Context, q store.Querier, certs []store.Certificate, versions map[string]store.VersionHead, now time.Time) (map[string]RenewalPlan, error) {
+	policy, err := store.GetPolicy(ctx, q)
 	if err != nil {
 		return nil, err
 	}
-	facts, err := s.readRenewalFacts(ctx, renewalFacts{}, certs, versions)
+	facts, err := s.readRenewalFactsIn(ctx, q, renewalFacts{}, certs, versions)
 	if err != nil {
 		return nil, err
 	}

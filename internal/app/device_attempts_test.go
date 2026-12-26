@@ -20,6 +20,7 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/scep"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/freeaddress"
@@ -257,6 +258,17 @@ func TestDeviceAttemptsOnESTListener(t *testing.T) {
 		rows := a.API.Unmatched.Recent()
 		if len(rows) != min(i+3, 7) || tc.cause != "" && (rows[0].Cause != tc.cause || !rows[0].LastAt.Equal(site.clk.Now())) {
 			t.Errorf("want %q, got %d causes", tc.cause, len(rows))
+		}
+		if tc.cause == "client_key" {
+			fp := pki.Fingerprint(&x509.Certificate{Raw: der})
+			if !a.API.Unmatched.FailedKeyProof(fp, site.clk.Now()) || a.API.Unmatched.FailedKeyProof(pki.Fingerprint(a.CA.Certificate()), site.clk.Now()) {
+				t.Error("failed proof did not match just the presented certificate")
+			}
+			data, err := json.Marshal(rows)
+			splitCheck(t, err)
+			if strings.Contains(string(data), fp) {
+				t.Error("the untrusted certificate fingerprint was exposed")
+			}
 		}
 	}
 	// With no separate tenants only an unrestricted administrator sees the

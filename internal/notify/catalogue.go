@@ -152,6 +152,9 @@ func DeliveryOnly(detail map[string]any) bool {
 // an approval that only deliveries lack, or for a renewal that waits because of
 // recent orders while no clock is wrong, goes before the general one.
 func explain(code, kind string, detail map[string]any) (explanation, bool) {
+	if code == cause.Expiring && kind == "certificate" && stringField(detail, "deviceRenewal") != "" {
+		return deviceExpiry(stringField(detail, "deviceRenewal"), detail["ended"] == true), true
+	}
 	if code == ApprovalDue && DeliveryOnly(detail) {
 		kind = "deliver"
 	}
@@ -175,6 +178,56 @@ func explain(code, kind string, detail map[string]any) (explanation, bool) {
 		}
 	}
 	return e, ok
+}
+
+func deviceExpiry(reason string, ended bool) explanation {
+	title := "Device certificate expires soon"
+	if ended {
+		title = "Device certificate expired"
+	}
+	switch reason {
+	case "intune_pending", "intune_failed":
+		summary := "VERNIMP is holding the new certificate because the report to Intune is pending."
+		next := "Check Enrollments for the retry result and check the connection to Intune."
+		if reason == "intune_failed" {
+			summary = "Intune did not accept the report. VERNIMP cannot return the new certificate."
+			next = "Check Enrollments, then sync the device in Intune for a new challenge. If the profile no longer uses Intune, enroll the device again."
+		}
+		if ended {
+			summary = "The last certificate available to the device ended. " + summary
+		}
+		return explanation{title, summary, next}
+	case "disabled", "missing_ca":
+		summary, next := "The enrollment profile is off.", "Check whether the device still needs the profile before enabling it."
+		if reason == "missing_ca" {
+			summary, next = "The issuing CA has no active signing certificate.", "Check the CA and let the device retry when it can issue again."
+		}
+		if ended {
+			summary = "The device certificate ended without a replacement. " + summary
+		}
+		return explanation{title, summary, next}
+	}
+	if ended {
+		next := "Enroll the device again. It cannot renew with an expired certificate."
+		if reason == "intune" {
+			next = "Check the profile assignment in Intune and sync the device for a new challenge."
+		}
+		return explanation{title, "The current device certificate ended without a replacement.", next}
+	}
+	switch reason {
+	case "enroll_again":
+		return explanation{title, "The profile does not allow renewal with the current certificate.", "Enroll the device again before the certificate expires."}
+	case "early":
+		return explanation{title, "The profile’s renewal window has not opened yet.", "Check that the device renews once the window opens. If it does not, check Enrollments."}
+	case "intune":
+		return explanation{title, "VERNIMP has no replacement for the current SCEP certificate managed through Intune.", "Check Enrollments and the device’s profile assignment in Intune. Each renewal needs a new challenge."}
+	case "est":
+		return explanation{title, "VERNIMP has no replacement for the current EST certificate.", "Check Enrollments and early attempts. If no request arrived, check that the device signs with its current certificate’s key."}
+	case "est_key":
+		return explanation{title, "An EST handshake presented this certificate but failed to prove possession of its key. This does not identify the sender.", "Check that the device signs the handshake with its current certificate’s private key, even when requesting a new key. Also check Enrollments."}
+	default:
+		return explanation{title, "VERNIMP has no replacement for the current SCEP certificate.", "Check Enrollments and early attempts, then check renewal on the device."}
+	}
 }
 
 // inTenant says whether the service belongs to one tenant of an installation.
@@ -201,6 +254,10 @@ func (s *Service) page(ctx context.Context, q store.Querier, code string, o Obje
 		route = elsewhere
 	}
 	switch code {
+	case cause.Expiring:
+		if profile := stringField(detail, "scepProfileId"); idPattern.MatchString(profile) {
+			route = "settings/scep/" + url.PathEscape(profile)
+		}
 	case cause.IssuanceFailed:
 		if profile, _ := issuanceProfile(detail); profile != "" {
 			route = profile
@@ -297,6 +354,9 @@ func (s *Service) Explain(ctx context.Context, q store.Querier, a store.Alert) (
 
 // buttonName is how a button names the page: "Open connection", "Open backup".
 func buttonName(page, kind string, tenant bool) string {
+	if strings.HasPrefix(page, "settings/scep/") {
+		return "enrollment profile"
+	}
 	name := pageName(page, tenant)
 	if name == "" {
 		for prefix, word := range map[string]string{"jobs/": "job", "hosts/": "agent", conditionPages[cause.CAReissueWaits]: "replacement", "certificates/replace/": "replacement"} {

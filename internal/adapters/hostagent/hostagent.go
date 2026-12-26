@@ -119,6 +119,8 @@ func effect(kind string) string {
 		return "The host tests the configuration first. The service then reloads or restarts, as set on the host."
 	case linuxbinding.PEM, linuxbinding.PFX:
 		return "The files are replaced. No service is reloaded: the program that reads them has to notice the change."
+	case workerchan.WindowsStoreBinding:
+		return "The agent installs the certificate without changing service settings."
 	case workerchan.SQLServerBinding:
 		return "SQL Server uses the new certificate after its next restart. The agent restarts it only if the host allows that."
 	case workerchan.ReportingServicesBinding:

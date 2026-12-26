@@ -42,8 +42,9 @@ type ChangePlan struct {
 	Approval *ChangeApproval `json:"approval,omitempty"`
 	// ApprovalDue says that the one of the last change is still to be given
 	// again. A change that is confirmed before that loses it.
-	ApprovalDue bool          `json:"approvalDue,omitempty"`
-	Places      []ChangePlace `json:"places"`
+	ApprovalDue     bool          `json:"approvalDue,omitempty"`
+	Places          []ChangePlace `json:"places"`
+	DeliveryNotices []string      `json:"deliveryNotices,omitempty"`
 
 	standing approval.Approval
 	policy   string // the version of the CA's policy that Review covers
@@ -275,6 +276,7 @@ func (s *Service) changePlan(ctx context.Context, q store.Querier, change change
 	if err != nil {
 		return plan, err
 	}
+	review := s.deliveryReview(ctx, q, deliveryNames(next, ""))
 	for _, b := range bindings {
 		consumer, err := store.GetConsumer(ctx, q, b.ConsumerID)
 		if err != nil {
@@ -283,6 +285,11 @@ func (s *Service) changePlan(ctx context.Context, q store.Querier, change change
 		adapter, err := s.Adapters.Get(consumer.Adapter)
 		if err != nil {
 			return plan, err
+		}
+		if authz.VisibleOwner(ctx, consumer.OwnerTeamID) {
+			if err := review.add(&plan.DeliveryNotices, consumer.Adapter, consumer.ConnectionProfileID, b.Kind, consumer.Name); err != nil {
+				return plan, err
+			}
 		}
 		place := ChangePlace{BindingID: b.ID, ConsumerID: consumer.ID, Consumer: consumer.Name, Kind: b.Kind,
 			Later: consumer.Paused || b.FirstDelivery == store.FirstDeliveryHold}

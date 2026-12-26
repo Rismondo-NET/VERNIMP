@@ -218,9 +218,10 @@ type CustomerReportFiles struct {
 }
 
 func (s *Service) CustomerReportSource(now time.Time) customer.Source {
-	return customer.Source{DB: s.DB.SQL(), Now: now, Registry: s.Adapters,
-		Renewal: func(ctx context.Context, cert store.Certificate, version store.Version, at time.Time) (time.Time, string, error) {
-			plan, err := s.RenewalPlanForReport(ctx, cert, version, at)
+	return customer.Source{DB: s.DB, Now: now, Registry: s.Adapters,
+		Renewal: func(ctx context.Context, q store.Querier, cert store.Certificate, version store.Version, at time.Time) (time.Time, string, error) {
+			plans, err := s.renewalPlansForReport(ctx, q, []store.Certificate{cert}, map[string]store.VersionHead{cert.ID: {Version: version}}, at)
+			plan := plans[cert.ID]
 			return plan.OrderAt(), plan.Source, err
 		}}
 }

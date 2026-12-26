@@ -19,7 +19,7 @@ func storePlace(b adapters.Binding) bool { return workerchan.StorePlace(b.Kind) 
 
 func storeKind() adapters.BindingKind {
 	return adapters.BindingKind{Kind: workerchan.WindowsStoreBinding,
-		Description:  "Windows certificate store LocalMachine\\My with the private key; no service is changed (Windows Server 2019, build 17763, or later)",
+		Description:  "Windows certificate store LocalMachine\\My with the private key, without changing service settings (Windows Server 2019, build 17763, or later)",
 		ReadBackOnly: true, CertificateStore: true}
 }
 

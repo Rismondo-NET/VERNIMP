@@ -194,6 +194,12 @@ func (f *fleet) renewalNeed(v certificateView, ordered bool) string {
 // if it is one of a place.
 func (row *incidentView) says(n need, v certificateView, consumer string) bool {
 	return slices.ContainsFunc(row.members, func(m member) bool {
+		// Keep the profile's diagnosis instead of replacing it with
+		// generic client advice or an instruction to issue a version here.
+		if n.place == nil && (n.code == "by_client" || n.code == "ended") && m.certificate == v.ID &&
+			m.kind == lifecycle.ConditionExpiring && m.alert != nil && m.alert.RenewalEvidence["deviceRenewal"] != nil {
+			return true
+		}
 		if n.code == cause.ClockOffset && m.kind == n.code && m.object.ID == v.CAProfileID {
 			return true // one clock is one repair for all its certificates
 		}

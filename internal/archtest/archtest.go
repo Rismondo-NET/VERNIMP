@@ -79,12 +79,13 @@ var handlerReads = map[string][]string{
 	"RollbackAvailable": nil, "DeploymentRollbackAvailable": nil, "Policy": nil, "ConnectionPreparedCertificate": nil, "UpdateView": nil, "HeldExpiryWarnings": nil, "UnmanagedHostCertificate": nil, "CertificateWarnings": nil, "WarningOptions": nil, "HostCertificateStates": nil, "SelfRenewingServices": nil, "QuietComputers": nil, "CheckUpdateAllowed": nil, "UpdatePending": nil, "UpdateDrained": nil, "CheckUpdateRequest": nil,
 	"DNSDraft": nil, "PreviewStanding": nil, "RenewalPlan": nil, "RenewalApprovals": nil, "RenewalPlanForReport": nil, "RenewalPlansForReport": nil, "CustomerReportSource": nil, "CustomerReport": nil, "ReportFiles": nil,
 	"IssueRecovery": nil, "CurrentIssueJob": nil, "RenewalHold": nil, "ClosableOrders": nil, "RedeliveryStatus": nil, "RedeliveryStatusFrom": nil, "RedeliveryFacts": nil, "HeldDeliveries": nil, "DeliveryApproved": nil, "RenewalApproved": nil, "FirstDeliveryStep": nil,
-	"CheckOrderNames":     nil, // Compares names with the stored rules of the CA.
-	"RepairNeedsApproval": nil, // Asks WhatApproval for one job.
-	"BlackoutEffects":     nil, // What waits for a period, calculated from stored facts.
-	"DraftBlackout":       nil, // Checks a period without saving it.
-	"NextLiveChecks":      nil, // When managedChecks are due; it asks no host and schedules nothing.
-	"AgentConsoleURL":     nil,
+	"CheckOrderNames":         nil, // Compares names with the stored rules of the CA.
+	"RepairNeedsApproval":     nil, // Asks WhatApproval for one job.
+	"ApprovalDeliveryNotices": nil, // Reads the last inspection for a review.
+	"BlackoutEffects":         nil, // What waits for a period, calculated from stored facts.
+	"DraftBlackout":           nil, // Checks a period without saving it.
+	"NextLiveChecks":          nil, // When managedChecks are due; it asks no host and schedules nothing.
+	"AgentConsoleURL":         nil,
 	// DeliveryRetireAvailable answers whether a stopped delivery could be
 	// retired; it runs the same SELECTs as the refusal of RetireDelivery
 	// (lifecycle.retireBlocker, store.GetDeliveryRetireFacts) and writes nothing.

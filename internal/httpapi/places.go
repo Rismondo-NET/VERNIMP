@@ -1158,6 +1158,9 @@ type troubleView struct {
 	Code string `json:"code,omitempty"`
 	// Title is that of the alert, for a kind the reader has no words for.
 	Title string `json:"title,omitempty"`
+	// Device renewal is initiated outside the console. Carry the reader's
+	// alert explanation to the certificate instead of offering a renewal.
+	Cause *causeView `json:"cause,omitempty"`
 }
 
 // troubleOf finds what is wrong with a certificate: a renewal that fails before
@@ -1202,15 +1205,17 @@ func (f *fleet) troubleOf(certificate string) *troubleView {
 		code = "" // the cause is gone, and the attempt has to be repeated
 	}
 	switch {
+	case worst.kind == lifecycle.ConditionExpiring && worst.alert != nil && worst.alert.RenewalEvidence["deviceRenewal"] != nil:
+		return &troubleView{Kind: worst.kind, Code: code, Title: worst.title, Cause: worst.cause}
 	case rank(worst) >= 100:
-		return &troubleView{worst.kind, worst.cause.Code, worst.title}
+		return &troubleView{Kind: worst.kind, Code: worst.cause.Code, Title: worst.title}
 	case worst.consumer == "" && f.renewsUnchanged(certificate):
-		return &troubleView{"change", code, worst.title}
+		return &troubleView{Kind: "change", Code: code, Title: worst.title}
 	case worst.consumer == "":
-		return &troubleView{"renewal", code, worst.title}
+		return &troubleView{Kind: "renewal", Code: code, Title: worst.title}
 	}
 	there := slices.DeleteFunc(slices.Clone(places), func(i int) bool { return f.places[i].ConsumerID != worst.consumer })
-	return served(f.worstSeen(there), &troubleView{"delivery", code, worst.title})
+	return served(f.worstSeen(there), &troubleView{Kind: "delivery", Code: code, Title: worst.title})
 }
 
 // served says it more exactly where a check saw which certificate is served.

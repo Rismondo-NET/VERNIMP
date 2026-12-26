@@ -2,11 +2,13 @@ package httpapi
 
 import (
 	"context"
+	"maps"
 	"strings"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
+	"github.com/Rismondo-NET/VERNIMP/internal/notify"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -141,6 +143,18 @@ func (s *Server) visibleAlerts(c *call, alerts []store.Alert) ([]store.Alert, er
 			return nil, err
 		}
 		if visible {
+			// Match only the public leaf on this alert and only for the
+			// reader of listener attempts. Never persist an unassigned
+			// attempt in a tenant, a notification or a clearance token.
+			if a.State == "open" && a.Condition == lifecycle.ConditionExpiring && a.RenewalEvidence["deviceRenewal"] == "est" && a.RenewalEvidence["ended"] != true {
+				fp, _ := a.RenewalEvidence["deviceFingerprint"].(string)
+				if s.unmatchedAttempts(c).FailedKeyProof(fp, s.Clock.Now()) {
+					a.RenewalEvidence = maps.Clone(a.RenewalEvidence)
+					a.RenewalEvidence["deviceRenewal"] = "est_key"
+					_, summary := notify.Words(a)
+					a.Message += " " + summary
+				}
+			}
 			out = append(out, a)
 		}
 	}

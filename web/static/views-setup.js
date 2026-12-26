@@ -34,7 +34,8 @@
     },
   };
 
-  const read = (name, params) => api.call(name, { params }).catch(() => null);
+  // While the port for agents is off the server answers 404 to the list of computers: there are none, and nothing failed.
+  const read = (name, params) => api.call(name, { params }).catch((problem) => name === 'hosts' && problem.status === 404 ? { hosts: [] } : null);
   /** A certificate as its own page has it, with its order. `unknown`: the server did not say, and what it confirmed last stays. */
   async function readTest(c, made) {
     try {
@@ -73,9 +74,15 @@
     const on = signInOn(values);
     return selection.signin || (on !== 'local' ? on : !ui.inTenant() && values.signInConfig?.tenantId ? 'microsoft' : directory(values)?.directory?.servers?.length ? 'ldap' : 'local');
   };
+  /** A manual backup whose end is unknown, unless a later backup has settled the matter. */
+  const unconfirmedBackup = (status) => {
+    const last = status?.manualBackup?.lastResult;
+    return last?.outcome === 'unconfirmed' && !(Date.parse(status.lastBackup?.createdAt) > Date.parse(last.recordedAt));
+  };
   const goals = {
     platform: ({ backupStatus }) => ui.inTenant() ? { text: 'Done when you know who looks after the server.' }
-      : { text: 'Done when the first backup is recorded.', done: 'The first backup is recorded.', met: !!backupStatus?.lastBackup },
+      : { text: 'Done when the first backup is recorded.', done: 'The first backup is recorded.',
+        met: !!backupStatus?.lastBackup && !unconfirmedBackup(backupStatus) },
     sources: (values) => ({ text: 'Done when one source can sign.', done: 'A source can sign.', met: signs(values) }),
     dns: (values) => needsDNS(values) ? { text: 'Done when a provider is listed.', done: 'A provider is listed.', met: !!values.dnsProfiles?.dnsProfiles.length }
       : { done: 'Your sources do not ask for this.', met: true },
@@ -84,14 +91,14 @@
       return { text: 'Done when a system uses a certificate from VERNIMP.', met: has('verifiedBindings') || has('unprobedBindings'),
         done: has('verifiedBindings') ? 'VERNIMP has seen a certificate in use.' : 'A certificate is installed. That place shows nothing over the network to check.' };
     },
-    notifications: ({ notificationChannels, notificationOutbox }) => ({ text: 'Done when a test message arrived.', done: 'A test message was sent.', met: !!notificationChannels?.channels.some((c) => testSent({ notificationOutbox })(c.id)) }),
+    notifications: ({ notificationChannels, notificationOutbox }) => ({ text: 'Done when you send a test message.', done: 'Test message sent. Check that it arrived.', met: !!notificationChannels?.channels.some((c) => testSent({ notificationOutbox })(c.id)) }),
     signin(values, selection) {
       if (!(ui.inTenant() ? values.tenantLDAPConfig : values.signInConfig)) return { text: 'Could not load the sign-in settings. Local accounts keep working.' };
       const answer = signInAnswer(values, selection);
       return { text: 'Done when the directory is switched on.', done: answer === 'local' ? 'Local accounts work. A directory can follow at any time.' : 'People sign in with the directory.',
         met: answer === 'local' || answer === signInOn(values) };
     },
-    policies: ({ policy, cleanup }) => ({ text: 'Could not load all rules. Reload the page before you rely on them.', done: 'These rules are in effect. The defaults are fine to start with.', met: policy && cleanup ? true : undefined }),
+    policies: ({ policy, cleanup }) => ({ text: 'Could not load all rules. Reload the page before you rely on them.', done: 'These rules are in effect.', met: policy && cleanup ? true : undefined }),
   };
   // What a step shows about itself and the way on come from this one answer.
   const verdict = ({ state, values, selection }) => goals[state.step](values, selection);
@@ -231,7 +238,7 @@
     const shown = !!data.values.testCertificate;
     const body = html`<div data-setup-list="issuance" role="status" tabindex="-1">${issuance(data)}</div>
       ${now(editor('test-certificate', data.made ? 'Make another test certificate' : 'Make a test certificate'), !shown)}`;
-    return first || shown ? section('Try it with a test certificate', shown ? '' : 'It stays in VERNIMP until you deliver it.', body)
+    return first || shown ? section('Try it with a test certificate', shown ? '' : 'Use a short label for Display name. Under DNS SANs, enter the name people use to reach the service. Nothing is delivered yet.', body)
       : another('Try it with a test certificate', body);
   }
   function scanList(values, runs = new Map()) {
@@ -260,15 +267,15 @@
   function platform({ health, backupStatus }) {
     const backup = backupStatus?.lastBackup;
     const manual = backupStatus?.manualBackup;
-    const unconfirmed = manual?.lastResult?.outcome === 'unconfirmed';
+    const unconfirmed = unconfirmedBackup(backupStatus);
     // The page's clock follows the server, so the gap to this computer is what the page had to add.
     const apart = health?.serverTime ? Math.abs(Date.parse(health.serverTime) - Date.now()) : 0;
     return html`${ui.inTenant() ? html`<p>The administrator of the server makes the backups. They cover the whole installation, this tenant included.</p>`
       : unconfirmed ? html`<p class="notice"><strong>Last manual backup unconfirmed.</strong> Check the archive before you start another one.</p>`
       : backup ? html`<p>${backup.authenticated ? 'Verified backup' : 'Recorded backup'} at ${checkedAt(backup.createdAt)}. From now on one is made every day.</p>
-          <p><strong>Keep two files off this server, in two different places:</strong> the newest <code class="break">.vbackup</code> file from the folder <code class="break">backups</code> beside the database, and the key <code class="break">/etc/vernimp/kek</code>. With both, one command brings a lost server back.</p>`
+          <p><strong>Keep the key separate from the backups.</strong> Copy the newest <code class="break">.vbackup</code> from the <code class="break">backups</code> folder beside the database to another computer. Store <code class="break">/etc/vernimp/kek</code> separately off this server. Keep a copy of the server configuration too.</p>`
       : !backupStatus ? html`<p>Could not load the backup status.</p>`
-      : html`<p>With a backup and its key you can restore everything on a new server. After this one, VERNIMP makes one every day.</p>`}
+      : html`<p>Make a backup before adding certificates. VERNIMP also makes a daily backup.</p>`}
       ${!ui.inTenant() && html`${!backup && !unconfirmed && manual?.state === 'ready'
         ? html`<div class="actions">${actionButton('Back up now', { action: 'setup-backup', tone: 'primary' })}</div>`
         : links(['Open Backup', '#settings/backup'])}
@@ -299,16 +306,18 @@
     const { values, selection } = data;
     const profiles = values.caProfiles?.caProfiles || [];
     const picked = selection.sources;
+    const unavailableCA = html`<p>Could not load the CA settings. <a href="#settings/ca">Open Certificate authorities</a> to try again.</p>`;
     const pick = html`${choice('sources', profiles.length ? 'Which kind?' : '', [
-      ['public', 'A public CA', 'Let’s Encrypt and others. Browsers trust it.'],
+      ['public', 'A public CA', 'Let’s Encrypt and other ACME providers.'],
       ['own', 'A CA of my own, here', 'For names inside your network.'],
       ['adcs', 'Our Microsoft AD CS', 'Your Windows CA signs, through an agent.'],
       ['existing', 'Certificates I already have', 'Found on your systems, or signed by hand.'],
     ], picked)}
-      ${branch('public', picked, html`<p>Start with a test CA. Browsers do not trust it. Add the production CA when the first delivery works.</p>
-        ${values.caCatalogue ? editor('ca', 'Add an ACME CA') : html`<p>Could not load the list of CAs.</p>`}`)}
-      ${branch('own', picked, html`<p>VERNIMP creates the CA and keeps its key encrypted. Your computers accept its certificates once they trust this CA.</p>${editor('issuing-ca', 'Create a VERNIMP CA')}`)}
-      ${branch('adcs', picked, editor('adcs', 'Add Microsoft AD CS'))}
+      ${branch('public', picked, values.caCatalogue ? html`<p>Start with staging. Browsers won’t trust the test certificate. You’ll prove the name in the next step.</p>
+        ${editor('ca', 'Add an ACME CA')}` : unavailableCA)}
+      ${branch('own', picked, values.caCatalogue ? html`<p>VERNIMP creates the CA and keeps its key encrypted. Your computers accept its certificates once they trust this CA.</p>${editor('issuing-ca', 'Create a VERNIMP CA')}` : unavailableCA)}
+      ${branch('adcs', picked, values.hosts ? editor('adcs', 'Add Microsoft AD CS')
+        : html`<p>Could not load the computers. <a href="#agents">Open Agents</a> to check the Windows computer, then return to the setup guide.</p>`)}
       ${branch('existing', picked, html`<p>No source is needed for these. Discovery finds the certificates that your systems use now, and you decide which ones VERNIMP takes over. For a CA that only signs uploaded requests, VERNIMP prepares each request and you return the certificate.</p>
         ${links(['Open Discovery', '#discovery'], ['Create a manual CSR', '#certificates/manual/new'])}`)}`;
     const internal = testProfiles(values).caProfiles.some((p) => p.source !== 'acme');
@@ -333,11 +342,16 @@
     const { values, dnsResults } = data;
     const profiles = values.dnsProfiles?.dnsProfiles || [];
     const needed = needsDNS(values);
-    return html`<p>${needed ? 'A public CA checks this before each certificate. VERNIMP answers with a short-lived record in your DNS and removes it again.'
-      : 'Only a public CA asks for this. The sources you have do not need it.'}</p>
+    const staging = values.caProfiles?.caProfiles.some((p) => p.source === 'acme' && p.environment === 'staging');
+    const http = values.dnsProviders?.providers.some((p) => p.challenge === 'http-01');
+    return html`${staging && !profiles.some(nonProduction) && html`<p>${profiles.length > 0 && 'Only production providers are listed. '}
+      ${ui.inTenant() ? 'Staging zones apply only to the first tenant. In an added tenant, a DNS provider counts as production and needs approval. To test without approval, use a CA of your own.'
+        : html`For a test, ${serverSettings() ? html`list your test zone in <a href="#settings/server/dns?setting=staging_zones">Staging zones</a>`
+          : 'ask the server administrator to list your test zone in Staging zones'} before adding a provider. Otherwise it counts as production.`}</p>`}
+      ${needed && !profiles.length && html`<p>Choose your DNS provider for a temporary DNS record. Wildcards require DNS.${http && !ui.inTenant() && html` For other names, choose <strong>HTTP-01 through this server</strong> if port 80 for each name reaches ${serverSettings() ? html`<a href="#settings/server/listeners?setting=http_validation_listen">HTTP-01 checks</a>` : 'this server’s HTTP-01 listener'}.`}</p>`}
       ${profiles.length > 0 && section('Your DNS providers', '', listHost('dns', dnsList(values, dnsResults)))}
       ${profiles.length > 0 && testProfiles(values).caProfiles.length > 0 && testIssuance(data, !values.certificates?.certificates.length && profiles.length <= SHOWN)}
-      ${values.dnsProviders?.providers.length ? now(editor('dns', 'Add a DNS provider'), needed && !profiles.length) : html`<p>Could not load the DNS providers.</p>`}
+      ${values.dnsProviders?.providers.length ? now(editor('dns', 'Add a DNS provider'), needed && !profiles.length) : html`<p>Could not load the DNS providers. <a href="#settings/dns">Open DNS providers</a> to try again.</p>`}
       ${more(
         [['Replace DNS provider credentials', '#settings/dns'], 'Change the access of a provider you have.'],
         serverSettings() && [['Answer without DNS', '#settings/server/listeners'], 'The CA can also ask port 80 or 443 of this server. That needs its own listener.'],
@@ -397,7 +411,9 @@
 
   // The step is the start of "Add a certificate" itself. The rest of that flow has pages of its own.
   function targets(values) {
-    return html`${values.secure ? V.views.secure.render(values.secure, { embedded: true }) : html`<p class="notice">Could not load your systems. Open this step again.</p>`}
+    const agent = values.secure?.first && values.secure.adapters.some((a) => a.capabilities.async_external_actor);
+    return html`${agent && html`<p>For a computer, choose <strong>Windows or Linux server</strong>, then <strong>Get the agent</strong>. For a live check, choose a service this server can reach.</p>`}
+      ${values.secure ? V.views.secure.render(values.secure, { embedded: true }) : html`<p class="notice">Could not load your systems. <a href="#secure">Open Add a certificate…</a> to try again.</p>`}
       ${another('Only watch a system', html`<p>VERNIMP warns you before its certificate expires. Nothing is delivered.</p>${listHost('scans', scanList(values))}`)}
       ${serviceGuide(values.adapters)}
       ${more(
@@ -431,19 +447,19 @@
       ...(policy ? [
         ['Renewal', policy.renewalSharePercent ? `Starts when ${policy.renewalSharePercent}% of the lifetime is left` : 'Starts when the CA recommends it, otherwise after two thirds of the lifetime'],
         ['A renewal fails', `${policy.renewalAttempts} attempts, ${hours} ${hours === 1 ? 'hour' : 'hours'} apart, then an alert`],
-        ['A delivery fails', policy.autoRollback ? 'The previous certificate comes back' : 'Waits for a person'],
+        ['A delivery fails', policy.autoRollback ? 'Tries to restore the previous certificate where possible' : 'Waits for a person'],
         ['A certificate expires', `Alert ${policy.expiryAlertDays ?? 14} days before`],
       ] : [['Renewal', 'Could not be loaded']]),
       ['Expired certificates', !cleanup ? 'Could not be loaded' : limited ? 'Deleted after the period you set' : 'Kept without limit'],
       ...(api.ENDPOINTS.productionAgentUpdates ? [['Agent updates in production', agentModes[productionAgentUpdates?.default] || 'Could not be loaded']] : []),
-      ['Production', standing ? `${standing} standing ${standing === 1 ? 'approval' : 'approvals'}. Everything else asks by name` : 'Always asks for an approval by name'],
+      ['Production', html`Asks first, unless a <a href="#certificates">certificate</a> has <strong>Unattended renewal</strong> approved.`],
       ['AI assistants (MCP)', mcp == null ? 'Could not be loaded' : !mcp.enabled ? 'No access' : `Access on. ${mcp.productionApprovalRequired ? 'Production needs an approval in the console' : 'Production needs no approval in the console'}`],
     ])}
       ${open.length > 0 && html`<p id="setup-deferred"><strong>Left for later:</strong> ${open.map(({ href, label }, i) => html`${i > 0 && ', '}${ui.settingLink(href, label)}`)}.</p>`}
       ${another('Change renewal or retention', html`<div class="setup-branch">${policy && editor('policy', 'Edit renewal policy')}${cleanup && editor('retention', 'Edit certificate retention')}</div>`)}
       ${more(
         [['Default renewal time', '#settings/policy'], 'How early every certificate is renewed.'],
-        [['Review standing approvals', '#approvals'], 'What may run in production without asking again. Give one on the page of a certificate.'],
+        [['Review standing approvals', '#approvals'], !approvals ? 'Could not load approvals.' : standing ? `${standing} active. Check which places each one covers.` : 'None active. Approve automatic renewal and delivery on the certificate.'],
         [['MCP access and approval settings', '#settings/mcp'], 'What AI assistants may do.'],
         [ui.inTenant() ? ['Production agent updates', '#settings/updates'] : ['Platform update schedule and repository access', '#settings/updates'], 'When VERNIMP and its agents update.'],
         api.ENDPOINTS.productionAgentUpdates && [['Agents', '#agents'], 'Agent updates in lab and staging.'],
