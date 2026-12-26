@@ -1046,7 +1046,7 @@
   color: var(--link);
   text-underline-offset: 0.18em;
 }
-.check-history h2 {
+.compliance h2 {
   margin: var(--space-5) 0 var(--space-2);
   font-size: var(--type-section);
 }

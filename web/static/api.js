@@ -229,7 +229,7 @@
     reviewCertificateChange: ['POST', '/api/v1/certificates/{id}/change/review'],
     changeCertificate: ['POST', '/api/v1/certificates/{id}/change'],
     reauthCertificateChange: ['POST', '/api/v1/certificates/{id}/change/reauth'],
-    reportCertificates: ['GET', '/api/v1/certificates?include=binding_ids'],
+    reportCertificates: ['GET', '/api/v1/certificates?include=binding_ids&category=services'],
     createCertificate: ['POST', '/api/v1/certificates'],
     certificate: ['GET', '/api/v1/certificates/{id}'],
     certificateWithDestinations: ['GET', '/api/v1/certificates/{id}?include=destinations'],

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -21,8 +22,15 @@ import (
 // expected endpoint, or the visible binding or certificate when none exists.
 type ComplianceReport struct {
 	At           time.Time
-	Certificates int
+	Certificates int // of servers and services
 	Rows         []ComplianceRow
+}
+
+// WithoutDevices is for a page that a person reads. No system of VERNIMP has
+// the certificate of a device, so its row has nothing that proves anything.
+func (r ComplianceReport) WithoutDevices() ComplianceReport {
+	r.Rows = slices.DeleteFunc(slices.Clone(r.Rows), func(v ComplianceRow) bool { return v.Category == store.Devices })
+	return r
 }
 
 type ComplianceRow struct {
@@ -31,6 +39,8 @@ type ComplianceRow struct {
 	Consumer, Binding, Endpoint                   string
 	Configured, Served, Chain, Evidence           string
 	ReadAt, CheckedAt, ServedExpiry               *time.Time
+	Category                                      store.Category
+	Origin                                        string
 }
 
 func Compliance(ctx context.Context, q store.Querier, now time.Time, plan RenewalPlanner, registry *adapters.Registry) (ComplianceReport, error) {
@@ -43,9 +53,12 @@ func Compliance(ctx context.Context, q store.Querier, now time.Time, plan Renewa
 	if err != nil {
 		return ComplianceReport{}, err
 	}
-	report := ComplianceReport{At: now.UTC(), Certificates: len(entries)}
+	report := ComplianceReport{At: now.UTC()}
 	readBack := registry.ReadBackOnlyKinds()
 	for _, e := range entries {
+		if e.data.Category == store.Services {
+			report.Certificates++
+		}
 		if err := report.addCertificate(ctx, q, e, limited, string(ids), readBack); err != nil {
 			return ComplianceReport{}, err
 		}
@@ -82,7 +95,7 @@ func (r *ComplianceReport) addCertificate(ctx context.Context, q store.Querier, 
 	c := e.data
 	base := ComplianceRow{ID: c.ID, Name: c.Name, Environment: c.Environment, State: c.State,
 		Expiry: c.NotAfter, RenewalStart: c.RenewalStart, Source: c.RenewalSource,
-		Configured: "Unknown", Served: "Unknown", Chain: "Unknown"}
+		Configured: "Unknown", Served: "Unknown", Chain: "Unknown", Category: c.Category, Origin: c.origin()}
 	switch {
 	case c.Source != "":
 		base.Renewal = "Client managed"
@@ -197,12 +210,12 @@ func complianceCell(cell string) string {
 func (r ComplianceReport) WriteCSV(w io.Writer) error {
 	rows := newCSV(w)
 	if err := rows.write([]string{"as_of", "certificate_id", "certificate", "environment", "not_after", "state", "renewal", "renewal_source", "renewal_start",
-		"consumer", "binding_id", "endpoint_number", "configured_version", "read_at", "served_version", "served_not_after", "chain", "evidence", "checked_at"}); err != nil {
+		"consumer", "binding_id", "endpoint_number", "configured_version", "read_at", "served_version", "served_not_after", "chain", "evidence", "checked_at", "category", "origin"}); err != nil {
 		return err
 	}
 	for _, v := range r.Rows {
 		row := []string{csvDate(&r.At), v.ID, v.Name, v.Environment, csvDate(v.Expiry), v.State, v.Renewal, v.Source, csvDate(v.RenewalStart),
-			v.Consumer, v.Binding, v.Endpoint, v.Configured, csvDate(v.ReadAt), v.Served, csvDate(v.ServedExpiry), v.Chain, v.Evidence, csvDate(v.CheckedAt)}
+			v.Consumer, v.Binding, v.Endpoint, v.Configured, csvDate(v.ReadAt), v.Served, csvDate(v.ServedExpiry), v.Chain, v.Evidence, csvDate(v.CheckedAt), string(v.Category), v.Origin}
 		for i, cell := range row {
 			row[i] = complianceCell(cell)
 		}

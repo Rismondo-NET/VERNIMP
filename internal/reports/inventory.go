@@ -2,6 +2,7 @@
 package reports
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -33,7 +34,14 @@ type Certificate struct {
 	FailedBindings      int        `json:"bindings_failed"`
 	InProgressBindings  int        `json:"bindings_in_progress"`
 	NotVerifiedBindings int        `json:"bindings_not_verified"`
+	// Category is the answer of the one rule, see store.Categories.
+	Category store.Category `json:"category"`
+	// profile is its name, empty for a reader who may not see profiles.
+	profile string
 }
+
+// origin is how it came into the inventory, for a column of an export.
+func (c Certificate) origin() string { return cmp.Or(c.Source, "vernimp") }
 
 type RenewalPlanner func(context.Context, store.Certificate, store.Version, time.Time) (time.Time, string, error)
 
@@ -181,8 +189,23 @@ func inventoryEntries(ctx context.Context, q store.Querier, now time.Time, renew
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
+	of := make([]string, 0, len(only))
+	for id := range only {
+		of = append(of, id)
+	}
+	if only == nil {
+		of = nil
+	}
+	categories, err := store.Categories(ctx, q, of)
+	if err != nil {
+		return nil, err
+	}
 	for i := range entries {
 		e := &entries[i]
+		e.data.Category = store.CategoryOf(categories, e.data.ID)
+		if !limited {
+			e.data.profile = categories[e.data.ID].ProfileName
+		}
 		if e.version.ID != "" {
 			expiry := e.version.NotAfter
 			e.data.NotAfter = &expiry
@@ -207,7 +230,8 @@ func inventoryEntries(ctx context.Context, q store.Querier, now time.Time, renew
 func WriteInventoryCSV(w io.Writer, certs []Certificate) error {
 	rows := newCSV(w)
 	if err := rows.write([]string{"id", "name", "names", "environment", "ca_profile", "key_type", "not_after", "renewal_start",
-		"state", "bindings_verified", "bindings_total", "renewal_source", "bindings_unprobed", "bindings_failed", "bindings_in_progress", "bindings_not_verified"}); err != nil {
+		"state", "bindings_verified", "bindings_total", "renewal_source", "bindings_unprobed", "bindings_failed", "bindings_in_progress", "bindings_not_verified",
+		"category", "origin"}); err != nil {
 		return err
 	}
 	for _, c := range certs {
@@ -217,7 +241,8 @@ func WriteInventoryCSV(w io.Writer, certs []Certificate) error {
 		}
 		row := []string{c.ID, c.Name, string(names), c.Environment, c.CAProfile, c.KeyType, csvDate(c.NotAfter), csvDate(c.RenewalStart),
 			c.State, strconv.Itoa(c.VerifiedBindings), strconv.Itoa(c.TotalBindings), c.RenewalSource,
-			strconv.Itoa(c.UnprobedBindings), strconv.Itoa(c.FailedBindings), strconv.Itoa(c.InProgressBindings), strconv.Itoa(c.NotVerifiedBindings)}
+			strconv.Itoa(c.UnprobedBindings), strconv.Itoa(c.FailedBindings), strconv.Itoa(c.InProgressBindings), strconv.Itoa(c.NotVerifiedBindings),
+			string(c.Category), c.origin()}
 		for i, cell := range row {
 			row[i], _ = spreadsheetCell(cell)
 		}

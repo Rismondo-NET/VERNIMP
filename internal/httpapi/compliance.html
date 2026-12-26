@@ -13,8 +13,8 @@
   <main>
     <header>
       <h1>Certificate compliance</h1>
-      <p>VERNIMP · Snapshot at {{.At.Format "2006-01-02 15:04:05"}} UTC · Visible certificates ({{.Certificates}})</p>
-      {{if .Rows}}
+      <p>VERNIMP · Snapshot at {{.At.Format "2006-01-02 15:04:05"}} UTC · {{if .Devices.Devices}}Servers and services ({{.Certificates}}) · Clients and devices ({{.Devices.Devices}}){{else}}Visible certificates ({{.Certificates}}){{end}}</p>
+      {{if or .Rows .Devices.Devices}}
       <div class="print-help report-actions">
         <button type="button" disabled id="report-print">Print or save PDF…</button>
         <span>For a local copy, choose Save as PDF in your browser’s print dialog.</span>
@@ -49,8 +49,32 @@
         </tr>
       {{end}}</tbody>
     </table>
-    {{else}}
+    {{else if not .Devices.Devices}}
     <p>No active inventory entries are visible. Check your team access or add a certificate in the console.</p>
+    {{end}}
+    {{if .Devices.Devices}}
+    <section>
+      <h2>Clients and devices ({{.Devices.Devices}})</h2>
+      <p>These certificates were issued through SCEP and EST, and a device renews its own. In order means issued and valid.
+        VERNIMP does not see whether a device has installed its certificate. The CSV has a row for each of them.</p>
+      <table aria-label="Certificates of clients and devices by profile">
+        <thead><tr>
+          <th scope="col">Profile</th><th scope="col">Certificates</th><th scope="col">In order</th><th scope="col">End soon without a renewal</th>
+          <th scope="col">Ended without a renewal</th><th scope="col">Other</th><th scope="col">Renewed in 7 days</th>
+        </tr></thead>
+        <tbody>{{range .Devices.DeviceProfiles}}
+          <tr>
+            <th scope="row"><bdi>{{profile .}}</bdi>{{if .Profile}}<small>{{if eq .Protocol "est"}}EST{{else}}SCEP{{end}}</small>{{end}}</th>
+            <td data-label="Certificates">{{.Devices}}</td>
+            <td data-label="In order">{{.States.in_order}}</td>
+            <td data-label="End soon">{{.States.ending}}</td>
+            <td data-label="Ended">{{.States.ended}}</td>
+            <td data-label="Other">{{if or .States.waiting .States.revoked}}{{if .States.waiting}}{{.States.waiting}} wait for somebody{{end}}{{if .States.revoked}}<small>{{.States.revoked}} revoked</small>{{end}}{{else}}0{{end}}</td>
+            <td data-label="Renewed in 7 days">{{.Renewed}}</td>
+          </tr>
+        {{end}}</tbody>
+      </table>
+    </section>
     {{end}}
     <footer id="report-end">End of report · Evidence rows ({{len .Rows}})</footer>
   </main>

@@ -142,13 +142,40 @@ type listCounts struct {
 	// DevicesIssued is how many of the devices got their certificate in the
 	// last seven days, for the first time or again.
 	DevicesIssued int `json:"devicesIssued"`
+	// DeviceProfiles are the devices by profile, the largest first.
+	DeviceProfiles []*deviceProfile `json:"deviceProfiles"`
 }
 
-func (f *fleet) countCertificates(all []certificateView) listCounts {
-	out := listCounts{DeviceStates: map[string]int{}}
+type deviceProfile struct {
+	Profile  *nameRef       `json:"profile,omitempty"`
+	Protocol string         `json:"protocol"`
+	Devices  int            `json:"devices"`
+	States   map[string]int `json:"states"`
+	Issued   int            `json:"issued"`  // in the last seven days
+	Renewed  int            `json:"renewed"` // of the issued ones, those that had a certificate before
+}
+
+func noStates() map[string]int {
+	out := map[string]int{}
 	for _, state := range deviceStates {
-		out.DeviceStates[state] = 0
+		out[state] = 0
 	}
+	return out
+}
+
+// deviceWords says how the certificates are, without the states that none has.
+func deviceWords(states map[string]int) string {
+	var out []string
+	for i, words := range []string{"in order", "end soon without a renewal", "ended without a renewal", "wait for somebody", "revoked"} {
+		if n := states[deviceStates[i]]; n > 0 || i == 0 {
+			out = append(out, fmt.Sprintf("%d %s", n, words))
+		}
+	}
+	return strings.Join(out, ", ")
+}
+
+func countCertificates(all []certificateView, now time.Time) listCounts {
+	out, profiles := listCounts{DeviceStates: noStates(), DeviceProfiles: []*deviceProfile{}}, map[string]*deviceProfile{}
 	for _, v := range all {
 		switch {
 		case v.Archived:
@@ -157,18 +184,44 @@ func (f *fleet) countCertificates(all []certificateView) listCounts {
 			out.Total++
 			out.Devices++
 			out.DeviceStates[v.DeviceState]++
+			key := v.EnrollmentProtocol
+			if v.EnrollmentProfile != nil {
+				key = v.EnrollmentProfile.ID
+			}
+			of := profiles[key]
+			if of == nil {
+				of = &deviceProfile{Profile: v.EnrollmentProfile, Protocol: v.EnrollmentProtocol, States: noStates()}
+				profiles[key], out.DeviceProfiles = of, append(out.DeviceProfiles, of)
+			}
+			of.Devices++
+			of.States[v.DeviceState]++
 			if v.IssuedAt == nil {
 				continue
 			}
-			if issued, err := time.Parse(time.RFC3339, *v.IssuedAt); err == nil && !issued.Before(f.now.AddDate(0, 0, -7)) {
+			if issued, err := time.Parse(time.RFC3339, *v.IssuedAt); err == nil && !issued.Before(now.AddDate(0, 0, -7)) {
 				out.DevicesIssued++
+				of.Issued++
+				if v.CurrentVersion > 1 {
+					of.Renewed++
+				}
 			}
 		default:
 			out.Total++
 			out.Services++
 		}
 	}
+	slices.SortStableFunc(out.DeviceProfiles, func(a, b *deviceProfile) int {
+		return cmp.Or(b.Devices-a.Devices, strings.Compare(a.name(), b.name()))
+	})
 	return out
+}
+
+// name is the profile, or the protocol for a reader who may not see profiles.
+func (p *deviceProfile) name() string {
+	if p.Profile == nil {
+		return strings.ToUpper(p.Protocol)
+	}
+	return p.Profile.Name
 }
 
 // joinDevices makes one row of the rows about devices of one profile with the

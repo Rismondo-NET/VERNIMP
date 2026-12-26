@@ -1,16 +1,23 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/notify"
+	"github.com/Rismondo-NET/VERNIMP/internal/reports"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -57,6 +64,20 @@ func TestDashboardWithThousandsOfDevices(t *testing.T) {
 	raise(t, s, "certificate", "l100", "issuance_failed", nil)
 
 	services := listed(t, s, t.Context(), admin, "category=services")
+	byProfile, states := 0, map[string]int{}
+	for _, p := range services.Counts.DeviceProfiles {
+		byProfile += p.Devices
+		for state, n := range p.States {
+			states[state] += n
+		}
+		if p.Devices != devices/3 || sum(p.States) != p.Devices || p.Profile == nil {
+			t.Errorf("a profile counts %+v", *p)
+		}
+	}
+	if len(services.Counts.DeviceProfiles) != 3 || byProfile != devices || fmt.Sprint(states) != fmt.Sprint(services.Counts.DeviceStates) {
+		t.Errorf("%d profiles with %d devices, %v", len(services.Counts.DeviceProfiles), byProfile, states)
+	}
+	services.Counts.DeviceProfiles = nil
 	want := listCounts{Total: devices + others, Services: others, Devices: devices, DeviceStates: map[string]int{
 		deviceInOrder: 2550, deviceEnding: 180, deviceEnded: 180, deviceWaiting: 90, deviceRevoked: 0}}
 	if fmt.Sprint(services.Counts) != fmt.Sprint(want) {
@@ -67,6 +88,7 @@ func TestDashboardWithThousandsOfDevices(t *testing.T) {
 	}
 	only := listed(t, s, t.Context(), admin, "category=devices")
 	all := listed(t, s, t.Context(), admin, "")
+	only.Counts.DeviceProfiles, all.Counts.DeviceProfiles = nil, nil
 	if len(only.Devices) != devices || len(only.Certificates) != 0 || len(all.Certificates) != devices+others || fmt.Sprint(only.Counts, all.Counts) != fmt.Sprint(want, want) {
 		t.Errorf("%d devices, %d in the complete list, counts %+v and %+v", len(only.Devices), len(all.Certificates), only.Counts, all.Counts)
 	}
@@ -133,6 +155,119 @@ func TestDashboardWithThousandsOfDevices(t *testing.T) {
 	}
 	if server == 0 || grouped != 450 {
 		t.Errorf("%d rows about the server, %d devices in groups", server, grouped)
+	}
+}
+
+// Exports keep every row, printouts, the calendar and the mail have a few lines
+// for all devices, and each of them has the numbers of the list.
+func TestReportsWithThousandsOfDevices(t *testing.T) {
+	const devices, others = 1200, 12
+	s := deviceServer(t, others-8, devices)
+	now := s.Service.Clock.Now()
+	admin := store.User{ID: "admin", Role: string(authz.Admin)}
+	counts := listed(t, s, t.Context(), admin, "category=services").Counts
+	inventory, err := reports.Inventory(t.Context(), s.db(), now, s.reportRenewal, s.Service.Adapters)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compliance, err := reports.Compliance(t.Context(), s.db(), now, s.reportRenewal, s.Service.Adapters)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, write := range map[string]func(io.Writer) error{
+		"inventory": func(w io.Writer) error { return reports.WriteInventoryCSV(w, inventory) }, "compliance": compliance.WriteCSV} {
+		var out bytes.Buffer
+		if err := write(&out); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := csv.NewReader(&out).ReadAll()
+		if err != nil {
+			t.Fatal(err)
+		}
+		last := len(rows[0])
+		if !slices.Equal(rows[0][last-2:], []string{"category", "origin"}) {
+			t.Fatalf("%s: the last columns are %v", name, rows[0][last-2:])
+		}
+		id, seen, origins := slices.Index(rows[0], map[string]string{"inventory": "id", "compliance": "certificate_id"}[name]), map[string]map[string]bool{}, map[string]int{}
+		for _, row := range rows[1:] {
+			if seen[row[last-2]] == nil {
+				seen[row[last-2]] = map[string]bool{}
+			}
+			if !seen[row[last-2]][row[id]] {
+				origins[row[last-1]]++
+			}
+			seen[row[last-2]][row[id]] = true
+		}
+		if len(seen["services"]) != counts.Services || len(seen["devices"]) != counts.Devices || len(seen) != 2 ||
+			origins["est"] != devices/3 || origins["scep"] != devices*2/3 || origins["vernimp"] != others {
+			t.Errorf("%s: %d and %d certificates, origins %v", name, len(seen["services"]), len(seen["devices"]), origins)
+		}
+	}
+
+	var calendar bytes.Buffer
+	if err := reports.WriteCalendar(&calendar, inventory, now); err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(calendar.String(), "UID:devices-"); n != 3 || !strings.Contains(calendar.String(), "SUMMARY:Expiry: 24 device certificates of Phones") || strings.Contains(calendar.String(), "device-5.example") {
+		t.Errorf("%d events for devices in the calendar", n)
+	}
+
+	s.Audit, s.Log = audit.New(s.Service.DB, s.Clock), slog.New(slog.NewTextHandler(io.Discard, nil))
+	s.AllowedHosts = []string{"console.invalid"}
+	team := store.User{ID: "reader", Role: string(authz.Scoped), TeamGrants: []store.TeamGrant{{TeamID: "team", Access: authz.TeamRead}}}
+	run(t, s, `INSERT INTO teams(id,name) VALUES('team','Network')`)
+	run(t, s, `UPDATE certificates SET owner_team_id='team' WHERE id IN ('dev00000','dev00001','dev00003','l100')`)
+	for name, reader := range map[string]struct {
+		user     store.User
+		has, not []string
+	}{
+		"administrator": {admin, []string{"Servers and services (12) · Clients and devices (1200)", "<bdi>Phones</bdi>", `<td data-label="In order">340</td>`}, []string{"device-5.example"}},
+		"team member":   {team, []string{"Servers and services (1) · Clients and devices (3)", "<bdi>SCEP</bdi>", `<td data-label="In order">3</td>`}, []string{"Phones", "Laptops", "device-5.example"}},
+	} {
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(context.WithValue(t.Context(), mcpCallerKey{}, reader.user), "GET", "https://console.invalid/api/v1/reports/certificates?view=compliance&format=html", nil))
+		page := rec.Body.String()
+		for _, words := range reader.has {
+			if !strings.Contains(page, words) {
+				t.Errorf("%s: the printout lacks %q", name, words)
+			}
+		}
+		for _, words := range reader.not {
+			if strings.Contains(page, words) {
+				t.Errorf("%s: the printout has %q", name, words)
+			}
+		}
+		if len(page) > 60_000 {
+			t.Errorf("%s: the printout has %d bytes", name, len(page))
+		}
+	}
+
+	// Two got one in the week, one of them for the second time.
+	at := store.Ms(now.Add(-day))
+	run(t, s, `INSERT INTO versions(id,certificate_id,order_id,leaf_pem,chain_pem,key_secret_id,fingerprint,not_before_ms,not_after_ms,serial,created_ms,purpose)
+		SELECT 'again',certificate_id,'again',leaf_pem,'','','again',not_before_ms,not_after_ms,'77',?,'client' FROM versions WHERE id='vdev00000'`, at)
+	run(t, s, `INSERT INTO notification_renewals(version_id,certificate_id,completed_ms) VALUES('again','dev00000',?1),('vdev00001','dev00001',?1)`, at)
+	got := s.Overview(t.Context(), mailWindow(s))
+	if d := got.Devices; d == nil || d.Total != devices || d.InOrder != counts.DeviceStates[deviceInOrder] || d.Ending != counts.DeviceStates[deviceEnding] || d.Issued != 2 || d.Renewed != 1 || d.Profiles.Count != 3 {
+		t.Fatalf("the mail counts %+v", got.Devices)
+	}
+	for name, part := range map[string]notify.OverviewPart{"done": got.Done, "coming": got.Coming, "unplanned": got.Unplanned} {
+		if v := strings.Join(titles(part), ", "); strings.Contains(v, "device-") {
+			t.Errorf("devices are listed under %s: %s", name, v)
+		}
+	}
+	mail, err := s.Service.Notifications.PreviewOverview(t.Context(), notify.Rule{}, got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, words := range []string{"1200 certificates: 1020 in order, 72 end soon without a renewal, 72 ended without a renewal, 36 wait for somebody.",
+		"2 certificates issued since ", "1 of them as a renewal. VERNIMP does not see whether a device installed it.", "Phones has 400: 340 in order", "device certificates of Phones end soon without a renewal"} {
+		if !strings.Contains(mail.Text, words) {
+			t.Errorf("the mail lacks %q:\n%s", words, mail.Text)
+		}
+	}
+	if strings.Contains(mail.Text, "depend on it") || strings.Contains(mail.Text, "more than this mail counts") || len(mail.Text) > 12_000 {
+		t.Errorf("%d bytes of mail:\n%s", len(mail.Text), mail.Text)
 	}
 }
 

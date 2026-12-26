@@ -2,8 +2,11 @@ package reports
 
 import (
 	"bufio"
+	"cmp"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -17,6 +20,8 @@ const calendarTime = "20060102T150405Z"
 
 // WriteCalendar emits events for the next 90 UTC days. UIDs are stable when a
 // certificate is renewed so calendar clients can update an existing event.
+// Certificates of devices that one profile issued and that end on the same day
+// are one event.
 func WriteCalendar(w io.Writer, certs []Certificate, now time.Time) error {
 	out := bufio.NewWriter(w)
 	write := func(lines ...string) error {
@@ -32,7 +37,20 @@ func WriteCalendar(w io.Writer, certs []Certificate, now time.Time) error {
 	}
 	now = now.UTC()
 	until := now.AddDate(0, 0, 90)
+	event := func(uid, title, state, text string, at time.Time) error {
+		return write("BEGIN:VEVENT", "UID:"+calendarText.Replace(uid+"@vernimp"), "DTSTAMP:"+now.Format(calendarTime),
+			"DTSTART:"+at.UTC().Format(calendarTime), "SUMMARY:"+calendarText.Replace(title),
+			"X-VERNIMP-CERTIFICATE-STATE:"+calendarText.Replace(state), "DESCRIPTION:"+calendarText.Replace(text), "END:VEVENT")
+	}
+	devices := map[string][]Certificate{}
 	for _, c := range certs {
+		if c.Category == store.Devices {
+			if c.NotAfter != nil && !c.NotAfter.Before(now) && c.NotAfter.Before(until) {
+				key := fmt.Sprintf("devices-%s-%s", cmp.Or(c.SCEPProfileID, c.Source), c.NotAfter.UTC().Format("20060102"))
+				devices[key] = append(devices[key], c)
+			}
+			continue
+		}
 		renewal := c.RenewalStart
 		if c.State == StatePaused || c.State == StateExpired || c.State == StateClientRenewed {
 			renewal = nil
@@ -48,13 +66,23 @@ func WriteCalendar(w io.Writer, certs []Certificate, now time.Time) error {
 			if e.date == nil || e.date.Before(now) || !e.date.Before(until) {
 				continue
 			}
-			uid := fmt.Sprintf("%s-%s@vernimp", c.ID, e.kind)
-			if err := write("BEGIN:VEVENT", "UID:"+calendarText.Replace(uid), "DTSTAMP:"+now.UTC().Format(calendarTime),
-				"DTSTART:"+e.date.UTC().Format(calendarTime), "SUMMARY:"+calendarText.Replace(e.title+": "+c.Name),
-				"X-VERNIMP-CERTIFICATE-STATE:"+calendarText.Replace(c.State),
-				"DESCRIPTION:"+calendarText.Replace(strings.Join(c.Names, ", ")), "END:VEVENT"); err != nil {
+			if err := event(c.ID+"-"+e.kind, e.title+": "+c.Name, c.State, strings.Join(c.Names, ", "), *e.date); err != nil {
 				return err
 			}
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(devices)) {
+		same := devices[key]
+		first := slices.MinFunc(same, func(a, b Certificate) int { return a.NotAfter.Compare(*b.NotAfter) })
+		title := fmt.Sprintf("Expiry: %d device certificates", len(same))
+		if len(same) == 1 {
+			title = "Expiry: 1 device certificate"
+		}
+		if first.profile != "" {
+			title += " of " + first.profile
+		}
+		if err := event(key, title, first.State, "A device renews its certificate itself. Certificates > Clients and devices has the names.", *first.NotAfter); err != nil {
+			return err
 		}
 	}
 	if err := write("END:VCALENDAR"); err != nil {

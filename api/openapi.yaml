@@ -19113,28 +19113,13 @@ components:
     CertificateReportRow:
       type: object
       additionalProperties: false
-      required: [id, name, names, environment, ca_profile, key_type, not_after, renewal_start, renewal_source, state, bindings_verified, bindings_total, bindings_unprobed, bindings_failed, bindings_in_progress, bindings_not_verified]
+      required: [category, id, name, names, environment, ca_profile, key_type, not_after, renewal_start, renewal_source, state, bindings_verified, bindings_total, bindings_unprobed, bindings_failed, bindings_in_progress, bindings_not_verified]
       properties:
         source: {type: string, enum: [acme_server, csr, scep, est]}
         acmeProfileId: {type: string}
         acmeAccountId: {type: string}
         scepProfileId: {type: string}
         category: {$ref: '#/components/schemas/CertificateCategory'}
-        categoryReason:
-          type: string
-          enum: [not_issued, system, registration, console, watched, in_use, server, any, unlisted, ca, other, unreadable]
-          description: >-
-            Why a certificate from a SCEP or EST profile is listed with the servers and services. Nothing is issued yet, or
-            a system, the registration of devices, the console or a watched address uses it. in_use replaces these for a
-            caller who may not see what uses it. The others are the purpose of the certificate, unreadable if it is
-            not known.
-        enrollmentProfile:
-          allOf: [{$ref: '#/components/schemas/NameRef'}]
-          description: The SCEP or EST profile it was issued through. Omitted for access through single teams.
-        enrollmentProtocol: {type: string, enum: [scep, est]}
-        intuneReport: {type: string, enum: [pending, sent, failed], description: What became of the report to Intune about the newest request. It does not say that the device installed the certificate.}
-        deviceState: {$ref: '#/components/schemas/DeviceCertificateState'}
-        deviceReason: {type: string, description: Why the certificate of a device is not in order.}
         namesConfirmedByIntune: {type: boolean, description: 'Intune confirmed the names of the newest version under a profile with managed names. It does not say which variable of Intune a name comes from. Omitted otherwise.'}
         id: {type: string}
         name: {type: string}
@@ -19542,6 +19527,19 @@ components:
         solved: {$ref: '#/components/schemas/NotificationOverviewPart'}
         coming: {$ref: '#/components/schemas/NotificationOverviewPart'}
         unplanned: {$ref: '#/components/schemas/NotificationOverviewPart'}
+        devices:
+          type: object
+          additionalProperties: false
+          required: [total, in_order, ending, issued, renewed, text, profiles]
+          description: The certificates of clients and devices, which are in none of done, coming and unplanned. Omitted as long as there are none.
+          properties:
+            total: {type: integer, minimum: 1}
+            in_order: {type: integer, minimum: 0, description: Issued and valid. It does not say that a device has installed its certificate.}
+            ending: {type: integer, minimum: 0, description: End soon without a renewal.}
+            issued: {type: integer, minimum: 0, description: Got a certificate since from.}
+            renewed: {type: integer, minimum: 0, description: How many of the issued ones had a certificate before.}
+            text: {type: string}
+            profiles: {$ref: '#/components/schemas/NotificationOverviewPart'}
         also: {$ref: '#/components/schemas/NotificationOverviewPart'}
         truncated: {type: boolean, description: There was more than even the counts have.}
         audit_head: {type: object, additionalProperties: false, required: [seq, hash], properties: {seq: {type: integer}, hash: {type: string}}}
@@ -19638,23 +19636,40 @@ components:
     CertificateCounts:
       type: object
       additionalProperties: false
-      required: [total, services, devices, deviceStates, devicesIssued]
+      required: [total, services, devices, deviceStates, devicesIssued, deviceProfiles]
       description: What the caller may see, without archived certificates. services and devices add up to total, the states to devices.
       properties:
         total: {type: integer, minimum: 0}
         services: {type: integer, minimum: 0}
         devices: {type: integer, minimum: 0}
         devicesIssued: {type: integer, minimum: 0, description: How many of the devices got their certificate in the last seven days.}
-        deviceStates:
-          type: object
-          additionalProperties: false
-          required: [in_order, ending, ended, waiting, revoked]
-          properties:
-            in_order: {type: integer, minimum: 0}
-            ending: {type: integer, minimum: 0}
-            ended: {type: integer, minimum: 0}
-            waiting: {type: integer, minimum: 0}
-            revoked: {type: integer, minimum: 0}
+        deviceStates: {$ref: '#/components/schemas/DeviceStateCounts'}
+        deviceProfiles:
+          type: array
+          description: The devices by the profile that issued their certificates, the largest first. They add up to devices.
+          items:
+            type: object
+            additionalProperties: false
+            required: [protocol, devices, states, issued, renewed]
+            properties:
+              profile:
+                allOf: [{$ref: '#/components/schemas/NameRef'}]
+                description: Omitted for access through single teams. All profiles of a protocol are one entry then.
+              protocol: {type: string, enum: [scep, est]}
+              devices: {type: integer, minimum: 1}
+              states: {$ref: '#/components/schemas/DeviceStateCounts'}
+              issued: {type: integer, minimum: 0, description: How many got their certificate in the last seven days.}
+              renewed: {type: integer, minimum: 0, description: How many of the issued ones had a certificate before.}
+    DeviceStateCounts:
+      type: object
+      additionalProperties: false
+      required: [in_order, ending, ended, waiting, revoked]
+      properties:
+        in_order: {type: integer, minimum: 0}
+        ending: {type: integer, minimum: 0}
+        ended: {type: integer, minimum: 0}
+        waiting: {type: integer, minimum: 0}
+        revoked: {type: integer, minimum: 0}
     DeviceCertificate:
       type: object
       additionalProperties: false
@@ -24015,6 +24030,22 @@ components:
         acmeProfileId: {type: string}
         acmeAccountId: {type: string}
         scepProfileId: {type: string}
+        category: {$ref: '#/components/schemas/CertificateCategory'}
+        categoryReason:
+          type: string
+          enum: [not_issued, system, registration, console, watched, in_use, server, any, unlisted, ca, other, unreadable]
+          description: >-
+            Why a certificate from a SCEP or EST profile is listed with the servers and services. Nothing is issued yet, or
+            a system, the registration of devices, the console or a watched address uses it. in_use replaces these for a
+            caller who may not see what uses it. The others are the purpose of the certificate, unreadable if it is
+            not known.
+        enrollmentProfile:
+          allOf: [{$ref: '#/components/schemas/NameRef'}]
+          description: The SCEP or EST profile it was issued through. Omitted for access through single teams.
+        enrollmentProtocol: {type: string, enum: [scep, est]}
+        intuneReport: {type: string, enum: [pending, sent, failed], description: What became of the report to Intune about the newest request. It does not say that the device installed the certificate.}
+        deviceState: {$ref: '#/components/schemas/DeviceCertificateState'}
+        deviceReason: {type: string, description: Why the certificate of a device is not in order.}
         namesConfirmedByIntune: {type: boolean, description: 'Intune confirmed the names of the newest version under a profile with managed names. It does not say which variable of Intune a name comes from. Omitted otherwise.'}
         acmePreauthorizedOnly:
           type: boolean

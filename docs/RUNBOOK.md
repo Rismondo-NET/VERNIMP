@@ -68,6 +68,7 @@ Open **Reports → Weekly mail**. The page shows the mail as it would be now, wh
 - **The last mail was not sent** means that VERNIMP gave up on it, with the cause below. It writes one new mail six hours later, or soon after a mail to you or a test message got through. It does not send the old one as well. If the regular time comes first, the regular mail takes its place. An alert stays open until the channel works.
 - After a mail that was not sent, **Send one now to me…** says for the chosen mail server whether VERNIMP then also sends the mail that it could not send through it.
 - **It is not known whether the last mail arrived** means that the mail server broke off after it had the message. VERNIMP repeats that message at most once, with the same Message-ID. It writes no new one, even if the repeat is refused. Use **Send one now to me…** to see whether mail gets through, or ask a recipient.
+- Certificates of phones, laptops and other clients have a section of their own with numbers, see [Servers and services, clients and devices](#servers-and-services-clients-and-devices).
 - Teams, Slack, ntfy, Gotify and syslog channels of the same rule get the same text. A webhook gets it in `overview`, next to `summary`.
 - A summary rule with an owner team, an environment or selected certificates is not this mail. It keeps its list of events.
 - Links in the mail need the server address under **Settings → Server settings → Console access**.
@@ -3491,6 +3492,19 @@ Everything else is under **Servers and services**, also what VERNIMP cannot deci
 After an update the purposes of older certificates are read in the background. Until then they are read when they are needed, and the lists are already right.
 
 In the API, `GET /api/v1/certificates` takes `category=services` or `category=devices`. Its `counts` are of the complete inventory in every case.
+
+**Reports, exports and mails** use the same two parts:
+
+| Where | What it says about clients and devices |
+| --- | --- |
+| **Reports → All certificates** | A table by profile: in order, end soon, ended, waiting, revoked, and renewed in the last 7 days. Every other number, chart and date on the page is about servers and services. |
+| Weekly mail | A section with the numbers, how many got a certificate since the last mail, how many of these were renewals, and a line for each profile. No device is named except the one that ends first in a group that needs you. A webhook has the numbers in `overview.devices`. |
+| **Certificate compliance**, Print / PDF | A table by profile after the rows of the servers and services |
+| Certificate inventory and compliance as CSV | A row for each certificate as before. The last two columns are new: `category` (`services` or `devices`) and `origin` (`vernimp`, `acme_server`, `csr`, `scep` or `est`). The JSON has `category` beside `source`. |
+| Expiry calendar | One entry for each profile and day. If you imported the calendar before, delete the old entries of single devices there. |
+| Summaries with a filter, expiry digest | The list ends after 100 entries. Servers and services come first, so that devices cannot push them out. |
+
+Thresholds, alerts and recipients are as before.
 
 ## Search and inventory lists
 

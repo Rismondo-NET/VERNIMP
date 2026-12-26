@@ -1276,7 +1276,7 @@ func (s *Server) listCertificates(c *call) (int, any, error) {
 	if err != nil {
 		return failed(err)
 	}
-	answer := map[string]any{"certificates": all, "counts": f.countCertificates(all)}
+	answer := map[string]any{"certificates": all, "counts": countCertificates(all, f.now)}
 	if category != "" {
 		out, devices := []certificateView{}, []deviceRow{}
 		for _, v := range all {
