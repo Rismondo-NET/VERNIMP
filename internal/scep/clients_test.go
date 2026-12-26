@@ -16,15 +16,24 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
-func TestWindowsMarksTheKeyUsageAsCritical(t *testing.T) {
+// Android and Windows mark extensions of the request as critical. The CA of
+// VERNIMP takes none of them over, so the mark means nothing.
+func TestClientsMarkExtensionsAsCritical(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t, store.EnvLab, nil)
 	p, challenge := w.profile("Windows", AuthStatic, nil)
 	d := w.device(p, 1, challenge, "pc.example.test")
 	// Certificate signing, which the device does not get.
-	d.template.ExtraExtensions = []pkix.Extension{{Id: oidKeyUsage, Critical: true, Value: []byte{0x03, 0x02, 0x02, 0x04}}}
+	unknown := asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 55555, 1}
+	anyUsage, err := asn1.Marshal([]asn1.ObjectIdentifier{{2, 5, 29, 37, 0}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.template.ExtraExtensions = []pkix.Extension{{Id: oidKeyUsage, Critical: true, Value: []byte{0x03, 0x02, 0x02, 0x04}},
+		{Id: oidExtendedUsage, Critical: true, Value: anyUsage}, {Id: unknown, Critical: true, Value: []byte{0x05, 0x00}}}
 	a := d.enroll()
-	if a.status != wire.SUCCESS || a.cert.KeyUsage != x509.KeyUsageDigitalSignature|x509.KeyUsageKeyEncipherment {
+	if a.status != wire.SUCCESS || a.cert.KeyUsage != x509.KeyUsageDigitalSignature|x509.KeyUsageKeyEncipherment || slices.Contains(a.cert.ExtKeyUsage, x509.ExtKeyUsageAny) ||
+		slices.ContainsFunc(a.cert.Extensions, func(e pkix.Extension) bool { return e.Id.Equal(unknown) }) {
 		t.Fatalf("answer = %v", a)
 	}
 }

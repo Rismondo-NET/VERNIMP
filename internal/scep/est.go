@@ -323,7 +323,7 @@ func (s *Server) estRefuse(w http.ResponseWriter, no *refusal) {
 	switch causeKind(no.cause) {
 	case causeChallenge, causeChallengeUsed:
 		askSecret(w)
-	case causeAlgorithm, causeSignature, causeCSR, causeKeyType, causeCA, causeExtension, causeSubject, causeSubjectField, causeSAN, causeNoName, causeBinding, causeRenewalName, causeOpenName, causeAccount, causeContent, causeKeyLeaked, OrderRepeated:
+	case causeAlgorithm, causeSignature, causeCSR, causeKeyType, causeCA, causeSubject, causeSubjectField, causeSAN, causeNoName, causeBinding, causeRenewalName, causeOpenName, causeAccount, causeContent, causeKeyLeaked, OrderRepeated:
 		fail(w, http.StatusBadRequest, causeText(no.cause))
 	case causeOrder, OrderDenied, OrderUnusable, OrderFailed, OrderClosed, OrderNotSent:
 		if no.wait > 0 {

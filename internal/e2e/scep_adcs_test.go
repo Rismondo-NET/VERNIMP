@@ -28,7 +28,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
 
-const deviceAgentRelease = "1.1.50"
+const deviceAgentRelease = "1.1.51"
 
 // deviceCA is an AD CS CA behind the agent double, and a profile that devices
 // enroll with there.
@@ -451,6 +451,14 @@ func TestSCEPADCSRefusesWhatTheProfileDoesNotAllow(t *testing.T) {
 			c.ExtKeyUsage = append(c.ExtKeyUsage, x509.ExtKeyUsageServerAuth)
 			return nil
 		},
+		"a key in a TPM": func(t *testing.T, c *x509.Certificate) any {
+			policy, err := x509.OIDFromInts([]uint64{1, 3, 6, 1, 4, 1, 311, 21, 32})
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.Policies, c.PolicyIdentifiers = []x509.OID{policy}, []asn1.ObjectIdentifier{{1, 3, 6, 1, 4, 1, 311, 21, 32}}
+			return nil
+		},
 		"every usage": func(_ *testing.T, c *x509.Certificate) any { c.ExtKeyUsage = nil; return nil },
 		"smart card sign-in": func(_ *testing.T, c *x509.Certificate) any {
 			c.UnknownExtKeyUsage = []asn1.ObjectIdentifier{{1, 3, 6, 1, 4, 1, 311, 20, 2, 2}}
@@ -479,6 +487,46 @@ func TestSCEPADCSRefusesWhatTheProfileDoesNotAllow(t *testing.T) {
 			}
 			d.wantSubmissions(1)
 		})
+	}
+}
+
+// VERNIMP lets an extension pass that it does not know. A device gets the
+// certificate only if the CA did not copy that extension.
+func TestSCEPADCSUnknownExtension(t *testing.T) {
+	const name = "laptop.lab.example.test"
+	unknown := pkix.Extension{Id: asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 99999, 2}, Critical: true, Value: []byte{0x30, 0}}
+	other := pkix.Extension{Id: asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 99999, 3}, Value: []byte{0x30, 0}}
+	own := pkix.Extension{Id: unknown.Id, Value: []byte{5, 0}}
+	for _, tc := range []struct {
+		what   string
+		added  []pkix.Extension
+		status wire.PKIStatus
+	}{
+		{"left out", nil, wire.SUCCESS},
+		{"one of the template", []pkix.Extension{other}, wire.SUCCESS},
+		{"the same with a value of the template", []pkix.Extension{own}, wire.SUCCESS},
+		{"copied", []pkix.Extension{unknown}, wire.FAILURE},
+	} {
+		d := newDeviceCA(t, "lab")
+		path, url := d.profile(d.body("Laptops", "manual"))
+		device := newSCEPDevice(d.world, url)
+		request := x509.CertificateRequest{Subject: pkix.Name{CommonName: name}, DNSNames: []string{name}, ExtraExtensions: []pkix.Extension{unknown}}
+		if reply := device.ask(wire.PKCSReq, device.key, "", request); reply.PKIStatus != wire.PENDING {
+			t.Fatalf("%s: enrollment answers %v %v", tc.what, reply.PKIStatus, d.history(path))
+		}
+		d.admin().must(204, "POST", path+"/requests/"+d.history(path)["id"].(string)+"/approve", nil)
+		submit := d.lease(workerchan.SubmitCSR)
+		d.report(submit, d.sign(submit.Operation.Enrollment.CSR, func(c *x509.Certificate) any {
+			c.ExtraExtensions = append(c.ExtraExtensions, tc.added...)
+			return nil
+		}))
+		d.drive()
+		if reply := device.ask(wire.PKCSReq, device.key, "", request); reply.PKIStatus != tc.status {
+			t.Errorf("%s: %v %v", tc.what, reply.PKIStatus, d.history(path))
+		}
+		if h := d.history(path); tc.status == wire.FAILURE && (h["cause"] != "adcs_certificate" || d.versionCount() != 0) {
+			t.Errorf("%s: %v, %d certificates", tc.what, h, d.versionCount())
+		}
 	}
 }
 
@@ -859,12 +907,20 @@ func withValidityPeriod(t *testing.T, der []byte, key *rsa.PrivateKey) []byte {
 	if _, err := asn1.Unmarshal(der, &request); err != nil {
 		t.Fatal(err)
 	}
+	// The hash of the temporary SCEP certificate, which newer Windows builds add.
+	hash, err := asn1.Marshal(struct {
+		ID     asn1.ObjectIdentifier
+		Values [][]byte `asn1:"set"`
+	}{asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 311, 21, 42}, [][]byte{make([]byte, 32)}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	period, err := hex.DecodeString("3068060a2b0601040182370d0201315a302a1e1c00560061006c006900640069007400790050006500720069006f00641e0a00590065006100720073" +
 		"302c1e2600560061006c006900640069007400790050006500720069006f00640055006e0069007400731e020032")
 	if err != nil {
 		t.Fatal(err)
 	}
-	request.Body.Attributes = append(request.Body.Attributes, asn1.RawValue{FullBytes: period})
+	request.Body.Attributes = append(request.Body.Attributes, asn1.RawValue{FullBytes: period}, asn1.RawValue{FullBytes: hash})
 	body, err := asn1.Marshal(request.Body)
 	if err != nil {
 		t.Fatal(err)
@@ -883,10 +939,10 @@ func withValidityPeriod(t *testing.T, der []byte, key *rsa.PrivateKey) []byte {
 }
 
 // Windows sends the validity period of an Intune profile along. An agent before
-// 1.1.50 would refuse that, so only such a request waits for a newer one.
+// 1.1.51 would refuse what else is in it, so only such a request waits for a newer one.
 func TestSCEPADCSRequestOfWindowsForIntune(t *testing.T) {
 	d := newDeviceCA(t, "lab")
-	d.release = "1.1.49"
+	d.release = "1.1.50"
 	d.poll()
 	path, url := d.profile(d.body("Laptops", "one_time"))
 	if status := d.admin().must(200, "GET", path, nil)["status"]; status != "active" {
@@ -914,8 +970,10 @@ func TestSCEPADCSRequestOfWindowsForIntune(t *testing.T) {
 	d.poll()
 	d.clk.Advance(10 * time.Minute)
 	submit = d.lease(workerchan.SubmitCSR)
-	if !bytes.Contains(submit.Operation.Enrollment.CSR, []byte{0x2b, 6, 1, 4, 1, 0x82, 0x37, 0x0d, 2, 1}) {
-		t.Fatal("the CA got a changed request")
+	for _, id := range [][]byte{{0x2b, 6, 1, 4, 1, 0x82, 0x37, 0x0d, 2, 1}, {0x2b, 6, 1, 4, 1, 0x82, 0x37, 0x15, 42}} {
+		if !bytes.Contains(submit.Operation.Enrollment.CSR, id) {
+			t.Fatalf("the CA got a request without %x", id)
+		}
 	}
 	d.report(submit, d.sign(submit.Operation.Enrollment.CSR, nil))
 	d.drive()

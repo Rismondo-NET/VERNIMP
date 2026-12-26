@@ -193,14 +193,26 @@ Describe 'Limits for SCEP and EST devices' {
         @{ verb = 'refuses'; what = 'a CA certificate'; id = '2.5.29.19'; hex = '30030101ff'; ok = $false },
         @{ verb = 'refuses'; what = 'the SID extension'; id = '1.3.6.1.4.1.311.25.2'; hex = '3000'; ok = $false },
         @{ verb = 'refuses'; what = 'a template name'; id = '1.3.6.1.4.1.311.20.2'; hex = '1e080055007300650072'; ok = $false },
-        @{ verb = 'refuses'; what = 'certificate policies'; id = '2.5.29.32'; hex = '300830060604551d2000'; ok = $false }
+        @{ verb = 'refuses'; what = 'certificate policies'; id = '2.5.29.32'; hex = '300830060604551d2000'; ok = $false },
+        @{ verb = 'refuses'; what = 'a template identifier'; id = '1.3.6.1.4.1.311.21.7'; hex = '3005060355040a'; ok = $false },
+        @{ verb = 'refuses'; what = 'a version of the CA'; id = '1.3.6.1.4.1.311.21.1'; hex = '020100'; ok = $false },
+        @{ verb = 'refuses'; what = 'a previous CA certificate'; id = '1.3.6.1.4.1.311.21.2'; hex = '0400'; ok = $false },
+        @{ verb = 'refuses'; what = 'application policy mappings'; id = '1.3.6.1.4.1.311.21.11'; hex = '3000'; ok = $false },
+        @{ verb = 'refuses'; what = 'application policy constraints'; id = '1.3.6.1.4.1.311.21.12'; hex = '3000'; ok = $false },
+        @{ verb = 'refuses'; what = 'cross-certificate distribution points'; id = '1.3.6.1.4.1.311.10.9.1'; hex = '3000'; ok = $false },
+        @{ verb = 'allows'; what = 'an unknown extension'; id = '1.3.6.1.4.1.99999.2'; hex = '3000'; ok = $true }
     ) {
         param($id, $hex, $ok)
         Test-WorkerDeviceRequest (New-DeviceCSR 'CN=Alex Example' $null @(New-DeviceExtension $id $hex)) $script:devices | Should -Be $ok
     }
     It 'refuses attributes that ask for something' {
-        Test-WorkerDeviceRequest (New-DeviceAttributeCSR @('1.3.6.1.4.1.311.13.2.3')) $script:devices | Should -BeTrue
-        foreach ($id in @('1.3.6.1.4.1.311.13.2.1', '1.3.6.1.4.1.311.2.1.14')) {
+        # The last two are the hash of the temporary SCEP certificate, from newer builds of Windows, and an unknown one.
+        foreach ($id in @('1.3.6.1.4.1.311.13.2.3', '1.3.6.1.4.1.311.21.42', '1.3.6.1.4.1.99999.1')) {
+            Test-WorkerDeviceRequest (New-DeviceAttributeCSR @($id)) $script:devices | Should -BeTrue
+        }
+        Test-WorkerDeviceRequest (New-DeviceAttributeCSR @('1.3.6.1.4.1.311.13.2.3', '1.3.6.1.4.1.311.21.42', '1.3.6.1.4.1.99999.1')) $script:devices | Should -BeTrue
+        Test-WorkerDeviceRequest (New-DeviceAttributeCSR @('1.3.6.1.4.1.311.21.42', '1.3.6.1.4.1.311.2.1.14')) $script:devices | Should -BeFalse
+        foreach ($id in @('1.3.6.1.4.1.311.13.2.1', '1.3.6.1.4.1.311.2.1.14', '1.3.6.1.4.1.311.13.1')) {
             Test-WorkerDeviceRequest (New-DeviceAttributeCSR @($id)) $script:devices | Should -BeFalse
         }
     }

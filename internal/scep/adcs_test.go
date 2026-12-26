@@ -147,8 +147,9 @@ func signRequest(t *testing.T, key *rsa.PrivateKey, attributes ...any) []byte {
 		asn1.BitString{Bytes: signature, BitLength: len(signature) * 8}})
 }
 
-// The parser of Go passes over attributes it does not expect. Windows does not.
-func TestADCSRequestHasOnlyKnownAttributes(t *testing.T) {
+// The parser of Go passes over attributes it does not expect. AD CS reads
+// extensions, names and the template from some of them.
+func TestADCSRequestAttributes(t *testing.T) {
 	t.Parallel()
 	key := deviceKey(t, 1)
 	p := Profile{Issuer: issuerADCS, Settings: Settings{Authorization: AuthManual, KeyTypes: []string{"rsa-2048"}, ExtendedUsage: []string{"client_auth"},
@@ -177,6 +178,9 @@ func TestADCSRequestHasOnlyKnownAttributes(t *testing.T) {
 		"requester name":       {causeContent + ":1.3.6.1.4.1.311.13.2.1", []any{text{asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 311, 13, 2, 1}, []string{"admin"}}}},
 		"second extension set": {causeContent + ":1.2.840.113549.1.9.14", []any{extensions{oidExtensions, [][]extension{usage, account}}}},
 		"second attribute":     {causeContent + ":1.2.840.113549.1.9.14", []any{extensions{oidExtensions, [][]extension{usage}}, extensions{oidExtensions, [][]extension{account}}}},
+		"an unknown attribute": {"", []any{text{asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 99999, 1}, []string{"one", "two"}}}},
+		"unknown and twice":    {causeContent + ":1.3.6.1.4.1.99999.1", []any{text{asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 99999, 1}, []string{"one"}}, text{asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 99999, 1}, []string{"two"}}}},
+		"renewal certificate":  {causeContent + ":1.3.6.1.4.1.311.13.1", []any{text{asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 311, 13, 1}, []string{"certificate"}}}},
 		"Microsoft extensions": {causeContent + ":1.3.6.1.4.1.311.2.1.14", []any{extensions{asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 311, 2, 1, 14}, [][]extension{account}}}},
 	} {
 		got := adcsCause(t, p, signRequest(t, key, tc.attributes...))
@@ -185,6 +189,58 @@ func TestADCSRequestHasOnlyKnownAttributes(t *testing.T) {
 		}
 		if got != tc.want {
 			t.Errorf("%s: %q, want %q", what, got, tc.want)
+		}
+	}
+}
+
+// An extension that VERNIMP does not know passes. Those that choose the template
+// or that X.509 defines do not, unless the profile limits them.
+func TestADCSRequestExtensions(t *testing.T) {
+	t.Parallel()
+	key := deviceKey(t, 1)
+	p := Profile{Issuer: issuerADCS, Settings: Settings{Authorization: AuthManual, KeyTypes: []string{"rsa-2048"}, ExtendedUsage: []string{"client_auth"},
+		Names: Names{CommonNames: []string{"pc.example.test"}}}}
+	for id, allowed := range map[string]bool{
+		"1.3.6.1.4.1.99999.2":     true,
+		"1.3.6.1.4.1.311.21.41":   true, // key affinity
+		"1.3.6.1.4.1.311.20.2":    false,
+		"1.3.6.1.4.1.311.21.7":    false,
+		"1.3.6.1.4.1.311.21.1":    false,
+		"1.3.6.1.4.1.311.21.2":    false,
+		"1.3.6.1.4.1.311.21.11":   false,
+		"1.3.6.1.4.1.311.21.12":   false,
+		"1.3.6.1.4.1.311.10.9.1":  false,
+		"2.5.29.32":               false, // certificate policies
+		"2.5.29.30":               false, // name constraints
+		"2.5.29.99":               false,
+		"1.3.6.1.4.1.311.25.2":    false,
+		"1.3.6.1.4.1.311.25.2.99": true, // not the account identifier
+	} {
+		oid, err := x509.ParseOID(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := oid.MarshalBinary()
+		if err != nil {
+			t.Fatal(err)
+		}
+		type extension struct {
+			ID    asn1.RawValue
+			Value []byte
+		}
+		der := signRequest(t, key, struct {
+			ID     asn1.ObjectIdentifier
+			Values [][]extension `asn1:"set"`
+		}{oidExtensions, [][]extension{{{asn1.RawValue{Tag: asn1.TagOID, Bytes: raw}, marshal(t, "example")}}}})
+		want := ""
+		if !allowed {
+			want = causeContent + ":" + id
+		}
+		if id == "1.3.6.1.4.1.311.25.2" {
+			want = causeAccount
+		}
+		if got := adcsCause(t, p, der); got != want {
+			t.Errorf("%s: %q, want %q", id, got, want)
 		}
 	}
 }
@@ -199,7 +255,8 @@ func bmp(s string) asn1.RawValue {
 }
 
 // Windows sends the validity period of the Intune profile along (dmcertinst.exe
-// of Windows 11 and Windows Server 2025). The same attribute can carry whatever
+// of Windows 11 and Windows Server 2025), and newer builds the hash of their
+// temporary SCEP certificate (szOID_ENROLL_SCEP_SIGNER_HASH). The first attribute can carry whatever
 // AD CS takes as an attribute of the request.
 func TestADCSRequestOfWindowsForIntune(t *testing.T) {
 	t.Parallel()
@@ -250,6 +307,7 @@ func TestADCSRequestOfWindowsForIntune(t *testing.T) {
 			attribute{asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 311, 13, 2, 3}, []any{"10.0.26100.2"}},
 			attribute{asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 311, 21, 20}, []any{"example"}},
 			attribute{asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 311, 13, 2, 2}, []any{"example"}},
+			attribute{asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 311, 21, 42}, []any{make([]byte, 32)}},
 			attribute{oidNameValue, tc.values},
 			extensions{oidExtensions, [][]pkix.Extension{{
 				{Id: oidKeyUsage, Critical: true, Value: []byte{3, 2, 5, 0xa0}},
@@ -298,7 +356,7 @@ func TestADCSRequestsOfCertmongerAndCisco(t *testing.T) {
 		"certmonger":                  {true, []any{challenge, attribute{asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 20}, []any{friendly}}, names}},
 		"Cisco IOS":                   {true, []any{challenge, attribute{asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 8}, []any{"192.0.2.7"}}, names}},
 		"certmonger for a CA":         {false, []any{challenge, attribute{asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 20}, []any{friendly}}, authority}},
-		"friendly name of two values": {false, []any{attribute{asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 20}, []any{friendly, friendly}}, names}},
+		"friendly name of two values": {true, []any{attribute{asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 20}, []any{friendly, friendly}}, names}},
 	} {
 		if got := adcsCause(t, p, signRequest(t, key, tc.attributes...)); (got == "") != tc.allowed {
 			t.Errorf("%s: %q, allowed %v", what, got, tc.allowed)
