@@ -496,6 +496,58 @@ func TestADCSListFullFailureDuringDeltaRetries(t *testing.T) {
 	}
 }
 
+// Once the warning about a delta is open, one failed read of the full list
+// neither starts the patience again nor moves the time of the failure.
+func TestProbePostGraceFullHiccupDoesNotFlapAlert(t *testing.T) {
+	for name, chosen := range map[string]bool{"default": false, "chosen": true} {
+		t.Run(name, func(t *testing.T) {
+			w := newListWorld(t)
+			full := w.signedList(5, 8*24*time.Hour, []pkix.Extension{w.freshest(strings.TrimSuffix(w.url, "list.crl") + "changes.crl")})
+			w.body.Store(full)
+			w.delta.Store([]byte("404"))
+			w.drive(2)
+			if chosen {
+				w.exec(`UPDATE adcs_revocation_lists SET chosen=1`)
+			}
+			since := *w.view().FailedSince
+			calls := int32(2)
+			pass := func(reads int32) {
+				t.Helper()
+				w.clk.Advance(13 * time.Minute)
+				calls += reads
+				w.drive(calls)
+			}
+			for range 5 {
+				pass(2)
+			}
+			unchanged := func() {
+				t.Helper()
+				w.expectReadAlert(true)
+				if v := w.view(); v.FailedSince == nil || !v.FailedSince.Equal(since) {
+					t.Errorf("failing since %v, want %v", v.FailedSince, since)
+				}
+				var opened, closed, occurrences int
+				w.must(w.db.SQL().QueryRowContext(t.Context(), `SELECT
+ (SELECT count(*) FROM audit_log WHERE action='alert.opened' AND detail->>'condition'=?1),
+ (SELECT count(*) FROM audit_log WHERE action='alert.closed' AND detail->>'condition'=?1),
+ (SELECT sum(occurrences) FROM alerts WHERE condition=?1)`, listUnknown).Scan(&opened, &closed, &occurrences))
+				if opened != 1 || closed != 0 || occurrences != 1 {
+					t.Errorf("opened %d, closed %d, occurrences %d", opened, closed, occurrences)
+				}
+			}
+			unchanged()
+			w.body.Store([]byte("broken"))
+			pass(1)
+			unchanged()
+			w.body.Store(full)
+			for range 6 {
+				pass(2)
+				unchanged()
+			}
+		})
+	}
+}
+
 func (w *listWorld) expectSummary(want string) {
 	w.t.Helper()
 	got, err := windowscrl.Summarize(w.t.Context(), w.db.SQL(), "ca", w.clk.Now())

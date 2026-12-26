@@ -102,16 +102,16 @@ func (s Status) Quiet(now time.Time) bool {
 // before somebody has to look: the usual time between two reads.
 const deltaGrace = time.Hour
 
-// DeltaOnly reports that the last read got a current full list and failed only
+// deltaOnly reports that the last read got a current full list and failed only
 // at its delta. A failure of the full list itself starts after the last read.
-func (s Status) DeltaOnly(now time.Time) bool {
+func (s Status) deltaOnly(now time.Time) bool {
 	return s.Problem != "" && s.BaseReview != "" && len(s.Freshest) > 0 && s.Current(now) && !s.Failed.IsZero() && !s.Read.Before(s.Failed)
 }
 
-// retryingDelta reports a delta that nobody asked for and that never worked,
+// RetryingDelta reports a delta that nobody asked for and that never worked,
 // while its first retries go on. The console shows it from the first failure.
-func (s Status) retryingDelta(now time.Time) bool {
-	return !s.Chosen && s.Checkpoint.Delta == (Publication{}) && s.DeltaOnly(now) && now.Before(s.Failed.Add(deltaGrace))
+func (s Status) RetryingDelta(now time.Time) bool {
+	return !s.Chosen && s.Checkpoint.Delta == (Publication{}) && s.deltaOnly(now) && now.Before(s.Failed.Add(deltaGrace))
 }
 
 // Ended reports a key with nothing left to check: all certificates matched to
@@ -124,7 +124,7 @@ func (s Status) Ended() bool {
 
 // Alerts reports a failure that needs somebody.
 func (s Status) Alerts(now time.Time) bool {
-	return s.Enabled && s.Problem != "" && !s.Quiet(now) && !s.retryingDelta(now) && !s.Ended()
+	return s.Enabled && s.Problem != "" && !s.Quiet(now) && !s.RetryingDelta(now) && !s.Ended()
 }
 
 // What a person sees first about a list. The order is that of a CA with

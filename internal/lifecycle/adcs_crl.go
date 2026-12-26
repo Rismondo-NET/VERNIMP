@@ -797,9 +797,9 @@ func (h adcsListReader) record(ctx context.Context, j engine.Job, from *windowsc
 					problem += " Verify the file on the CA and copy it to the address shown here."
 				}
 			}
-			// After a delta that failed alone, a failure of the full list is
+			// While the first retries of a delta go on, a failure of the full list is
 			// a new one. The patience with the delta does not cover it.
-			if state.Failed.IsZero() || snap == nil && state.DeltaOnly(now) {
+			if state.Failed.IsZero() || snap == nil && state.RetryingDelta(now) {
 				state.Failed = now
 			}
 		} else {
