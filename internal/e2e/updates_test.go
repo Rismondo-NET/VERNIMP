@@ -223,13 +223,19 @@ func TestReleaseNotesStayWithAdministrators(t *testing.T) {
 	if status["releaseNotes"] != notes[:16<<10]+"\n[Release notes truncated]" || status["releaseNotesTruncated"] != true {
 		t.Fatal("administrator did not receive bounded release text and its flag")
 	}
+	w.exec(`UPDATE platform_updates SET candidate=json_set(candidate,'$.history',json(?))`,
+		`{"since":"1.0.0","earlier":[{"version":"1.1.0","notes":"private"}],"omitted":"1.0.1"}`)
+	status = admin.must(200, "GET", path, nil)
+	if len(objects(status["earlierReleases"])) != 1 || status["releaseNotesIncomplete"] != true {
+		t.Fatal("administrator did not receive the earlier release and gap notice")
+	}
 	admin.must(201, "POST", "/api/v1/users", map[string]any{
 		"username": "viewer", "role": "viewer", "password": adminPassword, "ownPassword": adminPassword,
 	})
 	reader := w.newClient()
 	reader.signIn("viewer", adminPassword)
 	status = reader.must(200, "GET", path, nil)
-	for _, field := range []string{"releaseNotes", "releaseNotesTruncated"} {
+	for _, field := range []string{"releaseNotes", "releaseNotesTruncated", "earlierReleases", "releaseNotesIncomplete"} {
 		if _, ok := status[field]; ok {
 			t.Errorf("%s disclosed to a viewer", field)
 		}

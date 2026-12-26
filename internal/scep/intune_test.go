@@ -56,6 +56,38 @@ func (d *client) refusedForNow(cause string) {
 	}
 }
 
+func TestManualApprovalAfterConnectingIntune(t *testing.T) {
+	t.Parallel()
+	w, service, _ := managed(t, 0)
+	p, _ := w.profile("Tablets", AuthManual, nil)
+	d := w.device(p, 1, "", "tablet.example.test")
+	if got := d.enroll(); got.status != wire.PENDING {
+		t.Fatalf("manual request = %v", got.status)
+	}
+	history, err := w.s.Requests(w.ctx, p.ID)
+	w.ok(err)
+	in := ProfileInput{Name: p.Name, CAID: p.CAID, Settings: p.Settings}
+	in.Authorization = AuthIntune
+	in.Intune = &Intune{TenantID: intunedouble.Tenant, ClientID: intunedouble.Client}
+	_, _, err = w.s.UpdateProfile(w.ctx, "admin", p.ID, in)
+	w.ok(err)
+	w.ok(w.s.Approve(w.ctx, "admin", p.ID, history[0].ID))
+	if w.count("SELECT count(*) FROM scep_requests WHERE profile_id=? AND state='issued' AND report_state='' AND material IS NULL", p.ID) != 1 {
+		t.Error("the manually approved request kept a report for Intune")
+	}
+	// A server upgraded with this report already queued must also keep it local.
+	_, err = w.s.db().ExecContext(w.ctx, "UPDATE scep_requests SET report_state='pending',material=? WHERE id=?", []byte("{}"), history[0].ID)
+	w.ok(err)
+	if w.s.report(w.ctx, p, "") {
+		t.Fatal("sent a legacy manual report")
+	}
+	w.ok(w.s.Sweep(w.ctx))
+	got := d.send(d.message(wire.CertPoll, []byte{0x30, 0x00}, wrapping{}))
+	if got.status != wire.SUCCESS || service.Calls(validated)+service.Calls(succeeded)+service.Calls(failedCall) != 0 {
+		t.Fatalf("manual request after connecting Intune = %v, reports %d", got.status, len(service.Reports()))
+	}
+}
+
 func TestIntuneValidatesAndGetsTheReport(t *testing.T) {
 	t.Parallel()
 	w, service, p := managed(t, 0)

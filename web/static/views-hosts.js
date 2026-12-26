@@ -180,6 +180,7 @@
     toast('Choice removed.');
     return V.app.reload();
   });
+  const updateAgentLabel = (h) => h.agent_updates?.available_version ? `Update the agent to ${h.agent_updates.available_version}…` : 'Update the agent…';
   // ---- services that renew their certificate by themselves --------------------------------------
   // The server says which these are (`selfRenewing`), what the last inspection knows, and whether somebody watches them.
   /** Why nobody knows whether such a service has renewed its certificate, and what helps: { text, control }, or null. */
@@ -190,7 +191,7 @@
     const update = old && h.agent_updates?.available_version && h.agent_update_supported && watchSwitch(h);
     return { text: `Not known whether it was renewed since. ${old ? `${version ? `Agent ${version}` : 'The agent'} cannot read which certificate the service uses. Version 1.1.44 or later can.`
       : x.state === 'unread' ? 'The agent could not read the certificate that the service uses.' : reported ? 'The agent could not read the settings of the service.' : 'The last inspection says nothing about the service.'}`,
-    control: old ? update && button('Update agent…', { action: 'update-host-agent', data: { id: h.id } }) : inspectRow(h) };
+    control: old ? update && button(updateAgentLabel(h), { action: 'update-host-agent', data: { id: h.id } }) : inspectRow(h) };
   }
   function selfRenewingRow(h, x) {
     const last = x.last, unknown = renewalUnknown(h, x), inspected = h.observations?.inventory?.observed_at;
@@ -837,7 +838,7 @@
     : `It changes to this tenant’s root after the next agent update. ${!h.agent_update_supported ? 'This agent cannot be updated from here. Run the current setup on the computer.'
       : h.agent_update_policy === 'automatic' ? 'The update policy is Automatic.'
       : h.agent_update_policy === 'off' ? 'Updates are off for this computer. An administrator has to change the update policy first.'
-      : 'The update policy is Manual: an administrator starts it with Update agent… below.'}`;
+      : 'The update policy is Manual. An administrator can start the update under Agent updates.'}`;
   const KIND = { iis: 'IIS', rdgw: 'Remote Desktop Gateway', rdp_listener: 'Remote Desktop listener' };
   const UPDATE_POLICY = { off: 'Off', manual: 'Manual', automatic: 'Automatic' };
   const UPDATE_STATE = {
@@ -1452,8 +1453,8 @@
       : busy ? 'An update for this computer is in progress.'
       : production && h.agent_update_policy === 'automatic' ? 'Set Manual to approve a specific update.' : '';
     const actions = html`
-      ${!off && !exhausted && button('Update agent…', { action: 'update-host-agent', data: { id: h.id }, allowed: may('manage') && !why, reason: may('manage') ? why : roleReason('manage') })}
-      ${!exhausted && adminButton('Change update policy…', 'host-agent-update-policy', h.id)}`;
+      ${!off && !exhausted && button(updateAgentLabel(h), { action: 'update-host-agent', data: { id: h.id }, allowed: may('manage') && !why, reason: may('manage') ? why : roleReason('manage') })}
+      ${!exhausted && adminButton('How the agent is updated…', 'host-agent-update-policy', h.id)}`;
     return panel('Agent updates', html`<dl class="definition">
       <div><dt>Version in this release</dt><dd>${updates.available_version || 'Unavailable'}
         ${off && updates.update_available && html`<small>A newer release is available.</small>`}</dd></div>
@@ -2725,7 +2726,7 @@
     if (entry.state === 'unknown') return html`<p class="notice" role="status" id="inspect-status">The console could not read the inspection job. ${job}</p>`;
     return html`<p class="notice" role="status" id="inspect-status">The inspection of ${entry.hostname} did not finish. ${job} to see why.</p>`;
   }
-  V.hostInspection = { status: inspectionStatus, follow: followInspections, busy: inspecting, rowAction: inspectRow, codes: codesPanel, attention, connects };
+  V.hostInspection = { updateAgentLabel, status: inspectionStatus, follow: followInspections, busy: inspecting, rowAction: inspectRow, codes: codesPanel, attention, connects };
   // The approval the console states when the server preview does not know a host action (tests read it too).
   V.hostApprovalNeed = workerHostNeed;
   V.actions.register('inspect-host', async (el) => {

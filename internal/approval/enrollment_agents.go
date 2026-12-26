@@ -64,6 +64,7 @@ func enrollments(ctx context.Context, q store.Querier, caProfileIDs []string) (m
 
 // WithEnrollmentAgents adds the agents that may still receive the request of
 // this action. A request that an agent already has stays there, so it adds none.
+// One that every agent refused was never sent, and a retry offers it again.
 func (s Scope) WithEnrollmentAgents(ctx context.Context, q store.Querier, jobID string) (Scope, error) {
 	s.chosenAgent, s.agents = "", nil
 	action := s.Action
@@ -75,7 +76,7 @@ func (s Scope) WithEnrollmentAgents(ctx context.Context, q store.Querier, jobID 
 	}
 	if jobID != "" {
 		var bound bool
-		err := q.QueryRowContext(ctx, `SELECT state<>'submitting' OR resubmit_approval_id<>'' FROM adcs_requests WHERE job_id=?`, jobID).Scan(&bound)
+		err := q.QueryRowContext(ctx, `SELECT state NOT IN ('submitting','refused') OR resubmit_approval_id<>'' FROM adcs_requests WHERE job_id=?`, jobID).Scan(&bound)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return s, err
 		}

@@ -457,7 +457,7 @@ func TestLocalKeyInDoubtStopsTheOrderUntilARetry(t *testing.T) {
 	w.run(func() bool { s := w.keyJob().State; return s == engine.JobFailed || s == engine.JobNeedsAttention })
 	job := w.keyJob()
 	shown := fmt.Sprint(w.get("/api/v1/jobs/" + job.ID))
-	if !strings.Contains(shown, "cannot read a private key that it keeps") || w.count(`SELECT count(*) FROM acme_orders`) != 0 {
+	if !strings.Contains(shown, "cannot read the record or private key for this certificate") || w.count(`SELECT count(*) FROM acme_orders`) != 0 {
 		t.Fatalf("the stopped order: %s", shown)
 	}
 	w.worker.Faults = workerdouble.Faults{}

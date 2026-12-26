@@ -85,10 +85,10 @@ test('renewal-rename', () => runConsoleWalk('renewal-rename', async ({ page, dev
   {
     const before = page.requests.length;
     await fromMenu('show-renewal');
-    await opened('Renewal options');
+    await opened('Edit automatic renewal');
     assert.equal(await focused(), 'modal-title');
     assert.equal(page.requests.length, before, 'opening the dialog asks and changes nothing');
-    assert.match(await page.text('#modal'), /Corp wildcard[\s\S]*Admin only[\s\S]*Renewal starts[\s\S]*Renew now creates a new certificate version[\s\S]*Renew now…[\s\S]*Pause renewal/);
+    assert.match(await page.text('#modal'), /Corp wildcard[\s\S]*Admin only[\s\S]*Renewal starts[\s\S]*Renew now creates a new certificate version[\s\S]*Renew now[\s\S]*Pause renewal/);
     await page.key('Escape', 27);
     await closed();
     assert.equal(await focused(), 'More', 'closing returns to the menu that opened it');
@@ -96,7 +96,7 @@ test('renewal-rename', () => runConsoleWalk('renewal-rename', async ({ page, dev
   assert.equal(await page.exists('#main .admin-zone, #main [data-action=force-renew], #main [data-action=pause-certificate]'), false);
   await page.key('Enter', 13, '\r');
   await page.click('#certificate-more:popover-open [data-action=show-renewal]');
-  await opened('Renewal options');
+  await opened('Edit automatic renewal');
   await looks('renewal-options');
   phase('renewal options');
 
@@ -117,7 +117,7 @@ test('renewal-rename', () => runConsoleWalk('renewal-rename', async ({ page, dev
   await serve(certificate, [api('POST', 'approvals/preview', { code: 409, body: { error: 'The restored server is on hold.' } }),
     api('PUT', 'certificates/cert/paused', { code: 409, body: { error: 'Another change is in progress.' } })]);
   await fromMenu('show-renewal');
-  await opened('Renewal options');
+  await opened('Edit automatic renewal');
   for (const [action, message] of [['force-renew', /restored server is on hold/], ['pause-certificate', /Another change is in progress/]]) {
     await press(`#modal [data-action=${action}]`);
     await page.wait(`${message}.test(document.querySelector('#renewal-options-error').textContent)`, 'the refusal of ' + action, 5000);
@@ -131,7 +131,7 @@ test('renewal-rename', () => runConsoleWalk('renewal-rename', async ({ page, dev
   await page.wait(`document.querySelector('#toast')?.textContent.includes('Renewal paused.') && /Renewal is paused/.test(document.querySelector('#main').textContent)`, 'the paused page', 5000);
   assert.deepEqual(JSON.parse(sent('PUT', 'certificates/cert/paused').at(-1).body), { paused: true });
   await fromMenu('show-renewal');
-  await opened('Renewal options');
+  await opened('Edit automatic renewal');
   assert.match(await page.text('#modal'), /Paused[\s\S]*Automatic renewal and delivery are paused[\s\S]*Resume renewal/);
   assert.equal(await page.exists('#modal [data-paused=true]'), false);
   await looks('renewal-options-paused');
@@ -141,7 +141,7 @@ test('renewal-rename', () => runConsoleWalk('renewal-rename', async ({ page, dev
 
   await show({ ...certificate, actions: { forceRenew: { allowed: false, reason: 'The order limit of the CA is reached. Try again after 12 December.' }, retryOrder: { allowed: false, reason: 'The order limit of the CA is reached. Try again after 12 December.' } } });
   await fromMenu('show-renewal');
-  await opened('Renewal options');
+  await opened('Edit automatic renewal');
   assert.ok(await page.eval(`(() => {
     const b = document.querySelector('#modal [data-action=force-renew]'), reason = document.getElementById(b.getAttribute('aria-describedby'));
     return b.disabled && reason.getClientRects().length > 0 && reason.textContent.includes('order limit of the CA');
@@ -154,7 +154,7 @@ test('renewal-rename', () => runConsoleWalk('renewal-rename', async ({ page, dev
   const timing = 'certificates/cert/renewal-timing';
   await show(certificate, [api('PUT', timing, { code: 400, body: { error: 'choose 15 to 80 days before expiry. This certificate is valid for 90 days' } })]);
   await fromMenu('show-renewal');
-  await opened('Renewal options');
+  await opened('Edit automatic renewal');
   await press('#modal [data-action=renewal-timing]');
   await opened('Change renewal timing');
   assert.equal(await focused(), 'renewal-timing-renewalMode');
@@ -183,7 +183,7 @@ test('renewal-rename', () => runConsoleWalk('renewal-rename', async ({ page, dev
   await page.wait(`document.querySelector('#toast')?.textContent.includes('Renewal timing saved.')`, 'the saved timing', 5000);
   assert.deepEqual(JSON.parse(sent('PUT', timing).at(-1).body), { renewBeforeDays: 75, currentRenewBeforeDays: 0 });
   await fromMenu('show-renewal');
-  await opened('Renewal options');
+  await opened('Edit automatic renewal');
   assert.match(await page.text('#modal'), /Set to 75 days before expiry\./);
   await press('#modal [data-action=renewal-timing]');
   await opened('Change renewal timing');
@@ -202,7 +202,7 @@ test('renewal-rename', () => runConsoleWalk('renewal-rename', async ({ page, dev
   assert.match(await page.text('#main'), /chosen renewal time does not fit/);
   if (capture) await page.shot('renewal-fallback', { viewport: true });
   await fromMenu('show-renewal');
-  await opened('Renewal options');
+  await opened('Edit automatic renewal');
   await press('#modal [data-action=renewal-timing]');
   await opened('Change renewal timing');
   assert.match(await page.text('#modal'), /too short.*Use automatic timing/);

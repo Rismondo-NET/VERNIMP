@@ -173,12 +173,17 @@ func (s *Server) readRegistration(ctx context.Context, q store.Querier, ca store
 	return "", nil
 }
 
+// Only accepted versions can supply a chain to devices or identify the issuer
+// of a registration certificate.
+const latestIssuerChain = `SELECT versions.chain_pem FROM versions JOIN certificates c ON c.id=versions.certificate_id
+	WHERE COALESCE(versions.ca_profile_id,c.ca_profile_id)=? AND versions.chain_pem<>''
+	AND NOT ` + store.UnreleasedDeviceVersion + ` ORDER BY versions.created_ms DESC,versions.rowid DESC LIMIT 1`
+
 // latestIssuer is the certificate with which the CA signed last, or nil as long
 // as it has issued nothing for VERNIMP.
 func (s *Server) latestIssuer(ctx context.Context, q store.Querier, ca string) (*x509.Certificate, error) {
 	var chain string
-	err := q.QueryRowContext(ctx, `SELECT v.chain_pem FROM versions v JOIN certificates c ON c.id=v.certificate_id
-		WHERE COALESCE(v.ca_profile_id,c.ca_profile_id)=? AND v.chain_pem<>'' ORDER BY v.created_ms DESC,v.rowid DESC LIMIT 1`, ca).Scan(&chain)
+	err := q.QueryRowContext(ctx, latestIssuerChain, ca).Scan(&chain)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

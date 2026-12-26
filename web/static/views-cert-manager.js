@@ -25,7 +25,7 @@
     const reason = p.activationPending || !/^https:\/\//i.test(p.directory || '') ? 'Publish an active HTTPS directory for this profile first.'
       : !names.length ? 'Choose a profile that allows a DNS name. IP certificates are unavailable here.'
       : !solvers.length ? 'Choose a profile with HTTP-01 or DNS-01. cert-manager cannot use TLS-ALPN-01 here.'
-      : !leafKeys.length ? 'Choose a profile with ECDSA P-256, ECDSA P-384, RSA 3072 or RSA 4096.'
+      : !leafKeys.length ? 'Choose a profile that allows ' + new Intl.ListFormat('en', { type: 'disjunction' }).format(keyChoices.map((o) => o.label)) + '.'
       : !credentials.length ? 'Prepare an unused EAB credential under External Account Binding above. Keep its value in your protected Secret provisioning process.'
       : '';
     return { solvers, leafKeys, names, credentials, reason };
@@ -62,7 +62,8 @@
             return 'Choose a name permitted by this profile. A wildcard covers one label.';
           if (v.startsWith('*.') && !dns(all)) return 'Enter a specific host name for HTTP-01. Wildcards require DNS-01.';
         } },
-      { name: 'keyType', label: 'Certificate key', type: 'select', required: true, options: leafKeys, value: leafKeys[0].value },
+      { name: 'keyType', label: 'Certificate key', type: 'select', required: true, options: leafKeys,
+        value: (leafKeys.find((o) => o.value.startsWith('ecdsa-')) || leafKeys[0]).value },
       { name: 'namespace', label: 'Namespace', required: true, half: true, validate: labelError, placeholder: 'edge-' + p.environment },
       { name: 'name', label: 'Issuer and Certificate name', required: true, half: true, validate: labelError, value: base },
       { name: 'eabId', label: 'Unused EAB credential', section: '2. Match the Secret names', type: 'select',

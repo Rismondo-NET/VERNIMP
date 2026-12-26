@@ -250,7 +250,10 @@ func (s *Service) checkSwitchVersion(ctx context.Context, q store.Querier, adapt
 		!slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageServerAuth) && !slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageAny) {
 		return invalid("choose a certificate that supports TLS server authentication")
 	}
-	place := adapters.Binding{Kind: b.Kind, Params: b.Params}
+	place, err := PlaceForKeyCheck(ctx, q, adapter, b)
+	if err != nil {
+		return err
+	}
 	if err := checkPlaceCertificate(adapter, place, c); err != nil {
 		return err
 	}
@@ -288,6 +291,11 @@ func (s *Service) switchScope(ctx context.Context, q store.Querier, b store.Bind
 		return sc, err
 	}
 	sc.ForcePair = adapter.Manifest().Capabilities.ReceivesPrivateKey
+	if sc.ForcePair {
+		if err := checkKeyReaches(ctx, q, c.ID, b.ConnectionProfileID, b.Kind); err != nil {
+			return sc, err
+		}
+	}
 	host, err := store.WorkerHostIDForConnection(ctx, q, b.ConnectionProfileID)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return sc, err

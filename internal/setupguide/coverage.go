@@ -273,6 +273,15 @@ setting:POST /api/v1/ca-profiles/adcs#name
 setting:POST /api/v1/ca-profiles/adcs#renewalDays
 setting:POST /api/v1/ca-profiles/adcs#template
 `},
+	{step: "excluded", reason: "Revocation checks require a saved certificate issued by this Windows CA after setup.", items: `
+api:GET /api/v1/ca-profiles/{id}/adcs/revocation-list
+api:PUT /api/v1/ca-profiles/{id}/adcs/revocation-list
+setting:PUT /api/v1/ca-profiles/{id}/adcs/revocation-list#enabled
+setting:PUT /api/v1/ca-profiles/{id}/adcs/revocation-list#key
+setting:PUT /api/v1/ca-profiles/{id}/adcs/revocation-list#readNow
+setting:PUT /api/v1/ca-profiles/{id}/adcs/revocation-list#acceptLower
+setting:PUT /api/v1/ca-profiles/{id}/adcs/revocation-list#review
+`},
 	{step: "excluded", reason: "Edit AD CS profiles from Certificate authorities after initial setup.", items: `
 api:PUT /api/v1/ca-profiles/{id}/adcs
 setting:PUT /api/v1/ca-profiles/{id}/adcs#allowClientAuth
@@ -754,6 +763,7 @@ api:POST /api/v1/hosts/{id}/delete
 api:POST /api/v1/issuing-cas/{id}/renewal
 api:POST /api/v1/issuing-cas/{id}/retry-crl
 api:POST /api/v1/issuing-cas/{id}/revocations
+api:POST /api/v1/issuing-cas/{id}/test-addresses
 api:POST /api/v1/settings/production-agent-updates/clear-halt
 api:POST /api/v1/settings/production-agent-updates/release-slot
 api:PUT /api/v1/consumers/{id}/paused

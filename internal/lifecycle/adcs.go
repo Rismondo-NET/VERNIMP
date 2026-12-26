@@ -75,7 +75,7 @@ func (a Acting) RecoverADCSRequest(ctx context.Context, jobID string, in ADCSRec
 	if errors.Is(err, adcs.ErrDeviceOnce) || errors.Is(err, adcs.ErrOtherOrder) {
 		return out, conflictf("%v", err)
 	}
-	if errors.Is(err, adcs.ErrRecoveryUnavailable) || errors.Is(err, engine.ErrNotRetryable) {
+	if errors.Is(err, adcs.ErrRecoveryUnavailable) || errors.Is(err, adcs.ErrOrderClosed) || errors.Is(err, engine.ErrNotRetryable) {
 		return out, conflictf("%v", adcs.ErrRecoveryUnavailable)
 	}
 	if errors.Is(err, adcs.ErrAgentRevoked) {

@@ -223,12 +223,9 @@ func RequestCSR(data []byte, names []string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	csr, keyType, err := validateCSR(der, false)
+	csr, _, err := validateCSR(der, false)
 	if err != nil {
 		return nil, err
-	}
-	if !KeyPolicy(keyType).Valid() {
-		return nil, errors.New("the CSR public key must use RSA-3072 or ECDSA P-256")
 	}
 	got := make([]string, len(csr.DNSNames))
 	for i, name := range csr.DNSNames {
@@ -248,11 +245,7 @@ func CSRPublicKey(der []byte) (crypto.PublicKey, KeyPolicy, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	policy := KeyPolicy(keyType)
-	if !policy.Valid() {
-		return nil, "", errors.New("the stored CSR public key is unsupported")
-	}
-	return csr.PublicKey, policy, nil
+	return csr.PublicKey, KeyPolicy(keyType), nil
 }
 
 // RequestedKey returns the public key of a CSR whose content another policy has

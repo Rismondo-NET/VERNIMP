@@ -15,6 +15,7 @@ func init() {
 		"DiscardIssuingCADraft":        authz.Manage,
 		"ReviewIssuingCADraft":         authz.Manage,
 		"RenewIssuingCA":               authz.Manage,
+		"TestIssuingAddresses":         authz.Manage,
 		"ListIssuingRevocations":       authz.Read,
 		"RevokeIssuingVersion":         authz.Manage,
 		"GetCAPolicy":                  authz.Read,

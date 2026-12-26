@@ -74,8 +74,8 @@ func (s *Service) doClaimDiscovery(ctx context.Context, actor, id string, in Dis
 	if _, supported := s.issuers().handlers[ca.Source]; !supported {
 		return discovery.Claim{}, invalid("choose a CA profile that supports managed issuance")
 	}
-	if in.KeyPolicy != "" && !pki.KeyPolicy(in.KeyPolicy).Valid() {
-		return discovery.Claim{}, invalid("keyPolicy must be rsa-3072 or ecdsa-p256")
+	if in.KeyPolicy != "" && !slices.Contains(pki.LeafKeyPolicies(), pki.KeyPolicy(in.KeyPolicy)) {
+		return discovery.Claim{}, invalid("choose RSA 3072, RSA 4096, ECDSA P-256 or ECDSA P-384")
 	}
 	names := in.Names
 	if len(names) == 0 {
@@ -124,7 +124,7 @@ func (s *Service) doClaimDiscovery(ctx context.Context, actor, id string, in Dis
 				return conflictf("VERNIMP already has a certificate for these names: %s. Open it to deliver it here", strings.Join(slices.Compact(held), ", "))
 			}
 			if in.Draft != nil {
-				claim.Draft, err = s.discoveryDraft(ctx, tx, x, *in.Draft)
+				claim.Draft, err = s.discoveryDraft(ctx, tx, x, *in.Draft, in.KeyPolicy)
 				if err != nil {
 					return err
 				}
@@ -188,7 +188,7 @@ func (s *Service) doRemoveDiscoveryDraft(ctx context.Context, actor, id string) 
 	})
 }
 
-func (s *Service) discoveryDraft(ctx context.Context, q store.Querier, x discovery.Sighting, in DiscoveryDraftInput) (*discovery.Draft, error) {
+func (s *Service) discoveryDraft(ctx context.Context, q store.Querier, x discovery.Sighting, in DiscoveryDraftInput, key string) (*discovery.Draft, error) {
 	if x.Host == "" || x.Port == 0 {
 		return nil, invalid("this source did not observe a serving endpoint")
 	}
@@ -211,8 +211,12 @@ func (s *Service) discoveryDraft(ctx context.Context, q store.Querier, x discove
 	if !ok {
 		return nil, invalid("choose a binding kind of the selected consumer")
 	}
-	if err := adapter.CheckBinding(adapters.Binding{Kind: kind.Kind, Params: in.Params}); err != nil {
+	place := adapters.Binding{Kind: kind.Kind, Params: in.Params}
+	if err := adapter.CheckBinding(place); err != nil {
 		return nil, invalid("%v", err)
+	}
+	if err := checkPlaceCertificateKey(adapter, place, store.Certificate{KeyPolicy: key}); err != nil {
+		return nil, err
 	}
 	conn, err := store.GetConnectionProfile(ctx, q, consumer.ConnectionProfileID)
 	if err != nil {

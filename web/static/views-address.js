@@ -55,7 +55,7 @@
     const choices = publicUrl ? [] : options;
     const root = openModal(html`<h2 id="modal-title">Windows agent links</h2>
       <p>${publicUrl ? 'Clearing the saved preference leaves the server address active.' :
-        'Open console and Request certificate will use this address. Microsoft sign-in and notification links stay unchanged.'}</p>
+        'In the Windows tray, Open VERNIMP and Requests → Request a certificate… use this address. Microsoft sign-in and notification links stay unchanged.'}</p>
       <div id="agent-link-editor"></div>`);
     const editor = $('#agent-link-editor', root);
     V.forms.mount(editor, {

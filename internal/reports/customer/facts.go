@@ -80,6 +80,7 @@ type Interruption struct {
 	Key         string // The same stretch has the same key in every report.
 	Name        string
 	Label       string // What the reader calls it, if somebody entered that.
+	unnamed     string // How to refer in prose to a service with no retained name.
 	Certificate *Certificate
 	// Start is the expiry if a check saw the certificate before it, too. With
 	// Found it is the first check that saw it.
@@ -369,6 +370,8 @@ func (b *builder) places(ctx context.Context) (map[string][]*place, error) {
 	for _, id := range keys(b.versions) {
 		for _, v := range b.versions[id] {
 			expires[v.fingerprint] = v.expires
+		}
+		for _, v := range b.versions[id] {
 			for _, p := range b.placed[v.id] {
 				if old, ok := newest[[2]string{id, p.binding}]; !ok || !p.at.Before(old.at) {
 					newest[[2]string{id, p.binding}] = p
@@ -392,6 +395,14 @@ func (b *builder) places(ctx context.Context) (map[string][]*place, error) {
 					}
 					if p.bound || p.result == "live" {
 						x.arrivals = append(x.arrivals, arrival{v, p.at, done})
+					}
+				}
+				for _, ep := range p.endpoints {
+					for _, check := range p.probes {
+						if check.matches(ep) && check.Error == "" && !expires[check.Served].IsZero() {
+							x := known[at(id, ep.Host, ep.SNI, ep.Port)]
+							x.readings = append(x.readings, reading{at: check.at, leaf: check.Served, expires: expires[check.Served]})
+						}
 					}
 				}
 			}
@@ -478,8 +489,8 @@ func (b *builder) places(ctx context.Context) (map[string][]*place, error) {
 		}
 		p := known[at(id, host, name, port)]
 		r.at = store.T(checked)
-		if _, ok := b.during(b.byID[id], r.at); p == nil || !ok {
-			return nil // The certificate is not meant for it any more, or was in another report.
+		if _, ok := b.during(b.byID[id], r.at); p == nil || !ok || b.byID[id].leftTeam() {
+			return nil // Former team members use the collected checks above.
 		}
 		if problem != "" {
 			r.leaf = ""
@@ -510,11 +521,15 @@ func (p *place) arrival(leaf string) int {
 func (b *builder) watched(ctx context.Context, of func(*Service) *place) error {
 	seen := map[string][]reading{}
 	err := b.rows(ctx, func(rows *sql.Rows) error {
-		var id, expires string
+		var id, expires, job string
 		var checked int64
 		var r reading
-		if err := rows.Scan(&id, &checked, &r.leaf, &expires); err != nil {
+		if err := rows.Scan(&id, &checked, &r.leaf, &expires, &job); err != nil {
 			return err
+		}
+		r.at = store.T(checked)
+		if !b.monitors[id].cert.proves(b.proof.jobs[job], r.at) {
+			return nil
 		}
 		if expires != "" {
 			var err error
@@ -522,12 +537,11 @@ func (b *builder) watched(ctx context.Context, of func(*Service) *place) error {
 				return err
 			}
 		}
-		r.at = store.T(checked)
 		if _, ok := b.during(b.monitors[id].cert, r.at); ok {
 			seen[id] = append(seen[id], r)
 		}
 		return nil
-	}, `SELECT o.endpoint_id,o.checked_ms,CASE WHEN o.status='observed' THEN o.fingerprint ELSE '' END,COALESCE(json_extract(o.facts,'$.notAfter'),'') FROM monitored_endpoints e
+	}, `SELECT o.endpoint_id,o.checked_ms,CASE WHEN o.status='observed' THEN o.fingerprint ELSE '' END,COALESCE(json_extract(o.facts,'$.notAfter'),''),o.job_id FROM monitored_endpoints e
 		JOIN monitor_observations o ON o.endpoint_id=e.id AND o.revision=e.revision
 		WHERE e.id IN (SELECT value FROM json_each(?)) AND `+store.MonitorStatus+`<>? AND o.checked_ms<=? ORDER BY o.endpoint_id,o.observation_id`,
 		store.JSONString(keys(b.monitors)), store.MonitorNotChecked, store.Ms(b.At))
@@ -535,6 +549,9 @@ func (b *builder) watched(ctx context.Context, of func(*Service) *place) error {
 		return err
 	}
 	for _, id := range keys(b.monitors) {
+		if b.monitors[id].cert.leftTeam() && len(seen[id]) == 0 {
+			continue
+		}
 		// Not every reading is kept. The alert is then the record that a check
 		// saw the expired certificate.
 		for _, i := range b.Incidents {
@@ -637,6 +654,9 @@ func (b *builder) interruptions(c *Certificate, key string, places []*place) (ou
 		for _, p := range places {
 			for _, d := range b.stretches(p, in) {
 				d.Name, d.Certificate, d.Key = b.called(c, p), c, key
+				if c.unnamedFormer() {
+					d.unnamed = b.T("former.service")
+				}
 				if c != nil {
 					d.Key += "/" + d.Name
 				}
@@ -811,7 +831,7 @@ func (b *builder) history(c *Certificate, places []*place) {
 			} else if len(uses) > 0 && (!u.delivered || !uses[len(uses)-1].delivered) {
 				before = slices.IndexFunc(list, func(x version) bool { return x.id == uses[len(uses)-1].v.id })
 			}
-			if before >= 0 {
+			if before >= 0 && b.sameStay(c, list[before], v.id, v.at) {
 				old, late = []time.Time{list[before].expires}, u.delivered && u.at.After(list[before].expires)
 			}
 		}
@@ -1036,6 +1056,12 @@ func (b *builder) lapse(c *Certificate, name string, at time.Time, after reading
 	if n < 0 {
 		return
 	}
+	if c.leftTeam() && !c.stays[n].has(at) {
+		// The expired version must still have been in force on arrival.
+		if n != 0 || !at.Before(spans[n].from) || !slices.ContainsFunc(b.versions[c.id], func(v version) bool { return v.id == b.proof.inherited[c.id] && v.expires.Equal(at) }) {
+			return
+		}
+	}
 	if to := spans[n].to; !to.IsZero() && to.Before(end) {
 		x.Left, x.End, x.Since, x.Issued = &to, nil, nil, nil
 	}
@@ -1057,6 +1083,9 @@ func (b *builder) marks() {
 	for _, i := range b.Incidents {
 		if i.about != nil && i.Closed != nil && (i.Kind == "leaked" || i.Kind == "revoked") {
 			m := Mark{Kind: i.Kind, Name: b.Title(i.about), At: i.Opened, Moved: i.Resolution == "moved"}
+			if i.about.unnamedFormer() {
+				m.Name = ""
+			}
 			if i.Before {
 				m.At = time.Time{}
 			}

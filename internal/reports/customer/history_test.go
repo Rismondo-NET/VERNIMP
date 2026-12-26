@@ -263,14 +263,20 @@ func (h past) write(f facts, order *rand.Rand) {
 		f.exec(`UPDATE certificates SET names=? WHERE id=?`, store.JSONString(h.certs[id]), id)
 	}
 	for _, v := range h.versions {
-		real[v.id] = f.issue(v.cert, v.at, v.expires)
+		// The simulated leaf covers every name used by this certificate's services.
+		real[v.id] = f.version(v.cert, "ord_", v.at, v.expires, h.certs[v.cert]...)
 	}
 	// The audit log is written in order of time.
-	var log []audit.Event
-	when := map[string]time.Time{}
+	type record struct {
+		at    time.Time
+		event audit.Event
+	}
+	var log []record
 	note := func(at time.Time, action, kind, id string, detail map[string]any) {
-		log = append(log, audit.Event{Actor: "test", Action: action, ObjectType: kind, ObjectID: id, Detail: detail})
-		when[action+id] = at
+		log = append(log, record{at, audit.Event{Actor: "test", Action: action, ObjectType: kind, ObjectID: id, Detail: detail}})
+	}
+	for _, v := range h.versions {
+		note(v.at, "version.issued", "certificate", v.cert, map[string]any{"version": real[v.id]})
 	}
 	spots := slices.Clone(h.spots)
 	order.Shuffle(len(spots), func(i, j int) { spots[i], spots[j] = spots[j], spots[i] })
@@ -287,6 +293,7 @@ func (h past) write(f facts, order *rand.Rand) {
 		for _, e := range s.events {
 			if !e.delivered {
 				f.look(id, pick(e.failed, "unreachable", real[e.leaf]), e.expires, e.at)
+				note(e.at, "job.succeeded", "job", fmt.Sprintf("job_%d", f.n), map[string]any{"kind": "monitor_probe"})
 			}
 		}
 	}
@@ -328,7 +335,9 @@ func (h past) write(f facts, order *rand.Rand) {
 		var sent []delivery
 		for _, p := range puts {
 			if !p.failed {
-				sent = append(sent, f.put(place, cert, real[p.version], p.at, names...))
+				d := f.put(place, cert, real[p.version], p.at, names...)
+				sent = append(sent, d)
+				note(p.at, "deployment.state", "deployment", d.id, map[string]any{"to": "succeeded", "stage": "bound"})
 				continue
 			}
 			d := delivery{id: "dep_" + place + "_" + p.version, version: real[p.version], consumer: "dev", certificate: cert, binding: place, at: p.at.Add(-5 * time.Minute), state: "failed", place: store.BindPlanned}
@@ -340,6 +349,7 @@ func (h past) write(f facts, order *rand.Rand) {
 				f.binding(place, "dev", cert, d.endpoints...)
 			}
 			f.deliver(d)
+			note(p.at, "deployment.state", "deployment", d.id, map[string]any{"to": "failed", "stage": "planned"})
 		}
 		for _, s := range at[b] {
 			for _, e := range s.events {
@@ -354,6 +364,7 @@ func (h past) write(f facts, order *rand.Rand) {
 				}
 				by.endpoints = endpoint(hosts[0], s.name)
 				f.saw(by, real[e.leaf], e.at)
+				note(e.at, "binding.probed", "binding", by.binding, f.probeDetail(by, real[e.leaf]))
 			}
 		}
 		if gone, ok := h.removed[b]; ok {
@@ -365,11 +376,10 @@ func (h past) write(f facts, order *rand.Rand) {
 		f.exec(`UPDATE certificates SET owner_team_id='team_b' WHERE id=?`, id)
 		note(at, "certificate.owner_team_changed", "certificate", id, map[string]any{"from": "team_a", "to": "team_b"})
 	}
-	moment := func(e audit.Event) time.Time { return when[e.Action+e.ObjectID] }
-	slices.SortFunc(log, func(x, y audit.Event) int { return moment(x).Compare(moment(y)) })
+	slices.SortStableFunc(log, func(x, y record) int { return x.at.Compare(y.at) })
 	for _, e := range log {
-		f.clk.Set(moment(e))
-		f.tx(func(tx *sql.Tx) error { return f.audit.AppendTx(f.t.Context(), tx, e) })
+		f.clk.Set(e.at)
+		f.tx(func(tx *sql.Tx) error { return f.audit.AppendTx(f.t.Context(), tx, e.event) })
 	}
 }
 

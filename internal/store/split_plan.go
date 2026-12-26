@@ -119,7 +119,7 @@ func splitTablePlan(name string, class tableClass) (SplitDisposition, bool) {
 			"certificate_caa_evidence", "csr_enrollments", "csr_request_results", "request_links",
 			"renewal_info", "issuance_settings", "ca_profiles", "private_acme_profiles",
 			"acme_orders", "acme_revocations", "leaked_keys", "ca_time_observations", "adcs_profiles", "adcs_profile_agents", "adcs_requests",
-			"manual_certificate_profiles", "manual_certificate_requests", "issuing_ca_crl_failures",
+			"adcs_revocation_lists", "adcs_revocation_evidence", "manual_certificate_profiles", "manual_certificate_requests", "issuing_ca_crl_failures",
 			"issuing_ca_crl_restore_margin", "issuing_ca_generations", "issuing_ca_policy_versions", "issuing_ca_profiles",
 			"issuing_ca_requests", "issuing_ca_revocations", "issuing_ca_root_drafts", "issuing_ca_versions",
 			"dns_profiles", "dns_records", "connection_profiles", "pending_connection_certificates", "secret_stores", "secret_store_credentials",

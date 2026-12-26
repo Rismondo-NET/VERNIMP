@@ -326,7 +326,7 @@ func (s *Service) actionScope(ctx context.Context, q ApprovalQuestion) (approval
 				sc.ForcePair = a.Manifest().Capabilities.ReceivesPrivateKey
 			}
 			if err == nil && sc.ForcePair {
-				err = checkKeyReaches(ctx, db, c.ID, cn.ConnectionProfileID)
+				err = checkKeyReaches(ctx, db, c.ID, cn.ConnectionProfileID, q.BindingKind)
 			}
 			if err == nil {
 				err = s.workerPairScope(ctx, &sc)

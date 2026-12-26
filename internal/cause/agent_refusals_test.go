@@ -28,6 +28,8 @@ func TestAgentFailureSentencesExplainWhatToCheck(t *testing.T) {
 		code, words string
 		evidence    map[string]any
 	}{
+		{"binding_exchange_unreadable", "nothing to release", nil},
+		{"binding_exchange_unreadable", "An unfinished change stays on hold. The agent checks it again automatically.", nil},
 		{AgentBindingSSLFlags, "Inspect sslFlags in IIS", nil},
 		{AgentBindingPreviousMismatch, "Read the computer again before retrying", nil},
 		{AgentHoldStateUnreadable, "could not read holds.json", nil},

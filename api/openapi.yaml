@@ -1154,9 +1154,19 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [profiles, estAvailable, serverAddressSet, intuneNames]
+                required: [profiles, estAvailable, serverAddressSet, intuneNames, attempts]
                 properties:
                   profiles: {type: array, items: {$ref: '#/components/schemas/SCEPProfile'}}
+                  attempts:
+                    description: Recent attempts that stopped before an enrollment decision on one of the listed profiles. Newest first.
+                    type: array
+                    maxItems: 50
+                    items: {$ref: '#/components/schemas/DeviceAttempt'}
+                  unmatchedAttempts:
+                    description: Only for platform administrator sessions, including administrators on a single installation. EST handshake failures and addresses without a matching profile. Newest first.
+                    type: array
+                    maxItems: 50
+                    items: {$ref: '#/components/schemas/DeviceAttempt'}
                   estAvailable: {type: boolean, description: 'Whether est_listen and the server address are set. Without them no EST profile can be created. It does not say that the listener is open or that devices reach it.'}
                   serverAddressSet: {type: boolean, description: Whether the server address (public_url) is set. Without it no profile can be created.}
                   intuneNames: {type: boolean, description: 'Whether a new profile can leave names to Intune (names.intune). This release always answers false.'}
@@ -1443,18 +1453,22 @@ paths:
     parameters:
     - $ref: '#/components/parameters/SCEPProfileID'
     get:
-      summary: List SCEP requests with their outcome and cause
+      summary: List SCEP or EST enrollments and early attempts on this profile
       operationId: listSCEPRequests
       responses:
         '200':
-          description: Waiting requests first, then the newest, up to 500.
+          description: Waiting requests first, then the newest, up to 500. Attempts that stopped earlier are separate, newest first.
           content:
             application/json:
               schema:
                 type: object
-                required: [requests]
+                required: [requests, attempts]
                 properties:
                   requests: {type: array, items: {$ref: '#/components/schemas/SCEPRequest'}}
+                  attempts:
+                    type: array
+                    maxItems: 50
+                    items: {$ref: '#/components/schemas/DeviceAttempt'}
         default: {$ref: '#/components/responses/Error'}
   /api/v1/scep-profiles/{id}/requests/{request}/approve:
     parameters:
@@ -5663,6 +5677,102 @@ paths:
           $ref: '#/components/responses/Error'
         '409':
           $ref: '#/components/responses/Error'
+  /api/v1/ca-profiles/{id}/adcs/revocation-list:
+    get:
+      summary: Review the Windows CA's list addresses and last observation
+      description: |-
+        Administrator session only. Reads saved data without contacting the CA.
+        Returns the newest issuer source and any other sources by CA key.
+        Counts span all sources. Pages contain up to 20 saved versions with
+        proven entries first, then newest first. The first permanent proof
+        survives list expiry, a CA key change and disabling the schedule.
+        Holds and absences require current signed evidence. A failed read
+        does not discard it. An expired delta falls back to the signed full list.
+        An LDAP-only or unreviewed delta leaves the full list on its normal
+        schedule, without a read failure. A removal in the full list alone
+        leaves that serial unknown unless permanent proof is already saved.
+        A serial missing from a list is not proof of certificate validity.
+      operationId: getADCSRevocationList
+      x-role: admin
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string}
+      - name: offset
+        in: query
+        schema: {type: integer, minimum: 0, default: 0}
+      responses:
+        '200':
+          description: Current review and last successful read, if available
+          content:
+            application/json:
+              schema:
+                type: object
+                allOf:
+                - $ref: '#/components/schemas/ADCSListSource'
+                required: [total, listed, unknown]
+                properties:
+                  otherSources: {type: array, items: {$ref: '#/components/schemas/ADCSListSource'}}
+                  total: {type: integer, description: Saved versions issued through this profile}
+                  listed: {type: integer, description: Permanent revocations and current holds}
+                  unknown: {type: integer, description: Saved versions without a current result or permanent proof}
+                  more: {type: boolean, description: Request the next page by advancing offset by 20}
+                  certificates:
+                    type: array
+                    items:
+                      type: object
+                      required: [name, serial, state]
+                      properties:
+                        name: {type: string}
+                        serial: {type: string, description: Hexadecimal serial}
+                        state: {type: string, enum: [proven, not_listed, unknown]}
+                        since: {type: string, format: date-time, description: Signed revocation date or publication date for not_listed}
+                        held: {type: boolean, description: The entry is a certificate hold}
+                        key: {type: string, description: Matched issuer key identifier}
+                        listNumber: {type: string, description: Publication that proved the entry}
+                        future: {type: boolean, description: Revocation date more than ten minutes ahead of the server}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      summary: Manage a Windows CA list schedule or request an immediate read
+      description: |-
+        Administrator session only. To enable, supply the review value returned
+        by GET after inspecting the exact HTTP addresses and issuer. If these
+        change, review them again. The verified base may propose a delta
+        address which requires a separate review before its first read.
+        Use enabled=true and review with either readNow or acceptLower for
+        an existing schedule. Accepting a lower number is audited and applies
+        only to the exact signed publication on the next read. Disabling stops
+        reads and clears temporary evidence. No action revokes a certificate.
+      operationId: setADCSRevocationList
+      x-role: admin
+      x-setup-setting: true
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string}
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [enabled]
+              properties:
+                enabled: {type: boolean}
+                review: {type: string}
+                key: {type: string, description: Issuer identifier required when disabling one of several schedules}
+                readNow: {type: boolean, description: Make the current ticket due now}
+                acceptLower: {type: string, description: Use lower.review only after confirming the restored publication}
+      responses:
+        '204':
+          description: Setting saved
+        '409':
+          description: Review missing or out of date, or restore in progress
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/ca-profiles/{id}/registration-certificates:
     get:
       summary: List certificates that can answer SCEP devices for an AD CS CA
@@ -6564,6 +6674,47 @@ paths:
                 format: binary
         default:
           $ref: '#/components/responses/Error'
+  /api/v1/issuing-cas/{id}/test-addresses:
+    post:
+      operationId: post_issuing_cas_id_test_addresses
+      summary: Test the CA certificate and revocation list addresses from this server
+      description: |
+        Makes an anonymous plain HTTP GET of each saved URL, with no redirects, the CA environment's device and tenant network rules, five seconds per request and an 8 MiB limit per file. Requests identity encoding. A Content-Encoding header prevents a match.
+        For a published generation, compares each answer with the current DER file. During activation review send the reviewed draft fingerprint. A subordinate certificate must match the SHA-256 and the stored request's public key. The first list exists only after activation.
+        Results describe this server's network at testedAt. A blocked request was never sent. Restricted tenants see only current or unconfirmed. This check is optional and has no effect on activation, issuance or alerts.
+        Up to three tests run at once per server, two per tenant in a split installation and one per CA. Busy requests are not queued.
+      x-role: admin
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [generation]
+              properties:
+                generation: {type: integer, minimum: 1}
+                draftFingerprint: {type: string, description: Hexadecimal SHA-256 from the activation review in either case. Omit for a published generation.}
+      responses:
+        '200':
+          description: The two observations, including any network refusals
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [generation, testedAt, issuer, crl]
+                properties:
+                  generation: {type: integer}
+                  testedAt: {type: string, format: date-time}
+                  crlNumber: {type: integer, format: int64, description: Local list number at comparison time. Absent for drafts.}
+                  issuer: {$ref: '#/components/schemas/IssuingCAAddressResult'}
+                  crl: {$ref: '#/components/schemas/IssuingCAAddressResult'}
+        '429': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/issuing-cas/{id}/signed-certificate:
     put:
       summary: Validate and activate a signed subordinate CA certificate
@@ -8634,7 +8785,7 @@ paths:
         '500':
           $ref: '#/components/responses/Error'
     post:
-      summary: Create a certificate entry
+      summary: Add a certificate to the inventory
       description: >-
         Provide names for legacy DNS-only requests or sans for a typed identity. An empty commonName omits the CN.
         Omit templateId to use the CA defaults. Environment defaults to the highest environment of the selected CA
@@ -8696,6 +8847,10 @@ paths:
                   items:
                     type: string
                   description: The DNS profiles the certificate may use. Each name is answered by the one whose zone list has the longest suffix match, after a CNAME at its _acme-challenge name has been followed. Omit or send an empty array when acmePreauthorizedOnly is true.
+                registrationOnly:
+                  type: boolean
+                  default: false
+                  description: Permanently reserve this standalone certificate for SCEP registration, even before a profile uses it. Administrator only. Requires AD CS, the same environment and an RSA key made by VERNIMP. No private key export, system or console use.
                 acmePreauthorizedOnly:
                   type: boolean
                   default: false
@@ -8707,11 +8862,11 @@ paths:
                 keyPolicy:
                   type: string
                   default: rsa-3072
-                  description: Leaf key for managed issuance. Only ACME supports rsa-2048, rsa-4096 and ecdsa-p384. rsa-2048 is for a place that takes no other key than the one it has. A named template must allow the selected key, including the default when omitted.
+                  description: Leaf key for managed issuance. Only ACME supports rsa-2048, for a place that must keep its key type. The selected key must fit the Windows or named certificate template, including the default when omitted.
                   enum:
                   - rsa-3072
-                  - ecdsa-p256
                   - rsa-4096
+                  - ecdsa-p256
                   - ecdsa-p384
                   - rsa-2048
                 keyConnectionId:
@@ -8719,7 +8874,8 @@ paths:
                   description: >-
                     Connection of the computer that makes every private key of this certificate. The key never leaves it, so the
                     certificate cannot be downloaded with its key or used on another system. Refused with 409 if the agent there cannot
-                    do it. Omit it to let VERNIMP make the keys. It cannot be changed later.
+                    do it. Windows requires agent scripts 1.1.53 or later with local keys enabled by the agent's poll. Only services that
+                    can use a separate CNG key on one computer can be paired. Omit it to let VERNIMP make the keys. It cannot be changed later.
                 renewBeforeDays:
                   type: integer
                   minimum: 0
@@ -8890,8 +9046,8 @@ paths:
           $ref: '#/components/responses/Error'
   /api/v1/certificates/{id}/force-renew:
     post:
-      summary: Order a new certificate although a valid one exists
-      description: Reissue a certificate. An explicit after_reissue choice uses the named single-use reissue_deliver approval for the new version and the confirmed bindings. A later choice leaves delivery for an operator. Requests without a delivery choice retain the normal automatic-delivery policy. An open order, delivery or roll back of this certificate returns 409 with the reason that actions.forceRenew of the certificate carries.
+      summary: Renew now
+      description: Order a new version even if the current one is valid. An explicit after_reissue choice uses the named single-use reissue_deliver approval for the new version and the confirmed places. A later choice leaves delivery for an operator. Requests without a delivery choice retain the normal automatic-delivery policy. An open order, delivery or roll back of this certificate returns 409 with the reason that actions.forceRenew of the certificate carries.
       operationId: post_certificates_id_force_renew
       x-role: admin
       parameters:
@@ -9316,7 +9472,7 @@ paths:
         default: {$ref: '#/components/responses/Error'}
   /api/v1/certificates/{id}/renewal-timing:
     put:
-      summary: Change when a certificate renews
+      summary: Edit automatic renewal or CSR preparation timing
       description: >-
         Sets the days before expiry at which an existing certificate renews, for a global administrator or a manager of its
         owner team. Zero returns it to automatic timing. For a manually signed certificate the days say when its next CSR is
@@ -11750,7 +11906,7 @@ paths:
   /api/v1/jobs/{id}/retry:
     post:
       summary: Resume a failed job
-      description: An ACME retry after finalization resumes the original order. A closed order or an attempt that conflicts with another active or uncollected order returns 409. Review issueRecovery before requesting a retry. A delivery awaiting binding review also returns 409. Use the deployment retry endpoint with reviewedBindings.
+      description: An ACME retry after finalization resumes the original order. For AD CS, retry offers the saved CSR again only after a pre-submission refusal by the Windows agent. A pending or unknown outcome requires read-back. After an AD CS device order closes, the SCEP or EST device must send a new request. The certificate action retryOrder describes permission. Check issueRecovery on the individual job. A closed order or an attempt that conflicts with another active or uncollected order returns 409. Review issueRecovery before requesting a retry. A delivery awaiting binding review also returns 409. Use the deployment retry endpoint with reviewedBindings.
       operationId: post_jobs_id_retry
       x-role: operator
       parameters:
@@ -12470,6 +12626,34 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/v1/alerts/{id}/resume-enrollment:
+    post:
+      operationId: resumeDeviceEnrollment
+      summary: Resume enrollment for a device after correcting its CA or template
+      description: >-
+        A tenant administrator with a console session closes one open Device certificate withheld
+        alert. Supply its current clearToken from GET /api/v1/alerts. The next request for these
+        names on this profile is checked as a new request, even with an identical CSR.
+        This action issues no certificate, grants no authorization and revokes nothing.
+        A key revoked for compromise remains blocked. The device needs a new key.
+      x-role: admin
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      - {name: id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [clearToken]
+              properties:
+                clearToken: {type: string, pattern: '^[0-9a-f]{64}$'}
+      responses:
+        '204': {description: Enrollment resumed and alert closed.}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/alerts/clear:
     post:
       summary: Clear alerts for the signed-in user only
@@ -13566,6 +13750,16 @@ paths:
                 - type: object
                   required: [observations]
                   properties:
+                    waitingKeys:
+                      type: array
+                      description: Current Windows requests accepted in the last 90 days without a confirmed installation. Limited to visible certificates. The computer can have other unreported keys.
+                      items:
+                        type: object
+                        required: [id, name, since]
+                        properties:
+                          id: {type: string, description: Certificate ID}
+                          name: {type: string, description: Certificate name}
+                          since: {type: string, format: date-time, description: When VERNIMP accepted the request}
                     certificateMatches:
                       type: object
                       description: When requested, maps matching fingerprints in this inspection to certificate IDs. An empty map means no active record matched. An older version can match.
@@ -13640,8 +13834,8 @@ paths:
         default: {$ref: '#/components/responses/Error'}
   /api/v1/hosts/{id}/mode:
     post:
-      summary: Set the server's host mode
-      description: Operators can set inspect and invalidate open write leases. Only administrators can enable deliver; a production host or any production consumer on it requires a single-use enable_worker_delivery approval naming this worker_host.
+      summary: Switch an agent to Inspect only or allow delivery
+      description: Operators can set inspect to switch to Inspect only and invalidate open write leases. Only administrators can set deliver to allow delivery. If the computer or any system on it is in production, a single-use enable_worker_delivery approval must name this worker_host.
       x-role: operator
       parameters: [{$ref: '#/components/parameters/WorkerHostID'}, {$ref: '#/components/parameters/CSRF'}]
       requestBody:
@@ -13656,7 +13850,7 @@ paths:
                 mode: {type: string, enum: [inspect, deliver]}
       responses:
         '200':
-          description: Host with its current mode
+          description: Computer with its current agent mode
           content:
             application/json:
               schema: {$ref: '#/components/schemas/WorkerHost'}
@@ -13830,8 +14024,8 @@ paths:
         default: {$ref: '#/components/responses/Error'}
   /api/v1/hosts/{id}/agent-update-policy:
     post:
-      summary: Set the host's software update policy
-      description: Every environment supports Automatic, Manual, or Off. Production hosts can inherit the server default. Manual cancels automatic offers waiting to download. Off cancels all offers waiting to download and blocks approval previews and creation.
+      summary: Choose how the agent is updated
+      description: Every environment supports Automatic, Manual, or Off. Production computers can inherit the server default. Manual cancels automatic offers waiting to download. Off cancels all offers waiting to download and blocks approval previews and creation.
       x-role: admin
       parameters: [{$ref: '#/components/parameters/WorkerHostID'}, {$ref: '#/components/parameters/CSRF'}]
       requestBody:
@@ -13849,8 +14043,8 @@ paths:
         default: {$ref: '#/components/responses/Error'}
   /api/v1/hosts/{id}/agent-update:
     post:
-      summary: Queue a manual agent update to the named installed release for this host's platform
-      description: Requires an active, update-capable host with updates enabled. In every environment a single-use approval names the host and the exact installed agent version and SHA-256. A changed release is refused and recorded in the host update history and audit.
+      summary: Update the agent to the version in the installed release for this computer
+      description: The computer needs an active agent that supports updates and has them enabled. In every environment a single-use approval names the computer and the exact agent version and SHA-256 in the installed release. A changed release is refused and recorded in the computer’s update history and audit.
       x-role: admin
       parameters: [{$ref: '#/components/parameters/WorkerHostID'}, {$ref: '#/components/parameters/CSRF'}]
       requestBody:
@@ -16618,10 +16812,10 @@ components:
         ipRanges: {type: array, items: {type: string}}
         emailDomains: {type: array, items: {type: string}}
         upnSuffixes: {type: array, items: {type: string}}
-        uriPrefixes: {type: array, items: {type: string}, description: 'The start of allowed URIs, up to a whole host name or path segment. Without user, query, fragment or dot segments. Only a scheme such as IntuneDeviceId:// allows every URI of it.'}
+        uriPrefixes: {type: array, items: {type: string}, description: 'The start of allowed URIs, up to a whole host name or path segment. Without user, query, fragment or dot segments. A Windows SID prefix ending in a hyphen is rejected. Only a scheme such as IntuneDeviceId:// allows every URI of it.'}
         subject:
           type: object
-          description: Allowed values of O, OU, C, ST, L, SERIALNUMBER, EMAILADDRESS, UID, DC, UNSTRUCTUREDNAME and UNSTRUCTUREDADDRESS. An asterisk stands for any text. A VERNIMP CA puts the fields into the certificate as the device sent them.
+          description: Allowed values of O, OU, C, ST, L, SERIALNUMBER, EMAILADDRESS, UID, DC, UNSTRUCTUREDNAME and UNSTRUCTUREDADDRESS. An asterisk stands for any text. A VERNIMP CA puts the fields into the certificate as the device sent them. An AD CS template may omit or reorder these fields. Extra fields and extra copies are refused.
           additionalProperties: {type: array, items: {type: string}}
         intune:
           type: array
@@ -16653,8 +16847,8 @@ components:
         names: {$ref: '#/components/schemas/SCEPNames'}
         dnsProfileIds: {type: array, maxItems: 10, items: {type: string}, description: DNS profiles that prove the names to an ACME CA. Required for an ACME CA and refused for a VERNIMP CA. Every allowed name must lie in one of their zones.}
         keyTypes: {type: array, items: {type: string, enum: [rsa-2048, rsa-3072, rsa-4096, ecdsa-p256, ecdsa-p384]}, description: SCEP can only encrypt a reply to an RSA key. The elliptic curves need EST.}
-        keyUsages: {type: array, items: {type: string, enum: [digital_signature, key_encipherment]}, description: 'Empty selects what the CA issues. Stays empty for an ACME CA. With an AD CS CA, digital_signature is always allowed and key_encipherment only if it is listed.'}
-        extendedKeyUsages: {type: array, items: {type: string, enum: [server_auth, client_auth]}, description: Empty selects what the CA issues. An ACME CA accepts only server_auth. An AD CS CA needs at least one. The device gets no certificate with another usage.}
+        keyUsages: {type: array, items: {type: string, enum: [digital_signature, key_encipherment]}, description: 'Empty selects what the CA issues. Stays empty for an ACME CA. If the signed ACME certificate has a key usage extension, it must specify at least one of digital signature, key encipherment and key agreement and no other use. With an AD CS CA, digital_signature is always allowed and key_encipherment only if it is listed.'}
+        extendedKeyUsages: {type: array, items: {type: string, enum: [server_auth, client_auth]}, description: 'Empty selects what the CA issues. An ACME profile accepts only server_auth. The signed certificate must explicitly include server authentication and can also include client authentication. The same limit applies to Microsoft application policies when present. AD CS requires at least one configured use and permits only the listed uses.'}
         validityDays: {type: integer, minimum: 0, maximum: 1825, description: 0 selects the validity of the CA. Always 0 for an ACME or AD CS CA.}
         allowRenewal: {type: boolean, description: Let a device renew with its existing certificate instead of a challenge.}
         renewalDays: {type: integer, minimum: 0, maximum: 1825, description: 'Days before expiry from which a renewal is accepted. 0 selects a fifth of the validity, or 30 days for an ACME CA, where 90 is the maximum, and for an AD CS CA.'}
@@ -16718,7 +16912,7 @@ components:
               sha256: {type: string}
               expiresAt: {type: string, format: date-time}
               replacing: {type: boolean, description: The previous certificate stays in use until Entra ID accepts this one.}
-          status: {type: string, enum: [active, disabled, grant_needed, challenge_needed, connect_needed, credential_needed, listener_needed, agent_update_needed, registration_needed, stopped, unavailable], description: 'connect_needed means that the profile has no Entra app registration yet. Devices get no certificate and Intune is not asked until the two IDs are saved. stopped means that AD CS issued a certificate that the profile does not allow, which stopped explains. registration_needed means that the registration certificate cannot be used, which registrationCertificate explains. Devices get no answer until it is renewed or replaced. listener_needed means that est_listen is no longer set. agent_update_needed means that no Windows agent of the AD CS CA that may take the requests is new enough for devices. Requests wait until one is updated.'}
+          status: {type: string, enum: [active, disabled, grant_needed, challenge_needed, connect_needed, credential_needed, listener_needed, agent_update_needed, registration_needed, stopped, unavailable], description: 'connect_needed means that the profile has no Entra app registration yet. Devices get no certificate and Intune is not asked until the two IDs are saved. stopped means that AD CS issued a certificate that the profile does not allow, which stopped explains. registration_needed means that the registration certificate cannot be used, which registrationCertificate explains. Devices get no answer until it is renewed or replaced. listener_needed means that est_listen is no longer set. agent_update_needed means no eligible Windows agent meets the profile requirement (1.1.51 for Intune or 1.1.42 otherwise). Only a top-level validity period attribute requires 1.1.51. Requests without one can proceed with 1.1.42 or later.'}
           stopped:
             type: object
             description: Present when a single profile is read that sends nothing to the AD CS CA any more.
@@ -16757,6 +16951,39 @@ components:
         createdAt: {type: string, format: date-time}
         expiresAt: {type: string, format: date-time}
         usedAt: {type: string, format: date-time}
+    DeviceAttempt:
+      type: object
+      description: >-
+        One row per protocol, profile if known and cause. Up to eight rows per profile.
+        Counts and times cover only the sources still listed. A certificate reply or
+        accepted renewal clears that source for the profile and protocol. For EST it also
+        clears the source’s handshake failures. Completing TLS alone leaves them in place.
+        Restarting clears the list. A source may be shared and does not prove device identity.
+      required: [sources, protocol, cause, count, firstAt, lastAt, message, nextStep]
+      properties:
+        sources:
+          type: array
+          minItems: 1
+          maxItems: 32
+          items:
+            type: object
+            required: [source, count, firstAt, lastAt]
+            properties:
+              source: {type: string, description: IPv4 address or IPv6 /64 network of the peer.}
+              count: {type: integer, minimum: 1}
+              firstAt: {type: string, format: date-time}
+              lastAt: {type: string, format: date-time}
+        moreSources: {type: boolean, description: This row reached its source limit and dropped older sources. The flag resets when a listed source clears., default: false}
+        protocol: {type: string, enum: [scep, est]}
+        profileId: {type: string, description: Present only on an attempt assigned to a profile.}
+        cause:
+          type: string
+          enum: [client_key, server_certificate, tls_version, tls_cipher, plain_http, tls_closed, tls_other, address, unavailable, method, password, content_type, operation, encoding, size, body, scep_message, limit, paused, ca, internal]
+        count: {type: integer, minimum: 1}
+        firstAt: {type: string, format: date-time}
+        lastAt: {type: string, format: date-time}
+        message: {type: string, description: What the server could establish.}
+        nextStep: {type: string, description: What the administrator can check.}
     SCEPRequest:
       type: object
       required: [id, transactionId, renewal, names, identity, subject, keyType, keySha256, state, revoked, createdAt, updatedAt]
@@ -16770,7 +16997,25 @@ components:
         keyType: {type: string}
         keySha256: {type: string, description: SHA-256 of the public key.}
         state: {type: string, enum: [pending, issuing, issued, deleted, denied, refused], description: 'pending waits for a decision. issuing waits for the order at an ACME or AD CS CA. deleted was issued, has expired and its record was deleted by certificate retention.'}
-        cause: {type: string}
+        cause:
+          type: string
+          description: >-
+            acme_order means the order failed. acme_certificate:<reason> means the CA issued a
+            certificate that VERNIMP withheld. Reasons include request, key, ca, names, account,
+            identifier, applications, attestation, key_usage, extended_usage and profile.
+            A wrong key, a CA flag or an extra email address, IP address or URI also ends the request.
+            An administrator can request ACME revocation of a CA certificate only when it was
+            withheld for the CA flag and its public key matches the approved device key.
+            For an additional DNS name, the message identifies the first added name.
+            An ACME CA can supply organization, organization identifier, address, serial number, business category and
+            incorporation jurisdiction fields. The common name, if present, must be an approved DNS name.
+            The refused request retains certificateId for administrator review and omits versionId.
+            The profile remains active for other devices. While this alert is open, VERNIMP refuses
+            orders for the same DNS names on this profile regardless of key or challenge.
+            Devices can still collect previously accepted certificates. Hiding
+            the alert or revoking the version does not resume enrollment. An administrator closes
+            the hold with POST /api/v1/alerts/{id}/resume-enrollment. Normal authorization applies.
+            A spent one-time challenge cannot authorize a replacement for a withheld certificate.
         message: {type: string, description: The cause in words.}
         certificateId: {type: string}
         versionId: {type: string}
@@ -16781,7 +17026,7 @@ components:
         caMessage: {type: string, description: The reason the AD CS CA gave for a denial.}
         decidedBy: {type: string}
         namesConfirmedByIntune: {type: boolean, description: 'Intune confirmed the names of this accepted request under a profile with managed names. It does not say which variable of Intune a name comes from. Omitted otherwise.'}
-        report: {type: string, enum: [pending, sent, failed], description: Whether the outcome was reported to Intune. The device receives the certificate only after the report unless the profile was switched away from Intune.}
+        report: {type: string, enum: [pending, sent, failed], description: Only requests confirmed by Intune are reported. A manual approval after connecting the profile has no report. A pending report is retried for up to 7 days from createdAt. For confirmed requests the device receives the certificate only after the report unless the profile was switched away from Intune.}
         createdAt: {type: string, format: date-time}
         updatedAt: {type: string, format: date-time}
     EnrollmentProfileInput:
@@ -17256,7 +17501,7 @@ components:
           items: {type: string}
         caProfileId: {type: string}
         environment: {type: string, enum: [lab, staging, production], default: staging}
-        keyPolicy: {type: string, enum: [rsa-3072, ecdsa-p256], default: rsa-3072}
+        keyPolicy: {type: string, enum: [rsa-3072, rsa-4096, ecdsa-p256, ecdsa-p384], default: rsa-3072}
         dnsProfileIds:
           type: array
           description: For ACME, supply 1 to 16 profiles covering every chosen name. Omit or send an empty array for VERNIMP CA or Microsoft AD CS. Discovery does not opt into preauthorized-only ACME.
@@ -17989,6 +18234,22 @@ components:
         releaseNotesTruncated:
           type: boolean
           description: Administrators only. True when the server shortened the release notes and appended the marker. Omitted otherwise.
+        earlierReleases:
+          type: array
+          maxItems: 31
+          description: Administrators only. Earlier eligible entries in the last successful listing, newest version first, strictly between installed and offered. The offer and these entries share a limit of 32 versions and 64 KiB of note text including markers. Display only. The server verifies only the offered archive metadata. Omitted if empty or the candidate differs.
+          items:
+            type: object
+            additionalProperties: false
+            required: [version]
+            properties:
+              version: {type: string}
+              publishedAt: {type: string, format: date-time, description: Omitted when unknown.}
+              notes: {type: string, description: Untrusted release text. Escape for display. Omitted when empty.}
+              truncated: {type: boolean, description: True only when shortened after 16 KiB with a marker.}
+        releaseNotesIncomplete:
+          type: boolean
+          description: Administrators only. True if a limit or missing usable signature asset under publisher pins excluded earlier entries, or the saved offer may lack history for the installed version. Per-entry truncation is flagged separately.
         releasePublishedAt:
           type: string
           format: date-time
@@ -18845,8 +19106,16 @@ components:
         revision: {type: integer, minimum: 0, description: Revision last read. Required when replacing a report.}
         customer: {type: string, minLength: 1, maxLength: 120, description: Required unless own is true.}
         scope: {type: string, enum: [all, team, names], description: All covers every certificate of the installation or tenant.}
-        teamId: {type: string, description: Existing owner team ID. Required for scope team.}
-        domains: {type: array, maxItems: 50, items: {type: string}, description: Required for scope names. A certificate is included when each of its DNS names equals a domain or lies below one.}
+        teamId:
+          type: string
+          description: |
+            Existing owner team ID. Required for scope team. Certificates outside the team at the data cut-off
+            use the DNS names from the last version recorded before their most recent departure.
+            The audit sequence and version numbers establish this order even after a clock correction.
+            If the order or names cannot be established, the report uses a localized label for a former certificate.
+            The certificate's current owner determines membership. For a former certificate, issues, deliveries,
+            checks and alert changes require audit evidence for the same stay in the team.
+        domains: {type: array, maxItems: 50, items: {type: string}, description: Required for scope names. A certificate is included when each of its current DNS names equals a domain or lies below one.}
         language: {type: string, enum: [en, de]}
         timeZone: {type: string, description: UTC or an IANA time zone such as Europe/Vienna.}
         showTargets: {type: boolean, default: false, description: Name the systems a certificate was delivered to in the CSV file. A report for a team names only systems of that team.}
@@ -20342,6 +20611,16 @@ components:
         serverTime:
           type: string
           format: date-time
+        leafKeys:
+          type: array
+          description: Key types in display order for new certificates and signing requests. Apply the saved template and any place keyRefusals. A CA keyHint is advisory.
+          items:
+            type: object
+            additionalProperties: false
+            required: [value, label]
+            properties:
+              value: {type: string, enum: [rsa-3072, rsa-4096, ecdsa-p256, ecdsa-p384]}
+              label: {type: string}
         confirmationRules:
           type: object
           additionalProperties:
@@ -20418,6 +20697,43 @@ components:
         notes:
           type: string
       required: [id, name, directoryUrl, eab, environment, docsUrl, eabHelp, notes]
+    ADCSRootIdentity:
+      type: object
+      required: [name, fingerprint]
+      properties:
+        name: {type: string, description: Root common name for display with any fingerprint-like suffix removed.}
+        fingerprint: {type: string, description: SHA-256 of the root certificate.}
+    ADCSListSource:
+      type: object
+      required: [enabled]
+      properties:
+        key: {type: string, description: SHA-256 identifier of issuer subject and public key}
+        enabled: {type: boolean}
+        review: {type: string, description: Approval digest for the displayed source}
+        needsReview: {type: boolean, description: New addresses require approval before use}
+        signer: {type: string, description: SHA-256 fingerprint of the direct issuer certificate}
+        base: {type: string, format: uri}
+        delta: {type: string, format: uri}
+        unread: {type: array, items: {type: string}}
+        problem: {type: string}
+        number: {type: string, description: Decimal number of the effective publication}
+        baseNumber: {type: string}
+        deltaMissing: {type: boolean, description: An advertised delta is unavailable or not read yet. Check failedSince for read failures.}
+        read: {type: string, format: date-time}
+        published: {type: string, format: date-time}
+        nextUpdate: {type: string, format: date-time, description: Earliest list or signer expiry}
+        nextRead: {type: string, format: date-time}
+        unknownSince: {type: string, format: date-time, description: No current signed full list since this time}
+        failedSince: {type: string, format: date-time, description: First unsuccessful read in this episode}
+        lower:
+          type: object
+          required: [kind, previous, number, digest, review]
+          properties:
+            kind: {type: string, enum: [base, delta]}
+            previous: {type: string}
+            number: {type: string}
+            digest: {type: string, description: SHA-256 of signed list content}
+            review: {type: string, description: Approval for this publication and ticket only}
     ADCSProfileSettings:
       type: object
       properties:
@@ -20512,7 +20828,7 @@ components:
                         validityDays: {type: integer, minimum: 0}
                         renewalDays: {type: integer, minimum: 0, maximum: 3650}
                         minKeySize: {type: integer, minimum: 0}
-                        keyPolicies: {type: array, items: {type: string, enum: [rsa-3072, ecdsa-p256]}}
+                        keyPolicies: {type: array, description: Key types suggested by this directory report. The CA checks the request., items: {type: string, enum: [rsa-3072, rsa-4096, ecdsa-p256, ecdsa-p384]}}
                         enroll: {type: string, enum: ['yes', 'no', unknown], description: Whether the template lets the computer account of the agent enroll.}
                         devices:
                           type: object
@@ -20520,7 +20836,7 @@ components:
                           description: The same template judged for SCEP and EST devices.
                           required: [problems, warnings, extendedKeyUsages, keyUsages]
                           properties:
-                            problems: {type: array, items: {type: string}, description: Why the template does not fit for devices.}
+                            problems: {type: array, items: {type: string}, description: 'Why the template does not fit for devices. Includes required key attestation and Preferred when the CA can add an attestation policy. Preferred then also appears in the server template warnings.'}
                             warnings: {type: array, items: {type: string}}
                             extendedKeyUsages: {type: array, items: {type: string, enum: [client_auth, server_auth]}, description: The uses the template gives.}
                             keyUsages: {type: array, items: {type: string, enum: [digital_signature, key_encipherment]}, description: The key usages a profile has to allow.}
@@ -20551,6 +20867,7 @@ components:
       type: object
       additionalProperties: false
       properties:
+        startedAt: {type: string, format: date-time, description: When VERNIMP recorded the request before submission. Does not imply receipt by the CA.}
         state: {type: string, enum: [not_sent, submitting, pending, unknown, parked, issued, denied, refused, failed], description: 'not_sent is the request of a SCEP or EST device whose job stopped before it was prepared for the CA.'}
         requestId:
           type: integer
@@ -20709,7 +21026,7 @@ components:
           minItems: 1
           maxItems: 100
           items: {type: string}
-        keyPolicy: {type: string, enum: [rsa-3072, ecdsa-p256]}
+        keyPolicy: {type: string, enum: [rsa-3072, rsa-4096, ecdsa-p256, ecdsa-p384]}
         subject:
           $ref: '#/components/schemas/ManualCertificateSubject'
         environment: {type: string, enum: [lab, staging, production], default: staging}
@@ -20939,10 +21256,21 @@ components:
         scope: {type: array, items: {type: string}, description: "Directory of an ACME CA, or zones and names of a DNS profile."}
         retiredAt: {type: string, format: date-time}
         validUntil: {type: string, format: date-time, description: Latest end of the certificates that a VERNIMP CA publishes. It publishes its revocation lists until then.}
+    KeyRefusals:
+      type: object
+      description: Known restrictions by key type for a pairing or change of key type. Each value explains why that key cannot be used. Where a replacement must keep the same type and size, a binding reports the restriction only when the selected key is known. An absent entry does not guarantee device support.
+      additionalProperties: {type: string}
     CAProfile:
       type: object
       additionalProperties: false
       properties:
+        keyHint:
+          type: object
+          description: Advice from the latest matching Windows directory report. An empty list means no known match. This never restricts orders or renewals.
+          required: [readAt, keyPolicies]
+          properties:
+            readAt: {type: string, format: date-time}
+            keyPolicies: {type: array, items: {type: string, enum: [rsa-3072, rsa-4096, ecdsa-p256, ecdsa-p384]}}
         draft: {type: string, enum: [ca, renewal], description: "What was never active and can be discarded: the whole CA or its prepared renewal."}
         hasHistory: {type: boolean, description: "Certificates, orders, templates or an ACME account refer to the profile. It can be retired but not deleted."}
         acmeEdit:
@@ -20965,6 +21293,15 @@ components:
           - $ref: '#/components/schemas/ADCSProfileSettings'
           - type: object
             properties:
+              rootCheck:
+                type: object
+                description: Administrators only. A warning when recent complete reports from eligible agents verify a different root and no path reaches a selected root. Absent for missing, stale or uncertain evidence. Never changes trust, saving, ordering or renewal.
+                required: [agent, readAt, selected, found]
+                properties:
+                  agent: {type: string, description: Display name of the agent with the newest report.}
+                  readAt: {type: string, format: date-time, description: When that directory read started.}
+                  selected: {type: array, items: {$ref: '#/components/schemas/ADCSRootIdentity'}}
+                  found: {type: array, items: {$ref: '#/components/schemas/ADCSRootIdentity'}}
               agents:
                 type: array
                 description: Whether each agent can take a new certificate request now.
@@ -21030,6 +21367,14 @@ components:
       - eabConfigured
       - eabRejected
       - accountRegistered
+    IssuingCAAddressResult:
+      type: object
+      additionalProperties: false
+      required: [url, state, message]
+      properties:
+        url: {type: string, description: The exact saved or prepared HTTP address.}
+        state: {type: string, enum: [current, older, different, unanswered, blocked, unconfirmed]}
+        message: {type: string, description: Explanation and a next step when the expected file could not be confirmed.}
     IssuingCAPolicy:
       type: object
       properties:
@@ -21608,6 +21953,7 @@ components:
             type: object
             additionalProperties: false
             properties:
+              keyRefusals: {$ref: '#/components/schemas/KeyRefusals'}
               kind:
                 type: string
               description:
@@ -21964,6 +22310,10 @@ components:
         connectionProfileId: {type: string}
         ownerTeamId: {type: string}
         plan: {$ref: '#/components/schemas/SystemSetupPlan'}
+        placeKinds:
+          type: array
+          items: {type: string}
+          description: Selected service kinds for checking keyChoice and existing certificates before the addresses are complete. When plan.places is nonempty those places decide instead.
         dnsChoices:
           type: object
           additionalProperties: {type: string}
@@ -22239,8 +22589,9 @@ components:
           type: object
           additionalProperties: false
           required: [possible]
-          description: Whether the computer can make the private key itself, see keyOn.
+          description: Whether the agent can make and keep the private key for all selected places. SQL Server, LDAPS, AD FS and its proxies, and Exchange need a key made by VERNIMP.
           properties:
+            hidden: {type: boolean, description: True when otherwise matching certificates on this computer were omitted for the stated reason.}
             possible: {type: boolean}
             reason: {type: string, description: Why not. Omitted if it can.}
         connection:
@@ -22410,6 +22761,10 @@ components:
       additionalProperties: false
       properties:
         ownedAcme: {type: boolean, description: An administrator can review this managed version under its original ACME account.}
+        deviceCheck:
+          type: string
+          enum: [pending, withheld]
+          description: A stored ACME device version awaiting the enrollment check or refused by it. Neither is current. Omitted on accepted and ordinary versions.
         acmeRevocation: {$ref: '#/components/schemas/ACMERevocation'}
         keyLeaked:
           type: object
@@ -23300,8 +23655,8 @@ components:
           type: array
           minItems: 1
           maxItems: 5
-          description: Explicit list of permitted leaf keys. Only ACME templates allow rsa-2048, rsa-4096 and ecdsa-p384. Other sources allow at most two choices.
-          items: {type: string, enum: [rsa-3072, ecdsa-p256, rsa-4096, ecdsa-p384, rsa-2048]}
+          description: Explicit list of permitted leaf keys in saved order. Only ACME templates allow rsa-2048. The team portal uses the first entry for a managed request.
+          items: {type: string, enum: [rsa-3072, rsa-4096, ecdsa-p256, ecdsa-p384, rsa-2048]}
         validityDays: {type: integer, minimum: 0, maximum: 10950, description: Zero inherits the CA limit.}
         allowedNamePatterns:
           type: array
@@ -23342,8 +23697,8 @@ components:
             items: {type: string, enum: [digital_signature, key_encipherment]}
           keyPolicies:
             type: array
-            description: Allowed leaf keys for this template. The implicit default lists all choices for its source. Only ACME includes rsa-2048, rsa-4096 and ecdsa-p384.
-            items: {type: string, enum: [rsa-3072, ecdsa-p256, rsa-4096, ecdsa-p384, rsa-2048]}
+            description: Allowed leaf keys in saved order. The implicit default lists the choices for its source. Only ACME includes rsa-2048.
+            items: {type: string, enum: [rsa-3072, rsa-4096, ecdsa-p256, ecdsa-p384, rsa-2048]}
           validityDays: {type: integer, minimum: 0, maximum: 10950, description: Zero inherits the CA limit.}
           allowedNamePatterns:
             type: array
@@ -23425,6 +23780,9 @@ components:
         keyComputer:
           description: The connection of the computer that makes every private key of this certificate and keeps it. Both are empty for a person who may not see that system. Omitted if VERNIMP makes the keys.
           allOf: [{$ref: '#/components/schemas/NameRef'}]
+        registrationOnly:
+          type: boolean
+          description: Reserved for SCEP registration at creation. Its key always stays in VERNIMP.
         registrationFor:
           type: array
           description: The SCEP and EST profiles that answer devices with this certificate. Omitted if there are none. Such a certificate gets no new destination (409) and its private key cannot be downloaded (400). Destinations that it already has keep working. The ID and name are empty for a person who may not read the profiles.
@@ -23535,6 +23893,7 @@ components:
         createdAt: {type: string, format: date-time, description: When the certificate was defined in VERNIMP.}
         currentVersion:
           type: integer
+          description: The current version number, or zero. Pending or withheld ACME device versions appear only in history.
         issuedAt: {type: string, format: date-time, nullable: true, description: When the current version was issued. Null without one.}
         leakedKeyValid: {type: boolean, description: The private key of a version was reported as leaked and that version is neither revoked nor expired. Omitted otherwise.}
         verifiedBindings:
@@ -23598,7 +23957,7 @@ components:
       properties:
         caProfileId: {type: string}
         dnsProfileIds: {type: array, maxItems: 16, items: {type: string}}
-        keyPolicy: {type: string, enum: [rsa-3072, ecdsa-p256, rsa-4096, ecdsa-p384, rsa-2048]}
+        keyPolicy: {type: string, enum: [rsa-3072, rsa-4096, ecdsa-p256, ecdsa-p384, rsa-2048]}
         names: {type: array, minItems: 1, maxItems: 100, items: {type: string}}
         templateId: {type: string}
         templateVersionId: {type: string}
@@ -23974,6 +24333,9 @@ components:
         keyComputer:
           description: The connection of the computer that makes every private key of this certificate and keeps it. Both are empty for a person who may not see that system. Omitted if VERNIMP makes the keys.
           allOf: [{$ref: '#/components/schemas/NameRef'}]
+        registrationOnly:
+          type: boolean
+          description: Reserved for SCEP registration at creation. Its key always stays in VERNIMP.
         registrationFor:
           type: array
           description: The SCEP and EST profiles that answer devices with this certificate. Omitted if there are none. Such a certificate gets no new destination (409) and its private key cannot be downloaded (400). Destinations that it already has keep working. The ID and name are empty for a person who may not read the profiles.
@@ -24109,6 +24471,7 @@ components:
         createdAt: {type: string, format: date-time, description: When the certificate was defined in VERNIMP.}
         currentVersion:
           type: integer
+          description: The current version number, or zero. Pending or withheld ACME device versions appear only in history.
         issuedAt: {type: string, format: date-time, nullable: true, description: When the current version was issued. Null without one.}
         leakedKeyValid: {type: boolean, description: The private key of a version was reported as leaked and that version is neither revoked nor expired. Omitted otherwise.}
         verifiedBindings:
@@ -24395,6 +24758,7 @@ components:
       type: object
       additionalProperties: false
       properties:
+        keyRefusals: {$ref: '#/components/schemas/KeyRefusals'}
         id:
           type: string
         firstDelivery:
@@ -25537,7 +25901,7 @@ components:
     IssueRecovery:
       type: string
       enum: [collect, closed]
-      description: For a stopped ACME job, collect means retry the original job to recover an outstanding certificate. Closed means the CA invalidated the order or it was superseded and cannot be retried.
+      description: For a stopped order. collect means retry the original ACME job to recover an outstanding certificate. closed means that the server refuses every retry, because the CA ended the order or a later one replaced it. An AD CS order is closed when the CA denied it or its certificate cannot be used. A managed order refused before submission can be retried while it still owns the request, the CA profile, CA configuration and template match the saved offer and no restore intervened.
     OrderClosure:
       type: object
       additionalProperties: false
@@ -25855,7 +26219,7 @@ components:
         clearToken:
           type: string
           pattern: '^[0-9a-f]{64}$'
-          description: Open alerts only. A snapshot of this occurrence for the signed-in user, sent to POST /api/v1/alerts/clear. It changes when the alert reopens or changes.
+          description: Open alerts only. A snapshot of this occurrence for the signed-in user, sent to POST /api/v1/alerts/clear or, for a withheld device certificate, POST /api/v1/alerts/{id}/resume-enrollment. It changes when the alert reopens or changes.
         cleared:
           type: boolean
           description: Present and true when the signed-in user cleared this open occurrence.

@@ -20,7 +20,9 @@ func TestIssuingLeafKeyEnciphermentAppliesOnlyToRSA(t *testing.T) {
 		want   x509.KeyUsage
 	}{
 		{"ecdsa-p256", x509.KeyUsageDigitalSignature},
+		{"ecdsa-p384", x509.KeyUsageDigitalSignature},
 		{"rsa-3072", x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment},
+		{"rsa-4096", x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment},
 	} {
 		t.Run(tt.policy, func(t *testing.T) {
 			path := "/api/v1/certificates"
@@ -36,6 +38,9 @@ func TestIssuingLeafKeyEnciphermentAppliesOnlyToRSA(t *testing.T) {
 			}
 			bundle, err := pki.ParseBundle([]byte(v.LeafPEM))
 			backupOK(t, err)
+			if got := pki.KeyPolicyOf(bundle.Leaf.PublicKey); string(got) != tt.policy {
+				t.Fatalf("issued key = %s, want %s", got, tt.policy)
+			}
 			if bundle.Leaf.KeyUsage != tt.want {
 				t.Errorf("leaf key usage = %v, want %v", bundle.Leaf.KeyUsage, tt.want)
 			}

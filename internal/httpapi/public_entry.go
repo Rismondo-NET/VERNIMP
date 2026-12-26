@@ -56,10 +56,11 @@ func (s *Server) SCEPFor(r *http.Request) *scep.Server {
 func (s *Server) serveSCEP(w http.ResponseWriter, r *http.Request) {
 	server := s.SCEPFor(r)
 	if server == nil {
+		s.Unmatched.Missing(s.Clock.Now(), r.RemoteAddr, scep.ProtocolSCEP)
 		scep.Missing(w)
 		return
 	}
-	server.ServeHTTP(w, r)
+	server.ServeSCEP(w, r, &s.Unmatched)
 }
 
 // serveCAFiles writes the answer of the plain listener for the same public file.

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/netip"
 	"os"
 	"path"
@@ -66,10 +67,11 @@ const usage = `Usage: vernimp-installer COMMAND [flags]
                 completely, shows what it found and asks before it changes anything. The former
                 data and key of this server are kept in a folder, never deleted. After an
                 interruption the same command continues.
-  uninstall     Remove units and releases, retaining configuration, data and key.
-                --purge also removes managed configuration, data and key, in one run; type the
-                instance ID. After an ordinary uninstall it is still possible with
-                /opt/vernimp/vernimp-installer uninstall --purge.
+  uninstall     Remove the services and current program. Keep configuration, data and key.
+                --purge also removes recorded older releases, configuration, data, local
+                backups and key. Type the instance ID to confirm. Both commands require
+                a server without separate tenants. To remove the data kept by uninstall,
+                run /opt/vernimp/vernimp-installer uninstall --purge.
   verify-release Verify an archive offline (--archive FILE --expect-sha256 HEX).
                  With release signing keys configured, also requires --signature FILE.
                  Use --trust FILE for independently obtained public pins and --rotation FILE
@@ -97,14 +99,15 @@ type command struct {
 	// linkToFile hands the one-time link over in a file of root instead of on
 	// the terminal. token is that of the first administrator, held only
 	// between its issue and the last screen.
-	linkToFile   bool
-	token        vault.Secret
-	tokenUntil   time.Time
-	firewallNote string
-	changed      bool // something was written by this installation
-	running      bool // the console runs; what follows only hands it over
-	media        *signedMedia
-	loadTrust    func() (updates.Trust, error)
+	linkToFile    bool
+	token         vault.Secret
+	tokenUntil    time.Time
+	firewallNote  string
+	changed       bool // something was written by this installation
+	running       bool // the console runs; what follows only hands it over
+	historyFailed bool // leave the optional release history alone for the rest of this run
+	media         *signedMedia
+	loadTrust     func() (updates.Trust, error)
 }
 
 // Run executes the CLI against the platform host. Verify and help need no root.
@@ -652,7 +655,7 @@ func (c *command) repair(ctx context.Context, i systemInfo) error {
 	if err := c.installUpdater(b, service); err != nil {
 		return err
 	}
-	if err := c.copyRelease(b); err != nil {
+	if err := c.copyRelease(b, false); err != nil {
 		return err
 	}
 	if err := c.writeUnits(b, s.Answers.DataDir); err != nil {
@@ -683,7 +686,13 @@ func (c *command) uninstall(ctx context.Context, purge bool) error {
 	if err != nil {
 		return err
 	}
-	if err := c.noInterruptedUpdate(); err != nil {
+	if err := c.requireCombinedService(); err != nil {
+		if !errors.Is(err, errTenantDrop) {
+			return fmt.Errorf("nothing was removed. %w", err)
+		}
+		return fmt.Errorf("nothing was removed. The installer cannot remove a server with separate tenants. Check %s with sudo systemctl cat vernimpd.service. To take all tenants offline once their jobs have finished, run sudo systemctl disable --now vernimpd.service", tenantDrop)
+	}
+	if err := c.noUpdatePhase(); err != nil {
 		return err
 	}
 	if s == nil {
@@ -858,13 +867,9 @@ func (c *command) uninstall(ctx context.Context, purge bool) error {
 	if err := c.retireJournal(); err != nil {
 		return err
 	}
-	// The release goes now, and with it the program that is running. Keep one
-	// copy so that this removal, or a later one, can always be finished.
-	if err := c.keepRemovalTool(s.Version); err != nil {
-		return err
-	}
-	if err := c.removeRelease(s); err != nil {
-		return err
+	releaseErr := c.removeRelease(s)
+	if releaseErr != nil && !errors.Is(releaseErr, errReleaseInterrupted) {
+		return releaseErr
 	}
 	if err := c.closeAgreedPort(ctx, s); err != nil {
 		return err
@@ -921,6 +926,25 @@ func (c *command) uninstall(ctx context.Context, purge bool) error {
 			return err
 		}
 	}
+	// A partial release still needs the two records and the saved installer.
+	// By now even a busy release has not prevented the confirmed data purge.
+	if releaseErr != nil {
+		if own, _, _ := c.ownRemovalTool(); own {
+			return fmt.Errorf("%w. Managed data and the key were purged. Run sudo %s uninstall --purge again to finish removing the program", releaseErr, removalTool)
+		}
+		return fmt.Errorf("%w. Managed data and the key were purged. From the original verified archive, run sudo ./vernimp-installer uninstall --purge again", releaseErr)
+	}
+	if there, err := c.historyScratch(); err == nil && there {
+		tmp := writeTemp(historyPath)
+		if err := c.host.remove(tmp, false); err != nil {
+			c.say("Left %q. Check its permissions before reinstalling.\n", tmp)
+		}
+	}
+	if pins, err := c.releaseHistory(); err == nil && pins != nil {
+		if err := c.host.remove(historyPath, false); err != nil {
+			return err
+		}
+	}
 	if err := c.host.remove(statePath, false); err != nil {
 		return err
 	}
@@ -933,7 +957,8 @@ func (c *command) uninstall(ctx context.Context, purge bool) error {
 // stopped before it had one.
 func (c *command) confirmPurge(s *installState) error {
 	expected, what := s.Instance, "Type instance ID "+s.Instance+": "
-	c.say("This stops VERNIMP and permanently removes its data in %s, its configuration, its key and the program.\n", s.Answers.DataDir)
+	c.say("This stops VERNIMP and permanently removes its data and local backups in %s, its configuration, its key and the program.\n", s.Answers.DataDir)
+	c.say("Only recorded releases that still match will be removed from %s.\n", releases)
 	if expected == "" {
 		expected, what = "remove", "This installation was never finished and holds no data yet. Type remove: "
 	} else {
@@ -1012,9 +1037,9 @@ func (c *command) finishRemoval(ctx context.Context) error {
 			c.say("Left %q.%s\n", path.Join(dir, child), note)
 		}
 	}
-	for _, p := range []string{tenantRoot, "/srv/vernimp-backup"} {
+	for _, p := range []string{tenantRoot, tenantBackupRoot, tenantConversionDir} {
 		if _, err := c.host.inspect(p); err == nil {
-			c.say("Left %q: tenant data. Remove it yourself when no backup is needed any more.\n", p)
+			c.say("Left %q. Check for tenant records and backups before retiring this server.\n", p)
 		}
 	}
 	if _, found, err := c.host.account(ctx); err != nil || found {
@@ -1091,8 +1116,27 @@ func (c *command) removeRelease(s *installState) error {
 	if err := c.host.checkMounts(optDir); err != nil {
 		return err
 	}
+	pins, err := c.releaseHistory()
+	if err != nil {
+		c.say("The release history could not be read. Older releases and signatures will stay. Check %s.\n", historyPath)
+	}
+	if err := c.keepRemovalTool(s); err != nil {
+		return err
+	}
+	if err := c.unlinkCurrent(s.Version); err != nil {
+		return err
+	}
+	if s.Phase == purging && (s.Instance != "" || pins[s.Version].Manifest != "") {
+		return c.purgeReleases(s, pins)
+	}
+	// A keep-data removal or a copy interrupted before initialization
+	// uses the recorded file list. The latter can lack a complete bundle.
+	return c.removeInventory(s, pins[s.Version])
+}
+
+func (c *command) unlinkCurrent(version string) error {
 	if st, err := c.host.inspect(current); err == nil {
-		if st.mode&fs.ModeSymlink != 0 && st.target == path.Join("releases", s.Version) {
+		if st.mode&fs.ModeSymlink != 0 && st.target == path.Join("releases", version) {
 			if err := c.host.remove(current, false); err != nil {
 				return err
 			}
@@ -1100,6 +1144,10 @@ func (c *command) removeRelease(s *installState) error {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
+	return nil
+}
+
+func (c *command) removeInventory(s *installState, pin releasePin) error {
 	dir := path.Join(releases, s.Version)
 	if len(s.Files) == 0 {
 		// Older intent records do not prove which files were installed. Retain
@@ -1110,40 +1158,15 @@ func (c *command) removeRelease(s *installState) error {
 			return err
 		}
 	} else {
-		if err := c.removeReleaseSignature(s.Version); err != nil {
+		if err := c.host.trustedParent(dir); err == nil {
+			if err := c.removeReleaseSignature(s.Version, pin.Signature); err != nil {
+				c.say("Left the signature. %v.\n", err)
+			}
+		} else if !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
-		dirs := map[string]bool{dir: true}
-		for _, name := range append(slices.Clone(s.Files), manifestName) {
-			p := path.Join(dir, name)
-			for parent := path.Dir(p); parent != dir; parent = path.Dir(parent) {
-				dirs[parent] = true
-			}
-			for _, file := range []string{p, writeTemp(p)} {
-				st, err := c.host.inspect(file)
-				if errors.Is(err, fs.ErrNotExist) {
-					continue
-				}
-				if err != nil {
-					return err
-				}
-				if st.mode.IsRegular() && st.owner == rootOwner && st.links == 1 {
-					if err := c.host.remove(file, false); err != nil {
-						return err
-					}
-				}
-			}
-		}
-		order := make([]string, 0, len(dirs))
-		for name := range dirs {
-			order = append(order, name)
-		}
-		slices.Sort(order)
-		slices.Reverse(order) // Children before parents.
-		for _, name := range order {
-			if err := c.retireDirectory(name); err != nil {
-				return err
-			}
+		if err := c.removeReleaseFiles(dir, s.Files, true); err != nil {
+			return err
 		}
 	}
 	for _, name := range []string{releases, optDir} {
@@ -1152,6 +1175,61 @@ func (c *command) removeRelease(s *installState) error {
 		}
 	}
 	return nil
+}
+
+// Keep the manifest until all other files and subdirectories are gone so
+// the same command can recheck every remaining byte after interruption.
+// Only the installer inventory covers temporary files of an unfinished copy.
+func (c *command) removeReleaseFiles(dir string, files []string, includeTemps bool) error {
+	remove := func(p string) error {
+		paths := []string{p}
+		if includeTemps {
+			paths = append(paths, writeTemp(p))
+		}
+		for _, file := range paths {
+			if err := c.host.trustedParent(file); errors.Is(err, fs.ErrNotExist) {
+				continue
+			} else if err != nil {
+				return err
+			}
+			st, err := c.host.inspect(file)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if st.mode.IsRegular() && st.owner == rootOwner && st.links == 1 {
+				if err := c.host.remove(file, false); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	dirs := map[string]bool{}
+	for _, name := range files {
+		p := path.Join(dir, name)
+		for parent := path.Dir(p); parent != dir; parent = path.Dir(parent) {
+			dirs[parent] = true
+		}
+		if err := remove(p); err != nil {
+			return err
+		}
+	}
+	order := slices.Sorted(maps.Keys(dirs))
+	slices.Reverse(order) // Children before parents.
+	for _, name := range order {
+		if err := c.retireDirectory(name); err != nil {
+			return err
+		}
+	}
+	if len(files) != 0 {
+		if err := remove(path.Join(dir, manifestName)); err != nil {
+			return err
+		}
+	}
+	return c.retireDirectory(dir)
 }
 
 func (c *command) retireDirectory(name string) error {

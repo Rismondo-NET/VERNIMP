@@ -149,6 +149,7 @@ PUT /api/v1/system-setups/{id}
 	{area: "issuers", kind: mcpRead, routes: `
 GET /api/v1/ca-catalogue
 GET /api/v1/ca-profiles
+GET /api/v1/ca-profiles/{id}/adcs/revocation-list
 GET /api/v1/ca-profiles/{id}/registration-certificates
 GET /api/v1/ca-profiles/{id}/reissue
 GET /api/v1/ca-profiles/{id}/retirement
@@ -183,8 +184,10 @@ POST /api/v1/dns-profiles/{id}/retire
 POST /api/v1/dns-profiles/{id}/test
 POST /api/v1/dns-profiles/{id}/test-cleanup
 POST /api/v1/issuing-cas/{id}/retry-crl
+POST /api/v1/issuing-cas/{id}/test-addresses
 PUT /api/v1/ca-profiles/{id}
 PUT /api/v1/ca-profiles/{id}/adcs
+PUT /api/v1/ca-profiles/{id}/adcs/revocation-list
 PUT /api/v1/ca-profiles/{id}/templates/{templateId}
 PUT /api/v1/dns-profiles/{id}/zones
 `},
@@ -344,6 +347,7 @@ PUT /api/v1/setup-guide
 	{kind: mcpNever, why: "A person decides this in the console: it approves something, asks for a confirmation, or prepares one.", routes: `
 POST /api/v1/acme-profiles/{id}/accounts/{account}/renew-grant
 POST /api/v1/acme-profiles/{id}/activate
+POST /api/v1/alerts/{id}/resume-enrollment
 POST /api/v1/approvals
 POST /api/v1/approvals/reauth
 POST /api/v1/approvals/{id}/confirm

@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/remote"
 )
@@ -30,6 +31,13 @@ func New() *Adapter { return &Adapter{} }
 
 var _ adapters.AtomicApplyAdapter = (*Adapter)(nil)
 var _ adapters.ApplyEvidenceAdapter = (*Adapter)(nil)
+
+func (*Adapter) CheckPlaceKey(_ adapters.Binding, key pki.KeyPolicy) error {
+	if key == "" || strings.HasPrefix(string(key), "rsa-") {
+		return nil
+	}
+	return cause.With(remote.Errorf(remote.Terminal, "PacketFence certificate upload requires an RSA leaf"), cause.PacketFenceKeyType, nil)
+}
 
 func (*Adapter) Manifest() adapters.Manifest {
 	return adapters.Manifest{

@@ -753,6 +753,77 @@ Describe 'The delivery to Exchange' {
             $script:disabled = @('MSExchangeIMAP4'); $script:lies.IMAP = '80'
             Invoke-ExchangeBind 'op_repeat' $script:new $script:new | Should -BeLike 'binding_exchange_*IMAP*'
         }
+        It 'explains the automatic check only for an unfinished change in the event log (S4)' {
+            Get-WorkerEventText 'binding_exchange_unreadable:IMAP' | Should -BeLike '*An unfinished change stays on hold. The agent checks it again automatically.*nothing to release*Not read: IMAP*'
+        }
+        It 'does not try to repair key access when it cannot read the permissions (S1)' {
+            Invoke-ExchangeBind 'op_first' $script:old $script:new | Should -BeExactly 'ok'
+            $script:steps.Clear(); $script:noRights = $true
+            Invoke-ExchangeBind 'op_repeat' $script:new $script:new | Should -BeExactly 'binding_exchange_unreadable: access to the key'
+            $script:steps.Count | Should -Be 0
+        }
+        It 'refuses a different certificate even with the recorded thumbprint on a repeat (S1)' {
+            Invoke-ExchangeBind 'op_first' $script:old $script:new | Should -BeExactly 'ok'
+            $script:steps.Clear(); $script:other.Thumbprint = $script:new.Thumbprint
+            $change = @{ Written = Get-Fingerprint $script:new; Certificate = $script:other; Rollback = $false }
+            { Confirm-WorkerExchangeSelection $script:journal $change {} { 110 } $ctx } | Should -Throw 'binding_certificate_not_delivered'
+            $script:steps.Count | Should -Be 0
+            $script:other.Read | Should -BeFalse
+        }
+        It 'restores only the delivered key read access before reporting a removed connector (S1)' {
+            Invoke-ExchangeBind 'op_first' $script:old $script:new | Should -BeExactly 'ok'
+            $record = Join-Path $directory 'service-changes-4.jsonl'
+            $before = [IO.File]::ReadAllText($record)
+            $script:receive = @($script:receive | Where-Object { $_.label -cne 'Client' })
+            $script:steps.Clear(); $script:new.Read = $false
+            Invoke-ExchangeBind 'op_repeat' $script:new $script:new | Should -BeExactly 'binding_exchange_unreadable: Client (port 587)'
+            $script:new.Read | Should -BeTrue
+            $script:steps -join ', ' | Should -BeExactly 'grant'
+            [IO.File]::ReadAllText($record) | Should -BeExactly $before
+        }
+        It 'does not grant access again when a connector is gone but the key is still readable (S1)' {
+            Invoke-ExchangeBind 'op_first' $script:old $script:new | Should -BeExactly 'ok'
+            $script:receive = @($script:receive | Where-Object { $_.label -cne 'Client' })
+            $script:steps.Clear()
+            Invoke-ExchangeBind 'op_repeat' $script:new $script:new | Should -BeExactly 'binding_exchange_unreadable: Client (port 587)'
+            $script:steps.Count | Should -Be 0
+            Get-Ends | Should -BeExactly 'applied'
+        }
+        It 'preserves the cause when a repeat cannot restore key access because <what> (S1)' -ForEach @(
+            @{ what = 'the grant is refused'; stuck = 'refuse grant'; lost = 0; why = 'binding_service_key' }
+            @{ what = 'the grant has no effect'; stuck = 'grant'; lost = 0; why = 'binding_service_key' }
+            @{ what = 'the lease is too short'; stuck = ''; lost = 40; why = 'lease_expired' }
+        ) {
+            Invoke-ExchangeBind 'op_first' $script:old $script:new | Should -BeExactly 'ok'
+            $script:steps.Clear(); $script:new.Read = $false; $script:stuck = @($stuck); $script:lost = $lost
+            Invoke-ExchangeBind 'op_repeat' $script:new $script:new | Should -BeExactly $why
+            $script:new.Read | Should -BeFalse
+            if ($lost) { $script:steps.Count | Should -Be 0 }
+            Get-Ends | Should -BeExactly 'applied'
+        }
+        It 'does not give a new right to the previous certificate on a repeated rollback (S1)' {
+            Invoke-ExchangeBind 'op_first' $script:old $script:new | Should -BeExactly 'ok'
+            Invoke-ExchangeBind 'op_back' $script:new $script:old | Should -BeExactly 'ok'
+            $script:receive = @($script:receive | Where-Object { $_.label -cne 'Client' })
+            $script:steps.Clear(); $script:old.Read = $false
+            Invoke-ExchangeBind 'op_repeat' $script:old $script:old | Should -BeExactly 'binding_exchange_unreadable: Client (port 587)'
+            $script:old.Read | Should -BeFalse
+            $script:steps.Count | Should -Be 0
+        }
+        It 'keeps IMAP on a repeat when NETWORK SERVICE also lost key access (N2)' {
+            Invoke-ExchangeBind 'op_first' $script:old $script:new | Should -BeExactly 'ok'
+            $record = Join-Path $directory 'service-changes-4.jsonl'
+            $before = [IO.File]::ReadAllText($record)
+            $script:steps.Clear(); $script:down = @('MSExchangeIMAP4'); $script:new.Read = $false
+            Invoke-ExchangeBind 'op_wait' $script:new $script:new | Should -BeExactly 'binding_exchange_unreadable: IMAP'
+            $script:steps -join ', ' | Should -BeExactly 'grant'
+            $script:new.Read | Should -BeTrue
+            [IO.File]::ReadAllText($record) | Should -BeExactly $before
+            Restart-Agent; $script:down = @()
+            Invoke-ExchangeBind 'op_retry' $script:new $script:new | Should -BeExactly 'ok'
+            $script:new.Read | Should -BeTrue
+            $script:steps -join ', ' | Should -BeExactly 'grant'
+        }
         It 'keeps the last record on a repeat while <what> (F137)' -ForEach @(
             @{ what = 'IMAP is down'; wait = { $script:down = @('MSExchangeIMAP4') }; why = 'binding_exchange_unreadable: IMAP'; back = $false }
             @{ what = 'POP is down after a rollback'; wait = { $script:down = @('MSExchangePOP3') }; why = 'binding_exchange_unreadable: POP'; back = $true }

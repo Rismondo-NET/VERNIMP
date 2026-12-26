@@ -4,9 +4,12 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"time"
 
 	wire "github.com/smallstep/scep"
@@ -47,6 +50,12 @@ type Outcome struct {
 // order hands the request to the other CA. The device keeps its key, and its
 // CSR goes to the CA unchanged. It gets PENDING until the job ends.
 func (s *Server) order(ctx context.Context, tx *sql.Tx, p Profile, row *record, csr []byte, certificate, grant string) error {
+	// A manual request can have been queued before a different order ended.
+	if p.Authorization == AuthManual {
+		if err := withheldOrder(ctx, tx, p, row.identity); err != nil {
+			return err
+		}
+	}
 	c, err := s.orderedCertificate(ctx, tx, p, *row, certificate)
 	if err != nil {
 		return err
@@ -61,7 +70,7 @@ func (s *Server) order(ctx context.Context, tx *sql.Tx, p Profile, row *record, 
 	row.state, row.certificate, row.job = stateIssuing, c.ID, job
 	// Only the report to Intune still needs the CSR here.
 	if _, err := tx.ExecContext(ctx, "UPDATE scep_requests SET state='issuing',certificate_id=?,job_id=?,material=CASE WHEN ? THEN material END,updated_ms=? WHERE id=?",
-		c.ID, job, p.Authorization == AuthIntune, store.Ms(s.now()), row.id); err != nil {
+		c.ID, job, row.report == reportPending, store.Ms(s.now()), row.id); err != nil {
 		return err
 	}
 	if grant != "" {
@@ -83,6 +92,13 @@ func (s *Server) orderedCertificate(ctx context.Context, tx *sql.Tx, p Profile, 
 		if err != nil {
 			return c, err
 		}
+		if !busy && p.Issuer == issuerACME {
+			// A completed job can still need its CSR for the release check.
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM scep_requests
+				WHERE certificate_id=? AND state='issuing')`, c.ID).Scan(&busy); err != nil {
+				return c, err
+			}
+		}
 		if !busy {
 			return c, s.setKeyType(ctx, tx, &c, row)
 		}
@@ -93,10 +109,11 @@ func (s *Server) orderedCertificate(ctx context.Context, tx *sql.Tx, p Profile, 
 const (
 	firstOrderWait = time.Hour
 	maxOrderWait   = 24 * time.Hour
+	// WithheldCondition stays open until an administrator resumes this device.
+	WithheldCondition = "scep_acme_withheld"
 )
 
-// failedOrder is the last order for a device after which the CA issued nothing
-// for it.
+// failedOrder is the last order after which the device got no certificate.
 type failedOrder struct {
 	id, key, challenge, cause string
 	next                      time.Time // no other order before
@@ -127,7 +144,8 @@ func (s *Server) failedOrder(ctx context.Context, q store.Querier, p Profile, wh
 		if err := rows.Scan(&o.id, &o.key, &o.challenge, &o.cause, &state, &updated); err != nil {
 			return nil, err
 		}
-		if state != stateRefused {
+		// Withholding has an explicit administrator release, not a timer.
+		if state != stateRefused || causeKind(o.cause) == causeCertificate {
 			break
 		}
 		if last == nil {
@@ -146,7 +164,7 @@ func (s *Server) failedOrder(ctx context.Context, q store.Querier, p Profile, wh
 // yet. It returns nothing if the request needs an authorization of its own, as
 // after every order that an AD CS CA has seen.
 func (s *Server) resumeOrder(ctx context.Context, tx *sql.Tx, o *failedOrder, r *request) (string, error) {
-	if o == nil || o.key != r.key || slices.Contains(finalOrders, o.cause) {
+	if o == nil || o.key != r.key || slices.Contains(finalOrders, o.cause) || causeKind(o.cause) == causeCertificate {
 		return "", nil
 	}
 	digest := sha256.Sum256([]byte(r.secret))
@@ -159,6 +177,40 @@ func (s *Server) resumeOrder(ctx context.Context, tx *sql.Tx, o *failedOrder, r 
 		return "", err
 	}
 	return o.challenge, nil
+}
+
+// Only an authorized order can have both a job and a withheld version.
+// A refusal recorded for an anonymous request never creates a hold. ACME
+// requests DNS SANs. Their order, the optional subject and the key can change.
+func withheldOrder(ctx context.Context, q store.Querier, p Profile, who identity) error {
+	if p.Issuer != issuerACME {
+		return nil
+	}
+	rows, err := q.QueryContext(ctx, `SELECT r.identity,r.cause FROM alerts a
+		JOIN scep_requests r ON r.certificate_id=a.object_id
+		WHERE a.object_type='certificate' AND a.condition=? AND a.state='open'
+		AND r.profile_id=? AND r.job_id<>'' AND r.state='refused' AND r.cause GLOB '`+causeCertificate+`:*'
+		ORDER BY r.rowid DESC`, WithheldCondition, p.ID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	who.Subject = nil
+	for rows.Next() {
+		var raw, cause string
+		if err := rows.Scan(&raw, &cause); err != nil {
+			return err
+		}
+		var held identity
+		if err := json.Unmarshal([]byte(raw), &held); err != nil {
+			return err
+		}
+		held.Subject = nil
+		if held.equal(who) {
+			return &refusal{info: wire.BadRequest, cause: cause, recorded: true}
+		}
+	}
+	return rows.Err()
 }
 
 // orderEnded holds for a stopped job j that nobody can take up again.
@@ -219,6 +271,7 @@ func (s *Server) settleOne(ctx context.Context, tx *sql.Tx, id string) error {
 		return err
 	}
 	now := store.Ms(s.now())
+	cause := causeOrder
 	if result.Version != "" {
 		v, err := store.GetVersion(ctx, tx, result.Version)
 		if err != nil {
@@ -228,15 +281,26 @@ func (s *Server) settleOne(ctx context.Context, tx *sql.Tx, id string) error {
 		if err != nil {
 			return err
 		}
-		if v.CertificateID == row.certificate && digestOf(certs[0].RawSubjectPublicKeyInfo) == row.key {
+		var reason string
+		if p.Issuer == issuerACME {
+			reason, err = s.checkACMELeaf(ctx, tx, p, row, v, certs[0])
+			if err != nil {
+				return err
+			}
+			if reason != "" {
+				cause = causeCertificate + ":" + reason
+			}
+		} else if v.CertificateID != row.certificate || digestOf(certs[0].RawSubjectPublicKeyInfo) != row.key {
+			reason = "key"
+			s.opts.Log.Error("an order for a device returned a certificate for another key", "request", id, "version", v.ID)
+		}
+		if reason == "" {
 			if _, err := tx.ExecContext(ctx, "UPDATE scep_requests SET state='issued',version_id=?,report_state=CASE WHEN material IS NULL THEN '' ELSE 'pending' END,updated_ms=? WHERE id=?", v.ID, now, id); err != nil {
 				return err
 			}
 			return s.event(ctx, tx, "system", p.Protocol+".request_issued", row.profile, map[string]any{"request": id, "certificate": row.certificate, "version": v.ID})
 		}
-		s.opts.Log.Error("an order for a device returned a certificate for another key", "request", id, "version", v.ID)
 	}
-	cause := causeOrder
 	if p.Issuer == issuerADCS {
 		cause = cmp.Or(result.Refusal, OrderUnusable)
 	}
@@ -249,5 +313,69 @@ func (s *Server) settleOne(ctx context.Context, tx *sql.Tx, id string) error {
 			return err
 		}
 	}
-	return s.event(ctx, tx, "system", p.Protocol+".order_failed", row.profile, map[string]any{"request": id, "certificate": row.certificate, "job": row.job, "cause": cause})
+	detail := map[string]any{"request": id, "certificate": row.certificate, "job": row.job, "cause": causeCode(cause)}
+	if result.Version != "" {
+		detail["version"] = result.Version
+	}
+	return s.event(ctx, tx, "system", p.Protocol+".order_failed", row.profile, detail)
+}
+
+// A CSR can affect just this result. There is no common AD CS template
+// whose correction all devices have to wait for. Keep the affected version
+// in the inventory so the administrator can decide whether to revoke it.
+func (s *Server) checkACMELeaf(ctx context.Context, tx *sql.Tx, p Profile, row record, v store.Version, leaf *x509.Certificate) (string, error) {
+	reason, err := compareACMELeaf(ctx, tx, p, row, v, leaf)
+	if err != nil {
+		return "", err
+	}
+	if reason == "" {
+		return "", nil
+	}
+	facts := map[string]any{"reason": reason}
+	if v.CertificateID == row.certificate {
+		n, err := store.VersionNumber(ctx, tx, store.VersionMark{ID: v.ID, CertificateID: row.certificate})
+		if err != nil {
+			return "", err
+		}
+		facts["number"] = strconv.Itoa(n)
+	}
+	message := causeText(causeCertificate + ":" + reason)
+	if err := s.ca.Audit.RaiseAlertWithEvidence(ctx, tx, "certificate", row.certificate, WithheldCondition, message, facts); err != nil {
+		return "", err
+	}
+	return reason, store.SetAlertEvidence(ctx, tx, "certificate", row.certificate, WithheldCondition, facts)
+}
+
+func compareACMELeaf(ctx context.Context, q store.Querier, p Profile, row record, v store.Version, leaf *x509.Certificate) (string, error) {
+	if v.CertificateID != row.certificate {
+		return "request", nil
+	}
+	der, err := store.CertificateRequestForOrder(ctx, q, row.certificate, row.job)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return "", err
+	}
+	if digestOf(der) != row.hash {
+		return "request", nil
+	}
+	csr, err := x509.ParseCertificateRequest(der)
+	if err != nil {
+		return "request", nil
+	}
+	issued, reason := p.checkDeviceLeaf(row, csr, leaf)
+	if reason == "names" {
+		// parseSANs has checked and normalized each DNS name. Only show
+		// an additional DNS name, never an arbitrary subject or account.
+		for _, name := range issued.identity.SANs {
+			if name.Type == pki.SANDNS && !slices.Contains(row.identity.SANs, name) {
+				return reason + ":" + name.Value, nil
+			}
+		}
+	}
+	if reason != "" {
+		return reason, nil
+	}
+	if p.allowAsSent(&request{keyType: row.keyType, identity: row.identity}) != nil {
+		return "profile", nil
+	}
+	return "", nil
 }

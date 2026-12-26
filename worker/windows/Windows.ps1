@@ -347,7 +347,7 @@ function Open-WorkerKey([string] $Name, [bool] $Machine = $true) {
     $options = if ($Machine) { [Security.Cryptography.CngKeyOpenOptions]::MachineKey } else { [Security.Cryptography.CngKeyOpenOptions]::None }
     return [Security.Cryptography.CngKey]::Open($Name, [Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider, $options)
 }
-function New-WorkerKey([string] $Name, [bool] $Machine = $true) {
+function New-WorkerKey([string] $Name, [bool] $Machine = $true, [string] $Policy = '') {
     $parameters = [Security.Cryptography.CngKeyCreationParameters]::new()
     $parameters.Provider = [Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider
     $parameters.ExportPolicy = [Security.Cryptography.CngExportPolicies]::None
@@ -361,8 +361,20 @@ function New-WorkerKey([string] $Name, [bool] $Machine = $true) {
         $descriptor.GetBinaryForm($dacl, 0)
         $parameters.Parameters.Add([Security.Cryptography.CngProperty]::new('Security Descr', $dacl, [Security.Cryptography.CngPropertyOptions]4))
     }
-    $parameters.Parameters.Add([Security.Cryptography.CngProperty]::new('Length', [BitConverter]::GetBytes(2048), 'None'))
-    return [Security.Cryptography.CngKey]::Create([Security.Cryptography.CngAlgorithm]::Rsa, $Name, $parameters)
+    $algorithm = [Security.Cryptography.CngAlgorithm]::Rsa
+    if ($Policy -ceq 'ecdsa-p256') { $algorithm = [Security.Cryptography.CngAlgorithm]::ECDsaP256 }
+    elseif ($Policy -ceq 'ecdsa-p384') { $algorithm = [Security.Cryptography.CngAlgorithm]::ECDsaP384 }
+    else {
+        # The agent identity signs only. A server RSA key can also decrypt.
+        $bits = 2048
+        if ($Policy) {
+            Assert-WorkerPattern $Policy '\Arsa-(?:2048|3072|4096)\z'
+            $bits = [int]$Policy.Substring(4)
+            $parameters.KeyUsage = $parameters.KeyUsage -bor [Security.Cryptography.CngKeyUsages]::Decryption
+        }
+        $parameters.Parameters.Add([Security.Cryptography.CngProperty]::new('Length', [BitConverter]::GetBytes($bits), 'None'))
+    }
+    return [Security.Cryptography.CngKey]::Create($algorithm, $Name, $parameters)
 }
 function Get-WorkerSpki($Rsa) {
     if ($PSVersionTable.PSEdition -ne 'Desktop') { return ,$Rsa.ExportSubjectPublicKeyInfo() }
@@ -375,6 +387,263 @@ function New-WorkerCsr($Key) {
         $request = [Security.Cryptography.X509Certificates.CertificateRequest]::new('CN=VERNIMP worker', $rsa, [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pkcs1)
         return @{ Der = $request.CreateSigningRequest(); Fingerprint = Get-WorkerSha256 (Get-WorkerSpki $rsa) }
     } finally { $rsa.Dispose() }
+}
+# A job has one CNG container. Keep the existing journal format, including on
+# downgrade after installation. A delivered key has a random version 4 GUID.
+# Reserve the version 8 nibble for job names so undo, even with no state file
+# or after a restart, can never delete the only copy of a computer's key.
+function Get-WorkerLocalKeyName([string] $Job) {
+    Assert-WorkerId $Job
+    $hash = Get-WorkerSha256 ([Text.Encoding]::ASCII.GetBytes('VERNIMP local key ' + $Job))
+    return 'VernimpDelivery-' + $hash.Substring(0,12) + '8' + $hash.Substring(13,19)
+}
+function Test-WorkerLocalKeyExists([string] $Name, [bool] $Machine) {
+    $options = if ($Machine) { [Security.Cryptography.CngKeyOpenOptions]::MachineKey } else { [Security.Cryptography.CngKeyOpenOptions]::None }
+    return [Security.Cryptography.CngKey]::Exists($Name, [Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider, $options)
+}
+function Read-WorkerLocalKey([string] $Path) {
+    try { $bytes = [IO.File]::ReadAllBytes($Path) } catch {
+        if ($_.Exception.GetBaseException() -is [IO.FileNotFoundException]) { return }
+        throw 'local_key_unreadable'
+    }
+    $record = ConvertFrom-WorkerJson $bytes
+    Assert-WorkerShape $record @('job','at','spec','public','csr','expired','linked','key_id','request_hash','server_at') @('retiring')
+    Assert-WorkerId $record.job
+    if ([IO.Path]::GetFileName($Path) -cne ('local-key-' + $record.job + '.json') -or $record.expired -isnot [bool]) { throw 'local_key_unreadable' }
+    $null = ConvertFrom-WorkerUtc $record.at
+    if ($record.linked -isnot [bool] -or $record.server_at -isnot [string]) { throw 'local_key_unreadable' }
+    if ($record.server_at) { $null = ConvertFrom-WorkerUtc $record.server_at }
+    Assert-WorkerFingerprint $record.key_id -Optional
+    Assert-WorkerFingerprint $record.request_hash -Optional
+    Assert-WorkerFingerprint $record.spec
+    Assert-WorkerFingerprint $record.public -Optional
+    Assert-WorkerPattern $record.csr '\A[A-Za-z0-9+/]{0,21846}={0,2}\z'
+    if ((!$record.csr) -ne (!$record.public)) { throw 'local_key_unreadable' }
+    if ($record.csr -and (!$record.key_id -or $record.request_hash -cne (Get-WorkerSha256 ([Text.Encoding]::ASCII.GetBytes($record.csr))))) { throw 'local_key_unreadable' }
+    if ($record.Contains('retiring')) {
+        if ($record.linked -or $record.expired -or !$record.csr -or !$record.server_at) { throw 'local_key_unreadable' }
+        $null = ConvertFrom-WorkerUtc $record.retiring
+    }
+    return $record
+}
+function Get-WorkerLocalKeyStatus([string] $Directory, $Journal) {
+    $installed = @{}
+    $requests = @{}
+    if ($null -ne $Journal) {
+        foreach ($entry in $Journal.Imported.Values) { $installed[$entry.Key] = $true }
+        if ($Journal['KeyRequests']) { $requests = $Journal.KeyRequests.Clone() }
+    }
+    try { $paths = [IO.Directory]::GetFiles($Directory, 'local-key-*.json') }
+    catch { 'The private key records cannot be listed. Keep the keys and restore access to the agent folder.'; return }
+    foreach ($path in $paths) {
+        try {
+            $record = Read-WorkerLocalKey $path
+            if ($null -eq $record) { throw 'local_key_unreadable' }
+            $requests.Remove($record.request_hash)
+            if ($record.expired -or $installed.ContainsKey((Get-WorkerLocalKeyName $record.job))) { continue }
+            $label = if ($record.public) { ' (public key SHA-256 ' + $record.public + ')' } else { '' }
+            if ($record['retiring']) {
+                'Cleanup of a private key was interrupted' + $label + '. Let the agent check it again before uninstalling or connecting again.'
+                continue
+            }
+            $state = if ($record.linked) { 'The import of a private key may be unfinished' } else { 'A private key is waiting for its certificate' }
+            $state + ' since ' + $record.at + $label + '. Check the order in VERNIMP. Uninstalling the agent or connecting again leaves the key on this computer. The new agent cannot use or remove it.'
+        } catch { 'A private key record cannot be read. Keep the key and restore the agent records before uninstalling.' }
+    }
+    if ($requests.Count) { 'A private key record is missing for a request in the journal. Keep the key and restore the agent records before uninstalling.' }
+}
+function Test-WorkerWaitingKey($Journal) {
+    return @(Get-WorkerLocalKeyStatus $Journal.Directory $Journal).Count -gt 0
+}
+function Test-WorkerKeyStillLinked([string] $Name, [bool] $Machine, [string[]] $Stores) {
+    if ($Machine) { return [Vernimp.Windows.DeliveryKey]::MachineLinks($Name) }
+    # Isolated CurrentUser stores in the tests only. Never default to a user's My.
+    if (!$Stores.Count) { throw 'local_key_unreadable' }
+    foreach ($item in $Stores) {
+        $store = Open-WorkerStore $item $false $false
+        try { if ([Vernimp.Windows.DeliveryKey]::StoreLinks($store.StoreHandle, $Name, ('CurrentUser\' + $item))) { return $true } }
+        finally { $store.Dispose() }
+    }
+    return $false
+}
+function Remove-WorkerExpiredLocalKeys($Journal, [datetime] $Utc, [bool] $Machine = $true, [string[]] $Stores = @(), $ServerUtc = $null) {
+    # Never infer age from the computer's clock alone. The server date is from
+    # a successful authenticated poll, both at creation and at retirement.
+    if ($ServerUtc -isnot [datetime] -or [Math]::Abs(($Utc - $ServerUtc).TotalMinutes) -gt 5) { return }
+    $paths = [IO.Directory]::GetFiles($Journal.Directory, 'local-key-*.json')
+    if (!$paths.Count -and !$Journal.KeyRequests.Count) { return }
+    $current = Open-WorkerJournal $Journal.Directory
+    if ($null -ne $current.Import -or $null -ne $Journal.Import) { return }
+    $missing = $current.KeyRequests.Clone()
+    $installed = @{}
+    foreach ($entry in @($Journal.Imported.Values) + @($current.Imported.Values)) { $installed[$entry.Key] = $true }
+    $unreadable = $false; $blocked = $null
+    foreach ($path in $paths) {
+        try {
+            $record = Read-WorkerLocalKey $path
+            $missing.Remove($record.request_hash)
+            if ($record.expired -or $record.linked) { continue }
+            $name = Get-WorkerLocalKeyName $record.job
+            if ($installed.ContainsKey($name)) { continue }
+            # Saving the intent makes the record newer than the journal. On
+            # recovery require at least the journal we checked before that write.
+            $journalAt = [IO.File]::GetLastWriteTimeUtc($current.Path)
+            $required = if ($record['retiring']) { ConvertFrom-WorkerUtc $record.retiring } else { [IO.File]::GetLastWriteTimeUtc($path) }
+            if (!$record.server_at -or !$record.csr -or !$current.KeyRequests.ContainsKey($record.request_hash) -or
+                $journalAt -lt $required) { throw 'local_key_unreadable' }
+            if ((ConvertFrom-WorkerUtc $record.at).AddDays(90) -gt $Utc -or
+                (ConvertFrom-WorkerUtc $record.server_at).AddDays(90) -gt $ServerUtc) { continue }
+            # Only a recorded deletion can explain an absent key. If the key
+            # still exists, repeat every check before trying to delete it.
+            if (!$record['retiring'] -or (Test-WorkerLocalKeyExists $name $Machine)) {
+                $key = Open-WorkerKey $name $Machine
+                try {
+                    if ($record.key_id -cne (Get-WorkerSha256 ($script:WorkerUtf8.GetBytes($key.UniqueName))) -or
+                        (Test-WorkerKeyStillLinked $name $Machine $Stores)) { throw 'local_key_unreadable' }
+                    if (!$record['retiring']) {
+                        $record.retiring = ConvertTo-WorkerUtc $journalAt
+                        Write-WorkerText $path (ConvertTo-Json -Compress -InputObject $record)
+                    }
+                    $key.Delete()
+                } finally { $key.Dispose() }
+            }
+            [void]$record.Remove('retiring')
+            $record.expired = $true
+            $record.csr = ''; $record.public = ''
+            Write-WorkerText $path (ConvertTo-Json -Compress -InputObject $record)
+        } catch {
+            $unreadable = $true
+            $failure = $_.Exception.GetBaseException()
+            if ($failure.Data['LinkFingerprint']) { $blocked = $failure }
+        }
+    }
+    if ($null -ne $blocked) { throw $blocked }
+    if ($unreadable -or $missing.Count) { throw 'local_key_unreadable' }
+}
+function Invoke-WorkerKeyMaintenance($Context, $Journal, [bool] $Machine = $true, [string[]] $Stores = @()) {
+    # Idle polls keep running even when there are no new orders. Use elapsed
+    # time for spacing so a clock correction cannot delay the next check.
+    if ($Context['PollDate'] -isnot [datetime] -or (& $Context.Clock.Elapsed) -lt $Context['NextKeyCheck']) { return }
+    $lock = $null
+    try {
+        $lock = Open-WorkerOperationLock $Context.Directory
+        $Context.NextKeyCheck = (& $Context.Clock.Elapsed) + 86400
+        Remove-WorkerExpiredLocalKeys $Journal (& $Context.Clock.Utc) $Machine $Stores $Context.PollDate
+    } catch {
+        $details = $_.Exception.GetBaseException().Data
+        try {
+            if ($details['LinkFingerprint']) {
+                # The local log is one word per event. Never copy free text into it.
+                $store = $details['LinkStore']
+                if ($store -cnotmatch '\A[A-Za-z0-9._\\ -]{1,80}\z') { $store = 'sha256-' + (Get-WorkerSha256 ($script:WorkerUtf8.GetBytes($store))) }
+                Write-WorkerLog $Context 'local_key_link_unreadable' ('store=' + $store.Replace(' ', '%20') + ',sha256=' + $details['LinkFingerprint'])
+            } else { Write-WorkerLog $Context 'local_key_unreadable' }
+        } catch { }
+    }
+    finally { if ($null -ne $lock) { $lock.Dispose() } }
+}
+function New-WorkerLocalRequest($Journal, $Request, [datetime] $Utc, [scriptblock] $MayWrite, [bool] $Machine = $true, $ServerUtc = $null) {
+    Assert-WorkerKeyRequest $Request
+    $name = Get-WorkerLocalKeyName $Request.job
+    $path = Join-Path $Journal.Directory ('local-key-' + $Request.job + '.json')
+    $ext = $Request.extensions[0]
+    $critical = [bool]$ext['critical']
+    $spec = Get-WorkerSha256 ([Text.Encoding]::ASCII.GetBytes(($Request.key, $Request.subject, $critical, $ext.value) -join ':'))
+    $key = $null; $signer = $null
+    try {
+        & $MayWrite
+        $record = Read-WorkerLocalKey $path
+        $exists = Test-WorkerLocalKeyExists $name $Machine
+        if ($null -eq $record) {
+            if ($exists) { throw 'local_key_unreadable' }
+            $record = @{ job = $Request.job; at = ConvertTo-WorkerUtc $Utc; spec = $spec; public = ''; csr = ''; expired = $false
+                linked = $false; request_hash = ''; key_id = ''; server_at = '' }
+            if ($ServerUtc -is [datetime]) {
+                $record.server_at = ConvertTo-WorkerUtc $ServerUtc
+                # Do not let a local clock set far ahead postpone retirement for years.
+                if ($Utc -gt $ServerUtc) { $record.at = $record.server_at }
+            }
+            Write-WorkerText $path (ConvertTo-Json -Compress -InputObject $record)
+        }
+        if ($record.spec -cne $spec) { throw 'local_key_unreadable' }
+        if ($record.expired -or ($record.csr -and !$exists)) { throw 'local_key_missing' }
+        if ($exists) { $key = Open-WorkerKey $name $Machine }
+        else {
+            & $MayWrite
+            $key = New-WorkerKey $name $Machine $Request.key
+        }
+        if ($key.ExportPolicy -ne [Security.Cryptography.CngExportPolicies]::None) { throw 'local_key_unreadable' }
+        $subject = [Security.Cryptography.X509Certificates.X500DistinguishedName]::new([Convert]::FromBase64String($Request.subject))
+        $sha = [Security.Cryptography.HashAlgorithmName]::SHA256
+        if ($Request.key.StartsWith('rsa-')) {
+            $signer = [Security.Cryptography.RSACng]::new($key)
+            $csr = [Security.Cryptography.X509Certificates.CertificateRequest]::new($subject, $signer, $sha, [Security.Cryptography.RSASignaturePadding]::Pkcs1)
+        } else {
+            $signer = [Security.Cryptography.ECDsaCng]::new($key)
+            $csr = [Security.Cryptography.X509Certificates.CertificateRequest]::new($subject, $signer, $sha)
+        }
+        $public = Get-WorkerSha256 $csr.PublicKey.EncodedKeyValue.RawData
+        if ($record.csr) {
+            if ($record.public -cne $public) { throw 'local_key_unreadable' }
+            return @{ csr = $record.csr }
+        }
+        $csr.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509Extension]::new($ext.id, [Convert]::FromBase64String($ext.value), $critical))
+        $record.public = $public
+        $record.key_id = Get-WorkerSha256 ($script:WorkerUtf8.GetBytes($key.UniqueName))
+        $record.csr = [Convert]::ToBase64String($csr.CreateSigningRequest())
+        $record.request_hash = Get-WorkerSha256 ([Text.Encoding]::ASCII.GetBytes($record.csr))
+        Write-WorkerText $path (ConvertTo-Json -Compress -InputObject $record)
+        return @{ csr = $record.csr }
+    } catch {
+        if ($_.TargetObject -cin @('lease_expired','local_key_missing')) { throw }
+        throw 'local_key_unreadable'
+    } finally {
+        if ($null -ne $signer) { $signer.Dispose() }
+        if ($null -ne $key) { $key.Dispose() }
+    }
+}
+function Find-WorkerLocalKey($Leaf, $Journal, [bool] $Machine, [scriptblock] $BeforeLink = $null) {
+    $public = Get-WorkerSha256 $Leaf.PublicKey.EncodedKeyValue.RawData
+    $failure = 'local_key_missing'
+    try { $paths = [IO.Directory]::GetFiles($Journal.Directory, 'local-key-*.json') } catch { throw 'local_key_unreadable' }
+    foreach ($path in $paths) {
+        $key = $null; $private = $null; $verify = $null
+        try {
+            $record = Read-WorkerLocalKey $path
+            if ($record.expired -or $record.public -cne $public) { continue }
+            $name = Get-WorkerLocalKeyName $record.job
+            if (!(Test-WorkerLocalKeyExists $name $Machine)) { continue }
+            $key = Open-WorkerKey $name $Machine
+            if ($key.ExportPolicy -ne [Security.Cryptography.CngExportPolicies]::None) { throw 'local_key_unreadable' }
+            $verify = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($Leaf)
+            if ($null -ne $verify) { $private = [Security.Cryptography.RSACng]::new($key) }
+            else {
+                $verify = [Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::GetECDsaPublicKey($Leaf)
+                $private = [Security.Cryptography.ECDsaCng]::new($key)
+            }
+            if (Test-WorkerKeySignature $private $verify) {
+                if ($null -ne $BeforeLink -and !$record.linked) {
+                    # Durable before the first possible store write. Never clear this
+                    # protection, even on an interrupted import or a restored journal.
+                    & $BeforeLink
+                    [void]$record.Remove('retiring')
+                    $record.linked = $true
+                    Write-WorkerText $path (ConvertTo-Json -Compress -InputObject $record)
+                }
+                return $name
+            }
+            $failure = 'local_key_unreadable'
+        } catch {
+            if ($_.TargetObject -ceq 'lease_expired') { throw }
+            $failure = 'local_key_unreadable'
+        }
+        finally {
+            if ($null -ne $verify) { $verify.Dispose() }
+            if ($null -ne $private) { $private.Dispose() }
+            if ($null -ne $key) { $key.Dispose() }
+        }
+    }
+    throw $failure
 }
 function Open-WorkerStore([string] $Name, [bool] $Write = $false, [bool] $Machine = $true) {
     $location = if ($Machine) { 'LocalMachine' } else { 'CurrentUser' }
@@ -887,14 +1156,38 @@ function Open-WorkerPfx([byte[]] $Bytes, [Vernimp.Windows.Secret] $Password, $Fl
     # The password never leaves its holder: the import runs inside it.
     return ,$Password.ImportPfx($Bytes, $Flags)
 }
-function Find-WorkerPfxLeaf($Certificates, [string] $Fingerprint) {
+function Open-WorkerPublicBundle([byte[]] $Bytes) {
+    # Only ordinary DER certificates inside PEM blocks. In particular never
+    # hand an untyped artifact or an embedded PFX to the Windows importer.
+    $result = [Security.Cryptography.X509Certificates.X509Certificate2Collection]::new()
+    try {
+        $text = $script:WorkerUtf8.GetString($Bytes)
+        $blocks = $text.Split(@('-----END CERTIFICATE-----'), [StringSplitOptions]::None)
+        if ($blocks.Count -lt 2 -or $blocks.Count -gt 34 -or $blocks[-1].Trim()) { throw 'pfx_type' }
+        for ($i = 0; $i -lt $blocks.Count - 1; $i++) {
+            $block = $blocks[$i].Trim()
+            $begin = '-----BEGIN CERTIFICATE-----'
+            if (!$block.StartsWith($begin, [StringComparison]::Ordinal)) { throw 'pfx_type' }
+            $raw = [Convert]::FromBase64String($block.Substring($begin.Length))
+            if ([Security.Cryptography.X509Certificates.X509Certificate2]::GetCertContentType($raw) -ne 'Cert') { throw 'pfx_type' }
+            $item = [Security.Cryptography.X509Certificates.X509Certificate2]::new($raw)
+            [void]$result.Add($item)
+            if ($item.HasPrivateKey -or $item.RawData.Length -ne $raw.Length) { throw 'pfx_type' }
+        }
+        return ,$result
+    } catch {
+        foreach ($item in $result) { $item.Dispose() }
+        throw
+    }
+}
+function Find-WorkerPfxLeaf($Certificates, [string] $Fingerprint, [switch] $PublicOnly) {
     $leaf = $null
     foreach ($cert in $Certificates) {
         $ca = $cert.Extensions['2.5.29.19']
         if ($null -ne $ca -and ([Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]::new($ca, $ca.Critical)).CertificateAuthority) {
             if ($cert.HasPrivateKey) { throw 'pfx_unexpected_key' }
         } else {
-            if ($null -ne $leaf -or !$cert.HasPrivateKey -or (Get-WorkerSha256 $cert.RawData) -cne $Fingerprint) { throw 'pfx_unexpected_leaf' }
+            if ($null -ne $leaf -or $cert.HasPrivateKey -eq [bool]$PublicOnly -or (Get-WorkerSha256 $cert.RawData) -cne $Fingerprint) { throw 'pfx_unexpected_leaf' }
             $leaf = $cert
         }
     }
@@ -975,6 +1268,15 @@ function Find-WorkerInStore($Store, [string] $Fingerprint) {
     foreach ($cert in $certs) { if (![object]::ReferenceEquals($match, $cert)) { $cert.Dispose() } }
     return $match
 }
+function Test-WorkerLocalKeyName([string] $Name) {
+    return ($Name -cmatch '\AVernimpDelivery-[a-f0-9]{12}8[a-f0-9]{19}\z')
+}
+function Get-WorkerImportMarker($Intent) {
+    # Different imports can share a local key. Each may undo only the
+    # intermediate certificates that it added itself.
+    if (Test-WorkerLocalKeyName $Intent.key) { return $Intent.key + '-' + $Intent.id }
+    return $Intent.key
+}
 function Undo-WorkerPfx($Intent, [bool] $Machine = $true, [string] $Personal = 'My', [string] $Intermediate = 'CA') {
     $my = $null; $ca = $null; $current = $null
     try {
@@ -992,9 +1294,12 @@ function Undo-WorkerPfx($Intent, [bool] $Machine = $true, [string] $Personal = '
         foreach ($fp in $Intent.intermediates) {
             $cert = Find-WorkerInStore $ca $fp
             if ($null -eq $cert) { continue }
-            try { if ([Vernimp.Windows.DeliveryKey]::HasMarker($cert, $Intent.key)) { $ca.Remove($cert) } }
+            try { if ([Vernimp.Windows.DeliveryKey]::HasMarker($cert, (Get-WorkerImportMarker $Intent))) { $ca.Remove($cert) } }
             finally { $cert.Dispose() }
         }
+        # A local import owns the link only. Its waiting key survives even a
+        # recovery from the journal with the job file temporarily unreadable.
+        if (Test-WorkerLocalKeyName $Intent.key) { return }
         # The journal does not say which provider the import used. The name is unique to it.
         [void][Vernimp.Windows.DeliveryKey]::DeleteLegacy($Intent.key, $Machine)
         $options = if ($Machine) { [Security.Cryptography.CngKeyOpenOptions]::MachineKey } else { [Security.Cryptography.CngKeyOpenOptions]::None }
@@ -1008,25 +1313,33 @@ function Undo-WorkerPfx($Intent, [bool] $Machine = $true, [string] $Personal = '
         if ($null -ne $my) { $my.Dispose() }
     }
 }
-function Install-WorkerPfx([byte[]] $Bytes, [Vernimp.Windows.Secret] $Password, [string] $Fingerprint, [scriptblock] $MayWrite, $Journal, [string] $Id, [bool] $Machine = $true, [string] $Personal = 'My', [string] $Intermediate = 'CA', [bool] $LegacyKey = $false, [scriptblock] $Aside = $null) {
+function Install-WorkerPfx([byte[]] $Bytes, [Vernimp.Windows.Secret] $Password, [string] $Fingerprint, [scriptblock] $MayWrite, $Journal, [string] $Id, [bool] $Machine = $true, [string] $Personal = 'My', [string] $Intermediate = 'CA', [bool] $LegacyKey = $false, [scriptblock] $Aside = $null, [switch] $LocalKey) {
     # With $Aside the certificate stays out of sight. That is also a check of the leaf before the first write.
-    if ([Security.Cryptography.X509Certificates.X509Certificate2]::GetCertContentType($Bytes) -ne 'Pfx') { throw 'pfx_type' }
     $temporary = $null; $mine = $null; $my = $null; $ca = $null; $check = $null
     try {
-        $flags = [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet -bor [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::Exportable
-        $temporary = Open-WorkerPfx $Bytes $Password $flags
-        $leaf = Find-WorkerPfxLeaf $temporary $Fingerprint
+        if ($LocalKey) {
+            if ($LegacyKey -or $null -ne $Aside -or $null -ne $Password) { throw 'protocol_value' }
+            $temporary = Open-WorkerPublicBundle $Bytes
+            $leaf = Find-WorkerPfxLeaf $temporary $Fingerprint -PublicOnly
+            $keyName = Find-WorkerLocalKey $leaf $Journal $Machine $MayWrite
+        } else {
+            if ([Security.Cryptography.X509Certificates.X509Certificate2]::GetCertContentType($Bytes) -ne 'Pfx') { throw 'pfx_type' }
+            $flags = [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet -bor [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::Exportable
+            $temporary = Open-WorkerPfx $Bytes $Password $flags
+            $leaf = Find-WorkerPfxLeaf $temporary $Fingerprint
+            $keyName = 'VernimpDelivery-' + [Guid]::NewGuid().ToString('N')
+        }
         if ($null -ne $Aside) { & $Aside $leaf; & $MayWrite }
         # Only an RSA key can go into the older provider. The service that needs one refuses another key itself.
         if ($leaf.PublicKey.Oid.Value -cne '1.2.840.113549.1.1.1') { $LegacyKey = $false }
-        $issuers = @($temporary | Where-Object { !$_.HasPrivateKey -and $_.Subject -cne $_.Issuer })
+        $issuers = @($temporary | Where-Object { ![object]::ReferenceEquals($_, $leaf) -and $_.Subject -cne $_.Issuer })
         if ($issuers.Count -gt 32) { throw 'pfx_chain_limit' }
         $my = Open-WorkerStore $Personal $true $Machine
         $ca = Open-WorkerStore $Intermediate $true $Machine
         $mine = Find-WorkerInStore $my $Fingerprint
         $prior = if ($null -ne $mine) { [Vernimp.Windows.DeliveryKey]::ReadLink($mine) } else { $null }
         $intent = @{
-            phase = 'import_intent'; id = $Id; fingerprint = $Fingerprint; key = 'VernimpDelivery-' + [Guid]::NewGuid().ToString('N')
+            phase = 'import_intent'; id = $Id; fingerprint = $Fingerprint; key = $keyName
             had_leaf = $null -ne $mine
             prior_key = if ($null -ne $prior) { @{ container = $prior.Container; provider = $prior.Provider; type = [long]$prior.Type; flags = [long]$prior.Flags; spec = [long]$prior.KeySpec } } else { $null }
             intermediates = @($issuers | ForEach-Object { Get-WorkerSha256 $_.RawData })
@@ -1078,8 +1391,10 @@ function Install-WorkerPfx([byte[]] $Bytes, [Vernimp.Windows.Secret] $Password, 
             $mine.Dispose(); $mine = $null
             $my.Dispose(); $my = $null
             & $MayWrite
-            if ($LegacyKey) { [Vernimp.Windows.DeliveryKey]::PersistLegacy($leaf, $intent.key, $Machine, $dacl) }
-            else { [Vernimp.Windows.DeliveryKey]::Persist($leaf, $intent.key, $Machine, $dacl) }
+            if (!$LocalKey) {
+                if ($LegacyKey) { [Vernimp.Windows.DeliveryKey]::PersistLegacy($leaf, $intent.key, $Machine, $dacl) }
+                else { [Vernimp.Windows.DeliveryKey]::Persist($leaf, $intent.key, $Machine, $dacl) }
+            }
             & $MayWrite
             $my = Open-WorkerStore $Personal $false $Machine
             $check = Find-WorkerInStore $my $Fingerprint
@@ -1087,7 +1402,7 @@ function Install-WorkerPfx([byte[]] $Bytes, [Vernimp.Windows.Secret] $Password, 
             Assert-WorkerKeyMatch $check
             foreach ($issuer in $issuers) {
                 & $MayWrite
-                [void][Vernimp.Windows.DeliveryKey]::AddNew($ca, $issuer, $intent.key)
+                [void][Vernimp.Windows.DeliveryKey]::AddNew($ca, $issuer, (Get-WorkerImportMarker $intent))
             }
         } catch {
             # Thrown before the first write, so there is nothing to undo.

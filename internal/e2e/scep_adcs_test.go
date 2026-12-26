@@ -395,6 +395,15 @@ func TestSCEPADCSDenialIsFinal(t *testing.T) {
 	submit := d.lease(workerchan.SubmitCSR)
 	const why = "Denied by the test CA."
 	d.report(submit, workerchan.EnrollmentResult{State: "denied", RequestID: 74, Disposition: why})
+	checkRetry := func() {
+		t.Helper()
+		job := d.newestJob()
+		status, out := d.admin().do("POST", "/api/v1/jobs/"+job.ID+"/retry", nil, nil)
+		if message := fmt.Sprint(out); status != 409 || !strings.Contains(message, "device must send a new request") || strings.Contains(message, "Order the certificate again") {
+			t.Errorf("retry of %s device order: %d %v", job.State, status, out)
+		}
+	}
+	checkRetry()
 	d.clk.Advance(48 * time.Hour)
 	for range 2 {
 		if reply := device.enroll(name, ""); reply.PKIStatus != wire.FAILURE {
@@ -408,6 +417,7 @@ func TestSCEPADCSDenialIsFinal(t *testing.T) {
 	if job := d.newestJob(); job.State != engine.JobCancelled {
 		t.Fatalf("the denied order is %s", job.State)
 	}
+	checkRetry()
 	d.wantSubmissions(1)
 }
 
@@ -960,9 +970,19 @@ func TestSCEPADCSRequestOfWindowsForIntune(t *testing.T) {
 	if l := d.poll(); l.ID != "" {
 		t.Fatalf("the old agent got %s", l.Operation.Kind)
 	}
-	other.enroll(second, d.challenge(path, second))
+	// The same identifier in the value of an extension is not a request
+	// attribute. This device can still use the older agent.
+	value, err := asn1.Marshal(asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 311, 13, 2, 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	printer := x509.CertificateRequest{Subject: pkix.Name{CommonName: second}, DNSNames: []string{second},
+		ExtraExtensions: []pkix.Extension{{Id: asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 99999, 2}, Value: value}}}
+	if reply := other.ask(wire.PKCSReq, other.key, d.challenge(path, second), printer); reply.PKIStatus != wire.PENDING {
+		t.Fatalf("printer request = %v", reply.PKIStatus)
+	}
 	submit := d.lease(workerchan.SubmitCSR)
-	if csr, err := x509.ParseCertificateRequest(submit.Operation.Enrollment.CSR); err != nil || csr.Subject.CommonName != second {
+	if csr, err := x509.ParseCertificateRequest(submit.Operation.Enrollment.CSR); err != nil || csr.Subject.CommonName != second || !bytes.Contains(csr.Raw, value) {
 		t.Fatalf("the old agent got the request of %v, %v", csr, err)
 	}
 	d.report(submit, d.sign(submit.Operation.Enrollment.CSR, nil))
@@ -981,6 +1001,50 @@ func TestSCEPADCSRequestOfWindowsForIntune(t *testing.T) {
 		t.Fatalf("after the update: %v %v\n%s", reply.PKIStatus, reply.FailInfo, d.jobs())
 	}
 	d.wantSubmissions(2)
+}
+
+func TestSCEPADCSSubjectFieldCounts(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		issued []string
+		want   wire.PKIStatus
+	}{
+		{"extra copy replaces another field", []string{"Example", "Example"}, wire.FAILURE},
+		{"reordered", []string{"Devices", "Example"}, wire.SUCCESS},
+		{"omitted", []string{"Example"}, wire.SUCCESS},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newDeviceCA(t, "lab")
+			body := d.body("Tablets", "manual")
+			body["names"] = map[string]any{"commonNames": []string{"Tablet"}, "subject": map[string][]string{"O": {"Example", "Devices"}}}
+			path, address := d.profile(body)
+			device := newSCEPDevice(d.world, address)
+			subject := func(orgs []string) pkix.Name {
+				name := pkix.Name{CommonName: "Tablet"}
+				for _, org := range orgs {
+					name.ExtraNames = append(name.ExtraNames, pkix.AttributeTypeAndValue{Type: asn1.ObjectIdentifier{2, 5, 4, 10}, Value: org})
+				}
+				return name
+			}
+			ask := func() wire.PKIStatus {
+				csr := x509.CertificateRequest{Subject: subject([]string{"Example", "Devices"})}
+				return device.ask(wire.PKCSReq, device.key, "", csr).PKIStatus
+			}
+			if got := ask(); got != wire.PENDING {
+				t.Fatalf("request = %v, history %v", got, d.history(path))
+			}
+			d.admin().must(204, "POST", path+"/requests/"+d.history(path)["id"].(string)+"/approve", nil)
+			submit := d.lease(workerchan.SubmitCSR)
+			d.report(submit, d.sign(submit.Operation.Enrollment.CSR, func(leaf *x509.Certificate) any {
+				leaf.RawSubject, leaf.Subject = nil, subject(tc.issued)
+				return nil
+			}))
+			d.drive()
+			if got := ask(); got != tc.want {
+				t.Fatalf("device got %v, want %v, history %v", got, tc.want, d.history(path))
+			}
+		})
+	}
 }
 
 // A user certificate for VPN or Wi-Fi: a user principal name, client

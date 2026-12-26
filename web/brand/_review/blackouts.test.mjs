@@ -239,7 +239,7 @@ test('a warning is on the page before the period is saved, and the list says wha
 
 test('certificate, system and overview name the period and lead out of it', async () => {
   await go('#certificates/' + at.certificate, /^fw/);
-  await primaryIs('Renew now…');
+  await primaryIs('Renew now');
   await says('#main', /nothing is delivered to Example firewall at that time\. Renew it before .*Blackout period “Year end”/);
   await shot('04-certificate-before');
   await go('#systems/' + at.connection, /^Example firewall/);

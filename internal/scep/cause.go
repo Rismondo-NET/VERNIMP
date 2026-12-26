@@ -1,9 +1,13 @@
 package scep
 
-import "strings"
+import (
+	"strings"
+
+	causes "github.com/Rismondo-NET/VERNIMP/internal/cause"
+)
 
 // Causes are stored with a refused request and shown in the enrollment history.
-// They name what was wrong, never the value that was wrong.
+// The only name kept as detail is a validated DNS name added by an ACME CA.
 const (
 	causeAlgorithm       = "algorithm"
 	causeTripleDES       = "triple_des"
@@ -54,6 +58,7 @@ const (
 	causeUnconfirmed     = "intune_unconfirmed"
 	causeMark            = "profile_mark"
 	causeOrder           = "acme_order"
+	causeCertificate     = "acme_certificate"
 	causeAccount         = "account_identifier"
 	causeContent         = "request_content" // or request_content:OID for a part that AD CS would act on
 	causeBinding         = "channel_binding"
@@ -65,8 +70,20 @@ func causeKind(cause string) string {
 	return kind
 }
 
+// Keep the name in the operator's message and out of API and audit codes.
+func causeCode(cause string) string {
+	const names = causeCertificate + ":names"
+	if strings.HasPrefix(cause, names+":") {
+		return names
+	}
+	return cause
+}
+
 // causeText is the sentence an operator reads.
 func causeText(cause string) string {
+	if reason, ok := strings.CutPrefix(cause, causeCertificate+":"); ok {
+		return causes.DeviceCertificateReason(reason) + " The device did not receive it."
+	}
 	if code, ok := strings.CutPrefix(cause, causeIntune+":"); ok {
 		return intuneText(code)
 	}

@@ -382,7 +382,7 @@
     {
       "id": 5,
       "title": "Open alerts by condition",
-      "description": "Review Alerts, including Cleared by you. A condition disappears when its last alert closes. Check the total and scrape status first.",
+      "description": "Open Activity → Alerts and set Show to Open. A condition disappears when its last alert closes. Check the total and scrape status first.",
       "type": "table",
       "gridPos": {
         "x": 0,

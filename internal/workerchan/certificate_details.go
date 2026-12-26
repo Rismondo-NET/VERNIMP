@@ -11,7 +11,7 @@ import (
 )
 
 // WorkerFeatures is the feature list every worker response advertises.
-const WorkerFeatures = "shared-binding, failure-reason, failure-detail, binding-discovery, extended-discovery, " + UncheckedUnitsFeature
+const WorkerFeatures = "shared-binding, failure-reason, failure-detail, binding-discovery, extended-discovery, " + UncheckedUnitsFeature + ", " + WindowsKeyRules
 
 // UncheckedUnitsFeature says that the server knows Linux units without a live
 // check. An agent offers them only to such a server, because an older one

@@ -6,6 +6,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"reflect"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
@@ -24,15 +25,29 @@ type EntraInfo struct {
 	Expiring     bool   `json:"expiring"`
 }
 
-// pastClock runs the service's clock behind for the length of one call. It only
-// exists so that a credential made by the real code looks like it was made a
-// long time ago: nothing else is changed about it.
+// pastClock runs behind. It only exists so that a credential made by the real
+// code looks like it was made a long time ago: nothing else is changed about it.
 type pastClock struct {
 	clock.Clock
 	back time.Duration
 }
 
 func (c pastClock) Now() time.Time { return c.Clock.Now().Add(-c.back) }
+
+// inThePast is a second service with the parts of svc and a clock that runs
+// behind. The scheduler keeps svc: a clock moved there, even for one call, is
+// remembered for every certificate as a clock that was set back.
+func inThePast(svc *lifecycle.Service, back time.Duration) *lifecycle.Service {
+	past := new(lifecycle.Service)
+	from, to := reflect.ValueOf(svc).Elem(), reflect.ValueOf(past).Elem()
+	for i := range from.NumField() {
+		if from.Type().Field(i).IsExported() {
+			to.Field(i).Set(from.Field(i))
+		}
+	}
+	past.Clock = pastClock{Clock: svc.Clock, back: back}
+	return past
+}
 
 // seedEntra stands up the Graph double, points the deployer at it, and has the
 // real application create a fixed-host connection. When expiring is true the
@@ -72,15 +87,14 @@ func (s *Server) seedEntra(ctx context.Context, expiring bool) (info EntraInfo, 
 	s.app.Deployer.Guard = loopbackguard.New()
 	s.app.Deployer.FixedTests = &deploy.FixedTestNetwork{Origins: d.Origins, Endpoints: d.Endpoints, Roots: d.Roots}
 	svc := s.app.Service
-	real := svc.Clock
+	maker := svc
 	if expiring {
-		svc.Clock = pastClock{Clock: real, back: 340 * 24 * time.Hour}
+		maker = inThePast(svc, 340*24*time.Hour)
 	}
-	profile, err := svc.As(fixtureAdmin).CreateConnectionProfile(ctx, lifecycle.ConnectionProfileInput{
+	profile, err := maker.As(fixtureAdmin).CreateConnectionProfile(ctx, lifecycle.ConnectionProfileInput{
 		Name: "Application Proxy double", Adapter: adapterType,
 		Config: map[string]string{"tenant_id": d.Tenant, "client_id": d.Client},
 	})
-	svc.Clock = real
 	if err != nil {
 		return EntraInfo{}, err
 	}

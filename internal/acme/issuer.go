@@ -481,6 +481,10 @@ func verifyPrivateLeaf(b pki.Bundle, rootsPEM string, now time.Time) error {
 	if leaf.IsCA || len(leaf.IPAddresses)+len(leaf.URIs)+len(leaf.EmailAddresses) != 0 {
 		return errors.New("expected a DNS-only TLS server leaf")
 	}
+	return verifyPrivateChain(b, rootsPEM, now)
+}
+
+func verifyPrivateChain(b pki.Bundle, rootsPEM string, now time.Time) error {
 	certs, err := pki.ParseCertificatesPEM([]byte(rootsPEM))
 	if err != nil {
 		return err
@@ -495,7 +499,7 @@ func verifyPrivateLeaf(b pki.Bundle, rootsPEM string, now time.Time) error {
 	for _, issuer := range b.Chain {
 		intermediates.AddCert(issuer)
 	}
-	_, err = leaf.Verify(x509.VerifyOptions{Roots: roots, Intermediates: intermediates,
+	_, err = b.Leaf.Verify(x509.VerifyOptions{Roots: roots, Intermediates: intermediates,
 		CurrentTime: now, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}})
 	return err
 }
@@ -1500,16 +1504,20 @@ func (s *Issuer) download(ctx context.Context, job engine.Job) error {
 	if err != nil {
 		return remote.New(remote.Retryable, "read the issued certificate", err)
 	}
-	if err := s.checkIssuedKey(ctx, job.ID, o, sub.cert.ID, b.Leaf); err != nil {
+	// Only the pending enrollment below has a separate, mandatory check of
+	// the signed key, names and uses before any credential can be released.
+	profile := job.Params[approval.SCEPProfileParam]
+	device := profile != "" && o.KeySecretID == ""
+	verify := verifyPrivateLeaf
+	if device {
+		verify = verifyPrivateChain
+	} else if err := s.checkIssuedKey(ctx, job.ID, o, sub.cert.ID, b.Leaf); err != nil {
 		return err
 	}
 	if sub.ca.PrivateDirectory {
-		if err := verifyPrivateLeaf(b, sub.ca.IssuerRootsPEM, s.Clock.Now()); err != nil {
+		if err := verify(b, sub.ca.IssuerRootsPEM, s.Clock.Now()); err != nil {
 			return remote.New(remote.Terminal, "verify private ACME issuer and TLS certificate", err)
 		}
-	}
-	if !sameNames(b.Leaf.DNSNames, sub.cert.Names) {
-		return remote.Errorf(remote.Terminal, "issued certificate names %v differ from the requested %v", b.Leaf.DNSNames, sub.cert.Names)
 	}
 	v := store.Version{
 		ID: store.NewID("ver"), CertificateID: sub.cert.ID, OrderID: o.ID,
@@ -1518,6 +1526,21 @@ func (s *Issuer) download(ctx context.Context, job engine.Job) error {
 		NotBefore: b.Leaf.NotBefore, NotAfter: b.Leaf.NotAfter, Serial: b.Leaf.SerialNumber.Text(16), Created: s.Clock.Now(),
 	}
 	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		if device {
+			// Retain even a nonconforming result for revocation. Prove the
+			// handoff here even for jobs that did not need a production grant.
+			var enrollment bool
+			err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM scep_requests r JOIN certificates c ON c.id=r.certificate_id
+				WHERE r.profile_id=? AND r.job_id=? AND c.id=? AND r.state='issuing' AND c.paused=1)`, profile, job.ID, sub.cert.ID).Scan(&enrollment)
+			if err != nil {
+				return remote.New(remote.Retryable, "check the pending enrollment", err)
+			}
+			if !enrollment {
+				return remote.Errorf(remote.Terminal, "the device enrollment is no longer pending")
+			}
+		} else if !sameNames(b.Leaf.DNSNames, sub.cert.Names) {
+			return remote.Errorf(remote.Terminal, "issued certificate names %v differ from the requested %v", b.Leaf.DNSNames, sub.cert.Names)
+		}
 		if err := store.CreateVersion(ctx, tx, v); err != nil {
 			return err
 		}

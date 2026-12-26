@@ -5,6 +5,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import { webcrypto } from 'node:crypto';
+import { leafKeys } from './leaf-keys.mjs';
 
 const web = new URL('../../static/', import.meta.url);
 const read = (name) => readFileSync(new URL(name, web), 'utf8');
@@ -22,7 +23,7 @@ export function consoleOf(role = 'admin') {
   const names = [...read('index.html').matchAll(/<script src="([^"]+)"/g)].map((m) => m[1]).filter((n) => !['theme.js', 'app.js'].includes(n))
     .flatMap((n) => (n === 'cause-labels.js' ? readdirSync(new URL('causes/', web)).map((f) => 'causes/' + f) : n));
   for (const name of names) vm.runInContext(read(name), context, { filename: name });
-  V.app.session = { user: { id: 'u1', role } };
+  V.app.session = { user: { id: 'u1', role }, leafKeys };
   V.ui.clock.now = () => NOW;
   V.open = (hash) => { location.hash = hash; };
   return V;
@@ -65,12 +66,31 @@ const has = (page, name) => page.controls.some((x) => x.action === name || x.hre
 const manual = (o = {}, m = {}) => certificate({ renewalSource: 'manual', next: { kind: 'by_hand', at: null }, status: { level: 'amber', code: 'act' }, trouble: { kind: 'manual_csr_ready', code: 'manual_csr_ready', title: 'CSR ready' }, manual: { environment: 'production', pending: { id: 'r1', createdAt: at(-2) }, ...m }, ...o });
 const adcs = (state, code, request, o = {}) => certificate({ ...failed, trouble: { kind: 'renewal', code }, issueJob: order({ cause: code ? cause(code) : null }), adcsRequest: { jobId: 'j1', state, hostId: 'h1', hostName: 'ca01.example.test', ...request }, ...o });
 
+test('a withheld device version stays visible for revocation without becoming the current certificate', () => {
+  for (const source of ['scep', 'est']) {
+    const withheld = version(1, -2, 88, { deviceCheck: 'withheld', ownedAcme: true });
+    const first = pageOf(clientHeld(source, { versions: [withheld], currentVersion: 0, notAfter: null, issuedAt: null }));
+    assert.match(first.says, /withheld/i);
+    assert.doesNotMatch(first.words, /No certificate has been issued|in use until|not issued yet/i);
+    assert.match(first.text, /<strong>1<\/strong><small><span class="state is-amber"><svg[^]*?Withheld/);
+    const renewal = pageOf(clientHeld(source, { versions: [{ ...withheld, number: 2, id: 'v2' }, version(1, -30, 60)] }));
+    assert.match(renewal.words, /2 Withheld/);
+    assert.match(renewal.words, /1 Newest/);
+    assert.doesNotMatch(renewal.words, /2 Newest/);
+    const pending = pageOf(clientHeld(source, { versions: [{ ...withheld, deviceCheck: 'pending' }], currentVersion: 0, notAfter: null }));
+    assert.match(pending.says, /checking/i);
+    assert.doesNotMatch(pending.words, /Withheld|No certificate has been issued/);
+  }
+});
+
 test('a healthy certificate says what is served and has no loud button', () => {
   const p = pageOf(certificate());
   assert.match(p.says, /^Load balancer serves the right certificate, until 21 Feb 2027\.$/);
   assert.equal(p.primary.length, 0);
   assert.equal(p.next, '');
   assert.ok(has(p, 'reissue-deliver'), 'renewing stays one click away');
+  assert.match(p.text, /Edit automatic renewal…/);
+  assert.match(p.text, /Renew now</);
 });
 
 // The same attempt again helps only against a cause that can pass by itself. This list is read by a person: a new cause
@@ -136,6 +156,16 @@ test('an order that waits at the CA says who acts and what comes next', () => {
   assert.match(pageOf(CASES['AD CS, waits longer than a day'][0]).next, /Once it is approved, retry the order to get the certificate\./);
 });
 
+test('the certificate offers the outstanding order selected by the server', () => {
+  const pending = adcs('pending', 'adcs_request_pending', { jobId: 'older', requestId: 93 },
+    { issueJob: order({ id: 'older', cause: cause('adcs_request_pending') }) });
+  assert.match(pageOf(pending).text, /data-action="retry-job" data-job="older"/);
+  const refused = adcs('refused', 'adcs_pair_not_allowed', {});
+  assert.equal(has(pageOf(refused), 'retry-job'), true);
+  refused.issueJob.issueRecovery = 'closed';
+  assert.equal(has(pageOf(refused), 'retry-job'), false);
+});
+
 // ---- the list ---------------------------------------------------------------------------------
 let n = 0;
 const listed = (data) => { const { rows, versions, places, ...c } = data; n += 1; return { ...c, id: `c${n}`, name: `n${n}.example.test`, names: [`n${n}.example.test`] }; };
@@ -157,10 +187,10 @@ test('a row says what is wrong and what helps', () => {
   const words = Object.fromEntries(listOf(ALL).rows.map((cells) => [byName.get(cells[0].split(' ')[0]).seed, `${cells[2]} > ${cells[4]}`]));
   assert.deepEqual(words, {
     paused: 'Paused > Does not renew', 'on no system': 'On no system > Renews 22 Jan 2027', 'needs an approval': 'Waits for approval > Approve by 1 Jan 2027', 'manual, CSR ready': 'Waits for the CA > Upload signed certificate…',
-    'manual, CSR cancelled': 'Right certificate > Renew by hand', 'AD CS, result unknown': 'Cannot renew > Enter CA request ID…', 'AD CS, waits for its administrator': 'Waits for approval at the CA > Ask the CA to approve it', 'AD CS, waits longer than a day': 'Waits for approval at the CA > Ask the CA to approve it', 'AD CS, denied': 'Cannot renew > Renew now…',
-    'AD CS, request of a device': 'Valid > Its device renews it', 'chain incomplete': 'Clients can refuse it > Deliver again…', 'own root unknown': 'Clients can refuse it > Open the CA settings', 'leaked key in use': 'Key leaked > Renew now…',
+    'manual, CSR cancelled': 'Right certificate > Renew by hand', 'AD CS, result unknown': 'Cannot renew > Enter CA request ID…', 'AD CS, waits for its administrator': 'Waits for approval at the CA > Ask the CA to approve it', 'AD CS, waits longer than a day': 'Waits for approval at the CA > Ask the CA to approve it', 'AD CS, denied': 'Cannot renew > Renew now',
+    'AD CS, request of a device': 'Valid > Its device renews it', 'chain incomplete': 'Clients can refuse it > Deliver again…', 'own root unknown': 'Clients can refuse it > Open the CA settings', 'leaked key in use': 'Key leaked > Renew now',
     'ended tablet': 'Ended > Not renewed by its device', 'revoked tablet': 'Revoked > Needs a new request', healthy: 'Right certificate > Renews 22 Jan 2027', soon: 'Right certificate > Renews 26 Dec 2026',
-    'ACME client, ended': 'Ended > Not renewed by its ACME client', 'signed CSR, ended': 'Ended > Not renewed by its requester', 'EST device': 'Valid > Its device renews it', ended: 'Ended > Renew now…', 'not issued': 'Not issued > Approve renewal…', 'leaked key replaced': 'Leaked key still valid > Revoke the old version…',
+    'ACME client, ended': 'Ended > Not renewed by its ACME client', 'signed CSR, ended': 'Ended > Not renewed by its requester', 'EST device': 'Valid > Its device renews it', ended: 'Ended > Renew now', 'not issued': 'Not issued > Approve renewal…', 'leaked key replaced': 'Leaked key still valid > Revoke the old version…',
   });
 });
 

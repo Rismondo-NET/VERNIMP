@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"time"
 )
 
 const CASourceADCS = "adcs-agent"
@@ -104,6 +105,8 @@ func PutADCSProfile(ctx context.Context, q Querier, id string, p ADCSProfile, ro
 }
 
 type ADCSStatus struct {
+	// StartedAt records intent, before an agent can have contacted the CA.
+	StartedAt *time.Time `json:"startedAt,omitempty"`
 	// HostID and HostName are the agent that holds the request.
 	HostID      string `json:"hostId,omitempty"`
 	HostName    string `json:"hostName,omitempty"`
@@ -151,16 +154,30 @@ func ADCSDeviceVersions(ctx context.Context, q Querier, certificateID string) (m
 	return out, rows.Err()
 }
 
+// A stopped order may still own the request at the CA even if a newer job failed.
+const outstandingADCSJob = `SELECT r.job_id FROM adcs_requests r JOIN jobs j ON j.id=r.job_id
+	WHERE j.subject_id=?1 AND j.kind='issue' AND j.state IN ('failed','needs_attention')
+	AND r.state IN ('submitting','pending','unknown','parked') ORDER BY r.rowid LIMIT 1`
+
+func OutstandingADCSJob(ctx context.Context, q Querier, certificateID string) (string, error) {
+	var id string
+	err := q.QueryRowContext(ctx, `SELECT COALESCE((`+outstandingADCSJob+`),'')`, certificateID).Scan(&id)
+	return id, err
+}
+
 func LatestADCSStatus(ctx context.Context, q Querier, certificateID string) (*ADCSStatus, error) {
 	var out ADCSStatus
-	err := q.QueryRowContext(ctx, `SELECT r.state,r.request_id,r.disposition,r.job_id,
+	var started int64
+	err := q.QueryRowContext(ctx, `SELECT r.submitted_ms,r.state,r.request_id,r.disposition,r.job_id,
 		(r.state IN ('unknown','parked') AND r.request_id=0 OR r.operator_request_id=1) AND j.state IN ('failed','needs_attention'),
 		r.operator_request_id=1,json_extract(j.params,'$.scep_profile') IS NOT NULL,COALESCE(r.host_id,''),COALESCE(NULLIF(h.display_name,''),h.hostname,'')
-		FROM adcs_requests r JOIN jobs j ON j.id=r.job_id LEFT JOIN worker_hosts h ON h.id=r.host_id WHERE j.subject_id=?
-		ORDER BY r.rowid DESC LIMIT 1`, certificateID).
-		Scan(&out.State, &out.RequestID, &out.Disposition, &out.JobID, &out.CanRecover, &out.CandidateID, &out.Device, &out.HostID, &out.HostName)
+		FROM adcs_requests r JOIN jobs j ON j.id=r.job_id LEFT JOIN worker_hosts h ON h.id=r.host_id WHERE j.subject_id=?1
+		ORDER BY j.state IN ('queued','running') DESC,r.job_id=(`+outstandingADCSJob+`) DESC,r.rowid DESC LIMIT 1`, certificateID).
+		Scan(&started, &out.State, &out.RequestID, &out.Disposition, &out.JobID, &out.CanRecover, &out.CandidateID, &out.Device, &out.HostID, &out.HostName)
 	if err != nil {
 		return nil, notFound(err)
 	}
+	at := T(started)
+	out.StartedAt = &at
 	return &out, nil
 }

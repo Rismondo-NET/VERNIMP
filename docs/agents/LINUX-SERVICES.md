@@ -1,10 +1,10 @@
 # Linux services and their certificates
 
-The Linux agent reads the configuration of the services below and reports which certificate files they use. The report works in **Inspect only** mode and needs no local grant. Delivery stays separate: it needs the local scope, a binding, the approvals and the host's delivery mode.
+The Linux agent reads the configuration of the services below and reports which certificate files they use. The report works when the agent can only inspect and needs no local grant. Delivery stays separate: it needs the local scope, a binding, the approvals and the host's delivery mode.
 
 ## See the services of a host
 
-Open **Agents**, choose the host and choose **Inspect now**. **Services with certificates** shows each service, its systemd unit, the certificate file, the configuration file and line, and what a delivery would do. If something is missing, the row says what it is. **Commands for the computer** lists the exact `vernimp-agent allow` commands for a root administrator. A service that VERNIMP does not activate has no commands. For a service that it activates without a live check, see [Services without a live check](#services-without-a-live-check).
+Open **Systems → Agents**, open the computer and choose **The agent on this computer → Inspect now**. Under **Certificates and services found on it**, **Services with certificates** shows each service, its systemd unit, the certificate file, the configuration file and line, and what a delivery would do. If something is missing, the row says what it is. **Commands for the computer** lists the exact `vernimp-agent allow` commands for a root administrator. A service that VERNIMP does not activate has no commands. For a service that it activates without a live check, see [Services without a live check](#services-without-a-live-check).
 
 On the host, the same list is available offline:
 
@@ -70,7 +70,7 @@ These files are reported, but a delivery needs a change on the host first. [Prep
 
 The agent writes only into directories that belong to root and are allowed for it, and it follows no symbolic link. Some services therefore need new paths before VERNIMP can deliver to them: files behind a symbolic link or below `/etc/letsencrypt/live`, files in a reserved directory such as `/etc/ssl` or `/etc/pki`, and JKS keystores.
 
-Open **Agents**, choose the host and choose **Steps for the computer…** beside the certificate. The dialog shows the complete steps with the paths, owners, configuration lines and commands of this host. A root administrator runs them. VERNIMP and the agent never run them, and the agent never edits a service configuration.
+Open **Systems → Agents**, open the computer and expand **The agent on this computer → Certificates and services found on it**. Choose **Steps for the computer…** beside the certificate. The dialog shows the complete steps with the paths, owners, configuration lines and commands of this host. A root administrator runs them. VERNIMP and the agent never run them, and the agent never edits a service configuration.
 
 - Each step says what it changes. **Undo this step** says how to take it back.
 - The steps come from the latest inspection. If something changed since, choose **Inspect now** first.
@@ -381,7 +381,7 @@ sudo vernimp-agent allow --service freeradius --unit freeradius.service --action
 
 The agent finds every instance with `nsslapd-security: on` in its `dse.ldif` and reports its unit, for example `dirsrv@example.service`, its LDAPS port and its certificate database. It does not read the database, so the row has no names and no expiry date.
 
-To get expiry warnings, an administrator chooses **Monitor expiry…** beside the instance. The dialog has the name, the port and LDAPS filled in. VERNIMP then reads the certificate from the running server. This also shows whether the server uses a new certificate after an import. For StartTLS on port 389, choose that protocol in the dialog and change the port. The address must be in the allowed ranges under **Discovery → Sources**.
+To get expiry warnings, an administrator chooses **Monitor expiry…** beside the instance. The dialog has the name, the port and LDAPS filled in. VERNIMP then reads the certificate from the running server. This also shows whether the server uses a new certificate after an import. For StartTLS on port 389, choose that protocol in the dialog and change the port. The address must be in the allowed ranges under **Discovery → Networks and logs → Networks that VERNIMP may check**.
 
 VERNIMP does not deliver to 389 Directory Server, for these reasons:
 

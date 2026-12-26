@@ -1,9 +1,10 @@
 #Requires -Version 5.1
 #Requires -RunAsAdministrator
 # NSIS passes only its own path, whose name says where the settings are, and that of vernimp-setup.json if it is beside it.
-param([string] $SetupFile, [string] $Program)
+param([string] $SetupFile, [string] $Program, [switch] $InstalledAdcs)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3
+$installedPage = $PSBoundParameters.ContainsKey('InstalledAdcs')
 # Use the wizard's own taskbar group and WPF icon before creating any windows.
 if (!('Vernimp.Setup.Shell' -as [type])) {
     Add-Type -Namespace Vernimp.Setup -Name Shell -MemberDefinition @'
@@ -131,7 +132,7 @@ function New-SetupWindow([string] $Folder) {
     $icon = [Windows.Media.Imaging.BitmapImage]::new()
     $icon.BeginInit()
     $icon.CacheOption = 'OnLoad'
-    $icon.UriSource = [Uri]::new((Join-Path $Folder 'icon-192.png'))
+    $icon.UriSource = [Uri]::new((Join-Path $Folder $(if ($installedPage) { 'installer.ico' } else { 'icon-192.png' })))
     $icon.EndInit()
     $form.Icon = $icon
     return $form
@@ -378,8 +379,9 @@ function Show-SetupDelivery($Result) {
 
 # The separate, explicit consent to certificate requests, for an agent that is already active.
 function Show-SetupAdcs($Result) {
-    $controls.Heading.Text = 'Certificate requests on this computer'
-    Set-SetupText $controls.Intro 'Here you decide whether VERNIMP may request certificates from Microsoft AD CS through this computer.'
+    $controls.Heading.Text = 'Certificate requests to AD CS'
+    Set-SetupText $controls.Intro 'Check the computer and server before you change this setting.'
+    $state.Seen = @{ Allowed = $Result.Allowed; Unread = [bool]$Result['Unread']; LocalFile = $Result.LocalFile }
     $controls.AdcsWhat.Text = $Result.Warning
     $controls.Adcs.Visibility = 'Visible'
     $state.Permission = if ($Result.Allowed -or $Result['Unread']) { 'RevokeAdcs' } else { 'AllowAdcs' }
@@ -390,8 +392,10 @@ function Show-SetupAdcs($Result) {
         Set-SetupState 'State' 'Wait' 'Limited by a local file'
         $controls.AdcsFile.Text = 'Only the CAs and templates in adcs-operations.json on this computer. The setting here counts once that file is removed: ' + $(if ($Result.Allowed) { 'allowed.' } elseif ($Result['Unread']) { 'it can''t be read now.' } else { 'not allowed.' })
     }
-    if ($Result['Message']) { Set-SetupStatus $Result.Message 'Error' }
-    elseif ($Result['Unread']) { Set-SetupStatus 'Another program uses the file of this permission. It may still count. To end it for certain, choose Stop allowing.' 'Error' }
+    # Applied: the change itself is confirmed and only its log entry is missing.
+    if ($Result['Message']) { Set-SetupStatus $Result.Message $(if ($Result['Applied']) { 'Wait' } else { 'Error' }) }
+    elseif ($Result['Unread']) { Set-SetupStatus 'The saved permission could not be read. To withdraw it, choose Stop allowing.' 'Error' }
+    elseif ($Result.LocalFile -and $Result['Changed']) { Set-SetupStatus 'Setting saved. The local file still decides which requests are allowed.' 'Ok' }
     elseif ($Result['Changed'] -ceq 'Allowed') { Set-SetupStatus 'Certificate requests allowed. VERNIMP shows it after the next contact with the agent.' 'Ok' }
     elseif ($Result['Changed'] -ceq 'Revoked') { Set-SetupStatus 'Certificate requests are no longer allowed.' 'Ok' }
 }
@@ -608,7 +612,7 @@ function Set-SetupResult($Result) {
             Show-SetupFacts $Result
             switch -CaseSensitive ($_) { 'Ldaps' { Show-SetupLdaps $Result } 'Adcs' { Show-SetupAdcs $Result } 'Delivery' { Show-SetupDelivery $Result } }
             # The other page about this computer is one button away.
-            $state.Other = [string]$Result['Other']
+            if (!$installedPage) { $state.Other = [string]$Result['Other'] }
             $controls.Action.Visibility = 'Collapsed'
             $controls.CloseSetup.Content = 'Close'
         }
@@ -630,6 +634,15 @@ function Set-SetupResult($Result) {
                     Show-SetupDcNote $(if ($Result.Delivery -ceq 'Stopped') { 'Delivery to Windows services is stopped on this computer, LDAPS included. If VERNIMP is to renew the LDAPS certificate, choose **Delivery...** and allow it there.' }
                         else { $dcConsole + ' Or choose **Delivery...** to decide on this computer.' })
                 } else { Show-SetupDcNote '' }
+            } elseif ($installedPage) {
+                # The last write may have succeeded. Only offer a fresh read.
+                $state.ExitCode = 2
+                $controls.Heading.Text = 'Certificate requests to AD CS'
+                Set-SetupState 'State' 'Error' 'Setting unknown'
+                Set-SetupText $controls.Intro $Result.Message
+                $state.Next = 'ShowAdcs'
+                $controls.Action.Content = 'Check again'
+                $controls.Action.Visibility = 'Visible'
             } else {
                 $state.ExitCode = 2
                 $controls.Heading.Text = 'Setup needs attention'
@@ -671,6 +684,8 @@ function Close-SetupStep {
 
 function Start-SetupStep([string] $Phase) {
     if ($state.Busy -or !$Phase) { return }
+    if ($installedPage -and $Phase -cnotin @('ShowAdcs','AllowAdcs','RevokeAdcs')) { return }
+    $state.Phase = $Phase
     $state.Busy = $true
     Set-SetupProgress $true
     Update-SetupAction
@@ -678,6 +693,7 @@ function Start-SetupStep([string] $Phase) {
     foreach ($name in $panels) { $controls[$name].IsEnabled = $false }
     # Every phase gets the server that the first one found, and compares it with the agent again.
     $state.Fields = @{ Server = $state.Server }
+    if ($installedPage) { $state.Fields.InstalledAdcs = $true }
     if ($Phase -cin $permissions) { $state.Fields.Key = $state.Key } # of the agent on the page
     if ($Phase -ceq 'Look') { $state.Fields.Key = $state.Watch.Key }
     if ($Phase -eq 'Server') {
@@ -720,6 +736,7 @@ function Start-SetupStep([string] $Phase) {
     } elseif ($Phase -eq 'RevokeDelivery') {
         Set-SetupStatus 'Stopping delivery...'
     } elseif ($Phase -in @('AllowAdcs', 'RevokeAdcs')) {
+        $state.Fields.Seen = $state.Seen
         Set-SetupStatus 'Saving the setting...'
     }
     try {
@@ -733,17 +750,25 @@ function Start-SetupStep([string] $Phase) {
         $timer.Start()
     } catch {
         Close-SetupStep
-        Set-SetupResult $unexpected
+        Set-SetupResult (Get-SetupUnexpected)
     }
 }
 
-$unexpected = @{ Step = 'Failure'; Message = 'Setup could not verify the outcome. Review the agent status in Agents and Windows Services before trying again.' }
+function Get-SetupUnexpected {
+    $message = if ($state.Phase -ceq 'ShowAdcs') {
+        if ($installedPage) { 'The agent could not read the AD CS setting. Wait a moment, then choose Check again.' }
+        else { 'Setup could not read the AD CS setting. Nothing was changed. Run setup again.' }
+    } elseif ($installedPage) {
+        'The agent could not confirm the change. Choose Check again to read the current setting.'
+    } else { 'Setup could not verify the outcome. Review the agent status in Agents and Windows Services before trying again.' }
+    return @{ Step = 'Failure'; Message = $message }
+}
 function Complete-SetupStep {
     if (!$state.Handle.IsCompleted) { return }
     try {
         $all = $state.Pipeline.EndInvoke($state.Handle)
-        $result = if ($all.Count -eq 1 -and $all[0] -is [hashtable]) { $all[0] } else { $unexpected }
-    } catch { $result = $unexpected }
+        $result = if ($all.Count -eq 1 -and $all[0] -is [hashtable]) { $all[0] } else { Get-SetupUnexpected }
+    } catch { $result = Get-SetupUnexpected }
     finally { Close-SetupStep }
     Set-SetupResult $result
 }
@@ -804,7 +829,7 @@ $window.Add_Activated({ Set-SetupAppearance $window; Set-SetupLayout $window $wi
 $window.Add_SizeChanged({ Set-SetupLayout $window $window.ActualWidth $window.ActualHeight })
 $window.Add_Closing({ param($sender, $eventArgs) $eventArgs.Cancel = $state.Busy })
 $window.Add_Closed({ $watch.Stop(); Clear-SetupOffer })
-$window.Add_ContentRendered({ Start-SetupStep 'Server' })
+$window.Add_ContentRendered({ if ($installedPage) { Start-SetupStep 'ShowAdcs' } else { Start-SetupStep 'Server' } })
 [void]$window.ShowDialog()
 $controls.Code.Clear()
 exit $state.ExitCode

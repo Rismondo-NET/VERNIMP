@@ -8,24 +8,71 @@ Every name that a device may request has to be on the list of the VERNIMP profil
 
 ## Windows device with a VERNIMP CA
 
-1. In **Settings → Certificate authorities**, choose an active [VERNIMP CA](issuers/README.md#vernimp-ca) for **Devices and people**. Check that it allows names without a DNS suffix.
-2. In **Settings → SCEP and EST → New profile**, choose **SCEP**, the CA, **Microsoft Intune** and **Create with a script**. Allow `Device-*` under **Common names**, RSA 2048 and **Client authentication**. Save. Expect **Connect to Intune**. Expand **What the script needs and changes** and check for `CN=Device-{{AAD_Device_ID}}`.
-3. Choose **Copy script** and [run it in PowerShell 7](RUNBOOK.md#devices-managed-by-intune). Verify the tenant before confirming. Expect an app registration and unassigned Windows profiles, one **Trusted certificate** per CA in the chain and one **SCEP certificate**.
-4. Paste the last line into **Result of the script**. Choose **Save and check connection**. Expect **VERNIMP can sign in**. For production choose **Approve enrollment…**. Check for **Active**. Extend the grant before it expires (90 days by default). Renewal needs a valid production grant and a new Intune challenge.
-5. In **Intune → Devices → Configuration**, assign all these profiles to the same pilot group. Sync the PC. In VERNIMP open the **Issued** certificate under **Enrollments**. In `certlm.msc` under **Personal → Certificates**, compare the serial number, issuer, name (`Device-` and the Entra device ID), client authentication and expiry. Check that Windows has the private key.
+In **Settings → Certificate authorities**, check that the [VERNIMP CA](issuers/README.md#vernimp-ca) is active, supports **Devices and people** and allows names without a DNS suffix. For AD CS, [prepare the Windows CA first](#if-a-windows-ca-signs-instead).
+
+### Create the SCEP profile
+
+1. Open **Settings → SCEP and EST → New profile**.
+2. Enter a **Profile name** for this pilot.
+3. Set **Protocol** to **SCEP**.
+4. Choose the **Issuing CA**. For a Windows CA, choose the **AD CS template** for devices here.
+5. Under **Authorization of new devices**, choose **Microsoft Intune**.
+6. Under **App registration in Entra ID**, leave **Create with a script** selected. You can also [connect by hand](#connect-by-hand) after creating the profile.
+7. For AD CS on Windows, select the dedicated **Registration certificate**. Check the CA fingerprint.
+8. Allow `Device-*` under **Common names**.
+9. Under **Certificate use**, select **Client authentication**.
+10. For AD CS, check **Key usage** against the template.
+11. Under **Device keys**, allow **RSA 2048**.
+12. Choose **Create profile**. Expect **Connect to Intune**.
+
+### Connect Windows with the script
+
+1. Expand **What the script needs and changes**. Check for `CN=Device-{{AAD_Device_ID}}`. If the script only creates the app registration, follow **Certificate profiles in Intune** for the remaining work.
+2. Choose **Copy script**.
+3. [Run it in PowerShell 7](RUNBOOK.md#devices-managed-by-intune). Verify the tenant before confirming. For the Windows pilot expect an app registration and unassigned profiles, one **Trusted certificate** per CA in the chain and one **SCEP certificate**.
+4. Paste the last line into **Result of the script**.
+5. Choose **Save and check connection**. Expect **VERNIMP can sign in**. This checks access. Only a real request tests challenge validation.
+
+### Approve and check enrollment
+
+For production, choose **Approve enrollment…**. Review the duration (90 days by default), then choose **Continue to approval**. Check the named profile and CA before **Allow enrollment**. Use **Production grant → Extend…** before the grant ends. Renewal needs a valid production grant and a new Intune challenge.
+
+1. Check for **Active** on the profile. For AD CS, check Intune’s validity and renewal threshold against the template before assignment. The script assumes one year if it cannot read the validity.
+2. In *Intune → Devices → Configuration*, assign all profiles to the same pilot group.
+3. Sync the PC.
+4. Under **Enrollments**, find **Issued** in **Outcome**. Open the link under **Requested names**. If it is missing, [check the request](#where-to-look-when-it-fails).
+5. In `certlm.msc` under *Personal → Certificates*, compare the serial number, issuer, name (`Device-` and the Entra device ID), client authentication and expiry. Check that Windows has the private key.
 
 ### If a Windows CA signs instead
 
-1. Update VERNIMP first, then the Windows agent on the CA server and every other agent for this CA. Check for **1.1.51** or later on each before syncing the PC. The VERNIMP profile can show **Needs an agent update** while requests wait.
-2. Prepare the [AD CS device template and agent permissions](issuers/README.md#ad-cs-certificates-for-scep-and-est-devices). In Windows step 2 choose Microsoft AD CS, the template and a dedicated RSA [registration certificate](RUNBOOK.md#registration-certificate-for-windows-and-intune). Check the CA fingerprint. Windows requires the same issuing certificate to sign both registration and device certificates.
-3. The template needs **Supply in the request** as its subject. Resume at Windows step 3. Check Intune's validity and renewal threshold against the template before assignment. The script assumes one year if it cannot read the validity. Expect **Waiting for AD CS**, then **Issued** and a matching certificate on the PC.
+1. [Update VERNIMP first](operations/README.md#platform-updates).
+2. Update the Windows agent on the CA server and every other agent for this CA. Check for **1.1.51** or later on each before syncing the PC. The profile can show **Needs an agent update** while requests wait.
+3. Prepare the [AD CS device template and agent permissions](issuers/README.md#ad-cs-certificates-for-scep-and-est-devices). The template needs **Supply in the request**. VERNIMP cannot verify device key attestation. If your policy requires it, use an enrollment method that verifies it. TPM key storage without attestation is unaffected.
+4. Prepare a dedicated RSA [registration certificate](RUNBOOK.md#registration-certificate-for-windows-and-intune). Windows requires the same issuing certificate to sign both registration and device certificates.
+5. [Create the SCEP profile](#create-the-scep-profile) with that CA. After the pilot sync, expect **Waiting for AD CS**, then **Issued** and a matching certificate on the PC.
+
+### Connect by hand
+
+1. On the VERNIMP profile page, expand **Microsoft Intune → Set up by hand**.
+2. Follow the [app registration instructions](RUNBOOK.md#devices-managed-by-intune), including uploading the public certificate and granting consent.
+3. On the profile, choose **Edit…**.
+4. Select **Use an existing one**. Enter the **Directory (tenant) ID** and **Application (client) ID** from the app registration.
+5. Choose **Save profile**.
+6. Choose **Check connection**. Expect **VERNIMP can sign in**. For production, [approve enrollment](#approve-and-check-enrollment) before assigning profiles. Check for **Active**.
 
 ## Android Enterprise work profile
 
-1. Activate the **personally owned work profile** in Company Portal. Look for work apps with a briefcase badge. For an internal SCEP server, check DNS on the phone's network. **Private DNS → Automatic** can select a DNS-over-TLS resolver that returns a public address. Check that the phone gets the internal address.
-2. Follow Windows steps 1–2 for a separate profile. Instead of running the Windows script, open [Set up by hand](RUNBOOK.md#devices-managed-by-intune). Connect the app, choose **Check connection** and approve production enrollment if applicable. Expect **Active**.
-3. In Intune choose **Android Enterprise → Personally-Owned Work Profile**. Create **Trusted certificate** profiles for the root and any intermediates. Create a **SCEP certificate** profile of type **Device** with `CN=Device-{{AAD_Device_ID}}`. Select the trusted root and paste the HTTPS **SCEP URL** into **SCEP Server URLs**. Match key usage, RSA size, SHA-2, client authentication and renewal threshold to VERNIMP's **Certificate profiles in Intune**.
-4. Assign all profiles to the **same group** with identical filters. In Company Portal choose **Settings → Sync**. Look for the root under work trusted credentials. The device certificate installs silently. Personal credentials may stay empty. If available, match the work KeyChain log's thumbprint to the issued certificate. Intune's status can lag behind.
+1. Activate the **personally owned work profile** in Company Portal. Look for work apps with a briefcase badge.
+2. For an internal server, check on the phone that the name in the **SCEP URL** resolves to the internal address of VERNIMP. With *Private DNS → Automatic*, Android can prefer the DNS server offered by DHCP that supports DNS over TLS. If that server returns the public address, check its internal DNS records before syncing.
+3. [Create a separate SCEP profile](#create-the-scep-profile).
+4. [Connect by hand](#connect-by-hand). The Windows script does not create Android profiles.
+5. In Intune choose *Android Enterprise → Personally-Owned Work Profile*.
+6. Create **Trusted certificate** profiles for the root and any intermediates.
+7. Create a **SCEP certificate** profile of type **Device**. Under **Subject name format** paste `CN=Device-{{AAD_Device_ID}}`.
+8. Select the trusted root.
+9. Paste the HTTPS **SCEP URL** into **SCEP Server URLs**. Match key usage, RSA size, SHA-2, client authentication and renewal threshold to VERNIMP’s **Certificate profiles in Intune**.
+10. Assign all profiles to the same group with identical filters.
+11. In Company Portal choose *Settings → Sync*. Look for the root under work trusted credentials. The device certificate installs silently. Personal credentials may stay empty. If available, match the work KeyChain log’s thumbprint to the issued certificate. Intune’s status can lag behind.
 
 ## User sign-in with NPS
 
@@ -39,7 +86,7 @@ Use a Windows user synchronized from Active Directory to Microsoft Entra ID. Reg
    ```
 
    If the root signs directly, use its public file in both commands. After replication, check the root in **Trusted Root Certification Authorities** on NPS and domain controllers and the issuer in **Enterprise NTAuth**. Confirm that NPS can fetch a current [certificate revocation list](https://learn.microsoft.com/en-us/windows-server/networking/technologies/nps/network-policy-server-certificate-revocation-list-overview) from the distribution point in each non-root certificate.
-2. **Limit the VERNIMP profile.** Create a separate SCEP profile for **Microsoft Intune** and **Client authentication**. Under **Advanced**, set **User principal name domains** to the allowed suffix (for example `example.test`) and **URI prefixes** to `tag:microsoft.com,2022-09-14:sid:`. A partial SID never matches. For AD CS also set `upn_suffixes` and `uri_prefixes` in the [agent's local limits](agents/README.md#limits-for-devices). Follow [Set up by hand](RUNBOOK.md#devices-managed-by-intune). Check for **Active** after any required approval.
+2. **Limit the VERNIMP profile.** [Create a separate SCEP profile](#create-the-scep-profile) for **Microsoft Intune** and **Client authentication**. Before choosing **Create profile**, under **Advanced**, set **User principal name domains** to the allowed suffix (for example `example.test`) and **URI prefixes** to `tag:microsoft.com,2022-09-14:sid:`. A partial SID never matches. For AD CS also set `upn_suffixes` and `uri_prefixes` in the [agent's local limits](agents/README.md#limits-for-devices). Then [connect by hand](#connect-by-hand).
 3. **Create the [Intune SCEP profile](https://learn.microsoft.com/en-us/intune/intune-service/protect/certificates-profile-scep) manually.** Select **User**, subject `CN={{UserPrincipalName}}`, **Client Authentication**, the trusted root profile and the new SCEP URL. Match the key settings to VERNIMP. Add both subject alternative names (SANs).
 
    | SAN type | Enter in Intune | Expect in the certificate |
@@ -47,14 +94,14 @@ Use a Windows user synchronized from Active Directory to Microsoft Entra ID. Reg
    | User principal name (UPN) | `{{UserPrincipalName}}` | The user's AD sign-in name |
    | URI | `{{OnPremisesSecurityIdentifier}}` | `tag:microsoft.com,2022-09-14:sid:` followed by the user's full AD security identifier (SID) |
 
-   Intune adds the tag. Assign the trusted root, any intermediates and the SCEP profile to the same pilot user group. Sync and check both SANs and the private key in **Current User → Personal** (`certmgr.msc`).
-4. **Configure access.** In **NPS → Policies → Network Policies**, grant access to the pilot AD group for the intended connection type. Under **Constraints → Authentication Methods** choose [Microsoft: Smart Card or other certificate (EAP-TLS)](https://learn.microsoft.com/en-us/windows-server/networking/technologies/extensible-authentication-protocol/network-access). Select the NPS [server authentication certificate](https://learn.microsoft.com/en-us/windows-server/networking/technologies/nps/nps-manage-cert-requirements). Configure the client's network profile to validate its name and trusted CA and use the user certificate. Connect as the pilot user. Expect **Access-Accept** and Security event **6272** on NPS.
-5. **If the exchange stalls at the server certificate**, check for dropped fragments. In the matching policy under **Settings → RADIUS Attributes → Standard**, add [Framed-MTU](https://learn.microsoft.com/en-us/windows-server/networking/technologies/nps/nps-np-configure) at **1344 bytes or less** to fit the path. Reconnect and check for 6272.
+   Intune adds the tag. Assign the trusted root, any intermediates and the SCEP profile to the same pilot user group. Sync and check both SANs and the private key in *Current User → Personal* (`certmgr.msc`).
+4. **Configure access.** In *NPS → Policies → Network Policies*, grant access to the pilot AD group for the intended connection type. Under *Constraints → Authentication Methods* choose [Microsoft: Smart Card or other certificate (EAP-TLS)](https://learn.microsoft.com/en-us/windows-server/networking/technologies/extensible-authentication-protocol/network-access). Select the NPS [server authentication certificate](https://learn.microsoft.com/en-us/windows-server/networking/technologies/nps/nps-manage-cert-requirements). Configure the client's network profile to validate its name and trusted CA and use the user certificate. Connect as the pilot user. Expect **Access-Accept** and Security event **6272** on NPS.
+5. **If the exchange stalls at the server certificate**, check for dropped fragments. In the matching policy under *Settings → RADIUS Attributes → Standard*, add [Framed-MTU](https://learn.microsoft.com/en-us/windows-server/networking/technologies/nps/nps-np-configure) at **1344 bytes or less** to fit the path. Reconnect and check for 6272.
 
 ## Where to look when it fails
 
-1. **Intune and device.** Compare assignments, last check-in and per-device status for each profile. In Windows Event Viewer open **Microsoft → Windows → DeviceManagement-Enterprise-Diagnostics-Provider → Admin**. Event [306](https://learn.microsoft.com/en-us/troubleshoot/mem/intune/certificates/troubleshoot-scep-certificate-profile-deployment) means policy arrived. Event [39](https://learn.microsoft.com/en-us/troubleshoot/mem/intune/certificates/troubleshoot-scep-certificate-delivery) means installation succeeded. On Android check Company Portal's work profile logs for installation. Keep logs private.
-2. **VERNIMP → Settings → SCEP and EST → profile → Enrollments.** Match time and name. If the request is missing, check DNS, HTTPS trust and the full URL. For **Refused**, read **Cause**. Only a real request tests Intune challenge validation. **Reporting to Intune** holds delivery while VERNIMP retries. For **Issued, not delivered**, revoke the certificate at its CA.
+1. **Intune and device.** Compare assignments, last check-in and per-device status for each profile. In Windows Event Viewer open *Microsoft → Windows → DeviceManagement-Enterprise-Diagnostics-Provider → Admin*. Event [306](https://learn.microsoft.com/en-us/troubleshoot/mem/intune/certificates/troubleshoot-scep-certificate-profile-deployment) means policy arrived. Event [39](https://learn.microsoft.com/en-us/troubleshoot/mem/intune/certificates/troubleshoot-scep-certificate-delivery) means installation succeeded. On Android check Company Portal's work profile logs for installation. Keep logs private.
+2. In **Settings → SCEP and EST**, open the profile and find **Enrollments**. Match time and name. If the request is missing, check DNS, HTTPS trust and the full URL. For **Refused**, read **Cause**. Only a real request tests Intune challenge validation. **Reporting to Intune** holds delivery while VERNIMP retries. For **Issued, not delivered**, revoke the certificate at its CA.
 3. **AD CS.** In the lab Windows polled three times, a minute apart. A later sync can start another request while the CA still issues the first. Check the CA request number and device store before enrolling again. A final refusal needs fresh enrollment after the fix. For a [stopped profile](RUNBOOK.md#when-a-profile-stops-after-a-wrong-certificate), revoke the named certificates at the CA even if VERNIMP withheld them.
 4. **NPS and the domain controller.** In the lab a missing SID URI with no other strong mapping produced **Access-Reject**, [NPS Security event 6273](https://learn.microsoft.com/en-us/troubleshoot/windows-client/networking/802-1x-authentication-issues-troubleshooting) with **reason 16**, and [KDC System event 39](https://support.microsoft.com/en-us/servicing/os/windows-server/2022/05/kb5014754-certificate-based-authentication-changes-on-windows-domain-controllers) on the domain controller. Reason 16 alone is inconclusive. Compare the issued UPN and SID with the AD account, correct the profile and check the replacement certificate.
 

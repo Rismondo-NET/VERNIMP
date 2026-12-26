@@ -257,3 +257,25 @@ func TestWindowsAgentConstraintsKeepOtherExclusionsIllegal(t *testing.T) {
 		t.Fatalf("the fixed Windows bridge may start its child: %v", got)
 	}
 }
+
+func TestIntuneNamesOnlyForwardsTheTestOption(t *testing.T) {
+	for _, path := range intuneNamesFiles {
+		for _, stmt := range []string{
+			"svc.IntuneNames = true",
+			"other, svc.IntuneNames = false, enabled",
+			"opts := Options{IntuneNames: enabled}",
+			"for _, svc.IntuneNames = range flags {}",
+		} {
+			found := checkGo(path, []byte("package sample\nfunc f() { "+stmt+" }"))
+			if len(rules(t, found, RuleTestSeam)) == 0 {
+				t.Errorf("%s accepted %s", path, stmt)
+			}
+		}
+	}
+	for _, stmt := range []string{"opt.IntuneNamesForTests = true", "opt := Options{IntuneNamesForTests: true}"} {
+		found := checkGo("internal/app/app.go", []byte("package app\nfunc f() { "+stmt+" }"))
+		if len(rules(t, found, RuleTestSeam)) == 0 {
+			t.Errorf("app accepted %s", stmt)
+		}
+	}
+}

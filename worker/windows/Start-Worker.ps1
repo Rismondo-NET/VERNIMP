@@ -37,7 +37,9 @@ try {
     if (!$context.ReadOnly -and (Get-WorkerLoggingRefusal (Get-WorkerLoggingPolicy)) -cne '') { Write-WorkerLog $context 'powershell_logging_active' }
     $journal = Open-WorkerJournal $directory
     $operationLock = Open-WorkerOperationLock $directory
-    try { Repair-WorkerJournal $journal } finally { $operationLock.Dispose() }
+    try {
+        Repair-WorkerJournal $journal
+    } finally { $operationLock.Dispose() }
     $loop = @{ Failures = 0; Auth = 0; Suspended = $false; ModeInvalid = $false }
     if ($null -eq $context.Client) { Write-WorkerLog $context 'pending' }
     while ($true) {

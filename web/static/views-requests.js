@@ -85,7 +85,7 @@
               required aria-describedby="device-code-hint device-error" autofocus />
             <button type="button" id="device-code-reveal" aria-controls="device-code" aria-pressed="false">Show</button>
           </div>
-          <small id="device-code-hint">Open Request certificate in the agent tray, or run <code>sudo vernimp-agent request</code> on Linux. The code has 10 characters and is valid for up to 10 minutes.</small>
+          <small id="device-code-hint">Choose <strong>Requests → Request a certificate…</strong> in the Windows tray. On Linux, run <code>sudo vernimp-agent request</code>. The code has 10 characters and is valid for up to 10 minutes.</small>
         </div>
         <p class="code-verified" id="device-code-verified" hidden>${chip('success', 'Code accepted')}
           <button type="button" class="link" id="device-code-change">Change code</button></p>

@@ -26,6 +26,7 @@ const (
 )
 
 var (
+	errTenantDrop   = errors.New("cannot establish an ordinary service layout; do not use single-database maintenance on a tenant installation")
 	errTenantLayout = errors.New("tenant service requires an intact standard installation, independent storage and stopped, disabled units; inspect the installation")
 	errTenantWrite  = errors.New("tenant service installation incomplete or uncertain; keep services stopped and inspect the drop-in and effective unit")
 )
@@ -62,8 +63,12 @@ func tenantManagerState(raw string, installed bool) bool {
 // purge or update silently apply those assumptions to a supervised service.
 // The caller holds the shared installer lock.
 func (c *command) requireCombinedService() error {
-	if _, err := c.host.inspect(tenantDrop); !errors.Is(err, fs.ErrNotExist) {
-		return errors.New("cannot establish an ordinary service layout; do not use single-database maintenance on a tenant installation")
+	there, err := c.present(tenantDrop)
+	if err != nil {
+		return errors.New("cannot inspect " + tenantDrop + ". Check access to the service configuration with sudo systemctl cat vernimpd.service")
+	}
+	if there {
+		return errTenantDrop
 	}
 	return nil
 }

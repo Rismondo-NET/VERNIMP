@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { runConsoleWalk } from './console-walk.mjs';
+import { leafKeys } from './leaf-keys.mjs';
 
 const off = 'the TLS-ALPN-01 listener of this server is off. A server administrator turns it on under Settings > Server settings > Listeners';
 const providers = [
@@ -26,7 +27,7 @@ const plan = { cnamesChecked: true, problem: '', domains: [
 test('validation-listener', () => runConsoleWalk('validation-listener', async ({ page, dev, capture, phase }) => {
   const answers = {
     health: { status: 'ok', bootstrapRequired: false },
-    session: { user: { id: 'admin', name: 'admin', role: 'admin', source: 'local' }, version: 'test', serverTime: '2026-12-23T09:00:00Z' },
+    session: { user: { id: 'admin', name: 'admin', role: 'admin', source: 'local' }, leafKeys, version: 'test', serverTime: '2026-12-23T09:00:00Z' },
     'console/names': { names: [] }, 'setup-guide': { finished: false }, alerts: { alerts: [] }, approvals: { approvals: [] },
     'dns-profiles': { dnsProfiles: [web, zone] }, 'dns-providers': { providers }, 'ca-profiles': { caProfiles: [ca] }, certificates: { certificates: [] }, 'ca-profiles/ca_1/templates': { templates: [template] }, teams: { teams: [] }, updates: { hold: { active: false }, installedVersion: 'test' },
   };

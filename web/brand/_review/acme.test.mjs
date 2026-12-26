@@ -68,16 +68,16 @@ test('certificate system panel is absent for keyless sources', () => {
     rows: [], approvals: [], actions: {},
   };
   app.issuingCA = { href: (id) => '#settings/ca/vernimp/' + id, versionAction: () => '' };
-  assert.match(app.views.certificate.render(item), /Where it is delivered/);
+  assert.match(app.views.certificate.render(item), /Where it is used/);
   assert.match(app.views.certificate.render(item), /Delivery bundle…/);
   for (const source of ['acme_server', 'csr']) {
     const output = app.views.certificate.render({ ...item, source });
-    assert.doesNotMatch(output, /Where it is delivered|Delivery bundle…|\bforce-renew\b/);
+    assert.doesNotMatch(output, /Where it is used|Delivery bundle…|\bforce-renew\b/);
   }
 
   const manual = app.views.certificate.render({ ...item, issuingCa: null, manual: {}, renewalSource: 'manual', renewBeforeDays: 30 });
   assert.match(manual, /Manual CSR/);
-  assert.match(manual, /Where it is delivered/);
+  assert.match(manual, /Where it is used/);
   assert.match(manual, /Delivery bundle…/);
   assert.match(manual, /A fresh CSR is prepared 30 days before expiry/);
   assert.doesNotMatch(manual, /\bforce-renew\b|DNS providers/);

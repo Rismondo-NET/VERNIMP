@@ -39,7 +39,7 @@ func init() {
 			return "The listener " + text(c.Evidence, "place") + " is turned off or cannot use its port. Turn it on in RouterOS or give it a free port, or remove the place from this system."
 		},
 		RouterOSNeedsRSA: func(c Cause, _ bool) string {
-			return "The listener " + text(c.Evidence, "place") + " needs a certificate with an RSA key. This one has another key type, and clients could not connect. Issue the certificate with an RSA key, or remove the place from this system."
+			return "The RouterOS listener " + text(c.Evidence, "place") + " needs a certificate with an RSA key. Choose an RSA key or remove the place from this system."
 		},
 		RouterOSCertificateUsed: func(c Cause, _ bool) string {
 			return "Possible use of the old certificate on the router: " + text(c.Evidence, "place") + ", field " + text(c.Evidence, "field") + ". The certificate stays. Select another certificate there, or take its name out, then retry."

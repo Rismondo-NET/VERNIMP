@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
@@ -167,6 +168,12 @@ func explain(code, kind string, detail map[string]any) (explanation, bool) {
 		return e, true
 	}
 	e, ok := explanations[code]
+	if code == "scep_acme_withheld" {
+		e.summary = cause.DeviceCertificateReason(stringField(detail, "reason"))
+		if n, err := strconv.Atoi(stringField(detail, "number")); err == nil && n > 0 {
+			e.summary += " VERNIMP withheld version " + strconv.Itoa(n) + " from the device."
+		}
+	}
 	return e, ok
 }
 

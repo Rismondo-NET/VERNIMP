@@ -8,7 +8,7 @@
 
 1. Check the [example job](../prometheus/prometheus.yml) in Prometheus. The dashboard expects `job="vernimp"`, a nonempty `instance` label per target and support for `present_over_time` and `absent_over_time`. For another job name, change every job selector in a local copy, including the instance variable's query and definition. Keep separate console credentials in the scraper.
 2. Use a restricted Grafana folder and a read-only Prometheus data source. Viewers may see object IDs and data across teams. Dashboard filters provide no access control. Leave certificate display names off. Grafana needs no VERNIMP token.
-3. Choose **Dashboards → New → Import**, upload [vernimp.json](vernimp.json) and select the folder. If UID `vernimp-overview` already exists, choose a new UID and title for the trial. Preserve any previous dashboard before replacing it.
+3. Choose *Dashboards → New → Import*, upload [vernimp.json](vernimp.json) and select the folder. If UID `vernimp-overview` already exists, choose a new UID and title for the trial. Preserve any previous dashboard before replacing it.
 4. Choose **Import**. On the dashboard, select the lab source under **Prometheus**, then choose one or more targets or **All** under **Instance**. The selector uses Prometheus's `up` so failed targets remain selectable. The default view refreshes every minute. Values are snapshots at the end of the selected time range.
 
 ## Check the result
@@ -25,9 +25,9 @@ In **Explore**, run `up{job="vernimp"}` and `vernimp_build_info{job="vernimp"}` 
 
 The other panels only include reporting instances. A missing row during an outage cannot establish recovery. If the scraper drops individual metrics, even a successful scrape can mislead. Check that the job retains all VERNIMP metrics.
 
-- **Open alerts** sums open conditions per instance and shows zero when none remain. Compare **Open alerts by condition** with **Alerts**, including **Cleared by you**. A condition disappears when its last alert closes.
+- **Open alerts** sums open conditions per instance and shows zero when none remain. Compare **Open alerts by condition** with **Activity → Alerts** with **Show** set to **Open**. A condition disappears when its last alert closes.
 - **Certificate expiry** shows days remaining by certificate ID. Review values at or below seven days. Negative values mean expired. Paused and revoked certificates can appear. Certificates without an expiry have no row. Compare **Certificate inventory** with stored states. Use **Check live** on the binding to verify what a listener serves.
-- **Agent polls** shows seconds since the last poll at scrape time. Check **Agents** above 600 seconds. Revoked agents and hosts that never polled have no row.
+- **Agent polls** shows seconds since the last poll at scrape time. Check **Systems → Agents** above 600 seconds. Revoked agents and hosts that never polled have no row.
 
 The sample rules wait two minutes before firing. The dashboard shows the latest measurements without that delay.
 

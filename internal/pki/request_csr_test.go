@@ -21,6 +21,31 @@ import (
 	"github.com/go-acme/lego/v4/certcrypto"
 )
 
+func TestPortalLeafKeys(t *testing.T) {
+	names := []string{"portal.example.test"}
+	for _, policy := range []KeyPolicy{RSA3072, RSA4096, ECDSAP256, ECDSAP384, RSA2048} {
+		t.Run(string(policy), func(t *testing.T) {
+			key, err := GenerateKey(policy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			der, err := NewCSR(key, names)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, requestErr := RequestCSR(testCSRPEM(der), names)
+			public, stored, storedErr := CSRPublicKey(der)
+			if policy == RSA2048 {
+				if requestErr == nil || storedErr == nil || !strings.Contains(requestErr.Error(), "RSA 4096") {
+					t.Fatalf("weak request: %v, %v", requestErr, storedErr)
+				}
+			} else if requestErr != nil || storedErr != nil || !slices.Equal(got, der) || stored != policy || KeyPolicyOf(public) != policy {
+				t.Fatalf("portal key %s: %v, %v", stored, requestErr, storedErr)
+			}
+		})
+	}
+}
+
 func TestEnrollmentCSRClientCompatibility(t *testing.T) {
 	signer, err := GenerateKey(ECDSAP256)
 	if err != nil {

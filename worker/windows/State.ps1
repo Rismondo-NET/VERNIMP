@@ -277,6 +277,8 @@ function Update-WorkerInstallation([string] $Source, [string] $Directory, $Clock
             # settle by reading the host.
             $journal = Open-WorkerJournal $Directory
             if ($null -ne $journal.Import) { throw 'worker_operation_unresolved' }
+            $offered = Get-WorkerCodeRelease $Source
+            if ((!$offered -or [version]$offered -lt [version]'1.1.53') -and (Test-WorkerWaitingKey $journal)) { throw 'worker_local_key_open' }
             # An unfinished first LDAPS setup is known only to releases that read its journal. Even
             # with -AllowDowngrade, no older release (or one whose number cannot be read) replaces them.
             if ($null -ne $journal.LdapsInit -and (Test-WorkerDowngrade $Source $Directory)) { throw 'worker_ldaps_initialize_open' }
@@ -990,6 +992,8 @@ function Test-WorkerAgentUpdateBlocked($Journal) {
     # offered agent carries is not known here, and a payload before the first setup existed does not
     # read its journal: it would bind or rotate LDAPS under an entry it does not know.
     if ($null -ne $Journal.Import -or $null -ne $Journal['LdapsInit']) { return $true }
+    # A waiting key survives replacement of the code. Only an older installer
+    # target is unsafe. Do not spend automatic update attempts on this wait.
     # An unfinished change of an HTTP.sys application or a service: an older payload does not read its journal.
     if (!(Test-WorkerServiceIntentOpen $Journal)) { return $false }
     try { Sync-WorkerServiceIntents $Journal } catch { return $true }
@@ -1035,6 +1039,7 @@ function Get-WorkerRequestReceipts([string] $Directory) {
     return @([IO.Directory]::GetFiles($Directory, 'adcs-*.json') | Where-Object { [IO.Path]::GetFileName($_) -ine 'adcs-operations.json' } | Sort-Object)
 }
 function Get-WorkerUnsettled([string] $Directory, $Journal) {
+    Get-WorkerLocalKeyStatus $Directory $Journal
     # Everything that this agent began and did not finish, in sentences for the person who checks it once the
     # agent is gone. Nothing means that nothing is open. $Journal is $null when it could not be read. An
     # operation always leaves its intent without a result, so one of a kind without its own sentence is said too.
@@ -1276,7 +1281,7 @@ function Open-WorkerJournal([string] $Directory) {
         InitPath = Join-Path $Directory 'ldaps-initialize.jsonl'; LdapsInit = $null; LdapsInitialized = ''; LdapsInitLast = $null
         ClosedLdapsOperations = @{}
         Seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-        Imported = @{}; Previous = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+        Imported = @{}; KeyRequests = @{}; Previous = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
         Written = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
         IisEffects = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
         RoleBindIntents = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
@@ -1329,6 +1334,11 @@ function Open-WorkerJournal([string] $Directory) {
                     'result' {
                         Assert-WorkerShape $row @('id','phase','report') @('effect')
                         if ($pending -cne $row.id -or $row.report.id -cne $row.id) { throw 'journal_invalid' }
+                        # Remember proof of a returned request without changing the journal format.
+                        $result = $row.report['result']
+                        if ($row.report['status'] -ceq 'ok' -and $result -is [Collections.IDictionary] -and $result['csr'] -is [string]) {
+                            $journal.KeyRequests[(Get-WorkerSha256 ([Text.Encoding]::ASCII.GetBytes($result.csr)))] = $true
+                        }
                         if ($row.Contains('effect')) {
                             if ($row.report.status -cne 'ok') { throw 'journal_invalid' }
                             Set-WorkerJournalEffect $journal $row.id $row.effect
@@ -1404,6 +1414,7 @@ $script:WorkerServiceHoldReasons = @('binding_service_blocked','binding_service_
 $script:WorkerExchangeDetail = '[A-Za-z0-9 _.,()*-]{1,256}'
 # The fixed operation codes are shared by the report classifier and log writer.
 $script:WorkerFailureCodes = @(
+    'local_key_missing','local_key_unreadable',
     'binding_ldaps_initialize_pending',
     'binding_ldaps_initialize_reverted',
     'binding_ldaps_initialize_recovery_unproven',
@@ -1490,6 +1501,7 @@ $script:WorkerFailureCodes = @(
 )
 $script:WorkerExceptionType = '(?:System|Microsoft)\.[A-Za-z0-9_.+]{0,170}Exception'
 $script:WorkerLocalEvents = @(
+    'adcs_consent_allow_requested','adcs_consent_stop_requested','adcs_consent_allowed','adcs_consent_stopped',
     'ready','pending','auth_stopped','identity_expired_reenrol',
     'certificate_request_intent','certificate_request_accepted','certificate_request_refused','certificate_request_unknown',
     'auth_suspended_reinstate_in_console','auth_resumed','poll_on_hold','poll_resumed',
@@ -1499,8 +1511,30 @@ $script:WorkerLocalEvents = @(
     'worker_consent_not_withdrawn','ldaps_init_closed','worker_ldaps_init_no_console','worker_ldaps_init_close_cancelled','worker_ldaps_init_busy',
     'worker_ldaps_init_changed','worker_ldaps_init_unreadable','worker_ldaps_init_entry_present',
     'worker_ldaps_init_place_changed','worker_ldaps_init_place_unknown',
-    'report_unknown','fatal','upgrade_dead_intent','pfx_rollback_uncertain','adcs_receipt_cleanup_failed'
+    'report_unknown','fatal','upgrade_dead_intent','pfx_rollback_uncertain','adcs_receipt_cleanup_failed','local_key_link_unreadable'
 )
+function Get-WorkerConsentAccount {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        # A domain controller may be unavailable. The SID still identifies
+        # the administrator who answered Windows, including over-the-shoulder UAC.
+        try { $name = [Uri]::EscapeDataString($identity.Name).Replace('%5C', '\') } catch { $name = '' }
+        if ($name -cmatch '\A[A-Za-z0-9._~%\\-]{1,300}\z') { return $name }
+        return $identity.User.Value
+    } finally { $identity.Dispose() }
+}
+# Report each attempt separately. A failed log must never keep permission in force.
+function Write-WorkerConsentLog([string] $Directory, [bool] $Allow, [switch] $Completed) {
+    $code = if ($Completed) {
+        if ($Allow) { 'adcs_consent_allowed' } else { 'adcs_consent_stopped' }
+    } else {
+        if ($Allow) { 'adcs_consent_allow_requested' } else { 'adcs_consent_stop_requested' }
+    }
+    try {
+        Write-WorkerLog @{ Directory = $Directory; Clock = New-WorkerClock } $code
+        return $true
+    } catch { return $false }
+}
 function Write-WorkerLog($Context, $Code, [string] $Detail = '') {
     if ($Code -isnot [string] -or ($Code -cnotin $script:WorkerFailureCodes -and $Code -cnotin $script:WorkerLocalEvents)) {
         throw [ArgumentException]::new('Invalid worker log event.')
@@ -1511,6 +1545,12 @@ function Write-WorkerLog($Context, $Code, [string] $Detail = '') {
     if ($Code -clike 'binding_service_*' -or $Code -clike 'binding_adfs_*' -or $Code -ceq 'service_next_start') { $safe = '\A(?:|' + $script:WorkerServiceNames + ')\z' }
     if ($Code -clike 'binding_exchange_*') { $safe = '\A(?:|' + $script:WorkerExchangeDetail + ')\z' }
     if ($Code -ceq 'binding_adfs_mode_unclear') { $safe = '\A(?:|' + $script:WorkerPlaceNames + ')\z' }
+    if ($Code -ceq 'local_key_link_unreadable') { $safe = '\Astore=(?:[A-Za-z0-9._\\-]|%20){1,80},sha256=[a-f0-9]{64}\z' }
+    if ($Code -clike 'adcs_consent_*') {
+        if ($Detail) { throw [ArgumentException]::new('Unexpected consent log detail.') }
+        $Detail = Get-WorkerConsentAccount
+        $safe = '\A[A-Za-z0-9._~%\\-]{1,300}\z'
+    }
     if ($Detail -cnotmatch $safe) { throw [ArgumentException]::new('Invalid worker log detail.') }
     $path = Join-Path $Context.Directory 'worker.log'
     $word = if ($Detail -cne '') { $Code + ':' + $Detail } else { $Code }
@@ -1532,6 +1572,10 @@ $script:WorkerEventText = @{
     upgrade_dead_intent = 'An operation without a result was found. It is not replayed and stays in the journal; the server settles it by reading the host.'
     worker_operation_unresolved = 'The journal holds an interrupted import. Nothing was changed. Start the worker task and let it recover, then run the installer again.'
     worker_downgrade_refused = 'The installed code is from a newer release than this installer, or its release number cannot be read. The requested release was not installed. Use the newer release, or add -AllowDowngrade after reading the downgrade notes.'
+    worker_local_key_open = 'A private key may still be waiting for its certificate. Use a Windows agent with Windows scripts 1.1.53 or later. Run {Status-Worker} to check the waiting key.'
+    local_key_missing = 'The private key for this certificate is missing. In VERNIMP choose Renew now to make a new key and certificate.'
+    local_key_unreadable = 'The agent could not read a key record or use its key. Check the state folder and SYSTEM access to the CNG key, then retry.'
+    local_key_link_unreadable = 'The agent kept the private key because it could not read a certificate link. Check the listed store and certificate fingerprint.'
     worker_ldaps_initialize_open = 'An unfinished first LDAPS setup is recorded on this host, and the requested release is older than the installed one or its release number cannot be read. An older release does not know that setup and could change LDAPS under it, so it was not installed, also not with -AllowDowngrade. To see the setup, run {Status-Worker} in an elevated console. Let it be settled, then run the installer again.'
     worker_service_binding_open = 'An unfinished certificate change of an HTTP.sys application or a service is recorded on this host, and the requested release does not know that record or its release number cannot be read. It was not installed, also not with -AllowDowngrade. To see the record, run {Status-Worker} in an elevated console. For an HTTP.sys application, read the binding from VERNIMP again, or check the port and run {Clear-WorkerHold -HttpSysApp} there. For a service, follow the text of the record and run {Clear-WorkerHold -ServiceChange} there. Then run the installer again.'
     worker_tenant_root = 'This agent trusts the root certificate of its tenant. Releases before 1.1.43 do not know that root and could not connect to VERNIMP any more, so the requested release was not installed, also not with -AllowDowngrade. The installed agent goes on. To replace it, use release 1.1.43 or later: Hosts in the console offers the current one.'
@@ -1609,7 +1653,7 @@ $script:WorkerEventText = @{
     binding_exchange_unexpected = 'Refused before any change: the port of this service shows another certificate than the settings of Exchange say. Restart the service, then deliver again.'
     binding_exchange_no_answer = 'Refused before any change: this port did not answer, so the agent could not check it after the change either. Check that the service runs. The delivery is tried again.'
     binding_exchange_not_back = 'Held: the previous settings are back, but this port does not answer or does not show its former certificate yet. The agent asks it again by itself. If it stays, restart the service.'
-    binding_exchange_unreadable = 'Held or refused: the agent could not read this, so it changes nothing more at the mail services of Exchange. It looks again by itself. Check that the Exchange services run and that the Exchange Management Shell opens on this server.'
+    binding_exchange_unreadable = 'The agent could not read the Exchange settings or services it needs. Check that the Exchange services run and the Exchange Management Shell opens. An unfinished change stays on hold. The agent checks it again automatically. If a connector was removed after a completed delivery, there is nothing to release. The next certificate version uses the current connectors.'
     binding_exchange_not_taken = 'Exchange did not take the new certificate, and the previous one is in use again. The new certificate is hidden again, unless IIS or the connection between Exchange servers uses it. If it stays visible, check the connectors between servers. The access to its key that the agent gave NETWORK SERVICE stays. Read the event log of the server, then deliver again.'
     binding_exchange_record_missing = 'Refused: the record of changes to the mail services of Exchange (service-changes-4.jsonl) is missing on this host, for example after an incomplete restore. A change may have stopped halfway. Restore the file, or check the certificate of each connector, of IMAP and of POP, and run {Clear-WorkerHold -ServiceChange} in an elevated console. Check every service it lists before you type CLEAR. It releases all of them.'
     binding_nps_missing = 'Network Policy Server is not installed on this host.'

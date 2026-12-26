@@ -92,7 +92,7 @@ func (s *Service) expiryItems(ctx context.Context, q store.Querier, r Rule, w *E
 		WHERE c.archived=0 AND (?='[]' OR c.id IN (SELECT value FROM json_each(?)))
 	), latest AS (
 		SELECT c.id,c.name,v.not_after_ms FROM scoped c
-		JOIN versions v ON v.id=(SELECT id FROM versions WHERE certificate_id=c.id ORDER BY created_ms DESC,rowid DESC LIMIT 1)
+		JOIN versions v ON v.id=` + store.CurrentVersionID + `
 	)`
 	load := func(query, detail string, args ...any) ([]DigestItem, error) {
 		rows, err := q.QueryContext(ctx, base+query+" LIMIT ?", append(append([]any{scope, scope}, args...), sectionLimit+1)...)

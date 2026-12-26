@@ -43,10 +43,21 @@ func RegistrationProfilesOf(ctx context.Context, q Querier, certificateIDs []str
 	return out, rows.Err()
 }
 
+// The server assigns a distinct kind of opaque ID at creation. The reservation
+// survives renames, renewals and even an abandoned draft. Ordinary certificates
+// instead have the restriction only while a profile references them.
+const registrationIDKind = "racrt"
+
+func NewRegistrationCertificateID() string { return NewID(registrationIDKind) }
+func RegistrationOnly(id string) bool      { return strings.HasPrefix(id, registrationIDKind+"_") }
+
 // RegistrationKeyStays says why the private key of a certificate goes nowhere
 // else, or "". Whoever has it can read what devices send to the profile, their
 // challenges included. The text names no profile: a team may not see one.
 func RegistrationKeyStays(ctx context.Context, q Querier, certificate string) (string, error) {
+	if RegistrationOnly(certificate) {
+		return "This certificate is reserved for SCEP registration. Its private key stays in VERNIMP", nil
+	}
 	profiles, err := RegistrationProfilesOf(ctx, q, []string{certificate})
 	if err != nil || len(profiles[certificate]) == 0 {
 		return "", err

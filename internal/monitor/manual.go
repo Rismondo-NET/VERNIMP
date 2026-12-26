@@ -138,8 +138,8 @@ func (s *Service) CreateManual(ctx context.Context, actor string, in ManualInput
 	if err != nil {
 		return ManualCertificate{}, err
 	}
-	if !in.KeyPolicy.Valid() {
-		return ManualCertificate{}, invalid("choose RSA 3072 or ECDSA P-256")
+	if !slices.Contains(pki.LeafKeyPolicies(), in.KeyPolicy) {
+		return ManualCertificate{}, invalid("choose RSA 3072, RSA 4096, ECDSA P-256 or ECDSA P-384")
 	}
 	if err := in.Subject.validate(names); err != nil {
 		return ManualCertificate{}, err

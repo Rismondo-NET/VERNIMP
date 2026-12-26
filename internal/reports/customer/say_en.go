@@ -134,7 +134,7 @@ func (e english) headline(x headline) []string {
 		}
 	}
 	all := up(e.num(len(k))) + " services"
-	if len(k) == 2 {
+	if len(k) == 2 && (k[0][0].unnamed == "" || k[1][0].unnamed == "") {
 		all = k[0][0].first() + " and " + k[1][0].who()
 	}
 	state := fmt.Sprintf("%s showed an expired certificate %s.", all, in)
@@ -168,17 +168,25 @@ func (e english) now(o outage) string {
 	}
 }
 
+func (english) expiredCertificate(l Lapse) string {
+	return pick(l.cert.unnamedFormer(), "A former certificate", "The certificate for "+l.Name)
+}
+
+func (english) validSince(l Lapse, since string) string {
+	return " We have seen a valid one" + pick(l.cert.unnamedFormer(), "", " there") + " since " + since + "."
+}
+
 func (e english) lapse(l Lapse) string {
-	s := "The certificate for " + l.Name + " expired on " + e.day(l.At)
+	s := e.expiredCertificate(l) + " expired on " + e.day(l.At)
 	switch {
 	case l.Left != nil:
 		return s + " and has not been part of this report since " + e.day(*l.Left) + "."
 	case l.Since != nil:
 		if sameDay(l.At.In(e.loc), l.Since.In(e.loc)) {
 			from, to := e.clocks(l.At, *l.Since)
-			return s + ", at " + from + ". We have seen a valid one there since " + to + "."
+			return s + ", at " + from + "." + e.validSince(l, to)
 		}
-		return s + ". We have seen a valid one there since " + e.day(*l.Since) + "."
+		return s + "." + e.validSince(l, e.day(*l.Since))
 	case l.End == nil && l.Issued != nil:
 		return s + ". The new one was issued on " + e.day(*l.Issued) + ", but we have no record of when it was put in place."
 	case l.End == nil:
@@ -203,14 +211,14 @@ func (e english) lapses(list []Lapse) string {
 func (e english) unknown(list []Lapse, p Period) string {
 	n := certificates(list)
 	if l := list[0]; len(list) == 1 {
-		s := "The certificate for " + l.Name + " expired on " + e.day(l.At) + ". "
+		s := e.expiredCertificate(l) + " expired on " + e.day(l.At) + ". "
 		if l.Issued != nil {
 			s += "The new one was issued on " + e.day(*l.Issued) + ". "
 		}
 		s += "We do not know when it was replaced."
-		return s + pick(l.Since == nil, "", " We have seen a valid one there since "+e.day(*cmp.Or(l.Since, &l.At))+".")
+		return s + pick(l.Since == nil, "", e.validSince(l, e.day(*cmp.Or(l.Since, &l.At))))
 	}
-	return pick(n == 1, "The certificate for "+list[0].Name, up(e.num(n))+" certificates") + " expired " + e.in(p) + pick(n == 1, " several times", "") +
+	return pick(n == 1, e.expiredCertificate(list[0]), up(e.num(n))+" certificates") + " expired " + e.in(p) + pick(n == 1, " several times", "") +
 		" after a new one had been issued. We do not know when the new ones were put in place."
 }
 func (english) unseen(n int) string {
@@ -223,9 +231,9 @@ func (e english) mark(m Mark) string {
 		on = " on " + e.day(m.At)
 	}
 	if m.Kind == "leaked" {
-		return "The private key of the certificate for " + m.Name + " was reported as leaked" + on + "." + pick(m.Moved, "", " No certificate with this key is valid any more.")
+		return pick(m.Name == "", "A private key", "The private key of the certificate for "+m.Name) + " was reported as leaked" + on + "." + pick(m.Moved, "", " No certificate with this key is valid any more.")
 	}
-	return "For " + m.Name + ", we noticed a revoked certificate still in use" + on + "." + pick(m.Moved, "", " This is over.")
+	return pick(m.Name == "", "We", "For "+m.Name+", we") + " noticed a revoked certificate still in use" + on + "." + pick(m.Moved, "", " This is over.")
 }
 
 func (english) checked(seen, of int) string {
@@ -239,7 +247,7 @@ func (e english) calm(x headline, in, own string) []string {
 		return []string{e.lapse(x.lapsed[0]), e.unseen(1)}
 	} else if n == 1 {
 		times := pick(len(x.lapsed) == 2, "twice", e.num(len(x.lapsed))+" times")
-		return []string{fmt.Sprintf("The certificate for %s expired %s, most recently on %s.", x.lapsed[0].Name, times, e.day(x.lapsed[len(x.lapsed)-1].At)), e.unseen(1)}
+		return []string{fmt.Sprintf("%s expired %s, most recently on %s.", e.expiredCertificate(x.lapsed[0]), times, e.day(x.lapsed[len(x.lapsed)-1].At)), e.unseen(1)}
 	} else if n > 1 {
 		return []string{up(e.num(n)) + " certificates expired" + e.late(x.lapsed), e.unseen(n)}
 	}
@@ -293,7 +301,7 @@ func (e english) care(n int, customer string, own bool) string {
 }
 
 func (e english) happened(d *Interruption, i, n int) string {
-	at := pick(i == 0, "It happened at ", "It also happened at ") + d.Name
+	at := pick(i == 0, "It happened at ", "It also happened at ") + cmp.Or(d.unnamed, d.Name)
 	var s string
 	switch {
 	case d.End != nil && d.Found:
@@ -306,13 +314,13 @@ func (e english) happened(d *Interruption, i, n int) string {
 	case d.Found && d.open():
 		s = fmt.Sprintf("At %s, we have seen an expired certificate since %s.", d.Name, e.moment(d.Start))
 	case d.Found:
-		s = fmt.Sprintf("At %s, we first saw an expired certificate on %s.", d.Name, e.moment(d.Start))
+		s = fmt.Sprintf("At %s, we first saw an expired certificate on %s.", cmp.Or(d.unnamed, d.Name), e.moment(d.Start))
 	case d.open() && n == 1:
 		s = fmt.Sprintf("This is %s. Its certificate expired on %s.", d.Name, e.moment(d.Start))
 	case d.open():
 		s = fmt.Sprintf("At %s, the certificate expired on %s, and is still shown.", d.Name, e.moment(d.Start))
 	default:
-		s = fmt.Sprintf("At %s, the certificate expired on %s.", d.Name, e.moment(d.Start))
+		s = fmt.Sprintf("At %s, the certificate expired on %s.", cmp.Or(d.unnamed, d.Name), e.moment(d.Start))
 	}
 	if d.Left {
 		s += " It has not been part of this report since " + e.moment(*d.Until) + "."

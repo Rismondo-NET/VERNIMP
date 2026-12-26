@@ -22,6 +22,8 @@ func combinedTables() []projectionTable {
 		{"adcs_profile_agents", "ca_profile_id:t host_id:t position:i", `s."ca_profile_id" COLLATE BINARY,s."host_id" COLLATE BINARY`, -1},
 		{"adcs_profiles", "ca_profile_id:t host_id:t ca_config:t template:t allowed_names:t allowed_suffixes:t renewal_days:i allow_client_auth:i enrollment_revision:i", `s."ca_profile_id" COLLATE BINARY`, -1},
 		{"adcs_requests", "job_id:t ca_profile_id:t key_secret_id:t csr_der:b state:t request_id:i operator_request_id:i poll:i deadline_ms:i submitted_ms:i checked_ms:i? enrollment_revision:i disposition:t resubmit_approval_id:t restore_audit_seq:i host_id:t? passed_agents:t revoked_ms:i?", `s."job_id" COLLATE BINARY`, -1},
+		{"adcs_revocation_evidence", "version_id:t ca_profile_id:t signer:t first_reason:i? reason:i? revoked_ms:i? list_number:t? base_hold_ms:i? delta_hold_ms:i? base_unknown:i", `s."version_id" COLLATE BINARY`, -1},
+		{"adcs_revocation_lists", "ca_profile_id:t signer:t base_review:t review:t enabled:i ticket:t due_ms:i started_ms:i read_ms:i? published_ms:i? expires_ms:i? delta_ms:i? delta_expires_ms:i? failed_ms:i? problem:t checkpoint:t freshest:t lower_candidate:t accepted_lower:t", `s."ca_profile_id" COLLATE BINARY,s."signer" COLLATE BINARY`, -1},
 		{"agent_console_address", "singleton:i selected_url:t server_url:t saved_default:t version:i", `s."singleton"`, -1},
 		{"alert_clearances", "user_id:t alert_id:t revision:t", `s."user_id" COLLATE BINARY,s."alert_id" COLLATE BINARY`, -1},
 		{"alerts", "id:t object_type:t object_id:t condition:t state:t message:t occurrences:i opened_ms:i updated_ms:i closed_ms:i? renewal_evidence:t clear_revision:i", `s."id" COLLATE BINARY`, -1},

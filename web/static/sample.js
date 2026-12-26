@@ -25,7 +25,9 @@
     const changes = globalThis.document?.documentElement?.dataset?.publicDemo !== 'true';
     const admin = { id: 'usr_sample', name: 'sample-admin', role: 'admin', disabled: false, source: 'local' };
     const viewer = { id: 'usr_viewer', name: 'sample-viewer', role: 'viewer', disabled: false, source: 'local' };
-    const session = { user: changes ? admin : viewer, csrfToken: 'sample', version: 'sample', serverTime: at(0) };
+    const session = { user: changes ? admin : viewer, csrfToken: 'sample', version: 'sample', serverTime: at(0),
+      leafKeys: [{ value: 'rsa-3072', label: 'RSA 3072' }, { value: 'rsa-4096', label: 'RSA 4096' },
+        { value: 'ecdsa-p256', label: 'ECDSA P-256' }, { value: 'ecdsa-p384', label: 'ECDSA P-384' }] };
 
     // ---- profiles ---------------------------------------------------------------------------
     const caProfiles = [

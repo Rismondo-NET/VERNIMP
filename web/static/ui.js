@@ -494,8 +494,8 @@
   function finishEditorClose(state, destination) {
     closeModal();
     if (state.invoker?.isConnected) state.invoker.focus({ preventScroll: true });
-    if (state.onClose) state.onClose(destination);
-    else if (destination) location.hash = destination;
+    if (state.onClose) return state.onClose(destination);
+    if (destination) location.hash = destination;
   }
 
   // Save the control's identity and selection, never its value. A late response
@@ -593,9 +593,31 @@
     hideToast();
   }
 
-  const KEYS = { 'ecdsa-p256': 'ECDSA P-256', 'ecdsa-p384': 'ECDSA P-384', 'rsa-2048': 'RSA 2048', 'rsa-3072': 'RSA 3072', 'rsa-4096': 'RSA 4096' };
+  // The session supplies the order and names. A saved ACME key can also be retained.
+  const keyChoices = (keep2048 = false) => [
+    ...(V.app?.session?.leafKeys || []),
+    ...(keep2048 ? [{ value: 'rsa-2048', label: 'RSA 2048' }] : []),
+  ];
   /** The name of a key type, as the forms offer it. */
-  const keyName = (key) => KEYS[key] || key;
+  const keyName = (key) => keyChoices(true).find((o) => o.value === key)?.label || key;
+  function templateKeyHint(report) {
+    const source = report.readAt ? 'The directory report from ' + dateTime(report.readAt) : 'The directory report';
+    const advice = report.keyPolicies.length ? ' suggests ' + report.keyPolicies.map(keyName).join(', ') : ' shows no matching key type';
+    return source + advice + '. Read the directory again if the template changed. The CA checks the request.';
+  }
+  function keyField({ allowed, keep2048, preferred, draft, refusals = {}, keyHint, hint = '' } = {}) {
+    const options = keyChoices(keep2048).filter((o) => !allowed || allowed.includes(o.value))
+      .map((o) => {
+        if (refusals[o.value]) return { ...o, disabled: true };
+        return keyHint && !keyHint.keyPolicies.includes(o.value) ? { ...o, label: o.label + ' (check template)' } : o;
+      });
+    const reasons = [...new Set(options.map((o) => refusals[o.value]).filter(Boolean))];
+    if (keyHint && options.some((o) => !o.disabled && !keyHint.keyPolicies.includes(o.value))) reasons.push(templateKeyHint(keyHint));
+    const first = options.find((o) => !o.disabled && o.value === preferred) || options.find((o) => !o.disabled);
+    return { name: 'keyPolicy', label: 'Key', type: 'select', required: true, noPlaceholder: true,
+      options, value: first?.value || '', derivedValue: !!refusals[draft],
+      hint: reasons.join(' ') || hint, validate: (key) => refusals[key] || '' };
+  }
   /** The attributes of a distinguished name, as [[type, value, joined to the next one], ...], or null when the text cannot be read with certainty. */
   function nameParts(text) {
     const part = /\s*([a-z][a-z\d-]*|(?:oid\.)?\d+(?:\.\d+)+)\s*=(?:\s*"((?:[^"\\]|""|\\.)*)"\s*|((?:[^"\\,+;]|\\[ "#+,;<=>\\])*))([,+;]|$)/iy;
@@ -660,7 +682,7 @@
   };
 
   V.ui = {
-    grantDuration, keyName, issuerName, issuer, issuers,
+    grantDuration, keyName, keyChoices, keyField, templateKeyHint, issuerName, issuer, issuers,
     $, html, put, escape, Markup, nextId, clock, day, span, calendarDays, inDays, durationWords, date, dateTime, localTimes, utcText, when, ago, agoText, chip, label, shape, state, environment, rememberFocus,
     ENVIRONMENTS, CERTIFICATE_STATES, shownState, certificateState, certificateStatus, pausedNearExpiry, certificateSchedule,
     expiryState, expiryInner, expiry, fingerprint, shortFp, sameLeaf, namedVersion, leafIdentity, title, tabs, empty, facts, panel, table, fit, slug,

@@ -20,6 +20,58 @@ var ErrAgentRevoked = errors.New("the Windows agent that has this request was re
 
 const restoreCheckpoint = approval.RestoreCheckpoint
 
+// ErrOrderClosed refuses the retry of an order that can never give a certificate.
+var ErrOrderClosed = errors.New("this AD CS order is finished and cannot be retried")
+
+// ErrNameNotAllowed leaves a refused order refused.
+var ErrNameNotAllowed = errors.New("the AD CS profile does not allow DNS name")
+
+// ClosedOrders applies the same per-job decision to the console and retry
+// admission. Only a managed order with an unambiguous pre-submit refusal can
+// reopen. An older order can have sent its request later, so check the request
+// history too. Leave outstanding requests open for read-back.
+func ClosedOrders(ctx context.Context, q store.Querier, ids []string) (map[string]error, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	const newer = `EXISTS(SELECT 1 FROM jobs n WHERE n.kind=j.kind AND n.subject_type=j.subject_type AND n.subject_id=j.subject_id AND n.rowid>j.rowid)`
+	// The refusing offer records the CA and template. An edit of the agent
+	// list or name rules alone does not change either. Recording the refusal
+	// advanced poll by one, ready for the next call.
+	rows, err := q.QueryContext(ctx, `SELECT j.id, r.state IS 'refused' AND p.ca_profile_id IS NULL
+		FROM jobs j LEFT JOIN adcs_requests r ON r.job_id=j.id
+		LEFT JOIN worker_operations w ON r.state='refused' AND w.job_id=j.id AND json_extract(w.operation,'$.kind')='submit_csr'
+			AND COALESCE(json_extract(w.operation,'$.enrollment.poll'),0)=r.poll-1
+		LEFT JOIN adcs_profiles p ON p.ca_profile_id=r.ca_profile_id AND p.ca_config=json_extract(w.operation,'$.enrollment.ca_config')
+			AND p.template=json_extract(w.operation,'$.enrollment.template')
+		WHERE j.id IN (SELECT value FROM json_each(?)) AND (r.state IN ('denied','failed') OR (r.job_id IS NULL AND `+newer+`) OR (r.state='refused' AND (
+			p.ca_profile_id IS NULL OR r.request_id<>0 OR r.operator_request_id<>0 OR r.resubmit_approval_id<>'' OR r.restore_audit_seq<>`+restoreCheckpoint+` OR json_extract(j.params,?) IS NOT NULL
+			OR NOT EXISTS(SELECT 1 FROM certificates c WHERE c.id=j.subject_id
+				AND r.ca_profile_id=COALESCE(json_extract(NULLIF(json_extract(j.params,?),''),'$.caProfileId'),c.ca_profile_id))
+			OR `+newer+` OR `+otherOpen+`
+			OR EXISTS(SELECT 1 FROM jobs a WHERE a.kind=j.kind AND a.subject_type=j.subject_type AND a.subject_id=j.subject_id AND a.id<>j.id AND a.state IN ('queued','running'))
+			OR EXISTS(SELECT 1 FROM adcs_requests l JOIN jobs lj ON lj.id=l.job_id WHERE lj.subject_id=j.subject_id AND lj.id<>j.id AND (l.rowid>r.rowid OR l.submitted_ms>r.submitted_ms)))))`,
+		store.JSONString(ids), "$."+approval.SCEPProfileParam, "$."+store.ChangeParam)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]error{}
+	for rows.Next() {
+		var id string
+		var changed bool
+		if err := rows.Scan(&id, &changed); err != nil {
+			return nil, err
+		}
+		if changed {
+			out[id] = fmt.Errorf("%w. The CA or template no longer matches the original request. Review the profile and start a new order", ErrOrderClosed)
+		} else {
+			out[id] = fmt.Errorf("%w. Order the certificate again. That sends a new request", ErrOrderClosed)
+		}
+	}
+	return out, rows.Err()
+}
+
 func (s *Issuer) RecoveryScope(ctx context.Context, q store.Querier, job engine.Job) (approval.Scope, error) {
 	var scope approval.Scope
 	if job.Kind != "issue" || job.SubjectType != "certificate" || (job.State != engine.JobNeedsAttention && job.State != engine.JobFailed) {

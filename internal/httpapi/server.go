@@ -94,8 +94,9 @@ type Server struct {
 	// Clock times the per-source limits. Limits override the defaults.
 	Clock      clock.Clock
 	Limits     Limits
-	Enrollment http.Handler // RFC 8555 listener on the console TLS port
-	SCEP       *scep.Server // RFC 8894 on the same port, and RFC 7030 on the EST listener
+	Enrollment http.Handler  // RFC 8555 listener on the console TLS port
+	SCEP       *scep.Server  // RFC 8894 on the same port, and RFC 7030 on the EST listener
+	Unmatched  scep.Attempts // listener failures without a tenant or profile
 	// CAFiles answers the public /pki/ files of the issuing CAs.
 	CAFiles func(*http.Request) *http.Response
 	// InternalCA is the installation's own CA, when it has one: its certificate
@@ -141,6 +142,7 @@ type Server struct {
 	anonymous                       *ratelimit.Limiter // requests without a valid session, before the session lookup
 	dnsPlans                        *ratelimit.Limiter // saved and draft DNS plans can do resolver I/O
 	auditExports                    atomic.Int32
+	caAddressTests                  caAddressTests
 	setupDownloads                  atomic.Int32
 	versions                        store.VersionIndex // fingerprints and serials for search
 }
@@ -352,6 +354,8 @@ func (s *Server) routes() []route {
 		{post, "/api/v1/ca-profiles/{id}/retire", false, authz.Manage, s.retireCAProfile, scopeTenant, viaSession},
 		{post, "/api/v1/ca-profiles/adcs", false, authz.Manage, s.createADCSProfile, scopeTenant, viaSession},
 		{put, "/api/v1/ca-profiles/{id}/adcs", false, authz.Manage, s.updateADCSProfile, scopeTenant, viaSession},
+		{get, "/api/v1/ca-profiles/{id}/adcs/revocation-list", false, authz.Manage, s.adcsRevocationList, scopeTenant, viaSession},
+		{put, "/api/v1/ca-profiles/{id}/adcs/revocation-list", false, authz.Manage, s.setADCSRevocationList, scopeTenant, viaSession},
 		{post, "/api/v1/ca-profiles/{id}/reset", false, authz.Manage, s.resetCAProfile, scopeTenant, viaSession},
 		{get, "/api/v1/ca-profiles/{id}/reissue", false, authz.Manage, s.caReissue, scopeTenant, viaSession},
 		{post, "/api/v1/ca-profiles/{id}/reissue", false, authz.Manage, s.startCAReissue, scopeTenant, viaSession},
@@ -389,6 +393,7 @@ func (s *Server) routes() []route {
 		{post, "/api/v1/issuing-cas/{id}/activate", false, authz.Manage, s.activateIssuingRoot, scopeTenant, viaSession},
 		{post, "/api/v1/issuing-cas/{id}/prepare-activation", false, authz.Manage, s.prepareIssuingRootActivation, scopeTenant, viaSession},
 		{post, "/api/v1/issuing-cas/{id}/retry-crl", false, authz.Manage, s.retryIssuingCRL, scopeTenant, viaSession},
+		{post, "/api/v1/issuing-cas/{id}/test-addresses", false, authz.Manage, s.testIssuingAddresses, scopeTenant, viaSession},
 		{post, "/api/v1/issuing-cas/{id}/renewal", false, authz.Manage, s.renewIssuingCA, scopeTenant, viaSession},
 		{get, "/api/v1/issuing-cas/{id}/revocations", false, authz.Read, s.listIssuingRevocations, scopeTenant, viaSession},
 		{post, "/api/v1/issuing-cas/{id}/revocations", false, authz.Manage, s.revokeIssuingVersion, scopeTenant, viaSession},
@@ -627,10 +632,11 @@ func (s *Server) ESTHandler() http.Handler {
 	return s.wrapRequest(s.secure(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		server := s.SCEPFor(r)
 		if server == nil {
+			s.Unmatched.Missing(s.Clock.Now(), r.RemoteAddr, scep.ProtocolEST)
 			scep.Missing(w)
 			return
 		}
-		server.ServeEST(w, r)
+		server.ServeESTAt(w, r, &s.Unmatched)
 	})))
 }
 

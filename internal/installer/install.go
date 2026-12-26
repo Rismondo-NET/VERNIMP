@@ -181,11 +181,15 @@ func executable(name string) fs.FileMode {
 	return 0o644
 }
 
-func (c *command) copyRelease(b *Bundle) error {
+func (c *command) copyRelease(b *Bundle, fresh bool) error {
 	if err := c.placeRelease(b); err != nil {
 		return err
 	}
-	return c.host.link(current, path.Join("releases", b.Version))
+	if err := c.host.link(current, path.Join("releases", b.Version)); err != nil {
+		return err
+	}
+	c.rememberReleases(releaseHistory{b.Version: {Manifest: b.Digest()}}, fresh)
+	return nil
 }
 
 // placeRelease copies a verified bundle beside the current one without
@@ -613,7 +617,7 @@ func (c *command) install(ctx context.Context, i systemInfo, b *Bundle, candidat
 		return err
 	}
 	c.detail("Installing files that match the archive manifest, configuration and systemd units.\n")
-	if err := c.copyRelease(b); err != nil {
+	if err := c.copyRelease(b, s.Instance == ""); err != nil {
 		return err
 	}
 	if c.media != nil {
@@ -1058,6 +1062,9 @@ func (c *command) checkPreseededTrust() error {
 		switch name {
 		case path.Base(updates.TrustPath), path.Base(updates.RotationPath):
 			pinned = true
+		case path.Base(historyPath), path.Base(writeTemp(historyPath)):
+			// A damaged or unwritable cleanup record can outlive a purge.
+			// Only releaseHistory may decide whether its contents are usable.
 		case path.Base(scanSettingsPath):
 			if _, err := c.readScanSettings(); err != nil {
 				return err

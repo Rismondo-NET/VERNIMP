@@ -15,6 +15,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsplan"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
 
 // SetupInput is a plan as the console sends it.
@@ -26,6 +27,9 @@ type SetupInput struct {
 	// DNSChoices are the DNS providers the person chose, by zone. Only a check
 	// reads them: the plan then has the providers of all its names.
 	DNSChoices map[string]string
+	// PlaceKinds is for the early check without complete places. A full plan
+	// always decides for itself, as do the pairing and delivery checks.
+	PlaceKinds []string
 }
 
 // SetupName is one wanted name and how it would be validated.
@@ -100,6 +104,7 @@ type SetupCheck struct {
 type SetupKeyChoice struct {
 	Possible bool   `json:"possible"`
 	Reason   string `json:"reason,omitempty"`
+	Hidden   bool   `json:"hidden,omitempty"`
 }
 
 // SetupConnection is the system as far as the caller may see it.
@@ -144,6 +149,18 @@ func (a Acting) CheckSystemSetup(ctx context.Context, in SetupInput) (SetupCheck
 	out.Connection = SetupConnection{ID: conn.ID, Name: conn.Name, Adapter: conn.Adapter, Host: conn.Host, Port: conn.Port, Environment: conn.Environment, HostID: host.ID, HostMode: host.Mode}
 	if out.KeyChoice.Reason, err = noKeyOn(ctx, s.DB.SQL(), conn.ID); err != nil {
 		return out, err
+	}
+	if len(in.Plan.Places) > 0 {
+		in.PlaceKinds = nil
+		for _, place := range in.Plan.Places {
+			in.PlaceKinds = append(in.PlaceKinds, place.Kind)
+		}
+	}
+	for _, kind := range in.PlaceKinds {
+		if why := workerchan.LocalKeyRefusal(kind); why != "" {
+			out.KeyChoice.Reason = why
+			break
+		}
 	}
 	out.KeyChoice.Possible = out.KeyChoice.Reason == ""
 	bounded, cancel := clock.WithTimeout(ctx, setupCheckTime)
@@ -309,7 +326,7 @@ func (s *Service) setupCertificateChoices(ctx context.Context, out *SetupCheck, 
 	if err := s.chooseDNS(ctx, out, allDNS, in); err != nil {
 		return err
 	}
-	out.Existing, err = s.setupExisting(ctx, in.OwnerTeamID, conn, names)
+	out.Existing, err = s.setupExisting(ctx, in.OwnerTeamID, conn, names, &out.KeyChoice)
 	// One for another environment is for the person to choose, and so is one of
 	// several that no name tells apart.
 	if n := len(out.Existing); (n == 1 || n > 1 && len(names) != 0) && len(names) == len(in.Plan.Names) && out.Existing[0].Environment == conn.Environment && !out.Existing[0].SignedByHand {
@@ -411,7 +428,7 @@ func refusalText(err error) string {
 
 // setupExisting lists certificates with their key here that cover every name. While
 // no name is known these are the ones another place of the system uses.
-func (s *Service) setupExisting(ctx context.Context, owner string, conn store.ConnectionProfile, names []string) ([]SetupCertificate, error) {
+func (s *Service) setupExisting(ctx context.Context, owner string, conn store.ConnectionProfile, names []string, choice *SetupKeyChoice) ([]SetupCertificate, error) {
 	out := []SetupCertificate{}
 	db := s.DB.SQL()
 	all, err := store.ListCertificates(ctx, db)
@@ -429,7 +446,8 @@ func (s *Service) setupExisting(ctx context.Context, owner string, conn store.Co
 		if allowPairing(ctx, db, c.ID) != nil {
 			continue
 		}
-		if custody, err := store.CertificateKeyCustody(ctx, db, c.ID); err != nil {
+		custody, err := store.CertificateKeyCustody(ctx, db, c.ID)
+		if err != nil {
 			return nil, err
 		} else if !custody.DeliversTo(conn.ID) {
 			continue // its key does not get there
@@ -451,6 +469,12 @@ func (s *Service) setupExisting(ctx context.Context, owner string, conn store.Co
 			if !slices.ContainsFunc(bindings, func(b store.Binding) bool { return b.ConnectionProfileID == conn.ID }) {
 				continue
 			}
+		}
+		// Mention only otherwise eligible certificates already visible to this
+		// caller, and only on the computer that holds their keys.
+		if custody.ConnectionID != "" && !choice.Possible {
+			choice.Hidden = true
+			continue
 		}
 		var issuerName string
 		if leaf, err := pki.ParseCertificatesPEM([]byte(v.LeafPEM)); err == nil && len(leaf) != 0 {

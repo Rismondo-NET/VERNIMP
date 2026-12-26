@@ -33,8 +33,8 @@
   const TROUBLE = {
     renewal: ['Cannot renew', 'Review the order'], change: ['Change not issued', 'Review the order'], old_served: ['Older version served', 'Deliver it'], wrong_served: ['Another certificate served', 'Deliver the right one…'],
     delivery: ['Delivery failed', 'Review the delivery'], approval_due: ['Waits for approval', 'Approve renewal…'], approval_missing: ['Waits for approval', 'Approve renewal…'],
-    manual_csr_ready: ['Waits for the CA', 'Upload signed certificate…'], expiring: ['Ends soon', 'Renew now…'], live_expiring: ['Ends soon', 'Renew now…'],
-    renewal_not_extended: ['Not extended', 'Check the CA account'], revoked_in_use: ['Revoked', 'Renew now…'], leaked_key: ['Key leaked', 'Renew now…'],
+    manual_csr_ready: ['Waits for the CA', 'Upload signed certificate…'], expiring: ['Ends soon', 'Renew now'], live_expiring: ['Ends soon', 'Renew now'],
+    renewal_not_extended: ['Not extended', 'Check the CA account'], revoked_in_use: ['Revoked', 'Renew now'], leaked_key: ['Key leaked', 'Renew now'],
     not_serving: ['Not confirmed live', 'Check live'], live_stale: ['Not seen lately', 'Check live'], not_accepted: [parts.REFUSED, 'Check the chain'],
     chain_problem: [parts.REFUSED, 'Check the chain'], name_mismatch: [parts.REFUSED, 'Change certificate…'],
     host_silent: ['Agent is silent', 'Check the agent'], host_inspect_only: ['Delivery is off', 'Allow delivery…'], credential_rejected: ['Access rejected', 'Replace credential…'],
@@ -44,7 +44,7 @@
     credential_rejected: 'Replace credential…', dns_provider_authentication_failed: 'Replace credential…', dns_tsig_key_rejected: 'Replace credential…', ca_eab_rejected: 'Replace credential…', ca_eab_required: 'Enter EAB credential…',
     device_unreachable: 'Check connection…', dns_provider_unreachable: 'Check DNS provider…', dns_provider_unavailable: 'Check DNS provider…', device_identity_changed: 'Check the device',
     ca_name_refused: 'Change certificate…', ca_csr_refused: 'Change certificate…', adcs_name_policy: 'Change certificate…', caa_forbidden: 'Correct the CAA record', issuance_address_refused: 'Allow the address',
-    key_leaked: 'Renew now…', adcs_request_unknown: 'Enter CA request ID…', adcs_request_denied: 'Renew now…', approval_missing: 'Approve renewal…',
+    key_leaked: 'Renew now', adcs_request_unknown: 'Enter CA request ID…', adcs_request_denied: 'Renew now', approval_missing: 'Approve renewal…',
     incomplete: 'Deliver again…', untrusted: 'Open the CA settings', name: 'Change certificate…', not_yet_valid: 'Check the clock',
   };
   const CLIENTS = { acme_server: 'ACME client', scep: 'device', est: 'device', csr: 'requester' };
@@ -53,9 +53,10 @@
   const isPaused = (c) => c.paused && !c.source;
 
   // Devices enroll with it, so its key goes to no system. The server names the profiles only to a person who may read them.
-  const enrolls = (c) => c.registrationFor?.length > 0;
+  const enrolls = (c) => c.registrationOnly || c.registrationFor?.length > 0;
   /** One line for each profile. A team member reads only that there is one. */
   const profilesOf = (c) => {
+    if (!c.registrationFor?.length) return ['Reserved for SCEP registration'];
     const kind = (p) => `${p.protocol.toUpperCase()} profile`, named = c.registrationFor.filter((p) => p.name);
     if (!named.length) return [html`Used by ${c.registrationFor.length > 1 ? `${c.registrationFor.length} ${kind(c.registrationFor[0])}s` : `${/^[AEIOU]/.test(kind(c.registrationFor[0])) ? 'an' : 'a'} ${kind(c.registrationFor[0])}`}`];
     return named.map((p) => html`Used by ${kind(p)} ${readOnly() ? p.name : html`<a href="#settings/scep/${encodeURIComponent(p.id)}">${p.name}</a>`}`);
@@ -91,8 +92,8 @@
     if (unsigned(c)) return act('Sign the CSR…');
     if (c.next?.deliver) return act('Deliver it');
     if (kind === 'by_client') return { words: c.status?.code === 'ended' ? `Not renewed by its ${clientOf(c)}` : c.status?.code === 'revoked' ? 'Needs a new request' : `Its ${clientOf(c)} renews it` };
-    if (c.leakedKeyValid) return act('Renew now…');
-    if (['ended', 'revoked'].includes(c.status?.code)) return act('Renew now…');
+    if (c.leakedKeyValid) return act('Renew now');
+    if (['ended', 'revoked'].includes(c.status?.code)) return act('Renew now');
     if (c.status?.code === 'not_issued') return act('Issue');
     if (kind === 'by_hand') return at ? { words: html`Renew by hand from ${date(at)}` } : act('Renew by hand');
     if (early) return { words: html`Renews ${date(at)}, ${about === 'delivery' && 'its delivery '}needs ${yours()} by then`, renews: at };
@@ -246,6 +247,10 @@
     const places = c.places || [];
     if (c.deleted) return { says: 'Deleted permanently.', proof: 'VERNIMP no longer holds its private keys, and the name is free again. Deleting did not revoke issued copies.' };
     if (c.archived) return { says: 'Archived. VERNIMP does not renew or deliver it.', proof: 'Installed copies stay on their systems. Archiving did not revoke them.' };
+    if (!c.currentVersion && c.versions?.some((v) => v.deviceCheck === 'pending'))
+      return { says: 'VERNIMP is checking the certificate before sending it to the device.' };
+    if (!c.currentVersion && c.versions?.some((v) => v.deviceCheck === 'withheld'))
+      return { says: 'VERNIMP withheld the certificate from the device.', proof: 'Review the withheld certificate under Versions and decide whether to revoke it.' };
     if (!c.currentVersion) return { says: 'No certificate has been issued yet.' };
     if (c.source && !places.length) return { says: past(c.notAfter) ? html`It ended on ${day(c.notAfter)}.` : html`It is valid until ${day(c.notAfter)}.`,
       proof: `Its ${clientOf(c)} holds it${c.source === 'csr' ? ' and requests the next one' : past(c.notAfter) ? ' and has not renewed it' : ' and renews it'}. VERNIMP does not see where it is installed.` };
@@ -311,6 +316,7 @@
     const below = (says, dated) => { const truth = c.currentVersion ? servedOf(c, dated) : {}; return { says, proof: truth.says && html`${truth.says} ${truth.proof}` }; };
     const ends = end && html` ${unknownEnd(c) ? `Version ${c.currentVersion}` : 'The certificate'} ${past(end) ? 'ended' : 'ends'} on ${day(end)}.`;
     if (ownRequest(c)?.state === 'pending') return below(`The ${c.currentVersion ? 'renewal' : 'order'} waits for the administrator of the CA.`);
+    if (withheldReason(c)) return below('AD CS issued the certificate, but VERNIMP withheld it.');
     if (isPaused(c) && (!t || ending)) return below(html`Renewal is paused.${ends}`, false);
     if (!t) return servedOf(c);
     if (t.kind === 'change') return below('The change of this certificate was not issued.');
@@ -359,7 +365,8 @@
   function lifeOf(c) {
     if (c.archived || !c.versions?.length) return '';
     const T = time, at = now();
-    const newest = c.versions.find((v) => v.number === c.currentVersion) || c.versions[0];
+    const newest = c.versions.find((v) => v.number === c.currentVersion);
+    if (!newest) return '';
     const lanes = c.versions.filter((v) => (v === newest || isUsed(v)) && T(v.notAfter) > T(v.issuedAt)).sort((a, b) => a.number - b.number);
     if (!lanes.length) return '';
     const bad = c.status.level === 'red' ? 'is-red' : c.status.level === 'amber' ? 'is-amber' : '';
@@ -428,6 +435,11 @@
 
   /** The latest request at an AD CS, while it is that of the latest order. */
   const ownRequest = (c) => (c.adcsRequest && (!c.issueJob || c.adcsRequest.jobId === c.issueJob.id) ? c.adcsRequest : null);
+  // An operator-entered number may point to somebody else's certificate.
+  function withheldReason(c) {
+    const r = ownRequest(c);
+    if (r?.state === 'failed' && r.disposition === 'adcs_invalid_certificate' && !r.device && !r.requestIdEnteredByOperator) return c.issueJob?.error?.replace(/^terminal: /, '');
+  }
   /** What helps when clients can refuse the right certificate. */
   function acceptButton(c, { code, place }) {
     const row = c.rows?.find(({ binding }) => binding.id === place.bindingId);
@@ -480,11 +492,25 @@
       const tries = c.next.kind === 'attempt' && c.next.at && html`VERNIMP tries again by itself ${moment(c.next.at)}.`;
       return row(text, html`${others}${main}`, html`${note && html`<p class="muted">${note}</p>`}${tries && html`<p class="muted">${tries}</p>`}${record && !known && !['none', 'wait'].includes(primary.kind) && html`<p><a href="${record[1]}">What happened</a></p>`}`);
     };
-    if (request?.state === 'pending') return row(`The administrator of the CA has to approve ${request.requestId ? `request ${request.requestId}` : 'the request'}.`, model.isParked(job) && markup('primary'),
-      small(model.isParked(job) ? 'Once it is approved, retry the order to get the certificate.' : c.next.at && html`VERNIMP asks again ${moment(c.next.at)}.`));
+    if (request?.state === 'pending' || (['submitting', 'unknown'].includes(request?.state) && ['queued', 'running'].includes(job?.state))) {
+      const pending = request.state === 'pending', parked = model.isParked(job);
+      const next = job?.nextRunAt || (['attempt', 'ca_decides'].includes(c.next.kind) && c.next.at);
+      const wait = pending ? `The administrator of the CA has to approve ${request.requestId ? `request ${request.requestId}` : 'the request'}.`
+        : request.state === 'submitting' ? 'Waiting for a Windows agent to submit the request.'
+          : 'The CA may have received the request. VERNIMP checks with the original Windows agent before sending anything else.';
+      return row(wait, parked && markup('primary'), small(html`${request.startedAt && html`Request started ${when(request.startedAt)}. `}
+        ${parked ? 'Once it is approved, retry the order to get the certificate.' : next ? html`VERNIMP asks again ${moment(next)}.` : 'VERNIMP checks for a reply automatically.'}`));
+    }
     // Nothing goes on with this order, so a new one is the way.
     const over = ['closed', 'adcs_closed'].includes(step.recovery);
     const review = () => record && linkButton(record[0], record[1], 'primary');
+    const withheld = held && !primary.row && withheldReason(c);
+    if (withheld) {
+      const root = withheld.startsWith('The AD CS certificate chains to another root') || withheld.startsWith('AD CS returned no valid path to a configured root');
+      const detail = root ? withheld.split(/\(SHA-256 ([\da-f]{64})\)\.?/i).map((part, i) => i % 2 ? html`<br>SHA-256 fingerprint ${fingerprint(part)}<br>` : part) : withheld;
+      const profile = root && c.caProfileId && may('manage') && !api.isSample() && html`<a href="#settings/ca/adcs/${encodeURIComponent(c.caProfileId)}">Review the CA profile</a>`;
+      return row(html`<span class="break">${detail}</span>`, renewButton(c, 'primary') || review(), small(profile));
+    }
     // The repair dialog opens from the same button as on the overview and on the page of a system.
     if (primary.kind === 'repair') return tell(told ? primary.note : failure, !told && primary.note, markup('primary'), retry, primary.fix.open);
     if (held && cause && !passes(cause) && ['retry-job', 'retry-delivery', 'review'].includes(primary.kind) && !['closed', 'adcs_closed', 'adcs_recover'].includes(step.recovery)) {
@@ -494,7 +520,7 @@
     if (primary.kind === 'reissue' && c.status.code === 'revoked' || (!held && c.status.code === 'ended' && textOf(markup('primary')))) return row('Renewing orders a new version and delivers it.', markup('primary'));
     if (!c.currentVersion && !failure && textOf(markup('primary'))) return row(`${c.caProfile} issues it, and VERNIMP delivers it where it is used.`, markup('primary'));
     if (over && primary.kind === 'review' && textOf(renewButton(c))) return tell(failure, step.recovery === 'adcs_closed'
-      ? 'Settle the reason with the administrator of the CA. Renewing then sends a new request.' : 'This order is closed. Renewing starts a new one.', renewButton(c, 'primary'));
+      ? 'The CA refused the request, or its CA profile was changed since. Correct the cause. Renewing then sends a new request.' : 'This order is closed. Renewing starts a new one.', renewButton(c, 'primary'));
     const doubt = refusedOf(c);
     if (doubt && !failure && !textOf(markup('primary'))) return row(doubt.helps, acceptButton(c, doubt));
     if (looks(c)) return row('Connect to it now to see what it serves.', checkAll('primary'));
@@ -526,7 +552,7 @@
   const endsIn = (c) => (c.periods || []).flatMap((period) => V.blackouts.late(period).filter((e) => e.certificate.id === c.id && e.renewsAt).map((e) => ({ ...e, period })));
   const approveButton = (c, tone = '') => button('Approve unattended renewal…', { action: 'standing-approval', data: { id: c.id }, tone });
   const renewButton = (c, tone = '') => c.versions?.length > 0 && !old.manualSigning(c) && old.managesCertificate(c) &&
-    button('Renew now…', { action: 'reissue-deliver', data: { id: c.id }, tone, allowed: !!c.actions?.forceRenew?.allowed, reason: c.actions?.forceRenew?.reason || roleReason('manage') });
+    button('Renew now', { action: 'reissue-deliver', data: { id: c.id }, tone, allowed: !!c.actions?.forceRenew?.allowed, reason: c.actions?.forceRenew?.reason || roleReason('manage') });
 
   // ---- one certificate: places ----------------------------------------------------------------
   const addButton = (c) => old.managesCertificate(c) && !enrolls(c) && linkButton('Add to a system…', old.addPlaceHref(c));
@@ -625,7 +651,8 @@
     const bundle = !readOnly() && !c.archived && !c.source && (may('manage') || (c.platformAdminNeeded && V.ui.role() === 'admin'));
     if (!c.versions.length) return html`<p>The first version appears here once the CA has issued it.</p>`;
     return table([fit('Version'), fit('Issued'), fit('Ends'), 'SHA-256 fingerprint', ...(revocation ? [fit('Revocation')] : []), ...(bundle ? ['Download'] : [])], c.versions.map((v) => [
-      html`<strong>${v.number}</strong>${v.number === c.currentVersion && html`<small>Newest</small>`}${v.keyLeaked && html`<small>${chip('error', 'Key leaked')}</small>`}${old.priorIssuer(v)}${old.versionMatch(v, route)}
+      html`<strong>${v.number}</strong>${v.deviceCheck === 'withheld' ? html`<small>${chip('warning', 'Withheld')}</small>`
+        : v.deviceCheck === 'pending' ? html`<small>Checking</small>` : v.number === c.currentVersion && html`<small>Newest</small>`}${v.keyLeaked && html`<small>${chip('error', 'Key leaked')}</small>`}${old.priorIssuer(v)}${old.versionMatch(v, route)}
         ${v.importRestriction && html`<small>${chip('warning', v.importRestriction === 'expired' ? 'Imported expired' : 'Key below policy')} ${v.importBindingId ? 'Original place only.' : 'Renew before delivery.'}</small>`}`,
       when(v.issuedAt), html`${date(v.notAfter)}${past(v.notAfter) && html`<small>Ended</small>`}`,
       html`${fingerprint(v.fingerprint)}${V.monitor.versionTrust(c, v)}`,
@@ -722,7 +749,7 @@
     const items = c.archived ? [old.certificateRenameAction(c), actions.deleteAction(c)] : [
       old.manualSigning(c) && manualStep(c).more,
       ...(row ? placeActions(c, row, primary) : []), ...(row || !c.places?.length ? [addButton(c)] : []),
-      old.managesCertificate(c) && button('Renewal options…', { action: 'show-renewal', data: { id: c.id } }),
+      old.managesCertificate(c) && button(old.manualSigning(c) ? 'Edit CSR preparation…' : 'Edit automatic renewal…', { action: 'show-renewal', data: { id: c.id } }),
       !c.source && old.mayChange(c) && !old.versionPlan(c) && c.versions.length > 1 && button('Change version…', { action: 'plan-version-change', data: { id: c.id } }),
       V.replacements?.changeAction(c), old.certificateRenameAction(c),
       !V.leakedKey?.steps(c) && V.leakedKey?.button(c),

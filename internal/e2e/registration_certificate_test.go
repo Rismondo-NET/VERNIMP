@@ -13,6 +13,40 @@ import (
 
 const keyStays = "devices enroll with this certificate"
 
+func TestRegistrationIntentProtectsTheKeyBeforeAnyProfileExists(t *testing.T) {
+	d := newDeviceCA(t, "lab")
+	admin := d.admin()
+	body := map[string]any{"name": "Registration", "names": []string{"scep.svc.lab.test"}, "caProfileId": d.ca,
+		"environment": "lab", "keyPolicy": "rsa-3072", "registrationOnly": true}
+	const certificates = "/api/v1/certificates"
+	created := id(d.world, admin.must(201, "POST", certificates, body))
+	path := certificates + "/" + created
+	check := func(row map[string]any) {
+		t.Helper()
+		if row["registrationOnly"] != true || row["keyDeliveryRestricted"] != true || len(objects(row["registrationFor"])) != 0 {
+			t.Fatal("expected a reserved certificate without a profile")
+		}
+	}
+	check(admin.must(200, "GET", path, nil))
+	admin.must(202, "POST", path+"/issue", nil)
+	d.issueManaged(bothUses)
+	check(admin.must(200, "GET", path, nil))
+	list := objects(admin.must(200, "GET", certificates, nil)["certificates"])
+	i := slices.IndexFunc(list, func(row map[string]any) bool { return row["id"] == created })
+	if i < 0 {
+		t.Fatal("reserved certificate missing from inventory")
+	}
+	check(list[i])
+	v, err := store.LatestVersion(d.ctx, d.app.DB.SQL(), created)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.refused(400, "POST", "/api/v1/approvals/preview", map[string]any{"action": "export_key", "certificateId": created, "versionId": v.ID}, "key stays")
+	d.refused(400, "POST", path+"/versions/"+v.ID+"/bundle", map[string]any{"format": "key", "typedName": "Registration", "password": adminPassword}, "key stays")
+	body["keyPolicy"] = "ecdsa-p256"
+	d.refused(400, "POST", certificates, body, "RSA")
+}
+
 // Two certificates for the same name: only what a profile refers to tells them
 // apart, and only that one is kept from systems and downloads.
 func TestRegistrationCertificateIsNamedByItsProfile(t *testing.T) {

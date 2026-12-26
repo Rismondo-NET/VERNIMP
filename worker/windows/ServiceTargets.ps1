@@ -1223,7 +1223,7 @@ function Test-WorkerExchangeHolds($Intent, [string[]] $Facts, $Clock, [hashtable
     # A port that the record does not have, for example because its service did not run then, may show every certificate but
     # the one that has to be out of sight.
     try { $state = Read-WorkerExchangeChange $Intent $Clock $Trust -Ports } catch { return @{ Is = 'unknown'; What = ([string]$_.TargetObject).Split(':')[-1]; Port = '' } }
-    $stillVisible = $false; $never = @(); $want = @{}; $late = @()
+    $certificateMismatch = $false; $never = @(); $want = @{}; $late = @()
     foreach ($user in $state.Users) {
         if ($user.kind -ceq 'mail') {
             # Only a repeat of a finished delivery can omit a retired service. Leave the journal intact for rollback.
@@ -1239,9 +1239,12 @@ function Test-WorkerExchangeHolds($Intent, [string[]] $Facts, $Clock, [hashtable
             if ($value -ceq 'any') { continue }
             if ($value -ceq 'no') {
                 $never += $Matches[1]
-                if ($null -ne $leaf -and $leaf.seen -and $leaf.id -cne $state.Internal) { $stillVisible = $true }
+                if ($null -ne $leaf -and $leaf.seen -and $leaf.id -cne $state.Internal) { $certificateMismatch = $true }
             } elseif ($null -eq $leaf -or !$leaf.key -or $(if ($Matches[2] -ceq 'in sight') { !$leaf.seen } else { !$leaf.reads })) {
-                return @{ Is = 'no'; What = ''; Port = '' }
+                # A repeat must check the recorded ports before replanning, even if key access changed.
+                # An unfinished change still needs immediate rollback when its certificate is missing.
+                if (!$Repeat) { return @{ Is = 'no'; What = ''; Port = '' } }
+                $certificateMismatch = $true
             }
         } elseif ($place -cmatch '\Aport of (.+) \[(([^\]/]+)/[0-9-]+)\]\z' -and $value -cnotlike '* assumed') {
             # A port that its connector no longer has is gone. A connector that Exchange does not name can be there all the
@@ -1255,7 +1258,7 @@ function Test-WorkerExchangeHolds($Intent, [string[]] $Facts, $Clock, [hashtable
     # silent precisely because it chose the new certificate, so it must not prevent the way back.
     $asked = Read-WorkerExchangePorts $state $want $Seconds $Clock -Never $never
     foreach ($port in $asked.Left) { if ($port.id -cin $late -and !$asked.Shown.ContainsKey($port.id)) { return @{ Is = 'unknown'; What = $port.label; Port = '' } } }
-    if ($stillVisible) { return @{ Is = 'no'; What = ''; Port = '' } }
+    if ($certificateMismatch) { return @{ Is = 'no'; What = ''; Port = '' } }
     foreach ($port in $asked.Left) { if ($asked.Shown.ContainsKey($port.id)) { return @{ Is = 'no'; What = ''; Port = $port.label } } }
     return $(if ($asked.Left.Count) { @{ Is = 'unknown'; What = ''; Port = $asked.Left[0].label } } else { @{ Is = 'yes'; What = ''; Port = '' } })
 }
@@ -1412,6 +1415,20 @@ function Confirm-WorkerExchangeSelection($Journal, $Change, [scriptblock] $MayWr
     # of sight, or a later delivery would meet it.
     $last = $Journal['ExchangeLast']
     if ($null -ne $last -and $last.written -ceq $Change.Written) {
+        # A missing connector or a stopped service must not prevent repair of the access already recorded
+        # for this delivery. A repeated rollback never gives the administrator's key a new right.
+        $cert = $Change.Certificate
+        if (!$Change.Rollback -and $last.to -ccontains ('certificate ' + $cert.Thumbprint.ToUpperInvariant() + ' read by NETWORK SERVICE=yes')) {
+            $reads = Test-WorkerNetworkServiceRead $cert
+            if ($null -eq $reads) { throw 'binding_exchange_unreadable:access to the key' }
+            if (!$reads) {
+                if ((Get-WorkerSha256 $cert.RawData) -cne $last.written) { throw 'binding_certificate_not_delivered' }
+                if ((& $TimeLeft) -lt 75) { throw 'lease_expired' }
+                & $MayWrite
+                Grant-WorkerServiceKeyRead 'S-1-5-20' $cert $MayWrite
+                if (!(Test-WorkerNetworkServiceRead $cert)) { throw 'binding_service_key' }
+            }
+        }
         $check = Test-WorkerExchangeHolds $last $last.to $Context.Clock @{} 2 -Repeat
         if ($check.Is -ceq 'yes') { return }
         # A new plan would forget a service that is still starting. Keep the last record for the next check.

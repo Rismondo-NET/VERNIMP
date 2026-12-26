@@ -115,8 +115,8 @@
         ] : []),
         { ...V.settingsFields.environment(), derivedValue: true, value: ownEnvironment || highest(now.ca?.environment, ...now.providers.map((p) => p.environment), now.consumer?.environment),
           hint: 'Orders and deliveries in Production need an approval that names them.' },
-        { name: 'keyPolicy', label: 'Key of the new certificate', type: 'select', required: true, noPlaceholder: true, advanced: true, value: 'rsa-3072',
-          options: [{ value: 'rsa-3072', label: 'RSA 3072' }, { value: 'ecdsa-p256', label: 'ECDSA P-256' }] },
+        { ...V.ui.keyField({ preferred: 'rsa-3072', draft: v.keyPolicy, keyHint: now.ca?.keyHint, refusals: kind?.keyRefusals }),
+          label: 'Key of the new certificate', advanced: !now.ca?.keyHint && !kind?.keyRefusals },
       ];
     };
     return {

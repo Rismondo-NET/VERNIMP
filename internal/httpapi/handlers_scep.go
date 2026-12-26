@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
@@ -14,6 +15,7 @@ const scepProfilesPath = "/api/v1/scep-profiles"
 func (s *Server) scepRoutes() []route {
 	const profile = scepProfilesPath + "/{id}"
 	return []route{
+		{http.MethodPost, "/api/v1/alerts/{id}/resume-enrollment", false, authz.ManageEnrollment, s.resumeDeviceEnrollment, scopeTenant, viaSession},
 		{http.MethodGet, scepProfilesPath, false, authz.Read, s.scepProfiles, scopeTenant, viaSession},
 		{http.MethodPost, scepProfilesPath, false, authz.ManageEnrollment, s.createSCEPProfile, scopeTenant, viaSession},
 		{http.MethodGet, profile, false, authz.Read, s.scepProfile, scopeTenant, viaSession},
@@ -55,7 +57,19 @@ func (s *Server) scepProfiles(c *call) (int, any, error) {
 	if err != nil {
 		return failed(err)
 	}
-	return ok(map[string]any{"profiles": items, "estAvailable": s.SCEP.ESTAddress("") != "", "serverAddressSet": s.SCEP.HasAddress(), "intuneNames": s.SCEP.OffersIntuneNames()})
+	rows := s.SCEP.Attempts.Recent()
+	rows = slices.DeleteFunc(rows, func(row scep.DeviceAttempt) bool {
+		return !slices.ContainsFunc(items, func(p scep.Profile) bool { return p.ID == row.ProfileID })
+	})
+	out := map[string]any{"profiles": items, "estAvailable": s.SCEP.ESTAddress("") != "", "serverAddressSet": s.SCEP.HasAddress(), "intuneNames": s.SCEP.OffersIntuneNames(), "attempts": rows}
+	// Only the listener knows about connections that never named a profile.
+	// Never infer platform access from the role in the selected tenant.
+	if c.edge != nil && c.platformAdmin() {
+		out["unmatchedAttempts"] = c.edge.Unmatched.Recent()
+	} else if c.tenant.ActiveTenantID == "" && s.CellID == "" && s.settingsAdmin(c) == nil {
+		out["unmatchedAttempts"] = s.Unmatched.Recent()
+	}
+	return ok(out)
 }
 
 func (s *Server) scepProfile(c *call) (int, any, error) {
@@ -245,7 +259,8 @@ func (s *Server) scepRequests(c *call) (int, any, error) {
 	if err != nil {
 		return failed(err)
 	}
-	return ok(map[string]any{"requests": items})
+	rows := slices.DeleteFunc(s.SCEP.Attempts.Recent(), func(row scep.DeviceAttempt) bool { return row.ProfileID != c.id() })
+	return ok(map[string]any{"requests": items, "attempts": rows})
 }
 
 func (s *Server) approveSCEPRequest(c *call) (int, any, error) { return s.decideSCEPRequest(c, true) }
@@ -259,6 +274,22 @@ func (s *Server) recordSCEPRevocation(c *call) (int, any, error) {
 		return failed(err)
 	}
 	return http.StatusNoContent, nil, nil
+}
+
+func (s *Server) resumeDeviceEnrollment(c *call) (int, any, error) {
+	if c.token == "" {
+		return failed(errForbidden)
+	}
+	var input struct {
+		ClearToken string `json:"clearToken"`
+	}
+	if err := decode(c, &input); err != nil {
+		return failed(err)
+	}
+	if err := s.as(c).ResumeDeviceEnrollment(c.r.Context(), c.id(), input.ClearToken); err != nil {
+		return failed(err)
+	}
+	return nothing()
 }
 
 func (s *Server) resumeSCEPProfile(c *call) (int, any, error) {

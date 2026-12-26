@@ -516,7 +516,7 @@ func (s *Service) setupTodo(ctx context.Context, n *setupNow) ([]setupTodo, erro
 			var q *ApprovalQuestion
 			if p.consumer != "" && n.cert.ID != "" {
 				// Without the key there is no approval to ask for. The step says why.
-				if err := checkKeyReaches(ownerView(ctx, n.setup.OwnerTeamID), s.DB.SQL(), n.cert.ID, n.conn.ID); err != nil {
+				if err := checkKeyReaches(ownerView(ctx, n.setup.OwnerTeamID), s.DB.SQL(), n.cert.ID, n.conn.ID, p.want.Kind); err != nil {
 					if !refusedStep(err) {
 						return out, err
 					}

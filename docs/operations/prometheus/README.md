@@ -21,7 +21,7 @@ Any compatible collector can request the displayed HTTPS URL once a minute with 
 | --- | --- | --- |
 | `VernimpScrapeUnavailable` | A failed scrape, missing build information or no target for the job | Follow [scrape recovery](../../RUNBOOK.md#recover-a-missing-metrics-scrape). |
 | `VernimpCertificateExpiry` | `vernimp_certificate_expiry_days` ≤ 7, including negative values | Review the certificate ID, renewal status and approvals. The gauge has no state filter and may include paused or revoked inventory. Certificates without an expiry have no sample. |
-| `VernimpOpenAlerts` | Sum of `vernimp_open_alerts` above zero per instance | Review **Alerts**, including **Cleared by you**. A condition disappears once its last open alert closes. |
+| `VernimpOpenAlerts` | Sum of `vernimp_open_alerts` above zero per instance | Review **Activity → Alerts** with **Show** set to **Open**. A condition disappears once its last open alert closes. |
 | `VernimpWorkerPollOverdue` | `vernimp_worker_last_poll_age_seconds` above 600 | Review the host ID and connectivity. Revoked workers and hosts that have never polled have no sample. |
 
 Adjust the sample thresholds to local renewal windows and worker polling schedules. The rules omit certificate display names and alert details. They do not initiate renewal or delivery.

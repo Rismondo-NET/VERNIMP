@@ -23,12 +23,12 @@ type CertificateTemplateInput struct {
 	templates.Policy
 }
 
-// Only managed ACME leaves offer the additional sizes. A named template
+// Only managed ACME leaves also accept RSA 2048. A named template
 // selects an explicit subset, which stays pinned to its saved version.
 func managedLeafKeyPolicies(source string) []pki.KeyPolicy {
-	keys := pki.StandardLeafKeyPolicies()
+	keys := pki.LeafKeyPolicies()
 	if source == store.CASourceACME {
-		keys = append(keys, pki.RSA4096, pki.ECDSAP384, pki.RSA2048)
+		keys = append(keys, pki.RSA2048)
 	}
 	return keys
 }

@@ -157,7 +157,9 @@
       if (b === 'scep' && c && c !== 'new' && !d) return { name: 'settings-scep-profile', params: { id: c } };
       if (b === 'notifications' && c && !d) return { name: 'settings-notifications', params: { id: c } };
       if (c === 'new' && !d && ['ca', 'acme', 'scep', 'dns', 'users'].includes(b)) {
+        if (b === 'scep' && selected.get('purpose') === 'choose') return editor('settings-scep', 'settings-scep-purpose');
         const route = editor(`settings-${b}`, `settings-${b}-new`);
+        if (b === 'scep' && ['printer', 'intune', 'est'].includes(selected.get('purpose'))) route.editorParams.purpose = selected.get('purpose');
         if (b === 'ca' || b === 'dns') { const { resume, note } = resumeCertificate(selected); Object.assign(route, { resume, note }); }
         return route;
       }
@@ -526,7 +528,7 @@
     const then = pendingAction || (route.showDownloads && 'agent-downloads');
     pendingAction = '';
     const view = views[route.name];
-    const editor = views[route.dialog];
+    let editor = views[route.dialog];
     const previous = current.hash;
     const main = $('#main');
     const invoked = editor && main.contains(document.activeElement) && document.activeElement.matches('a[href]');
@@ -591,6 +593,7 @@
         }
       }
       if (editor) {
+        editor = editor.forPage?.(data, route.editorParams) || editor;
         const editorAllowed = editor.allowed ? editor.allowed(data) : V.ui.may('manage');
         const base = typeof editor.base === 'function' ? editor.base(route.editorParams) : editor.base;
         const opener = typeof editor.opener === 'function' ? editor.opener(route.editorParams) : editor.opener || `${base}/new`;

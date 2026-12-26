@@ -3,10 +3,14 @@ package app
 import (
 	"context"
 	"crypto/tls"
-	"log/slog"
+	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -60,6 +64,7 @@ func (a *App) serveEST(ctx context.Context, requests *runtimeRequests) {
 // name. The handshake only asks for a client certificate. Whether one is needed
 // and accepted is decided by the profile (internal/scep).
 func (a *App) estServer() *http.Server {
+	events := &estListenerLog{app: a, pending: make(map[netip.AddrPort]bool)}
 	handler := a.API.ESTHandler()
 	if a.updateGate != nil {
 		handler = a.updateGate.handler(handler, false)
@@ -75,5 +80,72 @@ func (a *App) estServer() *http.Server {
 		// reads. Small first records would cut the certificate off.
 		DynamicRecordSizingDisabled: true,
 	}, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 45 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 16 << 10,
-		ErrorLog: slog.NewLogLogger(a.Log.Handler(), slog.LevelDebug)}
+		ErrorLog: log.New(events, "", 0), ConnState: events.state}
+}
+
+// net/http reports a transport error just before StateClosed. Keep the
+// socket address until then so we can tell whether a ClientHello arrived.
+type estListenerLog struct {
+	app      *App
+	mu       sync.Mutex
+	watching atomic.Bool
+	pending  map[netip.AddrPort]bool
+}
+
+func (l *estListenerLog) watch(peer string) {
+	addr, err := netip.ParseAddrPort(peer)
+	if err != nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	// Match the maximum number of connections on challenge.Bounded.
+	if len(l.pending) < 256 {
+		l.pending[addr] = true
+		l.watching.Store(true)
+	}
+}
+
+func (l *estListenerLog) Write(line []byte) (int, error) {
+	text := strings.TrimSuffix(string(line), "\n")
+	// A client chooses the names of the protocols it asks for. Leave that list out of the log.
+	quiet, _, _ := strings.Cut(text, " ([")
+	l.app.Log.Debug(quiet)
+	if rest, ok := strings.CutPrefix(text, "http: TLS handshake error from "); ok {
+		peer, reason, ok := strings.Cut(rest, ": ")
+		if !ok {
+			return len(line), nil
+		}
+		if reason == "EOF" || strings.HasPrefix(reason, "read tcp ") || strings.HasPrefix(reason, "write tcp ") {
+			l.watch(peer)
+		} else {
+			l.app.API.Unmatched.Handshake(l.app.Service.Clock.Now(), peer, reason)
+		}
+	}
+	return len(line), nil
+}
+
+func (l *estListenerLog) state(conn net.Conn, state http.ConnState) {
+	if state != http.StateClosed || !l.watching.Load() {
+		return
+	}
+	addr, err := netip.ParseAddrPort(conn.RemoteAddr().String())
+	if err != nil {
+		return
+	}
+	l.mu.Lock()
+	interrupted := l.pending[addr]
+	delete(l.pending, addr)
+	l.watching.Store(len(l.pending) != 0)
+	l.mu.Unlock()
+	c, ok := conn.(*tls.Conn)
+	if !interrupted || !ok {
+		return
+	}
+	cs := c.ConnectionState()
+	// A negotiated version proves a ClientHello arrived. It cannot prove
+	// which server messages the device received or why it stopped.
+	if cs.Version != 0 && !cs.HandshakeComplete {
+		l.app.API.Unmatched.Handshake(l.app.Service.Clock.Now(), addr.String(), "EOF")
+	}
 }

@@ -110,9 +110,9 @@ test('a certificate that its service renews by itself', async (t) => {
     assert.match(says, /^The right certificate is served, until /);
     assert.doesNotMatch(all, /connector/i);
     const text = await row();
-    assert.match(text, /renews its certificate by itself\. VERNIMP does not warn about it\. Warn about this service….* Computer inspected .*\. Not known whether it was renewed since\. Agent 1\.1\.43 cannot read which certificate the service uses\. Version 1\.1\.44 or later can\.\s*Update agent…/);
+    assert.match(text, /renews its certificate by itself\. VERNIMP does not warn about it\. Warn about this service….* Computer inspected .*\. Not known whether it was renewed since\. Agent 1\.1\.43 cannot read which certificate the service uses\. Version 1\.1\.44 or later can\.\s*Update the agent to 1\.1\.53…/);
     assert.match(await run(`return words(document.querySelector('.self-renewing').closest('tr').children[1])`), /^Last seen in use \d/);
-    assert.match(text, /Update agent…/);
+    assert.match(text, /Update the agent to 1\.1\.53…/);
     assert.doesNotMatch(text, /stopped renewing|Handled elsewhere/);
     assert.equal(await run(`return document.querySelector('.self-renewing').closest('tr').querySelectorAll('.chip').length`), 0, 'no warning colour');
     await pictures('system-quiet');
@@ -126,7 +126,7 @@ test('a certificate that its service renews by itself', async (t) => {
       [{ state: 'unread', version: '1.1.46' }, /could not read the certificate that the service uses/, 'Inspect now'],
       [{ state: 'unsure', version: '1.1.46', reported: false }, /The last inspection says nothing about the service\./, 'Inspect now'],
       [{ state: 'unsure', version: '1.1.46', leftover: true }, /could not read the settings of the service/, 'Inspect now'],
-      [{ state: 'unsure', version: '1.1.43', end: '' }, /Version 1\.1\.44 or later can\./, 'Update agent…'],
+      [{ state: 'unsure', version: '1.1.43', end: '' }, /Version 1\.1\.44 or later can\./, 'Update the agent to 1.1.53…'],
     ]) {
       await scene(change); await show();
       assert.match(await row(), said, JSON.stringify(change));

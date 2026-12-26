@@ -356,6 +356,25 @@ function New-WorkerClock {
         (Invoke-Phase 'SetAside' $page).Step | Should -BeExactly 'Connect'
     }
 
+    It 'checks the waiting key records again before setting the agent aside' {
+        $seen = Invoke-Phase 'Check'
+        $file = Join-Path $state 'local-key-job_1.json'
+        $record = @{ job = 'job_1'; at = ConvertTo-WorkerUtc (& (New-WorkerClock).Utc); spec = 'a' * 64; public = ''; csr = ''
+            expired = $false; linked = $false; request_hash = ''; key_id = ''; server_at = '' }
+        Write-WorkerText $file (ConvertTo-Json -Compress $record)
+        $added = Invoke-Phase 'SetAside' $seen
+        $added.Step | Should -BeExactly 'Again'
+        $added.Open | Should -Match 'connecting again leaves the key on this computer'
+        $record.spec = 'b' * 64
+        Write-WorkerText $file (ConvertTo-Json -Compress $record)
+        $changed = Invoke-Phase 'SetAside' $added
+        $changed.Step | Should -BeExactly 'Again'
+        $changed.Open | Should -BeExactly $added.Open
+        [IO.File]::Delete($file)
+        (Invoke-Phase 'SetAside' $changed).Step | Should -BeExactly 'Again'
+        $script:Calls | Should -BeExactly ''
+    }
+
     It 'shows the page again for another change that has the same sentence' {
         $null = Start-Operation $journal
         $page = Invoke-Phase 'Check'

@@ -90,7 +90,22 @@ test('the update offer discloses escaped plain text ahead of its action', () => 
   const marked = { releaseNotes: 'Short note\n[Release notes truncated]' };
   assert.doesNotMatch(render(marked), /longer than 16 KiB|Read all notes on GitHub/);
   assert.match(render(marked), /Short note\s*\[Release notes truncated\]/);
-  assert.match(render({ ...marked, releaseNotesTruncated: true }), /longer than 16 KiB/);
+  const cut = { ...marked, releaseNotesTruncated: true };
+  assert.match(render(cut), /longer than 16 KiB[^]*href="https:\/\/github.com\/example\/repo\/releases\/tag\/v2\.0\.0"/);
+  assert.doesNotMatch(render(cut), /View all releases/);
+  const cutWithGap = render({ ...cut, releaseNotesIncomplete: true });
+  assert.match(cutWithGap, /releases\/tag\/v2\.0\.0"/);
+  assert.match(cutWithGap, /earlier versions may be missing[^]*href="https:\/\/github.com\/example\/repo\/releases"/);
+  const history = { earlierReleases: [
+    { version: '1.2.0', notes: '## Important\n[Guide](https://example.test/)\n```\nunfinished' },
+    { version: '1.1.0', notes: '## Next\n[Guide](https://example.test/) <script>bad</script>' },
+  ], releaseNotesIncomplete: true };
+  const several = render(history);
+  assert.equal(several.match(/id="update-notes-text"/g).length, 1);
+  assert.match(several, /Release notes for 3 versions[^]*Version 2\.0\.0[^]*Version 1\.2\.0[^]*<h5>Important<\/h5>[^]*unfinished<\/code><\/pre>[^]*Version 1\.1\.0[^]*<h5>Next<\/h5>[^]*&lt;script&gt;/);
+  assert.match(several, /Some earlier versions may be missing[^]*href="https:\/\/github.com\/example\/repo\/releases"/);
+  assert.match(several, /data-id="1.2.0-1"[^]*data-id="1.1.0-1"/);
+  assert.doesNotMatch(render(history, 'viewer'), /earlier versions|Important|unfinished/);
   assert.doesNotMatch(render({}, 'viewer'), /Line two/);
   assert.match(render({ state: 'Ready to install', actions: ['install'] }), /Line two/);
   assert.match(render({ state: 'Installed outside the console' }), /Line two[^]*data-action="update-prepare"/);

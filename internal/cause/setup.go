@@ -85,6 +85,10 @@ func init() {
 		current, _ := c.Evidence["current"].(string)
 		key, _ := c.Evidence["key"].(string)
 		name, _ := c.Evidence["certificate"].(string)
+		if key == "" && current != "" {
+			// Give every incompatible option the same hint in the key menu.
+			return reason + " The current certificate uses " + current + "."
+		}
 		if renewals, _ := c.Evidence["renewals"].(string); renewals != "" {
 			return reason + " The one there and “" + name + "” have " + current + ", but its renewals use " + renewals + ". Choose one that matches, or a new certificate."
 		}

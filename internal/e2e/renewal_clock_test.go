@@ -2,6 +2,7 @@ package e2e_test
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,6 +27,32 @@ func clockFlags(w *world, id string) (disagreement, setback bool) {
 		w.t.Fatal(err)
 	}
 	return
+}
+
+// Order time and CA date agree, and the clock is set back only later. The alert
+// names that, not two equal times that it calls different.
+func TestClockSetBackAfterTheOrderIsNamed(t *testing.T) {
+	w := newWorld(t)
+	w.ca.DisableARI()
+	w.configure(options{noBinding: true})
+	w.issue()
+	w.drive()
+	scheduleRenewal(w)
+	if a := renewalAlert(w, "clock_skew"); a != nil {
+		t.Fatalf("clock alert with clocks that agree: %v", a)
+	}
+	w.clk.StepBack(time.Hour)
+	scheduleRenewal(w)
+	if disagreed, setback := clockFlags(w, renewalVersion(w).ID); disagreed || !setback {
+		t.Fatalf("disagreement=%t setback=%t, want only the clock that was set back", disagreed, setback)
+	}
+	a := renewalAlert(w, "clock_skew")
+	if a == nil {
+		t.Fatal("no alert about a clock that was set back")
+	}
+	if m := a["message"].(string); !strings.Contains(m, "Afterwards its clock read more than 5 minutes before that time.") || strings.Contains(m, "The CA dated") {
+		t.Fatalf("the alert does not name the clock that was set back: %s", m)
+	}
 }
 
 // A clock that stays ahead of the CA's must never renew a version soon after it

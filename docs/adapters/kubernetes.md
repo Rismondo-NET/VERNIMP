@@ -12,7 +12,7 @@ This target has been tested only against a local model of the Kubernetes API, wr
 
 ## Create the service account
 
-The console shows the same text under **Add connection → Kubernetes**, ready to copy.
+[Open the connection form](../consumers/README.md#first-connection). Choose **Kubernetes** under **Kind of system** to see the same text ready to copy.
 
 ```yaml
 apiVersion: v1
@@ -46,7 +46,7 @@ kubectl -n vernimp get secret vernimp-token -o jsonpath='{.data.ca\.crt}' | base
 kubectl -n vernimp get secret vernimp-token -o jsonpath='{.data.token}' | base64 -d
 ```
 
-This token does not expire. You can use a token with an expiry date instead (`kubectl create token`). VERNIMP does not renew it. Preview says when it expires before the new certificate does, and **Read token expiry…** on the connection shows the date. Create the next token for the same service account and use **Replace credential…**.
+This token does not expire. You can use a token with an expiry date instead (`kubectl create token`). VERNIMP does not renew it. Preview says when it expires before the new certificate does, and **How VERNIMP reaches it → More → Read when the token ends…** on the system shows the date. Create the next token for the same service account and use **Replace credential…**.
 
 ## Allow one secret
 
@@ -95,11 +95,12 @@ The right to list secrets is not needed. Without it, VERNIMP cannot show the sec
 
 ## Add the target
 
-1. In **Systems → More → Add a connection…**, choose **Kubernetes**. Enter the address and port of the API server, the CA certificate and the token. A pinned key is not offered, because clusters replace the certificate and key of their API server themselves.
-2. Test the connection. VERNIMP records the namespace, name and UID of the service account as the identity. VERNIMP accepts one connection for each API server, so all secrets of a cluster use the same service account.
-3. On the page of the system, choose **Add a certificate…**. Tick the secret, or enter its namespace and name under **The place is not listed**.
+1. In the [connection form](../consumers/README.md#first-connection), choose **Kubernetes**. Enter the address and port of the API server, the CA certificate and the token. A pinned key is not offered, because clusters replace the certificate and key of their API server themselves.
+2. Save the connection. Check its identity under **How VERNIMP reaches it**. VERNIMP records the namespace, name and UID of the service account as the identity. VERNIMP accepts one connection for each API server, so all secrets of a cluster use the same service account.
+3. Select the secret on the list of places. If it is missing, enter its namespace and name under **The place is not listed**.
 4. For a secret that you entered, choose under **If missing** what happens when the secret is not there: **Stop** or **Create the secret**. The row shows the role that allows the change.
 5. In the same row, enter the address of the ingress, gateway or load balancer that serves this secret. Without one the delivery ends at **bound, not probed (no endpoint)** and is never shown as verified, because VERNIMP then knows only what the secret holds.
+6. [Review and confirm the delivery](../consumers/README.md#add-a-certificate-in-one-go). Check the namespace and secret name before confirming.
 
 ## What VERNIMP changes
 
@@ -150,8 +151,8 @@ A tool that leaves no sign cannot be recognised. Argo CD before 3.0 marks its ob
 
 ### The cluster has a new CA or service account
 
-- **New CA:** no token is sent until you replace the CA certificate. Choose **CA certificate** on the connection, then **Replace CA certificate…**. During a rotation the cluster can use both CAs. Paste both certificates then, and remove the old one afterwards. See [Replace the CA certificate of a connection](../consumers/README.md#replace-the-ca-certificate-of-a-connection). The test uses the saved token. If the cluster no longer accepts it, choose **Replace credential…** first.
-- **New service account:** a service account that was deleted and created again has a new UID. The recorded identity of a connection cannot be changed, so VERNIMP stops every write. Remove the bindings, the consumers and then the connection. Add them again with the new token. The certificates in VERNIMP and the secrets in the cluster stay.
+- **New CA:** no token is sent until you replace the CA certificate. Choose **How VERNIMP reaches it → More → CA certificate…**, then **Replace CA certificate…**. During a rotation the cluster can use both CAs. Paste both certificates then, and remove the old one afterwards. See [Replace the CA certificate of a connection](../consumers/README.md#replace-the-ca-certificate-of-a-connection). The test uses the saved token. If the cluster no longer accepts it, choose **Replace credential…** first.
+- **New service account:** a service account that was deleted and created again has a new UID. The recorded identity of a connection cannot be changed, so VERNIMP stops every write. Check every place that uses this connection before [removing the system](../consumers/README.md#rename-remove-or-pause-a-consumer). Add it again with the new token and review each place. The certificates in VERNIMP and the secrets in the cluster stay.
 
 ## API requests
 

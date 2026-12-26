@@ -89,7 +89,7 @@
     if (a.cause?.evidence?.first) return ''; // A first delivery is approved with its place. The cause has the button.
     if (a.certificateId) return a.certificateId;
     if (a.objectType === 'certificate') return a.objectId;
-    const named = (String(a.message).match(/crt_[0-9a-f]+/g) || []).find((id) => certificates.some((c) => c.id === id && c.environment === 'production'));
+    const named = (String(a.message).match(/\b(?:ra)?crt_[0-9a-f]+\b/g) || []).find((id) => certificates.some((c) => c.id === id && c.environment === 'production'));
     return named || '';
   };
   function latestOrders(jobs = []) {
@@ -165,6 +165,9 @@
     return name ? `${name} on ${alertObject(a)}` : alertObject(a);
   }
 
+  const canResumeDevice = (a) => a.condition === 'scep_acme_withheld' && a.objectType === 'certificate' &&
+    a.state === 'open' && a.clearToken && !a.installation && V.ui.role() === 'admin' && canHide();
+
   function alertList(alerts, certificates = [], extras = {}) {
     const nameOf = namerOf(extras);
     const canManage = may('manage');
@@ -206,7 +209,8 @@
                 : canManage && target && approvalButton(target, certificates, orders, a.objectType === 'certificate' && a.objectId === target)}
               ${V.hostCertificates?.alertButtons(a)}
               ${repair && V.causes.stepButton(repair)}
-              ${href && (repair?.action || !samePage(repair?.href, href)) && html`<a class="next" href="${href}">${hrefLabel}</a>`}` });
+              ${href && (repair?.action || !samePage(repair?.href, href)) && html`<a class="next" href="${href}">${hrefLabel}</a>`}
+              ${canResumeDevice(a) && html`<button type="button" data-action="resume-device-enrollment" data-id="${a.id}" data-revision="${a.clearToken}">Resume enrollment…</button>`}` });
       })}
     </ul>`;
   }
@@ -334,7 +338,7 @@
           : empty('No open alerts', V.ui.canManageTenants?.() ? 'This list covers the current tenant and the installation.' : V.app?.session?.activeTenantId
             ? 'This list covers the current tenant. Backups cover the whole installation and are managed on the server.'
             : 'Nothing needs attention. Failed renewals, failed deliveries and unexpected certificates appear here.')}
-        ${closed.length > 0 && html`<div class="folds">${V.parts.fold('closed-alerts', 'Closed', `${closed.length}, each closed by itself when its cause was gone`, alertList(closed), only)}</div>`}`;
+        ${closed.length > 0 && html`<div class="folds">${V.parts.fold('closed-alerts', 'Closed', count(closed.length, 'alert'), alertList(closed), only)}</div>`}`;
       };
       const spec = {
         caption: 'Alerts', noun: 'alerts', placeholder: 'Problem, name or cause', sort: '-updated', pageSize: Infinity, layout: groups,
@@ -372,6 +376,22 @@
     },
   };
 
+  V.actions.register('resume-device-enrollment', (el) => {
+    const { id, revision } = el.dataset;
+    const alert = V.current.data?.alerts?.find((a) => a.id === id && a.clearToken === revision);
+    if (!alert || !canResumeDevice(alert)) return;
+    return V.pieces.confirmAction({
+      heading: 'Resume enrollment?',
+      body: html`<p>Resume enrollment for <strong>${alertObject(alert)}</strong> only after correcting the CA or template.</p>
+        <p>This closes the alert. The next authorized request can place a new order. It does not revoke the withheld certificate.</p>
+        <p>If the key was compromised, the device needs a new key.</p>`,
+      confirm: 'Resume enrollment',
+      request: () => ['resumeDeviceEnrollment', { params: { id }, body: { clearToken: revision } }],
+      hasKey: false,
+      done: 'Enrollment resumed.',
+      after: () => Promise.allSettled([V.app.refreshAlerts?.(), V.app.reload()]),
+    });
+  });
   V.actions.register('approve-alert-job', (el) => {
     const data = V.current.data;
     const a = data.alerts.find((a) => a.id === el.dataset.id);
@@ -651,7 +671,7 @@
     const time = (e) => e.at ? Date.parse(e.at) : now;
     // An overdue approval with a row above does not stand here again.
     const asked = new Set(incidents.filter((i) => !i.hidden && forApproval(i)).map((i) => i.object.id)), above = (c) => c.next.kind === 'approve' && (!c.next.at || past(c.next.at, now)) && asked.has(c.id);
-    const events = certificates.filter((c) => !above(c)).map((c) => { const e = eventOf(c, now); return e && { ...e, name: c.name, href: certificateLink(c.id), place: !c.systems.length ? (c.registrationFor?.length ? `${c.registrationFor[0].protocol.toUpperCase()} profile${c.registrationFor[0].name && ` ${c.registrationFor[0].name}`}` : 'No system yet') : c.systems.length === 1 ? c.systems[0].name : `${c.systems.length} systems` }; }).filter(Boolean)
+    const events = certificates.filter((c) => !above(c)).map((c) => { const e = eventOf(c, now); return e && { ...e, name: c.name, href: certificateLink(c.id), place: !c.systems.length ? (c.registrationFor?.length ? `${c.registrationFor[0].protocol.toUpperCase()} profile${c.registrationFor[0].name && ` ${c.registrationFor[0].name}`}` : c.registrationOnly ? 'SCEP registration' : 'No system yet') : c.systems.length === 1 ? c.systems[0].name : `${c.systems.length} systems` }; }).filter(Boolean)
       .sort((a, b) => time(a) - time(b) || a.name.localeCompare(b.name)), rows = events.slice(0, COMING), counts = renewalCounts(certificates);
     if (!rows.length && !counts) return '';
     const more = events.slice(COMING).filter((e) => time(e) <= now + 30 * DAY).length;

@@ -18,6 +18,7 @@ function load({ role = 'admin', api = {}, overrides = {} } = {}) {
   const context = vm.createContext({ window, document, location: { hash: '' }, navigator: {}, setTimeout, clearTimeout, URL, URLSearchParams, Intl, Date, console, CSS: { escape: (s) => s } });
   const run = (file) => vm.runInContext(readFileSync(new URL('../../static/' + file, import.meta.url), 'utf8'), context);
   run('ui.js');
+  run('parts.js');
   const V = window.Vernimp;
   V.settingsTitle = (_, description, actions) => V.ui.html`${description}${actions}`;
   V.forms = { mount: (_, spec) => forms.push(spec), explain: (e) => e.message };
@@ -43,6 +44,64 @@ test('the profile page gives the address, the fingerprint and instructions, and 
   assert.match(out, /Set up a printer or network device/);
   assert.match(out, /&lt;Printers&gt;/);
   assert.doesNotMatch(out, /<Printers>|\bundefined\b|\[object/);
+});
+
+test('attempts show the address and next step separately from enrollments, without client text', async () => {
+  const marker = 'never-copy-this.example.test';
+  const row = { sources: [{ source: '192.0.2.9' }], protocol: 'scep', profileId: profile.id, count: 12, firstAt: '2026-03-20T08:00:00Z', lastAt: '2026-03-21T08:00:00Z',
+    message: 'The server could not read the request.', nextStep: 'Check the device settings.', body: marker, challenge: marker, password: marker, authorization: marker };
+  const sources = Array.from({ length: 30 }, (_, i) => ({ source: '192.0.2.' + (10 + i), count: 100, firstAt: row.firstAt, lastAt: row.lastAt }));
+  const tls = { ...row, sources, count: 3000, protocol: 'est', profileId: undefined, cause: 'client_key', message: 'The device could not prove it holds the key for its certificate.' };
+  const { V } = load({ role: 'viewer', api: { scepProfile: () => profile, caProfiles: () => ({ caProfiles }), dnsProfiles: () => ({ dnsProfiles: [] }),
+    scepRequests: () => ({ requests: [request], attempts: [row] }), scepProfiles: () => ({ profiles: [profile], attempts: [row] }) } });
+  const list = V.views['settings-scep'], detail = V.views['settings-scep-profile'];
+  const data = await list.load();
+  const profilePage = detail.render(await detail.load({ id: profile.id })).text;
+  for (const out of [list.render(data).text, profilePage]) {
+    for (const text of [row.sources[0].source, row.message, row.nextStep, '12 attempts', '20 Mar 2026', '21 Mar 2026', 'restart']) assert.ok(out.includes(text), text);
+    assert.doesNotMatch(out, /never-copy-this|192\.0\.2\.5|<Printers>|\bundefined\b/);
+  }
+  assert.match(profilePage, /printer01\.example\.test/);
+  assert.match(page(V, { requests: [request] }), /<summary>Missing a request\?<\/summary>.*href="#settings\/scep"/s);
+  const noisy = Array.from({ length: 5 }, () => ({ ...row, cause: 'password', message: 'Missing password.' }));
+  const all = list.render({ ...data, attempts: noisy, unmatchedAttempts: [tls] }).text;
+  assert.ok(all.indexOf(tls.message) >= 0 && all.indexOf(tls.message) < all.indexOf('Missing password.'));
+  assert.match(all, /<summary>30 addresses<\/summary>/);
+  assert.match(all, /3,?000 attempts/);
+  assert.equal(all.match(/100 attempts/g).length, 30);
+  assert.equal(all.split(tls.message).length, 2);
+  assert.match(all, /192\.0\.2\.39/);
+  const full = { ...tls, sources: [...sources, { ...sources[0], source: '192.0.2.40' }, { ...sources[0], source: '192.0.2.41' }], count: 3200, moreSources: true };
+  assert.match(list.render({ ...data, unmatchedAttempts: [full] }).text, /Counts cover only the 32 most recent sources/);
+  assert.match(all, /No profile identified/);
+  assert.doesNotMatch(all, /never-copy-this/);
+  const empty = list.render({ ...data, attempts: [] }).text;
+  assert.match(empty, /these profiles/);
+  for (const out of [empty, list.render(data).text, profilePage]) {
+    assert.match(out, /[Aa]n administrator/);
+    assert.doesNotMatch(out, /platform administrator/);
+  }
+  V.app.session.activeTenantId = 'tenant_1';
+  for (const out of [list.render({ ...data, attempts: [] }).text, list.render(data).text, page(V, {})]) {
+    assert.match(out, /platform administrator/);
+  }
+  assert.match(list.render({ ...data, attempts: [], unmatchedAttempts: [] }).text, /without sending a request/);
+  assert.doesNotMatch(empty, /is-amber|is-red|No profile identified/);
+});
+
+test('a source can represent a whole IPv6 network on the list and the profile', () => {
+  const { V } = load();
+  const row = { protocol: 'est', profileId: profile.id, count: 1, lastAt: '2026-03-20T08:00:00Z' };
+  const v6 = { source: '2001:db8::/64', count: 1, lastAt: row.lastAt };
+  const v4 = { ...v6, source: '192.0.2.1' };
+  const list = V.views['settings-scep'];
+  for (const sources of [[v6], [v4, v6]]) {
+    const attempts = [{ ...row, sources }];
+    for (const out of [list.render({ profiles: [profile], caProfiles, attempts }).text, page(V, { attempts })]) {
+      assert.match(out, /IPv6 addresses in the same \/64 network count as one source/);
+    }
+  }
+  assert.doesNotMatch(page(V, { attempts: [{ ...row, sources: [v4] }] }), /IPv6 addresses/);
 });
 
 test('the history shows outcome and cause, and offers only fitting actions', () => {
@@ -180,7 +239,12 @@ test('an AD CS profile shows the template, the CA request and why the agent or t
   const renewed = { ...request, id: 'q_7', renewal: true, renewsRevoked: true };
   assert.match(show({ requests: [renewed] }), /A certificate that this one was renewed from is revoked\..*Revoke it too\./s);
   assert.doesNotMatch(show({ requests: [{ ...renewed, revoked: true }] }), /Revoke it too/);
-  assert.match(show({ profile: { ...adcsProfile, status: 'agent_update_needed' } }), /No Windows agent.*new enough for SCEP and EST.*href="#agents"/s);
+  const outdated = { ...adcsProfile, status: 'agent_update_needed' };
+  const ordinary = show({ profile: outdated });
+  assert.ok(ordinary.includes('1.1.42') && ordinary.includes('href="#agents"') && !ordinary.includes('1.1.51'));
+  const windows = show({ profile: { ...outdated, authorization: 'intune', intune } });
+  assert.ok(windows.includes('Windows requests with a validity period wait') && windows.includes('1.1.51'));
+  assert.ok(windows.includes('without a validity period') && windows.includes('1.1.42') && windows.includes('href="#agents"'));
   assert.match(out, /agent1\.example\.test, &lt;agent2&gt;/);
   assert.match(show({ profile: { ...adcsProfile, unapprovedAgents: ['<agent2>'] } }), /does not name &lt;agent2&gt;.*Approve enrollment/s);
   assert.match(show({ profile: { ...adcsProfile, status: 'grant_needed', grantState: 'scope_changed' } }), /none of the approved Windows agents is left.*Approve enrollment/s);
@@ -332,6 +396,9 @@ test('an Intune profile gives the certificate, the permissions and the settings 
   for (const part of [intune.tenantId, intune.clientId, 'scep_challenge_provider', 'Application.Read.All', 'Grant admin consent', 'Trusted certificate', 'SCEP Server URLs', 'at most 20 %', 'download-scep-intune-certificate', 'check-scep-intune'])
     assert.ok(out.includes(part), part);
   assert.doesNotMatch(out, /Set up a printer|One-time challenges|undefined|\[object/);
+  const polling = 'Windows checks a pending request three times, one minute apart.';
+  assert.ok(out.includes(polling) && out.includes('new request at the next Intune sync') && out.includes('earlier certificate'));
+  assert.ok(!page(V, { profile }).includes(polling));
   assert.match(page(V, { profile: { ...intuneProfile, intuneCertificate: { ...intuneProfile.intuneCertificate, replacing: true } } }), /uses the previous one until Entra ID accepts/);
   const expired = page(V, { profile: { ...intuneProfile, status: 'credential_needed', intuneCertificate: undefined } });
   assert.equal(expired.match(/replace-scep-intune-certificate/g).length, 1);
@@ -342,6 +409,18 @@ test('an Intune profile gives the certificate, the permissions and the settings 
 
 const script = { script: '# script', appName: 'VERNIMP <Clients>', certificateProfiles: ['VERNIMP <Clients>, issuing CA', 'VERNIMP <Clients>, root CA'], scepProfile: 'VERNIMP <Clients>, device certificate', subject: 'CN={{AAD_Device_ID}}' };
 const unconnected = { ...intuneProfile, intune: undefined, status: 'connect_needed' };
+
+test('the Intune guide warns only for a known validity below five days', () => {
+  const { V } = load();
+  const hint = 'Microsoft recommends at least 5 days';
+  const short = page(V, { profile: { ...unconnected, validityDays: 4, allowRenewal: false }, script });
+  assert.ok(short.includes(hint) && short.includes('before installation'));
+  const template = (validitySeconds) => page(V, { ca: adcsCA, profile: { ...adcsProfile, authorization: 'intune', intune },
+    script: { ...script, validitySeconds } });
+  assert.ok(template(5 * 86400 - 1).includes(hint));
+  for (const out of [template(5 * 86400), template(undefined), page(V, { profile: { ...intuneProfile, validityDays: 5 } }),
+    page(V, { profile: { ...profile, validityDays: 4 } })]) assert.ok(!out.includes(hint));
+});
 
 test('a profile without IDs offers the script first and names everything it changes', () => {
   const { V } = load();
@@ -434,6 +513,7 @@ test('the history says when Intune has no report and the device has no certifica
   const { V } = load();
   const out = page(V, { profile: intuneProfile, requests: [{ ...request, report: 'pending' }, { ...request, id: 'q_5', report: 'failed', message: 'Revoke the certificate.' }, { ...request, id: 'q_6', report: 'sent' }] });
   assert.equal(out.match(/Reporting to Intune/g).length, 1);
+  assert.equal(out.match(/retries the report for up to 7 days after receiving the request/g)?.length, 1);
   assert.equal(out.match(/Issued, not delivered/g).length, 1);
   assert.equal(out.match(/revoke-scep-certificate/g).length, 3);
 });
@@ -500,7 +580,7 @@ test('the form offers EST only with a listener and says how to get one', () => {
     assert.equal(protocol(...state).value, 'scep');
   }
   assert.equal(hint(false, true), `EST is not available because its listener has no address. Set it under ${LISTENER} ${ALWAYS}`);
-  assert.equal(hint(false, false), `The server address is not set. SCEP and EST profiles both need it. Set it under ${ADDRESS} EST also needs an address for its listener. Set it under ${LISTENER} ${ALWAYS}`);
+  assert.equal(hint(false, false), `The server address is not set. SCEP and EST profiles both need it. Set it under ${ADDRESS} Also check the EST listener address under ${LISTENER} ${ALWAYS}`);
   assert.deepEqual([...protocol(true).options].map((o) => o.disabled), [false, false]);
   assert.equal(hint(true), ALWAYS);
   // An answer without the field says nothing about the server address, so neither does the form.

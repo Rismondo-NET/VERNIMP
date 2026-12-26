@@ -248,6 +248,21 @@ func TestURIPrefixesEndAtAName(t *testing.T) {
 	}
 }
 
+func TestURIPrefixNamesAnIncompleteWindowsSID(t *testing.T) {
+	t.Parallel()
+	for _, prefix := range []string{sidURI + "S-1-5-21-1-2-3-", strings.ToUpper(sidURI) + "s-1-"} {
+		err := (Names{URIPrefixes: []string{"urn:device:", prefix}}).validate()
+		if err == nil || !strings.Contains(err.Error(), prefix) || !strings.Contains(err.Error(), "complete SID") {
+			t.Errorf("prefix %s: %v", prefix, err)
+		}
+	}
+	for _, prefix := range []string{sidURI, sidURI + "S-1-5-21-1-2-3-500", "urn:device:S-1-", "https://example.test/a-"} {
+		if err := (Names{URIPrefixes: []string{prefix}}).validate(); err != nil {
+			t.Errorf("prefix %s: %v", prefix, err)
+		}
+	}
+}
+
 func TestAddressesHaveOneAtSign(t *testing.T) {
 	t.Parallel()
 	for value, want := range map[string]bool{"alex@example.test": true, "Alex.O'Neil+1@EXAMPLE.test": true, "@example.test": false, "example.test": false,

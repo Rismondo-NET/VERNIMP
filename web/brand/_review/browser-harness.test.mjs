@@ -8,7 +8,7 @@ import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { browserCommands, IDLE, pageNetwork, patience, poll, readActivePort, removeProfile, sleep, stopTree } from './browser.mjs';
+import { browserCommands, clickAndSettle, IDLE, pageNetwork, patience, poll, readActivePort, removeProfile, sleep, stopTree } from './browser.mjs';
 
 const busy = () => Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
 const scripted = (answers) => {
@@ -278,4 +278,19 @@ test('same-document, failed and unrelated navigation leave active work bounded a
     if (ms === 30) page.fail('api');
   }), 30, 'a timeout does not forget a live request');
   assert.equal(await page.elapsed(), 0);
+});
+
+test('a final click needs an answering destination when the old page disappears', async () => {
+  for (const stage of ['click', 'settle']) {
+    for (const message of ['Inspected target navigated or closed', 'Execution context was destroyed']) {
+      const lost = async () => { throw new Error(message); };
+      const ok = async () => {};
+      const run = (check) => clickAndSettle(stage === 'click' ? lost : ok, stage === 'settle' ? lost : ok, check);
+      await assert.rejects(run(async () => { throw new Error('no destination'); }), /no destination/);
+      let checked = 0;
+      await run(async () => { checked++; });
+      assert.equal(checked, 1);
+    }
+  }
+  await assert.rejects(clickAndSettle(async () => { throw new Error('no element'); }), /no element/);
 });

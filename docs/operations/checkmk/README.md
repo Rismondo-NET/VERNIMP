@@ -53,7 +53,7 @@ Build for the agent host's Linux architecture. Install the executable as a root-
 | State | Condition at the last scrape | Action |
 | --- | --- | --- |
 | 0 OK | All four counts are zero. Empty inventory and no reporting workers are valid. | Confirm expected coverage in the console. |
-| 1 WARN | At least one certificate has more than zero and at most seven days left, an alert is open, or a worker last polled over 600 seconds ago. | Check **Certificates**, **Alerts** including **Cleared by you**, and the affected workers. |
+| 1 WARN | At least one certificate has more than zero and at most seven days left, an alert is open, or a worker last polled over 600 seconds ago. | Check **Certificates**, **Activity → Alerts** with **Show** set to **Open**, and the affected agents. |
 | 2 CRIT | At least one certificate has zero or fewer days left. Takes precedence over warnings. | Review affected inventory, renewal and delivery. Check each live binding separately. |
 | 3 UNKNOWN | Snapshot missing, unreadable, over 8 MiB, dated in the future, older than 120 seconds, malformed or missing required metrics. | Check the collector, local clock, permissions and [scrape status](../../RUNBOOK.md#recover-a-missing-metrics-scrape). No counts are emitted. |
 

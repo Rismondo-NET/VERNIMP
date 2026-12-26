@@ -385,7 +385,7 @@ var walkColumns = map[string]string{
 	"ct-sources": "discovery_sources.id", "scan-jobs": "discovery_scan_jobs.id", "scan-runs": "discovery_scan_attempts.job_id", "sightings": "discovery_sightings.id",
 	"monitored-endpoints": "monitored_endpoints.id", "dns-profiles": "dns_profiles.id", "enrollment-codes": "worker_bulk_codes.id", "hosts": "worker_hosts.id", "tokens": "mcp_tokens.id",
 	"notification-channels": "notification_channels.id", "notification-rules": "notification_rules.id", "scep-profiles": "scep_profiles.id", "scep": "scep_profiles.id", "est": "scep_profiles.id",
-	"approvals": "approvals.id", "csr-requests": "csr_enrollments.certificate_id", "deployments": "deployments.id", "device-requests": "device_requests.id",
+	"alerts": "alerts.id", "approvals": "approvals.id", "csr-requests": "csr_enrollments.certificate_id", "deployments": "deployments.id", "device-requests": "device_requests.id",
 	"issuing-cas": "issuing_ca_profiles.ca_profile_id", "jobs": "jobs.id", "requests": "certificate_requests.id", "teams": "teams.id", "users": "users.id", "flows": "sign_in_flows.id",
 	"orders": "acmes_accounts.id", "account": "acmes_accounts.id", "authz": "acmes_authorizations.id", "certificate": "acmes_orders.id", "challenge": "acmes_challenges.id", "finalize": "acmes_orders.id", "order": "acmes_orders.id",
 	"{bindingId}": "bindings.id", "{jobId}": "jobs.id", "{versionId}": "versions.id", "{templateId}": "certificate_templates.id", "{requestId}": "manual_certificate_requests.id",
@@ -438,6 +438,7 @@ var walkOnly = map[string]string{
 	"/api/v1/certificates/{id}/manual/requests":                        "manual_certificate_profiles.certificate_id",
 	"/api/v1/connection-profiles/{id}/credential-certificate/prepared": "pending_connection_certificates.connection_id",
 	"/api/v1/ca-profiles/{id}/adcs":                                    "adcs_profiles.ca_profile_id",
+	"/api/v1/ca-profiles/{id}/adcs/revocation-list":                    "adcs_profiles.ca_profile_id",
 	"/api/v1/certificates/{id}/leaked-key":                             "leaked_keys.certificate_id",
 }
 
@@ -461,6 +462,7 @@ var walkUnreached = func() map[string]string {
 		"GET /api/v1/auth/flows/{id}":                                            "the identifier is known only to the browser that began to sign in",
 		"POST /api/v1/connection-profiles":                                       "no connection of the walk names another object",
 		"POST /api/v1/secret-stores/{id}/reauth":                                 microsoft,
+		"POST /api/v1/alerts/{id}/resume-enrollment":                             "answers alike without the token that the alert list gives this person, see TestPublicCAWithholdsDeviceCertificate",
 	}
 }()
 

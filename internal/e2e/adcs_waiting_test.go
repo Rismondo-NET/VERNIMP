@@ -59,12 +59,25 @@ func TestADCSOrderWaitingAtTheCAIsNoFailure(t *testing.T) {
 	adcsTick(a.world)
 	answer(workerchan.SubmitCSR, "pending", 82)
 	want("new order", "amber", "ca_decides", "ca_decides", true)
+	started := func() string {
+		t.Helper()
+		r := a.c.must(200, "GET", path, nil)["adcsRequest"].(map[string]any)
+		at, _ := r["startedAt"].(string)
+		if _, err := time.Parse(time.RFC3339, at); err != nil || r["jobId"] != job {
+			t.Fatalf("missing start of the current request: %v", r)
+		}
+		return at
+	}
+	first := started()
 	a.clk.Advance(24 * time.Hour)
 	adcsTick(a.world)
 	if j, err := a.app.Engine.Job(a.ctx, job); err != nil || j.State != engine.JobNeedsAttention {
 		t.Fatalf("job %+v, %v", j, err)
 	}
 	want("after a day", "amber", "ca_decides", "ca_decides", true)
+	if started() != first {
+		t.Fatal("polling reset the start of the request")
+	}
 	a.c.must(202, "POST", "/api/v1/jobs/"+job+"/retry", nil)
 	want("asked again", "amber", "ca_decides", "ca_decides", true)
 	adcsTick(a.world)

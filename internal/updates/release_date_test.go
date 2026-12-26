@@ -82,7 +82,7 @@ func TestOlderStoredOffersStillDecode(t *testing.T) {
 			t.Fatal(err)
 		}
 		v, err := s.View(t.Context())
-		if err != nil || v.Candidate == nil || v.State != Available || v.ReleaseNotes != notes {
+		if err != nil || v.Candidate == nil || v.State != Available || v.ReleaseNotes != notes || !v.NotesIncomplete || len(v.EarlierReleases) != 0 {
 			t.Fatalf("%s: %+v %v", stored, v, err)
 		}
 		if raw, err := json.Marshal(v); err != nil || strings.Contains(string(raw), "releasePublishedAt") {

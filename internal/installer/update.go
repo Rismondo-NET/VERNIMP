@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"net/netip"
+	"os"
 	"path"
 	"runtime"
 	"slices"
@@ -59,7 +60,7 @@ func openUpdateHost(ctx context.Context, clk clock.Clock, h Host) (*UpdateHost, 
 			_ = lock.Close()
 		}
 	}()
-	c := &command{host: h, clk: clk}
+	c := &command{host: h, clk: clk, out: os.Stderr}
 	if err := c.requireCombinedService(); err != nil {
 		return nil, err
 	}
@@ -327,7 +328,16 @@ func (h *UpdateHost) Switch(version, manifest string) error {
 	if b.Version != version || b.Digest() != manifest {
 		return errors.New("installed bundle does not match its recorded manifest")
 	}
-	return h.cmd.host.link(current, path.Join("releases", version))
+	if err := h.cmd.host.link(current, path.Join("releases", version)); err != nil {
+		return err
+	}
+	// A failed candidate can still have run. Record it before starting
+	// it. Switching back must never depend on writing the extra record.
+	if version == h.state.Version && manifest == h.state.Manifest {
+		return nil
+	}
+	h.cmd.rememberSwitch(h.state.Version, h.state.Manifest, version, manifest)
+	return nil
 }
 
 func (h *UpdateHost) CurrentManifest() string { return h.state.Manifest }
@@ -356,6 +366,8 @@ func (h *UpdateHost) CommitVersion(version, manifest string) error {
 	if err = h.cmd.save(&next); err != nil {
 		return err
 	}
+	// A resumed transaction may have switched under an earlier updater.
+	h.cmd.rememberSwitch(h.state.Version, h.state.Manifest, version, manifest)
 	h.state = &next
 	return nil
 }
@@ -382,26 +394,10 @@ func (h *UpdateHost) Prune(version string) error {
 	if !versionPattern.MatchString(version) || version == h.state.Version {
 		return errors.New("invalid retained release")
 	}
-	if err := h.cmd.removeReleaseSignature(version); err != nil {
-		return err
-	}
-	dir := path.Join(releases, version)
-	if _, err := h.cmd.host.inspect(dir); errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	b, err := h.cmd.host.installedBundle(dir, runtime.GOARCH)
+	pins, err := h.cmd.releaseHistory()
 	if err != nil {
+		h.cmd.warnHistory()
 		return err
 	}
-	if b.Version != version {
-		_ = b.Close()
-		return errors.New("refusing to prune unidentified release")
-	}
-	if err = b.Close(); err != nil {
-		return err
-	}
-	if err = h.cmd.host.checkMounts(dir); err != nil {
-		return err
-	}
-	return h.cmd.host.remove(dir, true)
+	return h.cmd.retireRelease(version, pins[version])
 }

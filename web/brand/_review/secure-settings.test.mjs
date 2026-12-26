@@ -38,8 +38,10 @@ test('secure settings', () => runConsoleWalk('secure settings', async ({ page, d
     const answers = {
       adapters: async () => { const real = await call('adapters'); return { adapters: [...real.adapters.filter((a) => a.type === 'hostagent'), { type: 'cloud', display_name: 'Cloud certificates', capabilities: {}, config_schema: [],
         binding_kinds: [{ kind: 'certificate', description: 'Cloud certificate', params: ['arn', 'slot'], endpoint_optional: true, one_of: [{ param: 'slot', label: 'Import a new certificate', field: 'Name for it', hint: 'Lower-case letters, digits and hyphens.' }, { param: 'arn', label: 'Replace an imported certificate', field: 'ARN' }] }] }] }; },
-      connectionProfiles: () => ({ connectionProfiles: [connection('cloud', 'cloud', 'Cloud account'), connection('linux', 'hostagent', 'app.example.test')] }),
+      connectionProfiles: () => ({ connectionProfiles: [connection('cloud', 'cloud', 'Cloud account'), connection(host.connection_profile_id, 'hostagent', 'app.example.test')] }),
       host: () => structuredClone(host), inspectHost: () => ({ jobId: 'job' }), job: () => ({ id: 'job', state: 'succeeded' }),
+      system: () => ({ id: 'windows', name: host.hostname, type: 'Windows computer', via: 'agent', environment: 'lab', hostId: host.id,
+        places: [], consumers: [], incidents: [], certificates: 0, agent: { state: 'active', version: host.agent_version }, status: { level: 'grey', code: 'not_seen' } }),
       hosts: () => ({ hosts: [structuredClone(host)] }), hostCertificateReview: () => host, consumers: () => ({ consumers: [] }),
       connectionInventory: () => ({ inventory: { objects: [], bindings: {}, places: [] }, known: {} }),
       createLinuxPFXPassword: async () => { await window.saving; return { password_secret_id: 'sec_stored' }; },
@@ -153,8 +155,10 @@ test('secure settings', () => runConsoleWalk('secure settings', async ({ page, d
   // ---- a Windows computer where deliveries were stopped: the page says how, and goes on when the agent reports it ----
   await page.eval(`(() => {
     delete host.linux;
+    window.keyChoice = { possible: true, reason: '' };
+    window.sent = [];
     const fingerprint = 'ab'.repeat(32);
-    Object.assign(host, { windows_role_report: 'blocked' });
+    Object.assign(host, { connection_profile_id: 'windows', windows_role_report: 'blocked' });
     host.observations.inventory.result = { certificates: [{ fingerprint, not_after: new Date(Date.now() + 6e9).toISOString(), details: { dns_names: ['app.example.test'] } }],
       discovery: { coverage: { iis: 'read' }, uses: [{ provider: 'iis', place: 'Shop *:8443:', fingerprint }] } };
   })()`);
@@ -169,4 +173,54 @@ test('secure settings', () => runConsoleWalk('secure settings', async ({ page, d
   await page.eval(`host.windows_role_report = 'local:iis'`);
   await page.wait(`!document.querySelector('[data-detail=secure-blocked]') && /Shop/.test(document.querySelector('[data-place]')?.closest('ul').innerText)`, 'the place, without a click');
   phase('stopped');
+
+  // The key choice knows the Windows service before its address is complete.
+  await page.eval(`(() => { const place = document.querySelector('[data-place]'); if (!place.checked) place.click(); })()`);
+  await seen(`document.querySelector('[name="secure-certificate"][value=""]')`, 'a new IIS certificate');
+  await page.eval(`document.querySelector('[name="secure-certificate"][value=""]').click()`);
+  if (!await page.exists('[data-name]:checked')) {
+    await page.fill('#secure-name', 'app.example.test');
+    await page.clickText('Add name', 'main');
+  }
+  await seen(`/Needs no DNS validation/.test(document.querySelector('#secure-certificate').textContent)`, 'the Windows name');
+  await seen(`document.querySelector('[name="secure-key"][value="computer"]:enabled')`, 'the Windows agent can make a key');
+  assert.deepEqual((await sent('checkSystemSetup')).at(-1).placeKinds, ['iis']);
+  await page.click('[data-detail=secure-key] > summary');
+  await key('computer');
+  const keyPictures = async (name, selector = '[data-detail=secure-key]') => {
+    for (const width of [1920, 1280, 390]) for (const scheme of ['light', 'dark']) {
+      await page.size(width, 900);
+      await page.scheme(scheme);
+      await page.eval(`document.querySelector('${selector}').scrollIntoView({ block: 'center' })`);
+      assert.ok(await page.eval('document.documentElement.scrollWidth <= innerWidth'), `${name} fits at ${width}`);
+      if (capture) await page.shot(`windows-key-${name}-${scheme}-${width}`, { viewport: true });
+    }
+  };
+  await keyPictures('computer');
+  // The check at Review can be the first report of a downgrade. Never silently
+  // change custody. Open the choice and focus its usable answer.
+  await page.click('[data-detail=secure-key] > summary');
+  await page.eval(`window.keyChoice = { possible: false, reason: 'Update the Windows agent on app.example.test to a release with Windows scripts 1.1.53 or later. Wait for it to check in.' }; window.sent = []`);
+  await page.clickText('Review', 'main');
+  await seen(`document.activeElement?.value === 'vernimp' && document.querySelector('[data-detail=secure-key]').open`, 'a way out after the downgrade');
+  assert.equal(await page.eval(`document.activeElement.getAttribute('aria-describedby')`), 'secure-key-more');
+  assert.equal(await page.eval(`!!document.querySelector('[name="secure-key"][value="computer"]:disabled:checked')`), true);
+  assert.match(await page.text('#secure-key-more'), /Update the Windows agent.*1\.1\.53/);
+  assert.equal((await sent('checkSystemSetup')).at(-1).plan.keyOn, 'computer');
+  assert.deepEqual(await sent('createSystemSetup'), []);
+  await keyPictures('refused');
+  await page.eval(`window.keyChoice.hidden = true;
+    document.querySelector('[data-name]').click(); document.querySelector('[data-name]').click()`);
+  await seen(`document.querySelector('[data-hidden-keys]')`, 'the reason for hiding otherwise matching certificates');
+  assert.match(await page.text('[data-hidden-keys]'), /matching certificates are hidden.*Update the Windows agent/);
+  await keyPictures('hidden', '[data-hidden-keys]');
+  await page.eval(`host.waitingKeys = [{ id: 'crt', name: 'Shop certificate', since: new Date(Date.now() - 3.6e6).toISOString() }];
+    host.mode = 'deliver'; host.environment = 'lab'; host.last_seen = new Date().toISOString();
+    location.hash = '#systems/windows'`);
+  await seen(`document.querySelector('[data-waiting-key] time')`, 'the reported request on this computer');
+  assert.doesNotMatch(await page.text('main'), /manages no certificate/);
+  assert.match(await page.text('[data-waiting-key]'), /Private key waiting for Shop certificate since .*not confirmed installation/);
+  assert.equal(await page.eval(`document.querySelector('[data-waiting-key] a').getAttribute('href')`), '#certificates/crt');
+  await keyPictures('waiting', '[data-waiting-key]');
+  phase('windows key');
 }));

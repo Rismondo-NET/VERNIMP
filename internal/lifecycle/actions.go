@@ -1241,11 +1241,19 @@ func (s *Service) retry(ctx context.Context, actor string, j engine.Job, options
 		if errors.Is(err, errKeyReplaced) && actor == "system" {
 			return errRenewalChanged
 		}
-		if !errors.Is(err, acme.ErrOrderClosed) && !errors.Is(err, adcs.ErrRequestMoved) {
+		// Once the device sees the refusal its failed job is cancelled.
+		// The same next step applies on either side of that transition.
+		if approval.IsDeviceOrder(j) && (errors.Is(err, adcs.ErrOrderClosed) || j.State == engine.JobCancelled && errors.Is(err, engine.ErrNotRetryable)) {
+			return conflictf("this AD CS order is closed. The device must send a new request")
+		}
+		if !errors.Is(err, acme.ErrOrderClosed) && !errors.Is(err, adcs.ErrRequestMoved) && !errors.Is(err, adcs.ErrOrderClosed) && !errors.Is(err, adcs.ErrNameNotAllowed) {
 			return err
 		}
 		if actor == "system" && scope.Action == approval.ActionRenew {
 			return errRenewalChanged
+		}
+		if errors.Is(err, adcs.ErrOrderClosed) || errors.Is(err, adcs.ErrNameNotAllowed) {
+			return conflictf("%v", err)
 		}
 		return conflictf("%s. Review the current certificate before ordering again.", err)
 	}
@@ -1458,6 +1466,7 @@ func (s *Service) Schedule(ctx context.Context) error {
 		errs = append(errs, (deploy.Retirement{D: s.Deployer}).Schedule(ctx))
 	}
 	errs = append(errs, s.scheduledNetworkCheck(ctx), s.checkRevokedInUse(ctx), s.checkLeakedKeys(ctx), s.checkStoredCredentials(ctx))
+	errs = append(errs, s.scheduleADCSLists(ctx))
 	if s.Enrollment != nil {
 		errs = append(errs, s.Enrollment.Sweep(ctx))
 	}
@@ -1516,7 +1525,7 @@ func (s *Service) Schedule(ctx context.Context) error {
 				forcePending = true
 			}
 		}
-		v, err := store.LatestVersion(ctx, s.DB.SQL(), c.ID)
+		v, err := store.CurrentVersion(ctx, s.DB.SQL(), c.ID)
 		if errors.Is(err, store.ErrNotFound) {
 			continue // first issuance is requested by an administrator
 		}

@@ -41,6 +41,11 @@ func (s *Server) Sweep(ctx context.Context) error {
 			string(wire.BadRequest), causeAbandoned, store.Ms(now), store.Ms(now.Add(-pendingLife))); err != nil {
 			return err
 		}
+		// Earlier versions queued reports for manual approvals made after
+		// connecting to Intune. Release those results without sending a report.
+		if _, err := tx.ExecContext(ctx, "UPDATE scep_requests SET report_state='',material=NULL WHERE report_state='pending' AND decided_by<>''"); err != nil {
+			return err
+		}
 		// A denied request can be approved as long as a waiting one lives.
 		if _, err := tx.ExecContext(ctx, "UPDATE scep_requests SET material=NULL WHERE state='denied' AND material IS NOT NULL AND created_ms<=?", store.Ms(now.Add(-pendingLife))); err != nil {
 			return err

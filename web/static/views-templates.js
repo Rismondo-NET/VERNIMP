@@ -11,15 +11,6 @@
     ['ST', 'state', 'State or province'],
     ['L', 'locality', 'Locality'],
   ];
-  const keyOptions = [
-    { value: 'ecdsa-p256', label: 'ECDSA P-256' },
-    { value: 'rsa-3072', label: 'RSA 3072' },
-  ];
-  const acmeKeys = [...keyOptions,
-    { value: 'ecdsa-p384', label: 'ECDSA P-384' },
-    { value: 'rsa-4096', label: 'RSA 4096' },
-  ];
-  const rsa2048 = { value: 'rsa-2048', label: 'RSA 2048' };
   const options = (entries) => entries.map(([value, label]) => ({ value, label }));
   const sanOptions = options([['dns', 'DNS'], ['ip', 'IP address']]);
   const ekuOptions = options([
@@ -30,8 +21,8 @@
     ['rdp', 'Remote Desktop authentication'],
   ]);
   const keyUsages = options([['digital_signature', 'Digital signature'], ['key_encipherment', 'Key encipherment']]);
-  const defaultTemplate = { id: 'default', name: 'CA defaults', keyPolicies: keyOptions.map((o) => o.value), sanTypes: ['dns'], allowWildcard: true };
-  const listTemplates = (id) => api.isSample() ? Promise.resolve([defaultTemplate])
+  const defaultTemplate = () => ({ id: 'default', name: 'CA defaults', keyPolicies: V.ui.keyChoices().map((o) => o.value), sanTypes: ['dns'], allowWildcard: true });
+  const listTemplates = (id) => api.isSample() ? Promise.resolve([defaultTemplate()])
     : api.call('certificateTemplates', { params: { id } }).then(({ templates }) => templates);
   const adcsSource = 'adcs-agent';
   const supportsTemplates = (ca) => ['vernimp', 'acme', adcsSource].includes(ca.source);
@@ -261,8 +252,13 @@
   function openTemplateEditor(ca, existing) {
     const t = existing || {};
     const isACME = ca.source === 'acme';
-    const allowedKeys = isACME ? acmeKeys : keyOptions;
+    const allowedKeys = V.ui.keyChoices(isACME && t.keyPolicies?.includes('rsa-2048'));
     const isADCS = ca.source === adcsSource;
+    const keyHint = 'Choose a Windows template to see the suggested key types.';
+    function showTemplateKeys(keys) {
+      $('#certificate-template-form-keyPolicies-hint', editor).textContent = keys
+        ? V.ui.templateKeyHint({ keyPolicies: keys }) : keyHint;
+    }
     const validity = ca.policy?.leafValidityDays;
     const allowedEKUs = ca.policy ? ekuOptions.filter(({ value }) => {
       if (value === 'kdc_auth' || value === 'smartcard_logon') return ca.policy.allowKerberosLogon;
@@ -275,8 +271,10 @@
       ...(isACME ? [{ name: 'acmeProfile', label: 'ACME profile', type: 'text', required: true, value: t.acmeProfile,
         hint: 'Use the exact profile name advertised by the CA directory.' }] : []),
       ...(isADCS ? [{ name: 'adcsTemplate', label: 'AD CS template', type: 'custom', required: true, enhance: V.adcs.chooser({
-        agents: () => ca.adcs?.agents || [], ca: ca.adcs?.caConfig, value: { template: t.adcsTemplate } }) }] : []),
-      group('keyPolicies', 'Allowed keys', allowedKeys, t.keyPolicies || allowedKeys.map((o) => o.value)),
+        agents: () => ca.adcs?.agents || [], ca: ca.adcs?.caConfig, value: { template: t.adcsTemplate },
+        onChoose: (_, template) => showTemplateKeys(template?.keyPolicies) }) }] : []),
+      { ...group('keyPolicies', 'Allowed keys', allowedKeys, t.keyPolicies || allowedKeys.map((o) => o.value)),
+        hint: isADCS ? keyHint : '' },
       ...(!isACME ? [
         group('extendedKeyUsages', 'Extended key usages', allowedEKUs, t.extendedKeyUsages || [allowedEKUs[0].value], !isADCS),
         group('keyUsages', 'Key usages', allowedKeyUsages, t.keyUsages || ['digital_signature'], !isADCS),
@@ -305,7 +303,10 @@
       submit: existing ? 'Save template' : 'Create template', onCancel: () => openTemplateList(ca),
       onSubmit(v, { keyFor }) {
         const subjectFields = Object.fromEntries(fields.filter(([f]) => v[f] && v[f] !== 'forbidden').map(([f]) => [f, v[f]]));
-        const body = { name: v.name, disabled: v.disabled, allowWildcard: v.allowWildcard, keyPolicies: v.keyPolicies, allowedNamePatterns: v.allowedNamePatterns,
+        // Changing the display order must not change the first key in a saved template.
+        const order = t.keyPolicies || ['ecdsa-p256'];
+        const keyPolicies = [...order.filter((k) => v.keyPolicies.includes(k)), ...v.keyPolicies.filter((k) => !order.includes(k))];
+        const body = { name: v.name, disabled: v.disabled, allowWildcard: v.allowWildcard, keyPolicies, allowedNamePatterns: v.allowedNamePatterns,
           sanTypes: v.sanTypes || ['dns'], subjectFields, extendedKeyUsages: v.extendedKeyUsages || [],
           keyUsages: v.keyUsages || [], validityDays: v.validityDays || 0,
           ...(existing && { expectedVersionId: t.versionId }), ...(isACME && { acmeProfile: v.acmeProfile }), ...(isADCS && { adcsTemplate: v.adcsTemplate.template }) };
@@ -318,6 +319,9 @@
       },
     });
     groupPolicyFields(editor);
+    if (isADCS) editor.addEventListener('input', (e) => {
+      if (e.target.matches('[data-adcs-part="template"]')) showTemplateKeys();
+    });
     $('#certificate-template-form-name', root).focus();
   }
 
@@ -348,7 +352,7 @@
     const initialCA = choices.length === 1 ? choices[0].id : '';
     const caId = (v) => v.caProfileId ?? initialCA;
     const selectable = (v) => choices.some((ca) => ca.id === caId(v) && ['acme', 'vernimp'].includes(ca.source));
-    const templatesFor = (v) => cached.get(caId(v)) || [defaultTemplate];
+    const templatesFor = (v) => cached.get(caId(v)) || [defaultTemplate()];
     const selected = (v) => templatesFor(v).find((t) => t.id === v.templateId && !t.disabled) || templatesFor(v)[0];
     const allows = (v, type) => selected(v).sanTypes.includes(type);
     return {
@@ -375,13 +379,14 @@
         ];
       },
       // current is the key a certificate has. RSA 2048 is only kept, never offered.
-      key(v, current) {
-        const acme = choices.some((ca) => ca.id === caId(v) && ca.source === 'acme');
-        const keys = acme && current === rsa2048.value ? [...acmeKeys, rsa2048] : acme ? acmeKeys : keyOptions;
-        const options = keys.filter((option) => selected(v).keyPolicies.includes(option.value));
-        return { name: 'keyPolicy', label: 'Key', type: 'select', required: true, noPlaceholder: true,
-          options, value: options[0]?.value || '',
-          hint: acme ? 'Check support on the CA and every receiving service. Some services require the same key type and size on renewal.' : '' };
+      key(v, current, places) {
+        const ca = choices.find((ca) => ca.id === caId(v));
+        const acme = ca?.source === 'acme';
+        const refusals = { ...places };
+        if (current) delete refusals[current]; // Keeping the existing type never blocks a change.
+        return V.ui.keyField({ allowed: selected(v).keyPolicies, keep2048: acme && current === 'rsa-2048',
+          preferred: current || 'ecdsa-p256', draft: current ? undefined : v.keyPolicy, refusals, keyHint: ca?.keyHint,
+          hint: 'Check support on the CA and every receiving service. Some services require the same key type and size on renewal.' });
       },
       bind(form, afterRedraw) {
         const cn = () => $('[name="commonName"]', host);

@@ -742,11 +742,14 @@ func TestInstallResumesBeforeAndAfterEveryRecordedMutation(t *testing.T) {
 			t.Run(fmt.Sprintf("%02d %s after=%t", idx+1, action, after), func(t *testing.T) {
 				h := fresh(t)
 				h.fail, h.after = idx+1, after
+				// At an optional history write, simulate a crash. An
+				// isolated write failure lets installation proceed.
+				h.dies = action == "write "+historyPath
 				_, err := runHost(h, "\n\n\n", "install", "--release", d)
 				if !errors.Is(err, errInterrupt) {
 					t.Fatalf("expected interruption at %s: %v", action, err)
 				}
-				h.fail = 0
+				h.fail, h.dies = 0, false
 				installHost(t, h, d)
 				if h.initCount != 1 || !h.states[units[0]].wanted() || !h.states[units[2]].wanted() || h.files[defaultData].owner != serviceOwner {
 					t.Fatal("did not reconcile", h.writes)

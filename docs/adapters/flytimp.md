@@ -10,7 +10,7 @@ Use this target for a FLYTIMP console that serves HTTPS itself. VERNIMP renews t
 
 ## Create the credential in FLYTIMP
 
-1. Open **Automation → API access & reviews → Create credential**.
+1. Open *Automation → API access & reviews → Create credential*.
 2. Select exactly two actions: **Read the console certificate** (`platform-certificate:read`) and **Replace the console certificate** (`platform-certificate:write`).
 3. Choose the expiry, at most 366 days ahead. The default request limit is sufficient.
 4. Copy the token. FLYTIMP shows it once. It begins with `pfa_`.
@@ -19,16 +19,16 @@ FLYTIMP cannot add an action to an existing credential. If one is missing, creat
 
 ## Add the target
 
-1. In **Systems → More → Add a connection…**, choose **FLYTIMP console**. Enter the address and port of the FLYTIMP listener itself, not of a proxy.
+1. [Open the connection form](../consumers/README.md#first-connection). Under **Kind of system**, choose **FLYTIMP console**. Enter the address and port of the FLYTIMP listener itself. Do not enter the address of a proxy.
 2. VERNIMP reads the certificate by itself. A new FLYTIMP uses a self-signed certificate, so it is not trusted yet. Compare the fingerprint under **How do I compare it?** with the certificate on the FLYTIMP server over a connection you already trust. Confirm the public key only if they match. This first check sends no token.
-3. Enter the token, save and test the connection. VERNIMP records the instance ID of FLYTIMP as the device identity. A different ID at this address stops every write. A FLYTIMP restored from a backup keeps its ID.
-4. After saving, VERNIMP leads to **Add a certificate** with the console's HTTPS certificate selected. Choose the certificate, then **Review**. The review names the certificate FLYTIMP uses now, because it cannot be brought back.
+3. Enter the token. Save the connection. When VERNIMP checks the connection, it records the instance ID of FLYTIMP as the device identity. A different ID at this address stops every write. A FLYTIMP restored from a backup keeps its ID.
+4. Check the selected HTTPS listener and certificate. Choose **Review**. Check which certificate will be replaced before [confirming delivery](../consumers/README.md#add-a-certificate-in-one-go).
 
 ## First delivery
 
-**Preview** reads FLYTIMP and changes nothing. It stops with a reason if the credential lacks one of the two actions, FLYTIMP is too old, the console host name is missing or not covered, or another system answers at the address.
+The preview reads FLYTIMP and changes nothing. It stops with a reason if the credential lacks one of the two actions, FLYTIMP is too old, the console host name is missing or not covered, or another system answers at the address.
 
-VERNIMP does not hold the private key of a certificate it did not issue. The review of the first delivery therefore names the present certificate, and confirming it agrees to replace exactly that one. Keep a backup of that certificate and key on the FLYTIMP server if you need them.
+VERNIMP cannot restore a certificate if it lacks its private key. The review of the first delivery therefore names the present certificate, and confirming it agrees to replace exactly that one. Keep a backup of that certificate and key on the FLYTIMP server if you need them.
 
 FLYTIMP installs the certificate in its running listener. It does not restart. Sessions, open connections and running jobs continue. The pinned key of the connection follows every certificate VERNIMP installs. **Verified** comes only from VERNIMP's own TLS check of the listener.
 
@@ -47,9 +47,9 @@ FLYTIMP installs the certificate in its running listener. It does not restart. S
 
 ## Replace the token before it expires
 
-Preview says when the token expires before the new certificate does. **Read certificate and token expiry…** on the connection shows the date at any time. VERNIMP sends no warning before that date.
+Preview says when the token expires before the new certificate does. On the system, choose **How VERNIMP reaches it → More → Read when certificate and token end…** to check the date. VERNIMP sends no warning before that date.
 
-Create a new credential in FLYTIMP with the same two actions, use **Replace credential…** on the connection, test it, then revoke the old credential in FLYTIMP.
+Create a new credential in FLYTIMP with the same two actions, use **Replace credential…** in the same menu, test it, then revoke the old credential in FLYTIMP.
 
 ## API and evidence
 

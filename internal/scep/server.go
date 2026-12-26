@@ -90,6 +90,7 @@ type Options struct {
 // Server answers the devices of one installation or tenant that enroll through
 // SCEP and EST profiles.
 type Server struct {
+	Attempts Attempts // early failures for this tenant's known profiles only
 	ca       *issuingca.Authority
 	opts     Options
 	sources  *ratelimit.Limiter

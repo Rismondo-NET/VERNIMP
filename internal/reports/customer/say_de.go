@@ -142,7 +142,7 @@ func (g german) headline(x headline) []string {
 		}
 	}
 	all := up(g.num(len(k))) + " Dienste"
-	if len(k) == 2 {
+	if len(k) == 2 && (k[0][0].unnamed == "" || k[1][0].unnamed == "") {
 		all = k[0][0].first() + " und " + k[1][0].who()
 	}
 	state := fmt.Sprintf("%s zeigten %s ein abgelaufenes Zertifikat.", all, in)
@@ -176,8 +176,16 @@ func (g german) now(o outage) string {
 	}
 }
 
+func (german) expiredCertificate(l Lapse) string {
+	return pick(l.cert.unnamedFormer(), "Ein früheres Zertifikat", "Das Zertifikat für "+l.Name)
+}
+
+func (german) validSince(l Lapse, since string) string {
+	return " Ein gültiges sehen wir" + pick(l.cert.unnamedFormer(), "", " dort") + " seit " + since + "."
+}
+
 func (g german) lapse(l Lapse) string {
-	s := "Das Zertifikat für " + l.Name + " ist am " + g.day(l.At)
+	s := g.expiredCertificate(l) + " ist am " + g.day(l.At)
 	switch {
 	case l.Left != nil:
 		return s + " abgelaufen und gehört seit " + g.day(*l.Left) + " nicht mehr zu diesem Bericht."
@@ -187,9 +195,9 @@ func (g german) lapse(l Lapse) string {
 			if !strings.Contains(from, " ") {
 				from += " Uhr"
 			}
-			return s + " um " + from + " abgelaufen. Ein gültiges sehen wir dort seit " + to + "."
+			return s + " um " + from + " abgelaufen." + g.validSince(l, to)
 		}
-		return s + " abgelaufen. Ein gültiges sehen wir dort seit " + g.day(*l.Since) + "."
+		return s + " abgelaufen." + g.validSince(l, g.day(*l.Since))
 	case l.End == nil && l.Issued != nil:
 		return s + " abgelaufen. Das neue wurde am " + g.day(*l.Issued) + " ausgestellt, wann es eingesetzt wurde, ist nicht aufgezeichnet."
 	case l.End == nil:
@@ -217,14 +225,14 @@ func (g german) lapses(list []Lapse) string {
 func (g german) unknown(list []Lapse, p Period) string {
 	n := certificates(list)
 	if l := list[0]; len(list) == 1 {
-		s := "Das Zertifikat für " + l.Name + " ist am " + g.day(l.At) + " abgelaufen. "
+		s := g.expiredCertificate(l) + " ist am " + g.day(l.At) + " abgelaufen. "
 		if l.Issued != nil {
 			s += "Das neue wurde am " + g.day(*l.Issued) + " ausgestellt. "
 		}
 		s += "Wann es ersetzt wurde, wissen wir nicht."
-		return s + pick(l.Since == nil, "", " Ein gültiges sehen wir dort seit "+g.day(*cmp.Or(l.Since, &l.At))+".")
+		return s + pick(l.Since == nil, "", g.validSince(l, g.day(*cmp.Or(l.Since, &l.At))))
 	}
-	return pick(n == 1, "Das Zertifikat für "+list[0].Name+" ist ", up(g.num(n))+" Zertifikate sind ") + g.in(p) + pick(n == 1, " mehrmals", "") +
+	return pick(n == 1, g.expiredCertificate(list[0])+" ist ", up(g.num(n))+" Zertifikate sind ") + g.in(p) + pick(n == 1, " mehrmals", "") +
 		" abgelaufen, nachdem ein neues ausgestellt war. Wann die neuen eingesetzt wurden, wissen wir nicht."
 }
 func (german) unseen(n int) string {
@@ -237,9 +245,9 @@ func (g german) mark(m Mark) string {
 		on = "am " + g.day(m.At) + " "
 	}
 	if m.Kind == "leaked" {
-		return "Der private Schlüssel des Zertifikats für " + m.Name + " wurde " + on + "als bekannt geworden gemeldet." + pick(m.Moved, "", " Kein Zertifikat mit diesem Schlüssel ist mehr gültig.")
+		return pick(m.Name == "", "Ein privater Schlüssel", "Der private Schlüssel des Zertifikats für "+m.Name) + " wurde " + on + "als bekannt geworden gemeldet." + pick(m.Moved, "", " Kein Zertifikat mit diesem Schlüssel ist mehr gültig.")
 	}
-	return "Bei " + m.Name + " war " + on + "noch ein widerrufenes Zertifikat in Verwendung." + pick(m.Moved, "", " Das ist vorbei.")
+	return pick(m.Name == "", "Es", "Bei "+m.Name) + " war " + on + "noch ein widerrufenes Zertifikat in Verwendung." + pick(m.Moved, "", " Das ist vorbei.")
 }
 
 func (german) checked(seen, of int) string {
@@ -267,7 +275,7 @@ func (g german) calm(x headline, in string) []string {
 		return []string{g.lapse(x.lapsed[0]), g.unseen(1)}
 	} else if n == 1 {
 		times := pick(len(x.lapsed) == 2, "zweimal", fmt.Sprintf("%d-mal", len(x.lapsed)))
-		return []string{fmt.Sprintf("Das Zertifikat für %s ist %s abgelaufen, zuletzt am %s.", x.lapsed[0].Name, times, g.day(x.lapsed[len(x.lapsed)-1].At)), g.unseen(1)}
+		return []string{fmt.Sprintf("%s ist %s abgelaufen, zuletzt am %s.", g.expiredCertificate(x.lapsed[0]), times, g.day(x.lapsed[len(x.lapsed)-1].At)), g.unseen(1)}
 	} else if n > 1 {
 		return []string{up(g.num(n)) + " Zertifikate sind abgelaufen" + g.late(x.lapsed), g.unseen(n)}
 	}
@@ -325,7 +333,8 @@ func (g german) care(n int, customer string, own bool) string {
 }
 
 func (g german) happened(d *Interruption, i, n int) string {
-	at := pick(i == 0, "Betroffen war ", "Betroffen war auch ") + d.Name
+	at := pick(i == 0, "Betroffen war ", "Betroffen war auch ") + cmp.Or(d.unnamed, d.Name)
+	where := pick(d.unnamed != "", "einem Dienst", d.Name)
 	var s string
 	switch {
 	case d.End != nil && d.Found:
@@ -338,13 +347,13 @@ func (g german) happened(d *Interruption, i, n int) string {
 	case d.Found && d.open():
 		s = fmt.Sprintf("Bei %s sehen wir seit %s ein abgelaufenes Zertifikat.", d.Name, g.moment(d.Start))
 	case d.Found:
-		s = fmt.Sprintf("Bei %s haben wir am %s zuerst ein abgelaufenes Zertifikat gesehen.", d.Name, g.moment(d.Start))
+		s = fmt.Sprintf("Bei %s haben wir am %s zuerst ein abgelaufenes Zertifikat gesehen.", where, g.moment(d.Start))
 	case d.open() && n == 1:
 		s = fmt.Sprintf("Betroffen ist %s. Das Zertifikat ist am %s abgelaufen.", d.Name, g.moment(d.Start))
 	case d.open():
 		s = fmt.Sprintf("Bei %s ist das Zertifikat am %s abgelaufen und wird noch gezeigt.", d.Name, g.moment(d.Start))
 	default:
-		s = fmt.Sprintf("Bei %s ist das Zertifikat am %s abgelaufen.", d.Name, g.moment(d.Start))
+		s = fmt.Sprintf("Bei %s ist das Zertifikat am %s abgelaufen.", where, g.moment(d.Start))
 	}
 	if d.Left {
 		s += " Der Dienst gehört seit " + g.moment(*d.Until) + " nicht mehr zu diesem Bericht."

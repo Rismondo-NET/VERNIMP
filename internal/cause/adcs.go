@@ -18,6 +18,8 @@ const (
 	ADCSCAError            = "adcs_ca_error"
 	ADCSIssuedOutOfBand    = "adcs_issued_out_of_band"
 	ADCSRevoked            = "adcs_request_revoked"
+	ADCSListInUse          = "adcs_crl_in_use"
+	ADCSListUnknown        = "adcs_crl_unknown"
 	ADCSCandidateDenied    = "adcs_candidate_denied"
 	ADCSAgentOffline       = "adcs_agent_offline"
 	ADCSAgentEnvironment   = "adcs_agent_environment"
@@ -33,6 +35,8 @@ const (
 
 func init() {
 	registerFixedSentences(map[string]string{
+		ADCSListUnknown:           "VERNIMP could not read a Windows CA revocation list.",
+		ADCSListInUse:             "A certificate still in use appears on this Windows CA’s revocation list.",
 		ADCSNamePolicy:            "The AD CS profile does not allow a requested DNS name.",
 		ADCSAgent:                 "Waiting for the assigned Windows enrollment agent.",
 		ADCSPending:               "Waiting for approval at the AD CS CA.",

@@ -260,7 +260,11 @@ func (d *Double) request(ctx context.Context, path string, body any, peer *tls.C
 		r.Header.Set(header, d.TrustRoots)
 	}
 	if path == prefix+"poll" && d.LocalKeys {
-		r.Header.Set(workerchan.LocalKeysHeader, "1")
+		value := workerchan.WindowsLocalKeys
+		if d.Linux != nil {
+			value = "1"
+		}
+		r.Header.Set(workerchan.LocalKeysHeader, value)
 	}
 	if path == prefix+"poll" && d.PayloadVersion != "" {
 		r.Header.Set("Vernimp-Worker-Payload", d.PayloadVersion)

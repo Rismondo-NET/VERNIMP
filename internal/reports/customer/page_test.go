@@ -234,9 +234,17 @@ func TestPDFTextOrder(t *testing.T) {
 	if !bytes.Contains(file, []byte("/StructTreeRoot")) || !bytes.Contains(file, []byte("/ToUnicode")) {
 		t.Error("the text of the file cannot be read by a screen reader or a search")
 	}
-	// The labels leave the writer in the order of the page.
+	streams := taggedPages(t, file)
+	h1, h2 := bytes.Index(streams, []byte("/H1")), bytes.Index(streams, []byte("/H2"))
+	if h1 < 0 || h2 < h1 {
+		t.Errorf("headings at %d and %d", h1, h2)
+	}
+}
+
+func taggedPages(t *testing.T, file []byte) []byte {
+	t.Helper()
 	var streams bytes.Buffer
-	for _, m := range regexp.MustCompile(`(?s)stream\r?\n(.*?)\r?\nendstream`).FindAllSubmatch(file, -1) {
+	for _, m := range regexp.MustCompile(`(?s)stream\r?\n(.*?)endstream`).FindAllSubmatch(file, -1) {
 		z, err := zlib.NewReader(bytes.NewReader(m[1]))
 		if err != nil {
 			continue
@@ -245,10 +253,10 @@ func TestPDFTextOrder(t *testing.T) {
 			streams.Write(raw)
 		}
 	}
-	h1, h2 := bytes.Index(streams.Bytes(), []byte("/H1")), bytes.Index(streams.Bytes(), []byte("/H2"))
-	if h1 < 0 || h2 < h1 {
-		t.Errorf("headings at %d and %d", h1, h2)
+	if !bytes.Contains(streams.Bytes(), []byte("/H1")) {
+		t.Fatal("no tagged PDF heading")
 	}
+	return streams.Bytes()
 }
 
 // Every sentence of page 1, in both languages. The texts are the product.

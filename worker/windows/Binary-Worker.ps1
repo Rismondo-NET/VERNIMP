@@ -256,7 +256,9 @@ try {
                     }
                     $journal = Open-WorkerJournal $directory
                     $operationLock = Open-WorkerOperationLock $directory
-                    try { Repair-WorkerJournal $journal } finally { $operationLock.Dispose(); $operationLock = $null }
+                    try {
+                        Repair-WorkerJournal $journal
+                    } finally { $operationLock.Dispose(); $operationLock = $null }
                     $reply = @{ expiry = Get-BinaryWorkerExpiry $context; hostname = $identity.hostname; server = $context.Origin.Authority; legacy_mode = Get-BinaryWorkerLegacyMode $directory $legacyMarker; held = Get-BinaryWorkerHolds $directory }
                     Set-BinaryWorkerLdapsInit $reply $journal
                 }
@@ -432,6 +434,7 @@ try {
                             $reply.held = Get-BinaryWorkerHolds $directory
                             Set-BinaryWorkerLdapsInit $reply $journal
                             if ($answer.Status -in @(200,204)) {
+                                if ($answer.Status -eq 204) { Invoke-WorkerKeyMaintenance $context $journal }
                                 # Replace on every authenticated poll, including an idle response.
                                 $context.ConsoleRoles = [string]$answer['ConsoleRoles']
                                 $context.ReadOnly = $answer.Mode -cne 'deliver'

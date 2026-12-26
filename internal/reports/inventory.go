@@ -114,7 +114,7 @@ func inventoryEntries(ctx context.Context, q store.Querier, now time.Time, renew
 		COALESCE(v.fingerprint IN (`+revokedLeaves+`), 0),
 		EXISTS(SELECT 1 FROM alerts a WHERE a.object_type='certificate' AND a.object_id=c.id AND a.state='open')
 	FROM certificates c JOIN ca_profiles ca ON ca.id=c.ca_profile_id
-	LEFT JOIN versions v ON v.id=(SELECT id FROM versions WHERE certificate_id=c.id ORDER BY created_ms DESC,rowid DESC LIMIT 1)
+	LEFT JOIN versions v ON v.id=`+store.CurrentVersionID+`
 	JOIN ca_profiles issuer ON issuer.id=COALESCE(v.ca_profile_id,c.ca_profile_id)
 	LEFT JOIN csr_enrollments e ON e.certificate_id=c.id
 	LEFT JOIN (SELECT certificate_id,min(profile_id) AS profile_id FROM scep_requests WHERE certificate_id IS NOT NULL GROUP BY certificate_id) sc ON sc.certificate_id=c.id

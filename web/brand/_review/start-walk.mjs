@@ -571,7 +571,7 @@ export async function startWalk(c) {
   check('viewer: the system shows what is served, and offers no action that changes it', await page.exists('#system-places') && !buttons.some((a) => /^(deliver|redeploy|rollback|import|retry-delivery|switch-binding|remove-binding|remove-system|pause-consumer|replace-connection|edit-endpoints)$/.test(a)), buttons.join(' '));
   await page.shot('consumer-viewer-dark-1280');
   await hash(page, `certificates/${certificateId}`);
-  // Renewal options, and Renew now in it, are for people who manage the certificate. A viewer sees the schedule, and the server refuses the order.
+  // Edit automatic renewal, and Renew now in it, are for people who manage the certificate. A viewer sees the schedule, and the server refuses the order.
   const schedule = await page.eval(`[...document.querySelectorAll('#main dt')].find((dt) => dt.textContent === 'Renewal')?.nextElementSibling.textContent || ''`);
   check('viewer: the certificate shows its renewal start without the renewal options', /\d{1,2} \w{3} 20\d\d/.test(schedule) && !(await page.exists('#main [data-action=show-renewal], #main [data-action=force-renew]')), schedule);
   await hash(page, 'settings/users');

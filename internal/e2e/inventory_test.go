@@ -133,6 +133,11 @@ func TestEveryEndpointAnswers(t *testing.T) {
 		w.exercised[key] = replaced.exercised[key]
 	}
 
+	lists := exerciseADCSList(t)
+	for _, key := range []string{"GET /api/v1/ca-profiles/{id}/adcs/revocation-list", "PUT /api/v1/ca-profiles/{id}/adcs/revocation-list"} {
+		w.exercised[key] = lists.exercised[key]
+	}
+
 	// So does erasing the keys of versions that expired long ago.
 	const expiredRoute = "POST /api/v1/certificates/{id}/expired-keys/erase"
 	directory := exerciseADCSDirectory(t)
@@ -208,6 +213,7 @@ func TestEveryEndpointAnswers(t *testing.T) {
 		{exerciseDraftRemoval(t), []string{"DELETE /api/v1/discovery/sightings/{id}/claim/draft"}},
 		{exerciseLeakedKeyReport(t), []string{"POST /api/v1/certificates/{id}/versions/{versionId}/leaked-key", "DELETE /api/v1/certificates/{id}/leaked-key"}},
 		{exerciseMonitorRemoval(t), []string{"DELETE /api/v1/discovery/monitored-endpoints/{id}"}},
+		{exerciseDeviceHold(t), []string{"POST /api/v1/alerts/{id}/resume-enrollment"}},
 	} {
 		for _, key := range ended.keys {
 			w.exercised[key] = ended.world.exercised[key]

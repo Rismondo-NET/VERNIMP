@@ -19,7 +19,9 @@ const (
 	nameSuppliedInRequest = 0x00000001
 	pendAllRequests       = 0x00000002
 	requireKeyArchival    = 0x00000001
+	attestationPreferred  = 0x00001000
 	attestationRequired   = 0x00002000
+	attestationNoPolicy   = 0x00004000
 	templateIsCA          = 0x00000080
 	templateIsCrossCA     = 0x00000800
 )
@@ -76,7 +78,7 @@ type DirectoryTemplate struct {
 	// RenewalDays is the renewal period of the template, 0 if it has none.
 	RenewalDays int64 `json:"renewalDays"`
 	MinKeySize  int64 `json:"minKeySize"`
-	// KeyPolicies are the key types of this server that the template accepts.
+	// KeyPolicies are suggestions from the directory. The CA decides at submission.
 	KeyPolicies []pki.KeyPolicy `json:"keyPolicies"`
 	Enroll      string          `json:"enroll"`
 	Devices     DeviceTemplate  `json:"devices"`
@@ -102,27 +104,34 @@ func (n *notes) warn(text string, args ...any) {
 	n.warnings = append(n.warnings, fmt.Sprintf(text, args...))
 }
 
-// ReadDirectory interprets the report of the agent with this name.
-func ReadDirectory(agent string, raw workerchan.DirectoryResult, localFile bool, now time.Time) Directory {
-	out := Directory{Authorities: []DirectoryAuthority{}, Truncated: raw.Truncated}
+func directoryPool(raw workerchan.DirectoryResult) []*x509.Certificate {
 	pool := make([]*x509.Certificate, len(raw.Certificates))
 	for i, der := range raw.Certificates {
 		if crt, err := x509.ParseCertificate(der); err == nil && crt.IsCA {
 			pool[i] = crt
 		}
 	}
+	return pool
+}
+
+// ReadDirectory interprets the report of the agent with this name.
+func ReadDirectory(agent string, raw workerchan.DirectoryResult, localFile bool, now time.Time) Directory {
+	out := Directory{Authorities: []DirectoryAuthority{}, Truncated: raw.Truncated}
+	pool := directoryPool(raw)
 	templates := map[string]workerchan.DirectoryTemplate{}
 	for _, t := range raw.Templates {
 		templates[t.Name] = t
 	}
 	for _, ca := range raw.Authorities {
 		view := DirectoryAuthority{Config: ca.Config, Name: ca.Name, Roots: []DirectoryRoot{}, Templates: []DirectoryTemplate{}}
-		roots := rootsOf(ca.Certificates, pool, now)
-		for _, root := range roots {
+		var roots []*x509.Certificate
+		for _, chain := range directoryChains(ca.Certificates, pool, now) {
+			root := chain[len(chain)-1]
+			roots = append(roots, root)
 			view.Roots = append(view.Roots, DirectoryRoot{Subject: root.Subject.String(), Fingerprint: pki.Fingerprint(root), PublicKey: pki.SPKIFingerprint(root), NotAfter: root.NotAfter.UTC()})
 		}
 		if len(roots) == 0 {
-			view.Problem = "Active Directory does not contain the root certificate of this CA. Paste it below."
+			view.Problem = "The directory report has no complete, current chain to a self-signed root. Get the root certificate in PEM format from the CA administrator and compare its SHA-256 fingerprint before saving."
 		} else {
 			view.RootsPEM = string(pki.EncodeCertificatesPEM(roots...))
 		}
@@ -159,7 +168,7 @@ func ReadDirectory(agent string, raw workerchan.DirectoryResult, localFile bool,
 }
 
 func judgeTemplate(agent string, t workerchan.DirectoryTemplate) DirectoryTemplate {
-	out := DirectoryTemplate{Name: t.Name, DisplayName: t.DisplayName, KeyPolicies: []pki.KeyPolicy{},
+	out := DirectoryTemplate{Name: t.Name, DisplayName: t.DisplayName, KeyPolicies: templateKeys(t),
 		ValidityDays: t.ValiditySeconds / 86400, MinKeySize: t.MinKeySize, Enroll: t.Enroll, Devices: judgeForDevices(agent, t)}
 	if days := t.RenewalSeconds / 86400; days <= 3650 {
 		out.RenewalDays = days
@@ -169,21 +178,14 @@ func judgeTemplate(agent string, t workerchan.DirectoryTemplate) DirectoryTempla
 	if !slices.Contains(t.Usages, oidServerAuth) {
 		n.problem("It does not include Server Authentication.")
 	}
-	n.request(t)
-	for _, policy := range pki.StandardLeafKeyPolicies() {
-		if acceptsKey(t, policy) {
-			out.KeyPolicies = append(out.KeyPolicies, policy)
-		}
-	}
+	n.request(t, false)
 	switch {
 	case len(out.KeyPolicies) == 0 && t.KeyAlgorithm != "":
-		n.problem("It needs a %s key with at least %d bits. VERNIMP creates RSA 3072 and ECDSA P-256 keys.", t.KeyAlgorithm, t.MinKeySize)
+		n.warn("The directory lists %s with at least %d bits. Check the key type with the CA administrator.", t.KeyAlgorithm, t.MinKeySize)
 	case len(out.KeyPolicies) == 0:
-		n.problem("It needs a key with at least %d bits. VERNIMP creates RSA 3072 and ECDSA P-256 keys.", t.MinKeySize)
-	case !slices.Contains(out.KeyPolicies, pki.ECDSAP256):
-		n.warn("Certificates need the key type RSA 3072.")
-	case !slices.Contains(out.KeyPolicies, pki.RSA3072):
-		n.warn("Certificates need the key type ECDSA P-256.")
+		n.warn("The directory lists a minimum of %d bits. Check the key type with the CA administrator.", t.MinKeySize)
+	case len(out.KeyPolicies) < len(pki.LeafKeyPolicies()):
+		n.warn("The directory suggests %s for this template.", keyNames(out.KeyPolicies))
 	}
 	n.permission(agent, t)
 	if out.ClientAuth = slices.Contains(t.Usages, oidClientAuth); out.ClientAuth {
@@ -213,7 +215,7 @@ func judgeForDevices(agent string, t workerchan.DirectoryTemplate) DeviceTemplat
 	if slices.Sort(out.ExtendedKeyUsages); len(out.ExtendedKeyUsages) == 0 {
 		n.problem("It includes neither Client Authentication nor Server Authentication.")
 	}
-	n.request(t)
+	n.request(t, true)
 	algorithm := strings.ToUpper(t.KeyAlgorithm)
 	switch {
 	case (algorithm == "" || algorithm == "RSA") && t.MinKeySize <= 4096:
@@ -248,7 +250,7 @@ func (n *notes) names(t workerchan.DirectoryTemplate) {
 }
 
 // request checks what else the CA wants from a request.
-func (n *notes) request(t workerchan.DirectoryTemplate) {
+func (n *notes) request(t workerchan.DirectoryTemplate, devices bool) {
 	if slices.ContainsFunc(t.Usages, func(oid string) bool { return oid != oidServerAuth && oid != oidClientAuth }) {
 		n.problem("It allows more uses than Server Authentication and Client Authentication.")
 	}
@@ -259,7 +261,15 @@ func (n *notes) request(t workerchan.DirectoryTemplate) {
 		n.problem("It requires the CA to keep a copy of the private key.")
 	}
 	if t.PrivateKeyFlags&attestationRequired != 0 {
-		n.problem("It requires a key that is bound to a TPM.")
+		n.problem("It requires TPM key attestation, which VERNIMP cannot verify.")
+	} else if t.PrivateKeyFlags&(attestationPreferred|attestationNoPolicy) == attestationPreferred {
+		// With Preferred, AD CS can add a TPM policy that the agent
+		// cannot vouch for on a device's key (MS-WCCE 3.2.2.6.2.1.4.5.7).
+		if devices {
+			n.problem("Key attestation is set to Preferred. VERNIMP cannot verify device key attestation and withholds certificates that claim it.")
+		} else {
+			n.warn("Key attestation is set to Preferred. For SCEP or EST, VERNIMP cannot verify device key attestation.")
+		}
 	}
 }
 
@@ -275,45 +285,81 @@ func (n *notes) permission(agent string, t workerchan.DirectoryTemplate) {
 	}
 }
 
-// acceptsKey follows the check of the CA: the public key has at least the
-// minimum size of the template ([MS-WCCE] 3.2.2.6.2.1.4.5.2), and it is of the
-// algorithm in msPKI-RA-Application-Policies if the template names one.
+// SuggestedKeys returns nil when the report does not include this CA and
+// template. An empty list means no available key matches the reported fields.
+func SuggestedKeys(raw *workerchan.DirectoryResult, config, name string) []pki.KeyPolicy {
+	for _, ca := range raw.Authorities {
+		if strings.EqualFold(ca.Config, config) && slices.ContainsFunc(ca.Templates, func(n string) bool { return strings.EqualFold(n, name) }) {
+			for _, t := range raw.Templates {
+				if strings.EqualFold(t.Name, name) {
+					return templateKeys(t)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func templateKeys(t workerchan.DirectoryTemplate) []pki.KeyPolicy {
+	return slices.DeleteFunc(pki.LeafKeyPolicies(), func(k pki.KeyPolicy) bool { return !acceptsKey(t, k) })
+}
+
+func keyNames(keys []pki.KeyPolicy) string {
+	names := make([]string, len(keys))
+	for i, k := range keys {
+		names[i] = k.Words()
+	}
+	if n := len(names); n >= 2 {
+		return strings.Join(names[:n-1], ", ") + " or " + names[n-1]
+	}
+	return strings.Join(names, "")
+}
+
+// acceptsKey estimates a match from the reported algorithm and the
+// minimum size of the template ([MS-WCCE] 3.2.2.6.2.1.4.5.2).
 func acceptsKey(t workerchan.DirectoryTemplate, policy pki.KeyPolicy) bool {
 	algorithm := strings.ToUpper(t.KeyAlgorithm)
 	switch policy {
 	case pki.RSA3072:
 		return t.MinKeySize <= 3072 && (algorithm == "" || algorithm == "RSA")
+	case pki.RSA4096:
+		return t.MinKeySize <= 4096 && (algorithm == "" || algorithm == "RSA")
 	case pki.ECDSAP256:
 		return t.MinKeySize <= 256 && (algorithm == "" || algorithm == "ECDSA_P256")
+	case pki.ECDSAP384:
+		return t.MinKeySize <= 384 && (algorithm == "" || algorithm == "ECDSA_P384")
 	}
 	return false
 }
 
-// rootsOf follows the certificates of a CA to self-signed roots. Every step is
+// directoryChains follows the certificates of a CA to self-signed roots. Every step is
 // checked by signature: the names in the directory prove nothing.
-func rootsOf(certificates []int, pool []*x509.Certificate, now time.Time) []*x509.Certificate {
-	var roots []*x509.Certificate
+func directoryChains(certificates []int, pool []*x509.Certificate, now time.Time) [][]*x509.Certificate {
+	var paths [][]*x509.Certificate
 	seen := map[*x509.Certificate]bool{}
-	var follow func(crt *x509.Certificate, depth int)
-	follow = func(crt *x509.Certificate, depth int) {
-		if crt == nil || seen[crt] || depth > 5 || now.Before(crt.NotBefore) || !now.Before(crt.NotAfter) {
+	var follow func(crt *x509.Certificate, path []*x509.Certificate)
+	follow = func(crt *x509.Certificate, path []*x509.Certificate) {
+		if crt == nil || seen[crt] || len(path) > 5 || now.Before(crt.NotBefore) || !now.Before(crt.NotAfter) {
 			return
 		}
 		seen[crt] = true
+		path = append(path, crt)
 		if bytes.Equal(crt.RawIssuer, crt.RawSubject) && crt.CheckSignatureFrom(crt) == nil {
-			if len(roots) < 8 && !slices.ContainsFunc(roots, func(r *x509.Certificate) bool { return bytes.Equal(r.Raw, crt.Raw) }) {
-				roots = append(roots, crt)
+			if len(paths) < 8 && !slices.ContainsFunc(paths, func(p []*x509.Certificate) bool { return crt.Equal(p[len(p)-1]) }) {
+				paths = append(paths, slices.Clone(path))
 			}
 			return
 		}
 		for _, parent := range pool {
 			if parent != nil && bytes.Equal(parent.RawSubject, crt.RawIssuer) && crt.CheckSignatureFrom(parent) == nil {
-				follow(parent, depth+1)
+				follow(parent, path)
 			}
 		}
 	}
 	for _, i := range certificates {
-		follow(pool[i], 0)
+		if i >= 0 && i < len(pool) {
+			follow(pool[i], nil)
+		}
 	}
-	return roots
+	return paths
 }

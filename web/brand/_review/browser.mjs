@@ -13,6 +13,17 @@ import { join } from 'node:path';
 export const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 /** Waits for the page itself. VERNIMP_LOCAL_QA_FAST=0 waits for fixed times instead. */
 const fastMode = () => process.env.VERNIMP_LOCAL_QA_FAST !== '0';
+// A click can navigate before Edge answers for the old document. Never click twice.
+export async function clickAndSettle(click, settle, destination) {
+  try {
+    await click();
+    await settle();
+  } catch (error) {
+    if (!/Inspected target navigated or closed|Execution context was destroyed/.test(error.message)) throw error;
+    await destination();
+  }
+}
+
 /** How much longer than here a wait may take on a CI machine. The same tests took up to three times as long there; a wait ends as soon as its condition holds. */
 export const patience = process.env.CI ? 3 : 1;
 
@@ -283,11 +294,12 @@ export async function launch({ spki, shots, profileRoot = tmpdir(), flags = [] }
     const cdp = (method, params) => send(method, params, sessionId);
     const state = { problems: [], requests: [], rules: [], origin: '' };
     const { observe, heldIds, release, waitForIdle, fulfill } = pageNetwork();
-    let intercepting = false;
+    let intercepting = false, navigations = 0;
     const onMessage = (message) => {
       if (message.sessionId !== sessionId) return;
       const p = message.params;
       observe(message.method, p);
+      if (message.method === 'Page.frameNavigated' && !p.frame.parentId) navigations++;
       if (message.method === 'Runtime.exceptionThrown') state.problems.push(p.exceptionDetails.exception?.description || p.exceptionDetails.text);
       if (message.method === 'Runtime.consoleAPICalled' && p.type === 'error') state.problems.push(p.args.map((a) => a.value ?? a.description).join(' '));
       if (message.method === 'Log.entryAdded' && ['security', 'javascript', 'violation'].includes(p.entry.source)) state.problems.push(`${p.entry.source}: ${p.entry.text}`);
@@ -408,13 +420,11 @@ export async function launch({ spki, shots, profileRoot = tmpdir(), flags = [] }
       exists: (selector) => page.eval(`!!document.querySelector(${JSON.stringify(selector)})`),
       visible: (selector) => page.eval(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});return !!e && !e.closest('[hidden]') && e.getClientRects().length>0})()`),
       async click(selector) {
-        await leaving(() => page.eval(`(()=>{const e=document.querySelector(${JSON.stringify(selector)}); if(!e) throw new Error('no element ${selector.replace(/'/g, '')}'); e.click()})()`));
-        if (fastMode()) { if (await leaving(settleFast)) await leaving(settleFast); } else await sleep(120);
+        await followClick(() => page.eval(`(()=>{const e=document.querySelector(${JSON.stringify(selector)}); if(!e) throw new Error('no element ${selector.replace(/'/g, '')}'); e.click()})()`));
       },
       /** Clicks the visible button or link in `root` whose text is exactly `label`. */
       async clickText(label, root = 'body') {
-        await leaving(() => page.eval(`(()=>{const e=[...document.querySelector(${JSON.stringify(root)}).querySelectorAll('button,a')].find(b=>b.textContent.replace(/\\s+/g,' ').trim()===${JSON.stringify(label)} && b.getClientRects().length>0); if(!e) throw new Error('no button ${label.replace(/'/g, '')} in ${root}'); e.click()})()`));
-        if (fastMode()) { if (await leaving(settleFast)) await leaving(settleFast); } else await sleep(120);
+        await followClick(() => page.eval(`(()=>{const e=[...document.querySelector(${JSON.stringify(root)}).querySelectorAll('button,a')].find(b=>b.textContent.replace(/\\s+/g,' ').trim()===${JSON.stringify(label)} && b.getClientRects().length>0); if(!e) throw new Error('no button ${label.replace(/'/g, '')} in ${root}'); e.click()})()`));
       },
       /** Types into a field the way a person does: value, then input and change events. */
       async fill(selector, value) {
@@ -460,12 +470,14 @@ export async function launch({ spki, shots, profileRoot = tmpdir(), flags = [] }
         await send('Target.closeTarget', { targetId }).catch(() => {});
       },
     };
-    /** A click can lead to another page before Edge has answered for this one. Answers whether it did. */
-    async function leaving(act) {
-      try { await act(); return false; } catch (error) {
-        if (!/Inspected target navigated or closed|Execution context was destroyed/.test(error.message)) throw error;
-        return true;
-      }
+    function followClick(act) {
+      const before = navigations;
+      return clickAndSettle(act, fastMode() ? settleFast : () => sleep(120), async () => {
+        // A closed tab or an unrelated lost context is not a successful click.
+        // The walk checks the specific view once the new document answers.
+        await poll('a new main document after the click', () => navigations > before, 5000, 15);
+        await page.wait("document.readyState === 'complete' && ['http:', 'https:'].includes(location.protocol)", 'the destination after the click');
+      });
     }
     async function settleFast() {
       await page.idle();

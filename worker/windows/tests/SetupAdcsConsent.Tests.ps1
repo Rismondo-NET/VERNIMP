@@ -18,6 +18,8 @@ Describe 'Setup: consent to certificate requests' {
             . ([scriptblock]::Create($fn.Extent.Text))
         }
         $gui = [IO.File]::ReadAllText("$setup/Wizard.ps1")
+        function Get-WorkerConsentAccount { return 'EXAMPLE\Robin' }
+        function Test-SetupDomainController { return $false }
         $script:Client = 'c' * 64
         function Assert-WorkerStateTree { param([string] $Directory, [switch] $ServiceInstalled) if (!$ServiceInstalled) { throw 'service_expected' } }
         function Read-WorkerIdentityState([string] $Directory) {
@@ -56,6 +58,141 @@ Describe 'Setup: consent to certificate requests' {
         try { (Set-SetupAdcsConsent $dir $true $shown).Message | Should -Match 'Nothing was changed' } finally { $held.Dispose() }
         Test-WorkerEnrollmentConsent $dir | Should -BeFalse
     }
+    It 'records intent and observed outcome for the account of the page, never the launching user' {
+        $shown.Account = 'EXAMPLE\Mallory'
+        (Set-SetupAdcsConsent $dir $true $shown).Changed | Should -BeExactly 'Allowed'
+        (Set-SetupAdcsConsent $dir $false $shown).Changed | Should -BeExactly 'Revoked'
+        $lines = [IO.File]::ReadAllLines("$dir/worker.log")
+        @($lines | ForEach-Object { $_.Split(' ')[1] }) | Should -Be @(
+            'adcs_consent_allow_requested:EXAMPLE\Robin','adcs_consent_allowed:EXAMPLE\Robin',
+            'adcs_consent_stop_requested:EXAMPLE\Robin','adcs_consent_stopped:EXAMPLE\Robin')
+        { Write-WorkerLog @{ Directory = $dir; Clock = New-WorkerClock } 'adcs_consent_allowed' $shown.Account } | Should -Throw '*Unexpected consent log detail*'
+        function Get-WorkerConsentAccount { return "EXAMPLE\Robin`nsecond" }
+        (Set-SetupAdcsConsent $dir $true $shown).Message | Should -BeLike '*worker.log*Nothing was changed*'
+        Test-WorkerEnrollmentConsent $dir | Should -BeFalse
+    }
+    It 'refuses a stale page from another session or a changed local file' {
+        $shown.Seen = Get-SetupAdcsConsent $dir
+        $first = Set-SetupAdcsConsent $dir $true $shown
+        $first.Allowed | Should -BeTrue
+        $after = Get-WorkerFileHash "$dir/worker.log"
+        $stale = Set-SetupAdcsConsent $dir $true $shown
+        $stale.Message | Should -BeLike '*changed while the page was open*'
+        $stale.Allowed | Should -BeTrue
+        $shown.Seen = $first
+        Write-WorkerText "$dir/adcs-operations.json" '{}'
+        (Set-SetupAdcsConsent $dir $false $shown).Message | Should -BeLike '*Nothing was changed*'
+        Test-WorkerEnrollmentConsent $dir | Should -BeTrue
+        Get-WorkerFileHash "$dir/worker.log" | Should -BeExactly $after
+    }
+    It 'does not claim success when the local log is locked or the result cannot be recorded' {
+        $file = [IO.File]::Open("$dir/worker.log",'Create','ReadWrite','None')
+        try { (Set-SetupAdcsConsent $dir $true $shown).Message | Should -BeLike '*worker.log*Nothing was changed*' }
+        finally { $file.Dispose() }
+        Test-WorkerEnrollmentConsent $dir | Should -BeFalse
+        function Write-WorkerLog($Context,$Code) { if ($Code -ceq 'adcs_consent_allowed') { throw 'full' } }
+        $page = Set-SetupAdcsConsent $dir $true $shown
+        $page.Allowed | Should -BeTrue
+        $page.Message | Should -BeLike 'The setting changed*worker.log*'
+        $page.Contains('Changed') | Should -BeFalse
+    }
+    It 'still tries to record the withdrawal after failing to record the request' {
+        Save-WorkerEnrollmentConsent $dir
+        $events = [Collections.Generic.List[string]]::new()
+        function Write-WorkerLog($Context,$Code) {
+            $events.Add($Code)
+            if ($Code -ceq 'adcs_consent_stop_requested') { throw 'full' }
+        }
+        $page = Set-SetupAdcsConsent $dir $false $shown
+        $events.ToArray() | Should -Be @('adcs_consent_stop_requested','adcs_consent_stopped')
+        $page.Message | Should -BeLike '*withdrawn*Only the result was recorded in worker.log*'
+        $page.Applied | Should -BeTrue
+        Test-WorkerEnrollmentConsent $dir | Should -BeFalse
+    }
+    Context 'Installed and ordinary setup steps' {
+        BeforeEach {
+            # All machine dependencies are stubs. The real dispatch, lock, record and log run in TestDrive.
+            foreach ($name in 'Wire','Clock','State') { Copy-Item -LiteralPath "$worker/$name.ps1" -Destination $dir }
+            [IO.File]::WriteAllText("$dir/Windows.ps1", '')
+            [IO.File]::WriteAllText("$dir/Bootstrap-Worker.ps1", 'param([switch] $CheckAncestorsOnly) if (!$CheckAncestorsOnly -or $WizardData["UnsafeParent"]) { exit 1 }; exit 0')
+            $scriptText = [IO.File]::ReadAllText("$setup/Steps.ps1")
+            $define = "if (`$Phase -eq 'Define') { return }"
+            $scriptText.Contains($define) | Should -BeTrue
+            [IO.File]::WriteAllText("$dir/Steps.ps1", $scriptText.Replace($define, @'
+function Assert-WorkerAdmin { if ($WizardData['Unelevated']) { throw 'admin' } }
+function Assert-WorkerRuntime {}
+function Assert-WorkerInstallationPolicy {}
+function Assert-WorkerStateTree { param($Path,[switch]$ServiceInstalled) if (!$ServiceInstalled -or $WizardData['Unsafe']) { throw 'acl' } }
+function Get-WorkerDirectory { return $PSScriptRoot }
+function Get-WorkerLocalService { if (!$WizardData['Missing']) { return @{ Status = 'Stopped' } } }
+function Get-WorkerConsentAccount { return 'EXAMPLE\Robin' }
+function Test-SetupDomainController { return $true }
+function Read-WorkerIdentityState { return @{ hostname = 'vault01.example.test'; origin = 'https://agents.example.test:8444/'
+    client = $(if ($WizardData['Pending']) { '' } else { 'c' * 64 }); public_key = 'a' * 64; receipt = [IO.MemoryStream]::new() } }
+function Get-SetupKept {
+    if ($WizardData['InstalledAdcs']) { throw 'not a setup' }
+    return @{ Key = 'a' * 64; Roots = @(('c' * 64)) }
+}
+function Get-SetupSettings { throw 'never contact the server' }
+'@))
+        }
+        It 'withdraws with worker.log locked and still refuses Allow, installed page = <Installed>' -ForEach @(
+            @{ Installed = $true }
+            @{ Installed = $false }
+        ) {
+            $WizardData = @{ InstalledAdcs = $Installed; Server = @{ Fingerprint = 'c' * 64 }; Key = 'a' * 64 }
+            Save-WorkerEnrollmentConsent $dir
+            $WizardData.Seen = & "$dir/Steps.ps1" -Phase ShowAdcs
+            $WizardData.Seen.Allowed | Should -BeTrue
+            $file = [IO.File]::Open("$dir/worker.log",'Create','ReadWrite','None')
+            try {
+                $page = & "$dir/Steps.ps1" -Phase RevokeAdcs
+                $page.Allowed | Should -BeFalse
+                $page.Message | Should -BeLike '*withdrawn*could not write*worker.log*'
+                Test-Path -LiteralPath "$dir/enrollment-consent.json" | Should -BeFalse
+                $WizardData.Seen = $page
+                (& "$dir/Steps.ps1" -Phase AllowAdcs).Message | Should -BeLike '*worker.log*Nothing was changed*'
+                Test-WorkerEnrollmentConsent $dir | Should -BeFalse
+            } finally { $file.Dispose() }
+        }
+        It 'distinguishes a failed read from an attempted change in ordinary setup' {
+            $WizardData = @{ Server = @{ Fingerprint = 'c' * 64 }; Unsafe = $true }
+            $read = & "$dir/Steps.ps1" -Phase ShowAdcs
+            $read.Step | Should -BeExactly 'Failure'
+            $read.Message | Should -BeLike 'Setup could not read the AD CS setting. Nothing was changed.*'
+            foreach ($phase in 'AllowAdcs','RevokeAdcs') {
+                (& "$dir/Steps.ps1" -Phase $phase).Message | Should -BeLike 'Setup could not change*'
+            }
+        }
+        It 'describes a failed read and an uncertain change on the installed page' {
+            $WizardData = @{ InstalledAdcs = $true; Pending = $true }
+            (& "$dir/Steps.ps1" -Phase ShowAdcs).Message | Should -BeLike 'The agent could not read the AD CS setting.*Check again*'
+            (& "$dir/Steps.ps1" -Phase RevokeAdcs).Message | Should -BeLike 'The agent could not confirm the change.*Check again*'
+        }
+        It 'runs only the installed consent steps even when the service is stopped' {
+            $WizardData = @{ InstalledAdcs = $true }
+            $one = & "$dir/Steps.ps1" -Phase ShowAdcs
+            $one.Step | Should -BeExactly 'Adcs'
+            $one.Other | Should -BeExactly ''
+            $one.Allowed | Should -BeFalse
+            $WizardData.Key = $one.Key; $WizardData.Seen = $one
+            foreach ($flag in 'Unelevated','Missing','Pending','Unsafe','UnsafeParent') {
+                $WizardData[$flag] = $true
+                (& "$dir/Steps.ps1" -Phase AllowAdcs).Step | Should -BeExactly 'Failure'
+                $WizardData.Remove($flag)
+            }
+            foreach ($step in 'Server','Check','Update','Enrol','Install','Return','ShowLdaps','ShowDelivery','AllowDelivery','RevokeLdaps') {
+                (& "$dir/Steps.ps1" -Phase $step).Step | Should -BeExactly 'Failure'
+            }
+            Test-WorkerEnrollmentConsent $dir | Should -BeFalse
+            $two = & "$dir/Steps.ps1" -Phase AllowAdcs
+            $two.Changed | Should -BeExactly 'Allowed'
+            $two.Other | Should -BeExactly ''
+            $WizardData.Seen = $two
+            (& "$dir/Steps.ps1" -Phase RevokeAdcs).Changed | Should -BeExactly 'Revoked'
+            Test-WorkerEnrollmentConsent $dir | Should -BeFalse
+        }
+    }
     It 'passes the choice of a new installation on, and only when it was made' {
         $folder = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
         $null = [IO.Directory]::CreateDirectory($folder)
@@ -68,6 +205,71 @@ Describe 'Setup: consent to certificate requests' {
             $progress.Seen | Should -Be ($choice -eq $true)
         }
         [IO.File]::ReadAllText("$setup/Unattended.ps1") | Should -Not -Match 'CertificateRequests' -Because 'unattended setup never enables it'
+    }
+    It 'opens only the installed consent page and offers only a fresh read after a failure' {
+        Copy-Item -LiteralPath "$setup/Wizard.xaml", "$setup/installer.ico" -Destination $dir
+        [IO.File]::WriteAllText("$dir/Steps.ps1", @'
+param($Phase)
+if (!$WizardData.InstalledAdcs -or $WizardData.Server) { throw 'not an installed page' }
+if ([IO.File]::Exists("$PSScriptRoot/fail")) {
+    if ($Phase -ceq 'ShowAdcs') { return @{ Step = 'Failure'; Message = 'The agent could not read the AD CS setting.' } }
+    throw 'unknown outcome'
+}
+$page = @{ Step = 'Adcs'; Key = ('a' * 64); Other = 'ShowLdaps'; Name = 'box.example.test'; Address = 'https://worker.example.test:8444/'
+    Allowed = $false; LocalFile = $false; Warning = 'Warning' }
+if ($Phase -ceq 'ShowAdcs') { return $page }
+if ($WizardData.Key -cne $page.Key -or $WizardData.Seen.LocalFile) { throw 'wrong agent' }
+if ($Phase -ceq 'AllowAdcs' -and !$WizardData.Seen.Allowed) { $page.Allowed = $true; return $page }
+if ($Phase -ceq 'RevokeAdcs' -and $WizardData.Seen.Allowed) { return $page }
+throw 'wrong step'
+'@)
+        $start = $gui.IndexOf('param([string] $SetupFile')
+        $end = $gui.IndexOf('[void]$window.ShowDialog()')
+        [IO.File]::WriteAllText("$dir/UI.ps1", $gui.Substring($start, $end - $start) + @'
+try {
+    foreach ($phase in 'Server','Check','Enrol','ShowDelivery','ShowLdaps','AllowDelivery') {
+        Start-SetupStep $phase
+        if ($state.Busy) { throw 'unexpected navigation' }
+    }
+    foreach ($phase in 'ShowAdcs','AllowAdcs','RevokeAdcs') {
+        Start-SetupStep $phase
+        if (!$state.Handle.AsyncWaitHandle.WaitOne(120000)) { throw 'runspace timeout' }
+        Complete-SetupStep
+        if ($controls.Adcs.Visibility -ne 'Visible' -or $state.Other -or $controls.Other.Visibility -ne 'Collapsed' -or
+            $controls.Action.IsDefault -or $controls.Action.Visibility -ne 'Collapsed' -or
+            $state.Permission -cne $(if ($phase -ceq 'AllowAdcs') { 'RevokeAdcs' } else { 'AllowAdcs' })) { throw 'wrong page' }
+    }
+    # A failed write can have an unknown outcome. The button must only read.
+    foreach ($phase in 'AllowAdcs','RevokeAdcs','ShowAdcs') {
+        [IO.File]::WriteAllText("$PSScriptRoot/fail",'')
+        Start-SetupStep $phase
+        if (!$state.Handle.AsyncWaitHandle.WaitOne(120000)) { throw 'failure timeout' }
+        Complete-SetupStep
+        $intro = ($controls.Intro.Inlines | ForEach-Object Text) -join ''
+        if ($controls.Heading.Text -cne 'Certificate requests to AD CS' -or $controls.State.Text -cne 'Setting unknown' -or
+            $intro -like '*setup*' -or $state.Permission -or $controls.Adcs.Visibility -ne 'Collapsed' -or
+            $controls.Action.IsDefault -or !$controls.Action.IsEnabled -or $controls.Action.Visibility -ne 'Visible' -or
+            $controls.Action.Content -cne 'Check again' -or $state.Next -cne 'ShowAdcs') { throw 'unsafe recovery' }
+        if ($phase -ceq 'ShowAdcs') {
+            if ($intro -notlike '*could not read*') { throw 'read' }
+        } elseif ($intro -notlike '*could not confirm*Check again*') { throw 'unconfirmed write' }
+        [IO.File]::Delete("$PSScriptRoot/fail")
+        $controls.Action.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+        if (!$state.Busy -or $state.Phase -cne 'ShowAdcs' -or !$state.Handle.AsyncWaitHandle.WaitOne(120000)) { throw 'retry' }
+        Complete-SetupStep
+        if ($state.Permission -cne 'AllowAdcs' -or $state.Next -or $controls.Action.Visibility -ne 'Collapsed') { throw 'retry result' }
+    }
+    'success'
+} finally { $window.Close() }
+'@)
+        $rs = [RunspaceFactory]::CreateRunspace(); $ps = [PowerShell]::Create()
+        try {
+            $rs.ApartmentState = 'STA'; $rs.Open(); $ps.Runspace = $rs
+            [void]$ps.AddCommand("$dir/UI.ps1").AddParameter('InstalledAdcs')
+            $out = $ps.Invoke()
+            if ($ps.HadErrors) { throw ([string]$ps.Streams.Error[0]) }
+            $out | Should -BeExactly 'success'
+        } finally { $ps.Dispose(); $rs.Dispose() }
     }
     It 'shows the state, offers the opposite and starts with the choice off' {
         $folder = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
@@ -94,7 +296,7 @@ try {
     if ($controls.CertificateRequests.IsChecked) { throw 'preselected' }
     Invoke-Stage 'Check'
     if ($controls.Adcs.Visibility -ne 'Visible' -or $controls.Connect.Visibility -ne 'Collapsed' -or $controls.Ldaps.Visibility -ne 'Collapsed') { throw 'view' }
-    if ($controls.Heading.Text -cne 'Certificate requests on this computer' -or $controls.FactComputer.Text -cne 'app01.example.test' -or $controls.FactAddress.Text -cne 'https://worker.example.test:8444') { throw 'facts' }
+    if ($controls.Heading.Text -cne 'Certificate requests to AD CS' -or $controls.FactComputer.Text -cne 'app01.example.test' -or $controls.FactAddress.Text -cne 'https://worker.example.test:8444') { throw 'facts' }
     if ($controls.State.Text -cne 'Not allowed' -or $controls.StateShape.Tag -cne 'Off' -or $controls.AdcsWhat.Text -cne 'WARNING TEXT') { throw 'text' }
     if ($state.Permission -cne 'AllowAdcs' -or $controls.AllowAdcs.Content -cne 'Allow requests' -or $controls.AllowAdcs.IsDefault -or !$controls.AllowAdcs.IsEnabled -or $state.ExitCode -ne 0) { throw 'action' }
     # One button for the permission, and nothing for LDAPS on a computer that is no domain controller.
@@ -108,8 +310,10 @@ try {
     if ($controls.State.Text -cne 'Limited by a local file' -or $controls.AdcsFile.Visibility -ne 'Visible' -or $controls.AdcsFile.Text -notlike 'Only the CAs and templates in adcs-operations.json*: not allowed.') { throw 'file' }
     Set-SetupResult @{ Step = 'Adcs'; Name = 'a'; Address = 'b'; Allowed = $false; LocalFile = $false; Warning = 'W'; Message = 'The agent is busy. Nothing was changed.' }
     if ($controls.Status.Text -cne 'The agent is busy. Nothing was changed.' -or $controls.StatusShape.Tag -cne 'Error' -or $controls.AdcsFile.Visibility -ne 'Collapsed') { throw 'refused' }
+    Set-SetupResult @{ Step = 'Adcs'; Name = 'a'; Address = 'b'; Allowed = $false; LocalFile = $false; Warning = 'W'; Applied = $true; Message = 'The saved permission was withdrawn.' }
+    if ($controls.StatusShape.Tag -cne 'Wait') { throw 'applied' }
     Set-SetupResult @{ Step = 'Failure'; Message = 'no' }
-    if ($controls.Adcs.Visibility -ne 'Collapsed' -or $state.Permission -or $controls.AllowAdcs.IsEnabled) { throw 'failure view' }
+    if ($controls.Heading.Text -cne 'Setup needs attention' -or $state.Next -or $controls.Adcs.Visibility -ne 'Collapsed' -or $state.Permission -or $controls.AllowAdcs.IsEnabled) { throw 'failure view' }
     'success'
 } finally { $window.Close() }
 '@)

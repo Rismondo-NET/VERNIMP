@@ -30,19 +30,88 @@ namespace Vernimp.Windows {
             public uint KeySpec;
         }
         public static Link ReadLink(X509Certificate2 cert) {
+            try { return ReadLinkHandle(cert.Handle); }
+            finally { GC.KeepAlive(cert); }
+        }
+        private static Link ReadLinkHandle(IntPtr handle) {
             int size = 0;
-            if (!CertGetCertificateContextProperty(cert.Handle, 2, IntPtr.Zero, ref size)) {
+            if (!CertGetCertificateContextProperty(handle, 2, IntPtr.Zero, ref size)) {
                 if (Marshal.GetLastWin32Error() == unchecked((int)0x80092004)) return null; // CRYPT_E_NOT_FOUND
                 throw new InvalidOperationException("pfx_provider_link");
             }
             if (size < Marshal.SizeOf(typeof(ProviderInfo)) || size > 16384) throw new InvalidOperationException("pfx_provider_link");
             IntPtr bytes = Marshal.AllocHGlobal(size);
             try {
-                if (!CertGetCertificateContextProperty(cert.Handle, 2, bytes, ref size)) throw new InvalidOperationException("pfx_provider_link");
+                if (!CertGetCertificateContextProperty(handle, 2, bytes, ref size)) throw new InvalidOperationException("pfx_provider_link");
                 var p = (ProviderInfo)Marshal.PtrToStructure(bytes, typeof(ProviderInfo));
                 if (p.ParamsCount != 0) throw new InvalidOperationException("pfx_provider_link_parameters");
                 return new Link { Container = p.Container, Provider = p.Provider, Type = p.Type, Flags = p.Flags, KeySpec = p.KeySpec };
             } finally { Marshal.FreeHGlobal(bytes); }
+        }
+        // A missing entry in My is not proof of disuse. Include custom machine
+        // stores and service stores (including NTDS\My), even archived entries.
+        // Do not let the runtime translate an enumeration error to an empty list.
+        private delegate bool VisitStore(IntPtr name, uint flags, IntPtr info, IntPtr reserved, IntPtr arg);
+        [DllImport("crypt32.dll", ExactSpelling = true)]
+        private static extern bool CertEnumSystemStore(uint flags, IntPtr location, IntPtr arg, VisitStore visit);
+        [DllImport("crypt32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+        private static extern IntPtr CertOpenStore(IntPtr provider, uint enc, IntPtr crypt, uint flags, string name);
+        [DllImport("crypt32.dll")]
+        private static extern bool CertCloseStore(IntPtr store, uint flags);
+        [DllImport("crypt32.dll", SetLastError = true)]
+        private static extern IntPtr CertEnumCertificatesInStore(IntPtr store, IntPtr previous);
+        [DllImport("crypt32.dll")]
+        private static extern bool CertFreeCertificateContext(IntPtr certificate);
+
+        public static bool StoreLinks(IntPtr store, string name, string storeName) {
+            IntPtr cert = IntPtr.Zero;
+            try {
+                for (;;) {
+                    cert = CertEnumCertificatesInStore(store, cert);
+                    if (cert == IntPtr.Zero) {
+                        if (Marshal.GetLastWin32Error() != unchecked((int)0x80092004)) throw new InvalidOperationException("local_key_unreadable");
+                        return false;
+                    }
+                    try {
+                        var link = ReadLinkHandle(cert);
+                        if (link == null) continue;
+                        if (String.IsNullOrEmpty(link.Container)) throw new InvalidOperationException("local_key_unreadable");
+                        if (String.Equals(name, link.Container, StringComparison.OrdinalIgnoreCase)) return true;
+                    } catch (InvalidOperationException failure) {
+                        // Keep the search inconclusive. Identify only the public
+                        // certificate, never the provider's data or the key name.
+                        using (var leaf = new X509Certificate2(cert))
+                        using (var sha = SHA256.Create()) {
+                            failure.Data["LinkStore"] = storeName;
+                            failure.Data["LinkFingerprint"] = BitConverter.ToString(sha.ComputeHash(leaf.RawData)).Replace("-", "").ToLowerInvariant();
+                        }
+                        throw;
+                    }
+                }
+            } finally { if (cert != IntPtr.Zero) CertFreeCertificateContext(cert); }
+        }
+        public static bool MachineLinks(string container) {
+            const uint MachineLocation = 0x20000, Services = 0x50000, Existing = 0x4000, ReadOnly = 0x8000, Archived = 0x200;
+            foreach (uint location in new uint[] { MachineLocation, Services }) {
+                var names = new System.Collections.Generic.List<string>();
+                if (!CertEnumSystemStore(location, IntPtr.Zero, IntPtr.Zero, delegate(IntPtr ptr, uint flags, IntPtr info, IntPtr reserved, IntPtr arg) {
+                    names.Add(Marshal.PtrToStringUni(ptr));
+                    return true;
+                })) throw new InvalidOperationException("local_key_unreadable");
+                if (location == MachineLocation && !names.Exists(n => String.Equals(n, "My", StringComparison.OrdinalIgnoreCase)))
+                    throw new InvalidOperationException("local_key_unreadable");
+                foreach (string name in names) {
+                    // Use only local names returned by this computer's enumerator.
+                    if (String.IsNullOrEmpty(name) || name[0] == '\\' || name.Contains("/") ||
+                        (location == MachineLocation ? name.Contains("\\") : name.Split('\\').Length != 2))
+                        throw new InvalidOperationException("local_key_unreadable");
+                    IntPtr store = CertOpenStore(new IntPtr(10), 0, IntPtr.Zero, location | Existing | ReadOnly | Archived, name);
+                    if (store == IntPtr.Zero) throw new InvalidOperationException("local_key_unreadable");
+                    try { if (StoreLinks(store, container, (location == MachineLocation ? @"LocalMachine\" : @"Services\") + name)) return true; }
+                    finally { CertCloseStore(store, 0); }
+                }
+            }
+            return false;
         }
         public static void ClearLink(X509Certificate2 cert) {
             if (!CertSetCertificateContextProperty(cert.Handle, 2, 0, IntPtr.Zero)) throw new InvalidOperationException("pfx_provider_link");

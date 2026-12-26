@@ -170,23 +170,41 @@
   let reading = {};
   let inside = false; // whether the notes had the focus before this redraw
 
-  /**
-   * The notes of the offered release. They are open while the person decides about the download. Before the
-   * installation, which has a decision of its own, they are one click away.
-   */
+  // Parse each body separately. An unfinished fence or list must never swallow
+  // the next version heading or the server's mark. Link ordinals are per version.
+  function noteBody({ version, notes, truncated }, multiple) {
+    if (!notes) return html`<p>No release notes were provided.</p>`;
+    const cut = truncated && notes.endsWith(TRUNCATED);
+    const body = cut ? notes.slice(0, -TRUNCATED.length) : notes;
+    return html`${V.releaseNotes.render(body, multiple ? 5 : 4, multiple ? version + '-' : '')}${cut && html`<p>${TRUNCATED.trim()}</p>`}`;
+  }
+
+  function versionNotes(n) {
+    const date = real(n.publishedAt)
+      ? html`<time datetime="${n.publishedAt}" title="${ui.utcText(n.publishedAt)}">${ui.date(n.publishedAt)}</time>`
+      : 'Date unknown';
+    return html`<h4 dir="ltr">Version ${n.version} <span class="muted">· ${date}</span></h4><div dir="auto">${noteBody(n, true)}</div>`;
+  }
+
+  // Open before download, folded before installation. One frame for the whole update.
   function notesOf(s) {
     inside = !!window.document?.activeElement?.closest('#update-notes-text');
     const { version, releaseId } = s.candidate, ready = s.state === 'Ready to install';
     const key = `release-notes-${releaseId}${ready ? '-ready' : ''}`;
     const open = reading.key === key && reading.open !== undefined ? reading.open : !ready;
-    const cut = s.releaseNotesTruncated && s.releaseNotes?.endsWith(TRUNCATED);
-    // The mark stays where the text stops, also when that is inside a block of code.
-    const text = cut ? html`${V.releaseNotes.render(s.releaseNotes.slice(0, -TRUNCATED.length))}<p>${TRUNCATED.trim()}</p>` : s.releaseNotes && V.releaseNotes.render(s.releaseNotes);
+    const offered = { version, notes: s.releaseNotes, publishedAt: s.releasePublishedAt, truncated: s.releaseNotesTruncated };
+    const list = [offered, ...(s.earlierReleases || [])];
+    const multiple = list.length > 1;
+    const title = multiple ? `Release notes for ${list.length} versions` : `Release notes for ${version}`;
+    const cut = list.some((n) => n.truncated && n.notes?.endsWith(TRUNCATED));
+    const hasText = multiple || !!offered.notes;
     return html`<details class="update-notes" data-detail="${key}" ${open && html`open`}>
-        <summary>Release notes for ${version}</summary>
-        ${text ? html`<p class="muted">The release source provided these notes. Archive verification does not cover them.${cut && html` They are longer than 16 KiB and end early here. <a href="https://github.com/${s.repository}/releases/tag/v${version}" target="_blank" rel="noopener noreferrer">Read all notes on GitHub</a>`}</p>
-          <h3 class="visually-hidden" id="update-notes-heading">Release notes for ${version}</h3>
-          <div class="update-notes-text" id="update-notes-text" role="region" aria-labelledby="update-notes-heading" tabindex="0" dir="auto">${text}</div>` : html`<p>No release notes were provided.</p>`}
+        <summary>${title}</summary>
+        ${hasText && html`<p class="muted">${s.checkCauseCode ? 'These notes are from the last successful check.' : 'The release source provided these notes.'} Archive verification does not cover them.</p>`}
+        ${cut && !multiple && html`<p>Notes longer than 16 KiB end early here. <a href="https://github.com/${s.repository}/releases/tag/v${version}" target="_blank" rel="noopener noreferrer">Read all notes on GitHub</a></p>`}
+        ${(s.releaseNotesIncomplete || (cut && multiple)) && html`<p>${s.releaseNotesIncomplete && 'Some earlier versions may be missing. '}${cut && multiple && 'Notes longer than 16 KiB end early here. '}<a href="https://github.com/${s.repository}/releases" target="_blank" rel="noopener noreferrer">View all releases on GitHub</a></p>`}
+        ${hasText ? html`<h3 class="visually-hidden" id="update-notes-heading">${title}</h3>
+          <div class="update-notes-text" id="update-notes-text" role="region" aria-labelledby="update-notes-heading" tabindex="0" dir="auto">${multiple ? list.map(versionNotes) : noteBody(offered, false)}</div>` : html`<p>No release notes were provided.</p>`}
       </details>`;
   }
 
@@ -217,7 +235,7 @@
         tone: s.state === 'Ready to check' ? 'primary' : '',
         allowed: offered('check'),
         reason: real(s.nextCheck) && s.checkCauseCode
-          ? `The last check failed. See ${s.daily ? 'Next check' : 'Manual retry available'} in Technical details.`
+          ? `The last check failed. See ${s.daily ? 'Next check' : 'Manual retry available'} in Technical details and update policy.`
           : 'A new check is currently unavailable.',
       })}
     </div>`;
@@ -745,8 +763,9 @@
       if (reading.key !== key) reading = { key };
       $('summary', notes).addEventListener('click', () => { reading.open = !notes.open; });
       if (!text) return;
-      if (reading.notes !== status.releaseNotes) {
-        Object.assign(reading, { notes: status.releaseNotes, top: 0 });
+      const contents = JSON.stringify([status.releaseNotes, status.releaseNotesTruncated, status.releasePublishedAt, status.earlierReleases]);
+      if (reading.notes !== contents) {
+        Object.assign(reading, { notes: contents, top: 0 });
         // A link of the notes before can be gone, or anywhere in these. The focus begins with them, where it can be seen.
         if (inside) text.focus({ preventScroll: true });
       }

@@ -143,7 +143,7 @@ All of this is under **Settings → Server settings** in the console. The config
 
 Never put a production address in the lab or staging list.
 
-**Agent listener.** Windows and Linux agents connect to a separate HTTPS listener, which is off by default. Enter its address under **Listeners → Agents**, for example `10.0.0.10:8444`. The agent name, such as `vernimp.corp.example`, must resolve to that address and be one of the console host names. An agent's source address normally falls inside one of the device networks above, which also decides its environment. A host from an address in no list can still request adoption without a code. It waits as **Unassigned** until an administrator chooses its environment under a named approval, unless **Computers outside known networks** is not allowed under **Computer enrollment**. See [Choose how a host enrolls](../agents/README.md#choose-how-a-host-enrolls).
+**Agent listener.** Windows and Linux agents connect to a separate HTTPS listener, which is off by default. Enter its address under **Listeners → Agents**, for example `10.0.0.10:8444`. The agent name, such as `vernimp.corp.example`, must resolve to that address and be one of the console host names. An agent's source address normally falls inside one of the device networks above, which also decides its environment. A host from an address in no list can still request adoption without a code. If **Computer enrollment** allows **Computers outside known networks**, look for **Unknown network** under **Systems → Agents**. An administrator must choose the environment with a named approval. See [Choose how a host enrolls](../agents/README.md#choose-how-a-host-enrolls).
 
 **EST listener.** Network and IoT devices that enroll through EST connect to a listener of their own. Enter its address under **Listeners → EST**, for example `10.0.0.10:8446`, and open this port for the devices. It is off by default and must not sit behind a proxy that ends TLS. See [Enroll devices through EST](../RUNBOOK.md#enroll-devices-through-est).
 
@@ -155,11 +155,15 @@ Never put a production address in the lab or staging list.
 
 **After removing and installing again.** An ordinary uninstall keeps the data, and with it the settings saved in the console. The new installation starts at the saved console address and the last lines name it. The configuration file keeps its start address. If you name another start address with `--listen`, the server uses that one and holds the saved address back until you decide in the console.
 
-**Inventory scans.** Read-only certificate scans start blocked. An administrator adds authorized private ranges in **Discovery → Sources → Scan allowlist**. Scan only addresses whose owner has approved it. Scan permission does not grant device access.
+**Inventory scans.** Read-only certificate scans start blocked. Open **Discovery → Networks and logs → Networks that VERNIMP may check**. Choose **Add network ranges…** or **Edit network ranges…**. Include only private ranges whose owners approved the scan. Scan permission does not grant device access.
 
 ## Back up the data and the key
 
-A daily timer writes a verified archive and keeps the newest 14. In **Settings → Backup**, choose **Back up now** as a global administrator. Read **Manual backup** and match its filename with the [recorded archive and audit position](../RUNBOOK.md#create-and-check-a-backup). If the result is unconfirmed, check the server folder and audit history before starting another backup. The next scheduled retention pass includes this archive.
+A daily timer writes a verified archive and keeps the newest 14. For a fresh backup between scheduled runs, sign in as a global administrator.
+
+1. Open **Settings → Backup → Manual backup**. With separate tenants, a platform administrator uses **Backup of the installation** for [all tenants together](../RUNBOOK.md#backup-with-separate-tenants).
+2. Choose **Back up now**. Wait for confirmation that the backup was verified.
+3. Match the filename with the [recorded archive and audit position](../RUNBOOK.md#create-and-check-a-backup). If the result is unconfirmed, check the server folder and audit history before starting another backup. The next scheduled retention pass includes this archive.
 
 To check the scheduled backup service itself, run these commands on the server as root.
 
@@ -174,7 +178,7 @@ Require a successful run and a new `Verified archive published` entry. Then prot
 - **Key-encryption key.** `/etc/vernimp/kek` unlocks every stored private key and credential, and the archives are useless without it. Record it once, with its version (`kek_version` in the configuration), in a secret store or on offline media. Keep it apart from the archives and never include it in the backup job.
 - **Host configuration.** Keep `/etc/vernimp/vernimpd.json` and, if you configured them, the release key files `/etc/vernimp/release-keys.json` and `/etc/vernimp/release-rotation.json`.
 
-**Restore.** On a new server, install VERNIMP and run `sudo /opt/vernimp/current/vernimp-installer restore --archive FILE`. It asks for the key file. A server with [separate tenants](../RUNBOOK.md#a-lost-server-with-separate-tenants) comes back the same way from its whole folder `backups`, on a new server of the same version. See [The server is lost](../RUNBOOK.md#the-server-is-lost). Rehearse recovery with the original key before relying on your backups.
+**Restore.** Rehearse on an isolated replacement. Follow [The server is lost](../RUNBOOK.md#the-server-is-lost) for one archive or [A lost server with separate tenants](../RUNBOOK.md#a-lost-server-with-separate-tenants) for the whole folder. Keep the old server offline during a real recovery. After startup, finish the [restore review](../RUNBOOK.md#after-the-restore) before resuming deliveries.
 
 ## Upgrade
 
@@ -182,11 +186,7 @@ Before upgrading, schedule a maintenance window, let running work finish, record
 
 ### From the console
 
-1. New installations check `Rismondo-NET/VERNIMP` without a GitHub account or token. To move an existing installation, choose **Public VERNIMP releases** under **Settings → Server settings → Updates**. **Off** turns off update checks.
-2. The server needs outbound HTTPS to `api.github.com`. Downloads may redirect to `release-assets.githubusercontent.com` or `objects.githubusercontent.com`.
-3. In **Settings → Platform updates**, choose **Check for updates**, then **Download & verify**. At **Ready to install**, compare the version, commit and SHA-256 in **Technical details** with the Releases page.
-4. Choose **Review installation** and confirm. The console is briefly unavailable while the updater takes a backup, installs and restarts.
-5. At **Update complete**, choose **Reload console** and repeat the [checks](#check-the-installation). Expect the new version, the same instance ID and CA fingerprint, and `bootstrapRequired` as `false`.
+The server needs outbound HTTPS to `api.github.com`. Downloads may redirect to `release-assets.githubusercontent.com` or `objects.githubusercontent.com`. Follow [Platform updates](../operations/README.md#platform-updates) for the checks, confirmation and restart. With separate tenants, [upgrade the installed tenant service](../RUNBOOK.md#upgrade-the-installed-tenant-service) on the server.
 
 ### By hand
 
@@ -247,12 +247,18 @@ Run the same command again. The installer records each step and continues with t
 
 ## Remove VERNIMP
 
-Retire enrolled agents in **Agents** first.
+[Remove enrolled agents](../agents/README.md#remove-the-agent) and retire them in **Systems → Agents** first.
+
+**Separate tenants** use a supervisor and additional storage. Both commands refuse that layout. Follow [Take a tenant server offline](../RUNBOOK.md#take-a-tenant-server-offline). Keep the supervisor settings in place.
+
+**Before a purge**, copy a verified backup and its key to another system. The installer asks for the instance ID shown on the terminal. Press Enter without typing it to cancel.
 
 | Command, as root | What it does |
 | --- | --- |
-| `/opt/vernimp/current/vernimp-installer uninstall` | Stops the server and removes the program and its services. Keeps the settings, the data, the key, the system account, and `/opt/vernimp/vernimp-installer`, which can finish the removal later. A new installation continues with the kept data. |
-| `/opt/vernimp/current/vernimp-installer uninstall --purge` | Deletes everything in one run, after you type the instance ID: also the settings, the key and the data folder **with its local backups**. At the end it names what is left: the locked system account and the command that removes it, files that VERNIMP did not create, and lines in the system journal. |
+| `/opt/vernimp/current/vernimp-installer uninstall` | Stops the server and removes the current program and its services. Keeps earlier releases, settings, data, key, system account and `/opt/vernimp/vernimp-installer`. Installing the same or a newer release continues with the kept data. |
+| `/opt/vernimp/current/vernimp-installer uninstall --purge` | Stops the server and removes the services, recorded releases, settings, key and data folder **with its local backups**. It lists what remains, including the system account and the command to remove it. System journal entries expire as usual. |
 | `/opt/vernimp/vernimp-installer uninstall --purge` | Deletes what an earlier ordinary removal kept. |
 
-An interrupted removal continues with the same command. A firewall rule that the installer added is removed with the program. If the firewall refuses, for example because firewalld is stopped, the removal goes on and shows the command for the rule. Before you purge, copy a verified backup and the key to another system.
+**After an interruption**, repeat the command. If the current program is already gone, run `sudo /opt/vernimp/vernimp-installer uninstall --purge` to finish a purge. The installer asks for the ID again while it still has the installation record. If the firewall refuses to remove a rule the installer added, removal continues and shows the command for that rule.
+
+**If release files remain**, run `sudo ls -la -- /opt/vernimp/releases`. Later updates also keep older releases from before this version when the installation has no record of them. The installer leaves changed or busy releases and signatures it cannot match. It names each remaining path and continues removing the confirmed data. Compare those paths with your original release archives and installation records. Move anything you need to keep outside `/opt/vernimp` before installing again. A fresh installation needs that folder absent or empty.

@@ -1,7 +1,8 @@
 package workerchan
 
 import (
-	"bytes"
+	"crypto/x509"
+	"encoding/asn1"
 	"maps"
 	"slices"
 	"strings"
@@ -48,13 +49,44 @@ func (h Host) SupportsDeviceEnrollment() bool { return h.payloadFrom(deviceEnrol
 // Windows makes for Intune.
 func (h Host) SupportsWindowsRequest() bool { return h.payloadFrom(windowsRequestPayload) }
 
-// nameValue is the encoded identifier of the attribute that marks them: the
-// validity period of the Intune profile.
-const nameValue = "\x06\x0a\x2b\x06\x01\x04\x01\x82\x37\x0d\x02\x01"
+// DeviceRequestAttribute preserves values that crypto/x509 skips when it
+// cannot represent a device's attribute in CertificateRequest.Attributes.
+type DeviceRequestAttribute struct {
+	ID     asn1.ObjectIdentifier
+	Values []asn1.RawValue `asn1:"set"`
+}
+
+// DeviceRequestAttributes reads the top-level attributes for both the profile
+// check and the choice of Windows agent.
+func DeviceRequestAttributes(csr *x509.CertificateRequest) ([]DeviceRequestAttribute, bool) {
+	var body struct {
+		Version    int
+		Subject    asn1.RawValue
+		PublicKey  asn1.RawValue
+		Attributes []DeviceRequestAttribute `asn1:"tag:0"`
+	}
+	rest, err := asn1.Unmarshal(csr.RawTBSCertificateRequest, &body)
+	return body.Attributes, err == nil && len(rest) == 0
+}
 
 // supportsDeviceRequest says whether the agent can submit this request.
-func (h Host) supportsDeviceRequest(csr []byte) bool {
-	return h.SupportsDeviceEnrollment() && (h.SupportsWindowsRequest() || !bytes.Contains(csr, []byte(nameValue)))
+func (h Host) supportsDeviceRequest(der []byte) bool {
+	if !h.SupportsDeviceEnrollment() {
+		return false
+	}
+	if h.SupportsWindowsRequest() {
+		return true
+	}
+	csr, err := x509.ParseCertificateRequest(der)
+	if err != nil {
+		return false
+	}
+	// The profile already checked that a name-value attribute asks only
+	// for a validity period. The same identifier in a value has no effect.
+	attributes, ok := DeviceRequestAttributes(csr)
+	return ok && !slices.ContainsFunc(attributes, func(a DeviceRequestAttribute) bool {
+		return a.ID.Equal(asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 311, 13, 2, 1})
+	})
 }
 
 // SeparatesHeldServices says whether the agent can name one held service in an

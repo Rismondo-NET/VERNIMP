@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -59,6 +60,120 @@ func TestSCEPADCSThroughIntune(t *testing.T) {
 	d.drive()
 	if reply := device.enroll(laptop, "intune-challenge"); reply.PKIStatus != wire.SUCCESS || len(service.Reports()) != 1 {
 		t.Fatalf("the device gets %v %v\n%s", reply.PKIStatus, reply.FailInfo, d.jobs())
+	}
+}
+
+// A used profile must still turn off if the CA would refuse its settings
+// today. Only an unchanged disable can pass that check.
+func TestSCEPUsedManagedProfileTurnsOff(t *testing.T) {
+	for _, issuer := range []string{"stricter policy", "retired AD CS"} {
+		t.Run(issuer, func(t *testing.T) {
+			d := newDeviceCA(t, "lab")
+			service := intunedouble.Start(t, d.clk)
+			d.app.Service.Intune = &intune.Client{Guard: &netguard.Guard{}, Clock: d.clk, Test: service.Network()}
+			enableSCEP(d.world)
+			admin := d.admin()
+			var body map[string]any
+			var restrict, restore func()
+			want := http.StatusBadRequest
+			if issuer == "retired AD CS" {
+				body = d.body("Tablets", "intune")
+				body["registrationCertificateId"] = d.managed(d.ca, "scep.svc.lab.test", "rsa-3072", bothUses)
+				restrict = func() { d.exec("UPDATE ca_profiles SET retired_ms=1 WHERE id=?", d.ca) }
+				restore = func() { d.exec("UPDATE ca_profiles SET retired_ms=NULL WHERE id=?", d.ca) }
+				want = http.StatusConflict
+			} else {
+				ca := id(d.world, admin.must(201, "POST", issuingCAsPath, map[string]any{"name": "Tablet CA", "environment": "lab",
+					"issuerUrl": "http://pki.example.test/tablet.crt", "crlUrl": "http://pki.example.test/tablet.crl"}))
+				body = scepBody(ca, "Tablets", "intune")
+				restrict = func() {
+					d.changePolicy(admin, ca, map[string]any{"allowedNamePatterns": []string{"*.lab.example.test"}})
+				}
+				restore = func() { d.changePolicy(admin, ca, map[string]any{"allowedNamePatterns": []string{}}) }
+			}
+			body["names"] = map[string]any{"dns": []string{"*.lab.example.test"}, "subject": map[string]any{"OU": []string{"*"}}, "intune": []string{"common_name"}}
+			body["intune"] = map[string]any{"tenantId": intunedouble.Tenant, "clientId": intunedouble.Client}
+			created := admin.must(201, "POST", scepProfiles, body)
+			id := created["id"].(string)
+			path := scepProfiles + "/" + id
+			service.Register(created["intuneCertificate"].(map[string]any)["pem"].(string))
+			service.Expect("tablet", intunedouble.Names{Subject: []string{"CN=" + laptop, "OU=" + id}, SANs: []string{"DNS:" + laptop}})
+			device := newSCEPDevice(d.world, created["url"].(string))
+			request := x509.CertificateRequest{Subject: pkix.Name{ExtraNames: []pkix.AttributeTypeAndValue{
+				{Type: asn1.ObjectIdentifier{2, 5, 4, 3}, Value: laptop},
+				{Type: asn1.ObjectIdentifier{2, 5, 4, 11}, Value: id},
+			}}, DNSNames: []string{laptop}}
+			ask := func() *wire.PKIMessage { return device.ask(wire.PKCSReq, device.key, "tablet", request) }
+			first := ask()
+			if issuer == "retired AD CS" {
+				if first.PKIStatus != wire.PENDING {
+					t.Fatalf("AD CS request = %v", d.history(path))
+				}
+				submit := d.lease(workerchan.SubmitCSR)
+				d.report(submit, d.sign(submit.Operation.Enrollment.CSR, nil))
+				d.drive()
+				first = ask()
+			}
+			if first.PKIStatus != wire.SUCCESS {
+				t.Fatalf("enrollment = %v", d.history(path))
+			}
+			restrict()
+			settings := map[string]any{"enabled": false}
+			for _, key := range []string{"name", "protocol", "caId", "template", "registrationCertificateId", "authorization", "names", "keyTypes", "keyUsages", "extendedKeyUsages", "validityDays", "allowRenewal", "renewalDays", "maxPerHour", "allowHttp", "intune"} {
+				if value, ok := created[key]; ok {
+					settings[key] = value
+				}
+			}
+			settings["name"] = "Also renamed"
+			admin.must(want, "PUT", path, settings)
+			settings["name"] = created["name"]
+			for range 2 {
+				admin.must(200, "PUT", path, settings)
+			}
+			settings["enabled"] = true
+			admin.must(want, "PUT", path, settings)
+			off := admin.must(200, "GET", path, nil)
+			if off["enabled"] != false || off["name"] != created["name"] || !reflect.DeepEqual(off["names"], created["names"]) || !reflect.DeepEqual(off["intune"], created["intune"]) {
+				t.Fatalf("disabled profile = %v %v %v", off["enabled"], off["name"], off["names"])
+			}
+			for method, operation := range map[string]string{"GET": "GetCACert", "POST": "PKIOperation"} {
+				if status, _ := device.call(method, operation, nil); status != http.StatusNotFound {
+					t.Fatalf("%s while off = %d", operation, status)
+				}
+			}
+			restore()
+			admin.must(200, "PUT", path, settings)
+			if again := ask(); again.PKIStatus != wire.SUCCESS || !again.Certificate.Equal(first.Certificate) || len(service.Reports()) != 1 {
+				t.Fatalf("after reactivation = %v, reports %d", again.PKIStatus, len(service.Reports()))
+			}
+		})
+	}
+}
+
+func TestSCEPADCSManualApprovalAfterConnectingIntune(t *testing.T) {
+	d := newDeviceCA(t, "lab")
+	service := intunedouble.Start(t, d.clk)
+	d.app.Service.Intune = &intune.Client{Guard: &netguard.Guard{}, Clock: d.clk, Test: service.Network()}
+	body := d.body("Tablets", "manual")
+	path, address := d.profile(body)
+	device := newSCEPDevice(d.world, address)
+	if reply := device.enroll(laptop, ""); reply.PKIStatus != wire.PENDING {
+		t.Fatalf("manual request = %v", reply.PKIStatus)
+	}
+	admin := d.admin()
+	body["authorization"] = "intune"
+	body["intune"] = map[string]any{"tenantId": intunedouble.Tenant, "clientId": intunedouble.Client}
+	connected := admin.must(200, "PUT", path, body)
+	service.Register(connected["intuneCertificate"].(map[string]any)["pem"].(string))
+	admin.must(204, "POST", path+"/requests/"+d.history(path)["id"].(string)+"/approve", nil)
+	submit := d.lease(workerchan.SubmitCSR)
+	if d.count("SELECT count(*) FROM scep_requests WHERE state='issuing' AND material IS NOT NULL") != 0 {
+		t.Error("manual request kept its CSR for a report")
+	}
+	d.report(submit, d.sign(submit.Operation.Enrollment.CSR, nil))
+	d.drive()
+	if reply := device.enroll(laptop, ""); reply.PKIStatus != wire.SUCCESS || len(service.Reports()) != 0 {
+		t.Fatalf("manual request after connecting Intune = %v, history %v", reply.PKIStatus, d.history(path))
 	}
 }
 

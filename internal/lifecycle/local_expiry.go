@@ -74,8 +74,7 @@ func (s *Service) expiryCheck(ctx context.Context, held bool) (func(context.Cont
 func (s *Service) heldCertificateExpiry(ctx context.Context, tx *sql.Tx, policy store.Policy, now time.Time) error {
 	rows, err := tx.QueryContext(ctx, `SELECT c.id,c.ca_profile_id,ca.source,v.not_before_ms,v.not_after_ms,a.message
 		FROM certificates c JOIN ca_profiles ca ON ca.id=c.ca_profile_id
-		JOIN versions v ON v.id=(SELECT id FROM versions WHERE certificate_id=c.id
-			ORDER BY created_ms DESC,rowid DESC LIMIT 1)
+		JOIN versions v ON v.id=`+store.CurrentVersionID+`
 		LEFT JOIN alerts a ON a.object_type='certificate' AND a.object_id=c.id AND a.condition=? AND a.state='open'
 		WHERE c.archived=0`, ConditionExpiring)
 	if err != nil {

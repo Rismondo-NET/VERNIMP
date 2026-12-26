@@ -21,6 +21,32 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
 
+func TestWindowsKeyRulesNegotiation(t *testing.T) {
+	t.Parallel()
+	if !strings.Contains((workerchan.Lease{}).Features(), workerchan.WindowsKeyRules) {
+		t.Fatal("idle poll does not advertise Windows service rules")
+	}
+	for _, tt := range []struct {
+		header      string
+		linux, want bool
+	}{
+		{"1", true, true}, {"1", false, false},
+		{"windows-1", false, true}, {"windows-1", true, false},
+		{"windows-2", false, false}, {"", false, false},
+	} {
+		r := httptest.NewRequest(http.MethodPost, "/worker/v1/poll", nil)
+		r.Header.Set(workerchan.LocalKeysHeader, tt.header)
+		p, err := workerAgentPoll(r, tt.linux)
+		if err != nil || p.LocalKeys != tt.want {
+			t.Errorf("offer %q, Linux %t: got %t, %v", tt.header, tt.linux, p.LocalKeys, err)
+		}
+		// A server from before Windows service rules recognized only "1".
+		if !tt.linux && p.LocalKeys && r.Header.Get(workerchan.LocalKeysHeader) == "1" {
+			t.Fatal("rollback would enable an unguarded Windows offer")
+		}
+	}
+}
+
 func TestWorkerProtocolDocumentMatchesServer(t *testing.T) {
 	t.Parallel()
 	b, err := os.ReadFile("../../docs/WORKER-PROTOCOL.md")

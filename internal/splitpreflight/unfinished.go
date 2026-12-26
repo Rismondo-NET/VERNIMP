@@ -30,7 +30,10 @@ const (
 // entry it left behind does not change by itself. Such records are carried as
 // they are, still undecided, and an operator resolves them afterwards exactly as
 // before. A job that waits for its next turn is equally safe, unless it has an
-// intent or an unknown outcome that its next pass has to read back first.
+// intent or an unknown outcome that its next pass has to read back first. A job
+// that only reads has nothing to read back: its next pass reads again. That also
+// holds for one that a stop left running. A caller that needs the reading itself
+// to be over asks the engine.
 func ListUnfinished(ctx context.Context, q store.Querier, limit int) ([]Unfinished, error) {
 	rows, err := q.QueryContext(ctx, "SELECT kind,id,job,name,next FROM ("+unfinished+") ORDER BY position,id LIMIT ?", limit)
 	if err != nil {
@@ -57,7 +60,8 @@ func ListUnfinished(ctx context.Context, q store.Querier, limit int) ([]Unfinish
 // finalization was sent.
 const unfinished = `SELECT 'running' AS kind,j.id AS id,j.id AS job,j.kind AS name,j.created_ms AS position,0 AS next
 		FROM main.jobs j WHERE j.state NOT IN ('queued','succeeded','failed','cancelled','needs_attention')
-	UNION ALL SELECT 'unconfirmed',j.id,j.id,j.kind,j.created_ms,j.next_run_ms FROM main.jobs j WHERE j.state='queued' AND (
+			AND NOT (j.state='running' AND j.kind IN (` + store.ReadingJobs + `))
+	UNION ALL SELECT 'unconfirmed',j.id,j.id,j.kind,j.created_ms,j.next_run_ms FROM main.jobs j WHERE j.state='queued' AND j.kind NOT IN (` + store.ReadingJobs + `) AND (
 		EXISTS(SELECT 1 FROM main.steps s WHERE s.job_id=j.id AND (s.state IN ('intended','unknown')
 			OR (s.state='retry' AND s.outcome<>'failed_retryable') OR (s.state='waiting' AND s.outcome<>'waiting')))
 		OR EXISTS(SELECT 1 FROM main.worker_operations o WHERE o.job_id=j.id AND o.state<>'reported')

@@ -11,12 +11,14 @@ import (
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/acme"
+	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/deploy"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
+	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/reports"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
@@ -232,6 +234,32 @@ func TestCAReissueRefusesUnusableTarget(t *testing.T) {
 	}
 	if _, err := f.admin().StartCAReissue(approval.WithMCPToken(ctx, "tok", "admin"), "ca", CAReissueInput{}, f.choices(CAReissueInput{})); !errors.Is(err, authz.ErrRole) {
 		t.Errorf("start through MCP: %v", err)
+	}
+}
+
+type restrictedPlace struct{ initTestAdapter }
+
+func (restrictedPlace) CheckPlaceKey(adapters.Binding, pki.KeyPolicy) error {
+	return errors.New("key no longer supported")
+}
+
+func TestCAReissueQueuedBeforePlaceRestriction(t *testing.T) {
+	f := caReissue(t, 1)
+	f.bind("c0")
+	in := CAReissueInput{KeyPolicy: "rsa-4096"}
+	f.start(t.Context(), in)
+	f.s.Adapters = adapters.NewRegistry(restrictedPlace{})
+	if blocker := f.review(in)["c0"].Blocker; !strings.Contains(blocker, "DC01") {
+		t.Fatalf("key change must name the affected system: %s", blocker)
+	}
+	scoped := authz.WithReadScope(t.Context(), authz.Scope{Global: authz.Scoped})
+	if err := f.s.checkBoundKeys(scoped, f.db.SQL(), f.stored("c0")); !errors.Is(err, ErrInvalid) || strings.Contains(err.Error(), "DC01") {
+		t.Fatalf("a refusal disclosed a system outside the reader's scope: %v", err)
+	}
+	f.schedule()
+	f.expect("running", "ordering")
+	if f.orders() != 1 {
+		t.Fatal("expected one order from the earlier approval")
 	}
 }
 

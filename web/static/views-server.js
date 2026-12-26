@@ -638,8 +638,10 @@
         const held = view.settings.filter((s) => s.notApplied && result.changes.some((line) => line.key === s.key));
         if (view.trial) toast('The new values are active. Confirm them on this page.');
         else if (view.reverted && result.trial) toast('The previous values were restored. The page says why.', { tone: 'error' });
-        else if (held.length) toast(`${names(held.map((s) => s.key))}: the saved value is not used. The page says why.`, { tone: 'error' });
-        else {
+        else if (held.length) {
+          const reason = then ? html`<a href="${place(held[0])}">Review Server settings → Listeners</a>` : 'The page says why.';
+          toast(html`${names(held.map((s) => s.key))}: the saved value is not used. ${reason}`, { tone: 'error' });
+        } else {
           toast(done, { tone: 'success' });
           if (then) return void then();
         }
@@ -795,5 +797,8 @@
   const agentPort = (then) => askFor('worker_listen', { heading: 'Turn on the port for agents', intro: 'Agents connect to this address. Check that it is the one that your computers reach.', then,
     value: (view) => known('worker_listen').suggest(view)[0] });
 
-  V.serverSettings = { allowed, find, restored, agentPort, isGroup: (id) => GROUPS.some(([key]) => key === id) };
+  const estAddress = (then) => askFor('est_listen', { heading: 'Set the EST address', intro: 'Choose an address your devices can reach. After the restart, you’ll return to the EST profile.', then,
+    value: (view) => known('est_listen').suggest(view)[0] });
+
+  V.serverSettings = { allowed, find, restored, agentPort, estAddress, isGroup: (id) => GROUPS.some(([key]) => key === id) };
 })();

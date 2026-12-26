@@ -54,6 +54,13 @@ func (s *Service) makeLocalKey(ctx context.Context, job engine.Job) error {
 		return remote.Errorf(remote.Terminal, "the key of this certificate is made somewhere else now")
 	}
 	if custody.JobID == job.ID {
+		// A crash can leave the public request committed and the step still
+		// open. A replacement agent must also understand the eventual import.
+		if why, err := noKeyOn(ctx, s.DB.SQL(), connection); err != nil {
+			return err
+		} else if why != "" {
+			return &engine.Wait{After: time.Minute, Reason: why, Free: true}
+		}
 		return nil
 	}
 	if cert.Paused && job.Params["action"] == approval.ActionRenew {
@@ -149,10 +156,16 @@ func newLocalKey(ctx context.Context, q store.Querier, certificateID, key string
 
 // checkKeyReaches refuses a system that the private key cannot get to. It is
 // known from the start, also before the first order.
-func checkKeyReaches(ctx context.Context, q store.Querier, certificateID, connectionID string) error {
+func checkKeyReaches(ctx context.Context, q store.Querier, certificateID, connectionID, kind string) error {
 	custody, err := store.CertificateKeyCustody(ctx, q, certificateID)
-	if err != nil || custody.DeliversTo(connectionID) {
+	if err != nil {
 		return err
+	}
+	if custody.DeliversTo(connectionID) {
+		if why := workerchan.LocalKeyRefusal(kind); custody.ConnectionID != "" && why != "" {
+			return conflictf("%s", why)
+		}
+		return nil
 	}
 	if custody.Elsewhere {
 		return invalid("this certificate uses a private key held outside VERNIMP")
@@ -193,7 +206,7 @@ func knowsComputer(ctx context.Context, q store.Querier, connectionID string) (b
 
 // checkVersionKey is checkKeyReaches for one version, whose key can be gone.
 func checkVersionKey(ctx context.Context, q store.Querier, v store.Version, connectionID string) error {
-	if err := checkKeyReaches(ctx, q, v.CertificateID, connectionID); err != nil || v.KeySecretID != "" {
+	if err := checkKeyReaches(ctx, q, v.CertificateID, connectionID, ""); err != nil || v.KeySecretID != "" {
 		return err
 	}
 	custody, err := store.CertificateKeyCustody(ctx, q, v.CertificateID)

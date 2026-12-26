@@ -157,7 +157,9 @@ func (s windowsService) run(ctx context.Context, ready chan<- struct{}) (err err
 	}
 	// Only the installed tray of an interactive session receives the request code.
 	status := func(h windows.Handle) Status {
-		return trayStatus(loop.Status(), s.clock.Now(), h, allowTray)
+		view := trayStatus(loop.Status(), s.clock.Now(), h, allowTray)
+		view.ADCSConsent = readTrayConsent(paths.state, checkPath)
+		return view
 	}
 	allowCode := func(h windows.Handle) error {
 		_, err := allowTray(h)

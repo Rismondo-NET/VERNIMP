@@ -61,7 +61,7 @@ func agentTime(r *http.Request) time.Time {
 	return at
 }
 
-func workerAgentPoll(r *http.Request) (workerchan.AgentPoll, error) {
+func workerAgentPoll(r *http.Request, linux bool) (workerchan.AgentPoll, error) {
 	p := workerchan.AgentPoll{Enrollment: r.Header.Get("Vernimp-Agent-Enrollment") == "1", Supported: r.Header.Get("Vernimp-Agent-Update") == "1"}
 	p.EnrollmentRecovery = p.Enrollment && r.Header.Get("Vernimp-Agent-Enrollment-Recovery") == "1"
 	if v := r.Header.Values(workerchan.ADCSPermissionHeader); len(v) != 0 {
@@ -76,7 +76,9 @@ func workerAgentPoll(r *http.Request) (workerchan.AgentPoll, error) {
 		}
 		p.TrustRoots = v[0]
 	}
-	p.LocalKeys = r.Header.Get(workerchan.LocalKeysHeader) == "1"
+	if values := r.Header.Values(workerchan.LocalKeysHeader); len(values) == 1 {
+		p.LocalKeys = linux && values[0] == "1" || !linux && values[0] == workerchan.WindowsLocalKeys
+	}
 	payload := r.Header.Values("Vernimp-Worker-Payload")
 	if len(payload) == 1 && payload[0] != "" {
 		p.WindowsPayloadVersion = payload[0]

@@ -12,21 +12,16 @@ import (
 // The endpoint history report covers up to 366 days.
 const EndpointHistoryDays = 400
 
-// historyJobs are the background checks whose finished runs may go. They only
-// read, their result is kept apart from the job, and no later work asks for an
-// old one. Every other kind of job is the record of a change.
-const historyJobs = `'monitor_probe','discovery_scan','discovery_ct_poll'`
-
 // StoredHistory counts the finished background checks.
 func StoredHistory(ctx context.Context, q store.Querier) (int, error) {
 	var n int
-	err := q.QueryRowContext(ctx, `SELECT count(*) FROM jobs WHERE kind IN (`+historyJobs+`) AND state IN ('succeeded','failed','cancelled')`).Scan(&n)
+	err := q.QueryRowContext(ctx, `SELECT count(*) FROM jobs WHERE kind IN (`+store.ReadingJobs+`) AND state IN ('succeeded','failed','cancelled')`).Scan(&n)
 	return n, err
 }
 
 // The newest run of a schedule stays: it says when and how it last ended. So
 // does a run whose observation is still shown.
-const oldJobs = `SELECT j.id FROM jobs j WHERE j.kind IN (` + historyJobs + `) AND j.state IN ('succeeded','failed','cancelled') AND j.updated_ms<?
+const oldJobs = `SELECT j.id FROM jobs j WHERE j.kind IN (` + store.ReadingJobs + `) AND j.state IN ('succeeded','failed','cancelled') AND j.updated_ms<?
 	AND j.rowid<(SELECT max(n.rowid) FROM jobs n WHERE n.kind=j.kind AND n.subject_id=j.subject_id)
 	AND NOT EXISTS (SELECT 1 FROM monitor_observations m WHERE m.job_id=j.id) LIMIT ?`
 

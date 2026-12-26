@@ -109,7 +109,11 @@ func (s *Server) operate(ctx context.Context, p Profile, raw []byte, source stri
 	if m.ra != nil {
 		ra = *m.ra
 	}
-	return m.answer(ra, r)
+	data, err := m.answer(ra, r)
+	if err == nil && (r.status == wire.SUCCESS || r.status == wire.PENDING && r.renewal) {
+		s.Attempts.clear(source, p.Protocol, p.ID)
+	}
+	return data, err
 }
 
 func (s *Server) dispatch(ctx context.Context, p Profile, m *message, credentials []raCredential) (reply, *request, error) {
@@ -249,6 +253,7 @@ func (s *Server) enroll(ctx context.Context, tx *sql.Tx, seen Profile, m *messag
 			answer, err := s.attempt(ctx, tx, p, m, r, a)
 			var no *refusal
 			if !errors.As(err, &no) {
+				answer.renewal = err == nil
 				return answer, err
 			}
 			ok, e := s.mayEnrollAnew(ctx, tx, p, r)
@@ -343,6 +348,10 @@ func (s *Server) attempt(ctx context.Context, tx *sql.Tx, p Profile, m *message,
 	}
 
 	if err := s.requireWork(ctx, tx); err != nil {
+		return reply{}, err
+	}
+	// A hold prevents new orders, never collection of a prior acceptance.
+	if err := withheldOrder(ctx, tx, p, r.identity); err != nil {
 		return reply{}, err
 	}
 	if err := s.finalOrder(ctx, tx, p, r); err != nil {
@@ -612,6 +621,37 @@ func (s *Server) checkRevoked(ctx context.Context, q store.Querier, profile, key
 			return refuse(wire.BadRequest, causeKeyLeaked)
 		}
 	}
+	// A withheld request has no version_id. Only key compromise on its
+	// returned certificate condemns the key. Compare the signed leaf since
+	// the CA may have returned a different key from the one requested.
+	rows, err := q.QueryContext(ctx, `SELECT v.leaf_pem,a.state FROM acme_revocations a
+		JOIN versions v ON v.fingerprint=a.fingerprint JOIN acme_orders o ON o.id=v.order_id
+		JOIN scep_requests r ON r.job_id=o.job_id AND r.certificate_id=v.certificate_id
+		WHERE r.profile_id=? AND r.state='refused' AND a.reason=1 AND a.state IN ('unknown','revoked')
+		AND (r.key_hash IN (?,?) OR r.cause IN ('acme_certificate:key','acme_certificate:request'))`, profile, key, signer)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var pem, state string
+		if err := rows.Scan(&pem, &state); err != nil {
+			return err
+		}
+		k, err := store.LeafKey(pem)
+		if err != nil {
+			return err
+		}
+		if k == key || k == signer {
+			if state == "revoked" {
+				return refuseRevoked(2)
+			}
+			level = max(level, 1)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
 	return refuseRevoked(level)
 }
 
@@ -766,6 +806,11 @@ func (s *Server) issue(ctx context.Context, tx *sql.Tx, p Profile, row *record, 
 	if err := json.Unmarshal(row.material, &stored); err != nil {
 		return err
 	}
+	// A manual request can still be waiting when its profile joins Intune.
+	// Only the tenant that confirmed this request gets its result.
+	if p.Authorization == AuthIntune && p.Intune != nil && stored.Intune != "" && stored.Intune == p.Intune.TenantID {
+		row.report = reportPending
+	}
 	if p.ordered() {
 		return s.order(ctx, tx, p, row, stored.CSR, certificate, grant)
 	}
@@ -785,9 +830,6 @@ func (s *Server) issue(ctx context.Context, tx *sql.Tx, p Profile, row *record, 
 		return err
 	}
 	row.state, row.certificate, row.version = stateIssued, c.ID, v.ID
-	if p.Authorization == AuthIntune {
-		row.report = reportPending
-	}
 	if _, err := tx.ExecContext(ctx, `UPDATE scep_requests SET state='issued',certificate_id=?1,version_id=?2,report_state=?3,
 		material=CASE WHEN ?3='pending' THEN material END,updated_ms=?4 WHERE id=?5`, c.ID, v.ID, row.report, store.Ms(s.now()), row.id); err != nil {
 		return err
@@ -962,7 +1004,7 @@ func (s *Server) getCert(ctx context.Context, p Profile, m *message, plain []byt
 // row remains.
 func (s *Server) recordRefusal(ctx context.Context, p Profile, m *message, r *request, no *refusal, source string) {
 	if err := s.ca.Audit.Aggregate(ctx, audit.Event{Actor: "anonymous", Action: p.Protocol + ".request_refused", ObjectType: "scep_profile", ObjectID: p.ID,
-		Outcome: audit.OutcomeDenied, Detail: map[string]any{"source": source, "cause": no.cause}}); err != nil {
+		Outcome: audit.OutcomeDenied, Detail: map[string]any{"source": source, "cause": causeCode(no.cause)}}); err != nil {
 		s.opts.Log.Error("audit of a refused enrollment failed", "error", err.Error())
 	}
 	if m.kind == wire.CertPoll || m.kind == wire.GetCert || no.recorded {
@@ -1080,6 +1122,7 @@ func (s *Server) Requests(ctx context.Context, profile string) ([]Request, error
 		}
 		r.Names = slices.DeleteFunc(who.names(), func(n string) bool { return n == "" })
 		r.Identity, r.Renewal, r.Message = *who.inventory(), kind == "17", causeText(r.Cause)
+		r.Cause = causeCode(r.Cause)
 		if r.Cause == OrderNotSent {
 			r.Message = notSentText(stopped)
 		} else if r.Cause == OrderProfileChanged && r.ADCSRequestID != 0 {

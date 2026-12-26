@@ -104,6 +104,8 @@ var tableClasses = map[string]tableClass{
 	"leaked_keys":                     tenantOnly,
 	"ca_time_observations":            tenantOnly,
 	"adcs_profiles":                   tenantOnly,
+	"adcs_revocation_lists":           tenantOnly,
+	"adcs_revocation_evidence":        tenantOnly,
 	"adcs_profile_agents":             tenantOnly,
 	"adcs_requests":                   tenantOnly,
 	"manual_certificate_profiles":     tenantOnly,

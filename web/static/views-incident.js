@@ -178,7 +178,7 @@
           entry.previousOrder !== job?.id || (job && job.state !== 'succeeded') || c.adcsRequest?.canRecover)
         return stop('Version or order changed or needs attention. Review the certificate.');
       if (ordering && (c.renewalSource === 'manual' || !c.actions?.forceRenew?.allowed))
-        return stop('Reissue unavailable. Check renewal options.');
+        return stop('Reissue unavailable. Check the certificate.');
     }
     if (!version?.id || !/^[a-f0-9]{64}$/i.test(version.fingerprint) || (!ordering &&
         (version.importRestriction || !(Date.parse(version.notBefore) <= now && Date.parse(version.notAfter) > now))))

@@ -19,8 +19,8 @@ type PlaceNameCheck interface {
 }
 
 // PlaceKeyCheck is implemented by an adapter with places that cannot use every
-// key type. The policy is fixed for all versions of a certificate, so a pairing
-// that is allowed here stays deliverable at every renewal.
+// key type. It checks a pairing or change of key policy without contacting the
+// target. A place that keeps the key type may use Binding.CurrentKey if known.
 type PlaceKeyCheck interface {
 	CheckPlaceKey(b Binding, key pki.KeyPolicy) error
 }

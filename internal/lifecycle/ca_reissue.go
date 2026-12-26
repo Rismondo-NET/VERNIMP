@@ -431,7 +431,7 @@ func refusedFor(err error) (string, error) {
 	for _, kind := range []error{ErrInvalid, ErrConflict} {
 		if errors.Is(err, kind) {
 			text := strings.TrimPrefix(err.Error(), kind.Error()+": ")
-			return strings.ToUpper(text[:1]) + text[1:] + ".", nil
+			return strings.ToUpper(text[:1]) + strings.TrimSuffix(text[1:], ".") + ".", nil
 		}
 	}
 	return "", err
@@ -498,6 +498,11 @@ func (s *Service) reissueCandidate(ctx context.Context, q store.Querier, c store
 		var refusal error
 		if out.next, out.Notes, refusal = s.reissued(ctx, q, c, target, key); refusal != nil {
 			return refusal
+		}
+		if reissue == "" && out.next.KeyPolicy != c.KeyPolicy {
+			if err := s.checkBoundKeys(ctx, q, out.next); err != nil {
+				return err
+			}
 		}
 		if waits, err := store.WaitsInCAReissue(ctx, q, c.ID, reissue); err != nil {
 			return err

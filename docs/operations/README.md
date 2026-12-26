@@ -26,20 +26,27 @@ Keep production outside the test ranges. An operation involving a production obj
 
 ## From order to verified delivery
 
-1. **Check the request.** Review the DNS names, issuer and validation method on the certificate. Confirm that you can answer the challenge and that the certificate covers each client-facing name.
-2. **Check the destination.** A connection identifies a system. A consumer uses that connection. Each binding selects a specific listener, site or application. Preview the changes, including any service restart, and identify how to recover access.
-3. **Order once.** Open **Jobs** to follow the order. The issued version has a leaf fingerprint and an expiry. Record the version you expect each destination to serve.
-4. **Deliver that version.** In **Deliveries**, check each consumer separately. A device can accept a new certificate while its listener continues to serve the old one.
-5. **Observe the listener.** Verify the destination host, port and server name. Compare the expected and observed fingerprints. Check the name and chain independently. A staging certificate can match perfectly while clients still reject its issuer.
-6. **Test renewal.** Review the next order time, give the necessary approvals and observe the next scheduled cycle. After renewal, check the new version and each endpoint again. Keep the previous certificate until recovery has been tested.
+1. Review the names, issuer and proof on the [certificate](../issuers/README.md#5-define-the-certificate). Each name clients use must be covered.
+2. Review the [delivery plan](../consumers/README.md#add-a-certificate-in-one-go). Check each place, any restart and how to recover access before confirming.
+3. Follow the order in **Activity → Jobs**. Record the fingerprint and expiry of the issued version.
+4. Open **Activity → Deliveries**. Check each system separately. A device can accept a certificate while its listener still serves the old one.
+5. Compare the expected and observed fingerprints for each address, port and server name. Check the name and chain independently. A staging certificate can match even when clients reject its issuer.
+6. On the certificate, open **More → Edit automatic renewal…** and check **Renewal starts**. Review [approval coverage](#approvals-and-recurring-work) before that date.
+7. After the scheduled renewal, check the new version and each endpoint again. Keep the previous certificate until recovery has been tested.
 
 ## Approvals and recurring work
 
 Use a single-use approval for a particular production action. A standing renewal approval covers one certificate and the selected actions and bindings. Review every destination receiving the private key, especially when several published applications share a connection. Confirm the application identity as well as the displayed address.
 
-A new binding or changed scope can require a replacement approval. Check **Approvals** for expiry and **Overview** for gaps before the next order. The start of the renewal window is a scheduling event. Expiry and missed approval deadlines require separate attention. A paused consumer can still have a failed or unverified binding.
+A new binding or changed scope can require a replacement approval. On a production certificate, an administrator can open **Unattended renewal** and check what the approval covers.
 
-For a new host, compare the full public-key fingerprint, or for adoption the match code, through a separate trusted channel before confirming it. A pending host receives no work. Confirmed hosts start in **Inspect** mode. Review the host's bindings before **Allow delivery…**, because a version that is already waiting is then delivered at once. See [agent enrollment](../agents/README.md) for bulk codes, expiration and revocation, and [Inspect and confirm before delivery](../agents/README.md#inspect-and-confirm-before-delivery).
+- If there is no standing approval, choose **Approve unattended renewal…**.
+- If renewal is covered but automatic delivery still needs approval, choose **Approve delivery…**.
+- To change other terms of an existing approval, choose **Edit unattended renewal…**.
+
+Check **Approvals** for expiry and **Overview** for gaps before the next order. The start of the renewal window is a scheduling event. Expiry and missed approval deadlines require separate attention. A paused consumer can still have a failed or unverified binding.
+
+For a new computer, [compare its identity before confirming it](../agents/README.md#choose-how-a-host-enrolls). A pending computer receives no work. [Review its services](../agents/README.md#inspect-and-confirm-before-delivery) before **Allow delivery…**. A waiting version can be delivered at once.
 
 ## Triage a failure
 
@@ -54,7 +61,7 @@ For a new host, compare the full public-key fingerprint, or for adoption the mat
 
 Automatic retries are bounded. After a job stops for attention, resolve the cause and choose the retry action. Retry and redeploy keep the existing version. Force renewal creates a separate order.
 
-**Clear all** in Alerts hides the currently displayed occurrences for your account. Other operators, monitoring and notifications still see the condition. Open **Cleared by you** to review them. A changed or reopened alert comes back.
+In **Activity → Alerts**, set **Show** to **Open** to see current problems. **Hide for me** on **Overview** hides a warning there for your account. The warning returns if the alert changes or reopens. The alert stays open in **Activity → Alerts**, monitoring and notifications until its cause is gone.
 
 ## Choose a monitoring integration
 
@@ -80,13 +87,20 @@ The tests feed synthetic data through the HTTP handler and Checkmk parser and co
 
 ## Platform updates
 
-Fresh installations use the public [VERNIMP releases](https://github.com/Rismondo-NET/VERNIMP/releases). Upgrades keep the selected source. Change it, or turn update checks off, under **Settings → Server settings → Updates**.
+With separate tenants the console shows **Settings → Agent updates**. A platform administrator [upgrades the tenant service on the server](../RUNBOOK.md#upgrade-the-installed-tenant-service).
 
-1. Open **Settings → Platform updates**. Under **Technical details**, check the exact repository and installed version. For `Rismondo-NET/VERNIMP` the server and download helper use anonymous requests. If a credential remains from an earlier setup, choose **Edit update policy** and remove it. Older binaries and restored backups can still have the old behavior.
-2. Choose **Check for updates**. Daily checks discover versions. An administrator starts installation. On a rate limit, wait until the displayed retry time.
-3. Choose **Download & verify**. Compare the target version, tag commit and archive SHA-256 with the release you selected. Stop if any value differs. Review release notes and backup compatibility.
-4. Preserve a verified backup and its separate key. Arrange a maintenance window, confirm the update and expect the console to disconnect briefly.
-5. Confirm the running version, health, scheduled backups and pending work. If the attempt rolled back, inspect the cause before trying again. For **Recovery required**, keep the hold in place and use the [recovery runbook](../RUNBOOK.md).
+For a single installation, [prepare for the upgrade](../installation/REFERENCE.md#upgrade) first. Fresh installations check [VERNIMP releases](https://github.com/Rismondo-NET/VERNIMP/releases) without a GitHub account or token. Upgrades keep the selected source. [Change the source or turn checks off](../RUNBOOK.md#change-the-update-source) under **Settings → Server settings → Updates**.
+
+1. Open **Settings → Platform updates → Technical details and update policy**. Check the repository and installed version. For the public repository, **Edit update policy…** lets you remove a stored token. Older binaries and restored backups can still have the old behavior.
+2. Choose **Check for updates** or, after the first check, **Check again**. On a rate limit, wait until the displayed retry time. Daily checks discover versions. An administrator starts installation.
+3. Read the release notes and check backup compatibility.
+4. Choose **Download & verify**. Wait for **Ready to install**.
+5. Under **Technical details and update policy**, compare **Release**, **Commit** and **SHA-256** with the release you selected. Stop if any value differs.
+6. Choose **Review installation**. If work is still running, [check the hold](../RUNBOOK.md#a-prepared-platform-update-is-waiting).
+7. Confirm **Install** followed by the version number. The updater stops the server, backs up the database and starts the new version. Expect a brief disconnection.
+8. At **Update complete**, choose **Reload console** if offered. Repeat the [installation checks](../installation/REFERENCE.md#check-the-installation). Expect the new version, unchanged instance ID and CA fingerprint, and `bootstrapRequired` set to `false`. Check scheduled backups and pending work.
+
+If the status is uncertain, choose **Refresh status** before taking another action. After a rollback, inspect the cause. For **Recovery required**, keep the hold in place and follow [A platform update stopped](../RUNBOOK.md#a-platform-update-stopped).
 
 ### Agent update signing
 
@@ -105,10 +119,10 @@ If you run a changed version for other people, the license asks you to offer the
 
 If the page says that the version does not name its exact source, do not offer that build to others.
 
-If you pass an agent on, pass on its source address too. The ZIP downloads contain it in `SOURCE-AND-LICENSES.txt`. For the Windows installer it is next to the download under **Hosts**, and `vernimp-agent licenses` prints it.
+If you pass an agent on, pass on its source address too. The ZIP downloads contain it in `SOURCE-AND-LICENSES.txt`. For the Windows installer it is next to the download under **Systems → Agents → Install an agent…**, and `vernimp-agent licenses` prints it.
 
 ## Prepare for recovery
 
-Keep an off-host backup, the matching key and key version in separate custody, the original configuration, and the verified release needed to recover. Protect the backup as sensitive material. Record the last successful restore rehearsal and repeat it after a change to storage or key custody.
+[Keep an off-host backup](../installation/REFERENCE.md#back-up-the-data-and-the-key), the matching key and key version in separate custody, the original configuration, and the verified release needed to recover. Protect the backup as sensitive material. Record the last successful restore rehearsal and repeat it after a change to storage or key custody.
 
-Rehearse with an isolated destination. Prove that the archive opens, that the instance identity matches and that work stays quarantined. Inventory external changes since the snapshot. A database restore cannot undo certificates already issued or changes already applied to devices.
+[Rehearse a cold restore](../RUNBOOK.md#rehearse-a-cold-restore-on-a-replacement-host) on an isolated destination. Prove that the archive opens, that the instance identity matches and that work stays quarantined. Inventory external changes since the snapshot. A database restore cannot undo certificates already issued or changes already applied to devices.

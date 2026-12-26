@@ -189,9 +189,10 @@ func (m *message) open(credentials []raCredential, allow3DES bool) (plain []byte
 }
 
 type reply struct {
-	status wire.PKIStatus
-	info   wire.FailInfo
-	certs  []*x509.Certificate // the issued certificate first, then its intermediates
+	status  wire.PKIStatus
+	info    wire.FailInfo
+	certs   []*x509.Certificate // the issued certificate first, then its intermediates
+	renewal bool                // determined by enrollment policy, not the message type
 }
 
 // answer builds the signed CertRep. A certificate is encrypted to the signer of

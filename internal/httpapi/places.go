@@ -388,23 +388,30 @@ func (f *fleet) systemRef(id string) nameRef {
 
 // readVersions numbers the versions as store.ListVersions does.
 func (f *fleet) readVersions(ctx context.Context, q store.Querier) error {
-	rows, err := q.QueryContext(ctx, `SELECT certificate_id,id,fingerprint,not_before_ms,not_after_ms,deleted_before
+	rows, err := q.QueryContext(ctx, `SELECT certificate_id,id,fingerprint,not_before_ms,not_after_ms,deleted_before,`+store.UnreleasedDeviceVersion+`
 		FROM versions ORDER BY certificate_id,created_ms,rowid`)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
+	var previous string
+	var number int
 	for rows.Next() {
 		var id, version, fingerprint string
 		var starts, ends int64
 		var deleted int
-		if err := rows.Scan(&id, &version, &fingerprint, &starts, &ends, &deleted); err != nil {
+		var unreleased bool
+		if err := rows.Scan(&id, &version, &fingerprint, &starts, &ends, &deleted, &unreleased); err != nil {
 			return err
 		}
-		if _, visible := f.certificates[id]; !visible {
+		if id != previous {
+			previous, number = id, 0
+		}
+		number++
+		if _, visible := f.certificates[id]; !visible || unreleased {
 			continue
 		}
-		f.versions[id] = append(f.versions[id], servedVersion{version, fingerprint, store.T(ends), deleted + len(f.versions[id]) + 1, store.T(ends).Sub(store.T(starts))})
+		f.versions[id] = append(f.versions[id], servedVersion{version, fingerprint, store.T(ends), deleted + number, store.T(ends).Sub(store.T(starts))})
 	}
 	return rows.Err()
 }

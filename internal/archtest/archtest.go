@@ -115,6 +115,27 @@ var intuneNamesFiles = []string{
 	"internal/scep/server.go", "internal/scep/est.go",
 }
 
+// Only the application option may supply the service flag. The service passes
+// it unchanged to the SCEP options. The other files only declare or read it.
+func checkIntuneWrite(path string, dst, src ast.Expr, add func(string, token.Pos, string)) {
+	field, _ := ast.Unparen(dst).(*ast.Ident)
+	if sel, ok := ast.Unparen(dst).(*ast.SelectorExpr); ok {
+		field = sel.Sel
+	}
+	if field == nil || (field.Name != "IntuneNames" && field.Name != "IntuneNamesForTests") {
+		return
+	}
+	if from, ok := ast.Unparen(src).(*ast.SelectorExpr); ok && field.Name == "IntuneNames" {
+		if obj, ok := from.X.(*ast.Ident); ok {
+			if path == "internal/app/app.go" && obj.Name == "opt" && from.Sel.Name == "IntuneNamesForTests" ||
+				path == "internal/lifecycle/scep.go" && obj.Name == "s" && from.Sel.Name == "IntuneNames" {
+				return
+			}
+		}
+	}
+	add(RuleTestSeam, field.Pos(), field.Name+" may only forward the test option")
+}
+
 // seamHomes are the only packages whose product code may name a seam.
 var seamHomes = []string{"internal/netguard/", "internal/authz/", "internal/app/", "internal/archtest/"}
 
@@ -453,7 +474,7 @@ func checkGo(path string, src []byte) []Violation {
 	}
 	if isTest && platformName.MatchString(path) {
 		switch path {
-		case "internal/agent/pipe_windows_test.go", "internal/agent/update_windows_test.go":
+		case "internal/agent/pipe_windows_test.go", "internal/agent/tray_consent_windows_test.go", "internal/agent/update_windows_test.go":
 			// The worker-windows job runs the Win32 probes explicitly.
 		case "internal/agent/files_linux_test.go", "internal/updates/trust_linux_test.go":
 			// The Linux race job runs the Linux file transaction and trust probes.
@@ -476,9 +497,11 @@ func checkGo(path string, src []byte) []Violation {
 			add(RuleClock, imp.Pos(), "dot import of time")
 		}
 		// Only host adapters may start processes. The offline supervisor
-		// has one fixed re-exec of the running image.
+		// has one fixed re-exec of the running image. The elevated tray
+		// starts its own pinned copy of the consent page and nothing else.
 		if p == "os/exec" && !testSupport && path != "internal/installer/native_linux.go" &&
 			path != "internal/agent/bridge_windows.go" && path != "internal/agent/transaction_linux.go" &&
+			path != "internal/agent/tray_page_windows.go" &&
 			!(imp.Name == nil && fixedTenantInvocation(path, file, fset, src)) {
 			add(RuleExec, imp.Pos(), "product code outside host process adapters starts no processes")
 		}
@@ -506,6 +529,23 @@ func checkGo(path string, src []byte) []Violation {
 		}
 		if inHandlers {
 			checkRouteScope(n, add)
+		}
+		if !testSupport && (slices.Contains(intuneNamesFiles, path) || strings.HasPrefix(path, "internal/app/")) {
+			switch x := n.(type) {
+			case *ast.AssignStmt:
+				for i, dst := range x.Lhs {
+					var src ast.Expr
+					if len(x.Lhs) == len(x.Rhs) {
+						src = x.Rhs[i]
+					}
+					checkIntuneWrite(path, dst, src, add)
+				}
+			case *ast.RangeStmt:
+				checkIntuneWrite(path, x.Key, nil, add)
+				checkIntuneWrite(path, x.Value, nil, add)
+			case *ast.KeyValueExpr:
+				checkIntuneWrite(path, x.Key, x.Value, add)
+			}
 		}
 		if shipped {
 			checkListeners(path, n, imports, add)

@@ -3,7 +3,7 @@
 # must never become PowerShell strings.
 $script:WorkerUtf8 = [Text.UTF8Encoding]::new($false, $true)
 $script:WorkerV1 = @{
-    Version = '1'; Agent = '1.1.52'; Lease = 120; Claim = 15; Idle = 30; IdleJitter = 5
+    Version = '1'; Agent = '1.1.55'; Lease = 120; Claim = 15; Idle = 30; IdleJitter = 5
     RenewDays = 20; RenewSpacing = 3600; Suspended = 300; AuthFailures = 3
 }
 
@@ -168,14 +168,29 @@ function Assert-WorkerBinding($Binding) {
         if ($p['option.iis_ssl_mode'] -ceq 'SNI' -and $p.hostname -ceq '') { throw 'protocol_value' }
     }
 }
+function Assert-WorkerKeyRequest($Request) {
+    Assert-WorkerShape $Request @('job','key','subject','extensions')
+    Assert-WorkerId $Request.job
+    Assert-WorkerPattern $Request.key '\A(?:rsa-(?:2048|3072|4096)|ecdsa-p(?:256|384))\z'
+    if ($Request.extensions -isnot [object[]] -or $Request.extensions.Length -ne 1) { throw 'protocol_value' }
+    $ext = $Request.extensions[0]
+    Assert-WorkerShape $ext @('id','value') @('critical')
+    Assert-WorkerPattern $ext.id '\A2\.5\.29\.17\z'
+    if ($ext.Contains('critical') -and $ext.critical -isnot [bool]) { throw 'protocol_value' }
+    foreach ($value in @($Request.subject, $ext.value)) {
+        Assert-WorkerPattern $value '\A[A-Za-z0-9+/]{1,21846}={0,2}\z'
+        $bytes = [Convert]::FromBase64String($value)
+        if ($bytes.Length -gt 16384 -or [Convert]::ToBase64String($bytes) -cne $value) { throw 'protocol_value' }
+    }
+}
 function Assert-WorkerLease($Lease) {
     Assert-WorkerShape $Lease @('id','lease','lease_seconds','operation')
     Assert-WorkerId $Lease.id
     Assert-WorkerId $Lease.lease
     if ($Lease.lease_seconds -isnot [long] -or $Lease.lease_seconds -lt 1 -or $Lease.lease_seconds -gt $script:WorkerV1.Lease) { throw 'protocol_lease_time' }
     $op = $Lease.operation
-    Assert-WorkerShape $op @('kind') @('fingerprint','bindings','binding','previous','password','artifact_token','replaces','dns','enrollment','initialize','root')
-    Assert-WorkerPattern $op.kind '\A(?:inventory|import_pfx|bind|read_binding|dns_challenge|submit_csr|retrieve_request|adcs_directory|preflight_binding|initialize_binding|trust_root|read_root)\z'
+    Assert-WorkerShape $op @('kind') @('fingerprint','bindings','binding','previous','password','artifact_token','replaces','dns','enrollment','initialize','root','request','local_key')
+    Assert-WorkerPattern $op.kind '\A(?:inventory|create_request|import_pfx|bind|read_binding|dns_challenge|submit_csr|retrieve_request|adcs_directory|preflight_binding|initialize_binding|trust_root|read_root)\z'
     switch ($op.kind) {
         'inventory' {
             Assert-WorkerShape $op @('kind') @('fingerprint','bindings')
@@ -190,12 +205,21 @@ function Assert-WorkerLease($Lease) {
                 }
             }
         }
+        'create_request' {
+            Assert-WorkerShape $op @('kind','request')
+            Assert-WorkerKeyRequest $op.request
+        }
         'import_pfx' {
-            # replaces: this one is for the mail services of Exchange, and stays out of their sight for now.
-            Assert-WorkerShape $op @('kind','fingerprint','password','artifact_token') @('replaces')
+            if ($op.Contains('local_key')) {
+                Assert-WorkerShape $op @('kind','fingerprint','local_key','artifact_token')
+                if ($op.local_key -isnot [bool] -or !$op.local_key) { throw 'protocol_value' }
+            } else {
+                # replaces: this one is for the mail services of Exchange, and stays out of their sight for now.
+                Assert-WorkerShape $op @('kind','fingerprint','password','artifact_token') @('replaces')
+                if ($op.Contains('replaces')) { Assert-WorkerFingerprint $op.replaces -Optional }
+                Assert-WorkerSecret $op.password
+            }
             Assert-WorkerFingerprint $op.fingerprint
-            if ($op.Contains('replaces')) { Assert-WorkerFingerprint $op.replaces -Optional }
-            Assert-WorkerSecret $op.password
             Assert-WorkerSecret $op.artifact_token
         }
         'bind' {
@@ -402,6 +426,15 @@ function New-WorkerCertificateRequest($Context, $Body, $RequestTags, $Proposal) 
     return $request
 }
 
+function Add-WorkerLocalKeyOffer($Context, $Headers) {
+    # The first poll learns the server's rules. A rolled-back server ignores
+    # this value even on the first poll after rollback.
+    if ($Context['WindowsKeyRules']) { $Headers.Add('Vernimp-Local-Keys', 'windows-1') }
+}
+function Assert-WorkerLocalKeyRules($Context, $Operation) {
+    if (!$Context['WindowsKeyRules'] -and ($Operation.kind -ceq 'create_request' -or
+        $Operation.Contains('local_key'))) { throw 'protocol_value' }
+}
 function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $ReportBody, [int] $BudgetMs = 10000,
         [switch] $BinaryAgent, [string] $UpdateId, [switch] $RolledBack, [switch] $Committed, [switch] $RollbackRefused, [string] $RequestTags, $Proposal, [string] $AgentRoot) {
     if ($null -ne $Proposal -and $Route -cne 'certificate-requests') { throw 'protocol_field' }
@@ -467,6 +500,7 @@ function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $Report
         }
         if ($Route -ceq 'poll') {
             $request.Headers.Add('Vernimp-Worker-Payload', $script:WorkerV1.Agent)
+            Add-WorkerLocalKeyOffer $Context $request.Headers
             if ($BinaryAgent -and $Context['Directory']) {
                 $roleReport = Split-WorkerRoleReport (Get-WorkerRoleReport $Context)
                 $request.Headers.Add('Vernimp-Windows-Roles', $roleReport.Roles)
@@ -534,9 +568,11 @@ function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $Report
         }
         $sharedBinding = $false; $failureReason = $false; $failureDetail = $false; $bindingDiscovery = $false; $extendedDiscovery = $false
         $certificateDetails = $false; $certificateLabels = $false; $serviceCatalogue = $false; $policyNames = $false; $exchangeMail = $false; $exchangePlan = $false; $bindingInitialization = $false; $ldapsServedNames = $false; $ldapsSelectServed = $false; $legacyKey = $false; $heldBindings = $false
+        $keyRules = $false
         if ($Route -ceq 'poll' -and $response.Headers.Contains('Vernimp-Worker-Features')) {
             foreach ($features in $response.Headers.GetValues('Vernimp-Worker-Features')) {
                 $names = @($features.Split(',') | ForEach-Object { $_.Trim() })
+                if ('windows-local-keys' -cin $names) { $keyRules = $true }
                 if ('shared-binding' -cin $names) { $sharedBinding = $true }
                 if ('binding-discovery' -cin $names) { $bindingDiscovery = $true }
                 if ('extended-discovery' -cin $names) { $extendedDiscovery = $true }
@@ -564,6 +600,8 @@ function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $Report
             BindingDiscovery = $bindingDiscovery; ExtendedDiscovery = $extendedDiscovery; CertificateDetails = $certificateDetails; BindingInitialization = $bindingInitialization; Mode = ''; ConsoleUrl = ''; UpdatePolicy = ''; UpdateAck = ''; AgentSha256 = ''; RollbackOverrideSha256 = ''
             CertificateLabels = $certificateLabels; ServiceCatalogue = $serviceCatalogue; PolicyNames = $policyNames; Exchange = $exchangeMail; ExchangePlan = $exchangePlan; LdapsServedNames = $ldapsServedNames; LdapsSelectServed = $ldapsSelectServed; LegacyKey = $legacyKey; HeldBindings = $heldBindings; RequestCode = '' }
         if ($Route -ceq 'poll' -and $status -in @(200,204)) {
+            $Context.WindowsKeyRules = $keyRules
+            $Context.PollDate = if ($null -ne $response.Headers.Date) { $response.Headers.Date.UtcDateTime }
             if ($RequestTags -and $response.Headers.Contains('Vernimp-Request-Decisions')) {
                 $answer.RequestDecisions = Get-WorkerRequestDecisions @($response.Headers.GetValues('Vernimp-Request-Decisions')) $RequestTags
             }
@@ -638,6 +676,7 @@ function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $Report
                 $json = [byte[]]::new($used)
                 try { [Array]::Copy($buffer, $json, $used); $answer.Value = ConvertFrom-WorkerJson $json }
                 finally { [Array]::Clear($json, 0, $json.Length) }
+                if ($Route -ceq 'poll') { Assert-WorkerLocalKeyRules $Context $answer.Value.operation }
             }
         }
         return $answer

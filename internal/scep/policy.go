@@ -342,6 +342,9 @@ func (n Names) validate() error {
 		if err != nil || u.Scheme == "" {
 			return fmt.Errorf("%q must start with a URI scheme", p)
 		}
+		if strings.HasPrefix(strings.ToLower(p), sidURI+"s-") && strings.HasSuffix(p, "-") {
+			return fmt.Errorf("URI prefix %q ends inside a Windows security identifier. Enter the complete SID", p)
+		}
 		if u.User != nil || strings.ContainsAny(p, "?#") || dotSegments(u) {
 			return fmt.Errorf("%q must be a scheme, a host and a path without user, query, fragment or dot segments", p)
 		}

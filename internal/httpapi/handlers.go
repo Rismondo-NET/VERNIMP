@@ -148,8 +148,9 @@ type userView struct {
 }
 
 type sessionView struct {
-	ActiveTenantID string   `json:"activeTenantId,omitempty"`
-	TenantIDs      []string `json:"tenantIds,omitempty"`
+	LeafKeys       []leafKeyChoice `json:"leafKeys"`
+	ActiveTenantID string          `json:"activeTenantId,omitempty"`
+	TenantIDs      []string        `json:"tenantIds,omitempty"`
 	// Tenants names the tenants of this person, and no others.
 	Tenants                 []sessionTenant                      `json:"tenants,omitempty"`
 	PlatformAdmin           bool                                 `json:"platformAdmin,omitempty"`
@@ -178,6 +179,7 @@ func viewUser(u store.User) userView {
 
 func (s *Server) sessionView(ctx context.Context, u store.User, token string, tenant authn.TenantSession) sessionView {
 	return sessionView{User: viewUser(u), CSRFToken: authn.CSRFToken(token), Version: s.Version, ServerTime: stamp(s.Service.Clock.Now()),
+		LeafKeys:                leafKeys(),
 		PlatformAdmin:           s.splitEdge() && tenant.PlatformAdmin,
 		TenantDirectoryReadOnly: s.splitEdge() && authn.IsSplitSAMLUser(u),
 		ClosedTenants:           s.closedTenantIDs(ctx, tenant),
@@ -363,6 +365,7 @@ func (s *Server) createUser(c *call) (int, any, error) {
 // ---- profiles ----
 
 type caProfileView struct {
+	KeyHint *directoryKeyHint `json:"keyHint,omitempty"`
 	// ACMEEdit contains public, normalized trust anchors for administrators.
 	ACMEEdit *lifecycle.ACMEEdit `json:"acmeEdit,omitempty"`
 
@@ -533,6 +536,13 @@ func (s *Server) listCAProfiles(c *call) (int, any, error) {
 				return failed(err)
 			}
 			if out[len(out)-1].ADCS, err = s.viewADCSProfile(c.r.Context(), p, profile); err != nil {
+				return failed(err)
+			}
+			if authz.Allow(authz.Role(c.user.Role), authz.Manage) && s.Service.Workers != nil {
+				view := out[len(out)-1].ADCS
+				view.RootCheck = s.rootWarning(c.r.Context(), view, p.IssuerRootsPEM)
+			}
+			if out[len(out)-1].KeyHint, err = s.directoryKeyHint(c.r.Context(), profile); err != nil {
 				return failed(err)
 			}
 			out[len(out)-1].IssuerRootsPEM = p.IssuerRootsPEM
@@ -1217,15 +1227,28 @@ func (s *Server) putTrustedRoots(c *call) (int, any, error) {
 }
 
 func (s *Server) listAdapters(*call) (int, any, error) {
+	type kindView struct {
+		adapters.BindingKind
+		KeyRefusals map[string]string `json:"keyRefusals,omitempty"`
+	}
 	type view struct {
 		adapters.Manifest
+		BindingKinds []kindView `json:"binding_kinds"`
 		// StoreFields are the parts of the credential that a secret store can fill.
 		StoreFields []string `json:"storeFields,omitempty"`
 	}
 	out := []view{}
 	for _, m := range s.Service.Adapters.Manifests() {
 		names, _ := lifecycle.CredentialParts(m)
-		out = append(out, view{m, names})
+		adapter, err := s.Service.Adapters.Get(m.Type)
+		if err != nil {
+			return failed(err)
+		}
+		v := view{Manifest: m, StoreFields: names}
+		for _, kind := range m.BindingKinds {
+			v.BindingKinds = append(v.BindingKinds, kindView{kind, placeKeyRefusals(adapter, adapters.Binding{Kind: kind.Kind})})
+		}
+		out = append(out, v)
 	}
 	return ok(map[string]any{"adapters": out})
 }
@@ -1477,6 +1500,7 @@ func (s *Server) getCertificate(c *call) (int, any, error) {
 
 func (s *Server) createCertificate(c *call) (int, any, error) {
 	var in struct {
+		RegistrationOnly      bool         `json:"registrationOnly"`
 		RequestID             string       `json:"requestId"`
 		RequestConsumerID     string       `json:"requestConsumerId"`
 		Name                  string       `json:"name"`
@@ -1517,7 +1541,8 @@ func (s *Server) createCertificate(c *call) (int, any, error) {
 		}
 	}
 	cert, err := s.as(c).CreateCertificate(c.r.Context(), lifecycle.CertificateInput{RequestID: in.RequestID, RequestConsumerID: in.RequestConsumerID, Name: in.Name, Names: in.Names,
-		TemplateID: in.TemplateID, TemplateVersionID: in.TemplateVersionID, Identity: identity,
+		RegistrationOnly: in.RegistrationOnly,
+		TemplateID:       in.TemplateID, TemplateVersionID: in.TemplateVersionID, Identity: identity,
 		CAProfileID: in.CAProfileID, DNSProfileIDs: in.DNSProfileIDs, KeyPolicy: in.KeyPolicy, RenewBeforeDays: in.RenewBeforeDays,
 		ACMEPreauthorizedOnly: in.ACMEPreauthorizedOnly, KeyConnectionID: in.KeyConnectionID,
 		Environment: in.Environment, OwnerTeamID: in.OwnerTeamID})
@@ -1850,7 +1875,12 @@ func (s *Server) describeConsumer(c *call, sn *snapshot, consumer store.Consumer
 		if _, ok := sn.certificates[b.CertificateID]; !ok {
 			continue
 		}
+		selection, err := lifecycle.PlaceForKeyCheck(ctx, s.db(), adapter, b)
+		if err != nil {
+			return consumerDetail{}, err
+		}
 		bv := bindingView{FirstDelivery: b.FirstDelivery, ID: b.ID, Kind: b.Kind, Label: b.Kind, CertificateID: b.CertificateID, CertificateName: sn.certificates[b.CertificateID].Name,
+			KeyRefusals:   placeKeyRefusals(adapter, selection),
 			ReviewToken:   deploy.BindingReview(b),
 			SwitchPending: switches[b.ID],
 			Delivered:     delivered[b.ID],

@@ -27,6 +27,7 @@ const (
 	traySendReady       = 0x8004
 	trayInspectionReady = 0x8005
 	trayNoticeReady     = 0x8006
+	trayConsentReady    = 0x8007
 	trayIconID          = 1
 	trayOpen            = 101
 	trayDetails         = 102
@@ -44,6 +45,7 @@ const (
 	trayBrand           = 114
 	trayCertificates    = 115
 	trayRequests        = 116
+	trayConsent         = 117
 )
 
 var (
@@ -118,6 +120,9 @@ type notifyIconID struct {
 }
 
 type trayWindow struct {
+	consentDone    <-chan error
+	reread         chan struct{}
+	menuConsent    string
 	inspection     <-chan draftReview
 	elevate        func(owner windows.Handle, exe, args, directory string) (windows.Handle, error)
 	panel          statusWindow
@@ -202,7 +207,7 @@ func RunTray(c clock.Clock, version string) error {
 
 	host, _ := os.Hostname()
 	w := trayWindow{clock: c, trayVersion: version, status: Status{Hostname: host, Condition: conditionReading}, systemFolder: windows.GetSystemDirectory,
-		reload: installedTray(), elevate: startElevated}
+		reload: installedTray(), elevate: startElevated, reread: make(chan struct{}, 1)}
 	w.submit = func(destination, tag, proposal string) sendResult {
 		return sendTrayRequest(context.Background(), windows.StringToUTF16Ptr(submitPipeName), systemSID, destination, tag, proposal)
 	}
@@ -319,8 +324,11 @@ func (w *trayWindow) poll(ctx context.Context, instance *trayInstance) {
 		// Also retries adding the icon if Explorer was still starting and
 		// refreshes the tooltip when the last-contact time becomes stale.
 		postTrayMessage.Call(uintptr(w.hwnd), trayRefresh, 0, 0)
-		if w.clock.Sleep(ctx, 5*time.Second) != nil {
+		select {
+		case <-ctx.Done():
 			return
+		case <-w.reread:
+		case <-w.clock.After(5 * time.Second):
 		}
 	}
 }
@@ -338,6 +346,14 @@ func (w *trayWindow) windowProc(hwnd uintptr, message uint32, wParam, lParam uin
 		return 0
 	case traySendReady:
 		w.updateStatus()
+		return 0
+	case trayConsentReady:
+		select {
+		case err := <-w.consentDone:
+			w.consentDone = nil
+			w.finishConsent(err)
+		default:
+		}
 		return 0
 	case trayInspectionReady:
 		select {
@@ -377,6 +393,10 @@ func (w *trayWindow) windowProc(hwnd uintptr, message uint32, wParam, lParam uin
 			return 3<<16 | uintptr(at) // MNC_SELECT
 		}
 	case trayRefresh, wmSettingChange:
+		if w.menuHandle != 0 && w.staleConsentMenu() {
+			// A second session changed the setting. Dismiss stale commands.
+			traySend.Call(uintptr(w.hwnd), 0x1f, 0, 0) // WM_CANCELMODE
+		}
 		if message == wmSettingChange && w.panel.hwnd != 0 {
 			w.panel.drawn, w.panel.mark, w.panel.shade = false, nil, nil // A high-contrast palette can change without toggling the mode.
 		}

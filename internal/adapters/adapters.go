@@ -506,6 +506,9 @@ type Request struct {
 type Binding struct {
 	Kind   string
 	Params map[string]string
+	// CurrentKey is local evidence for PlaceKeyCheck only. It never forms
+	// part of the selection. Empty when the selected certificate is unknown.
+	CurrentKey pki.KeyPolicy `json:"-"`
 }
 
 // PlaceNamer names one place the way its administrator knows it.

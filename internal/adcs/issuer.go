@@ -121,12 +121,21 @@ func (s *Issuer) Gate(ctx context.Context, job engine.Job, _ string) error {
 	if sub.device { // checked against the SCEP or EST profile instead
 		return nil
 	}
-	for _, name := range sub.certificate.Names {
-		if !Profile(sub.profile).Allows(name) {
-			return cause.With(remote.Errorf(remote.Terminal, "the AD CS profile does not allow DNS name %s", name), cause.ADCSNamePolicy, nil)
-		}
+	if name := sub.refusedName(); name != "" {
+		return cause.With(remote.Errorf(remote.Terminal, "the AD CS profile does not allow DNS name %s", name), cause.ADCSNamePolicy, nil)
 	}
 	return nil
+}
+
+// refusedName is the first name of the certificate that the profile does not
+// allow now, or none.
+func (sub subject) refusedName() string {
+	for _, name := range sub.certificate.Names {
+		if !Profile(sub.profile).Allows(name) {
+			return name
+		}
+	}
+	return ""
 }
 
 func (s *Issuer) Steps(engine.Job) []engine.Step {
@@ -217,11 +226,14 @@ func (s *Issuer) prepare(ctx context.Context, job engine.Job) error {
 	})
 }
 
+// Another order for j's certificate may already have reached the CA, or
+// may still be submitted. Its age does not decide which order owns the CSR.
+const otherOpen = `EXISTS(SELECT 1 FROM adcs_requests o JOIN jobs oj ON oj.id=o.job_id
+	WHERE oj.subject_id=j.subject_id AND oj.id<>j.id AND o.state IN ('submitting','unknown','pending','parked'))`
+
 func noneOpen(ctx context.Context, tx *sql.Tx, job engine.Job) error {
 	var unresolved bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM adcs_requests r JOIN jobs j ON j.id=r.job_id
-		WHERE j.subject_id=? AND r.job_id<>? AND r.state IN ('submitting','unknown','pending','parked'))`,
-		job.SubjectID, job.ID).Scan(&unresolved)
+	err := tx.QueryRowContext(ctx, `SELECT `+otherOpen+` FROM jobs j WHERE j.id=?`, job.ID).Scan(&unresolved)
 	if err != nil {
 		return err
 	}
@@ -547,8 +559,8 @@ func confirmedFailure(job engine.Job, code, reason string, id int32) error {
 		}
 	}
 	if certificateIssued(code) {
-		reason = fmt.Sprintf("Revoke the certificate for CA request %d. It is still valid at the CA. %s. Update the AD CS profile to resume automatic renewal, or use Force renew to start one new request.",
-			id, strings.TrimSuffix(reason, "."))
+		reason = fmt.Sprintf("%s. Revoke the certificate for CA request %d. It is still valid at the CA. Find it under Issued Certificates in Certification Authority. VERNIMP does not revoke it. Update the AD CS profile to resume automatic renewal, or use Force renew to start one new request.",
+			strings.TrimSuffix(reason, "."), id)
 	} else {
 		reason = fmt.Sprintf("CA request %d. %s", id, reason)
 	}
@@ -692,19 +704,19 @@ func (s *Issuer) chain(sub subject, leaf *x509.Certificate, result workerchan.En
 	if !roots.AppendCertsFromPEM([]byte(sub.ca.IssuerRootsPEM)) {
 		return nil, "the AD CS profile has no usable trust anchor"
 	}
+	var returned []*x509.Certificate
 	for _, der := range result.Chain {
 		cert, err := x509.ParseCertificate(der)
 		if err != nil {
 			return nil, "AD CS returned a malformed certificate chain"
 		}
 		intermediates.AddCert(cert)
+		returned = append(returned, cert)
 	}
-	chains, err := leaf.Verify(x509.VerifyOptions{Roots: roots, Intermediates: intermediates, CurrentTime: s.Clock.Now(), KeyUsages: []x509.ExtKeyUsage{usage}})
+	opts := x509.VerifyOptions{Roots: roots, Intermediates: intermediates, CurrentTime: s.Clock.Now(), KeyUsages: []x509.ExtKeyUsage{usage}}
+	chains, err := leaf.Verify(opts)
 	if err != nil || len(chains[0]) < 2 {
-		if usage != x509.ExtKeyUsageServerAuth {
-			return nil, "the AD CS certificate is not valid under the configured trust anchors"
-		}
-		return nil, "the AD CS certificate is not valid for TLS server use under the configured trust anchors"
+		return nil, chainFailure(leaf, returned, opts, sub.ca.IssuerRootsPEM, err)
 	}
 	return chains[0][1 : len(chains[0])-1], ""
 }
@@ -783,6 +795,13 @@ func (s *Issuer) BlocksAutomaticReplacement(ctx context.Context, certificateID s
 func (s *Issuer) Rejected(context.Context, engine.Job, string, *remote.Error) error { return nil }
 
 func (s *Issuer) Retrying(ctx context.Context, tx *sql.Tx, job engine.Job) ([]string, error) {
+	closed, err := ClosedOrders(ctx, tx, []string{job.ID})
+	if err != nil {
+		return nil, err
+	}
+	if reason := closed[job.ID]; reason != nil {
+		return nil, reason
+	}
 	r, err := requestOf(ctx, tx, job.ID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -790,11 +809,29 @@ func (s *Issuer) Retrying(ctx context.Context, tx *sql.Tx, job engine.Job) ([]st
 	if err != nil {
 		return nil, err
 	}
-	if r.state == "denied" || r.state == "refused" || r.state == "failed" {
-		return nil, engine.ErrNotRetryable
+	var fresh []string
+	if r.state == "refused" {
+		// Once opened again, the request would hold up the correction of the
+		// profile that it needs.
+		sub, err := s.subject(ctx, tx, job)
+		if err != nil {
+			return nil, err
+		}
+		if name := sub.refusedName(); name != "" {
+			return nil, fmt.Errorf("%w %s. Correct the profile, then retry", ErrNameNotAllowed, name)
+		}
+		// The agent refused before it called the CA. The same CSR goes out for
+		// the first time, under the call key that the refusal moved on to. Its
+		// step starts again, because its outcome was never unknown.
+		fresh = []string{"enroll_csr"}
+		_, err = tx.ExecContext(ctx, `UPDATE adcs_requests SET state='submitting',disposition='',
+			enrollment_revision=(SELECT enrollment_revision FROM adcs_profiles WHERE ca_profile_id=adcs_requests.ca_profile_id) WHERE job_id=?`, job.ID)
+		if err != nil {
+			return nil, err
+		}
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE adcs_requests SET deadline_ms=?,passed_agents='{}' WHERE job_id=?`, store.Ms(s.Clock.Now().Add(window)), job.ID)
-	return nil, err
+	return fresh, err
 }
 
 // SubmissionUnresolved keeps replacement jobs from bypassing a parked request.

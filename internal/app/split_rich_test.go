@@ -50,18 +50,22 @@ type richInstallation struct {
 
 const richConsole = "console.managed.example.org"
 
-// A step or record without a confirmed outcome, on a job that has ended.
+// A step or record without a confirmed outcome, on a job that has ended or that
+// only reads.
 var undecidedWork = []string{
 	`INSERT INTO jobs(id,kind,idempotency_key,subject_type,subject_id,state,next_run_ms,created_ms,updated_ms,last_error)
 		VALUES('ended-poll','discovery_ct_poll','ended-poll','discovery','x','needs_attention',0,1,1,'no answer'),
 			('ended-poll-2','discovery_ct_poll','ended-poll-2','discovery','x','cancelled',0,1,1,''),
 			('ended-inspect','inspect_host','ended-inspect','worker_host','x','needs_attention',0,1,1,'no answer'),
 			('ended-deploy','deploy','ended-deploy','deployment','x','needs_attention',0,1,1,'no answer'),
-			('ended-plan','deploy','ended-plan','deployment','x','cancelled',0,1,1,'')`,
+			('ended-plan','deploy','ended-plan','deployment','x','cancelled',0,1,1,''),
+			('cut-scan','discovery_scan','cut-scan','discovery','x','running',0,1,1,''),
+			('open-poll','discovery_ct_poll','open-poll','discovery','x','queued',0,1,1,'no answer')`,
 	`INSERT INTO steps(job_id,seq,name,state,idempotency_key,outcome,intent_ms)
 		VALUES('ended-poll',0,'poll','retry','a','failed_retryable',NULL),('ended-poll-2',0,'poll','unknown','b','unknown',1),
 			('ended-inspect',0,'read_binding_1','unknown','c','unknown',1),('ended-deploy',0,'bind','unknown','d','unknown',1),
-			('ended-plan',0,'plan','waiting','e','waiting',NULL)`,
+			('ended-plan',0,'plan','waiting','e','waiting',NULL),
+			('cut-scan',0,'scan','intended','f','',1),('open-poll',0,'poll','unknown','g','unknown',1)`,
 	`INSERT INTO worker_operations(id,call_key,host_id,job_id,state,operation,offered_ms) SELECT 'undecided','undecided',id,'ended-inspect','unknown','{}',1 FROM worker_hosts LIMIT 1`,
 	`INSERT INTO service_apply_journal(seq,intent_id,job_id,binding_id,selection,state,intended_ms) VALUES(1,'undecided','ended-deploy','undecided','{}','intended',1)`,
 }

@@ -591,6 +591,7 @@ func (a *App) wireCell(ctx context.Context, opt Options, envs authz.Environments
 	svc.PortalGrants, svc.RequestPolicy = approvals, cfg.RequestPolicy
 	svc.Monitor = &monitor.Service{DB: db, Clock: clk, Audit: aud, Engine: eng, Discovery: svc.Discovery, Keys: keys, Approvals: approvals, Environments: envs}
 	eng.RegisterObserver(monitor.Kind, svc.Monitor)
+	svc.RegisterADCSListReader()
 	svc.IssuingCA = &issuingca.Authority{DB: db, Clock: clk, Keys: keys, Audit: aud, Approvals: approvals,
 		PublicationOrigin: pkiOrigin(cfg, publicURL), Environments: envs}
 	approvals.PolicyAllows = svc.IssuingCA.ApprovalAllows

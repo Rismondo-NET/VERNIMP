@@ -516,7 +516,10 @@ test('a platform administrator can pair the console in a tenant and sees who els
   const answers = { adapters: { adapters: [adapter] }, connectionProfiles: { connectionProfiles: [{ id: 'con_1', adapter: 'local_console', environment: 'lab', allowLoopback: false }] },
     consumers: { consumers: [consumer] }, consumer, certificate, certificateWithDestinations: { ...certificate, destinations: [firewall] } };
   const f = await tenantConsole({ platformAdmin: true, answers });
-  const data = await f.V.consoleTLS.forConsumer(consumer, [certificate], 'crt_1');
+  const reserved = { ...certificate, id: 'racrt_abc', registrationOnly: true, keyDeliveryRestricted: true };
+  const data = await f.V.consoleTLS.forConsumer(consumer, [certificate, reserved], 'crt_1');
+  assert.deepEqual(Array.from(data.choices, (c) => c.id), ['crt_1']);
+  assert.match(data.excluded[0].why, /Reserved for SCEP registration/);
   assert.equal(data.name, 'console.example.test');
   assert.deepEqual(f.calls.filter((name) => ['consoleAddress', 'consoleNames'].includes(name)), []);
   const text = String(f.V.views['console-certificate'].render(data, { name: data.name, certificate: 'crt_1' }).text);

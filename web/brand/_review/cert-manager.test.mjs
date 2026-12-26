@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
+import { leafKeys } from './leaf-keys.mjs';
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
 const example = (name) => JSON.parse(read('../../../docs/operations/cert-manager/' + name + '.json'));
@@ -21,7 +22,7 @@ function setup(role = 'admin', environment = 'lab') {
     keys: [{ id: 'bound', accountId: 'acct' }, { id: 'old', revoked: true }, { id: 'eab_example', label: 'Portal', revoked: false }],
     accounts: [], orders: [],
   };
-  const V = { current: { data }, app: { session: { user: { role }, csrfToken: 'synthetic' } },
+  const V = { current: { data }, app: { session: { user: { role }, leafKeys, csrfToken: 'synthetic' } },
     views: {}, settingsTitle: (_, description) => description, actions: { register: (name, fn) => { handlers[name] = fn; } } };
   const node = (selector) => nodes[selector] ||= {
     querySelector: node, isConnected: true, innerHTML: '', focus() { this.focused = true; },
@@ -67,6 +68,13 @@ function setup(role = 'admin', environment = 'lab') {
   state.http = () => ({ ...state.values, namespace: 'edge-lab', ingressClass: 'internal', addresses: ['10.20.30.40'], trust: 'system' });
   return state;
 }
+
+test('an ACME profile offers the server keys and keeps the two original defaults', () => {
+  const s = setup();
+  s.V.views['settings-acme-new'].bind({}, { caProfiles: [s.data.ca] }, {}, {});
+  assert.deepEqual([...s.fields.keyTypes.options], leafKeys);
+  assert.deepEqual([...s.fields.keyTypes.value], ['ecdsa-p256', 'rsa-3072']);
+});
 
 test('profile entry and action require global admin and matching lab or staging CA', () => {
   assert.match(read('../../static/index.html'), /src="views-cert-manager.js" defer/);
@@ -158,7 +166,8 @@ test('profile values prefill names and filter choices without assuming directory
   assert.equal(s.values.dnsName, 'portal.example.test');
   assert.equal(s.values.eabId, 'eab_example');
   assert.equal(s.fields.eabId.options.length, 1);
-  assert.equal(s.fields.keyType.options.length, 2);
+  assert.deepEqual([...s.fields.keyType.options], leafKeys.filter((o) => s.data.profile.keyTypes.includes(o.value)));
+  assert.equal(s.values.keyType, 'ecdsa-p256');
   assert.equal(s.fields.solver.options.length, 2);
   assert.equal(s.values.trust, undefined);
   assert.ok(s.fields.trust.required);

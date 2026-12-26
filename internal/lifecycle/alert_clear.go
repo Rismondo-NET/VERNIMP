@@ -7,14 +7,50 @@ import (
 	"fmt"
 	"regexp"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/scep"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
 var alertRevisionPattern = regexp.MustCompile("^[0-9a-f]{64}$")
 
-// ClearAlerts changes only the reader's inbox. Monitoring and jobs depend
-// on open alerts, so only reconciliation can close the underlying condition.
+// ResumeDeviceEnrollment closes just the occurrence the administrator saw.
+// It neither places an order nor authorizes the next request.
+func (a Acting) ResumeDeviceEnrollment(ctx context.Context, id, revision string) error {
+	if err := a.scepAccess(ctx, authz.ManageEnrollment, true); err != nil {
+		return err
+	}
+	if !alertRevisionPattern.MatchString(revision) {
+		return invalid("invalid alert revision")
+	}
+	return a.s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		if err := requireGlobalAdministrator(ctx, tx, a.who.ID); err != nil {
+			return err
+		}
+		if err := a.s.checkRestoreIn(ctx, tx); err != nil {
+			return err
+		}
+		alerts, err := store.ListAlertsByState(ctx, tx, "open")
+		if err != nil {
+			return err
+		}
+		for _, alert := range alerts {
+			if alert.ID != id || alert.Condition != scep.WithheldCondition || alert.ObjectType != "certificate" ||
+				store.AlertRevision(a.who.ID, alert) != revision {
+				continue
+			}
+			if err := a.s.Audit.CloseAlertWithReason(ctx, tx, alert.ObjectType, alert.ObjectID, alert.Condition, "administrator resumed enrollment"); err != nil {
+				return err
+			}
+			return a.s.Audit.AppendTx(ctx, tx, audit.Event{Actor: a.who.ID, Action: "device.enrollment_resumed",
+				ObjectType: alert.ObjectType, ObjectID: alert.ObjectID, Detail: map[string]any{"alert": id}})
+		}
+		return conflictf("refresh Alerts and select the open Device certificate withheld alert")
+	})
+}
+
+// ClearAlerts changes only the reader's inbox. It never resumes enrollment.
 func (a Acting) ClearAlerts(ctx context.Context, tokens []string) error {
 	scope := a.teamScope()
 	if !authz.Allow(scope.Global, authz.Read) && !scope.MayUseTeamAction(authz.Read) {

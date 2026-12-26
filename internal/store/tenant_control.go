@@ -118,7 +118,7 @@ func CountTenantCertificates(ctx context.Context, q Querier, now time.Time) (Ten
 	err := q.QueryRowContext(ctx, `WITH newest AS (
 			SELECT c.renew_before_days AS days,c.paused,v.not_before_ms AS starts,v.not_after_ms AS ends,
 				coalesce((SELECT renewal_share FROM policy WHERE id=1),?2) AS share
-			FROM certificates c JOIN versions v ON v.rowid=(SELECT rowid FROM versions WHERE certificate_id=c.id ORDER BY created_ms DESC,rowid DESC LIMIT 1)
+			FROM certificates c JOIN versions v ON v.id=`+CurrentVersionID+`
 			WHERE c.archived=0)
 		SELECT count(*),min(ends),coalesce(sum(ends<=?1),0),
 			coalesce(sum(ends>?1 AND paused=0 AND ends-CASE WHEN days>0 THEN days*86400000 ELSE (ends-starts)*share/100 END<=?1),0),

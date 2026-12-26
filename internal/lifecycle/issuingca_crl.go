@@ -3,11 +3,35 @@ package lifecycle
 import (
 	"context"
 	"database/sql"
+	"encoding/hex"
+	"errors"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/issuingca"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
+
+func (a Acting) TestIssuingAddresses(ctx context.Context, id string, in issuingca.AddressTest) (issuingca.AddressReport, error) {
+	if err := a.allowWork(ctx, authz.Manage); err != nil {
+		return issuingca.AddressReport{}, err
+	}
+	if in.Generation < 1 {
+		return issuingca.AddressReport{}, invalid("choose a generation on the CA page")
+	}
+	if in.DraftFingerprint != "" {
+		digest, err := hex.DecodeString(in.DraftFingerprint)
+		if err != nil || len(digest) != 32 {
+			return issuingca.AddressReport{}, invalid("use the SHA-256 fingerprint from the activation review")
+		}
+		in.DraftFingerprint = hex.EncodeToString(digest)
+	}
+	report, err := a.s.IssuingCA.TestAddresses(ctx, a.s.Guard, a.who.ID, id, in)
+	if errors.Is(err, issuingca.ErrActivationDraft) {
+		return report, conflictf("the CA draft changed. Open the activation review again")
+	}
+	return report, err
+}
 
 func (a Acting) RetryIssuingCRL(ctx context.Context, id string) error {
 	if err := a.allowWork(ctx, authz.Manage); err != nil {

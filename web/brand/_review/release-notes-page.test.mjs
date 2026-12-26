@@ -248,7 +248,7 @@ test('an administrator reads the notes of an offered release and then decides', 
 
     // The other states.
     await offer({ releaseNotes: '```\n' + 'a line of a long block\n'.repeat(40) + '\n[Release notes truncated]', releaseNotesTruncated: true });
-    assert.match(await page.text('.update-notes'), /longer than 16 KiB and end early here\. Read all notes on GitHub/);
+    assert.match(await page.text('.update-notes'), /longer than 16 KiB end early here\. Read all notes on GitHub/);
     assert.equal(await page.eval(`${$('.update-notes > p a')}.href + ' ' + ${$(NOTES)}.lastElementChild.outerHTML`), 'https://github.com/example/vernimp/releases/tag/v2.0.0 <p>[Release notes truncated]</p>');
     await look('truncated');
     await offer({ releaseNotes: undefined, releasePublishedAt: undefined });
@@ -259,6 +259,36 @@ test('an administrator reads the notes of an offered release and then decides', 
     assert.ok(await page.visible('.update-step .cause') && await readable());
     await look('check-failed');
 
+    const history = {
+      releaseNotes: 'Review the [upgrade guide](https://example.test/guide) before installing.',
+      earlierReleases: [
+        { version: '1.9.0', publishedAt: '2026-11-18T18:00:00Z', notes: '## Before you update\nKeep a copy of the previous backup.\n\n```\nread-only\n[Release notes truncated]', truncated: true },
+        { version: '1.8.0' },
+        { version: '1.7.0', notes: LONG + '\n\n[Manual](https://example.test/guide)\n\n' + HOSTILE },
+      ],
+      releaseNotesIncomplete: true,
+    };
+    await offer(history);
+    assert.equal(await page.eval(`${$('.update-notes > p a')}.href`), 'https://github.com/example/vernimp/releases');
+    assert.equal(await page.eval(`document.querySelectorAll('.update-notes-text').length`), 1);
+    assert.match(await page.text(NOTES), /Version 2\.0\.0 · 30 Nov 2026.*Version 1\.9\.0 · 18 Nov 2026.*read-only.*\[Release notes truncated\].*Version 1\.8\.0 · Date unknown.*No release notes.*Version 1\.7\.0/s);
+    assert.equal(await page.eval(`${$(NOTES)}.querySelectorAll('script,img,style,iframe,link').length`), 0);
+    assert.deepEqual(page.external(), []);
+    await look('history');
+    await page.eval(`${$(NOTES)}.focus()`);
+    await press('Tab', 9);
+    await press('Tab', 9);
+    await page.eval('Vernimp.app.reload()');
+    await page.idle();
+    assert.equal((await seen()).text, 'Manual (example.test)');
+    assert.ok(await page.eval(`${$(NOTES)}.scrollTop > 100`));
+    await offer({ ...history, earlierReleases: history.earlierReleases.slice(0, 2), checkCauseCode: 'update_check_failed' });
+    assert.equal(await page.eval(`${$(NOTES)}.scrollTop`), 0);
+    assert.match(await page.text('.update-notes'), /last successful check/);
+    await look('history-offline');
+    await offer({ releaseNotesIncomplete: true, releaseNotes: undefined });
+    assert.match(await page.text('.update-notes'), /earlier versions may be missing.*View all releases.*No release notes/s);
+
     // The step itself is as before, and before the installation the notes are one click away.
     await page.rules([]);
     await page.eval('Vernimp.app.reload()');
@@ -267,7 +297,7 @@ test('an administrator reads the notes of an offered release and then decides', 
     assert.equal((await dev.control('POST', '/fixture/update-root')).action, 'prepare');
     await dev.control('POST', '/fixture/update-finish');
     await page.wait(`${$('#update-state')}.textContent.includes('Ready to install')`, 'the prepared release');
-    await offer({ releaseNotes: LONG });
+    await offer(history);
     assert.equal(await buttons(), 'Refresh status|Review installation|Cancel prepared release');
     assert.match(await page.text('.update-meta'), /^Published 30 Nov 2026/);
     assert.equal(await readable(), false);

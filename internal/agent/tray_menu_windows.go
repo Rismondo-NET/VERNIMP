@@ -28,7 +28,15 @@ type trayMenuName struct {
 	text              *uint16
 }
 
-func trayMenu(v trayView) []trayMenuItem {
+func trayMenu(v trayView, consent string, page, busy bool) []trayMenuItem {
+	state, action := consentWords(consent)
+	change := trayMenuItem{id: trayConsent, label: action}
+	switch {
+	case busy:
+		change = trayMenuItem{label: "The AD CS setting is open."}
+	case !page:
+		change = trayMenuItem{label: consentFallback}
+	}
 	return []trayMenuItem{
 		{label: v.state, second: v.host, tone: v.tone},
 		{},
@@ -37,16 +45,24 @@ func trayMenu(v trayView) []trayMenuItem {
 		{id: trayRequests, label: "Requests"},
 		{id: trayOpen, label: statusOpen},
 		{},
+		{label: consentLabel + ": " + state},
+		change,
+		{},
 		{id: trayExit, label: "Exit"},
 	}
 }
 
 func (w *trayWindow) menu(x, y int32) {
+	if w.menuHandle != 0 {
+		return
+	}
 	if x == -1 && y == -1 {
 		x, y = w.menuAnchor()
 	}
 	s := w.snapshot()
-	items := trayMenu(describeTray(s, w.trayVersion, w.clock.Now()))
+	_, err := w.installedConsent(false)
+	w.menuConsent = s.ADCSConsent
+	items := trayMenu(describeTray(s, w.trayVersion, w.clock.Now()), s.ADCSConsent, err == nil, w.consentDone != nil)
 	if !w.openMenu(items, consoleOrigin(s.ConsoleURL) != "", w.look(), w.displayDPI(uintptr(w.hwnd))) {
 		return
 	}
@@ -63,9 +79,17 @@ func (w *trayWindow) menu(x, y int32) {
 		w.openPage(statusCertificates)
 	case trayRequests:
 		w.openPage(statusRequests)
+	case trayConsent:
+		if !w.staleConsentMenu() && err == nil {
+			w.startConsent(w.installedConsent)
+		}
 	case trayExit:
 		postTrayQuit.Call(0)
 	}
+}
+
+func (w *trayWindow) staleConsentMenu() bool {
+	return w.menuConsent != w.snapshot().ADCSConsent
 }
 
 // openMenu makes the native menu and everything that Windows reads from this
@@ -89,6 +113,9 @@ func (w *trayWindow) openMenu(items []trayMenuItem, console bool, look trayLook,
 			flags |= 3
 		}
 		text := item.label
+		if item.id == trayConsent {
+			text += " " + consentLabel
+		}
 		if item.second != "" {
 			text += ", " + item.second
 		}
@@ -205,7 +232,9 @@ func (s *statusSurface) drawMenuItem(dc uintptr, r trayRect, item trayMenuItem, 
 		return
 	}
 	ink := t.ink
-	if disabled {
+	if item.id == 0 {
+		ink = t.muted // Readable information, not an unavailable action.
+	} else if disabled {
 		ink = s.disabled(ink)
 	}
 	if selected && !disabled {

@@ -985,7 +985,12 @@ func TestARestoredServerThatDoesNotStart(t *testing.T) {
 					t.Parallel()
 					h, b, old := broken(t)
 					h.fail, h.after, h.dies = start+i+1, how.after, how.dies
-					if _, err := remove(h); err == nil {
+					out, err := remove(h)
+					// Without a purge, a signature that cannot be removed is named and stops nothing.
+					if name, removal := strings.CutPrefix(action, "remove "); removal && !purge && !how.dies && strings.HasSuffix(name, ".sig.json") {
+						require(t, err)
+						wantAll(t, out, path.Base(name), "injected interruption")
+					} else if err == nil {
 						t.Fatal("not interrupted")
 					}
 					h.fail, h.dies = 0, false

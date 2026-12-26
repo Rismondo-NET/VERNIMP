@@ -329,7 +329,7 @@ func (c *Channel) call(ctx context.Context, connectionID string, o Operation, ca
 				return err
 			}
 		}
-		if o.needsLocalKeys() && !h.LocalKeys {
+		if o.needsLocalKeys() && h.NoLocalKeys() != "" {
 			later = h.localKeyWait()
 			return nil
 		}
@@ -748,7 +748,7 @@ func (c *Channel) authorize(ctx context.Context, tx *sql.Tx, r record, h identit
 			// ImportPFX carries no selectors. A grant may have been withdrawn
 			// after planning or even between leasing and the artifact request.
 			planned := Binding{Kind: p.Kind, Params: p.Params}
-			if o.Kind == ImportPFX && !h.acceptsBinding(planned) {
+			if o.Kind == ImportPFX && (!h.acceptsBinding(planned) || o.LocalKey && LocalKeyRefusal(p.Kind) != "") {
 				return ErrConflict
 			}
 			current := false
@@ -805,6 +805,12 @@ func (c *Channel) PollBinary(ctx context.Context, p Peer, version, legacyMode st
 	if payload := agentPoll.WindowsPayloadVersion; payload != "" && (agentPoll.Linux != nil || !updates.ValidVersion(payload)) {
 		return Lease{}, ErrInvalid
 	}
+	// Use this poll, including a downgrade between offer and lease. A binary
+	// agent's own version says nothing about its embedded Windows payload.
+	if agentPoll.Linux == nil && agentPoll.LocalKeys {
+		polling := Host{AgentVersion: version, AgentUpdateSupported: agentPoll.Supported, WindowsPayloadVersion: agentPoll.WindowsPayloadVersion}
+		agentPoll.LocalKeys = polling.payloadFrom(localKeysPayload)
+	}
 	if !validLinuxReceiptKeys(agentPoll.Linux, agentPoll.LinuxReceiptKeys) || agentPoll.Linux == nil && agentPoll.LinuxReceiptQuarantined {
 		return Lease{}, ErrInvalid
 	}
@@ -833,6 +839,9 @@ func (c *Channel) PollBinary(ctx context.Context, p Peer, version, legacyMode st
 		// Keep the last explicit veto until a capable agent reports again.
 		if h.WindowsRoleReport == rolesBlocked && agentPoll.WindowsRoleReport == "" {
 			agentPoll.WindowsRoleReport = rolesBlocked
+		}
+		if agentPoll.WindowsRoleReport == rolesBlocked {
+			agentPoll.LocalKeys = false
 		}
 		now := c.Clock.Now()
 		if _, err = tx.ExecContext(ctx, `UPDATE worker_hosts SET last_seen_ms=?,agent_version=?,receipt_digest=NULL,agent_update_supported=?,windows_payload_version=?,windows_role_report=?,adcs_permission=?,agent_root=?,clock_off_ms=?,trust_roots=?,local_keys=? WHERE id=?`,

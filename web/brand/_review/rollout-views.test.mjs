@@ -314,6 +314,8 @@ test('the host panel gives the current wait reason without promising automatic u
     alerts: [], connectionProfiles: [], consumers: [],
   };
   assert.match(V.views.host.render(data).text, /Waiting for a production update slot/);
+  assert.match(V.views.host.render(data).text, /Update the agent to 1[.]2[.]3…/);
+  assert.match(V.views.host.render(data).text, /How the agent is updated…/);
   // A past attempt for the current release may suppress an offer without a
   // separate policy cause. The default alone cannot promise an update.
   delete data.host.agent_updates.policy_cause;
@@ -331,7 +333,7 @@ test('the host panel gives the current wait reason without promising automatic u
   const exhausted = V.views.host.render(data).text;
   assert.match(exhausted, /Set this computer to Manual and approve the update/);
   assert.match(exhausted, /Set to Manual…/);
-  assert.doesNotMatch(exhausted, />Update agent…</);
+  assert.doesNotMatch(exhausted, />Update the agent to [^<]+…</);
 });
 
 test('update settings show the occupied slots, lowered limit, and restore source', () => {
@@ -382,4 +384,16 @@ test('the page Agents names the version of this release', () => {
     hosts: [], updates: { available_version: '1.2.3', automatic_updates: false }, alerts: [], connectionProfiles: [],
   }).text;
   assert.match(content, /This server ships version 1\.2\.3/);
+});
+
+test('a failed update check points to the visible retry time', () => {
+  const V = consoleViews();
+  for (const daily of [true, false]) {
+    const status = { state: 'Ready to check', repository: 'sample/releases', actions: [], daily,
+      lastCheck: '2026-03-01T10:00:00Z', nextCheck: '2026-03-01T11:00:00Z', checkCauseCode: 'failed' };
+    const text = V.views['settings-updates'].render({ status, alerts: [] }).text;
+    const label = daily ? 'Next check' : 'Manual retry available';
+    assert.ok(text.includes(`See ${label} in Technical details and update policy.`));
+    assert.ok(text.includes(`<dt>${label}</dt>`));
+  }
 });

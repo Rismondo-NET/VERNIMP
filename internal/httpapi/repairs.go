@@ -435,6 +435,13 @@ func (x *repairs) order(j engine.Job, v jobView) (workOutcome, error) {
 	case certificate.Archived:
 		return workOutcome{State: workEnded, Reason: "closed"}, nil
 	case open && v.IssueRecovery == "closed":
+		latest, err := x.s.Service.CurrentIssueJob(x.c.r.Context(), j.SubjectID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return out, err
+		}
+		if err == nil && latest.ID == j.ID { // the CA ended it, and no other order came after it
+			return workOutcome{State: workEnded, Reason: "closed"}, nil
+		}
 		return workOutcome{State: workEnded, Reason: "replaced"}, nil
 	case open && v.IssueRecovery != "" && v.IssueRecovery != "collect" && out.State == workStopped:
 		out.Reason = "other_way" // the certificate page offers what this order needs

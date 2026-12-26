@@ -128,6 +128,9 @@ type Status struct {
 	// LdapsSetup: the phase of an unfinished first LDAPS setup on this host,
 	// as the last reply of the Windows payload said; "" for none.
 	LdapsSetup string `json:"ldaps_setup,omitempty"`
+	// Local status pipe only. The Windows service observes the host's decision
+	// on each read. A missing or unreadable decision has no default.
+	ADCSConsent string `json:"adcs_consent,omitempty"`
 	// ClockOffset as in Reply, from the last answer of the server.
 	ClockOffset int64 `json:"clock_offset,omitempty"`
 	// StopExit is the exit code of a stopped service. Only the tray sets it.

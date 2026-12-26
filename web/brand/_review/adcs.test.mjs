@@ -104,7 +104,7 @@ test('the AD CS editor in a browser', () => runConsoleWalk('adcs', async ({ page
   await serve({ hosts }, [...directoryRules(), jobRule, answer('POST', 'ca-profiles/adcs', { code: 201, body: { id: 'ca1' } })]);
   await editor('#settings/ca/adcs/new', 'Add Microsoft AD CS');
   assert.deepEqual(await page.eval(`[...document.querySelectorAll('[data-adcs-add] option')].map((o) => o.value)`), ['', 'one', 'two', 'old', 'prod', 'reader']);
-  assert.deepEqual(await page.eval(`[...document.querySelectorAll('[data-adcs-add] option:disabled')].map((o) => o.textContent)`), ['reader.example.test (only inspects)'], 'only agents that may deliver can be chosen');
+  assert.deepEqual(await page.eval(`[...document.querySelectorAll('[data-adcs-add] option:disabled')].map((o) => o.textContent)`), ['reader.example.test (Inspect only)'], 'only agents that may deliver can be chosen');
   assert.equal(await page.eval(`document.querySelector('#' + document.querySelector('[data-adcs-add]').getAttribute('aria-describedby') + ' a').getAttribute('href')`), '#hosts/reader');
   // The trust anchors come with the CA, so nobody is asked for them before.
   const anchors = () => page.eval(`(() => { const f = document.querySelector('#adcs-form [data-field=issuerRootsPem]'); return f.hidden ? 'hidden' : f.querySelector('.field-error').textContent; })()`);
