@@ -247,13 +247,10 @@ func withOwnAddresses(list *netguard.AddressList) *netguard.AddressList {
 		out = *list
 		out.Prefixes = slices.Clone(list.Prefixes)
 	}
-	local, _ := net.InterfaceAddrs()
-	for _, item := range local {
-		if n, ok := item.(*net.IPNet); ok {
-			if a, ok := netip.AddrFromSlice(n.IP); ok && a.Unmap().IsPrivate() {
-				a = a.Unmap()
-				out.Prefixes = append(out.Prefixes, netip.PrefixFrom(a, a.BitLen()))
-			}
+	local, _ := netguard.OwnAddresses()
+	for _, a := range local {
+		if a.IsPrivate() {
+			out.Prefixes = append(out.Prefixes, netip.PrefixFrom(a, a.BitLen()))
 		}
 	}
 	return &out
