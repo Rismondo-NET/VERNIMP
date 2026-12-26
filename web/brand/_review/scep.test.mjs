@@ -75,12 +75,12 @@ test('people without administrator rights see the state without actions', () => 
 
 test('a production profile without a grant asks for the approval of exactly this profile', async () => {
   let spec;
-  const { V, forms, handlers } = load();
+  const { V, forms, handlers } = load({ overrides: { openEditor: () => ({ addEventListener() {} }), $: () => ({ querySelector: () => ({ focus() {} }) }) } });
   V.approvals = { perform: (s) => { spec = s; } };
   const production = { ...profile, environment: 'production', status: 'grant_needed' };
   assert.match(page(V, { profile: production }), /Approve enrollment…/);
   V.current.data = { profile: production, ca: caProfiles[0] };
-  handlers.get('grant-scep-profile')();
+  handlers.get('grant-scep-profile')({ dataset: {} });
   assert.equal(forms[0].fields[0].max, 90);
   forms[0].onSubmit({ grantDays: 30 });
   assert.deepEqual(JSON.parse(JSON.stringify(spec.question)), { action: 'scep_grant_create', scepProfileId: 'scp_1' });
@@ -93,7 +93,7 @@ const publicProfile = { ...profile, caId: 'ca_2', environment: 'staging', dnsPro
 test('a public CA gets only the settings it supports, and the form says what it does not issue', async () => {
   const sent = [];
   const { V, forms } = load({ api: { createSCEPProfile: ({ body }) => { sent.push(body); return profile; } } });
-  V.views['settings-scep-new'].bind(null, { caProfiles, dnsProfiles }, {}, { host: {}, onSaved: async () => {}, onCancel() {} });
+  V.views['settings-scep-new'].bind({ addEventListener() {} }, { caProfiles, dnsProfiles }, {}, { host: {}, onSaved: async () => {}, onCancel() {} });
   const [form] = forms;
   assert.ok(form.redrawOn.includes('caId'));
   const fields = form.fields({ caId: 'ca_2' });
@@ -122,13 +122,13 @@ test('a profile of a public CA shows its orders and never links to a VERNIMP CA'
 });
 
 const adcsCA = { id: 'ca_3', name: 'Office CA', source: 'adcs-agent', environment: 'production', adcs: { hostId: 'h_1', hostIds: ['h_1', 'h_2'], agents: [{ id: 'h_1', name: 'agent1.example.test' }, { id: 'h_2', name: '<agent2>' }], caConfig: 'ca01.example.test\\Office CA', template: 'WebServer' } };
-const adcsProfile = { ...profile, caId: 'ca_3', issuer: 'adcs', template: 'DeviceAuth', environment: 'production', validityDays: 0, renewalDays: 30, grantId: 'apr_1', grantState: 'active' };
+const adcsProfile = { ...profile, caId: 'ca_3', issuer: 'adcs', template: 'DeviceAuth', environment: 'production', validityDays: 0, renewalDays: 30, grantId: 'apr_1', grantState: 'active', grantExpiresAt: '2027-03-01T00:00:00Z' };
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
 test('an AD CS CA asks for the template and its uses and warns about client authentication', async () => {
   const sent = [];
   const { V, forms, choosers } = load({ api: { createSCEPProfile: ({ body }) => { sent.push(body); return profile; } } });
-  V.views['settings-scep-new'].bind(null, { caProfiles: [...caProfiles, adcsCA] }, {}, { host: {}, onSaved: async () => {}, onCancel() {} });
+  V.views['settings-scep-new'].bind({ addEventListener() {} }, { caProfiles: [...caProfiles, adcsCA] }, {}, { host: {}, onSaved: async () => {}, onCancel() {} });
   const [form] = forms;
   const fields = form.fields({ caId: 'ca_3' });
   const field = (name) => fields.find((f) => f.name === name);
@@ -189,7 +189,7 @@ const registrationForm = (fields) => ({ field: fields.find((f) => f.name === 're
 
 test('a SCEP profile of AD CS offers the certificates that fit as its registration certificate', () => {
   const { V, forms } = load();
-  const bind = (list) => { V.views['settings-scep-new'].bind(null, { caProfiles: [...caProfiles, adcsCA], estAvailable: true, registrations: list }, {}, { host: {}, onSaved: async () => {}, onCancel() {} }); return forms.at(-1); };
+  const bind = (list) => { V.views['settings-scep-new'].bind({ addEventListener() {} }, { caProfiles: [...caProfiles, adcsCA], estAvailable: true, registrations: list }, {}, { host: {}, onSaved: async () => {}, onCancel() {} }); return forms.at(-1); };
   const form = bind(registrations);
   const { field, warning } = registrationForm(form.fields({ caId: 'ca_3' }));
   assert.equal(field.value, 'crt_r', 'the only one that fits is chosen');
@@ -206,17 +206,18 @@ test('a SCEP profile of AD CS offers the certificates that fit as its registrati
   assert.equal(registrationForm(bind(second).fields({ caId: 'ca_3' })).field.value, '', 'with two, a person decides');
   const none = registrationForm(bind({ ca_3: registrations.ca_3.slice(1) }).fields({ caId: 'ca_3' })).field;
   assert.equal(none.value, '');
-  assert.match(none.hint, /issued none that fits.*Create a certificate with the name of this server.*Not usable: web\.example\.test, because its key usage/s);
+  assert.match(none.hint, /issued none that fits.*Not usable: web\.example\.test, because its key usage/);
+  assert.match(none.help.text, /data-registration-add/);
   for (const values of [{ caId: 'ca_3', protocol: 'est' }, { caId: 'ca_1' }, { caId: 'ca_2' }]) assert.equal(registrationForm(form.fields(values)).field, undefined);
 });
 
 test('the registration certificate is sent, and turning a profile on or editing it keeps it', async () => {
   const sent = [];
   const { V, forms, handlers } = load({ api: { createSCEPProfile: ({ body }) => { sent.push(body); return profile; }, updateSCEPProfile: ({ body }) => { sent.push(body); return adcsProfile; } },
-    overrides: { toast() {}, openEditor: () => ({}), focusEditor() {}, $: () => ({ querySelector: () => null }) } });
+    overrides: { toast() {}, openEditor: () => ({ addEventListener() {} }), focusEditor() {}, $: () => ({ querySelector: () => null, addEventListener() {} }) } });
   const values = { name: 'Notebooks', caId: 'ca_3', template: { template: 'DeviceAuth' }, authorization: 'one_time', dns: ['*.example.test'], keyUsage: 'digital_signature', extendedKeyUsages: ['client_auth'], keyTypes: ['rsa-2048'], allowRenewal: true };
   const data = { caProfiles: [...caProfiles, adcsCA], estAvailable: true, registrations };
-  V.views['settings-scep-new'].bind(null, data, {}, { host: {}, onSaved: async () => {}, onCancel() {} });
+  V.views['settings-scep-new'].bind({ addEventListener() {} }, data, {}, { host: {}, onSaved: async () => {}, onCancel() {} });
   await forms[0].onSubmit({ ...values, registrationCertificateId: 'crt_r' }, { keyFor: () => 'k' });
   await forms[0].onSubmit({ ...values, protocol: 'est', estKeyTypes: ['rsa-2048'], registrationCertificateId: 'crt_r' }, { keyFor: () => 'k' });
   assert.deepEqual(sent.map((b) => b.registrationCertificateId), ['crt_r', undefined]);
@@ -225,7 +226,7 @@ test('the registration certificate is sent, and turning a profile on or editing 
   V.current.data = { profile: broken, ca: adcsCA, ...data };
   await handlers.get('start-scep-profile')();
   assert.equal(sent[2].registrationCertificateId, 'crt_old');
-  handlers.get('edit-scep-profile')({});
+  handlers.get('edit-scep-profile')({ dataset: {} });
   const { field } = registrationForm(forms.at(-1).fields);
   assert.deepEqual([field.value, field.options[1].label, field.options.length], ['crt_old', 'old.example.test (cannot be used)', 3]);
 });
@@ -251,7 +252,7 @@ test('the profile page shows the registration certificate, what is wrong with it
   assert.match(show({ ...good, status: 'registration_needed', registrationCertificate: { ...good.registrationCertificate, problem: 'expired', message: 'it has expired', delivered: true } }), /it has expired.*A delivery is or was set up/s);
   assert.doesNotMatch(out, /A delivery is or was set up/);
   const managed = { ...adcsProfile, authorization: 'intune', intune: { tenantId: 't', clientId: 'c' } };
-  assert.match(show(managed), /Windows devices cannot enroll\. They need a registration certificate from Office CA.*href="#certificates\/new"/s);
+  assert.match(show(managed), /Windows devices cannot enroll\. They need a registration certificate from Office CA.*data-action="edit-scep-profile"/s);
   assert.doesNotMatch(show({ ...good, authorization: 'intune', intune: managed.intune }), /Windows devices cannot enroll/);
 });
 
@@ -300,7 +301,7 @@ test('the form sends one policy, keeps settings on edit and never keeps a challe
   const sent = [];
   const saved = [];
   const { V, forms } = load({ api: { createSCEPProfile: ({ body }) => { sent.push(body); return { ...profile, challenge: 'synthetic-challenge' }; } } });
-  V.views['settings-scep-new'].bind(null, { caProfiles }, {}, { host: {}, onSaved: async (r) => saved.push({ ...r }), onCancel() {} });
+  V.views['settings-scep-new'].bind({ addEventListener() {} }, { caProfiles }, {}, { host: {}, onSaved: async (r) => saved.push({ ...r }), onCancel() {} });
   const [form] = forms;
   const fields = form.fields({});
   const field = (name) => fields.find((f) => f.name === name);
@@ -411,7 +412,7 @@ test('the history says when Intune has no report and the device has no certifica
 test('the form asks for the Entra IDs only if there is an app registration already, and turning a profile off keeps them', async () => {
   const sent = [];
   const { V, forms, handlers } = load({ overrides: { toast() {} }, api: { createSCEPProfile: ({ body }) => { sent.push(body); return intuneProfile; }, updateSCEPProfile: ({ body }) => { sent.push(body); return intuneProfile; } } });
-  V.views['settings-scep-new'].bind(null, { caProfiles }, {}, { host: {}, onSaved: async () => {}, onCancel() {} });
+  V.views['settings-scep-new'].bind({ addEventListener() {} }, { caProfiles }, {}, { host: {}, onSaved: async () => {}, onCancel() {} });
   const field = (name) => forms[0].fields({}).find((f) => f.name === name);
   const choice = field('appRegistration');
   assert.equal(choice.value, 'script');
@@ -438,7 +439,7 @@ const estValues = { name: 'Switches', protocol: 'est', caId: 'ca_1', dns: ['*.ex
 test('the form offers EST only with a listener and says how to get one', () => {
   const { V, forms } = load();
   const form = (estAvailable) => {
-    V.views['settings-scep-new'].bind(null, { caProfiles, estAvailable }, {}, { host: {}, onSaved: async () => {}, onCancel() {} });
+    V.views['settings-scep-new'].bind({ addEventListener() {} }, { caProfiles, estAvailable }, {}, { host: {}, onSaved: async () => {}, onCancel() {} });
     return forms.at(-1);
   };
   const names = (fields) => fields.map((f) => f.name);
@@ -457,7 +458,7 @@ test('the form offers EST only with a listener and says how to get one', () => {
 test('an EST profile is sent with its own keys and without values typed for SCEP', async () => {
   const sent = [];
   const { V, forms, handlers } = load({ overrides: { toast() {} }, api: { createSCEPProfile: ({ body }) => { sent.push(body); return estProfile; }, updateSCEPProfile: ({ body }) => { sent.push(body); return estProfile; } } });
-  V.views['settings-scep-new'].bind(null, { caProfiles, estAvailable: true }, {}, { host: {}, onSaved: async () => {}, onCancel() {} });
+  V.views['settings-scep-new'].bind({ addEventListener() {} }, { caProfiles, estAvailable: true }, {}, { host: {}, onSaved: async () => {}, onCancel() {} });
   await forms[0].onSubmit({ ...estValues, estKeyTypes: ['ecdsa-p256'], keyTypes: ['rsa-2048'], authorization: 'intune', ...intune, allowHttp: true, allow3des: true }, { keyFor: () => 'k' });
   const body = JSON.parse(JSON.stringify(sent[0]));
   assert.equal(body.allow3des, undefined);
@@ -534,7 +535,7 @@ test('a secret for one device needs its names, a secret for several does not', a
 test('3DES is off, can be accepted for old devices, and stays when a profile is turned on', async () => {
   const sent = [], scep = { ...profile, allow3des: true };
   const { V, forms, handlers, render } = load({ overrides: { toast() {} }, api: { updateSCEPProfile: ({ body }) => { sent.push(body); return scep; } } });
-  V.views['settings-scep-new'].bind(null, { caProfiles, estAvailable: false }, {}, { host: {}, onSaved: async () => {}, onCancel() {} });
+  V.views['settings-scep-new'].bind({ addEventListener() {} }, { caProfiles, estAvailable: false }, {}, { host: {}, onSaved: async () => {}, onCancel() {} });
   const field = forms.at(-1).fields({}).find((f) => f.name === 'allow3des');
   assert.equal(field.value, false);
   assert.match(field.hint, /a profile of their own/);
@@ -546,10 +547,10 @@ test('3DES is off, can be accepted for old devices, and stays when a profile is 
 test('editing a profile turns 3DES on and off and leaves it alone otherwise', async () => {
   const sent = [];
   const { V, forms, handlers } = load({ api: { updateSCEPProfile: ({ body }) => { sent.push(body); return profile; } },
-    overrides: { toast() {}, openEditor: () => ({}), focusEditor() {}, $: () => ({ querySelector: () => null }) } });
+    overrides: { toast() {}, openEditor: () => ({ addEventListener() {} }), focusEditor() {}, $: () => ({ querySelector: () => null, addEventListener() {} }) } });
   for (const [before, after] of [[true, false], [undefined, true], [true, true], [undefined, false]]) {
     V.current.data = { profile: { ...profile, allow3des: before }, ca: caProfiles[0], caProfiles, estAvailable: true };
-    handlers.get('edit-scep-profile')({});
+    handlers.get('edit-scep-profile')({ dataset: {} });
     const form = forms.at(-1);
     const box = form.fields.find((f) => f.name === 'allow3des');
     assert.equal(box.value, !!before);
@@ -557,7 +558,7 @@ test('editing a profile turns 3DES on and off and leaves it alone otherwise', as
     assert.equal(sent.at(-1).allow3des, after, `${before} to ${after}`);
   }
   V.current.data = { profile: estProfile, ca: caProfiles[0], caProfiles, estAvailable: true };
-  handlers.get('edit-scep-profile')({});
+  handlers.get('edit-scep-profile')({ dataset: {} });
   await forms.at(-1).onSubmit({ name: 'EST', estKeyTypes: ['ecdsa-p256'], dns: ['*.example.test'], keyUsage: 'digital_signature', extendedKeyUsages: ['client_auth'] }, { keyFor: () => 'k' });
   assert.equal(sent.at(-1).allow3des, undefined);
 });

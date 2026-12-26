@@ -59,15 +59,21 @@ func enrollmentError(err error) error {
 	}
 }
 
-func (s *Service) allowEnrollmentPairing(ctx context.Context, certificate string) error {
-	src, err := acmeserver.CertificateSource(ctx, s.DB.SQL(), certificate)
+// allowPairing refuses a new place for a certificate that belongs to devices. A
+// place that it already has is delivered and renewed as before.
+func allowPairing(ctx context.Context, q store.Querier, certificate string) error {
+	src, err := acmeserver.CertificateSource(ctx, q, certificate)
 	if err != nil {
 		return err
 	}
 	if src.Source != "" {
 		return invalid("this certificate's private key is held by its requester; it cannot be paired or deployed by VERNIMP")
 	}
-	return nil
+	why, err := store.RegistrationKeyStays(ctx, q, certificate)
+	if err == nil && why != "" {
+		err = conflictf("%s. Use another certificate for this system", why)
+	}
+	return err
 }
 
 func (a Acting) ACMEProfiles(ctx context.Context) ([]acmeserver.Profile, error) {

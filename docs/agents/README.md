@@ -1182,6 +1182,7 @@ To retire a host permanently, also open the computer in the console, choose **Re
 | You see | Check |
 | --- | --- |
 | Windows setup says that the identity of the agent can't be read | Setup cannot tell which server the agent belongs to, so it changes nothing. The file can be in use for a moment: choose **Check again** first. Then restore `C:\ProgramData\VERNIMP-Worker\identity.json` from a backup of this computer. Do not delete the folder by hand: it can hold the record of an unfinished change. `Uninstall-Worker.ps1` needs this file too, so this release cannot remove such an agent without a backup. |
+| The tray says **Service stopped** with a reason | See [The Windows agent stops by itself](#the-windows-agent-stops-by-itself). |
 | Host stays pending | An administrator must confirm it within 24 hours. Compare the fingerprint on the host. |
 | Linux `server_hold` in `status` | The host waits for a decision. Open it in the console and follow the notice at the top, usually **Compare and resume…**. The agent asks again within five minutes. |
 | Linux `clock_wrong` in `status` | Correct the time on the host. `status` shows how far it is off. The agent keeps its present identity and goes on by itself. |
@@ -1204,5 +1205,22 @@ To retire a host permanently, also open the computer in the console, choose **Re
 | AD CS: the agent has no limits for this device request | Add `devices` with every kind of name to the pair in `adcs-operations.json`. Email addresses, user principal names and account identifiers need this file. See [Limits for devices](#limits-for-devices). |
 | LDAPS delivery parks with `binding_ldaps_store_*` or `binding_ldaps_selection_uncertain` | Settle `NTDS\My` on the host. See [Active Directory LDAPS](#active-directory-ldaps). |
 | LDAPS is missing or **not confirmed** | Run **Inspect now** on the domain controller. See [Active Directory LDAPS](#active-directory-ldaps). |
+
+### The Windows agent stops by itself
+
+The tray names the reason and the next step. The same text is in `C:\ProgramData\VERNIMP-Worker\agent-install.log`, in the line `service_stop`. Windows starts the service again every few seconds, so the log repeats the same reason at most once an hour. Windows also keeps the number: event 7024 of **Service Control Manager** in the **System** log, or `sc.exe queryex VERNIMPAgent` as the service-specific exit code.
+
+| Number | Reason | What to do |
+| --- | --- | --- |
+| 20001 | The agent could not use its identity or its records. | Run `powershell -ExecutionPolicy Bypass -File "C:\ProgramData\VERNIMP-Worker\agent-code\Status-Worker.ps1"` in an elevated console to see how far they can be read. Restore them from a backup of this computer. |
+| 20002 | The record of certificate changes can't be read. | Restore it from a backup. It can name an unfinished change. |
+| 20003 | Windows does not meet the [requirements](#requirements). | Install .NET Framework 4.8, or allow Windows PowerShell without Constrained Language Mode. |
+| 20004 | Windows PowerShell did not run the scripts of the agent. | Check the execution policy, AppLocker and the virus scanner. |
+| 20005 | The protected folder has contents or permissions that the agent does not accept. Nothing is written to its log then. | Check what was changed in `C:\ProgramData\VERNIMP-Worker`. |
+| 20006 | The agent could not write its scripts. | Check free disk space and whether a virus scanner blocks `agent-code`. |
+| 20007 | Another program keeps the records open. | Close a running VERNIMP script or setup. |
+| 20000 | The agent can't name the reason. | Read the lines before it in the log. |
+
+After the repair Windows starts the service by itself. If this happens during an update from the console, the former version comes back after ten minutes.
 
 Never delete agent state, reuse a one-use code or clear a journal to get past an error. For more on daily work, see [Operations](../operations/README.md).

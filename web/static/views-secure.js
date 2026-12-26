@@ -60,7 +60,7 @@
     render(data, { embedded } = {}) {
       if (data.refused) return refusal();
       if (data.first) return views['secure-new'].render(data, { embedded });
-      if (data.sample) return html`${title(NAME)}${empty('Not part of the sample', 'Sign in to a VERNIMP server to add a certificate to a system.')}`;
+      if (data.sample) return html`${title(NAME)}${empty('Not part of the sample', 'Sign in to a VERNIMP server to add a certificate to a system.', linkButton('Back to Certificates', '#certificates'))}`;
       const chosen = data.certificate;
       const add = may('manage') && linkButton('Add a system', '#secure/new' + keeping(chosen?.id), data.systems.length ? '' : 'primary');
       return html`${!embedded && title(NAME, !data.systems.length ? '' : chosen ? html`Which system gets <strong class="break">${chosen.name}</strong>?${data.at && html` It was found at <code class="break">${data.at}</code>.`}` : 'Which system needs a certificate?', data.systems.length ? add : '')}

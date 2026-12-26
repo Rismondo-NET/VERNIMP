@@ -647,7 +647,7 @@
         <details class="destination">
           <summary>Choosing a CA for machine TLS certificates</summary>
           <p>Open a VERNIMP CA to check its client authentication policy and ACME enrollment profiles.
-            For a dedicated staging CA, choose <strong>TLS client</strong> under <strong>Issued certificate use</strong> and limit the allowed DNS names.</p>
+            For a dedicated staging CA, choose <strong>Devices and people</strong> under <strong>What is it for?</strong> and limit the allowed DNS names.</p>
           <p>Microsoft AD CS always requires server authentication here. The template determines whether a certificate also includes client authentication.
             Devices that request certificates themselves use a <a href="#settings/scep">SCEP or EST profile</a>.</p>
         </details>`;
@@ -2658,7 +2658,7 @@
           ],
         })}${retired.length > 0 && html`<details class="destination" data-detail="retired-users"><summary>Retired accounts (${retired.length})</summary>
             ${table(['Name', roleLabel, ''], retired.map((u) => [html`<strong>${u.name}</strong>`, ROLE_WORDS[u.role] || u.role, userActions(u)]), 'Retired accounts')}</details>`}`, { count: users.length, only: true })}
-        <p class="muted">Directory users appear after their first sign-in. Disable an account to block the person. Delete a disabled account that is no longer needed. ${tenant ? 'Change their passwords and group assignments in the directory.' : html`Change their passwords in the directory and their role mappings under <a href="#settings/signin">Sign-in</a>.`} Manage team access under <a href="#settings/teams">Teams</a>.</p>
+        <p class="muted">Directory users appear after their first sign-in. Disable an account to block the person. Delete a disabled account that is no longer needed. ${tenant ? 'Change their passwords and group assignments in the directory.' : html`Change their passwords in the directory and their role mappings under <a href="#settings/signin">Sign-in</a>.`}${!api.isSample() && html` Manage team access under <a href="#settings/teams">Teams</a>.`}</p>
         ${accessPanel(data.policy)}
         ${windowsGroupPanel(data.policy)}
         ${tenant && platformPanel(data.platformEntries)}

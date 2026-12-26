@@ -3,7 +3,7 @@
   'use strict';
   const V = window.Vernimp;
   const { api } = V;
-  const { html, put, button, panel, table, chip, may, openModal, closeModal, toast, $ } = V.ui;
+  const { html, put, button, table, chip, may, openModal, closeModal, toast, $ } = V.ui;
   const fields = [
     ['O', 'organization', 'Organization'],
     ['OU', 'organizationalUnit', 'Organizational unit'],
@@ -40,10 +40,6 @@
     return supportsTemplates(ca) && button(label, {
       action: 'certificate-templates', data: { id: ca.id, name: ca.name, source: ca.source },
     });
-  }
-
-  function renderTemplatePanel(ca) {
-    return panel('Templates', html`<div class="actions">${templateButton(ca, may('manage') ? 'Manage templates…' : 'View templates…')}</div>`);
   }
 
   const useLabel = (t) => t.id === 'default' ? 'CA profile policy' : t.acmeProfile || t.adcsTemplate ||
@@ -457,5 +453,5 @@
     };
   }
 
-  V.templates = { templateButton, renderTemplatePanel, renderCertificateNameFields, certificateTemplateDetail, dnsProblem };
+  V.templates = { templateButton, renderCertificateNameFields, certificateTemplateDetail, dnsProblem };
 })();

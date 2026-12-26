@@ -69,7 +69,7 @@ func (a Acting) bindingSwitch(ctx context.Context, consumerID, bindingID, certif
 	if err := requireGlobalAdministrator(ctx, s.DB.SQL(), a.who.ID); err != nil {
 		return out, err
 	}
-	if err := s.allowEnrollmentPairing(ctx, certificateID); err != nil {
+	if err := allowPairing(ctx, s.DB.SQL(), certificateID); err != nil {
 		return out, err
 	}
 	place := adapters.Binding{Kind: b.Kind, Params: b.Params}
@@ -111,6 +111,9 @@ func (a Acting) bindingSwitch(ctx context.Context, consumerID, bindingID, certif
 		}
 		to, err := store.GetCertificate(ctx, tx, certificateID)
 		if err != nil {
+			return err
+		}
+		if err := allowPairing(ctx, tx, to.ID); err != nil {
 			return err
 		}
 		if to.Archived || to.Paused || current.Paused {

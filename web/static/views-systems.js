@@ -252,6 +252,7 @@
     const unapproved = 'It was not renewed: nobody has approved that VERNIMP may renew it by itself.';
     const why = c.renewalSource === 'manual' ? 'You renew it by hand: a CA outside VERNIMP signs it.' : c.source ? 'Its own client renews it, not VERNIMP.'
       : c.paused ? 'It was not renewed, because its renewal is paused.' : c.renewalSource === 'held' ? 'It was not renewed: the account at the CA needs a repair.'
+      : c.next?.kind === 'ca_decides' ? 'The administrator of the CA has to approve its renewal.'
       : c.approvalNeededBy ? unapproved : job && model.isParked(job) ? `The renewal stopped. ${job.cause?.summary || job.error || ''}`
       : ['queued', 'running'].includes(job?.state) ? 'It is being renewed now.'
       : 'It was not renewed.';

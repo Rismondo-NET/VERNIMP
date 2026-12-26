@@ -274,7 +274,7 @@
 
     const approvals = [
       { id: 'apr_s1', kind: 'standing', state: 'active', action: '', objects: [], certificateId: 'crt_prod', caProfileId: 'ca_s1', bindingIds: [], actions: ['renew', 'retry'], reason: 'Sample: unattended renewal', createdBy: 'sample-admin', createdAt: at(-21 * day), expiresAt: at(9 * day), usedAt: null, usedBy: '', revokedAt: null, revokedBy: '' },
-      { id: 'apr_s2', kind: 'single_use', state: 'used', action: 'issue', objects: [{ type: 'certificate', id: 'crt_prod' }], certificateId: '', caProfileId: '', bindingIds: [], actions: [], reason: 'Sample: first order', createdBy: 'sample-admin', createdAt: at(-30 * day), expiresAt: at(-30 * day + hour), usedAt: at(-30 * day + 60e3), usedBy: 'job_iss_prod', revokedAt: null, revokedBy: '' },
+      { id: 'apr_s2', kind: 'single_use', state: 'used', action: 'issue', objects: [{ type: 'certificate', id: 'crt_prod' }], certificateId: '', caProfileId: '', bindingIds: [], actions: [], reason: 'Sample: first order', createdBy: 'sample-admin', createdAt: at(-30 * day), expiresAt: at(-30 * day + hour), usedAt: at(-30 * day + 60e3), usedBy: '', revokedAt: null, revokedBy: '' },
     ].map((a) => ({ ...a, revokeName: 'shop.example.test', createdByName: 'sample-admin', revokedByName: '', supersededBy: '' }));
     const limits = { singleUse: { defaultMinutes: 60, maximumMinutes: 1440 }, standing: { defaultMinutes: null, maximumMinutes: null } };
     const noNeed = (action) => ({ action, production: false, productionObjects: [], required: 'none', covered: false, coveredBy: '', coveredByKind: '', named: [], places: [], message: '', limits });

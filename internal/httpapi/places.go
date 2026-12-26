@@ -49,6 +49,7 @@ type fleet struct {
 	host         map[string]fleetHost // by system
 	connection   map[string]store.ConnectionProfile
 	work         []activeWork
+	atCA         map[string]bool // certificates whose newest order waits for an approval at the CA
 	changes      map[string]bool // certificates whose last order was to change them and stopped, if they renew without it
 	incidents    []*incidentView
 	single       []*incidentView // the same, with a row for each computer that is silent, see joinSilent
@@ -748,7 +749,32 @@ func (f *fleet) readWork(ctx context.Context, q store.Querier) (held bool, err e
 		}
 		f.changes[certificate] = collect == "" && !request.Open && !request.Answered
 	}
-	return held, nil
+	return held, f.readAtCA(ctx, q)
+}
+
+// readAtCA finds the certificates whose newest order waits until somebody at
+// the CA approves it. An order that stopped for any other reason is none: what
+// stopped it has to be repaired first.
+func (f *fleet) readAtCA(ctx context.Context, q store.Querier) error {
+	rows, err := q.QueryContext(ctx, `SELECT j.subject_id FROM jobs j JOIN adcs_requests r ON r.job_id=j.id
+		WHERE j.kind='issue' AND j.subject_type='certificate' AND r.state='pending'
+			AND (j.state IN ('queued','running') OR j.state='needs_attention' AND j.cause_code=?)
+			AND NOT EXISTS(SELECT 1 FROM jobs later WHERE later.kind=j.kind AND later.subject_id=j.subject_id AND later.rowid>j.rowid)`, cause.ADCSPending)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	f.atCA = map[string]bool{}
+	for rows.Next() {
+		var certificate string
+		if err := rows.Scan(&certificate); err != nil {
+			return err
+		}
+		if _, visible := f.certificates[certificate]; visible {
+			f.atCA[certificate] = true
+		}
+	}
+	return rows.Err()
 }
 
 // renewsUnchanged reports whether the last order of a certificate was to change
@@ -900,6 +926,7 @@ type condition struct {
 	failed, leaked, act, running, paused bool
 	decision                             bool // what waits is for a person to decide
 	planned                              bool // VERNIMP replaces it in time, and nobody has to do anything
+	atCA                                 bool // its newest order waits for an approval at the CA
 	ends                                 time.Time
 	places                               []int
 }
@@ -945,6 +972,8 @@ func (f *fleet) status(c condition) statusView {
 		return statusView{levelAmber, "not_right"}
 	case person && refused:
 		return statusView{levelAmber, "not_accepted"}
+	case c.atCA:
+		return statusView{levelAmber, needsCA}
 	case c.act && unknown && !c.decision:
 		return statusView{levelAmber, "not_seen"}
 	case c.act:
@@ -1008,7 +1037,7 @@ func (f *fleet) statusAndNext(v certificateView) (statusView, nextView) {
 	places := f.placesOf[v.ID]
 	// Its client renews it. It is stored as paused because VERNIMP never does.
 	held := v.InventorySource.Source != ""
-	c := condition{ends: f.ends(v.ID, places), leaked: f.leaks(v.ID, places), paused: v.Paused && !held, planned: f.planned[v.ID], places: places}
+	c := condition{ends: f.ends(v.ID, places), leaked: f.leaks(v.ID, places), paused: v.Paused && !held, planned: f.planned[v.ID], atCA: f.atCA[v.ID], places: places}
 	f.trouble(&c, v.ID)
 	var work activeWork // the earliest, an order before a delivery
 	blocked := false
@@ -1043,6 +1072,8 @@ func (f *fleet) statusAndNext(v certificateView) (statusView, nextView) {
 		status = statusView{levelGrey, "not_issued"}
 	}
 	switch {
+	case c.atCA && !c.failed && (!c.running || work.consumer == ""):
+		return status, nextView{Kind: needsCA, At: stamp(work.attempt), About: about(false)}
 	case c.running && work.attempt.IsZero():
 		return status, nextView{Kind: "running", About: about(work.consumer != "")}
 	case c.running:

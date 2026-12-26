@@ -7441,6 +7441,12 @@ paths:
           $ref: '#/components/responses/Error'
         '404':
           $ref: '#/components/responses/Error'
+        '409':
+          description: What the plan names cannot be used as it is now, and the answer says why. A private key on another computer is no such case. The setup then opens and names it as a problem.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '421':
           $ref: '#/components/responses/Error'
         '429':
@@ -20695,6 +20701,7 @@ components:
           minimum: 0
           maximum: 255
           default: 0
+          description: How many levels of CAs may stand below this one. VERNIMP signs none, so the console does not ask and uses 0.
         caValidityDays:
           type: integer
           description: Root CA validity. The signing CA sets subordinate validity.
@@ -20713,21 +20720,24 @@ components:
           default: 7
         allowedNamePatterns:
           type: array
-          description: Exact names or a wildcard matching one DNS label.
+          description: Exact DNS names or a wildcard matching one DNS label. With any, the CA issues for no other identity, so no IP addresses, user names or device names that are not DNS names. Without any, every name the CA certificate permits is allowed.
           items:
             type: string
         permittedDNSDomains:
           type: array
+          description: Limit on DNS names in the CA certificate itself. DNS names outside these domains are never valid under this CA. It applies together with allowedNamePatterns and excludedDNSDomains and does not limit IP addresses or other identities, such as device and person names. A signing CA can narrow it for a subordinate.
           items:
             type: string
         excludedDNSDomains:
           type: array
+          description: Limit on DNS names in the CA certificate itself. DNS names within these domains are never valid under this CA, even if allowedNamePatterns or permittedDNSDomains contain them. It does not limit IP addresses or other identities. A signing CA can add more for a subordinate.
           items:
             type: string
         ekuTemplate:
           type: string
           enum: [tls_server, tls_client, tls_both]
           default: tls_server
+          description: What the CA is for. The console calls these Servers, Devices and people, and Both.
         keyUsages:
           type: array
           description: Key encipherment applies only to RSA leaves.
@@ -22895,9 +22905,19 @@ components:
         keyComputer:
           description: The connection of the computer that makes every private key of this certificate and keeps it. Both are empty for a person who may not see that system. Omitted if VERNIMP makes the keys.
           allOf: [{$ref: '#/components/schemas/NameRef'}]
+        registrationFor:
+          type: array
+          description: The SCEP and EST profiles that answer devices with this certificate. Omitted if there are none. Such a certificate gets no new destination (409) and its private key cannot be downloaded (400). Destinations that it already has keep working. The ID and name are empty for a person who may not read the profiles.
+          items:
+            type: object
+            required: [id, name, protocol]
+            properties:
+              id: {type: string}
+              name: {type: string}
+              protocol: {type: string, enum: [scep, est]}
         keyDeliveryRestricted:
           type: boolean
-          description: True when the key is held externally or the latest import is restricted to its original use. Omitted otherwise. A hint for choosing a new key-receiving binding, never permission to deliver.
+          description: True when the key is held externally, the latest import is restricted to its original use, or registrationFor names a profile. Omitted otherwise. A hint for choosing a new key-receiving binding, never permission to deliver.
         templateId: {type: string}
         templateName: {type: string}
         templateVersion: {type: integer, minimum: 1}
@@ -23129,10 +23149,10 @@ components:
       properties:
         kind:
           type: string
-          enum: [running, attempt, repair, approve, renew, by_hand, by_client, paused, none]
-          description: attempt is VERNIMP trying again by itself, repair needs a person, approve is needed by the time at, by_client is renewed by the client that holds the key.
+          enum: [running, attempt, ca_decides, repair, approve, renew, by_hand, by_client, paused, none]
+          description: attempt is VERNIMP trying again by itself, ca_decides waits until the administrator of an AD CS CA approves the request and has the time at which VERNIMP asks the CA again, repair needs a person, approve is needed by the time at, by_client is renewed by the client that holds the key.
         at: {type: string, format: date-time, nullable: true}
-        about: {type: string, enum: [order, delivery], description: "Whether a new version is ordered or an existing one is delivered or rolled back. Present for running, attempt, repair and approve."}
+        about: {type: string, enum: [order, delivery], description: "Whether a new version is ordered or an existing one is delivered or rolled back. Present for running, attempt, ca_decides, repair and approve."}
         deliver: {type: boolean, description: "Present and true when a person has to start a first delivery (nextBy of a place is person), also while the certificate is paused."}
         early: {type: boolean, description: "Present and true for approve until the approvalNoticeDays of the policy begin. Until then nobody has to act, and the status is what it is without the missing approval."}
     Status:
@@ -23143,9 +23163,9 @@ components:
         level: {type: string, enum: [red, amber, running, green, grey]}
         code:
           type: string
-          enum: [ended, failed, leaked, revoked, ends_soon, act, not_right, not_accepted, running, ok, paused, archived, not_issued, not_seen, cannot_see, undelivered, unused]
+          enum: [ended, failed, leaked, revoked, ends_soon, act, ca_decides, not_right, not_accepted, running, ok, paused, archived, not_issued, not_seen, cannot_see, undelivered, unused]
           description: >-
-            Red is a failed renewal or delivery, or a certificate that ended, was revoked or ends within 7 days. Red with leaked is a version with a leaked key that is still valid while its replacement was not seen everywhere. A certificate that its client renews is grey when it ended or was revoked. Amber needs a person although nothing failed. If what is known of a place is the reason, the code says it: not_right, not_accepted when clients can refuse the right certificate for its chain or its name, not_seen, or undelivered when a person has to start the first delivery to a place that no live check can see. Otherwise it is act. Grey with undelivered starts by itself. Green was seen live at every place that can be seen, and the target reported the newest version at every other place.
+            Red is a failed renewal or delivery, or a certificate that ended, was revoked or ends within 7 days. Red with leaked is a version with a leaked key that is still valid while its replacement was not seen everywhere. A certificate that its client renews is grey when it ended or was revoked. Amber needs a person although nothing failed. If what is known of a place is the reason, the code says it: not_right, not_accepted when clients can refuse the right certificate for its chain or its name, not_seen, or undelivered when a person has to start the first delivery to a place that no live check can see. ca_decides is an order that waits for an approval at the CA, also while the alert of an earlier order is still open. Otherwise it is act. Grey with undelivered starts by itself. Green was seen live at every place that can be seen, and the target reported the newest version at every other place.
     Place:
       type: object
       additionalProperties: false
@@ -23430,9 +23450,19 @@ components:
         keyComputer:
           description: The connection of the computer that makes every private key of this certificate and keeps it. Both are empty for a person who may not see that system. Omitted if VERNIMP makes the keys.
           allOf: [{$ref: '#/components/schemas/NameRef'}]
+        registrationFor:
+          type: array
+          description: The SCEP and EST profiles that answer devices with this certificate. Omitted if there are none. Such a certificate gets no new destination (409) and its private key cannot be downloaded (400). Destinations that it already has keep working. The ID and name are empty for a person who may not read the profiles.
+          items:
+            type: object
+            required: [id, name, protocol]
+            properties:
+              id: {type: string}
+              name: {type: string}
+              protocol: {type: string, enum: [scep, est]}
         keyDeliveryRestricted:
           type: boolean
-          description: True when the key is held externally or the latest import is restricted to its original use. Omitted otherwise. A hint for choosing a new key-receiving binding, never permission to deliver.
+          description: True when the key is held externally, the latest import is restricted to its original use, or registrationFor names a profile. Omitted otherwise. A hint for choosing a new key-receiving binding, never permission to deliver.
         platformAdminNeeded:
           type: boolean
           description: True when the console of all tenants uses this certificate and the caller is not a platform administrator. Every change is then refused with 403 and the cause platform_admin_needed. The live check and the download of the public files still work. Omitted otherwise.

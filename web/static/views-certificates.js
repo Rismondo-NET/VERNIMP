@@ -26,7 +26,7 @@
   // ---- words of the server --------------------------------------------------------------------
   const STATUS = {
     ...parts.STATES, failed: 'Failed', ended: 'Ended', revoked: 'Revoked', act: parts.NEEDS_YOU, not_right: 'Another certificate served', archived: 'Archived', not_issued: 'Not issued',
-    not_seen: 'Not seen lately', unused: 'On no system', leaked: 'Key leaked', not_accepted: parts.REFUSED,
+    not_seen: 'Not seen lately', unused: 'On no system', leaked: 'Key leaked', not_accepted: parts.REFUSED, ca_decides: 'Waits for approval at the CA',
   };
   // `trouble.kind`: the state in a few words, and what a person does about it when the cause (`trouble.code`) names no repair.
   const APPROVAL = ['approval_due', 'approval_missing'];
@@ -52,6 +52,15 @@
   // One that its client holds is stored as paused, because VERNIMP never renews it. The server does not call it that either.
   const isPaused = (c) => c.paused && !c.source;
 
+  // Devices enroll with it, so its key goes to no system. The server names the profiles only to a person who may read them.
+  const enrolls = (c) => c.registrationFor?.length > 0;
+  /** One line for each profile. A team member reads only that there is one. */
+  const profilesOf = (c) => {
+    const kind = (p) => `${p.protocol.toUpperCase()} profile`, named = c.registrationFor.filter((p) => p.name);
+    if (!named.length) return [html`Used by ${c.registrationFor.length > 1 ? `${c.registrationFor.length} ${kind(c.registrationFor[0])}s` : `${/^[AEIOU]/.test(kind(c.registrationFor[0])) ? 'an' : 'a'} ${kind(c.registrationFor[0])}`}`];
+    return named.map((p) => html`Used by ${kind(p)} ${readOnly() ? p.name : html`<a href="#settings/scep/${encodeURIComponent(p.id)}">${p.name}</a>`}`);
+  };
+
   const unsigned = (c) => c.source === 'csr' && !c.currentVersion && !c.archived;
 
   // Where a system still serves something, the page also tells the trouble behind a date that ends.
@@ -62,7 +71,7 @@
   const red = (c) => c.status?.level === 'red';
   function stateWords(c) {
     const words = c.leakedKeyValid && red(c) ? 'Key leaked' : replaced(c) ? 'Leaked key still valid' : c.trouble?.kind === 'renewal' && troubled(c) && !c.currentVersion ? 'Cannot be issued'
-      : (troubled(c) && (TROUBLE[c.trouble.kind]?.[0] || c.trouble.title)) || (c.source && c.status?.code === 'unused' ? 'Valid' : STATUS[c.status?.code]) || 'Not known';
+      : (troubled(c) && (TROUBLE[c.trouble.kind]?.[0] || c.trouble.title)) || ((c.source || enrolls(c)) && c.status?.code === 'unused' ? 'Valid' : STATUS[c.status?.code]) || 'Not known';
     return isPaused(c) && words !== 'Paused' ? `${words}, paused` : words;
   }
   const stateOf = (c) => parts.state(c.status?.level || 'grey', stateWords(c));
@@ -74,6 +83,7 @@
     const { at, kind, early, about } = c.next || {}, t = c.trouble;
     const act = (words) => ({ words, person: true });
     if (kind === 'running') return { words: 'Working on it now' };
+    if (kind === 'ca_decides') return act('Ask the CA to approve it');
     if (kind === 'attempt') return { words: at ? html`Tries again ${moment(at)}` : 'Tries again by itself' };
     if (replaced(c)) return act('Revoke the old version…');
     if (t && !APPROVAL.includes(t.kind) && (kind !== 'by_client' || troubled(c))) return act(toDo(t));
@@ -98,7 +108,7 @@
   const GROUPS = [
     ['open', parts.NEEDS_YOU, (c) => nextOf(c).person],
     ['soon', 'Renews in 30 days', (c) => time(nextOf(c).renews) <= now() + 30 * DAY],
-    ['unused', 'On no system', (c) => !c.systems?.length && !c.source],
+    ['unused', 'On no system', (c) => !c.systems?.length && !c.source && !enrolls(c)],
     ['paused', 'Paused', isPaused],
     ['ended', 'Ended', (c) => c.status?.code === 'ended'],
   ];
@@ -117,7 +127,7 @@
   function rowActions(c) {
     if (!actions.managesInventory()) return '';
     const remove = actions.archiveAction(c), approve = c.next?.early && may('manage') && approveButton(c);
-    const items = filled([!c.source && linkButton('Add to a system…', old.addPlaceHref(c)), approve, remove]);
+    const items = filled([!c.source && !enrolls(c) && linkButton('Add to a system…', old.addPlaceHref(c)), approve, remove]);
     return items.length > 0 && rowMore(`certificate-actions-${c.id}`, c.name, items);
   }
   function listOf(certificates, consoleNames) {
@@ -127,7 +137,7 @@
     const others = (c) => c.names.filter((n) => n !== c.name).length;
     return tables.list('certificate', byEnd, {
       caption: 'Certificates', noun: 'certificates', placeholder: 'Name, system, CA or serial number', sort: '-state',
-      search: (c) => [c.name, c.names, sans(c), c.systems?.map((s) => s.name), c.caProfile, c.serial, c.ownerTeamName, c.templateName, V.ui.keyName(c.keyPolicy), c.environment, c.source, stateWords(c), textOf(nextOf(c).words)],
+      search: (c) => [c.name, c.names, sans(c), c.systems?.map((s) => s.name), c.registrationFor?.map((p) => p.name), c.caProfile, c.serial, c.ownerTeamName, c.templateName, V.ui.keyName(c.keyPolicy), c.environment, c.source, stateWords(c), textOf(nextOf(c).words)],
       filters: [
         { id: 'state', label: 'Show', all: 'All', match: inGroup, words: (word) => RULES[word] || STATUS[word] || (word === 'attempt' && 'Tried again by itself'), options: GROUPS.map(([id, label]) => [id, label]), scope: true },
         { id: 'ca', label: 'Filter by CA', all: 'All CAs', value: (c) => c.caProfile },
@@ -137,8 +147,9 @@
         { id: 'name', label: 'Certificate', locked: true, value: (c) => c.name,
           cell: (c) => html`<a href="${hrefOf(c)}"><strong>${wrapped(c.name)}</strong></a>${others(c) > 0 && html` <span class="muted" title="${c.names.join(', ')}">+${others(c)}</span>`}
             ${parts.tag(c.environment)}${!readOnly() && V.consoleTLS?.inventoryLink(c, consoleNames)}` },
-        { id: 'system', label: 'System', value: (c) => c.systems?.[0]?.name, cell: (c) => (c.systems?.length
-          ? html`${c.systems[0].name}${c.systems.length > 1 && html` <span class="muted" title="${c.systems.map((s) => s.name).join(', ')}">+${c.systems.length - 1}</span>`}` : html`<span class="muted">${c.source ? 'With its client' : 'None'}</span>`) },
+        { id: 'system', label: 'System', value: (c) => c.systems?.[0]?.name, cell: (c) => html`${(c.systems?.length
+          ? html`${c.systems[0].name}${c.systems.length > 1 && html` <span class="muted" title="${c.systems.map((s) => s.name).join(', ')}">+${c.systems.length - 1}</span>`}` : !enrolls(c) && html`<span class="muted">${c.source ? 'With its client' : 'None'}</span>`)}
+            ${enrolls(c) && profilesOf(c).map((line) => html`<small class="break">${line}</small>`)}` },
         { id: 'state', label: 'State', type: 'severity', value: rank, cell: stateOf },
         { id: 'expires', label: 'Until', type: 'date', first: 'asc', value: (c) => (unknownEnd(c) ? null : lastDay(c)),
           cell: (c) => (!lastDay(c) ? parts.none : unknownEnd(c) ? html`<span class="muted newest">Newest ends ${day(c.notAfter)}</span>` : date(lastDay(c))) },
@@ -240,6 +251,10 @@
       proof: `Its ${clientOf(c)} holds it${c.source === 'csr' ? ' and requests the next one' : past(c.notAfter) ? ' and has not renewed it' : ' and renews it'}. VERNIMP does not see where it is installed.` };
     if (c.requesterKey && !places.length) return { says: !dated ? 'VERNIMP does not deliver it.' : past(c.notAfter) ? html`It ended on ${day(c.notAfter)}.` : html`It is valid until ${day(c.notAfter)}.`,
       proof: 'The requester holds its private key and installs it. VERNIMP does not see where.' };
+    if (!places.length && enrolls(c)) {
+      const [first, ...rest] = profilesOf(c), lines = (all) => all.map((line, i) => html`${i > 0 && html`<br>`}${line}.`);
+      return dated ? { says: past(c.notAfter) ? html`It ended on ${day(c.notAfter)}.` : html`It is valid until ${day(c.notAfter)}.`, proof: lines([first, ...rest]) } : { says: html`${first}.`, proof: lines(rest) };
+    }
     if (!places.length) return { says: !dated ? `It is ${nowhere()}.` : past(c.notAfter) ? html`It ended on ${date(c.notAfter)}, and it is ${nowhere()}.` : html`It is valid until ${date(c.notAfter)}, but ${nowhere()}.`, proof: '' };
     const doubt = refusedOf(c);
     if (doubt) return { says: html`Clients can refuse the certificate on ${systemLink(doubt.place)}.`, proof: html`${doubt.short}. ${doubt.why} Seen ${moment(doubt.place.checkedAt)}.` };
@@ -339,7 +354,7 @@
     if (installed) return `installed${of(installed)}`;
     if (lastSeen) return `last seen in service${of(lastSeen)}`;
     if (all) return c.places.every((p) => ['right', 'old', 'other'].includes(p.seen)) ? 'not in service' : 'newest';
-    return c.source ? `held by its ${clientOf(c)}` : c.requesterKey ? 'held by the requester' : V.ui.role() === 'scoped' ? 'not on your systems' : 'on no system';
+    return c.source ? `held by its ${clientOf(c)}` : c.requesterKey ? 'held by the requester' : enrolls(c) ? 'in use' : V.ui.role() === 'scoped' ? 'not on your systems' : 'on no system';
   }
   function lifeOf(c) {
     if (c.archived || !c.versions?.length) return '';
@@ -360,10 +375,10 @@
       rows.at(-1).hand = T(nextAt);
       rows.push({ k: 'plan', name: next, note: `planned${alone}`, from: T(nextAt), to: T(nextAt) + life, end: [`Renews ${date(nextAt)}`, inDays(nextAt)] });
     } else {
-      const note = about === 'order' ? { repair: 'waits for a repair', approve: early ? `planned${alone}` : 'waits for approval', running: 'being ordered', attempt: asked ? 'waits for the CA' : 'tried again by itself' }[kind]
+      const note = about === 'order' ? { repair: 'waits for a repair', approve: early ? `planned${alone}` : 'waits for approval', running: 'being ordered', ca_decides: 'waits for the CA', attempt: 'tried again by itself' }[kind]
         : lanes.length === 1 && (kind === 'renew' || alone ? `due now${alone}` : kind === 'by_hand' && (c.manual?.pending ? 'waits for your CA' : 'you order it'));
-      const due = nextAt || c.renewalStartsAt;
-      if (note) rows.push({ k: 'missing', name: next, note, end: !due || past(due) ? ['Not issued yet', ''] : kind === 'attempt' ? [asked ? 'VERNIMP asks again' : 'Next attempt', moment(due)] : [`Due ${date(due)}`, inDays(due)] });
+      const due = nextAt || (!asked && c.renewalStartsAt);
+      if (note) rows.push({ k: 'missing', name: next, note, end: !due || past(due) ? ['Not issued yet', ''] : ['attempt', 'ca_decides'].includes(kind) ? [asked ? 'VERNIMP asks again' : 'Next attempt', moment(due)] : [`Due ${date(due)}`, inDays(due)] });
     }
     const lo = Math.min(from - 0.18 * life, at - 0.12 * life);
     const hi = lanes.length > 1 ? Math.max(...rows.map((r) => r.to || 0)) : to + 0.42 * life;
@@ -465,7 +480,8 @@
       const tries = c.next.kind === 'attempt' && c.next.at && html`VERNIMP tries again by itself ${moment(c.next.at)}.`;
       return row(text, html`${others}${main}`, html`${note && html`<p class="muted">${note}</p>`}${tries && html`<p class="muted">${tries}</p>`}${record && !known && !['none', 'wait'].includes(primary.kind) && html`<p><a href="${record[1]}">What happened</a></p>`}`);
     };
-    if (request?.state === 'pending') return row(`The administrator of the CA has to approve ${request.requestId ? `request ${request.requestId}` : 'the request'}.`, '', small(c.next.kind === 'attempt' && c.next.at && html`VERNIMP asks again ${moment(c.next.at)}.`));
+    if (request?.state === 'pending') return row(`The administrator of the CA has to approve ${request.requestId ? `request ${request.requestId}` : 'the request'}.`, model.isParked(job) && markup('primary'),
+      small(model.isParked(job) ? 'Once it is approved, retry the order to get the certificate.' : c.next.at && html`VERNIMP asks again ${moment(c.next.at)}.`));
     // Nothing goes on with this order, so a new one is the way.
     const over = ['closed', 'adcs_closed'].includes(step.recovery);
     const review = () => record && linkButton(record[0], record[1], 'primary');
@@ -502,7 +518,7 @@
       html`${!c.places?.length && addButton(c)}${may('manage') && approveButton(c, 'primary')}`);
     if ((c.renewalProblem && !c.renewalProblem.startsWith('ari_')) || c.renewalOverrideDoesNotFit) return row(views.certificate.renewalTiming(c));
     if (manual?.later && c.places?.length) return row(manual.later);
-    if (!c.places?.length && !c.source && !c.requesterKey && c.currentVersion && old.managesCertificate(c)) return row('Choose where it is used. VERNIMP then installs it there and keeps it renewed.', linkButton('Add to a system…', old.addPlaceHref(c), 'primary'));
+    if (!c.places?.length && !c.source && !c.requesterKey && !enrolls(c) && c.currentVersion && old.managesCertificate(c)) return row('Choose where it is used. VERNIMP then installs it there and keeps it renewed.', linkButton('Add to a system…', old.addPlaceHref(c), 'primary'));
     if (c.next.early) return row(html`VERNIMP renews it on ${day(c.next.at)}${c.next.about === 'delivery' ? '. The delivery' : ' and'} needs ${yours()} by then.`, may('manage') && approveButton(c));
     return '';
   }
@@ -513,7 +529,7 @@
     button('Renew now…', { action: 'reissue-deliver', data: { id: c.id }, tone, allowed: !!c.actions?.forceRenew?.allowed, reason: c.actions?.forceRenew?.reason || roleReason('manage') });
 
   // ---- one certificate: places ----------------------------------------------------------------
-  const addButton = (c) => old.managesCertificate(c) && linkButton('Add to a system…', old.addPlaceHref(c));
+  const addButton = (c) => old.managesCertificate(c) && !enrolls(c) && linkButton('Add to a system…', old.addPlaceHref(c));
   const SEEN_FIRST = (a, b) => WORST.indexOf(a.seen) - WORST.indexOf(b.seen);
   const redeliverButton = ({ consumer, binding: b }, label, tone) => !model.deliveryHold(consumer) && !b.unresolvedImport && !model.isActive(b.deployment) && b.versions?.length > 0
     && model.bindingDelivery(b)?.state === 'succeeded' && V.pieces.deliveryAccess('deploy', b.teamManaged ?? consumer.teamManaged).allowed
@@ -614,7 +630,7 @@
       when(v.issuedAt), html`${date(v.notAfter)}${past(v.notAfter) && html`<small>Ended</small>`}`,
       html`${fingerprint(v.fingerprint)}${V.monitor.versionTrust(c, v)}`,
       ...(revocation ? [old.revocationCell(c, v)] : []),
-      ...(bundle ? [v.acmeRevocation || v.keyLeaked ? 'Delivery blocked' : button(c.platformAdminNeeded || c.keyComputer ? 'Public certificate…' : 'Delivery bundle…', { action: 'certificate-bundle', data: { id: c.id, version: v.id } })] : []),
+      ...(bundle ? [v.acmeRevocation || v.keyLeaked ? 'Delivery blocked' : button(c.platformAdminNeeded || c.keyComputer || enrolls(c) ? 'Public certificate…' : 'Delivery bundle…', { action: 'certificate-bundle', data: { id: c.id, version: v.id } })] : []),
     ]), `Versions of ${c.name}`);
   }
 
@@ -633,6 +649,7 @@
         ${['scep', 'est'].includes(c.source) && html`<div><dt>Source</dt><dd>${leads(`#settings/scep/${c.scepProfileId}`, `${c.source.toUpperCase()} profile`)}</dd></div>`}
         ${c.source === 'csr' && html`<div><dt>Source</dt><dd>${leads(`#certificates/sign-csr/${c.id}`, 'CSR request and downloads')}</dd></div>`}
         ${dns && !c.acmePreauthorizedOnly && c.dnsProfiles?.length > 0 && html`<div><dt>DNS providers</dt><dd><ul class="plain">${c.dnsProfiles.map((p) => html`<li>${p.name}</li>`)}</ul></dd></div>`}
+        ${enrolls(c) && html`<div><dt>Enrollment</dt><dd><ul class="plain">${profilesOf(c).map((line) => html`<li>${line}</li>`)}</ul></dd></div>`}
         ${c.places?.length > 0 && html`<div><dt>Places</dt><dd><ul class="plain">${c.places.map((p) => html`<li>${p.system.name}: ${p.label}${p.endpoint && html`<small>${p.endpoint}</small>`}</li>`)}</ul></dd></div>`}
         ${c.keyPolicy && html`<div><dt>Key</dt><dd>${V.ui.keyName(c.keyPolicy)}${c.keyComputer && html`<small>${old.keyMade(c)} VERNIMP does not have it.</small>`}</dd></div>`}
         ${!c.archived && html`<div><dt>Renewal</dt><dd>${views.certificate.renewalTiming(c)}</dd></div>`}
@@ -681,6 +698,8 @@
     const way = step?.primary.kind === 'reissue' ? ' Choose Renew now to replace it.' : '';
     return html`${V.replacements?.pendingChange(c)}${c.revisionLinks?.map((link) => html`<p class="break">${link.original ? 'Original certificate' : 'Revision'} · <a href="#certificates/${encodeURIComponent(link.id)}">${link.name}</a>${link.archived && ' (archived)'}</p>`)}
       ${c.platformAdminNeeded && html`<p class="notice"><strong>The console of all tenants uses this certificate.</strong> Only a platform administrator can change it, deliver it or download its key.</p>`}
+      ${enrolls(c) && !c.archived && c.places?.length > 0 && html`<div class="notice" role="status">${profilesOf(c).map((line) => html`<p>${line}.</p>`)}
+        <p>Whoever has its key on a system can read what devices send, including their challenges. Its places keep working and are renewed, but it gets no new ones. Give the system a certificate of its own.</p></div>`}
       ${c.status?.code !== 'revoked' && revoked.map(({ consumer, binding: b }) => html`<p class="notice" role="status"><strong><a href="${actions.bindingHref(consumer, b)}">${consumer.name} · ${actions.bindingIdentity(b).title}</a> still uses ${model.revokedVersions(b)}.</strong>
         ${b.revokedInUse.some((u) => u.live) ? 'Seen live' : 'Read back'} ${when(b.revokedInUse.map((u) => u.seenAt).sort().at(-1))}.${way}</p>`)}
       ${c.status?.code !== 'revoked' && !revoked.length && newest?.acmeRevocation && !c.archived && html`<p class="notice" role="status"><strong>Version ${c.currentVersion} is not delivered any more.</strong> ${old.acmeOutcomes[newest.acmeRevocation.state]}${way}</p>`}
@@ -730,7 +749,7 @@
     const quiet = step && !main && !primary.row && !step.recovery && !step.leaked?.leads && renewButton(c);
     const only = !readOnly() && !c.archived && single(c, primary);
     const answer = answerOf(c);
-    if (checkable(c).length && !next.text?.includes('check-certificate')) answer.proof = html`${answer.proof} ${checkAll()}`;
+    if (checkable(c).length && !next.text?.includes('check-certificate')) answer.proof = html`<span>${answer.proof}</span> ${checkAll()}`;
     const leaked = !readOnly() && V.leakedKey?.panel(c, route.leaked);
     return html`${title(wrapped(c.name), sub, moreOf(c, only, primary, c.archived && !c.deleted ? actions.archiveAction(c, true) : quiet))}
       ${returnTo(c, route)}${remarks(c, step)}

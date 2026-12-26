@@ -26,7 +26,7 @@
       : 'Request a certificate for a service your team owns. An administrator or your team reviews it before anything is issued.');
     if (disabled) return empty('No requests yet', 'New requests can be submitted when an administrator resumes them.');
     if (admin) return empty('No requests yet', 'Requests from enrolled computers and from team members appear here for review. Create a team to let its members request certificates.',
-      linkButton('Open Teams', '#settings/teams'));
+      !api.isSample() && linkButton('Open Teams', '#settings/teams'));
     return empty('No requests yet', issuerMissing
       ? 'Your team has no certificate authority for this environment yet. Ask an administrator to assign one.'
       : 'To request a certificate, ask an administrator to add you to a team that owns the service.');
@@ -630,7 +630,7 @@
         ${host && !disabled && !issuerMissing && html`<p class="notice">${available ? 'Confirm the server and team before submitting. The link only filters your authorized choices.'
           : `Your account (${roleName}) doesn’t have team access to request certificates for ${host}. You can still send a request with the code that the agent on the computer shows.`}</p>`}
         ${review.length > 0 && panel('Review requests', rows(review, 'Review requests'), { count: review.length })}
-        ${quietTeam ? panel(manager ? 'Team requests' : 'My requests', html`<p class="muted">No team requests yet. ${!disabled && ui.may('manage') ? html`Create a team in <a href="#settings/teams">Settings → Teams</a> to let its members request certificates.` : ''}</p>`, { count: 0 })
+        ${quietTeam ? panel(manager ? 'Team requests' : 'My requests', html`<p class="muted">No team requests yet. ${!disabled && ui.may('manage') && !api.isSample() ? html`Create a team in <a href="#settings/teams">Settings → Teams</a> to let its members request certificates.` : ''}</p>`, { count: 0 })
           : html`<section class="panel">${rows(mine, 'My requests', { available, disabled, host, issuerMissing, admin: manager })}</section>`}`;
     },
   };

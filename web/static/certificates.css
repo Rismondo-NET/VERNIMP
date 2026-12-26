@@ -7,6 +7,11 @@
   .certificate-list td[data-label='Next'] { min-width: 11.5rem; }
 }
 .certificate-list .state, .certificate-list td[data-label='Until']:not(:has(.newest)) { white-space: nowrap; }
+/* On a phone the state has half the width of a row. */
+@media (max-width: 800px) {
+  .certificate-list .state { white-space: normal; }
+  .certificate-list .state .nav-icon { flex: none; }
+}
 
 /* The answer with its life line */
 .life {
@@ -65,8 +70,9 @@
 /* A system in the answer is a link, and the check stands in its sentence. */
 .answer-says a { color: inherit; text-decoration-line: underline; text-decoration-color: var(--control-line); text-decoration-thickness: 1px; text-underline-offset: 4px; }
 .answer-says a:hover { color: var(--link); }
-/* The one check of the page, beside the time of the last one. */
-.answer-head [data-action="check-certificate"] { min-height: 28px; margin-inline-start: var(--space-2); padding-block: 2px; font-size: var(--type-supporting); }
+/* The one check of the page, beside the time of the last one, or below it from the same edge. */
+.answer-head p:has(> [data-action="check-certificate"]) { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--space-2); }
+.answer-head [data-action="check-certificate"] { min-height: 28px; padding-block: 2px; font-size: var(--type-supporting); }
 
 /* Places and the folds below them */
 #places { scroll-margin-top: var(--space-4); }
@@ -84,7 +90,7 @@
 }
 @media (max-width: 700px) {
   .life { padding-inline: var(--space-4); }
-  .answer-head [data-action="check-certificate"] { min-height: 44px; margin-block-start: var(--space-2); margin-inline-start: 0; }
+  .answer-head [data-action="check-certificate"] { min-height: 44px; margin-block-start: var(--space-2); }
 }
 
 /* A step whose action is a sentence keeps its own width: the sentence goes below. */

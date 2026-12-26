@@ -415,7 +415,7 @@ func (s *Service) setupExisting(ctx context.Context, owner string, conn store.Co
 		if err != nil {
 			return nil, err
 		}
-		if s.allowEnrollmentPairing(ctx, c.ID) != nil {
+		if allowPairing(ctx, db, c.ID) != nil {
 			continue
 		}
 		if custody, err := store.CertificateKeyCustody(ctx, db, c.ID); err != nil {

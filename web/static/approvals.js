@@ -303,8 +303,10 @@
     return new Promise((resolve) => {
       const keyFor = api.keyed();
       const state = { phase: 'checking', need: null, map: null, objects: [], details: null, typed: '', acknowledged: false, error: '', cause: null, aftermath: '', approved: null, busy: false, sequence: 0 };
-      let settled = false;
+      let settled = false, own = null;
       const modal = $('#modal');
+      // Every dialog of the page is the same element. This one is there only while its own form is.
+      const here = () => modal.open && (!own || own.isConnected);
 
       const settle = (value) => {
         if (settled) return;
@@ -315,16 +317,16 @@
       };
       function onClose() {
         // A dialog that was closed just before this one opened reports it only now.
-        if (settled || modal.open) return;
+        if (settled || here()) return;
         if (V.app.expired) return settle(CANCELLED); // reopen to review with the next session
-        put($('#modal-body'), '');
+        if (!modal.open) put($('#modal-body'), ''); // else another dialog has it now
         settle(CANCELLED);
       }
       function stopSensitiveAttempt(message, approvalId) {
         spec.discard();
         if (settled) return;
-        if (V.app.expired || !modal.open) {
-          closeModal();
+        if (V.app.expired || !here()) {
+          if (V.app.expired || !modal.open) closeModal();
           settle(CANCELLED);
           return;
         }
@@ -479,6 +481,7 @@
 
       /** Draws the dialog again, keeping what was typed or chosen in the page's own controls. */
       function draw({ focus = '' } = {}) {
+        if (!here()) return settle(CANCELLED); // a late answer never draws over the dialog that came after
         const body = $('#modal-body');
         const kept = {};
         body.querySelectorAll('select[id], input[id]:not([type=password]), textarea[id]').forEach((el) => {
@@ -492,6 +495,7 @@
         // A wait for a sign-in at Microsoft outlives the redraw.
         const waiting = $('.sign-in-wait', body);
         put(body, markup());
+        own = $('#action-form', body);
         if (waiting) $('.dialog-footer', body)?.before(waiting);
         for (const [id, value] of Object.entries(kept)) {
           const el = document.getElementById(id);
@@ -650,7 +654,7 @@
         }
         if (spec.revalidate) {
           await spec.revalidate();
-          if (settled || !modal.open) return;
+          if (settled || !here()) return;
         }
         const root = $('#modal-body');
         const [name, options] = spec.request(root, state.approved);
@@ -662,7 +666,7 @@
         } finally {
           if (spec.discard) options.body = undefined;
         }
-        if (settled || !modal.open) return;
+        if (settled || !here()) return;
         if (spec.followUp) {
           modal.removeEventListener('close', onClose);
           const closed = new Promise((done) => modal.addEventListener('close', done, { once: true }));
@@ -728,10 +732,10 @@
             const cancel = $('#action-cancel', root);
             approval = await V.confirm.guarded({ covered: !!recent, values: { ownPassword: password }, passwordAs: 'password', route: 'reauthApproval',
               body: request, host: $('#action-form', root), unchanged: '' }, async (proof) => {
-              if (settled || !modal.open) return CANCELLED;
+              if (settled || !here()) return CANCELLED;
               const body = { ...request, ...proof };
               await spec.revalidate?.();
-              if (settled || !modal.open) return CANCELLED;
+              if (settled || !here()) return CANCELLED;
               if (spec.approvalOnly?.renewalJob) {
                 cancel.disabled = true;
                 modal.addEventListener('cancel', guard);
@@ -766,7 +770,7 @@
             ($('#approval-password', root) || $('#action-submit', root))?.focus();
             return;
           }
-          if (settled || !modal.open) return; // cancel while the password check was in flight
+          if (settled || !here()) return; // cancel while the password check was in flight
           if (approval === CANCELLED) {
             state.busy = false;
             const again = $('#action-submit', root);
@@ -818,7 +822,7 @@
       }
 
       modal.addEventListener('close', onClose);
-      openModal(markup(), { wide: !!spec.wide });
+      own = $('#action-form', openModal(markup(), { wide: !!spec.wide }));
       bind();
       check();
     });

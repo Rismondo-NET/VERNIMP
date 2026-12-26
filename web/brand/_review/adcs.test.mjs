@@ -328,6 +328,10 @@ test('the AD CS editor in a browser', () => runConsoleWalk('adcs', async ({ page
     await page.wait(`document.querySelector('#setup-compare').textContent.includes(${JSON.stringify(says)})`, says, 9000);
     assert.match(await page.text('#setup-status'), /Waiting until shut/);
   }
+  // The notice is the same at each poll, so it is drawn once.
+  await page.eval(`(() => { window.drawn = window.polls = 0; const send = window.fetch; window.fetch = (url, ...more) => { if (new URL(url, location).pathname === '/api/v1/hosts') window.polls += 1; return send(url, ...more); }; new MutationObserver(() => { window.drawn += 1; }).observe(document.querySelector('#setup-compare'), { childList: true }); })()`);
+  await page.wait('window.polls >= 2', 'two more polls', 15000);
+  assert.equal(await page.eval('window.drawn'), 0, 'the notice was drawn again');
   // It ends when the computer itself reports the permission.
   state.hosts.hosts[0] = { ...shut, adcs_permission: 'on', last_seen: '2026-12-11T09:01:00Z' };
   await page.wait(`/shut\\.example\\.test allows certificate requests/.test(document.querySelector('#setup-status').textContent)`, 'the permission', 9000);
@@ -347,6 +351,16 @@ test('the AD CS editor in a browser', () => runConsoleWalk('adcs', async ({ page
   assert.equal(await page.exists('[data-adcs-ca]'), false);
   await pick('Web servers');
   await looks('template');
+
+  // The state of an order at the CA is the longest one of the list. On a phone it wraps beside the system.
+  await serve({ systems: { systems: [] }, certificates: { certificates: [{ id: 'c1', name: 'app1.example.test', names: ['app1.example.test'], environment: 'production', caProfile: 'Lab AD CS', state: 'valid', notAfter: '2027-02-21T00:00:00Z',
+    currentVersion: 1, totalBindings: 1, systems: [{ id: 's1', name: 'Load balancer' }], dnsProfiles: [], status: { level: 'amber', code: 'ca_decides' }, next: { kind: 'ca_decides', at: null }, actions: {} }] } });
+  await visit('#certificates');
+  await page.wait(`document.querySelector('.certificate-list .state')?.textContent.includes('Waits for approval at the CA')`, 'the waiting certificate', 8000);
+  await page.size(390, 900);
+  assert.deepEqual(await page.eval(`[...document.querySelectorAll('.certificate-list td')].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.dataset.label)`), []);
+  if (capture) await page.shot('certificate-list-light-390', { viewport: true });
+  await page.size(1280, 900);
 
   // The setup guide embeds the same form.
   const steps = Object.fromEntries(['welcome', 'administrator', 'platform', 'signin', 'sources', 'dns', 'targets', 'notifications', 'policies', 'review'].map((id) => [id, 'open']));

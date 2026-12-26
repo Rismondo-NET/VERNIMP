@@ -332,7 +332,13 @@ func RecordIssuingCAVersion(ctx context.Context, q Querier, g IssuingCAGeneratio
 		v.ID, g.ID, g.KeySecretID, v.Serial); err != nil {
 		return mapUnique(err)
 	}
+	return KeepIssuingCRL(ctx, q, g.ID, v.NotAfter)
+}
+
+// KeepIssuingCRL keeps the revocation list of a generation alive until the
+// certificate it has just signed ends.
+func KeepIssuingCRL(ctx context.Context, q Querier, generationID string, until time.Time) error {
 	_, err := q.ExecContext(ctx, `UPDATE issuing_ca_generations SET last_leaf_expiry_ms=MAX(COALESCE(last_leaf_expiry_ms,0),?) WHERE id=?`,
-		Ms(v.NotAfter), g.ID)
+		Ms(until), generationID)
 	return err
 }

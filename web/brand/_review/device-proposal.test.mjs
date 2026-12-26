@@ -7,7 +7,7 @@ function show(proposal, role = 'admin', disabled = false, approved = []) {
   const handlers = new Map();
   const d = { id: 'r', hostId: 'host', hostname: 'web.lab.test', environment: 'lab', destination: 'iis', proposal };
   const data = { devices: [d], approved, requests: [], teams: [], disabled };
-  const V = { views: {}, model: { PLACE_LABELS: { iis: 'IIS website' } }, current: { data },
+  const V = { api: { isSample: () => false }, views: {}, model: { PLACE_LABELS: { iis: 'IIS website' } }, current: { data },
     app: { session: { user: { role } } }, actions: { register: (name, fn) => handlers.set(name, fn) } };
   const context = vm.createContext({ window: { Vernimp: V }, Intl, URLSearchParams });
   const load = name => vm.runInContext(readFileSync(new URL(`../../static/${name}.js`, import.meta.url), 'utf8'), context);

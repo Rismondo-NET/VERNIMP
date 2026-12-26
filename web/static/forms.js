@@ -58,7 +58,7 @@
     const errorId = `${id}-error`;
     const described = [hintId, stateId, errorId].filter(Boolean).join(' ');
     const flag = f.type === 'checkbox' || f.type === 'period' || f.flag === false ? '' : html` <span class="field-flag">${f.required ? FLAG.required : FLAG.optional}</span>`;
-    const common = html`id="${id}" name="${f.name}" aria-describedby="${described}" ${f.required && html`aria-required="true"`}`;
+    const common = html`id="${id}" name="${f.name}" aria-describedby="${described}" ${f.required && html`aria-required="true"`} ${f.disabled && html`disabled`}`;
     let control;
     switch (f.type) {
       case 'textarea':
@@ -79,8 +79,8 @@
         control = V.picker.markup(id, f, value, described);
         break;
       case 'radio':
-        control = html`<div class="radio-choices" role="radiogroup" aria-labelledby="${id}-legend" aria-describedby="${described}">
-          ${f.options.map((o, i) => html`<label class="check"><input type="radio" id="${i ? `${id}-${o.value}` : id}" name="${f.name}" value="${o.value}" ${o.value === value && html`checked`} /><span>${o.label}</span></label>`)}
+        control = html`<div class="radio-choices ${f.options.some((o) => o.hint) && 'stacked'}" role="radiogroup" aria-labelledby="${id}-legend" aria-describedby="${described}">
+          ${f.options.map((o, i) => html`<label class="check"><input type="radio" id="${i ? `${id}-${o.value}` : id}" name="${f.name}" value="${o.value}" ${o.value === value && html`checked`} /><span>${o.label}${o.hint && html`<small>${o.hint}</small>`}</span></label>`)}
         </div>`;
         break;
       case 'period':
@@ -617,7 +617,11 @@
         const live = fieldsNow().filter((f) => f.live && (f.name === name || f.validateWith === name));
         if (live.length) {
           const all = read();
-          for (const f of live) show(f.name, problem(f, all[f.name], all));
+          for (const f of live) {
+            // As a function, `live` names what is worth saying before the field is left. What it already says stays until solved.
+            const early = typeof f.live === 'function' && !field(f.name)?.classList.contains('has-error');
+            show(f.name, early ? f.live(all[f.name], all) : problem(f, all[f.name], all));
+          }
         }
         if (wrap?.classList.contains('has-error')) {
           const f = fieldsNow().find((x) => x.name === wrap.dataset.field);

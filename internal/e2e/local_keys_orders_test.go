@@ -297,7 +297,12 @@ func TestNoTeamOrdersWithoutItsKeyComputer(t *testing.T) {
 			body := map[string]any{"connectionProfileId": conn, "ownerTeamId": own, "plan": map[string]any{"places": []map[string]any{{"kind": linuxbinding.Nginx, "params": params,
 				"endpoints": []map[string]any{{"host": "127.0.0.1", "port": 443}}}}, "names": []string{}, "certificateId": o.issued}}
 			setup := id(w.world, c.must(201, "POST", setups, body))
-			return append(out, fmt.Sprint(c.must(409, "POST", setups+"/"+setup+"/continue", map[string]any{"revision": "seen"})))
+			// The review says why, and confirming it starts nothing.
+			review := c.must(200, "GET", setups+"/"+setup, nil)["review"].(map[string]any)
+			if after := c.must(200, "POST", setups+"/"+setup+"/continue", map[string]any{"revision": review["revision"]}); after["state"] != "draft" {
+				t.Errorf("the setup went on: %v", after["state"])
+			}
+			return append(out, fmt.Sprint(review["problems"]))
 		}
 		name := w.get(certificatesURL + o.issued)["keyComputer"].(map[string]any)["name"].(string)
 		for _, says := range refusals(member) {
