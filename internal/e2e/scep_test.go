@@ -326,7 +326,9 @@ func exerciseSCEPGrant(t *testing.T) *world {
 	approval := map[string]any{"kind": "single_use", "action": "scep_grant_create", "reason": "printers of the test site",
 		"objects": question["named"]}
 	w.approve(admin, approval)
-	admin.must(400, "POST", path+"/grant", map[string]any{"grantDays": 91})
+	admin.must(400, "POST", path+"/grant", map[string]any{"grantDays": 36501})
+	admin.must(400, "POST", path+"/grant", map[string]any{"grantDays": 1e30})
+	admin.must(403, "POST", path+"/grant", map[string]any{"grantDays": 91}) // the approval names no longer time than usual
 	open := admin.must(200, "POST", path+"/grant", map[string]any{"grantDays": 30})
 	if open["status"] != "active" || open["grantId"] == "" {
 		t.Fatalf("granted profile = %v", open)
@@ -404,4 +406,52 @@ func TestSCEPApprovalDoesNotCoverAWiderProfile(t *testing.T) {
 		created := admin.must(201, "POST", scepProfiles, body)
 		check(t, w, admin, scepProfiles+"/"+created["id"].(string), body, func(body map[string]any) { body["authorization"] = "one_time" })
 	})
+}
+
+// The preview names the days that go beyond the usual 90, for SCEP and EST
+// alike, and only an administrator can approve and use them.
+func TestAYearOfEnrollmentIsNamedInItsApproval(t *testing.T) {
+	w := productionWorld(t, options{noBinding: true})
+	enableEST(w)
+	admin := w.admin()
+	ca := id(w, admin.must(201, "POST", issuingCAsPath, map[string]any{"name": "Example CA", "environment": "production"}))
+	activation, _ := approveRootActivation(w, admin, ca, map[string]any{})
+	admin.must(200, "POST", issuingCAsPath+"/"+ca+"/activate", activation)
+	for _, protocol := range []string{"scep", "est"} {
+		body := scepBody(ca, "Example "+protocol, "one_time")
+		body["protocol"] = protocol
+		profile := admin.must(201, "POST", scepProfiles, body)["id"].(string)
+		ask := func(days int) map[string]any {
+			return map[string]any{"action": "scep_grant_create", "scepProfileId": profile, "grantDays": days}
+		}
+		length := func(question map[string]any) (days []string) {
+			for _, o := range question["named"].([]any) {
+				if o := o.(map[string]any); o["type"] == "enrollment_days" {
+					days = append(days, o["id"].(string))
+				}
+			}
+			return days
+		}
+		for days, want := range map[int]string{0: "[]", 90: "[]", 91: "[91]", 365: "[365]"} {
+			if got := fmt.Sprint(length(admin.must(200, "POST", "/api/v1/approvals/preview", ask(days)))); got != want {
+				t.Fatalf("%s, %d days: the approval names %s", protocol, days, got)
+			}
+		}
+		admin.must(400, "POST", "/api/v1/approvals/preview", ask(36501))
+		admin.must(400, "POST", "/api/v1/approvals/preview", ask(-1))
+		year := admin.must(200, "POST", "/api/v1/approvals/preview", ask(365))["named"]
+		grant, days := scepProfiles+"/"+profile+"/grant", map[string]any{"grantDays": 365}
+		for _, role := range []string{"viewer", "operator"} {
+			other := w.user(role)
+			other.must(403, "POST", "/api/v1/approvals", map[string]any{"kind": "single_use", "action": "scep_grant_create", "objects": year, "password": adminPassword})
+			other.must(403, "POST", grant, days)
+		}
+		admin.must(403, "POST", grant, days)
+		w.approve(admin, map[string]any{"kind": "single_use", "action": "scep_grant_create", "objects": year})
+		admin.must(403, "POST", grant, map[string]any{}) // it covers the year and nothing else
+		if open := admin.must(200, "POST", grant, days); open["status"] != "active" {
+			t.Fatalf("%s: %v", protocol, open)
+		}
+		admin.must(403, "POST", grant, days)
+	}
 }

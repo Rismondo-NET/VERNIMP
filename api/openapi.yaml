@@ -1218,13 +1218,15 @@ paths:
     parameters:
     - $ref: '#/components/parameters/SCEPProfileID'
     post:
-      summary: Open a production SCEP profile for at most 90 days
+      summary: Open a production SCEP or EST profile for enrollment, 90 days by default
       operationId: grantSCEPProfile
       description: >-
         Spends one single-use approval for scep_grant_create that names this profile with a digest of its settings
         (scep_settings), as the approval preview returns them, and creates the standing scep_enroll grant. The approval
         does not cover a profile whose settings were changed since, except for the name and the registration certificate. With an AD CS CA both also name the CA with the template (adcs_template) and the Windows agent
-        (worker_host). The grant covers nothing any more once one of them changes. Every certificate is recorded against the grant. A renewed grant replaces the previous one.
+        (worker_host). For more than 90 days the approval also names the number of days (enrollment_days); an approval
+        without it covers 90 days at most, and one with it covers exactly that number. A grant always has an end and is never extended by itself.
+        The grant covers nothing any more once one of them changes. Every certificate is recorded against the grant. A renewed grant replaces the previous one.
       parameters:
       - $ref: '#/components/parameters/CSRF'
       requestBody:
@@ -1234,7 +1236,7 @@ paths:
             schema:
               type: object
               properties:
-                grantDays: {type: integer, minimum: 0, maximum: 90, description: 0 selects 90 days.}
+                grantDays: {type: integer, minimum: 0, maximum: 36500, description: Length of the grant. Zero or omission takes 90 days.}
       responses:
         '200':
           description: The open profile.
@@ -1756,7 +1758,9 @@ paths:
       schema: {type: string}
     post:
       summary: Renew the standing enrollment grant for an existing production account
-      description: Requires an interactive session and a single-use approval naming the profile and account.
+      description: >-
+        Requires an interactive session and a single-use approval naming the profile and account, and for more than 90 days
+        also the number of days (enrollment_days).
       operationId: renewEnrollmentGrant
       parameters:
       - $ref: '#/components/parameters/CSRF'
@@ -1767,7 +1771,7 @@ paths:
             schema:
               type: object
               properties:
-                grantDays: {type: integer, minimum: 0, maximum: 90, description: Zero or omission takes the 90-day default.}
+                grantDays: {type: integer, minimum: 0, maximum: 36500, description: Length of the grant. Zero or omission takes 90 days.}
       responses:
         '200':
           description: The existing account with its replacement standing enrollment grant.
@@ -16699,7 +16703,7 @@ components:
       required: [label]
       properties:
         label: {type: string, maxLength: 120}
-        grantDays: {type: integer, minimum: 0, maximum: 90, description: Production standing enrollment grant duration. Zero or omission takes the 90-day default.}
+        grantDays: {type: integer, minimum: 0, maximum: 36500, description: Length of the standing enrollment grant of a production profile. Zero or omission takes 90 days. For more than 90 days the approval names the number of days (enrollment_days).}
     EnrollmentEAB:
       type: object
       required: [id, label, createdAt, revoked]
@@ -24525,6 +24529,11 @@ components:
         scepProfileId:
           type: string
           description: The SCEP or EST profile for scep_grant_create.
+        grantDays:
+          type: integer
+          minimum: 0
+          maximum: 36500
+          description: Length of the enrollment grant for scep_grant_create, acme_eab_create or acme_grant_renew. Zero or omission takes 90 days. More than 90 days are named in the approval as enrollment_days.
         caFingerprint:
           type: string
           description: Prepared certificate fingerprint to review for a production root activation.

@@ -811,8 +811,8 @@ func (p Profile) openGrant() bool {
 	return p.GrantState == approval.StateActive || p.GrantState == approval.StateScopeChanged
 }
 
-// Grant spends one single-use approval and opens a production profile for at
-// most 90 days. It also creates the registration authority certificate, which
+// Grant spends one single-use approval and opens a production profile for the
+// chosen days, 90 without a choice. It also creates the registration authority certificate, which
 // is the first thing the production CA signs for the profile.
 func (s *Server) Grant(ctx context.Context, actor, id string, days int) (Profile, error) {
 	seen, err := s.profile(ctx, s.db(), id)

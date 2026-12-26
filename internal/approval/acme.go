@@ -29,13 +29,11 @@ func (s *Service) RenewACMEEnrollment(ctx context.Context, tx *sql.Tx, actor, pr
 }
 
 func (s *Service) grantACMEEnrollment(ctx context.Context, tx *sql.Tx, actor, usedBy string, sc Scope, days int) (string, error) {
-	const maxDays = 90
-	if days == 0 {
-		days = maxDays
+	days, err := EnrollmentDays(days)
+	if err != nil {
+		return "", err
 	}
-	if days < 1 || days > maxDays {
-		return "", invalid("an ACME enrollment grant lasts between 1 and %d days", maxDays)
-	}
+	sc.EnrollmentDays = days
 	if _, err := s.Admit(ctx, tx, sc, actor, usedBy); err != nil {
 		return "", err
 	}

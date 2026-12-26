@@ -81,9 +81,12 @@ test('a production profile without a grant asks for the approval of exactly this
   assert.match(page(V, { profile: production }), /Approve enrollment…/);
   V.current.data = { profile: production, ca: caProfiles[0] };
   handlers.get('grant-scep-profile')({ dataset: {} });
-  assert.equal(forms[0].fields[0].max, 90);
+  const [days] = forms[0].fields;
+  assert.deepEqual([days.name, days.value, days.min, days.max], ['grantDays', 90, 1, 36500]);
+  assert.match(days.hintFor(365), /^If you approve it now, it ends on /);
+  for (const wrong of [0, 36501, 1.5, NaN, null]) assert.equal(days.hintFor(wrong), 'Choose 1 to 36500 days.');
   forms[0].onSubmit({ grantDays: 30 });
-  assert.deepEqual(JSON.parse(JSON.stringify(spec.question)), { action: 'scep_grant_create', scepProfileId: 'scp_1' });
+  assert.deepEqual(JSON.parse(JSON.stringify(spec.question)), { action: 'scep_grant_create', scepProfileId: 'scp_1', grantDays: 30 });
   assert.deepEqual(JSON.parse(JSON.stringify(spec.request())), ['grantSCEPProfile', { params: { id: 'scp_1' }, body: { grantDays: 30 } }]);
 });
 

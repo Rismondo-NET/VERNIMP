@@ -97,6 +97,7 @@
     scep_profile: 'SCEP or EST profile',
     adcs_template: 'AD CS template',
     scep_settings: 'Profile settings',
+    enrollment_days: 'Duration',
     acme_account: 'ACME account',
     certificate_request: 'Certificate request',
     trust_root: 'Root certificate',
@@ -1394,7 +1395,7 @@
     if (type === 'ca_certificate') {
       try { return 'Generation ' + JSON.parse(id).generation; } catch { return 'Generation unavailable'; }
     }
-    if (['certificate_template_version', 'adoption_environment', 'windows_role', 'binding_initialization', 'binding_place', 'adcs_template', 'scep_settings', 'device', 'device_key', 'device_ca'].includes(type))
+    if (['certificate_template_version', 'adoption_environment', 'windows_role', 'binding_initialization', 'binding_place', 'adcs_template', 'scep_settings', 'enrollment_days', 'device', 'device_key', 'device_ca'].includes(type))
       return nameOf(map, type, id, templates);
     return map.get(type + ':' + id)?.name || 'Name not available';
   }
@@ -1469,6 +1470,7 @@
     if (type === 'adcs_template') return adcsTemplateName(id);
     // The profile page shows the settings. A later change makes this approval useless.
     if (type === 'scep_settings') return `as of the approval (${String(id).slice(0, 8)})`;
+    if (type === 'enrollment_days') return `${id} days`;
     if (type === 'binding_place') return placeName(id, map?.get(type + ':' + id)?.name);
     return map?.get(type + ':' + id)?.name || (type === 'worker_host' ? 'Computer (name not available)' : id);
   }

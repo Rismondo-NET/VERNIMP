@@ -31,19 +31,16 @@ func validSCEPSettings(id string) bool {
 
 // GrantSCEPEnrollment spends the single-use approval that names the profile in
 // the same transaction that creates its standing grant. The grant covers
-// exactly this profile for at most 90 days, issuing and renewing alike.
+// exactly this profile for the chosen days, issuing and renewing alike.
 func (s *Service) GrantSCEPEnrollment(ctx context.Context, tx *sql.Tx, actor, usedBy string, sc Scope, days int) (Approval, error) {
-	const maxDays = 90
 	if IsMCP(ctx) {
 		return Approval{}, invalid("create enrollment grants from a console session")
 	}
-	if days == 0 {
-		days = maxDays
+	days, err := EnrollmentDays(days)
+	if err != nil {
+		return Approval{}, err
 	}
-	if days < 1 || days > maxDays {
-		return Approval{}, invalid("an enrollment grant lasts between 1 and %d days", maxDays)
-	}
-	sc.Action, sc.RequireSingleUse = ActionSCEPGrant, true
+	sc.Action, sc.RequireSingleUse, sc.EnrollmentDays = ActionSCEPGrant, true, days
 	if _, err := s.Admit(ctx, tx, sc, actor, usedBy); err != nil {
 		return Approval{}, err
 	}

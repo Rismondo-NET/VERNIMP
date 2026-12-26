@@ -55,7 +55,7 @@ func validADCSTemplate(id string) bool {
 
 func namesSCEPProfile(objects []Ref) bool {
 	count := map[string]int{}
-	for _, o := range objects {
+	for _, o := range withoutEnrollmentDays(objects) {
 		count[o.Type]++
 	}
 	named := count["scep_profile"] == 1 && count[SCEPSettingsType] == 1

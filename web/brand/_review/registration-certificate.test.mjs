@@ -128,7 +128,7 @@ test('the profile form keeps what was typed while a registration certificate is 
   const before = await stored(page);
   await page.fill('#scep-profile [name=caId]', 'office');
   await there(page, 'This CA has issued none that fits. Add one, issue it, and choose it here then.', '#scep-profile');
-  await there(page, 'approves it for up to 90 days', '#scep-profile');
+  await there(page, 'approves it and chooses for how long, 90 days by default', '#scep-profile');
   await page.fill('#scep-profile [name=name]', 'Laptops');
   await page.fill('#scep-profile [name=dns]', '*.example.test');
   await page.wait(`!!document.querySelector('.adcs-templates input')`, 'the templates');

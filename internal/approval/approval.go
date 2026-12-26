@@ -138,6 +138,7 @@ type Scope struct {
 	ACMEAccount       string
 	SCEPProfile       string
 	SCEPSettings      string // a digest, see SCEPSettingsType
+	EnrollmentDays    int    // of the grant that is asked for, see EnrollmentDaysType
 	Enrollment        ADCSEnrollment
 	Consumer          string
 	Connection        string
@@ -434,6 +435,9 @@ func (s Scope) Named() []Ref {
 			add(SCEPSettingsType, s.SCEPSettings)
 		}
 		out = append(out, s.Enrollment.refs()...)
+	}
+	if slices.Contains(enrollmentGrants, s.Action) {
+		add(EnrollmentDaysType, enrollmentDaysRef(s.EnrollmentDays))
 	}
 	add(portalRequestType, s.portalRequestID)
 	slices.SortFunc(out, func(a, b Ref) int { return strings.Compare(a.String(), b.String()) })
@@ -1594,6 +1598,13 @@ func (s *Service) draft(ctx context.Context, q store.Querier, actor string, in C
 					a.Objects = append(a.Objects, o)
 					continue
 				}
+				if o.Type == EnrollmentDaysType {
+					if !slices.Contains(enrollmentGrants, in.Action) || !validEnrollmentDays(o.ID) {
+						return invalid("the length of an enrollment grant is written as in its preview")
+					}
+					a.Objects = append(a.Objects, o)
+					continue
+				}
 				if o.Type == ADCSTemplateType {
 					if in.Action != ActionSCEPGrant || !validADCSTemplate(o.ID) {
 						return invalid("the AD CS template is written as in the preview of the enrollment grant")
@@ -1666,7 +1677,7 @@ func (s *Service) draft(ctx context.Context, q store.Querier, actor string, in C
 				return invalid("a CA activation approval must name the profile and the certificate from its preview")
 			}
 			if (in.Action == ActionACMEActivate || in.Action == ActionACMEEAB) &&
-				(len(a.Objects) != 1 || a.Objects[0].Type != "acme_profile") {
+				!namesOneACMEProfile(a.Objects) {
 				return invalid("this ACME approval must name one enrollment profile")
 			}
 			if in.Action == ActionSCEPGrant && !namesSCEPProfile(a.Objects) {
@@ -1674,7 +1685,8 @@ func (s *Service) draft(ctx context.Context, q store.Querier, actor string, in C
 			}
 			if in.Action == ActionACMERenewGrant {
 				var profile, account string
-				for _, obj := range a.Objects {
+				objects := withoutEnrollmentDays(a.Objects)
+				for _, obj := range objects {
 					switch obj.Type {
 					case "acme_profile":
 						profile = obj.ID
@@ -1682,7 +1694,7 @@ func (s *Service) draft(ctx context.Context, q store.Querier, actor string, in C
 						account = obj.ID
 					}
 				}
-				if len(a.Objects) != 2 || profile == "" || account == "" || IsMCP(ctx) {
+				if len(objects) != 2 || profile == "" || account == "" || IsMCP(ctx) {
 					return invalid("name the enrollment profile and account in a console approval")
 				}
 				var belongs bool

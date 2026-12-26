@@ -53,6 +53,16 @@ type ApprovalQuestion struct {
 	// TrustRoot and WorkerHostIDs are the root certificate and the computers.
 	TrustRoot     string
 	WorkerHostIDs []string
+	// GrantDays is how long an enrollment grant is to last. Zero is the default.
+	GrantDays int
+}
+
+// grantScope adds how long the enrollment grant is to last.
+func (q ApprovalQuestion) grantScope(sc approval.Scope, err error) (approval.Scope, error) {
+	if err == nil {
+		sc.EnrollmentDays, err = approval.EnrollmentDays(q.GrantDays)
+	}
+	return sc, err
 }
 
 // ScopeOf builds the scope of an action from the objects it is about, reading
@@ -165,13 +175,13 @@ func (s *Service) actionScope(ctx context.Context, q ApprovalQuestion) (approval
 		if q.MCPPreview || approval.IsMCP(ctx) {
 			return sc, invalid("renew enrollment grants from a console session")
 		}
-		return s.Enrollment.GrantRenewalScope(ctx, q.ACMEProfileID, q.ACMEAccountID)
+		return q.grantScope(s.Enrollment.GrantRenewalScope(ctx, q.ACMEProfileID, q.ACMEAccountID))
 	}
 	if q.Action == approval.ActionACMEActivate || q.Action == approval.ActionACMEEAB {
 		if s.Enrollment == nil {
 			return sc, store.ErrNotFound
 		}
-		return s.Enrollment.ProfileApprovalScope(ctx, s.DB.SQL(), q.Action, q.ACMEProfileID)
+		return q.grantScope(s.Enrollment.ProfileApprovalScope(ctx, s.DB.SQL(), q.Action, q.ACMEProfileID))
 	}
 	if q.Action == approval.ActionSCEPGrant {
 		if s.SCEP == nil {
@@ -180,7 +190,7 @@ func (s *Service) actionScope(ctx context.Context, q ApprovalQuestion) (approval
 		if q.MCPPreview || approval.IsMCP(ctx) {
 			return sc, invalid("approve a SCEP or EST enrollment grant from a console session")
 		}
-		return s.SCEP.GrantScope(ctx, s.DB.SQL(), q.SCEPProfileID)
+		return q.grantScope(s.SCEP.GrantScope(ctx, s.DB.SQL(), q.SCEPProfileID))
 	}
 	if q.Action == approval.ActionImportExisting {
 		c, err := store.GetCertificate(ctx, s.DB.SQL(), q.CertificateID)

@@ -141,6 +141,7 @@ test('ACME grant dialogs identify their task and name their forms', () => {
   let markup, form;
   const app = views('views-acmes.js', ['manage'], {
     $: () => root, closeModal, openModal: (value) => { markup = value; return root; },
+    grantDuration: { field: (alert) => ({ name: 'grantDays', alert }) },
   });
   const profile = { id: 'acp_1', name: 'Production enrollment', caId: 'ca_1', environment: 'production' };
   app.current = { data: { profile, accounts: [{ id: 'aca_1', status: 'valid' }] } };
@@ -152,8 +153,10 @@ test('ACME grant dialogs identify their task and name their forms', () => {
   assert.equal(form.labelledBy, 'modal-title');
   assert.equal(form.onCancel, closeModal);
   assert.equal(form.submit, 'Continue to approval');
+  assert.equal(form.fields[0].alert, undefined);
 
   app.actions.handlers.get('new-acme-eab')();
+  assert.match(form.fields[1].alert, /^Once an account has registered/, 'no alert is promised before that');
   assert.match(markup, /Production enrollment/);
   assert.equal(form.labelledBy, 'modal-title');
   assert.equal(form.onCancel, closeModal);
