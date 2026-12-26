@@ -15,7 +15,8 @@
   function changeAction(c, tone = '') {
     if (!admin() || !managed(c)) return '';
     const renew = c.actions?.forceRenew;
-    const reason = c.paused ? 'Resume renewal first.' : c.requesterKey ? 'The requester holds the key. Submit a new CSR with the names it needs.'
+    const reason = c.paused ? 'Resume renewal first.' : c.keyComputer ? 'Its private key is made on the computer that uses it. Add a new certificate with the names it needs.'
+      : c.requesterKey ? 'The requester holds the key. Submit a new CSR with the names it needs.'
       : c.acmePreauthorizedOnly ? 'This certificate relies on authorizations its CA already has. Create a new certificate for other names.'
         : renew && !renew.allowed ? renew.reason : '';
     return button(CHANGE, { action: 'change-certificate', data: { id: c.id }, tone, allowed: !reason, reason });

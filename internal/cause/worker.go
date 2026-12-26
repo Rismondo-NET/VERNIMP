@@ -74,6 +74,8 @@ const (
 	// ServiceRestartNeeded: the service has the new selection and reads it
 	// only when it starts.
 	ServiceRestartNeeded = "service_restart_needed"
+	// LocalKeyMissing: the computer that made the key of a version has lost it.
+	LocalKeyMissing = "local_key_missing"
 )
 
 func init() {
@@ -119,6 +121,16 @@ func init() {
 		},
 		FederationNodeShortName: func(c Cause, _ bool) string {
 			return farmNotRestored(c.Evidence) + "A computer joined with a short name that matches a server of the AD FS farm: " + text(c.Evidence, "servers") + ". VERNIMP cannot tell whether it is that server, so its settings may be passed over. Let that computer join again with its complete DNS name before retrying, or remove it if it no longer exists."
+		},
+		LocalKeyMissing: func(c Cause, _ bool) string {
+			what, where := "The key for this version", text(c.Evidence, "computer")
+			if n := text(c.Evidence, "version"); n != "" {
+				what = "The key for version " + n
+			}
+			if where == "" {
+				where = "the computer"
+			}
+			return what + " is no longer on " + where + ". Renew the certificate."
 		},
 		WorkerImportRefused: func(c Cause, _ bool) string {
 			return "The agent reported that import did not complete; check local read-only mode, artifact availability and the Windows certificate store before retrying." + hostReported(c.Evidence)
@@ -170,8 +182,11 @@ var hostRefusals = map[string]struct{ what, next string }{
 	"linux_activation_failed":             {"the service did not reload, restart or keep running, so the agent restored the previous files and tried to activate them again", "Check the service's journal on the computer and correct the cause before retrying."},
 	"linux_container_not_ready":           {"the container is not ready for a restart, so the agent restored the previous files and did not restart it", "Run sudo journalctl -u 'vernimp-config-test@*' -n 20 on the computer. It names the cause: another container under the same name, a container that does not run, or files that it does not read from a bind mount."},
 	"linux_file_set_changed":              {"the Linux certificate files do not match the previous selection or the agent's delivery record", "Review the current files and previous delivery on the computer."},
+	"linux_first_certificate_is_ca":       {"the first certificate in the file at this place is a CA, so the agent does not replace it", "Put the certificate of the service first in the file. A self-signed certificate that is marked as a CA is replaced only if it is alone in the file, is not marked for signing certificates or revocation lists and its private key is at the same place."},
+	"linux_previous_files_not_restorable": {"a rollback could not put the current files back, so it changed nothing", "Correct the files at this place on the computer, then retry. There must be a private key beside the certificate that belongs to it. The key needs mode 0600, 0640, 0400 or 0440, and the account of the service must be able to read both files."},
 	"linux_file_owner_not_allowed":        {"a file owner or group is outside the Linux computer's delivery scope", "Check the file's numeric UID and GID against the place and the computer's scope."},
 	"linux_chain_not_allowed":             {"the certificate chain is unsuitable for delivery to the Linux computer", "Check that the chain contains only the issuing intermediates, in order, and leave the root out."},
+	"local_key_unreadable":                {"the agent cannot read a private key that it keeps, so it cannot tell whether it has the one for this certificate", "Check that the files in /var/lib/vernimp-agent belong to root and have mode 0600, then retry. If the key cannot be restored, renew the certificate."},
 	"linux_password_unavailable":          {"the computer's PKCS#12 password is unavailable", "Check the password reference on this computer's place."},
 	"worker_read_only":                    {"the computer is set to read-only, so it imports and binds nothing", "An administrator of the computer turns delivery on by running the installer again with -EnableDelivery; then retry."},
 	"powershell_logging_active":           {"PowerShell Module Logging or Transcription is on there, or whether it is cannot be read", "Turn it off for that computer by policy, or leave the computer read-only; then retry."},

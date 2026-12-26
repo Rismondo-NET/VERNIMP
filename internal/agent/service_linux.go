@@ -21,6 +21,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -424,7 +425,7 @@ func linuxRun(ctx context.Context, c clock.Clock, version string, config linuxCo
 	if err != nil {
 		return err
 	}
-	t.delivery = linuxDelivery{clock: c, vault: v, fetch: t.fetch, units: config.Units, servicesOff: config.ServicesOff, trust: linuxSystemHost.trust(c, config), cacheChanged: make(chan struct{}, 1),
+	t.delivery = linuxDelivery{clock: c, vault: v, fetch: t.fetch, units: config.Units, servicesOff: config.ServicesOff, trust: linuxSystemHost.trust(c, config), cacheChanged: make(chan struct{}, 1), cacheMu: new(sync.Mutex),
 		files: linuxFiles{clock: c, scope: config.scope(), state: linuxState, run: linuxCommand, show: linuxUnitShow, units: config.Units}}
 	if err := t.delivery.files.scope.cleanTemporaryFiles(); err != nil {
 		return err

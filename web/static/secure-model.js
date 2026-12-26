@@ -267,7 +267,7 @@
       return { ...p, params, further, consumerId, endpoint: p.endpoint && (first ? { ...first, sni: first.sni || null } : { ...p.endpoint, port: '' }) };
     });
     return { read: { state: 'none' }, places, chosen: new Set(places.map((p) => p.key)), names: (saved?.names || []).map((name) => ({ name, on: true, typed: true })),
-      certificateId: saved ? saved.certificateId || '' : null, caProfileId: saved?.caProfileId || '', unattended: saved?.unattended, decided: !!saved, saved, setupId: saved?.setupId || '', version: saved?.version || '',
+      certificateId: saved ? saved.certificateId || '' : null, caProfileId: saved?.caProfileId || '', unattended: saved?.unattended, keyOn: saved?.keyOn || '', decided: !!saved, saved, setupId: saved?.setupId || '', version: saved?.version || '',
       check: null, checking: false, editing: '', error: '', placeErrors: {}, sequence: 0 };
   }
 
@@ -316,7 +316,7 @@
         return { kind: p.kind, params: p.params, endpoints: p.check === 'readback' ? [] : [...first, ...p.further || []], ...(consumerId ? { consumerId } : {}) };
       }),
       names: wanted,
-      ...(existing ? { certificateId: existing } : { caProfileId: state.caProfileId || check.caProfileId || '', dnsProfileIds: (sameCertificate(state) && !state.dns ? state.saved : check).dnsProfileIds || [] }),
+      ...(existing ? { certificateId: existing } : { caProfileId: state.caProfileId || check.caProfileId || '', dnsProfileIds: (sameCertificate(state) && !state.dns ? state.saved : check).dnsProfileIds || [], ...(state.keyOn ? { keyOn: state.keyOn } : {}) }),
       unattended: state.unattended !== false,
     };
   }

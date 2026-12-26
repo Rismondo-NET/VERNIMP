@@ -318,6 +318,7 @@ func (t *linuxTransport) poll(ctx context.Context, req Request) (Reply, error) {
 	}
 	headers := make(http.Header)
 	headers.Set(workerchan.LinuxTrustRootsHeader, t.delivery.trust.report())
+	headers.Set(workerchan.LocalKeysHeader, "1")
 	if req.AgentRoot != "" {
 		headers.Set("Vernimp-Agent-Root", req.AgentRoot)
 	}

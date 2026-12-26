@@ -62,8 +62,10 @@ func (s *Server) checkTeamApprovalQuestion(c *call, q lifecycle.ApprovalQuestion
 		return nil
 	}
 	var refs []authz.OwnedResource
+	ordered := "" // the certificate that the action orders
 	switch q.Action {
 	case approval.ActionIssue, approval.ActionForceRenew, approval.ActionRenew:
+		ordered = q.CertificateID
 		refs = append(refs, authz.OwnedResource{Type: "certificate", ID: q.CertificateID})
 	case approval.ActionDeliver, approval.ActionFirstDelivery, approval.ActionImportOnly, approval.ActionPair:
 		if q.Action == approval.ActionPair && q.BindingID != "" {
@@ -82,11 +84,17 @@ func (s *Server) checkTeamApprovalQuestion(c *call, q lifecycle.ApprovalQuestion
 			return err
 		}
 		refs = append(refs, authz.OwnedResource{Type: job.SubjectType, ID: job.SubjectID})
+		if job.SubjectType == "certificate" {
+			ordered = job.SubjectID
+		}
 	default:
 		return authz.ErrRole
 	}
-	_, err := c.scope().AuthorizeResources(ctx, s.db(), authz.Read, refs...)
-	return err
+	team, err := c.scope().AuthorizeResources(ctx, s.db(), authz.Read, refs...)
+	if err != nil || ordered == "" {
+		return err
+	}
+	return authz.CheckKeyComputer(ctx, s.db(), team, ordered)
 }
 
 type scopedHostView struct {

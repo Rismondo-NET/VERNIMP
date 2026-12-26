@@ -328,8 +328,10 @@ func (s *Service) deliverVersion(ctx context.Context, actor, key string, v store
 	if err != nil {
 		return store.Deployment{}, job, false, err
 	}
-	if adapter.Manifest().Capabilities.ReceivesPrivateKey && v.KeySecretID == "" {
-		return store.Deployment{}, job, false, invalid("this certificate version uses a private key held outside VERNIMP")
+	if adapter.Manifest().Capabilities.ReceivesPrivateKey {
+		if err := checkVersionKey(ctx, s.DB.SQL(), v, consumer.ConnectionProfileID); err != nil {
+			return store.Deployment{}, job, false, err
+		}
 	}
 	if _, atomic := adapter.(adapters.AtomicBindingAdapter); atomic {
 		if mode == deploy.ModeImport {
@@ -1230,6 +1232,9 @@ func (s *Service) retry(ctx context.Context, actor string, j engine.Job, options
 		return grant, err
 	}
 	refusal := func(err error) error {
+		if errors.Is(err, errKeyReplaced) && actor == "system" {
+			return errRenewalChanged
+		}
 		if !errors.Is(err, acme.ErrOrderClosed) && !errors.Is(err, adcs.ErrRequestMoved) {
 			return err
 		}

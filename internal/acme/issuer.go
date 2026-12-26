@@ -793,7 +793,7 @@ func (s *Issuer) order(ctx context.Context, job engine.Job) error {
 		}
 	}
 	var sec vault.Secret
-	_, err = store.CertificatePublicCSR(ctx, s.DB.SQL(), sub.cert.ID)
+	_, err = store.CertificateRequestForOrder(ctx, s.DB.SQL(), sub.cert.ID, job.ID)
 	if errors.Is(err, store.ErrNotFound) {
 		key, err := pki.GenerateKey(pki.KeyPolicy(sub.cert.KeyPolicy))
 		if err != nil {
@@ -1316,7 +1316,7 @@ func (s *Issuer) finalize(ctx context.Context, job engine.Job) error {
 	default:
 		return s.orderRefusal(ctx, cl, o, so)
 	}
-	csr, err := s.finalizeCSR(ctx, o, sub.cert)
+	csr, err := s.finalizeCSR(ctx, job.ID, o, sub.cert)
 	if err != nil {
 		return err
 	}
@@ -1352,12 +1352,16 @@ func (s *Issuer) finalize(ctx context.Context, job engine.Job) error {
 	return cl.finalize(o.FinalizeURL, csr)
 }
 
-func (s *Issuer) finalizeCSR(ctx context.Context, o orderRow, cert store.Certificate) ([]byte, error) {
+func (s *Issuer) finalizeCSR(ctx context.Context, jobID string, o orderRow, cert store.Certificate) ([]byte, error) {
 	if o.KeySecretID == "" {
-		if cert.TemplateID != "" {
+		custody, err := store.CertificateKeyCustody(ctx, s.DB.SQL(), cert.ID)
+		if err != nil {
+			return nil, err
+		}
+		if cert.TemplateID != "" && custody.ConnectionID == "" {
 			return nil, remote.Errorf(remote.Terminal, "a named certificate template requires managed issuance")
 		}
-		return store.CertificatePublicCSR(ctx, s.DB.SQL(), cert.ID)
+		return store.CertificateRequestForOrder(ctx, s.DB.SQL(), cert.ID, jobID)
 	}
 	key, err := s.orderKey(ctx, o)
 	if err != nil {
@@ -1375,12 +1379,16 @@ func (s *Issuer) finalizeCSR(ctx context.Context, o orderRow, cert store.Certifi
 	return csr, nil
 }
 
-func (s *Issuer) checkIssuedKey(ctx context.Context, o orderRow, certID string, leaf *x509.Certificate) error {
+func (s *Issuer) checkIssuedKey(ctx context.Context, jobID string, o orderRow, certID string, leaf *x509.Certificate) error {
 	if o.KeySecretID == "" {
-		if leaf.IsCA || len(leaf.IPAddresses)+len(leaf.EmailAddresses)+len(leaf.URIs) != 0 {
+		custody, err := store.CertificateKeyCustody(ctx, s.DB.SQL(), certID)
+		if err != nil {
+			return err
+		}
+		if custody.ConnectionID == "" && (leaf.IsCA || len(leaf.IPAddresses)+len(leaf.EmailAddresses)+len(leaf.URIs) != 0) {
 			return remote.Errorf(remote.Terminal, "the CA returned a certificate outside the request's TLS leaf policy")
 		}
-		der, err := store.CertificatePublicCSR(ctx, s.DB.SQL(), certID)
+		der, err := store.CertificateRequestForOrder(ctx, s.DB.SQL(), certID, jobID)
 		if err != nil {
 			return err
 		}
@@ -1492,7 +1500,7 @@ func (s *Issuer) download(ctx context.Context, job engine.Job) error {
 	if err != nil {
 		return remote.New(remote.Retryable, "read the issued certificate", err)
 	}
-	if err := s.checkIssuedKey(ctx, o, sub.cert.ID, b.Leaf); err != nil {
+	if err := s.checkIssuedKey(ctx, job.ID, o, sub.cert.ID, b.Leaf); err != nil {
 		return err
 	}
 	if sub.ca.PrivateDirectory {

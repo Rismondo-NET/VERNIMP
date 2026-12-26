@@ -186,6 +186,7 @@ type certificateView struct {
 	ACMEPreauthorizedOnly bool `json:"acmePreauthorizedOnly,omitempty"`
 	acmeserver.InventorySource
 	KeyDeliveryRestricted     bool               `json:"keyDeliveryRestricted,omitempty"`
+	KeyComputer               *nameRef           `json:"keyComputer,omitempty"`    // makes every private key and keeps it
 	RemovableAfter            *string            `json:"removableAfter,omitempty"` // while a certificate for an outside key is valid
 	ID                        string             `json:"id"`
 	OwnerTeamID               string             `json:"ownerTeamId,omitempty"`
@@ -647,6 +648,9 @@ func (s *Server) certificateView(ctx context.Context, sn *snapshot, c store.Cert
 		}
 	}
 	_, v.LeakedKeyValid = sn.leaked[c.ID]
+	if computer, ok := sn.facts.keyComputers[c.ID]; ok {
+		v.KeyComputer = &computer
+	}
 	head := sn.heads[c.ID]
 	var expiry, renewal *time.Time
 	var revoked bool
@@ -659,7 +663,7 @@ func (s *Server) certificateView(ctx context.Context, sn *snapshot, c store.Cert
 		v.NotAfter = stamp(version.NotAfter)
 		v.KeyDeliveryRestricted = version.KeySecretID == "" || version.ImportRestriction != "" || source.Source != ""
 	} else {
-		v.KeyDeliveryRestricted = source.Source != "" || sn.facts.requested[c.ID]
+		v.KeyDeliveryRestricted = source.Source != "" || sn.facts.requested[c.ID] || v.KeyComputer != nil
 	}
 	if head.Number > 0 && head.Version.KeySecretID == "" && !c.Archived {
 		if sn.keyless == nil {

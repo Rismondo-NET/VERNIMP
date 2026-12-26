@@ -227,6 +227,17 @@ a.secure-row:focus-visible {
 .secure-options > .secure-more {
   margin: 0;
 }
+/* Where the key is made: two answers without a second column. */
+[data-detail="secure-key"] .secure-name {
+  grid-column: 2 / -1;
+}
+[data-detail="secure-key"] legend {
+  padding: 0;
+}
+.secure-option:has(:disabled) {
+  color: var(--muted);
+  cursor: default;
+}
 .secure-new {
   max-width: 46rem;
   padding: var(--space-2) 0 0 calc(18px + var(--space-4));

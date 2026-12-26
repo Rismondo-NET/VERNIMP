@@ -48,6 +48,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters/hostagent"
 	"github.com/Rismondo-NET/VERNIMP/internal/app"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
@@ -485,7 +486,7 @@ func testLinuxDelivery(t *testing.T) linuxDelivery {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return linuxDelivery{clock: clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)), files: newLinuxFileTest(t), vault: v}
+	return linuxDelivery{clock: clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)), files: newLinuxFileTest(t), vault: v, cacheMu: new(sync.Mutex)}
 }
 
 func testLinuxImport(t *testing.T, d linuxDelivery, key crypto.Signer, bundle pki.Bundle) (linuxLease, linuxDelivery) {
@@ -618,7 +619,7 @@ func TestLinuxReadRejectsCAAsPreviousLeaf(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := workerchan.Binding{Kind: linuxbinding.PEM, Params: map[string]string{"certificate_path": "/certs/leaf.pem"}}
-	if _, err := d.read(b, nil); !errors.Is(err, errLinuxDrift) {
+	if _, err := d.read(b, nil); !errors.Is(err, errLinuxCA) {
 		t.Fatalf("CA was accepted as an existing leaf: %v", err)
 	}
 }
@@ -1290,7 +1291,7 @@ func TestLinuxScopeRefusesUnsafePaths(t *testing.T) {
 func TestLinuxInspectRefusesWritesBeforeArtifactRequest(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"inspect", "", "unexpected"} {
-		d := linuxDelivery{fetch: func(context.Context, linuxLease) ([]byte, error) {
+		d := linuxDelivery{cacheMu: new(sync.Mutex), fetch: func(context.Context, linuxLease) ([]byte, error) {
 			t.Fatal("inspect requested artifact")
 			return nil, nil
 		}}
@@ -1463,7 +1464,8 @@ func testLinuxJavaKeystore(t *testing.T, scenario string) {
 			password := vault.NewSecret(value)
 			clear(value)
 			defer password.Zero()
-			leaf, err := linuxParseLeaf("pkcs12", raw, password)
+			leaf, err := linuxCertificateAt([]linuxbinding.File{{Role: "pkcs12"}},
+				func(string) (linuxSnapshot, error) { return linuxTestSnapshot(string(raw)), nil }, password)
 			if err != nil {
 				return errLinuxConfigTest
 			}
@@ -1647,7 +1649,7 @@ func testLinuxPKCS12Delivery(t *testing.T, scenario string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := linuxDelivery{clock: c, vault: v, files: linuxFiles{scope: linuxScope{root: state, uid: uint32(os.Getuid()), paths: []string{"/certs"},
+	d := linuxDelivery{clock: c, vault: v, cacheMu: new(sync.Mutex), files: linuxFiles{scope: linuxScope{root: state, uid: uint32(os.Getuid()), paths: []string{"/certs"},
 		rules: map[string]linuxPathRule{"/certs": {UIDs: []int{os.Getuid()}, GIDs: []int{os.Getgid()}}}}, state: state},
 		fetch: func(context.Context, linuxLease) ([]byte, error) { return bytes.Clone(after), nil }}
 	var lease linuxLease
@@ -2086,7 +2088,7 @@ func TestLinuxAgentClaimsAndInspectsThroughRealWorkerListener(t *testing.T) {
 	if wire.identity.ID != issued.ID || wire.identity.Receipt != "" || !wire.identity.Expiry.Equal(claimed.Expiry) {
 		t.Fatal("restart did not load the claimed identity")
 	}
-	wire.delivery = linuxDelivery{clock: c, files: linuxFiles{scope: linuxScope{root: state, uid: uint32(os.Getuid()), paths: cfg.Paths}, state: state}, fetch: func(context.Context, linuxLease) ([]byte, error) {
+	wire.delivery = linuxDelivery{clock: c, cacheMu: new(sync.Mutex), files: linuxFiles{scope: linuxScope{root: state, uid: uint32(os.Getuid()), paths: cfg.Paths}, state: state}, fetch: func(context.Context, linuxLease) ([]byte, error) {
 		t.Fatal("inspect requested artifact")
 		return nil, nil
 	}}
@@ -9832,4 +9834,892 @@ func readString(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return string(data)
+}
+
+func testLinuxKeyRequest(t *testing.T, d linuxDelivery, job string, policy pki.KeyPolicy) ([]byte, workerchan.Report) {
+	t.Helper()
+	want, err := pki.NewLocalRequest(nil, []string{"web01.example.test"}, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lease linuxLease
+	lease.Operation.Operation = workerchan.Operation{Kind: workerchan.CreateRequest, Request: &workerchan.KeyRequest{Job: job, LocalRequest: want}}
+	report := d.execute(t.Context(), "deliver", lease)
+	var answer workerchan.RequestResult
+	if err := json.Unmarshal(report.Result, &answer); report.Status != "ok" || err != nil {
+		t.Fatalf("no request: %s %v", report.Result, err)
+	}
+	if _, err := want.Check(answer.CSR); err != nil {
+		t.Fatal(err)
+	}
+	return answer.CSR, report
+}
+
+// testLinuxSigned is the artifact of an import without a key.
+func testLinuxSigned(t *testing.T, c clock.Clock, request []byte, serial int64) (pki.Bundle, linuxLease) {
+	t.Helper()
+	csr, err := x509.ParseCertificateRequest(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, issuer := testLinuxLeaf(t, c, true, nil, nil)
+	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{SerialNumber: big.NewInt(serial), Subject: csr.Subject, DNSNames: csr.DNSNames,
+		NotBefore: c.Now().Add(-time.Minute), NotAfter: c.Now().Add(24 * time.Hour)}, issuer, csr.PublicKey, signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lease linuxLease
+	lease.Operation.Operation = workerchan.Operation{Kind: workerchan.ImportPFX, Fingerprint: pki.Fingerprint(leaf), LocalKey: true}
+	return pki.Bundle{Leaf: leaf}, lease
+}
+
+func TestLinuxLocalKeyIsMadeOnceAndInstalled(t *testing.T) {
+	t.Parallel()
+	for _, policy := range []pki.KeyPolicy{pki.ECDSAP256, pki.RSA3072} {
+		t.Run(string(policy), func(t *testing.T) {
+			d := testLinuxDelivery(t)
+			request, report := testLinuxKeyRequest(t, d, "job_first", policy)
+			if again, _ := testLinuxKeyRequest(t, d, "job_first", policy); !bytes.Equal(request, again) {
+				t.Fatal("the same order got a second key")
+			}
+			if other, _ := testLinuxKeyRequest(t, d, "job_second", policy); bytes.Equal(request, other) {
+				t.Fatal("two orders share a key")
+			}
+			key, _, err := d.localKey("job_first")
+			if err != nil {
+				t.Fatal(err)
+			}
+			secret, err := pki.MarshalPKCS8(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer secret.Zero()
+			stored, err := os.ReadFile(d.localKeyPath("job_first"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			info, err := os.Stat(d.localKeyPath("job_first"))
+			if err != nil || info.Mode().Perm() != 0600 {
+				t.Fatalf("the waiting key: %v %v", info.Mode(), err)
+			}
+			for _, text := range [][]byte{stored, report.Result} {
+				if bytes.Contains(text, []byte("PRIVATE KEY")) || bytes.Contains(text, secret.Reveal()) {
+					t.Fatal("the key can be read")
+				}
+			}
+
+			bundle, lease := testLinuxSigned(t, d.clock, request, 7)
+			d.fetch = func(context.Context, linuxLease) ([]byte, error) { return bundle.PEM(), nil }
+			for range 2 { // the answer to the first one was lost
+				if r := d.execute(t.Context(), "deliver", lease); r.Status != "ok" {
+					t.Fatalf("import: %s", r.Result)
+				}
+			}
+			if _, err := os.Stat(d.localKeyPath("job_second")); err != nil {
+				t.Fatalf("the key of another order is gone: %v", err)
+			}
+			// The server asks again after a restored backup. The order keeps its
+			// key, also for another certificate.
+			if again, _ := testLinuxKeyRequest(t, d, "job_first", policy); !bytes.Equal(request, again) {
+				t.Fatal("the order got a second key after the import")
+			}
+			second, next := testLinuxSigned(t, clock.NewFake(d.clock.Now().Add(-12*time.Hour)), request, 8)
+			d.fetch = func(context.Context, linuxLease) ([]byte, error) { return second.PEM(), nil }
+			if r := d.execute(t.Context(), "deliver", next); r.Status != "ok" {
+				t.Fatalf("another certificate for the same key: %s", r.Result)
+			}
+			// The later certificate ends first. The other pair still has the key.
+			later := d
+			later.clock = clock.NewFake(d.clock.Now().Add(13 * time.Hour))
+			if _, err := later.pruneExpiredObjects(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(d.cachePath(next.Operation.Fingerprint)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("the pair that has ended: %v", err)
+			}
+			if again, _ := testLinuxKeyRequest(t, later, "job_first", policy); !bytes.Equal(request, again) {
+				t.Fatal("the order got a second key after one of its pairs ended")
+			}
+			if r := later.execute(t.Context(), "deliver", lease); r.Status != "ok" {
+				t.Fatalf("the first import again: %s", r.Result)
+			}
+			if again, _ := testLinuxKeyRequest(t, later, "job_first", policy); !bytes.Equal(request, again) {
+				t.Fatal("the order got a second key after its import was repeated")
+			}
+			uid, gid := strconv.Itoa(os.Getuid()), strconv.Itoa(os.Getgid())
+			b := workerchan.Binding{Kind: linuxbinding.PEM, Params: map[string]string{"certificate_path": "/certs/leaf.pem", "key_path": "/certs/leaf.key",
+				"certificate_uid": uid, "key_uid": uid, "certificate_gid": gid, "key_gid": gid}}
+			if err := d.bind(t.Context(), workerchan.Operation{Kind: workerchan.Bind, Binding: &b, Fingerprint: lease.Operation.Fingerprint, Previous: new(string)}, nil); err != nil {
+				t.Fatal(err)
+			}
+			installed, err := os.ReadFile(filepath.Join(d.files.state, "certs", "leaf.key"))
+			if err != nil || !bytes.Equal(bytes.TrimSpace(installed), bytes.TrimSpace(secret.Reveal())) {
+				t.Fatalf("the service got another key: %v", err)
+			}
+		})
+	}
+}
+
+func TestLinuxLocalKeyThatIsGone(t *testing.T) {
+	t.Parallel()
+	d := testLinuxDelivery(t)
+	request, _ := testLinuxKeyRequest(t, d, "job_first", pki.ECDSAP256)
+	testLinuxKeyRequest(t, d, "job_other", pki.ECDSAP256)
+	path := d.localKeyPath("job_first")
+	good, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(path string, content []byte) {
+		t.Helper()
+		if err := os.WriteFile(path, content, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bundle, lease := testLinuxSigned(t, d.clock, request, 7)
+	d.fetch = func(context.Context, linuxLease) ([]byte, error) { return bundle.PEM(), nil }
+	fails := func(when, code string) {
+		t.Helper()
+		if r := d.execute(t.Context(), "deliver", lease); r.Status != "failed" || !bytes.Contains(r.Result, []byte(code)) {
+			t.Fatalf("%s: %s %s, want %s", when, r.Status, r.Result, code)
+		}
+	}
+	// A key that is there and cannot be read is not lost.
+	write(path, []byte("{}"))
+	fails("a key that cannot be read", errLinuxKeyUnreadable.Error())
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	fails("a key that is gone", cause.LocalKeyMissing)
+	// Another one that cannot be read does not hide the right one.
+	write(d.localKeyPath("job_broken"), []byte("{}"))
+	write(path, good)
+	if r := d.execute(t.Context(), "deliver", lease); r.Status != "ok" {
+		t.Fatalf("the repaired key: %s", r.Result)
+	}
+}
+
+// Only an order that certainly has no key gets one. Its file answers for as long
+// as a pair of the order is stored, and stops no other order if it is broken.
+func TestLinuxLocalKeyIsNotMadeAgainInDoubt(t *testing.T) {
+	t.Parallel()
+	d := testLinuxDelivery(t)
+	want, err := pki.NewLocalRequest(nil, []string{"web01.example.test"}, pki.ECDSAP256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := func(when string, d linuxDelivery) {
+		t.Helper()
+		var lease linuxLease
+		lease.Operation.Operation = workerchan.Operation{Kind: workerchan.CreateRequest, Request: &workerchan.KeyRequest{Job: "job_first", LocalRequest: want}}
+		if r := d.execute(t.Context(), "deliver", lease); r.Status != "failed" || !bytes.Contains(r.Result, []byte("local_key_unreadable")) {
+			t.Errorf("%s: %s %s", when, r.Status, r.Result)
+		}
+	}
+	record := d.localKeyPath("job_first")
+	replace := func(path string, content []byte) []byte {
+		t.Helper()
+		old, err := os.ReadFile(path)
+		if err == nil {
+			err = os.WriteFile(path, content, 0600)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return old
+	}
+	request, _ := testLinuxKeyRequest(t, d, "job_first", pki.ECDSAP256)
+	same := func(when string) {
+		t.Helper()
+		if again, _ := testLinuxKeyRequest(t, d, "job_first", pki.ECDSAP256); !bytes.Equal(request, again) {
+			t.Fatalf("%s: the order got a second key", when)
+		}
+	}
+	waiting := replace(record, []byte("{}"))
+	refused("the waiting key", d)
+	replace(record, waiting)
+
+	bundle, lease := testLinuxSigned(t, d.clock, request, 7)
+	d.fetch = func(context.Context, linuxLease) ([]byte, error) { return bundle.PEM(), nil }
+	install := func() {
+		t.Helper()
+		if r := d.execute(t.Context(), "deliver", lease); r.Status != "ok" {
+			t.Fatalf("import: %s", r.Result)
+		}
+	}
+	install()
+	object := d.cachePath(lease.Operation.Fingerprint)
+	good := replace(object, []byte("{}"))
+	same("with a stored pair that cannot be read")
+	testLinuxKeyRequest(t, d, "job_other", pki.ECDSAP256)
+	replace(object, good)
+	replace(record, []byte("{}"))
+	refused("the key of a stored pair", d)
+	testLinuxKeyRequest(t, d, "job_next", pki.ECDSAP256)
+	replace(record, waiting)
+	same("after the repair")
+
+	broken := d
+	broken.files.state = filepath.Join(d.files.state, "no-directory")
+	if err := os.WriteFile(broken.files.state, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	refused("the directory", broken)
+
+	// The agent can stop right after it stored the pair. The key has no other
+	// index, so it stays past its time while a pair is or can be from its order.
+	aged := func(content []byte) {
+		t.Helper()
+		if err := os.WriteFile(record, content, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(record, time.Time{}, d.clock.Now().Add(-linuxLocalKeyLife)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.pruneExpiredObjects(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stays := func(when string, want bool) {
+		t.Helper()
+		if _, err := os.Stat(record); err != nil && !errors.Is(err, os.ErrNotExist) || (err == nil) != want {
+			t.Fatalf("%s, the key of the order: %v", when, err)
+		}
+	}
+	aged(waiting)
+	same("after its time")
+	stays("beside its pair", true)
+	aged([]byte("{}"))
+	stays("when it cannot be read", true)
+	replace(object, []byte("{}"))
+	aged(waiting)
+	stays("beside a pair that cannot be read", true)
+	if err := os.Remove(object); err != nil {
+		t.Fatal(err)
+	}
+	aged(waiting)
+	stays("without a pair", false)
+}
+
+// linuxStepClock runs a step when the time is read first, in the middle of the
+// work that reads it.
+type linuxStepClock struct {
+	clock.Clock
+	step func()
+}
+
+func (c linuxStepClock) Now() time.Time {
+	c.step()
+	return c.Clock.Now()
+}
+
+// A key whose time has ended can still be asked for or get its certificate in the
+// moment of the cleanup. Either comes first as a whole.
+func TestLinuxLocalKeyIsUsedDuringTheCleanup(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"cleanup, then import", "cleanup, then request", "import, then cleanup"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			d := testLinuxDelivery(t)
+			request, _ := testLinuxKeyRequest(t, d, "job_first", pki.ECDSAP256)
+			if err := os.Chtimes(d.localKeyPath("job_first"), time.Time{}, d.clock.Now().Add(-linuxLocalKeyLife)); err != nil {
+				t.Fatal(err)
+			}
+			bundle, lease := testLinuxSigned(t, d.clock, request, 7)
+			d.fetch = func(context.Context, linuxLease) ([]byte, error) { return bundle.PEM(), nil }
+			want, err := pki.NewLocalRequest(nil, []string{"web01.example.test"}, pki.ECDSAP256)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var ask linuxLease
+			ask.Operation.Operation = workerchan.Operation{Kind: workerchan.CreateRequest, Request: &workerchan.KeyRequest{Job: "job_first", LocalRequest: want}}
+			var report workerchan.Report
+			install := func(d linuxDelivery) { report = d.execute(context.Background(), "deliver", lease) }
+			create := func(d linuxDelivery) { report = d.execute(context.Background(), "deliver", ask) }
+			clean := func(d linuxDelivery) {
+				if _, err := d.pruneExpiredObjects(); err != nil {
+					t.Error(err)
+				}
+			}
+			first, second := clean, install
+			switch name {
+			case "cleanup, then request":
+				second = create
+			case "import, then cleanup":
+				first, second = install, clean
+			}
+			done := make(chan struct{})
+			stopped := d
+			stopped.clock = linuxStepClock{d.clock, sync.OnceFunc(func() {
+				free := d.cacheMu.TryLock()
+				if free {
+					d.cacheMu.Unlock()
+				}
+				go func() {
+					defer close(done)
+					second(d)
+				}()
+				if free { // nothing holds the second one back, so it ends in between
+					<-done
+				}
+			})}
+			first(stopped)
+			<-done
+			if name == "cleanup, then import" && report.Status != "ok" {
+				if !bytes.Contains(report.Result, []byte(cause.LocalKeyMissing)) {
+					t.Fatalf("import: %s", report.Result)
+				}
+				if _, err := os.Stat(d.cachePath(lease.Operation.Fingerprint)); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("a refused import stored a pair: %v", err)
+				}
+				return
+			}
+			if report.Status != "ok" {
+				t.Fatalf("%s: %s", name, report.Result)
+			}
+			if name == "cleanup, then request" {
+				var result workerchan.RequestResult
+				if err := json.Unmarshal(report.Result, &result); err != nil {
+					t.Fatal(err)
+				}
+				request = result.CSR
+			}
+			if again, _ := testLinuxKeyRequest(t, d, "job_first", pki.ECDSAP256); !bytes.Equal(request, again) {
+				t.Fatal("the order got a second key")
+			}
+		})
+	}
+}
+
+func TestLinuxLocalKeyEndsAfterItsTime(t *testing.T) {
+	t.Parallel()
+	d := testLinuxDelivery(t)
+	c := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	d.clock = c
+	testLinuxKeyRequest(t, d, "job_old", pki.ECDSAP256)
+	path := d.localKeyPath("job_old")
+	if err := os.Chtimes(path, c.Now(), c.Now()); err != nil {
+		t.Fatal(err)
+	}
+	c.Advance(linuxLocalKeyLife - time.Hour)
+	if _, err := d.pruneExpiredObjects(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("a key was removed before its time: %v", err)
+	}
+	c.Advance(time.Hour)
+	if _, err := d.pruneExpiredObjects(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("an old key stays: %v", err)
+	}
+}
+
+// Without the right to deliver, no key is made.
+func TestLinuxLocalKeyNeedsDelivery(t *testing.T) {
+	t.Parallel()
+	d := testLinuxDelivery(t)
+	want, err := pki.NewLocalRequest(nil, []string{"web01.example.test"}, pki.ECDSAP256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lease linuxLease
+	lease.Operation.Operation = workerchan.Operation{Kind: workerchan.CreateRequest, Request: &workerchan.KeyRequest{Job: "job_first", LocalRequest: want}}
+	if r := d.execute(t.Context(), "inspect", lease); r.Status != "failed" {
+		t.Fatalf("inspect only: %s", r.Status)
+	}
+	if _, err := os.Stat(d.localKeyPath("job_first")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a key was made: %v", err)
+	}
+}
+
+const testStorePassword = "test-fixture-password"
+
+// testOwnCertificate is a certificate as "openssl req -x509" makes it: signed
+// by itself, marked as a CA and without a key usage.
+func testOwnCertificate(t *testing.T, d linuxDelivery, use x509.KeyUsage, policy pki.KeyPolicy) (crypto.Signer, *x509.Certificate) {
+	t.Helper()
+	key, err := pki.GenerateKey(policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{SerialNumber: big.NewInt(7), Subject: pkix.Name{CommonName: "own.example.test"}, SubjectKeyId: []byte{1, 2, 3, 4},
+		NotBefore: d.clock.Now().Add(-time.Hour), NotAfter: d.clock.Now().Add(time.Hour), BasicConstraintsValid: true, IsCA: true, KeyUsage: use}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key, cert
+}
+
+func testKeyPEM(t *testing.T, key crypto.Signer) []byte {
+	t.Helper()
+	secret, err := pki.MarshalPKCS8(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return secret.Reveal()
+}
+
+type ownPlace struct {
+	binding workerchan.Binding
+	unit    linuxUnit
+	files   map[string][]byte
+}
+
+// testOwnPlaces are the layouts in which a service can have its certificate.
+func testOwnPlaces(t *testing.T, key crypto.Signer, cert *x509.Certificate) map[string]ownPlace {
+	t.Helper()
+	password := vault.SecretString(testStorePassword)
+	defer password.Zero()
+	store, err := pki.EncodePFX(key, pki.Bundle{Leaf: cert}, password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM, keyPEM := pki.EncodeCertificatesPEM(cert), testKeyPEM(t, key)
+	pair := func(role string) (map[string]string, map[string][]byte) {
+		return map[string]string{role + "_path": "/certs/own.pem", "key_path": "/certs/own.key"}, map[string][]byte{"own.pem": certPEM, "own.key": keyPEM}
+	}
+	out := map[string]ownPlace{}
+	add := func(name, kind string, unit linuxUnit, params map[string]string, files map[string][]byte) {
+		unit.Profile = kind
+		if !linuxbinding.FileOnly(kind) {
+			params["unit"] = "web.service"
+		}
+		for field := range params {
+			if role, ok := strings.CutSuffix(field, "_path"); ok {
+				params[role+"_uid"], params[role+"_gid"] = strconv.Itoa(os.Getuid()), strconv.Itoa(os.Getgid())
+			}
+		}
+		out[name] = ownPlace{workerchan.Binding{Kind: kind, Params: params}, unit, files}
+	}
+	params, files := pair("fullchain")
+	add("nginx", linuxbinding.Nginx, linuxUnit{Action: "reload"}, params, files)
+	params, files = pair("certificate")
+	params["chain_path"] = "/certs/chain.pem"
+	add("apache with a new chain file", linuxbinding.Apache, linuxUnit{Action: "reload"}, params, files)
+	params, files = pair("fullchain")
+	add("openclaw", linuxbinding.OpenClaw, linuxUnit{Action: "restart", UID: os.Getuid(), GID: os.Getgid()}, params, files)
+	add("haproxy", linuxbinding.HAProxy, linuxUnit{Action: "reload", HAProxyConfig: "/etc/haproxy/haproxy.cfg"}, map[string]string{"combined_path": "/certs/own.pem"},
+		map[string][]byte{"own.pem": slices.Concat(certPEM, keyPEM)})
+	add("haproxy with the key first", linuxbinding.HAProxy, linuxUnit{Action: "reload", HAProxyConfig: "/etc/haproxy/haproxy.cfg"}, map[string]string{"combined_path": "/certs/own.pem"},
+		map[string][]byte{"own.pem": slices.Concat(keyPEM, certPEM)})
+	add("pkcs12", linuxbinding.PFXUnit, linuxUnit{Action: "restart", Test: []string{"/usr/bin/true"}},
+		map[string]string{"pkcs12_path": "/certs/own.p12", "password_secret_id": "sec_private"}, map[string][]byte{"own.p12": store})
+	return out
+}
+
+func (p ownPlace) put(t *testing.T, d *linuxDelivery) {
+	t.Helper()
+	for name, data := range p.files {
+		path := filepath.Join(d.files.state, "certs", name)
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		// Not the mode of a delivery, so that a rollback has to restore it.
+		if err := os.Chmod(path, 0640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.units = map[string]linuxUnit{"web.service": p.unit}
+	d.files.units = d.units
+}
+
+// same proves that the files are the first ones: bytes, modes and owners, and
+// nothing beside them.
+func (p ownPlace) same(t *testing.T, d linuxDelivery) {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(d.files.state, "certs"))
+	if err != nil || len(entries) != len(p.files) {
+		t.Fatalf("files at the place: %v, %v", entries, err)
+	}
+	for name, data := range p.files {
+		got, err := d.files.snapshot("/certs/" + name)
+		if err != nil || !bytes.Equal(got.Data, data) || got.Mode != 0640 || got.UID != os.Getuid() || got.GID != os.Getgid() {
+			t.Fatalf("%s is not the first file: mode %o, owner %d:%d, %v", name, got.Mode, got.UID, got.GID, err)
+		}
+	}
+}
+
+func TestLinuxDeliversOverTheOwnCertificateOfAService(t *testing.T) {
+	t.Parallel()
+	source := testLinuxDelivery(t)
+	ownKey, own := testOwnCertificate(t, source, 0, pki.RSA2048) // the default of openssl
+	passwords := map[string]string{"sec_private": testStorePassword}
+	for name, place := range testOwnPlaces(t, ownKey, own) {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			d := testLinuxDelivery(t)
+			place.put(t, &d)
+			var fail error
+			d.files.run = func(context.Context, []string) error { return fail }
+			issue := func() string {
+				key, leaf := testLinuxLeaf(t, d.clock, false, nil, nil)
+				lease, with := testLinuxImport(t, d, key, pki.Bundle{Leaf: leaf})
+				if err := with.importPFX(t.Context(), lease); err != nil {
+					t.Fatal(err)
+				}
+				return lease.Operation.Fingerprint
+			}
+			bind := func(from, to string) error {
+				return d.bind(t.Context(), workerchan.Operation{Kind: workerchan.Bind, Binding: &place.binding, Fingerprint: to, Previous: &from}, passwords)
+			}
+			// Every reader of the place names the same certificate.
+			named := func(fp string) {
+				t.Helper()
+				cert, err := d.read(place.binding, passwords)
+				if err != nil || linuxFingerprint(cert) != fp {
+					t.Fatalf("read %q instead of %q: %v", linuxFingerprint(cert), fp, err)
+				}
+				var lease linuxLease
+				lease.Operation.Operation = workerchan.Operation{Kind: workerchan.Inventory, Fingerprint: strings.Repeat("0", 64), Bindings: []workerchan.Binding{place.binding}}
+				lease.Operation.BindingPasswords = passwords
+				inv, err := d.inventory(t.Context(), lease)
+				if err != nil || len(inv.Bindings) != 1 || inv.Bindings[0].Fingerprint != fp || len(inv.Certificates) != 1 || inv.Certificates[0].Fingerprint != fp {
+					t.Fatalf("inventory: %+v, %v", inv, err)
+				}
+			}
+			first, a, b := pki.Fingerprint(own), issue(), issue()
+			named(first)
+
+			// A delivery that the service refuses leaves the first files.
+			fail = errors.New("simulated failure")
+			if err := bind(first, a); err == nil {
+				t.Fatal("a failed activation counted as a delivery")
+			}
+			if place.binding.Kind == linuxbinding.OpenClaw {
+				// There is no test before its restart, so the outcome is unknown
+				// and an administrator restores the files.
+				tx, err := linuxReadTransaction(d.files.pending())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := d.files.restore(tx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			place.same(t, d)
+			fail = nil
+
+			if err := bind(first, a); err != nil {
+				t.Fatalf("first delivery: %v", err)
+			}
+			named(a)
+			if err := bind(a, first); err != nil {
+				t.Fatalf("rollback to the first files: %v", err)
+			}
+			place.same(t, d)
+			named(first)
+			raw, err := json.Marshal(place.binding)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := d.files.pruneReceipts([]string{linuxDigest(raw)}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(d.files.receipt(string(raw))); err != nil {
+				t.Fatalf("the receipt of the files in use is gone: %v", err)
+			}
+			want := []string{"Installed locally", first}
+			switch {
+			case linuxbinding.PKCS12(place.binding.Kind):
+				want = []string{"PKCS#12 file matches the receipt"}
+			case place.binding.Params["chain_path"] != "":
+				want = []string{"Incomplete file set in the receipt", first}
+			}
+			got := readLinuxDiagnostics(t, d)
+			for _, text := range want {
+				if !strings.Contains(got, text) {
+					t.Errorf("diagnostics miss %q:\n%s", text, got)
+				}
+			}
+
+			if key, ok := place.files["own.key"]; ok && place.binding.Params["chain_path"] == "" {
+				other, _ := testLinuxLeaf(t, d.clock, false, nil, nil)
+				path := filepath.Join(d.files.state, "certs", "own.key")
+				for _, step := range []struct {
+					key  []byte
+					want string
+				}{{testKeyPEM(t, other), "The first certificate in the file is a CA"}, {key, "Installed locally"}} {
+					if err := os.WriteFile(path, step.key, 0640); err != nil {
+						t.Fatal(err)
+					}
+					if got := readLinuxDiagnostics(t, d); !strings.Contains(got, step.want) {
+						t.Errorf("diagnostics miss %q:\n%s", step.want, got)
+					}
+				}
+			}
+
+			if err := bind(first, b); err != nil {
+				t.Fatalf("delivery after the rollback: %v", err)
+			}
+			if err := bind(b, a); err != nil {
+				t.Fatalf("second delivery: %v", err)
+			}
+			named(a)
+		})
+	}
+}
+
+// A rollback of the gateway restores the first pair, also with a key that only
+// can be read. A pair that it could not restore is refused before any change.
+func TestLinuxOpenClawKeepsAWayBackToTheFirstPair(t *testing.T) {
+	t.Parallel()
+	source := testLinuxDelivery(t)
+	ownKey, own := testOwnCertificate(t, source, 0, pki.RSA2048)
+	plainKey, plain := testLinuxLeaf(t, source.clock, false, nil, nil)
+	const refused = "linux_previous_files_not_restorable"
+	for name, tt := range map[string]struct {
+		mode os.FileMode // of the key, 0 for no key
+		want string
+	}{"0400": {0400, ""}, "0440": {0440, ""}, "0600": {0600, ""}, "0444": {0444, refused}, "0644": {0644, refused}, "no key": {0, refused}} {
+		for kind, pair := range map[string]struct {
+			key  crypto.Signer
+			cert *x509.Certificate
+		}{"self-signed": {ownKey, own}, "ordinary": {plainKey, plain}} {
+			if tt.mode == 0 && kind == "self-signed" {
+				continue // refused as a CA without its key
+			}
+			t.Run(kind+" "+name, func(t *testing.T) {
+				t.Parallel()
+				d := testLinuxDelivery(t)
+				place := testOwnPlaces(t, pair.key, pair.cert)["openclaw"]
+				place.unit.Action = "watch"
+				place.put(t, &d)
+				certs := filepath.Join(d.files.state, "certs")
+				keyPath := filepath.Join(certs, "own.key")
+				if tt.mode == 0 {
+					if err := os.Remove(keyPath); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := os.Chmod(keyPath, tt.mode); err != nil {
+					t.Fatal(err)
+				}
+				key, leaf := testLinuxLeaf(t, d.clock, false, nil, nil)
+				lease, d := testLinuxImport(t, d, key, pki.Bundle{Leaf: leaf})
+				if err := d.importPFX(t.Context(), lease); err != nil {
+					t.Fatal(err)
+				}
+				bind := func(from, to string) string {
+					var lease linuxLease
+					lease.Operation.Operation = workerchan.Operation{Kind: workerchan.Bind, Binding: &place.binding, Fingerprint: to, Previous: &from}
+					var failure workerchan.FailureReason
+					if err := json.Unmarshal(d.execute(t.Context(), "deliver", lease).Result, &failure); err != nil {
+						t.Fatal(err)
+					}
+					return failure.Reason
+				}
+				before := linuxTreeDigest(t, certs)
+				first, next := pki.Fingerprint(pair.cert), lease.Operation.Fingerprint
+				if got := bind(first, next); got != tt.want {
+					t.Fatalf("first delivery: %q, want %q", got, tt.want)
+				}
+				if tt.want != "" {
+					if _, err := os.Stat(d.files.pending()); before != linuxTreeDigest(t, certs) || !errors.Is(err, os.ErrNotExist) {
+						t.Fatal("a refused delivery changed something")
+					}
+					return
+				}
+				if got := bind(next, first); got != "" {
+					t.Fatalf("rollback: %q", got)
+				}
+				for file, mode := range map[string]os.FileMode{"own.pem": 0640, "own.key": tt.mode} {
+					got, err := d.files.snapshot("/certs/" + file)
+					if err != nil || !bytes.Equal(got.Data, place.files[file]) || got.Mode != uint32(mode) || got.UID != os.Getuid() || got.GID != os.Getgid() {
+						t.Errorf("%s is not the first file: mode %o, %v", file, got.Mode, err)
+					}
+				}
+			})
+		}
+	}
+}
+
+// The agent ended after it had written the first file.
+func TestLinuxRestoresTheOwnCertificateAfterAnInterruption(t *testing.T) {
+	t.Parallel()
+	d := testLinuxDelivery(t)
+	ownKey, own := testOwnCertificate(t, d, 0, pki.RSA2048)
+	place := testOwnPlaces(t, ownKey, own)["nginx"]
+	place.put(t, &d)
+	d.files.run = func(context.Context, []string) error { return nil }
+	key, leaf := testLinuxLeaf(t, d.clock, false, nil, nil)
+	lease, d := testLinuxImport(t, d, key, pki.Bundle{Leaf: leaf})
+	if err := d.importPFX(t.Context(), lease); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(place.binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	from, to := pki.Fingerprint(own), pki.Fingerprint(leaf)
+	tx := linuxTransaction{Binding: string(raw), From: from, To: to, Phase: "writing", Unit: "web.service"}
+	for _, file := range []struct {
+		path string
+		data []byte
+	}{{"/certs/own.pem", pki.EncodeCertificatesPEM(leaf)}, {"/certs/own.key", testKeyPEM(t, key)}} {
+		before, err := d.files.snapshot(file.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tx.Changes = append(tx.Changes, linuxChange{Path: file.path, Before: before, After: linuxTestSnapshot(string(file.data))})
+	}
+	if err := linuxWriteJSON(d.files.pending(), tx); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.files.change(tx.Changes[0], false); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.files.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	place.same(t, d)
+	if err := d.bind(t.Context(), workerchan.Operation{Kind: workerchan.Bind, Binding: &place.binding, Fingerprint: to, Previous: &from}, nil); err != nil {
+		t.Fatalf("delivery after the restore: %v", err)
+	}
+}
+
+func TestLinuxRefusesACAAtThePlace(t *testing.T) {
+	t.Parallel()
+	source := testLinuxDelivery(t)
+	ownKey, own := testOwnCertificate(t, source, 0, pki.ECDSAP256)
+	signsKey, signs := testOwnCertificate(t, source, x509.KeyUsageDigitalSignature|x509.KeyUsageCertSign, pki.ECDSAP256)
+	listsKey, lists := testOwnCertificate(t, source, x509.KeyUsageCRLSign, pki.ECDSAP256)
+	servesKey, serves := testOwnCertificate(t, source, x509.KeyUsageDigitalSignature|x509.KeyUsageKeyEncipherment, pki.ECDSAP256)
+	commitsKey, commits := testOwnCertificate(t, source, x509.KeyUsageContentCommitment, pki.ECDSAP256)
+	rootKey, root := testLinuxLeaf(t, source.clock, true, nil, nil)
+	issuedKey, issued := testLinuxLeaf(t, source.clock, true, rootKey, root)
+	otherKey, leaf := testLinuxLeaf(t, source.clock, false, ownKey, own)
+	pem, key := pki.EncodeCertificatesPEM, func(k crypto.Signer) []byte { return testKeyPEM(t, k) }
+	store := func(k crypto.Signer, b pki.Bundle) []byte {
+		password := vault.SecretString(testStorePassword)
+		defer password.Zero()
+		data, err := pki.EncodePFX(k, b, password)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	const refused = "linux_first_certificate_is_ca"
+	for name, tt := range map[string]struct {
+		role      string
+		cert, key []byte
+		want      string
+	}{
+		"own certificate":                    {"fullchain", pem(own), key(ownKey), ""},
+		"own certificate with a server use":  {"fullchain", pem(serves), key(servesKey), ""},
+		"a CA that signs certificates":       {"fullchain", pem(signs), key(signsKey), refused},
+		"a CA that signs revocation lists":   {"fullchain", pem(lists), key(listsKey), refused},
+		"a CA that only commits":             {"fullchain", pem(commits), key(commitsKey), refused},
+		"PKCS#12 with a CA that commits":     {"pkcs12", store(commitsKey, pki.Bundle{Leaf: commits}), nil, refused},
+		"a CA that another one issued":       {"fullchain", pem(issued), key(issuedKey), refused},
+		"a CA before its chain":              {"fullchain", pem(issued, root), key(issuedKey), refused},
+		"a CA before a certificate of it":    {"fullchain", pem(own, leaf), key(ownKey), refused},
+		"the same certificate twice":         {"fullchain", pem(own, own), key(ownKey), refused},
+		"a foreign key":                      {"fullchain", pem(own), key(otherKey), refused},
+		"no key at the place":                {"fullchain", pem(own), nil, refused},
+		"combined":                           {"combined", slices.Concat(pem(own), key(ownKey)), nil, ""},
+		"combined with a foreign key":        {"combined", slices.Concat(pem(own), key(otherKey)), nil, refused},
+		"combined without a key":             {"combined", pem(own), nil, refused},
+		"combined with a chain":              {"combined", slices.Concat(pem(own, root), key(ownKey)), nil, refused},
+		"PKCS#12":                            {"pkcs12", store(ownKey, pki.Bundle{Leaf: own}), nil, ""},
+		"PKCS#12 with a CA that signs":       {"pkcs12", store(signsKey, pki.Bundle{Leaf: signs}), nil, refused},
+		"PKCS#12 with a CA before its chain": {"pkcs12", store(issuedKey, pki.Bundle{Leaf: issued, Chain: []*x509.Certificate{root}}), nil, refused},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			d := testLinuxDelivery(t)
+			nextKey, next := testLinuxLeaf(t, d.clock, false, nil, nil)
+			lease, d := testLinuxImport(t, d, nextKey, pki.Bundle{Leaf: next})
+			if err := d.importPFX(t.Context(), lease); err != nil {
+				t.Fatal(err)
+			}
+			b := workerchan.Binding{Kind: linuxbinding.PEM, Params: map[string]string{tt.role + "_path": "/certs/own.pem"}}
+			switch tt.role {
+			case "pkcs12":
+				b = workerchan.Binding{Kind: linuxbinding.PFX, Params: map[string]string{"pkcs12_path": "/certs/own.p12", "password_secret_id": "sec_private"}}
+			case "fullchain":
+				b.Params["key_path"], b.Params["key_uid"], b.Params["key_gid"] = "/certs/own.key", strconv.Itoa(os.Getuid()), strconv.Itoa(os.Getgid())
+			}
+			b.Params[tt.role+"_uid"], b.Params[tt.role+"_gid"] = strconv.Itoa(os.Getuid()), strconv.Itoa(os.Getgid())
+			certs := filepath.Join(d.files.state, "certs")
+			if err := os.WriteFile(filepath.Join(d.files.state, b.Params[tt.role+"_path"]), tt.cert, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if tt.key != nil {
+				if err := os.WriteFile(filepath.Join(certs, "own.key"), tt.key, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := linuxTreeDigest(t, certs)
+			from := pki.Fingerprint(next)
+			for _, o := range []workerchan.Operation{
+				{Kind: workerchan.ReadBinding, Binding: &b},
+				{Kind: workerchan.Inventory, Bindings: []workerchan.Binding{b}},
+				{Kind: workerchan.Bind, Binding: &b, Fingerprint: lease.Operation.Fingerprint, Previous: &from},
+			} {
+				if tt.want == "" && o.Kind == workerchan.Bind {
+					continue // the delivery has a test of its own
+				}
+				var lease linuxLease
+				lease.Operation.Operation = o
+				lease.Operation.BindingPasswords = map[string]string{"sec_private": testStorePassword}
+				r := d.execute(t.Context(), "deliver", lease)
+				var failure workerchan.FailureReason
+				if err := json.Unmarshal(r.Result, &failure); err != nil {
+					t.Fatal(err)
+				}
+				if failure.Reason != tt.want || (r.Status == "ok") != (tt.want == "") {
+					t.Errorf("%s: %s, %s", o.Kind, r.Status, r.Result)
+				}
+			}
+			if before != linuxTreeDigest(t, certs) {
+				t.Error("a refusal changed the files")
+			}
+		})
+	}
+}
+
+// The page of the computer names the certificate before any place is allowed.
+func TestLinuxInspectionNamesTheOwnCertificateOfAService(t *testing.T) {
+	t.Parallel()
+	d, _ := linuxServiceHost(t)
+	key, own := testOwnCertificate(t, d, 0, pki.RSA2048)
+	put := func(name string, data []byte) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(d.files.scope.root, "srv", "tls", name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	nginx := func() (workerchan.InventoryResult, workerchan.LinuxServiceUse) {
+		t.Helper()
+		inv, _ := linuxServiceInventory(t, d, true, workerchan.Operation{Kind: workerchan.Inventory})
+		i := slices.IndexFunc(inv.LinuxServices.Services, func(s workerchan.LinuxService) bool { return s.ID == "nginx" })
+		if i < 0 || len(inv.LinuxServices.Services[i].Uses) != 1 {
+			t.Fatalf("services: %+v", inv.LinuxServices)
+		}
+		return inv, inv.LinuxServices.Services[i].Uses[0]
+	}
+	put("site.pem", pki.EncodeCertificatesPEM(own))
+	put("site.key", testKeyPEM(t, key))
+	fp := pki.Fingerprint(own)
+	inv, use := nginx()
+	if use.State != "read" || use.Fingerprint != fp || !slices.ContainsFunc(inv.Certificates, func(c workerchan.Installed) bool {
+		return c.Fingerprint == fp && c.Details != nil && c.Details.Name == "own.example.test"
+	}) {
+		t.Fatalf("own certificate: %+v, %+v", use, inv.Certificates)
+	}
+	put("site.pem", pki.EncodeCertificatesPEM(own, own))
+	if inv, use = nginx(); use.State != "issuer_first" || use.Fingerprint != "" || slices.ContainsFunc(inv.Certificates, func(c workerchan.Installed) bool { return c.Fingerprint == fp }) {
+		t.Fatalf("a CA before its chain: %+v, %+v", use, inv.Certificates)
+	}
 }

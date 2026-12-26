@@ -131,6 +131,16 @@ func (d *Deployer) parkWorkerWrite(ctx context.Context, s subject, job engine.Jo
 	if !s.adapter.Manifest().Capabilities.AsyncExternalActor || d.Workers == nil {
 		return nil
 	}
+	if kind == workerchan.ImportPFX {
+		// Another attempt cannot bring the key back.
+		last, err := d.Workers.LastFailure(ctx, job.ID, job.Attempt, step, kind)
+		if err != nil {
+			return remote.New(remote.Retryable, "read worker report history", err)
+		}
+		if last.Reason == cause.LocalKeyMissing {
+			return d.parkKeyMissing(ctx, s)
+		}
+	}
 	count, err := d.Workers.FailedWrites(ctx, job.ID, job.Attempt, step, kind)
 	if err != nil {
 		return remote.New(remote.Retryable, "read worker report history", err)
@@ -147,6 +157,22 @@ func (d *Deployer) parkWorkerWrite(ctx context.Context, s subject, job engine.Jo
 		said = []workerchan.BindOutcome{{Failed: true, Current: true, FailureReason: why}}
 	}
 	why := workerWriteFailure(code, count, step == stepRestore, said)
+	return &configuredMismatchParked{&engine.Parked{Reason: cause.Sentence(why, false), Code: why.Code, Evidence: why.Evidence}}
+}
+
+// parkKeyMissing stops a delivery whose key was made on the computer and is not
+// there any more. A delivery never orders again by itself.
+func (d *Deployer) parkKeyMissing(ctx context.Context, s subject) error {
+	why := cause.Cause{Code: cause.LocalKeyMissing, Evidence: map[string]any{"computer": s.conn.Name, "certificateId": s.cert.ID}}
+	versions, err := store.ListVersions(ctx, d.DB.SQL(), s.cert.ID)
+	if err != nil {
+		return remote.New(remote.Retryable, "read the versions", err)
+	}
+	for _, v := range versions {
+		if v.ID == s.ver.ID {
+			why.Evidence["version"] = v.Number
+		}
+	}
 	return &configuredMismatchParked{&engine.Parked{Reason: cause.Sentence(why, false), Code: why.Code, Evidence: why.Evidence}}
 }
 

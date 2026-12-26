@@ -109,7 +109,8 @@ func MarkLeaked(ctx context.Context, q Querier, certificateID, key, by string, a
 }
 
 // LeakedRequest asks KeyLeaked about the CSR of a certificate whose key is held
-// by whoever sent it. Every order would certify that key again.
+// by whoever sent it. Every order would certify that key again. A computer that
+// makes the keys itself makes another one for each order.
 func LeakedRequest(ctx context.Context, q Querier, certificateID string) (bool, error) {
 	leaked, err := LeakedRequests(ctx, q, []string{certificateID})
 	return leaked[certificateID], err
@@ -119,7 +120,8 @@ func LeakedRequest(ctx context.Context, q Querier, certificateID string) (bool, 
 func LeakedRequests(ctx context.Context, q Querier, certificateIDs []string) (map[string]bool, error) {
 	out := map[string]bool{}
 	rows, err := q.QueryContext(ctx, `SELECT certificate_id,der FROM certificate_public_csrs
-		WHERE EXISTS(SELECT 1 FROM leaked_keys) AND certificate_id IN (SELECT value FROM json_each(?))`, jsonString(certificateIDs))
+		WHERE EXISTS(SELECT 1 FROM leaked_keys) AND certificate_id NOT IN (SELECT certificate_id FROM certificate_local_keys)
+		AND certificate_id IN (SELECT value FROM json_each(?))`, jsonString(certificateIDs))
 	if err != nil {
 		return nil, err
 	}

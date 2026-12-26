@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"slices"
+	"strings"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
@@ -121,6 +122,11 @@ func (a Acting) DeleteConnectionProfile(ctx context.Context, id, confirmName str
 
 // deleteConnection removes a connection that the caller found unused.
 func (a Acting) deleteConnection(ctx context.Context, tx *sql.Tx, p store.ConnectionProfile) error {
+	if names, err := store.LocalKeyCertificateNames(ctx, tx, p.ID); err != nil {
+		return err
+	} else if len(names) != 0 {
+		return conflictf("the private keys of these certificates are made on this computer: %s. Delete the certificates permanently first", strings.Join(names, ", "))
+	}
 	if _, err := a.s.Audit.CloseRemovedObject(ctx, tx, "connection_profile", p.ID, p.Name); err != nil {
 		return err
 	}

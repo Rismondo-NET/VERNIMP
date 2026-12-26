@@ -344,7 +344,7 @@ func (d linuxDelivery) serviceReport(ctx context.Context) (*workerchan.LinuxServ
 					}
 				}
 			}
-			if u.Leaf != nil && !u.Leaf.IsCA && x.Certificate != "" {
+			if u.Leaf != nil && u.State == linuxservices.StateRead && x.Certificate != "" {
 				x.Fingerprint = linuxFingerprint(u.Leaf)
 				leaves = append(leaves, linuxServiceLeaf{u.Leaf, x.Certificate})
 			}

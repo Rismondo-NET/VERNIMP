@@ -88,6 +88,7 @@ var tableClasses = map[string]tableClass{
 	"certificate_revisions":           tenantOnly,
 	"certificate_requests":            tenantOnly,
 	"certificate_public_csrs":         tenantOnly,
+	"certificate_local_keys":          tenantOnly,
 	"certificate_templates":           tenantOnly,
 	"certificate_template_versions":   tenantOnly,
 	"certificate_caa_evidence":        tenantOnly,

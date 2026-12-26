@@ -218,7 +218,7 @@
     const id = encodeURIComponent(c.id);
     return V.ui.rowMenu(`certificate-actions-${c.id}`, c.name, '', html`
       ${linkButton('Open certificate', '#certificates/' + id)}
-      ${linkButton('Add a destination', '#secure?certificate=' + id)}
+      ${linkButton('Add a destination', addPlaceHref(c))}
       ${archiveAction(c)}`);
   }
 
@@ -1136,11 +1136,11 @@
     }) : empty('No delivery destinations', c.requesterKey ? 'The requester holds the private key and installs this certificate.' : may('manage') || c.teamManaged
       ? 'Choose the system that will use this certificate.'
       : 'Ask the owner to choose a system for this certificate.',
-    (may('manage') || c.teamManaged) && !c.requesterKey && linkButton('Add a destination', `#secure?certificate=${encodeURIComponent(c.id)}`, c.versions.length ? 'primary' : '')), {
+    (may('manage') || c.teamManaged) && !c.requesterKey && linkButton('Add a destination', addPlaceHref(c), c.versions.length ? 'primary' : '')), {
       count: groups.size,
       actions: groups.size > 0 && html`${mayChange(c) && !versionPlan(c) && c.versions.length > 1 &&
         button('Change version…', { action: 'plan-version-change', data: { id: c.id } })}
-        ${(may('manage') || c.teamManaged) && linkButton('Add a destination', `#secure?certificate=${encodeURIComponent(c.id)}`)}`,
+        ${(may('manage') || c.teamManaged) && linkButton('Add a destination', addPlaceHref(c))}`,
     });
   }
 
@@ -1400,7 +1400,7 @@
                 html`${date(v.notAfter)}${Date.parse(v.notAfter) <= V.ui.clock.now() && html`<small>Expired</small>`}`,
                 html`${fingerprint(v.fingerprint)}${V.monitor.versionTrust(c, v)}`,
                 ...(showRevocation ? [revocationCell(c, v)] : []),
-                ...(canDownloadBundle ? [v.acmeRevocation || v.keyLeaked ? 'Delivery blocked' : button(c.platformAdminNeeded ? 'Public certificate…' : 'Delivery bundle…', { action: 'certificate-bundle', data: { id: c.id, version: v.id } })] : []),
+                ...(canDownloadBundle ? [v.acmeRevocation || v.keyLeaked ? 'Delivery blocked' : button(c.platformAdminNeeded || c.keyComputer ? 'Public certificate…' : 'Delivery bundle…', { action: 'certificate-bundle', data: { id: c.id, version: v.id } })] : []),
               ]), `Versions of ${c.name}`)
           : empty('No version yet', 'The first version appears once the CA has issued the certificate.'), { count: c.versions.length, actions: !leaked && V.leakedKey?.button(c) })}
         <details class="destination"><summary>Names, issuer and renewal settings</summary>
@@ -2016,7 +2016,7 @@
     return V.approvals.perform({
       heading: `Pair ${certificate.name} with ${consumer.name}`,
       body: html`${review ? html`<p>${description}. After delivery, VERNIMP checks <strong class="break">${body.endpoints[0].host}:${body.endpoints[0].port}</strong> using the server name <strong class="break">${body.endpoints[0].sni}</strong>. The key stays on this server. HTTPS changes only on delivery.</p>`
-        : html`<p>Creates the place <strong>${description}</strong> on <strong>${consumer.name}</strong> for <strong>${certificate.name}</strong>. From then on VERNIMP may put this certificate, and its <strong>private key</strong>, on that system.</p>`}
+        : html`<p>Creates the place <strong>${description}</strong> on <strong>${consumer.name}</strong> for <strong>${certificate.name}</strong>. ${certificate.keyComputer ? 'From then on VERNIMP may put this certificate on that system. Its private key is made there and never sent.' : html`From then on VERNIMP may put this certificate, and its <strong>private key</strong>, on that system.`}</p>`}
         ${body.firstDelivery === 'hold'
           ? html`<p><strong>Save only.</strong> This place stays on hold until you explicitly deliver the certificate. You can preview it first.</p>`
           : html`<p><strong>${firstDeliveryLabel(body.firstDelivery, issue)}.</strong> ${issue ? `VERNIMP orders the certificate next and then delivers it to ${consumer.name}.` : `VERNIMP delivers the latest version to ${consumer.name}.`} This approves the first delivery too.</p>`}
@@ -2028,6 +2028,7 @@
         { type: 'consumer', id: consumer.id, name: consumer.name, environment: consumer.environment },
         { type: 'binding_place', name: description },
         ...(host?.id && host.hostname ? [{ type: 'worker_host', id: host.id, name: host.hostname }] : []),
+        ...(certificate.keyComputer ? [{ type: 'key_computer', ...certificate.keyComputer }] : []),
       ],
       confirmObject: { type: 'consumer', id: consumer.id },
       // Next to what the approval covers, where nobody scrolls past it.
@@ -2041,8 +2042,12 @@
 
   V.certificateActions = { firstDeliveryField, pairBinding, checkButton, bindingHref, bindingIdentity, managesInventory, archiveAction, deleteAction, confirmRedeploy, reissueLater, reissueSpec, certificateRowActions, reissueAndDeliver, revokeACMEVersion };
 
+  /** Where a certificate gets another place. One whose key a computer made can only be used there. */
+  const addPlaceHref = (c) => (c.keyComputer?.id ? `#secure/system/${encodeURIComponent(c.keyComputer.id)}?` : '#secure?') + 'certificate=' + encodeURIComponent(c.id);
+  const keyMade = (c) => `Made on ${c.keyComputer.name || 'the computer that uses it'}.`;
+
   // What the page of one certificate (views-certificates.js) shows as it is here.
-  V.certificateParts = { adcsFacts, adcsActions, changePanel, versionPlan, mayChange, dependencyPanel, dnsPlanPanel, inspectOnlyNotice, hostHref,
+  V.certificateParts = { addPlaceHref, keyMade, adcsFacts, adcsActions, changePanel, versionPlan, mayChange, dependencyPanel, dnsPlanPanel, inspectOnlyNotice, hostHref,
     windowState, revocationColumn, revocationCell, priorIssuer, versionMatch, certificateRenameAction, managesCertificate, keptUntilEnd, manualSigning, acmeOutcomes };
 
   // The certificate list's own way to define a new certificate. Never a certificate id.
@@ -2138,7 +2143,7 @@
         location.replace(V.secure.href(consumer.connectionProfileId, { place: place || kind, certificate, consumer: consumer.id, team: consumer.ownerTeamId }));
         return new Promise(() => {});
       }
-      const certificates = certs.certificates.filter((c) => !c.source);
+      const certificates = certs.certificates.filter((c) => !c.source && (!c.keyComputer || model.keyReaches(c, consumer.connectionProfileId)));
       const draft = observed?.claim?.draft;
       const adapter = adapters.adapters.find((a) => a.type === consumer.adapterType);
       if (adapter?.capabilities?.in_process) {
@@ -2848,11 +2853,12 @@
       hasKey: false,
     };
   }
+  const newKeyMade = (c) => c.keyComputer && html`<p>${c.keyComputer.name ? html`<strong>${c.keyComputer.name}</strong> makes the new private key` : 'The computer that uses it makes the new private key'} and never sends it.</p>`;
   function reissueLater(c, issueText) {
     return {
       label: 'Renew only, deliver later',
       heading: `Renew ${c.name} now`,
-      body: html`<p>${issueText} Deliver the new version when you are ready.</p>`,
+      body: html`<p>${issueText} Deliver the new version when you are ready.</p>${newKeyMade(c)}`,
       confirm: 'Renew only',
       question: { action: 'force_renew', certificateId: c.id },
       declaredNeed: null,
@@ -2942,6 +2948,7 @@
     const spec = targets.length ? {
       heading: `Renew ${c.name} now`,
       body: html`<p>${issueText} VERNIMP then delivers the new version to <strong>${names}</strong> (${count} ${count === 1 ? 'place' : 'places'}) and checks what is served there.</p>
+        ${newKeyMade(c)}
         ${plan.mode === 'standing' && html`<p>Standing approval covers delivery. This confirmation covers the order.</p>`}`,
       confirm: 'Renew and deliver',
       question: combined ? previewQuestion : later.question,
@@ -2952,7 +2959,7 @@
     return {
       ...spec,
       done: 'Renewal started.',
-      subjects: [...subjectsOf({ certificate: c }), ...(c.rows || []).map(({ consumer, binding }) => ({ type: 'binding', id: binding.id, name: `${consumer.name} · ${binding.label}` }))],
+      subjects: [...subjectsOf({ certificate: c }), ...(c.keyComputer ? [{ type: 'key_computer', ...c.keyComputer }] : []), ...(c.rows || []).map(({ consumer, binding }) => ({ type: 'binding', id: binding.id, name: `${consumer.name} · ${binding.label}` }))],
       after: refresh,
     };
   }
@@ -3506,7 +3513,7 @@
     const page = current();
     const { certificates } = await load('certificates');
     if (page !== current()) return;
-    const choices = certificates.filter(c => c.id !== binding.certificateId && !c.source && !c.keyDeliveryRestricted &&
+    const choices = certificates.filter(c => c.id !== binding.certificateId && V.model.keyReaches(c, consumer.connectionProfileId) &&
       !c.paused && !c.archived && c.currentVersion > 0 && c.environment === consumer.environment && !['expired', 'revoked'].includes(c.state))
       .sort((a, b) => a.name.localeCompare(b.name));
     const params = { id: consumer.id, bindingId: binding.id };
@@ -3542,6 +3549,7 @@
           confirm: 'Switch certificate', hasKey: false, question,
           subjects: [...subjectsOf({ certificate: to, consumer, binding }),
             { type: 'certificate', id: binding.certificateId, name: binding.certificateName },
+            ...(to.keyComputer ? [{ type: 'key_computer', ...to.keyComputer }] : []),
             { type: 'binding_place', name: binding.label }],
           confirmObject: { type: 'consumer', id: consumer.id },
           request: () => ['switchBinding', { params, body: { certificateId: to.id, reviewToken: review.reviewToken } }],

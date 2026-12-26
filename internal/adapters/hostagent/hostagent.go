@@ -462,7 +462,7 @@ func (*Adapter) Stage(_ context.Context, _ adapters.Target, r adapters.Request) 
 }
 
 func (*Adapter) Import(ctx context.Context, t adapters.Target, r adapters.Request, _ string) error {
-	return call(ctx, t, workerchan.Operation{Kind: workerchan.ImportPFX, Fingerprint: r.Fingerprint}, nil)
+	return call(ctx, t, workerchan.Operation{Kind: workerchan.ImportPFX, Fingerprint: r.Fingerprint, LocalKey: r.LocalKey}, nil)
 }
 
 // ImportWithOrigin records the worker's managed import, which may reuse a key

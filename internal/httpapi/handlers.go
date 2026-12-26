@@ -1417,6 +1417,10 @@ func (s *Server) getCertificate(c *call) (int, any, error) {
 	if c.user.Role == string(authz.Scoped) {
 		renewalReason = "Renewal requires Manage access to the certificate and its delivery targets."
 		issueReason = "Issuance requires Manage access to the certificate and its delivery targets, and no valid version."
+		if _, made := sn.facts.keyComputers[cert.ID]; made {
+			renewalReason = "Renewal requires Manage access to the certificate and its delivery targets, and the team needs the computer that makes the private key."
+			issueReason = "Issuance requires Manage access to the certificate and its delivery targets, the computer that makes the private key, and no valid version."
+		}
 	}
 	out.Actions = map[string]allowedView{
 		"forceRenew": allowed(renewalPermission == nil, renewalReason),
@@ -1435,13 +1439,16 @@ func (s *Server) getCertificate(c *call) (int, any, error) {
 		for action := range out.Actions {
 			out.Actions[action] = allowed(false, "Renew this certificate through its ACME, SCEP or EST client or by submitting a new CSR.")
 		}
-	} else if out.RequesterKey, err = store.HasCertificatePublicCSR(ctx, s.db(), cert.ID); err != nil {
+	} else if custody, err := store.CertificateKeyCustody(ctx, s.db(), cert.ID); err != nil {
 		return failed(err)
 	} else if held, err := store.LeakedRequest(ctx, s.db(), cert.ID); err != nil {
 		return failed(err)
-	} else if held {
+	} else {
+		out.RequesterKey = custody.Elsewhere
 		for action := range out.Actions {
-			out.Actions[action] = allowed(false, cause.KeyLeakedReason())
+			if held {
+				out.Actions[action] = allowed(false, cause.KeyLeakedReason())
+			}
 		}
 	}
 	// What is on its way comes first. That holds a new order, not the retry of the last one.
@@ -1466,6 +1473,7 @@ func (s *Server) createCertificate(c *call) (int, any, error) {
 		DNSProfileIDs         []string     `json:"dnsProfileIds"`
 		ACMEPreauthorizedOnly bool         `json:"acmePreauthorizedOnly"`
 		KeyPolicy             string       `json:"keyPolicy"`
+		KeyConnectionID       string       `json:"keyConnectionId"`
 		RenewBeforeDays       int          `json:"renewBeforeDays"`
 		Environment           string       `json:"environment"`
 		OwnerTeamID           string       `json:"ownerTeamId"`
@@ -1498,8 +1506,8 @@ func (s *Server) createCertificate(c *call) (int, any, error) {
 	cert, err := s.as(c).CreateCertificate(c.r.Context(), lifecycle.CertificateInput{RequestID: in.RequestID, RequestConsumerID: in.RequestConsumerID, Name: in.Name, Names: in.Names,
 		TemplateID: in.TemplateID, TemplateVersionID: in.TemplateVersionID, Identity: identity,
 		CAProfileID: in.CAProfileID, DNSProfileIDs: in.DNSProfileIDs, KeyPolicy: in.KeyPolicy, RenewBeforeDays: in.RenewBeforeDays,
-		ACMEPreauthorizedOnly: in.ACMEPreauthorizedOnly,
-		Environment:           in.Environment, OwnerTeamID: in.OwnerTeamID})
+		ACMEPreauthorizedOnly: in.ACMEPreauthorizedOnly, KeyConnectionID: in.KeyConnectionID,
+		Environment: in.Environment, OwnerTeamID: in.OwnerTeamID})
 	if err != nil {
 		return failed(err)
 	}

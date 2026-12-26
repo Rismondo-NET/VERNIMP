@@ -126,6 +126,7 @@ type Scope struct {
 	portalRequestID   string
 	chosenAgent       string
 	agents            []string
+	keyComputer       string // see withTemplatePin
 	Action            string
 	Certificate       string
 	Certificates      []string
@@ -264,6 +265,7 @@ func (s Scope) Named() []Ref {
 	case ActionIssue, ActionForceRenew, ActionRenew:
 		add("certificate", s.Certificate)
 		add(TemplateVersionType, s.TemplateVersionID)
+		add(KeyComputerType, s.keyComputer)
 		for _, id := range s.agents {
 			add(workerHostType, id)
 		}
@@ -360,6 +362,7 @@ func (s Scope) Named() []Ref {
 			r := PairRef(s.PairKind, s.PairParams)
 			add(r.Type, r.ID)
 		}
+		add(KeyComputerType, s.keyComputer)
 		add(firstDeliveryType, s.FirstDelivery)
 	case ActionRollback, ActionRollbackCompensating:
 		add("deployment", s.Deployment)
@@ -589,10 +592,17 @@ func environment(ctx context.Context, q store.Querier, table, id string) (string
 
 // ProductionObjects returns the objects of the scope that are production.
 func ProductionObjects(ctx context.Context, q store.Querier, sc Scope) ([]string, error) {
-	return productionObjects(ctx, q, sc, func(table, id string) (string, error) { return environment(ctx, q, table, id) })
+	var computers keyComputers
+	if certificates := sc.certificates(); len(certificates) != 0 {
+		var err error
+		if computers, err = readKeyComputers(ctx, q, certificates); err != nil {
+			return nil, err
+		}
+	}
+	return productionObjects(ctx, q, sc, computers, func(table, id string) (string, error) { return environment(ctx, q, table, id) })
 }
 
-func productionObjects(ctx context.Context, q store.Querier, sc Scope, environment func(table, id string) (string, error)) ([]string, error) {
+func productionObjects(ctx context.Context, q store.Querier, sc Scope, computers keyComputers, environment func(table, id string) (string, error)) ([]string, error) {
 	var out []string
 	check := func(table, label, id string) error {
 		if id == "" {
@@ -618,6 +628,13 @@ func productionObjects(ctx context.Context, q store.Querier, sc Scope, environme
 			return nil, err
 		}
 	}
+	for _, id := range sc.certificates() {
+		for _, object := range computers[id] {
+			if !slices.Contains(out, object) {
+				out = append(out, object)
+			}
+		}
+	}
 	if err := check("acmes_profiles", "ACME profile", sc.ACMEProfile); err != nil {
 		return nil, err
 	}
@@ -632,8 +649,10 @@ func productionObjects(ctx context.Context, q store.Querier, sc Scope, environme
 	if err := check("consumers", "consumer", sc.Consumer); err != nil {
 		return nil, err
 	}
-	if err := check("connection_profiles", "connection profile", sc.Connection); err != nil {
-		return nil, err
+	if !slices.Contains(out, "connection profile "+sc.Connection) {
+		if err := check("connection_profiles", "connection profile", sc.Connection); err != nil {
+			return nil, err
+		}
 	}
 	if sc.AdoptionEnvironment != "" {
 		// The stored environment of a host still requesting adoption from no
@@ -647,8 +666,10 @@ func productionObjects(ctx context.Context, q store.Querier, sc Scope, environme
 		if sc.AdoptionEnvironment == store.EnvProduction {
 			out = append(out, "worker host "+sc.WorkerHost)
 		}
-	} else if err := check("worker_hosts", "worker host", sc.WorkerHost); err != nil {
-		return nil, err
+	} else if !slices.Contains(out, "worker host "+sc.WorkerHost) {
+		if err := check("worker_hosts", "worker host", sc.WorkerHost); err != nil {
+			return nil, err
+		}
 	}
 	for _, id := range sc.WorkerHosts {
 		if err := check("worker_hosts", "worker host", id); err != nil {
@@ -1333,6 +1354,7 @@ var objectTables = map[string]string{
 	"worker_host": "worker_hosts", "version": "versions", "acme_profile": "acmes_profiles", "acme_account": "acmes_accounts",
 	"scep_profile":      "scep_profiles",
 	TemplateVersionType: "certificate_template_versions",
+	KeyComputerType:     "connection_profiles",
 }
 
 var allActions = []string{ActionIssue, ActionForceRenew, ActionReissueDeliver, ActionRenew, ActionDeliver, ActionRetry, ActionRollback, ActionRollbackCompensating,

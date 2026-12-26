@@ -227,10 +227,8 @@ func (s *Service) checkSwitchVersion(ctx context.Context, q store.Querier, adapt
 		return conflictf("this certificate has been revoked, is on hold for ACME revocation, or its private key leaked")
 	}
 	if adapter.Manifest().Capabilities.ReceivesPrivateKey {
-		if _, err := store.CertificatePublicCSR(ctx, q, c.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+		if err := checkVersionKey(ctx, q, v, b.ConnectionProfileID); err != nil {
 			return err
-		} else if err == nil || v.KeySecretID == "" {
-			return invalid("the replacement key must be held by VERNIMP")
 		}
 	}
 	certs, err := pki.ParseCertificatesPEM([]byte(v.LeafPEM))

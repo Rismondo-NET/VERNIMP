@@ -30,6 +30,9 @@ type SetupPlace struct {
 	KeepsKey string `json:"keepsKey,omitempty"`
 }
 
+// KeyOnComputer is the value of SetupPlan.KeyOn.
+const KeyOnComputer = "computer"
+
 // SetupPlan is what the person chose. Either CertificateID names a certificate
 // that exists, or the names and profiles describe a new one. With an existing
 // one Names are those the system uses today.
@@ -39,6 +42,9 @@ type SetupPlan struct {
 	Names         []string     `json:"names,omitempty"`
 	CAProfileID   string       `json:"caProfileId,omitempty"`
 	DNSProfileIDs []string     `json:"dnsProfileIds,omitempty"`
+	// KeyOn is KeyOnComputer if the computer makes the private key of the new
+	// certificate and keeps it. Otherwise VERNIMP makes it.
+	KeyOn string `json:"keyOn,omitempty"`
 	// Unattended asks for the standing approval of renewal and delivery where
 	// production needs one.
 	Unattended bool `json:"unattended"`

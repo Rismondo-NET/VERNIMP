@@ -152,6 +152,7 @@ func reviewedState(path, name string) bool {
 		"internal/lifecycle/device_addresses.go":        "deviceOrder deviceEnvironments",
 		"internal/lifecycle/device_requests.go":         "errRequestPending errDestinationUnavailable",
 		"internal/lifecycle/issuer.go":                  "errCollectFirst",
+		"internal/lifecycle/local_keys.go":              "errKeyReplaced errKeyStays",
 		"internal/lifecycle/objects.go":                 "environmentOrder",
 		"internal/lifecycle/system_setup.go":            "errCertificateUnavailable errSetupChanged",
 		"internal/lifecycle/team_actions.go":            "errPlaceUnavailable",

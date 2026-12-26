@@ -608,7 +608,8 @@
   V.actions.register('certificate-bundle', ({ dataset }) => {
     const params = { id: dataset.id, versionId: dataset.version };
     const { key, pfx, legacy, ...open } = formats;
-    const onlyPublic = V.current.data?.platformAdminNeeded;
+    const made = V.current.data?.keyComputer;
+    const onlyPublic = V.current.data?.platformAdminNeeded || !!made;
     modalForm(onlyPublic ? 'Download public certificate' : 'Download delivery bundle', {
       id: 'monitor-bundle-format', submit: onlyPublic ? 'Download' : 'Continue',
       fields: [{ name: 'format', label: 'File format', type: 'select', required: true, value: 'fullchain', options: choices(onlyPublic ? open : formats) }],
@@ -630,7 +631,7 @@
         closeModal();
         saveFile(result);
       },
-    });
+    }, made && html`<p>The private key is on ${made.name || 'the computer that uses it'} and cannot be downloaded.</p>`);
   });
 
   V.monitor = { manualHref, manualPanel, versionTrust };

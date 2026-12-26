@@ -3,9 +3,12 @@ package linuxservices
 import (
 	"bytes"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/binary"
 	"encoding/pem"
 	"errors"
+	"slices"
 )
 
 // What a certificate reference turned out to be.
@@ -37,6 +40,7 @@ type material struct {
 	keyFirst bool
 	limited  bool // not read because of a limit
 	entries  int
+	own      bool // a CA certificate that can be the one of the service, see SelfSigned
 }
 
 // readMaterial finds the first certificate of a file. It passes over private
@@ -62,6 +66,31 @@ func failedState(err error) string {
 	return StateUnreadable
 }
 
+// SelfSigned reports a certificate that signed itself and is not marked for
+// signing certificates or revocation lists. If it names uses of its key, one of
+// them has to be for TLS. "openssl req -x509" makes the first certificate of many services
+// like that and marks it as a CA. It is the one of a service only if it is alone
+// in its file and its private key is at the same place.
+func SelfSigned(cert *x509.Certificate) bool {
+	const signs, serves = x509.KeyUsageCertSign | x509.KeyUsageCRLSign, x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment | x509.KeyUsageKeyAgreement
+	named := slices.ContainsFunc(cert.Extensions, func(e pkix.Extension) bool { return e.Id.Equal(asn1.ObjectIdentifier{2, 5, 29, 15}) })
+	return cert.KeyUsage&signs == 0 && (!named || cert.KeyUsage&serves != 0) && bytes.Equal(cert.RawIssuer, cert.RawSubject) &&
+		cert.CheckSignature(cert.SignatureAlgorithm, cert.RawTBSCertificate, cert.Signature) == nil
+}
+
+// keyed settles a CA certificate once the key of its place is known. A separate
+// key file that the configuration names wins over a key in the same file, also
+// if it is missing. The contents of a key stay unread until a delivery.
+func (m *material) keyed(u Use) {
+	key := m.hasKey
+	if m.layout != LayoutJKS && (u.Key != "" || u.KeyUnknown) {
+		key = u.KeyFile != nil && !u.KeyFile.Dir
+	}
+	if m.own && key {
+		m.state = StateRead
+	}
+}
+
 func leafState(cert *x509.Certificate) string {
 	if cert.IsCA {
 		return StateIssuer
@@ -72,13 +101,16 @@ func leafState(cert *x509.Certificate) string {
 func readPEM(data []byte) material {
 	out := material{state: StateEmpty, layout: LayoutPEM}
 	var block []byte
-	inside := false
+	inside, count := false, 0
 	for line := range bytes.Lines(data) {
 		text := bytes.TrimSpace(line)
 		switch {
 		case bytes.HasPrefix(text, []byte("-----BEGIN ")):
 			certificate := bytes.Contains(text, []byte(" CERTIFICATE-----")) && !bytes.Contains(text, []byte("REQUEST"))
 			inside = out.leaf == nil && certificate
+			if certificate {
+				count++
+			}
 			block = block[:0]
 			if bytes.Contains(text, []byte("PRIVATE KEY-----")) {
 				out.hasKey = true
@@ -114,6 +146,7 @@ func readPEM(data []byte) material {
 	if out.hasKey {
 		out.layout = LayoutCombined
 	}
+	out.own = out.state == StateIssuer && count == 1 && SelfSigned(out.leaf)
 	return out
 }
 
@@ -122,7 +155,7 @@ func readPEM(data []byte) material {
 func readDER(data []byte) material {
 	// The parsed certificate refers to its input, which the caller clears.
 	if cert, err := x509.ParseCertificate(bytes.Clone(data)); err == nil {
-		return material{state: leafState(cert), layout: LayoutPEM, leaf: cert}
+		return material{state: leafState(cert), layout: LayoutPEM, leaf: cert, own: cert.IsCA && SelfSigned(cert)}
 	}
 	return material{state: StatePassword, layout: LayoutPKCS12}
 }
@@ -197,6 +230,7 @@ func readJKS(data []byte) material {
 					return material{state: StateUnsupported, layout: LayoutJKS}
 				}
 				out.leaf, out.state, out.hasKey = cert, leafState(cert), true
+				out.own = cert.IsCA && chain == 1 && SelfSigned(cert)
 			}
 		}
 	}

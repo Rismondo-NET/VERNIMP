@@ -89,6 +89,14 @@ type SetupCheck struct {
 	CAProfileID   string               `json:"caProfileId"`
 	DNSProfileIDs []string             `json:"dnsProfileIds"`
 	Problems      []store.SetupProblem `json:"problems"` // per place
+	// KeyChoice says whether the computer can make the private key itself.
+	KeyChoice SetupKeyChoice `json:"keyChoice"`
+}
+
+// SetupKeyChoice has the reason if it is not possible.
+type SetupKeyChoice struct {
+	Possible bool   `json:"possible"`
+	Reason   string `json:"reason,omitempty"`
 }
 
 // SetupConnection is the system as far as the caller may see it.
@@ -131,6 +139,10 @@ func (a Acting) CheckSystemSetup(ctx context.Context, in SetupInput) (SetupCheck
 		return out, err
 	}
 	out.Connection = SetupConnection{ID: conn.ID, Name: conn.Name, Adapter: conn.Adapter, Host: conn.Host, Port: conn.Port, Environment: conn.Environment, HostID: host.ID, HostMode: host.Mode}
+	if out.KeyChoice.Reason, err = noKeyOn(ctx, s.DB.SQL(), conn.ID); err != nil {
+		return out, err
+	}
+	out.KeyChoice.Possible = out.KeyChoice.Reason == ""
 	bounded, cancel := clock.WithTimeout(ctx, setupCheckTime)
 	defer cancel()
 	if err := s.setupCertificateChoices(bounded, &out, team, conn, in); err != nil {
@@ -406,10 +418,10 @@ func (s *Service) setupExisting(ctx context.Context, owner string, conn store.Co
 		if s.allowEnrollmentPairing(ctx, c.ID) != nil {
 			continue
 		}
-		if _, err := store.CertificatePublicCSR(ctx, db, c.ID); err == nil {
-			continue // its key is not here
-		} else if !errors.Is(err, store.ErrNotFound) {
+		if custody, err := store.CertificateKeyCustody(ctx, db, c.ID); err != nil {
 			return nil, err
+		} else if !custody.DeliversTo(conn.ID) {
+			continue // its key does not get there
 		}
 		// Only one that is in order now. A failed or expired one needs its own
 		// repair first.

@@ -76,7 +76,7 @@
   const agentNote = (agent) => agent?.text && html`<p class="notice">${agent.name} cannot take the request now. ${agent.text} The approved request waits for this agent.</p>`;
   const TYPE_WORDS = {
     agent_release: 'Agent release', device: 'Device', device_key: 'Key of the device', device_ca: 'CA certificate the device is trusted by',
-    certificate: 'Certificate', consumer: 'System', binding: 'Place', job: 'Job', connection_profile: 'Target connection',
+    key_computer: 'Private key made on', certificate: 'Certificate', consumer: 'System', binding: 'Place', job: 'Job', connection_profile: 'Target connection',
     dns_profile: 'DNS provider', ca_profile: 'Certificate authority', deployment: 'Delivery', binding_place: 'Place', worker_host: 'Computer', renewal_job: 'Scheduled renewal', job_attempt: 'Job attempt',
     adoption_environment: 'Environment on adoption',
     windows_role: 'New Windows service role',
@@ -154,6 +154,7 @@
       add('ca_profile', ca.caProfiles);
       add('dns_profile', dns.dnsProfiles);
       add('connection_profile', con.connectionProfiles);
+      add('key_computer', con.connectionProfiles);
       // Best effort as well: a list that cannot be read must not take the names already found with it.
       const enrollment = (name) => (api.isSample() ? Promise.resolve({ profiles: [] }) : api.call(name)).catch(() => ({ profiles: [] }));
       const [acme, scep] = await Promise.all([enrollment('acmeProfiles'), enrollment('scepProfiles'), loadPeople().catch(() => {})]);
@@ -402,6 +403,8 @@
         const unassigned = state.objects.some((o) => o.type === 'adoption_environment') || spec.question?.adoptionEnvironment;
         const lead = need.production
           ? html`<p class="approval-lead"><strong>This changes something in production.</strong> VERNIMP does nothing until an administrator has named exactly this in an approval.</p>`
+          : need.action === 'pair' && state.objects.some((o) => o.type === 'key_computer')
+            ? html`<p class="approval-lead"><strong>Named approval required.</strong> ${target} makes the private key of this certificate and never sends it. Where a certificate goes needs a single-use approval in every environment.</p>`
           : need.action === 'pair'
             ? html`<p class="approval-lead"><strong>Private-key approval required.</strong> Pairing allows ${target} to receive this certificate’s private key, so VERNIMP requires a single-use approval in every environment.</p>`
             : need.action === 'enable_worker_delivery'
@@ -949,7 +952,7 @@
 
   // An approval always names binding IDs. URLs help identify the destinations
   // but can change independently and never replace the IDs in the request.
-  function standingDestinations(rows, kindWords) {
+  function standingDestinations(rows, kindWords, keyComputer) {
     const groups = new Map(), current = new Map(), attempted = new Set();
     rows.forEach((row, i) => {
       if (!groups.has(row.consumerId)) groups.set(row.consumerId, { name: row.consumerName, indices: [] });
@@ -966,7 +969,7 @@
         return `${h.includes(':') ? `[${h}]` : h}:${e.port}`;
       }).join(', ') || kindWords.get(r.kind) || r.kind;
     };
-    const keyNote = (r) => r.receivesPrivateKey ? 'Receives the private key.' : 'Does not receive the private key.';
+    const keyNote = (r) => keyComputer ? 'Its private key is made there and never sent.' : r.receivesPrivateKey ? 'Receives the private key.' : 'Does not receive the private key.';
     function groupChoices(choices) {
       return systems.map(({ indices }, i) => {
         const first = rows[indices[0]];
@@ -1108,7 +1111,7 @@
       const rows = preview.bindings;
       const previous = preview.previous;
       const confirmed = V.confirm.recent(session, 'standing');
-      const destinations = standingDestinations(rows, kindWords);
+      const destinations = standingDestinations(rows, kindWords, c.keyComputer);
       const gap = c.approvalGap === 'deliver' && !replacement;
       // Delivery without a place would approve nothing, so it is offered only with one. Every place is chosen for a first
       // approval and when a delivery is what this is about. Any other edit starts with what was approved.
@@ -1126,6 +1129,7 @@
           <div><dt>Certificate</dt><dd><strong>${preview.certificateName}</strong> ${environment(preview.environment)}<small>${preview.certificateNames.join(', ')}</small></dd></div>
           <div><dt>Certificate authority</dt><dd>${preview.caProfileName}<small>The approval is for orders at this CA only.</small></dd></div>
           ${agentsRow(preview.enrollmentAgents)}
+          ${c.keyComputer && html`<div><dt>Private key</dt><dd>${c.keyComputer.name ? `Each new one is made on ${c.keyComputer.name}` : 'Each new one is made on the computer that uses it'}</dd></div>`}
           ${preview.templateVersion && html`<div><dt>Template</dt><dd>${preview.templateName}, version ${preview.templateVersion}</dd></div>`}
         </dl>
         ${previous && html`<section class="notice">

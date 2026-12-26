@@ -8532,6 +8532,12 @@ paths:
                   - rsa-4096
                   - ecdsa-p384
                   - rsa-2048
+                keyConnectionId:
+                  type: string
+                  description: >-
+                    Connection of the computer that makes every private key of this certificate. The key never leaves it, so the
+                    certificate cannot be downloaded with its key or used on another system. Refused with 409 if the agent there cannot
+                    do it. Omit it to let VERNIMP make the keys. It cannot be changed later.
                 renewBeforeDays:
                   type: integer
                   minimum: 0
@@ -18378,7 +18384,7 @@ components:
           additionalProperties: false
           required: [kind]
           properties:
-            kind: {type: string, enum: [inventory, import_pfx, bind, read_binding, agent_update, dns_challenge, submit_csr, retrieve_request, trust_root, read_root]}
+            kind: {type: string, enum: [inventory, create_request, import_pfx, bind, read_binding, agent_update, dns_challenge, submit_csr, retrieve_request, trust_root, read_root]}
             fingerprint: {type: string, pattern: '^([0-9a-f]{64})?$'}
             current: {$ref: '#/components/schemas/WorkerFingerprint'}
             previous: {type: string, pattern: '^([0-9a-f]{64})?$'}
@@ -21443,6 +21449,7 @@ components:
           type: array
           nullable: true
           items: {type: string}
+        keyOn: {type: string, enum: ['', computer], description: computer if the agent there makes the private key of the new certificate and never sends it. Otherwise VERNIMP makes it. Ignored with certificateId.}
         unattended:
           type: boolean
           description: Ask for the standing approval of renewal and delivery where production needs one. Otherwise only this delivery is approved.
@@ -21554,6 +21561,7 @@ components:
         environment: {type: string}
         ownerTeam: {type: string}
         certificate: {$ref: '#/components/schemas/SystemSetupCertificate'}
+        keyOnComputer: {type: boolean, description: True if the computer makes the private key and never sends it. Omitted otherwise.}
         missingNames:
           type: array
           description: Names in use on the system that the chosen certificate does not cover.
@@ -21691,8 +21699,16 @@ components:
     SystemSetupCheck:
       type: object
       additionalProperties: false
-      required: [connection, names, cas, existing, certificateId, caProfileId, dnsProfileIds, problems]
+      required: [connection, names, cas, existing, certificateId, caProfileId, dnsProfileIds, problems, keyChoice]
       properties:
+        keyChoice:
+          type: object
+          additionalProperties: false
+          required: [possible]
+          description: Whether the computer can make the private key itself, see keyOn.
+          properties:
+            possible: {type: boolean}
+            reason: {type: string, description: Why not. Omitted if it can.}
         connection:
           type: object
           additionalProperties: false
@@ -22872,6 +22888,9 @@ components:
         status: {$ref: '#/components/schemas/Status'}
         next: {$ref: '#/components/schemas/NextStep'}
         trouble: {$ref: '#/components/schemas/Trouble'}
+        keyComputer:
+          description: The connection of the computer that makes every private key of this certificate and keeps it. Both are empty for a person who may not see that system. Omitted if VERNIMP makes the keys.
+          allOf: [{$ref: '#/components/schemas/NameRef'}]
         keyDeliveryRestricted:
           type: boolean
           description: True when the key is held externally or the latest import is restricted to its original use. Omitted otherwise. A hint for choosing a new key-receiving binding, never permission to deliver.
@@ -23404,6 +23423,9 @@ components:
           type: string
           format: date-time
           description: Set while a certificate issued for a key outside VERNIMP is valid. It can be removed from inventory after this time, or after it was revoked.
+        keyComputer:
+          description: The connection of the computer that makes every private key of this certificate and keeps it. Both are empty for a person who may not see that system. Omitted if VERNIMP makes the keys.
+          allOf: [{$ref: '#/components/schemas/NameRef'}]
         keyDeliveryRestricted:
           type: boolean
           description: True when the key is held externally or the latest import is restricted to its original use. Omitted otherwise. A hint for choosing a new key-receiving binding, never permission to deliver.
@@ -24179,7 +24201,7 @@ components:
         type:
           type: string
           description: >-
-            One of certificate, certificate_template_version, consumer, connection_profile, dns_profile, ca_profile, ca_certificate,
+            One of certificate, certificate_template_version, consumer, connection_profile, key_computer (the connection of the computer that makes the private key), dns_profile, ca_profile, ca_certificate,
             binding, job, job_attempt, deployment, binding_place, binding_initialization (the reviewed first setup of a binding), version, worker_host, agent_release, adoption_environment (lab,
             staging or production, only for confirm_worker on an unassigned host), windows_role (one Windows service role that a role change
             adds, only for enable_worker_delivery), device, device_key and device_ca (the new device, its key and each CA certificate it is trusted by, only for device_replace), reissue_scope or

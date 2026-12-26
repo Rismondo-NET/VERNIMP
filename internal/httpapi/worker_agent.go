@@ -76,6 +76,7 @@ func workerAgentPoll(r *http.Request) (workerchan.AgentPoll, error) {
 		}
 		p.TrustRoots = v[0]
 	}
+	p.LocalKeys = r.Header.Get(workerchan.LocalKeysHeader) == "1"
 	payload := r.Header.Values("Vernimp-Worker-Payload")
 	if len(payload) == 1 && payload[0] != "" {
 		p.WindowsPayloadVersion = payload[0]

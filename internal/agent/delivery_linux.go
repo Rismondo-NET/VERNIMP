@@ -16,11 +16,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/agentrelease"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/leafnames"
+	"github.com/Rismondo-NET/VERNIMP/internal/linuxservices"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
@@ -31,6 +33,8 @@ const linuxCachePurpose = "linux-agent-import"
 
 var errLinuxPassword = errors.New("linux_password_unavailable")
 var errLinuxChain = errors.New("linux_chain_not_allowed")
+var errLinuxCA = errors.New("linux_first_certificate_is_ca")
+var errLinuxNoWayBack = errors.New("linux_previous_files_not_restorable")
 
 type linuxLease struct {
 	extendedDiscovery  bool
@@ -56,6 +60,9 @@ type linuxDelivery struct {
 	vault        *vault.Vault
 	fetch        func(context.Context, linuxLease) ([]byte, error)
 	cacheChanged chan struct{}
+	// cacheMu keeps the cleanup apart from an import or a request, from the look
+	// at what is stored to the last change. It is not held during a download.
+	cacheMu *sync.Mutex
 }
 
 func (d linuxDelivery) execute(ctx context.Context, mode string, lease linuxLease) workerchan.Report {
@@ -98,6 +105,9 @@ func (d linuxDelivery) operation(ctx context.Context, mode string, lease linuxLe
 	switch o.Kind {
 	case workerchan.ImportPFX:
 		return nil, linuxFailure(d.importPFX(ctx, lease), "pfx_failed")
+	case workerchan.CreateRequest:
+		result, err := d.createRequest(*o.Request)
+		return result, linuxFailure(err, "operation_failed")
 	case workerchan.TrustRoot:
 		return d.trust.change(ctx, *o.Root)
 	case workerchan.Bind:
@@ -117,7 +127,7 @@ func linuxFailure(err error, fallback string) string {
 	if err == nil {
 		return ""
 	}
-	for _, known := range []error{errLinuxPath, errLinuxUnit, errLinuxConfigTest, errLinuxUnknown, errLinuxActivation, errLinuxDrift, errLinuxPassword, errLinuxOwnership, errLinuxChain, errLinuxContainer} {
+	for _, known := range []error{errLinuxPath, errLinuxUnit, errLinuxConfigTest, errLinuxUnknown, errLinuxActivation, errLinuxDrift, errLinuxCA, errLinuxNoWayBack, errLinuxPassword, errLinuxOwnership, errLinuxChain, errLinuxContainer, errLinuxKeyMissing, errLinuxKeyUnreadable} {
 		if errors.Is(err, known) {
 			return known.Error()
 		}
@@ -228,27 +238,42 @@ func (d linuxDelivery) cachePath(fp string) string {
 }
 
 func (d linuxDelivery) pruneExpiredObjects() (time.Duration, error) {
+	d.cacheMu.Lock()
+	defer d.cacheMu.Unlock()
 	entries, err := os.ReadDir(d.files.state)
 	if err != nil {
 		return time.Minute, err
 	}
 	now := d.clock.Now()
 	delay := time.Hour
+	inUse, unread := map[string]bool{}, false
 	for _, entry := range entries {
 		fp := strings.TrimSuffix(strings.TrimPrefix(entry.Name(), "object-"), ".json")
 		if entry.IsDir() || entry.Name() != "object-"+fp+".json" || !agentrelease.ValidSHA256(fp) {
 			continue
 		}
-		_, bundle, _ := d.imported(fp)
-		if bundle.Leaf == nil || linuxFingerprint(bundle.Leaf) != fp {
+		material, err := d.openImported(fp)
+		clear(material.Key)
+		bundle, invalid := pki.ParseBundle(material.PEM)
+		if err != nil || invalid != nil || linuxFingerprint(bundle.Leaf) != fp {
+			unread = true
 			continue
 		}
 		if until := bundle.Leaf.NotAfter.Sub(now); until > 0 {
 			delay = min(delay, until)
+			inUse[material.Job] = true
 			continue
 		}
 		if err := linuxRemove(d.cachePath(fp)); err != nil {
 			return min(delay, time.Minute), err
+		}
+	}
+	// A pair that cannot be read can be from any order, so every key stays.
+	for _, entry := range entries {
+		if job, ok := linuxLocalKeyJob(entry); ok && !unread && !inUse[job] {
+			if err := d.pruneLocalKey(entry, job); err != nil {
+				return min(delay, time.Minute), err
+			}
 		}
 	}
 	return max(0, delay-d.clock.Now().Sub(now)), nil
@@ -271,31 +296,43 @@ func (d linuxDelivery) reapExpiredObjects(ctx context.Context, log func(string))
 type linuxImported struct {
 	PEM []byte `json:"pem"`
 	Key []byte `json:"key"`
+	// Job is the order that a key was made here for. Its file stays as long as
+	// this pair: a server that was restored can ask for the request again.
+	Job string `json:"job,omitempty"`
+}
+
+// openImported reads a stored pair as it is. The caller clears the key.
+func (d linuxDelivery) openImported(fp string) (linuxImported, error) {
+	var material linuxImported
+	if !agentrelease.ValidSHA256(fp) {
+		return material, workerchan.ErrInvalid
+	}
+	data, err := linuxReadPrivate(d.cachePath(fp), 6<<20)
+	if err != nil {
+		return material, err
+	}
+	var sealed vault.Sealed
+	if json.Unmarshal(data, &sealed) != nil {
+		return material, workerchan.ErrInvalid
+	}
+	value, err := d.vault.Open(fp, linuxCachePurpose, sealed)
+	if err != nil {
+		return material, err
+	}
+	defer value.Zero()
+	if json.Unmarshal(value.Reveal(), &material) != nil {
+		return material, workerchan.ErrInvalid
+	}
+	return material, nil
 }
 
 func (d linuxDelivery) imported(fp string) (crypto.Signer, pki.Bundle, error) {
 	var bundle pki.Bundle
-	if !agentrelease.ValidSHA256(fp) {
-		return nil, bundle, workerchan.ErrInvalid
-	}
-	data, err := linuxReadPrivate(d.cachePath(fp), 6<<20)
-	if err != nil {
-		return nil, bundle, err
-	}
-	var sealed vault.Sealed
-	if json.Unmarshal(data, &sealed) != nil {
-		return nil, bundle, workerchan.ErrInvalid
-	}
-	value, err := d.vault.Open(fp, linuxCachePurpose, sealed)
-	if err != nil {
-		return nil, bundle, err
-	}
-	defer value.Zero()
-	var material linuxImported
-	if json.Unmarshal(value.Reveal(), &material) != nil {
-		return nil, bundle, workerchan.ErrInvalid
-	}
+	material, err := d.openImported(fp)
 	defer clear(material.Key)
+	if err != nil {
+		return nil, bundle, err
+	}
 	bundle, err = pki.ParseBundle(material.PEM)
 	if err != nil {
 		return nil, bundle, err
@@ -322,9 +359,23 @@ func (d linuxDelivery) importPFX(ctx context.Context, lease linuxLease) error {
 		return err
 	}
 	defer clear(data)
-	password := vault.SecretString(lease.Operation.Password)
-	defer password.Zero()
-	key, bundle, err := pki.DecodePFX(data, password)
+	d.cacheMu.Lock()
+	defer d.cacheMu.Unlock()
+	var key crypto.Signer
+	var bundle pki.Bundle
+	var job string
+	if lease.Operation.LocalKey {
+		if bundle, err = pki.ParseBundle(data); err == nil {
+			job, key, err = d.findLocalKey(func(k crypto.Signer) bool { return pki.KeyMatchesCertificate(k, bundle.Leaf) == nil })
+		}
+		if errors.Is(err, errLinuxKeyMissing) || errors.Is(err, errLinuxKeyUnreadable) {
+			return err
+		}
+	} else {
+		password := vault.SecretString(lease.Operation.Password)
+		defer password.Zero()
+		key, bundle, err = pki.DecodePFX(data, password)
+	}
 	if err != nil || !linuxValidLeaf(key, bundle, fp, d.clock.Now()) {
 		return workerchan.ErrInvalid
 	}
@@ -336,7 +387,7 @@ func (d linuxDelivery) importPFX(ctx context.Context, lease linuxLease) error {
 		return err
 	}
 	defer secret.Zero()
-	material, err := json.Marshal(linuxImported{PEM: bundle.PEM(), Key: secret.Reveal()})
+	material, err := json.Marshal(linuxImported{PEM: bundle.PEM(), Key: secret.Reveal(), Job: job})
 	if err != nil {
 		return err
 	}
@@ -384,23 +435,52 @@ func (d linuxDelivery) selector(b workerchan.Binding) (linuxbinding.Selection, l
 	return s, unit, nil
 }
 
-func linuxParseLeaf(role string, data []byte, password vault.Secret) (*x509.Certificate, error) {
-	if role == "pkcs12" {
+// linuxCertificateAt is the certificate that is at a place now, or nil if its
+// first file is missing. Every reader of a place uses it: inspection, delivery,
+// rollback, diagnostics and the sweep of the receipts. The caller says where the
+// contents of a file come from.
+//
+// "openssl req -x509" marks the certificate that a service made for itself as a
+// CA. It counts as the one of the service only if it is alone, is not
+// marked for signing certificates, and its private key is at the place too.
+func linuxCertificateAt(files []linuxbinding.File, snapshot func(string) (linuxSnapshot, error), password vault.Secret) (*x509.Certificate, error) {
+	first := files[0]
+	current, err := snapshot(first.Path)
+	if err != nil || current.Digest == "" {
+		return nil, err
+	}
+	defer clear(current.Data)
+	if first.Role == "pkcs12" {
 		if len(password.Reveal()) == 0 {
 			return nil, errLinuxPassword
 		}
-		_, bundle, err := pki.DecodePFX(data, password)
-		if err == nil && (bundle.Leaf == nil || bundle.Leaf.IsCA) {
-			return nil, errLinuxDrift
+		key, bundle, err := pki.DecodePFX(current.Data, password)
+		if err != nil {
+			return nil, err
 		}
-		return bundle.Leaf, err
+		if bundle.Leaf.IsCA && (len(bundle.Chain) != 0 || !linuxservices.SelfSigned(bundle.Leaf) || pki.KeyMatchesCertificate(key, bundle.Leaf) != nil) {
+			return nil, errLinuxCA
+		}
+		return bundle.Leaf, nil
 	}
-	certs, err := pki.ParseCertificatesPEM(data)
+	certs, err := pki.ParseCertificatesPEM(current.Data)
 	if err != nil {
 		return nil, err
 	}
-	if certs[0].IsCA {
-		return nil, errLinuxDrift
+	if !certs[0].IsCA {
+		return certs[0], nil
+	}
+	private := slices.IndexFunc(files, linuxbinding.File.Private)
+	if len(certs) != 1 || !linuxservices.SelfSigned(certs[0]) || private < 0 {
+		return nil, errLinuxCA
+	}
+	key, err := snapshot(files[private].Path)
+	defer clear(key.Data)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tls.X509KeyPair(pki.EncodeCertificatesPEM(certs[0]), key.Data); err != nil {
+		return nil, errLinuxCA
 	}
 	return certs[0], nil
 }
@@ -425,14 +505,9 @@ func (d linuxDelivery) read(b workerchan.Binding, passwords map[string]string) (
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, errLinuxUnknown
 	}
-	data, err := d.files.snapshot(s.Files[0].Path)
-	if err != nil || data.Digest == "" {
-		return nil, err
-	}
-	defer clear(data.Data)
 	password := vault.SecretString(passwords[s.PasswordRef])
 	defer password.Zero()
-	return linuxParseLeaf(s.Files[0].Role, data.Data, password)
+	return linuxCertificateAt(s.Files, d.files.snapshot, password)
 }
 
 func (d linuxDelivery) bind(ctx context.Context, o workerchan.Operation, passwords map[string]string) error {
@@ -528,6 +603,9 @@ func (d linuxDelivery) bind(ctx context.Context, o workerchan.Operation, passwor
 		defer clear(data)
 		tx.Changes = append(tx.Changes, linuxChange{Path: f.Path, Before: before, After: linuxSnapshot{Digest: linuxDigest(data), Data: data, Mode: f.Mode, UID: f.UID, GID: f.GID}})
 	}
+	if unit.Profile == linuxbinding.OpenClaw && tx.reverse().checkGateway(unit) != nil {
+		return errLinuxNoWayBack
+	}
 	return d.files.apply(ctx, tx, s.Unit, unit)
 }
 
@@ -595,7 +673,7 @@ func (d linuxDelivery) inventory(ctx context.Context, lease linuxLease) (workerc
 	seen := map[string]int{}
 	limit := linuxInventoryLeaves
 	add := func(cert *x509.Certificate, path string) {
-		if cert == nil || cert.IsCA {
+		if cert == nil {
 			return
 		}
 		fp := pki.Fingerprint(cert)
@@ -661,11 +739,9 @@ func (d linuxDelivery) inventory(ctx context.Context, lease linuxLease) (workerc
 			if !linuxbinding.Path(name) {
 				return nil
 			}
-			if file, err := d.files.snapshot(name); err == nil && file.Digest != "" {
-				cert, _ := linuxParseLeaf("certificate", file.Data, vault.Secret{})
-				add(cert, name)
-				clear(file.Data)
-			}
+			// Which key belongs to a file is not known here, so a CA is left out.
+			cert, _ := linuxCertificateAt([]linuxbinding.File{{Role: "certificate", Path: name}}, d.files.snapshot, vault.Secret{})
+			add(cert, name)
 			return nil
 		})
 		if errors.Is(err, stop) {

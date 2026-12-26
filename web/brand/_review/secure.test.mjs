@@ -490,6 +490,30 @@ const facts = (fields) => {
   return words(V.secure.reviewFacts({ setup: inside(setup({ state: 'draft', review: fields })), kinds: new Map([[admin.kind, admin], [portal.kind, portal]]) }));
 };
 
+test('a key that the computer makes is asked for, named in the review and never said to be sent', () => {
+  const { logic, inside } = flow();
+  const state = { places: [], chosen: new Set(), names: [{ name: 'web.example.test', on: true }], caProfileId: 'ca', keyOn: 'computer' };
+  assert.equal(logic.planOf(state, { dnsProfileIds: [] }).keyOn, 'computer');
+  assert.equal('keyOn' in logic.planOf({ ...state, keyOn: '' }, { dnsProfileIds: [] }), false, 'VERNIMP makes it unless a person says otherwise');
+  assert.equal('keyOn' in logic.planOf({ ...state, certificateId: 'crt' }, { existing: [] }), false, 'a certificate that exists has its answer');
+  assert.equal(logic.draftOf(null, inside({ places: [], names: [], keyOn: 'computer' }), { adapter, connection }).keyOn, 'computer');
+  assert.match(facts({ keyOnComputer: true }), /Private key Made on Branch firewall and never sent VERNIMP cannot download or back up this key/);
+  assert.doesNotMatch(facts(), /Private key/);
+  const say = (fields) => words({ text: page(setup({ state: 'draft', steps: [], review: { approvals: announced('pair', 'standing'), ...fields } }), null) });
+  assert.match(say(), /Put fw\.example\.test and its private key on Branch firewall/);
+  const local = say({ keyOnComputer: true });
+  assert.match(local, /Put fw\.example\.test on Branch firewall ?, [^.]*\. Its private key is made there and never sent/);
+  assert.match(local, /Renew fw\.example\.test ?, make each new key on Branch firewall and install each new version there without asking again/);
+  assert.doesNotMatch(local, /and its private key on/);
+});
+
+test('a key stays on its computer: only that system can take the certificate', () => {
+  const { V } = flow();
+  const here = { keyDeliveryRestricted: true, keyComputer: { id: 'web01', name: 'web01' } };
+  const reach = (c, id = 'web01') => V.model.keyReaches(c, id);
+  assert.deepEqual([reach(here), reach(here, 'web02'), reach({ ...here, keyComputer: { id: '', name: '' } }, ''), reach({ keyDeliveryRestricted: true }), reach({}), reach({ source: 'csr' })], [true, false, false, false, true, false]);
+});
+
 test('the review says what is ordered, where it goes, how it is checked and what is production', () => {
   const lab = facts();
   assert.match(lab, /fw\.example\.test New, issued by Lab CA Lab/);

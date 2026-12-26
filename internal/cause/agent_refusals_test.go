@@ -34,6 +34,10 @@ func TestAgentFailureSentencesExplainWhatToCheck(t *testing.T) {
 		{AgentBindingReadbackMismatch, "certificate served on the wire", nil},
 		{AgentBindingClearRequiresOperator, "could not restore the previous certificate", map[string]any{"restore": true}},
 		{AgentBindingReadbackMismatch, "holds further IIS writes", map[string]any{"held": true}},
+		{AgentOperationFailed, "the first certificate in the file at this place is a CA, so the agent does not replace it (linux_first_certificate_is_ca). Put the certificate of the service first",
+			map[string]any{"hostReason": "linux_first_certificate_is_ca"}},
+		{AgentOperationFailed, "is not marked for signing certificates", map[string]any{"hostReason": "linux_first_certificate_is_ca"}},
+		{AgentOperationFailed, "Check the reason and the computer before retrying.", map[string]any{"hostReason": "linux_activation_unknown"}},
 		{WorkerImportRefused, "System.Security.Cryptography.CryptographicException", map[string]any{
 			"hostReason": "pfx_failed", "hostDetail": "System.Security.Cryptography.CryptographicException",
 		}},

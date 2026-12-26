@@ -198,7 +198,7 @@ func changeSource(ctx context.Context, q store.Querier, id string) (store.Certif
 	if err != nil {
 		return c, err
 	}
-	external, err := store.HasCertificatePublicCSR(ctx, q, id)
+	custody, err := store.CertificateKeyCustody(ctx, q, id)
 	if err != nil {
 		return c, err
 	}
@@ -209,7 +209,9 @@ func changeSource(ctx context.Context, q store.Querier, id string) (store.Certif
 		return c, conflictf("restore this certificate before you change it")
 	case src.Source != "":
 		return c, conflictf("the device or client that holds the key requests its names. Change them there")
-	case external:
+	case custody.ConnectionID != "":
+		return c, conflictf("the private key of this certificate is made on the computer that uses it. Add a new certificate with the names it needs")
+	case custody.Elsewhere:
 		return c, conflictf("this certificate was signed from a CSR. Submit a new CSR with the names it needs")
 	case c.ACMEPreauthorizedOnly:
 		return c, conflictf("this certificate relies on authorizations that its CA already has. Create a new certificate for other names")
