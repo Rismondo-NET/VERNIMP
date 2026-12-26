@@ -290,7 +290,9 @@
    * A binding that has no live TLS check: the Windows store, or a place the server marks as read back
    * only. It is never called verified (only a live probe sets that); once delivered it is installed.
    */
-  const noLiveCheck = (b, manifestKind) => !!b && (isStore(manifestKind || { kind: b.kind }) || !!manifestKind?.read_back_only || b.verification === 'none');
+  const noLiveCheck = (b, manifestKind) => !!b && (isStore(manifestKind || { kind: b.kind }) || readBackOnly(manifestKind, b.params) || b.verification === 'none');
+  /** Whether a place of this kind is out of reach of the live check: always, or because it answers on a loopback address, which only the computer itself reaches. */
+  const readBackOnly = (kind, params) => !!kind?.read_back_only || !!kind?.address_param && /^\[?(127\.|::1\]?$)/.test(params?.[kind.address_param] || '');
   const storeInstalled = (b) => {
     const d = bindingDelivery(b);
     return !!d && d.state === 'succeeded' && d.mode === 'deploy' && !superseded(d);
@@ -918,7 +920,7 @@
   // The renewal rule of enrollment profiles (internal/scep checkSuccessors).
   const deviceRevocation = (c) => c.scepProfileId && V.ui.html`<p>A device enrolled this certificate and cannot renew with it any more. Certificates that it already renewed from this one stay valid, but cannot renew again unless you choose “Superseded” or Intune confirms the device. After a theft, revoke those too and also revoke open enrollment secrets of the device.</p>`;
 
-  V.model = { objectWord, DEVICE_REPLACED, ENTRIES, entryOf, listHash, closing, finishedDelivery, deviceRevocation, versionTargets, versionProgress, noLiveCheck, storeInstalled, deliveryHold, bindingKinds, PLACE_LABELS, CATALOGUE_KINDS, STORE_KIND, isStore, isUnchecked, ownConsumer, ownConsumerName, consumerConflict, consumerConflictText, sharedOwnConsumers, placeLabel, windowsInspection, placePresence, bindingPlaces, whyText, STAGES, ACTIVE, PARKED, placeOf, bindingDelivery, dependencyEvidence, bindingVerified, bindingLabel, revokedVersions, afterReadBack, superseded, retryRestriction, nameBlockedBinding, issueRecovery, issueGuidance, canRetryJob, isActive, isParked, drifted, hasNoEndpoint, restoredUnverified, stages, deliveryLabel, openParts, redeliveryText, startsSoon, nextStep, heldStep, heldText, waitsForTime, latestDeliveries, CREDENTIAL_PARAM, canonicalHash, addressOf, connectionFor, setupDelivery, setupSteps };
+  V.model = { objectWord, readBackOnly, DEVICE_REPLACED, ENTRIES, entryOf, listHash, closing, finishedDelivery, deviceRevocation, versionTargets, versionProgress, noLiveCheck, storeInstalled, deliveryHold, bindingKinds, PLACE_LABELS, CATALOGUE_KINDS, STORE_KIND, isStore, isUnchecked, ownConsumer, ownConsumerName, consumerConflict, consumerConflictText, sharedOwnConsumers, placeLabel, windowsInspection, placePresence, bindingPlaces, whyText, STAGES, ACTIVE, PARKED, placeOf, bindingDelivery, dependencyEvidence, bindingVerified, bindingLabel, revokedVersions, afterReadBack, superseded, retryRestriction, nameBlockedBinding, issueRecovery, issueGuidance, canRetryJob, isActive, isParked, drifted, hasNoEndpoint, restoredUnverified, stages, deliveryLabel, openParts, redeliveryText, startsSoon, nextStep, heldStep, heldText, waitsForTime, latestDeliveries, CREDENTIAL_PARAM, canonicalHash, addressOf, connectionFor, setupDelivery, setupSteps };
   V.model.versionRollback = versionRollback;
   /** A delivery of the first version, or of one that replaced another. Imports select nothing. */
   const versionWords = V.model.versionWords = (d) => d.mode === 'import' ? '' : d.versionNumber > 1 ? 'Renewed version' : 'First version';

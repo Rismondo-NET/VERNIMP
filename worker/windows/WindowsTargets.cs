@@ -1,5 +1,6 @@
 using System;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using Microsoft.Win32.SafeHandles;
 using System.Net;
@@ -8,6 +9,8 @@ using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -237,6 +240,61 @@ namespace Vernimp.Windows {
                     return tls.RemoteCertificate.GetRawCertData();
                 }
             }
+        }
+
+        // The certificate that a mail port of this computer presents, or null if SMTP
+        // answers in full and does not name STARTTLS. No message is sent and nothing is
+        // trusted. Anything else is an exception: it does not show what the port has.
+        public static byte[] ReadMailLeaf(IPAddress address, int port, bool smtp) {
+            byte[] raw = null;
+            // The call comes from the address that it goes to, so one that this computer
+            // no longer has fails here, and no other computer is asked.
+            using (var client = new TcpClient(new IPEndPoint(address, 0))) {
+                WaitFor(client.ConnectAsync(address, port), 2500);
+                var stream = client.GetStream();
+                if (smtp) {
+                    var watch = Stopwatch.StartNew();
+                    Reply(stream, watch, "220");
+                    string offer = Ask(stream, watch, "EHLO localhost", "250");
+                    if (!Regex.IsMatch(offer, "^250[ -]STARTTLS[ \\t]*\r?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Multiline)) return null;
+                    Ask(stream, watch, "STARTTLS", "220");
+                }
+                using (var tls = new SslStream(stream, false, (sender, cert, chain, errors) => { if (cert != null) raw = cert.GetRawCertData(); return cert != null; })) {
+                    try { WaitFor(tls.AuthenticateAsClientAsync("localhost", new X509CertificateCollection(), SslProtocols.None, false), 4000); }
+                    catch (IOException) { } // Exchange closes the connection when it has no certificate
+                    catch (AuthenticationException) { }
+                    if (raw == null) throw new IOException();
+                    return raw;
+                }
+            }
+        }
+
+        private static string Ask(Stream stream, Stopwatch watch, string command, string code) {
+            byte[] line = Encoding.ASCII.GetBytes(command + "\r\n");
+            stream.Write(line, 0, line.Length);
+            return Reply(stream, watch, code);
+        }
+
+        // One reply of SMTP, byte by byte, so that nothing of the handshake is taken with it.
+        // Every line has this code and a hyphen after it, the last one a space. All replies
+        // of a port together have five seconds.
+        private static string Reply(Stream stream, Stopwatch watch, string code) {
+            var text = new StringBuilder();
+            var one = new byte[1];
+            for (int start = 0; text.Length < 8192; ) {
+                int left = (int)(5000 - watch.ElapsedMilliseconds);
+                if (left <= 0) throw new TimeoutException();
+                var read = stream.ReadAsync(one, 0, 1);
+                WaitFor(read, left);
+                if (read.Result == 0) break;
+                text.Append((char)one[0]);
+                if (one[0] != '\n') continue;
+                string line = text.ToString(start, text.Length - start);
+                if (line.StartsWith(code + " ", StringComparison.Ordinal)) return text.ToString();
+                if (!line.StartsWith(code + "-", StringComparison.Ordinal)) break;
+                start = text.Length;
+            }
+            throw new IOException();
         }
 
         private static void WaitFor(Task operation, int timeoutMs) {

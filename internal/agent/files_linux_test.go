@@ -3188,6 +3188,21 @@ func TestLinuxSilentInstallEnrollsWithCodeFile(t *testing.T) {
 	testLinuxSilentEnrollment(t, false)
 }
 
+// Five starts in ten seconds, as from a few "allow" commands in a row, must not
+// leave the agent stopped.
+func TestLinuxAgentStartsResetTheCountOfSystemd(t *testing.T) {
+	for _, verb := range []string{"start", "restart"} {
+		if got := linuxResetStarts([]string{verb, linuxWatchdogPath, linuxServiceName}); !slices.Equal(got, []string{"reset-failed", "--", linuxWatchdogPath, linuxServiceName}) {
+			t.Fatalf("before %s: %v", verb, got)
+		}
+	}
+	for _, other := range [][]string{{"daemon-reload"}, {"stop", linuxServiceName}, {"enable", linuxServiceName}} {
+		if got := linuxResetStarts(other); got != nil {
+			t.Fatalf("before %v: %v", other, got)
+		}
+	}
+}
+
 func TestLinuxSilentAdoptionWithWorkerListener(t *testing.T) {
 	t.Parallel()
 	testLinuxSilentEnrollment(t, true)

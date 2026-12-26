@@ -219,7 +219,7 @@ func (c *Channel) FarmServers(ctx context.Context, h Host, nodes []string) (Farm
 	return farmServers(ctx, c.DB.SQL(), h, nodes)
 }
 
-// policyName reports whether the name of a network policy can be sent, kept and
+// policyName reports whether the name of a network policy or connector can be sent, kept and
 // shown exactly: 1 to 256 UTF-16 units that a person can see, with no space at
 // the ends. The agent has the same rule (Test-WorkerPolicyName in Wire.ps1).
 func policyName(name string) bool {

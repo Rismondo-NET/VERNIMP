@@ -530,7 +530,7 @@ func (s *Server) deploymentView(ctx context.Context, sn *snapshot, d store.Deplo
 	}
 	for _, p := range places {
 		v.PreviousBinding[p.Key] = strings.Join(p.Previous, ", ")
-		kind, _ := manifest.BindingKind(p.Kind)
+		kind, _ := manifest.KindAt(p.Kind, p.Params)
 		// An old delivery may have reached "verified" on unrelated listeners.
 		if kind.ReadBackOnly && v.Stage == "verified" {
 			v.Stage, v.VerifiedAt = "bound", nil
@@ -569,7 +569,7 @@ func (s *Server) deploymentView(ctx context.Context, sn *snapshot, d store.Deplo
 			if b.FirstDelivery != "" || own != nil && own.BindingID != b.ID {
 				continue
 			}
-			if k, _ := manifest.BindingKind(b.Kind); !k.ReadBackOnly {
+			if k, _ := manifest.KindAt(b.Kind, b.Params); !k.ReadBackOnly {
 				v.Endpoints = append(v.Endpoints, endpoints(b.ID, b.Endpoints, nil, "deploy", nil)...)
 			}
 		}

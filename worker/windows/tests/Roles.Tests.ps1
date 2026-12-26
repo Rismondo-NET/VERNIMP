@@ -75,6 +75,19 @@ Describe 'A non-SNI IIS write needs an HTTP.sys entry that IIS owns' {
             $table = if ($Target.Sni) { $script:sni } else { $script:entries }
             $table[$Target.Name + ':' + $Target.Port] = @{ Found = $true; Hash = $Hash; AppId = $script:iisApp; Store = 'My'; Policy = $Target.Before['Policy'] }
         }
+        function Set-FakePair([string] $Ip, [string] $Other) {
+            # One site on two addresses of port 443, each with its own HTTP.sys entry.
+            $names = @(foreach ($a in $Ip, $Other.Trim('[', ']')) { if ($a -eq '*') { '0.0.0.0' } else { $a } })
+            $script:targetEntry = $names[0] + ':443'; $script:otherEntry = $names[1] + ':443'
+            $binding.params.ip = $Ip
+            $target.BindingInformation = $(if ($Ip.Contains(':')) { "[$Ip]" } else { $Ip }) + ':443:'
+            $target.CertificateHash = $mine
+            $script:neighbor = New-FakeIisBinding ($Other + ':443:') 0 $theirs
+            $script:iis = New-FakeIis @(@{Name='A';Bindings=@($target, $script:neighbor)})
+            $script:entries.Clear()
+            $script:entries[$otherEntry] = @{ Found = $true; Hash = $theirs; AppId = $script:iisApp; Store = 'My' }
+            $script:entries[$targetEntry] = @{ Found = $true; Hash = $mine; AppId = $script:iisApp; Store = 'My' }
+        }
         Mock Get-WorkerGatewayState { $script:gateway }
         Mock Get-WorkerGatewayPorts { $script:ports }
         Mock Read-WorkerHttpSysEntry {
@@ -130,6 +143,55 @@ Describe 'A non-SNI IIS write needs an HTTP.sys entry that IIS owns' {
         @($script:asked) | Should -Be @('10.0.0.5:443', '10.0.0.5:443')
         $script:entries['10.0.0.5:443'].AppId = $script:otherApp
         { Set-WorkerBindingHash $binding $wanted {} @() '' } | Should -Throw -ExpectedMessage 'binding_http_sys_foreign_owner'
+    }
+    It 'changes <ip>:443 of a site and leaves <other> with its own entry as it is' -TestCases @(
+        @{ ip = '*'; other = '127.0.0.1' }, @{ ip = '127.0.0.1'; other = '*' }, @{ ip = '0.0.0.0'; other = '127.0.0.1' }, @{ ip = '*'; other = '[::1]' }
+        @{ ip = '::1'; other = '*' }, @{ ip = '::'; other = '127.0.0.1' }, @{ ip = '127.0.0.1'; other = '[::]' }
+    ) {
+        # As on every Exchange server, where both bindings belong to one site.
+        Set-FakePair $ip $other
+        Set-WorkerBindingHash $binding $wanted {} @() ''
+        $script:iis.Commits | Should -Be 1
+        $target.CertificateHash[0] | Should -Be 41
+        $neighbor.CertificateHash[0] | Should -Be 21
+        $script:entries[$otherEntry].Hash[0] | Should -Be 21
+        # Then the other one, which finds the first already changed.
+        $binding.params.ip = $other.Trim('[', ']')
+        Set-WorkerBindingHash $binding $wanted {} @() ''
+        $neighbor.CertificateHash[0] | Should -Be 41
+        $script:iis.Commits | Should -Be 2
+    }
+    It 'refuses <ip>:443 beside <other> with <case>' -TestCases @(
+        @{ ip = '*'; other = '127.0.0.1'; case = 'no entry of its own'; lose = 'other'; reason = 'binding_shared_iis_endpoint' }
+        @{ ip = '*'; other = '127.0.0.1'; case = 'an entry without a certificate'; lose = 'hash'; reason = 'binding_shared_iis_endpoint' }
+        @{ ip = '::'; other = '127.0.0.1'; case = 'no entry of its own for the other'; lose = 'other'; reason = 'binding_shared_iis_endpoint' }
+        @{ ip = '127.0.0.1'; other = '*'; case = 'no entry of its own for the target'; lose = 'target'; reason = 'binding_http_sys_absent_specific_ip' }
+        @{ ip = '*'; other = '[::]'; case = 'both for all addresses'; reason = 'binding_shared_iis_endpoint' }
+        @{ ip = '::'; other = '*'; case = 'both for all addresses, the other way'; reason = 'binding_shared_iis_endpoint' }
+        @{ ip = '*'; other = '10.0.0.5'; case = 'an address that others reach'; reason = 'binding_shared_iis_endpoint' }
+        @{ ip = '2001:db8::1'; other = '*'; case = 'an address that others reach, the other way'; reason = 'binding_shared_iis_endpoint' }
+        @{ ip = '*'; other = '0.0.0.0'; case = 'the same entry'; reason = 'binding_shared_iis_endpoint' }
+        @{ ip = '*'; other = '127.0.0.1'; case = 'the other in the central store'; flags = 2; reason = 'binding_shared_iis_endpoint' }
+        @{ ip = '127.0.0.1'; other = '*'; case = 'the other in the central store, the other way'; flags = 2; reason = 'binding_shared_iis_endpoint' }
+    ) {
+        Set-FakePair $ip $other
+        if ($lose -ceq 'other') { $script:entries.Remove($otherEntry) }
+        if ($lose -ceq 'hash') { $script:entries[$otherEntry].Hash = [byte[]]@() }
+        if ($lose -ceq 'target') { $script:entries.Remove($targetEntry) }
+        $neighbor.SslFlags = [int]$flags
+        { Set-WorkerBindingHash $binding $wanted {} @() '' } | Should -Throw -ExpectedMessage $reason
+        $script:iis.Commits | Should -Be 0
+    }
+    It 'reports the write as failed if the other address changed with it, in IIS or only in HTTP.sys' {
+        foreach ($place in 'iis', 'http_sys') {
+            Set-FakePair '*' '127.0.0.1'
+            Mock Set-WorkerIisHttpSysEntry {
+                Set-FakeRegistration $script:iis $Target $Hash
+                $script:entries['0.0.0.0:443'].Hash = $Hash
+                if ($place -ceq 'iis') { $neighbor.CertificateHash = $Hash } else { $script:entries[$otherEntry].Hash = $Hash }
+            }
+            { Set-WorkerBindingHash $binding $wanted {} @() '' } | Should -Throw -ExpectedMessage 'binding_iis_other_changed'
+        }
     }
     It 'refuses a wildcard write on the gateway port of a gateway host and points to the rdgw role' {
         $script:entries['0.0.0.0:443'] = @{ Found = $true; Hash = $mine; AppId = $script:iisApp }

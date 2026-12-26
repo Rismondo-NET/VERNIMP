@@ -73,7 +73,7 @@ func TestReportsWithoutCertificateDetailsKeepTheirShape(t *testing.T) {
 	if (Lease{}).Features() != WorkerFeatures || strings.Contains(WorkerFeatures, CertificateDetailsFeature) {
 		t.Fatal("a poll without an inspection inventory must keep the 0.1.26 feature list")
 	}
-	if f := (Lease{CertificateDetails: true}).Features(); f != WorkerFeatures+", certificate-labels, service-catalogue, service-policy-names, certificate-details" {
+	if f := (Lease{CertificateDetails: true}).Features(); f != WorkerFeatures+", certificate-labels, service-catalogue, service-policy-names, service-exchange, certificate-details" {
 		t.Fatalf("inspection lease features %q", f)
 	}
 	if !certificateDetails(record{}, Operation{Kind: Inventory}) {

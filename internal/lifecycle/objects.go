@@ -1423,7 +1423,7 @@ func (s *Service) doCreateBinding(ctx context.Context, actor string, in BindingI
 			return b, err
 		}
 	}
-	kind, ok := adapter.Manifest().BindingKind(in.Kind)
+	kind, ok := adapter.Manifest().KindAt(in.Kind, in.Params)
 	if !ok {
 		return b, invalid("unknown binding kind %q", in.Kind)
 	}

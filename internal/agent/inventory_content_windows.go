@@ -12,6 +12,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// inventoryMail is the row of the connectors, IMAP and POP of Exchange. The
+// website and the snapshot of Exchange have a result of their own.
+const inventoryMail = "exchange_mail"
+
 func inventoryService(k string) string {
 	switch k {
 	case "personal_store":
@@ -24,6 +28,8 @@ func inventoryService(k string) string {
 		return "HTTP.sys"
 	case "exchange":
 		return "Exchange"
+	case inventoryMail:
+		return "Exchange mail services"
 	case "adfs":
 		return "AD FS"
 	case "rdgw":
@@ -370,8 +376,8 @@ func (p *inventoryControls) checkedServices() []checkedService {
 	for _, key := range r.coverageKeys() {
 		at(key, r.Discovery.Coverage[key])
 	}
-	add := func(s *checkedService, place, fingerprint, note string, ends time.Time) {
-		found := inventoryNote(note)
+	add := func(s *checkedService, place string, u localUse) {
+		fingerprint, ends, found := u.Fingerprint, u.Expires, inventoryNote(s.key, u)
 		if i := r.certificateIndex(fingerprint); i >= 0 {
 			// A label, because a name can read like one of the notes, and the
 			// digest, because several certificates can have the same name.
@@ -380,7 +386,7 @@ func (p *inventoryControls) checkedServices() []checkedService {
 				found += "\nValid until " + p.until(at)
 			}
 		} else {
-			if fingerprint != "" || note == "" || note == "missing" {
+			if fingerprint != "" || u.Note == "" || u.Note == "missing" {
 				s.unmatched++
 			}
 			if fingerprint != "" {
@@ -393,12 +399,18 @@ func (p *inventoryControls) checkedServices() []checkedService {
 		s.places = append(s.places, place+"\n"+found)
 	}
 	for _, u := range r.Discovery.Uses {
-		add(at(u.Provider, ""), inventoryPlace(u), u.Fingerprint, "", time.Time{})
+		add(at(u.Provider, ""), inventoryPlace(u), localUse{Fingerprint: u.Fingerprint})
 	}
 	for _, v := range r.Discovery.Services {
-		s := at(v.Service, v.State)
+		key := v.Service
+		if v.State == "absent" {
+			continue
+		} else if key == "exchange" {
+			key = inventoryMail
+		}
+		s := at(key, v.State)
 		for _, u := range v.Uses {
-			add(s, inventoryLine(u.Place), u.Fingerprint, u.Note, u.Expires)
+			add(s, inventoryLine(u.Place), u)
 		}
 	}
 	for i := range all {
@@ -461,8 +473,20 @@ func inventoryCoverage(state string) string {
 }
 
 // inventoryNote says why a place has no certificate, as the console does.
-func inventoryNote(note string) string {
-	switch note {
+func inventoryNote(service string, u localUse) string {
+	if service == inventoryMail {
+		switch {
+		case u.Names != "":
+			issuer, subject, _ := strings.Cut(strings.TrimPrefix(inventoryLine(u.Names), "<I>"), "<S>")
+			return "Names " + cmp.Or(subject, "a certificate without a subject") + " of issuer " + issuer + ". The agent saw no certificate."
+		case u.Note == "automatic":
+			return "The connector names no certificate, and the agent can’t ask its port."
+		case u.Note == "no_tls":
+			return "STARTTLS was not advertised to this agent."
+		}
+		return "The agent could not read a certificate."
+	}
+	switch u.Note {
 	case "automatic":
 		return "No certificate selected. The service chooses or creates one itself."
 	case "missing":

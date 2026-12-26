@@ -352,7 +352,7 @@ func (s *Service) ReconcileBindingAlerts(ctx context.Context) error {
 				} else if err == nil && b.ConsumerID == a.ObjectID {
 					var adapter string
 					err = tx.QueryRowContext(ctx, "SELECT adapter FROM consumers WHERE id=?", a.ObjectID).Scan(&adapter)
-					if err == nil && s.Adapters.ReadBackOnly(adapter, b.Kind) {
+					if err == nil && s.Adapters.ReadBackOnly(adapter, b.Kind, b.Params) {
 						err = s.Audit.CloseAlertWithReason(ctx, tx, "consumer", a.ObjectID, a.Condition, "binding supports read-back only")
 					}
 				}

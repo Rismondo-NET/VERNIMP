@@ -9863,7 +9863,7 @@ paths:
       description: >-
         Every address of every endpoint has to be inside the device allowlist of the connection profile's environment, as when
         endpoints are changed later; otherwise the pairing is refused with the cause endpoint_not_allowed and nothing is spent.
-        A read_back_only kind, including FortiGate SAML SP signing and a network policy (nps), accepts only omitted or empty endpoints.
+        A read_back_only kind, including FortiGate SAML SP signing and a network policy (nps), accepts only omitted or empty endpoints, and so does an iis place on a loopback address.
         A nonempty list returns 400 with binding_read_back_only before spending pairing approval.
         An own_consumer kind (sql_server, reporting_services, wmsvc, adfs, wap, nps) is refused with 409 and binding_needs_own_consumer on a consumer that has a binding,
         and so is any other binding on the consumer of such a kind. Nothing is spent.
@@ -18266,8 +18266,8 @@ components:
                         additionalProperties: false
                         required: [service, state, uses]
                         properties:
-                          service: {type: string, enum: [iis_ftp, iis_ccs, wmsvc, wsus, mecm, rd_web, adcs_web, storefront, reporting_services, wap, direct_access, http_sys_app, nps, sql_server, hyperv_replica, smb_quic, ikev2, admin_center, entra_connector, entra_connect, prtg, horizon, veeam, citrix_broker, web_hosting_store, service_stores]}
-                          state: {type: string, enum: [read, partial, truncated, present, unavailable], description: present means installed without a supported way to read its certificate.}
+                          service: {type: string, enum: [iis_ftp, iis_ccs, wmsvc, wsus, mecm, rd_web, adcs_web, storefront, reporting_services, wap, direct_access, http_sys_app, nps, sql_server, hyperv_replica, smb_quic, ikev2, admin_center, entra_connector, entra_connect, prtg, horizon, veeam, citrix_broker, web_hosting_store, service_stores, exchange]}
+                          state: {type: string, enum: [read, partial, truncated, present, unavailable, absent], description: 'present means installed without a supported way to read its certificate. absent is only for exchange: the agent looked and it is not there.'}
                           uses:
                             type: array
                             maxItems: 24
@@ -18280,7 +18280,8 @@ components:
                                 fingerprint: {$ref: '#/components/schemas/WorkerFingerprint'}
                                 not_after: {type: string, format: date-time}
                                 note: {type: string, enum: [automatic, missing, no_tls, central_store], description: Why the place has no certificate.}
-                                policy: {type: string, minLength: 1, maxLength: 256, description: 'Only for nps, from Windows payload 1.1.46: the exact name of the policy. The place has it only as a label, in which different names can look the same. Without it the policy cannot be chosen.'}
+                                names: {type: string, maxLength: 512, description: 'Only for exchange, without fingerprint: issuer and subject that a connector names, as <I>issuer<S>subject. Nobody saw a certificate there.'}
+                                policy: {type: string, minLength: 1, maxLength: 256, description: 'Only for nps and exchange, from Windows payload 1.1.46: the exact name of the policy or connector. The place has it only as a label, in which different names can look the same. Without it the policy cannot be chosen.'}
                                 manual: {type: string, enum: [form, name], description: 'Only for nps: why the agent cannot change the certificate. form means not exactly one certificate for Protected EAP, name means a policy name that cannot be used.'}
         held:
           type: array
@@ -21211,6 +21212,9 @@ components:
               read_back_only:
                 type: boolean
                 description: TLS probe endpoints are refused. Delivery ends at bound. This includes FortiGate SAML SP signing selections.
+              address_param:
+                type: string
+                description: The parameter with the address a place listens on. A place on a loopback address answers only the computer itself, so read_back_only holds for it.
               listed:
                 type: string
                 description: What one place of this kind is called, if the inventory of the connection lists them to choose from.

@@ -56,6 +56,16 @@ func TestAPollIsHeldForTheNextStepOfARunningJob(t *testing.T) {
 		t.Fatalf("held for a step in a minute: %q after %d waits", l.ID, held.slept)
 	}
 
+	// An inspection locks the computer itself, not its connection.
+	f.exec(`UPDATE jobs SET lock_key='worker_host:'||?,next_run_ms=0 WHERE id='job_test'`, f.p.id)
+	if l := poll(); l.ID != "" || held.slept == 0 {
+		t.Fatalf("not held for an inspection: %q", l.ID)
+	}
+	f.exec(`UPDATE jobs SET lock_key='worker_host:wrk_other' WHERE id='job_test'`)
+	if l := poll(); l.ID != "" || held.slept != 0 {
+		t.Fatalf("held for the inspection of another computer: %q after %d waits", l.ID, held.slept)
+	}
+
 	// The job has the next step two seconds later.
 	due(2 * time.Second)
 	held.while = func(slept int) {

@@ -1843,7 +1843,7 @@ func (s *Server) describeConsumer(c *call, sn *snapshot, consumer store.Consumer
 			}
 			bv.NotOnNewDevice = slices.Contains(missing, b.ID)
 		}
-		kind, known := adapter.Manifest().BindingKind(b.Kind)
+		kind, known := adapter.Manifest().KindAt(b.Kind, b.Params)
 		if known {
 			bv.Label = kind.Description
 		}

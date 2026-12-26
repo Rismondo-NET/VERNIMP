@@ -64,7 +64,7 @@ type localService struct {
 type localUse struct {
 	Place, Fingerprint, Note string
 	Expires                  time.Time `json:"not_after"`
-	Policy, Manual           string
+	Policy, Manual, Names    string
 }
 
 func decodeInventory(raw []byte) (localInventory, error) {
@@ -158,6 +158,8 @@ func (r localInventory) report() string {
 				fmt.Fprintf(&out, "certificate [%d]", id)
 			} else if use.Fingerprint != "" {
 				fmt.Fprintf(&out, "SHA-256 %q", use.Fingerprint)
+			} else if use.Names != "" {
+				fmt.Fprintf(&out, "names %q", use.Names)
 			} else {
 				fmt.Fprintf(&out, "no leaf identified %q", use.Note)
 			}

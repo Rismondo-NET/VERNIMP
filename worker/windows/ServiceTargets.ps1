@@ -833,6 +833,107 @@ function Complete-WorkerNpsChange($Journal, $Intent, $Clock, [bool] $Wrote) {
     return [string]$reason
 }
 
+# Exchange Server 2019 and Subscription Edition, only to read: which certificate each mail port of this server presents.
+# Which one Exchange takes cannot be told from its settings: a connector names only an issuer and a subject, or nothing.
+# So the agent asks the port, and shows a certificate only if a port presented it.
+#
+# The commands come from the snap-in of Exchange on this server. Microsoft does not support that way in, but the
+# remote shell refuses SYSTEM on the server itself. The snap-in runs in a process of its own, because it loads files
+# of Exchange that would otherwise stay in use in the agent during an Exchange update. It answers once and ends.
+$script:WorkerExchangeWait = 30  # seconds for the snap-in and its answer
+$script:WorkerExchangeSize = 4MB # characters of the answer
+function Start-WorkerExchangeHost([int] $Parent, [string] $Load = 'Add-PSSnapin', [string] $From = 'Microsoft.Exchange.Management.PowerShell.SnapIn') {
+    # The other process. Its answer is one line in Base64, because the names of connectors and in certificates can hold
+    # any character. After an error it ends without one.
+    $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
+    # A command of Exchange can hang. This process ends with the agent all the same.
+    $null = [PowerShell]::Create().AddScript('param($Agent) $Agent.WaitForExit(); [Diagnostics.Process]::GetCurrentProcess().Kill()').AddArgument([Diagnostics.Process]::GetProcessById($Parent)).BeginInvoke()
+    $server = [Environment]::MachineName
+    $run = { param([string] $Name, [hashtable] $Parameters) & $Name @Parameters -ErrorAction Stop -WarningAction SilentlyContinue }
+    $connector = {
+        param($Row)
+        @{ id = ([Guid][string]$Row.Guid).ToString(); label = [string]$Row.Name; name = [string]$Row.TlsCertificateName
+            tls = [string]$Row.AuthMechanism -match '\bTls\b'; front = [string]$Row.TransportRole -match 'Frontend'; bindings = @($Row.Bindings | ForEach-Object { [string]$_ })
+            # A range that is written with a mask names its two ends as well.
+            ranges = @($Row.RemoteIPRanges | ForEach-Object { if ([string]$_ -match '\A[^-/(]+(?:-[^-/(]+)?\z') { [string]$_ } else { [string]$_.LowerBound + '-' + [string]$_.UpperBound } }) }
+    }
+    $mail = { param($Rows) , @($Rows[0].SSLBindings | ForEach-Object { [string]$_ }) }
+    try {
+        & $run $Load @{ Name = $From } | Out-Null
+        $value = @{ imap = & $mail @(& $run 'Get-ImapSettings' @{ Server = $server })
+            pop = & $mail @(& $run 'Get-PopSettings' @{ Server = $server })
+            receive = @(& $run 'Get-ReceiveConnector' @{ Server = $server } | Where-Object { $_.Enabled } | ForEach-Object { & $connector $_ })
+            send = @(& $run 'Get-SendConnector' @{} | Where-Object { [string]$_.TlsCertificateName -and @($_.SourceTransportServers | ForEach-Object { [string]$_.Name }) -contains $server } |
+                ForEach-Object { @{ label = [string]$_.Name; name = [string]$_.TlsCertificateName } }) }
+        [Console]::Out.WriteLine('VERNIMP ' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $value -Compress -Depth 6)))); [Console]::Out.Flush()
+    } catch { }
+    # The watch above would keep the process open.
+    [Environment]::Exit(0)
+}
+function Test-WorkerExchange {
+    # A mailbox server of 2019 or Subscription Edition (15.2). An Edge server has no such service.
+    $key = 'SOFTWARE\Microsoft\ExchangeServer\v15\Setup'
+    return ($null -ne (Get-WorkerLocalService 'MSExchangeFrontEndTransport') -and (Get-WorkerRegistryValue $key 'MsiProductMajor') -eq 15 -and (Get-WorkerRegistryValue $key 'MsiProductMinor') -eq 2)
+}
+function Open-WorkerExchange {
+    $start = [Diagnostics.ProcessStartInfo]::new([IO.Path]::Combine([Environment]::SystemDirectory, 'WindowsPowerShell\v1.0\powershell.exe'),
+        ('-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ". ''' + [IO.Path]::Combine($PSScriptRoot, 'ServiceTargets.ps1').Replace("'", "''") + '''; Start-WorkerExchangeHost ' + $PID + '"'))
+    $start.UseShellExecute = $false; $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    return [Diagnostics.Process]::Start($start)
+}
+function Read-WorkerExchange {
+    # What Exchange has set now. One limit of time and one of size for everything that the process writes.
+    $shell = Open-WorkerExchange; $wait = 0
+    try {
+        $watch = [Diagnostics.Stopwatch]::StartNew(); $text = [Text.StringBuilder]::new(); $part = [char[]]::new(65536)
+        do {
+            $read = $shell.StandardOutput.ReadAsync($part, 0, $part.Length); $left = 1000 * $script:WorkerExchangeWait - $watch.ElapsedMilliseconds
+            if ($left -le 0 -or !$read.Wait([int]$left) -or !$read.Result -or $text.Length + $read.Result -gt $script:WorkerExchangeSize) { throw 'operation_failed' }
+            [void]$text.Append($part, 0, $read.Result)
+        } until ([Array]::IndexOf($part, [char]10, 0, $read.Result) -ge 0 -and $text.ToString() -cmatch '(?m)^VERNIMP ([A-Za-z0-9+/=]+)\r?$')
+        # It ends by itself after its answer, in what is left of the time. After anything else it has no more time.
+        $wait = [int][Math]::Min(2000, [Math]::Max(0, 1000 * $script:WorkerExchangeWait - $watch.ElapsedMilliseconds))
+        return (ConvertFrom-Json -InputObject ($script:WorkerUtf8.GetString([Convert]::FromBase64String($Matches[1]))))
+    } finally {
+        try { if (!$shell.WaitForExit($wait)) { $shell.Kill() } } catch { }
+        $shell.Dispose()
+    }
+}
+function Get-WorkerExchangeListener([string] $Binding) {
+    # Where the agent reaches this binding of Exchange. All addresses: the one of this computer itself.
+    if ($Binding -cnotmatch '\A\[?([0-9A-Fa-f:.%]+?)\]?:([0-9]{1,5})\z') { throw 'operation_failed' }
+    $address = [Net.IPAddress]::Parse($Matches[1]); $all = $address.Equals([Net.IPAddress]::Any) -or $address.Equals([Net.IPAddress]::IPv6Any)
+    if ($all) { $address = if ($address.AddressFamily -eq 'InterNetwork') { [Net.IPAddress]::Loopback } else { [Net.IPAddress]::IPv6Loopback } }
+    return @{ Address = $address; Port = [int]$Matches[2]; All = $all }
+}
+function Test-WorkerRange([string] $Range, [Net.IPAddress] $Address) {
+    # One that cannot be read may hold the address.
+    try { $low, $high = $Range.Split('-') | ForEach-Object { [Net.IPAddress]::Parse($_) } } catch { return $true }
+    if (!$high) { $high = $low }
+    if ($low.AddressFamily -ne $Address.AddressFamily) { return $false }
+    $low, $own, $high = foreach ($ip in $low, $Address, $high) { $bytes = $ip.GetAddressBytes(); [Array]::Reverse($bytes); [bigint]::new([byte[]]($bytes + [byte]0)) }
+    return ($own -ge $low -and $own -le $high)
+}
+function Find-WorkerExchangeListener($Connectors, $Row, [scriptblock] $Check) {
+    # Where only this connector can answer the agent, or nothing. Which one of several takes a call depends on the
+    # address of the caller (Microsoft: Receive connectors in Exchange Server). The agent calls from the address that it
+    # connects to. A connector on all addresses is a candidate at each of them.
+    foreach ($at in $Row.At) {
+        $able = @(foreach ($other in $Connectors) {
+            & $Check
+            if (!@($other.At | Where-Object { $_.Port -eq $at.Port -and ($_.All -or $_.Address.Equals($at.Address)) }).Count) { continue }
+            foreach ($range in $other.User.ranges) { & $Check; if (Test-WorkerRange $range $at.Address) { $other; break } }
+        })
+        if ($able.Count -eq 1 -and $able[0].User.id -ceq $Row.User.id) { return @{ Address = $at.Address; Port = $at.Port; Smtp = $true } }
+    }
+}
+function Read-WorkerMailPort($At) {
+    # The certificate that this port presents now, or nothing if it does not name STARTTLS. No answer throws.
+    $raw = [Vernimp.Windows.DirectoryCertificate]::ReadMailLeaf($At.Address, $At.Port, $At['Smtp'] -eq $true)
+    if ($null -ne $raw) { return [Security.Cryptography.X509Certificates.X509Certificate2]::new($raw) }
+}
+
 function Get-WorkerServiceWriteTime($State) {
     # The seconds that a lease must still have for the first write, so that it does not start a command
     # that ends long after it. The AD FS command took 2 seconds on one server, and 14 when it restarted

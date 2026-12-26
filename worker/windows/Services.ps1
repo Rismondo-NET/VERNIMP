@@ -15,7 +15,7 @@ $script:WorkerServiceCatalogue = @(
     'iis_ftp','iis_ccs','wmsvc','wsus','mecm','rd_web','adcs_web','storefront',
     'reporting_services','wap','direct_access','http_sys_app','nps','sql_server','hyperv_replica','smb_quic',
     'ikev2','admin_center','entra_connector','entra_connect','prtg','horizon','veeam','citrix_broker',
-    'web_hosting_store','service_stores'
+    'web_hosting_store','service_stores','exchange'
 )
 $script:WorkerServiceUses = 24
 $script:WorkerServiceBytes = 16384
@@ -328,7 +328,7 @@ function ConvertTo-WorkerServicePlace([string] $Text) {
     return $label
 }
 function Set-WorkerServicePartial($Scan) { if ($Scan.state -ceq 'read') { $Scan.state = 'partial' } }
-function Add-WorkerServiceUse($Scan, [string] $Place, $Certificate = $null, [string] $Thumbprint = '', [string] $Store = '', [string] $Note = '', $Policy = $null) {
+function Add-WorkerServiceUse($Scan, [string] $Place, $Certificate = $null, [string] $Thumbprint = '', [string] $Store = '', [string] $Note = '', $Policy = $null, [string] $Names = '') {
     if ($Scan.rows.Count -ge $script:WorkerServiceUses) { $Scan.state = 'truncated'; return }
     $row = [ordered]@{ place = ConvertTo-WorkerServicePlace $Place }
     if ($null -eq $Certificate -and $Thumbprint) {
@@ -346,10 +346,14 @@ function Add-WorkerServiceUse($Scan, [string] $Place, $Certificate = $null, [str
         if ($Certificate.NotAfter.ToUniversalTime().Year -ge 1900) { $row.not_after = ConvertTo-WorkerUtc $Certificate.NotAfter }
     }
     if ($Note) { $row.note = $Note }
+    # What the settings of Exchange name, if nobody saw a certificate. Only text to show.
+    if ($Names) { $row.names = ($Names -creplace '[\p{C}\p{Zl}\p{Zp}\uFFFD]', '_') -creplace '(?s)\A(.{512}).*', '$1' }
     if ($null -ne $Policy) {
-        # Only for a server that asked for it (service-policy-names).
+        # Only for a server that asked for it (service-policy-names, service-exchange).
         if (Test-WorkerPolicyName $Policy.name) { $row.policy = $Policy.name }
-        if ($Policy.manual) { $row.manual = $Policy.manual }
+        if ($Policy['manual']) { $row.manual = $Policy.manual }
+        # Stays when the name or the role of a receive connector changes.
+        if ($Policy['connector']) { $row.connector = $Policy.connector }
     }
     $Scan.rows.Add($row)
 }
@@ -593,16 +597,67 @@ function Read-WorkerCatalogueService($Scan) {
                 }
             }
         }
+        'exchange' {
+            if (!(Test-WorkerExchange)) { return }
+            $Scan.found = $true
+            if ((& $Scan.budget.TimeLeft) -lt $script:WorkerExchangeWait + 5) { throw 'operation_failed' }
+            $seen = Read-WorkerExchange
+            # Before each step: one port takes at most 12 seconds.
+            $check = { if ((& $Scan.budget.TimeLeft) -lt 12) { throw 'operation_failed' } }
+            # A place is a connector and one of its ports. Its row is there also if the port cannot be asked or gives no
+            # certificate, so the state says only whether every place is listed.
+            $show = {
+                param([string] $Place, [scriptblock] $Find, $User)
+                if ($Scan.rows.Count -ge $script:WorkerServiceUses) { $Scan.state = 'truncated'; return }
+                $use = @{ Place = $Place; Policy = $(if ($User) { @{ name = $User.label; connector = $User.id } }) }
+                try {
+                    if ($null -eq ($at = & $Find)) { if ($User.name) { $use.Names = $User.name } else { $use.Note = 'automatic' } }
+                    else {
+                        & $check
+                        if ($null -eq ($use.Certificate = Read-WorkerMailPort $at)) { $use.Note = 'no_tls' }
+                    }
+                } catch { }
+                try { Add-WorkerServiceUse $Scan @use } finally { if ($use['Certificate']) { $use.Certificate.Dispose() } }
+            }
+            # A connector without TLS takes calls too, so it counts for its port.
+            $ports = @{}
+            $connectors = @(foreach ($user in $seen.receive) {
+                & $check
+                $at = @{}
+                foreach ($binding in $user.bindings) { & $check; $one = Get-WorkerExchangeListener $binding; if (!$at[$one.Port]) { $at[$one.Port] = [Collections.Generic.List[object]]::new() }; $at[$one.Port].Add($one) }
+                foreach ($port in $at.Keys) {
+                    $ports[$port]++
+                    [pscustomobject]@{ User = $user; At = $at[$port]; Port = $port; Order = $(if (!$user.front) { 3 } else { [Array]::IndexOf(@(25, 587, $port), $port) }) }
+                }
+            })
+            $listed = @($connectors | Where-Object { $_.User.tls })
+            # With more than the list holds, comparing them all could take the whole time. Then a port is asked only if one connector uses it.
+            $cut = $listed.Count -gt $script:WorkerServiceUses
+            # The server reads these labels (mailConnector in internal/workerchan/service_catalogue.go).
+            foreach ($row in @($listed | Sort-Object Order, Port, { $_.User.label } | Select-Object -First ($script:WorkerServiceUses + 1))) {
+                & $show ('Receive connector ' + $(if (!$row.User.front) { 'between servers ' }) + 'on port ' + $row.Port + ': ' + $row.User.label) {
+                    if (!$cut) { Find-WorkerExchangeListener $connectors $row $check } elseif ($ports[$row.Port] -eq 1) { Find-WorkerExchangeListener @($row) $row $check }
+                } $row.User
+            }
+            foreach ($user in $seen.send) { & $show ('Send connector: ' + $user.label) { } $user }
+            foreach ($mail in @(@('IMAP','MSExchangeIMAP4',$seen.imap), @('POP','MSExchangePOP3',$seen.pop))) {
+                $service = Get-WorkerLocalService $mail[1]
+                if ($null -eq $service -or $service.Status -eq 'Stopped') { continue }
+                & $show $mail[0] { Get-WorkerExchangeListener @($mail[2])[0] }
+            }
+        }
         default { throw 'operation_failed' }
     }
 }
 
-function Read-WorkerServiceCatalogue($Certificates, $Clock, [double] $Deadline, [switch] $PolicyNames) {
+function Read-WorkerServiceCatalogue($Certificates, $Clock, [double] $Deadline, [switch] $PolicyNames, [switch] $Exchange) {
     $timeLeft = { $Deadline - (& $Clock.Elapsed) - 20 }.GetNewClosure()
     $shared = @{ certs = $Certificates; stores = @{}; claimed = @{}; budget = New-WorkerReadBudget $timeLeft; PolicyNames = [bool]$PolicyNames }
     $out = [Collections.Generic.List[object]]::new()
     try {
         foreach ($service in $script:WorkerServiceCatalogue) {
+            # A server that does not ask for Exchange (service-exchange) refuses the whole report with it.
+            if ($service -ceq 'exchange' -and !$Exchange) { continue }
             $shared.service = $service
             $shared.rows = [Collections.Generic.List[object]]::new()
             $shared.state = 'read'
@@ -615,6 +670,8 @@ function Read-WorkerServiceCatalogue($Certificates, $Clock, [double] $Deadline, 
                 $shared.state = if ($shared.rows.Count) { 'partial' } else { 'unavailable' }
             }
             if ($shared.found) { $out.Add([ordered]@{ service = $service; state = $shared.state; uses = $shared.rows.ToArray() }) }
+            # The server ends what it knows of Exchange only if the agent says that it looked.
+            elseif ($service -ceq 'exchange') { $out.Add([ordered]@{ service = $service; state = 'absent'; uses = @() }) }
         }
     } finally {
         foreach ($certs in $shared.stores.Values) { foreach ($cert in $certs) { $cert.Dispose() } }

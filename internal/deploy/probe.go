@@ -138,7 +138,7 @@ func (d *Deployer) ProbeBinding(ctx context.Context, actor, deploymentID string,
 		return out, remote.Errorf(remote.Conflict, "the delivery does not include the binding")
 	}
 	place.Endpoints = endpoints
-	kind, known := s.adapter.Manifest().BindingKind(place.Kind)
+	kind, known := s.adapter.Manifest().KindAt(place.Kind, place.Params)
 	if !known || kind.ReadBackOnly {
 		return out, remote.Errorf(remote.Conflict, "the binding does not support a TLS probe")
 	}
@@ -374,8 +374,16 @@ func (d *Deployer) settleLatest(ctx context.Context, tx *sql.Tx, consumer, certi
 	if err := tx.QueryRowContext(ctx, "SELECT adapter FROM consumers WHERE id=?", consumer).Scan(&adapter); err != nil {
 		return err
 	}
+	observations, err := store.DeploymentViewObservations(ctx, tx, plans.ids)
+	if err != nil {
+		return err
+	}
+	// An address that an update took from the plan has left its observations.
+	// Another alert on a place that was never probed must stay open.
 	ignored := slices.ContainsFunc(places, func(p store.DeploymentBinding) bool {
-		return len(p.Endpoints) > 0 && d.Adapters.ReadBackOnly(adapter, p.Kind)
+		return d.Adapters.ReadBackOnly(adapter, p.Kind, p.Params) && (len(p.Endpoints) > 0 || slices.ContainsFunc(observations, func(o store.Observation) bool {
+			return o.Purpose == "deploy" && o.BindingID == p.BindingID && o.DeploymentID == p.DeploymentID
+		}))
 	})
 	var history []store.DeploymentBinding
 	if removal {
@@ -386,10 +394,6 @@ func (d *Deployer) settleLatest(ctx context.Context, tx *sql.Tx, consumer, certi
 		history = append(history, places...)
 	}
 	ApplyProbePolicy(d.Adapters, adapter, places)
-	observations, err := store.DeploymentViewObservations(ctx, tx, plans.ids)
-	if err != nil {
-		return err
-	}
 	key := func(bindingID, host string, port int, sni string) string {
 		return bindingID + "|" + net.JoinHostPort(host, strconv.Itoa(port)) + "|" + sni
 	}
