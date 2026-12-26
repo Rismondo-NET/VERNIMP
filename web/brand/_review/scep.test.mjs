@@ -462,6 +462,23 @@ test('the form asks for the Entra IDs only if there is an app registration alrea
   assert.deepEqual(JSON.parse(JSON.stringify(sent.map((b) => b.intune || null))), [intune, null, null, intune]);
 });
 
+test('switching a connected profile away from Intune says before saving that open reports are lost', () => {
+  let opened;
+  const { V, forms, handlers } = load({ overrides: { openEditor: (_, options) => { opened = options; return { addEventListener() {} }; }, focusEditor() {}, $: () => ({ querySelector: () => null, addEventListener() {} }) } });
+  const edit = (p) => {
+    V.current.data = { profile: p, ca: caProfiles[0], caProfiles };
+    handlers.get('edit-scep-profile')({ dataset: {} });
+    return forms.at(-1).fields.find((f) => f?.name === 'leavesIntune');
+  };
+  const warning = edit(intuneProfile);
+  assert.deepEqual(['one_time', 'static', 'manual', 'intune'].map((authorization) => warning.showWhen({ authorization })), [true, true, true, false]);
+  assert.match(warning.value, /drops all reports.*without a report, even if you connect the profile again/);
+  assert.doesNotMatch(opened.description, /next request/);
+  assert.equal(edit(profile), undefined);
+  assert.match(opened.description, /Changes apply to the next request/);
+  assert.equal(edit({ ...intuneProfile, intune: undefined }), undefined, 'a profile that was never connected has nothing to lose');
+});
+
 const estProfile = { ...profile, id: 'est_1', protocol: 'est', keyTypes: ['rsa-2048', 'ecdsa-p256'], url: 'https://pki.example.test:8444/.well-known/est/est_1' };
 const estValues = { name: 'Switches', protocol: 'est', caId: 'ca_1', dns: ['*.example.test'], keyUsage: 'ca', extendedKeyUsages: [], maxPerHour: 60, allowRenewal: true };
 

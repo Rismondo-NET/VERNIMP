@@ -1196,6 +1196,9 @@ paths:
       description: >-
         Replaces all settings. The CA cannot change. Any change except the name and enabled ends the
         enrollment grant of a production profile. Switching to a static challenge returns a new one once.
+        Switching away from Intune drops the reports that are still open for good. Devices with an open
+        request get their certificate without one. A request that repeats all settings and only sets enabled
+        to false is not checked against the CA, so a profile can always be turned off.
       parameters:
       - $ref: '#/components/parameters/CSRF'
       requestBody:
@@ -16757,7 +16760,7 @@ components:
         adcsRequestId: {type: integer, description: The request ID at the AD CS CA.}
         caMessage: {type: string, description: The reason the AD CS CA gave for a denial.}
         decidedBy: {type: string}
-        report: {type: string, enum: [pending, sent, failed], description: Whether the outcome was reported to Intune. The device receives the certificate only after the report.}
+        report: {type: string, enum: [pending, sent, failed], description: Whether the outcome was reported to Intune. The device receives the certificate only after the report unless the profile was switched away from Intune.}
         createdAt: {type: string, format: date-time}
         updatedAt: {type: string, format: date-time}
     EnrollmentProfileInput:

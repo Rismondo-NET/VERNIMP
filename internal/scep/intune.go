@@ -132,9 +132,11 @@ func (s *Server) dropIntune(ctx context.Context, tx *sql.Tx, profile, which stri
 }
 
 // leaveIntune ends the relation to an Entra tenant. Certificates that waited for
-// their report are handed out without one.
+// their report are handed out without one, and so are those another CA has yet
+// to issue. Nothing is kept that a later tenant could be told. A profile that is
+// being connected goes through here too, for what an earlier version kept.
 func (s *Server) leaveIntune(ctx context.Context, tx *sql.Tx, profile string) error {
-	_, err := tx.ExecContext(ctx, "UPDATE scep_requests SET report_state='',material=NULL WHERE profile_id=? AND report_state='pending'", profile)
+	_, err := tx.ExecContext(ctx, "UPDATE scep_requests SET report_state='',material=NULL WHERE profile_id=? AND (report_state='pending' OR state='issuing')", profile)
 	return err
 }
 

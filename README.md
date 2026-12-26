@@ -4,6 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/Rismondo-NET/VERNIMP/releases/latest"><strong>Download a release</strong></a> ·
+  <a href="https://rismondo-net.github.io/VERNIMP/">Try the interactive demo</a> ·
   <a href="docs/installation/README.md">Install on Linux</a> ·
   <a href="docs/issuers/README.md">Connect an issuer</a> ·
   <a href="docs/consumers/README.md">Deliver a certificate</a> ·

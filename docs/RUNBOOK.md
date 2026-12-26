@@ -870,6 +870,7 @@ For the profiles in Intune:
 - Every renewal needs a new challenge too. A device that has left Intune cannot renew.
 - VERNIMP reports each certificate to Intune before the device receives it, as Microsoft requires. **Reporting to Intune** means that the report is still open. VERNIMP repeats it for up to 7 days. **Issued, not delivered** means that Intune did not take the report. The device has no certificate then. Revoke the one that was issued.
 - A profile that has issued certificates or has open requests stays with its Entra tenant. Under **Edit…** you can enter another app registration of the same tenant, and open reports go on with that one. Create another profile for another tenant.
+- If you choose another authorization for a profile, VERNIMP ends its relation to Intune. Open reports are dropped, and devices with an open request get their certificate without a report, even if you connect the profile again.
 - VERNIMP does not revoke a certificate when a device is wiped or leaves Intune. Revoke it under **Enrollments**.
 
 The certificate of the app registration is valid for one year. VERNIMP raises an alert 30 days before it expires. Choose **Create new certificate…** and run the script on the profile page again, or upload the certificate by hand. VERNIMP uses the previous certificate until Entra ID accepts the new one, so devices keep enrolling. Afterwards remove the previous certificate in Entra ID.
@@ -906,7 +907,7 @@ The SCEP client that Windows uses for Intune sends each request without TLS firs
 - A device that repeats a request receives the same certificate again, also when the same key got a certificate for other names since. The transaction ID and the request are recorded before anything is signed, so a lost reply never leads to a second certificate.
 - **Revoke…** under **Enrollments** opens the usual revocation of the issuing CA. For a public CA, **Open to revoke** leads to the certificate. The key of a revoked certificate cannot be certified again through the profile, except after the reason **Superseded**.
 - **After a theft**, revoke the certificate of the device and the certificates renewed from it. Also revoke every open one-time challenge for the device. If the profile has a shared challenge, replace it. Otherwise whoever has it enrolls again with a new key.
-- **Turn off…** stops enrollment and renewal at once. The address then answers like one that does not exist. A profile that issued certificates cannot be deleted.
+- **Turn off…** stops enrollment and renewal at once. It also works when the CA no longer allows the settings of the profile. The address then answers like one that does not exist. A profile that issued certificates cannot be deleted.
 
 ### If a device does not get a certificate
 
