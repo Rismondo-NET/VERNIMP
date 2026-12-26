@@ -1,6 +1,7 @@
 package e2e_test
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -12,6 +13,52 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
+
+// Neither a tenant's read-only catalogue nor a restore's blanket revocation
+// reveals what permissions survived on disk. Check every token by ID.
+func checkStoredMCPPermissions(t *testing.T, before *sql.DB) func(*sql.DB) {
+	t.Helper()
+	type permissions struct {
+		owner, role, teams string
+		scopes             []string
+	}
+	read := func(db *sql.DB) map[string]permissions {
+		t.Helper()
+		rows, err := db.QueryContext(t.Context(), "SELECT id, user_id, global_role, team_grants, scopes FROM mcp_tokens")
+		cellOK(t, err)
+		defer rows.Close()
+		out := map[string]permissions{}
+		for rows.Next() {
+			var id, scopes string
+			var p permissions
+			cellOK(t, rows.Scan(&id, &p.owner, &p.role, &p.teams, &scopes))
+			cellOK(t, json.Unmarshal([]byte(scopes), &p.scopes))
+			if len(p.scopes) == 0 {
+				t.Fatal("expected explicit permissions or the legacy marker")
+			}
+			out[id] = p
+		}
+		cellOK(t, rows.Err())
+		return out
+	}
+	want := read(before)
+	return func(db *sql.DB) {
+		t.Helper()
+		got := read(db)
+		if len(got) != len(want) || len(want) == 0 {
+			t.Errorf("stored tokens: %d, want %d", len(got), len(want))
+		}
+		for id, was := range want {
+			now, ok := got[id]
+			if !ok || now.owner != was.owner || now.role != was.role || now.teams != was.teams {
+				t.Errorf("token %s lost its owner, role or team grants", id)
+			}
+			if !slices.Equal(now.scopes, was.scopes) {
+				t.Errorf("token %s permissions %v, want %v", id, now.scopes, was.scopes)
+			}
+		}
+	}
+}
 
 // mcpAnswers is what the program behind one token sees: the tools it is
 // offered and, for each tool of the release before permissions, the refusal or
@@ -52,7 +99,13 @@ func askAll(t *testing.T, ask func(method string, params any) []byte, certificat
 			got.Codes[tool] = fmt.Sprintf("error %d", reply.Error.Code)
 		case reply.Result.IsError:
 			got.Codes[tool], _ = out["code"].(string)
+			if got.Codes[tool] == "" {
+				t.Fatalf("%s: refusal without a code", tool)
+			}
 		default:
+			if out == nil {
+				t.Fatalf("%s: missing tool result", tool)
+			}
 			got.Codes[tool] = ""
 			names := map[string]bool{}
 			fieldNames("", out, names)
@@ -78,7 +131,7 @@ func asBefore(t *testing.T, place, person string, got mcpAnswers) {
 		t.Errorf("%s, %s: listed tools %v, before %v", place, person, got.Tools, before.Tools)
 	}
 	for tool, code := range before.Codes {
-		if got.Codes[tool] != code {
+		if actual, ok := got.Codes[tool]; !ok || actual != code {
 			t.Errorf("%s, %s, %s: code %q, before %q", place, person, tool, got.Codes[tool], code)
 		}
 		for _, name := range before.Fields[tool] {
@@ -164,6 +217,10 @@ func TestMCPTokensFromBeforeScopesAfterASplit(t *testing.T) {
 		mcpBeforeScopes(s.world, tokenID)
 		tokens[person] = token
 	}
+	// Deliberately different subsets, including actions hidden in a tenant.
+	createMCPToken(t, admin, map[string]any{"scopes": []string{"work:read", "certificates:renew"}})
+	createMCPToken(t, admin, map[string]any{"scopes": []string{"systems:read", "work:retry"}})
+	check := checkStoredMCPPermissions(t, s.app.DB.SQL())
 	s.signOut(admin)
 	closeCombined()
 	s.convert()
@@ -178,4 +235,8 @@ func TestMCPTokensFromBeforeScopesAfterASplit(t *testing.T) {
 		}, cert, "missing", job))
 	}
 	s.stop(server)
+	db, err := store.OpenExisting(s.ctx, s.cfg.Database)
+	cellOK(t, err)
+	defer func() { cellOK(t, db.Close()) }()
+	check(db.SQL())
 }

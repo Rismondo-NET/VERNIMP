@@ -162,6 +162,7 @@ func (b *InstallBlock) Unwrap() error { return ErrDelivery }
 type View struct {
 	Status
 	ReleaseNotes        string    `json:"releaseNotes,omitempty"`
+	NotesTruncated      bool      `json:"releaseNotesTruncated,omitempty"`
 	ReleasePublished    time.Time `json:"releasePublishedAt,omitzero"`
 	CancellationPending bool      `json:"cancellationPending,omitempty"`
 	ObservedVersion     string    `json:"observedVersion,omitempty"`
@@ -288,13 +289,16 @@ func (s *Service) view(p policy, root Status) (View, error) {
 	// to the same asset, never to the updater protocol or signed evidence.
 	if c := v.Candidate; c != nil && c.ReleaseID == saved.ReleaseID && c.AssetID == saved.AssetID && c.Identity() == saved.Identity() {
 		v.ReleaseNotes, v.ReleasePublished = saved.ReleaseNotes, saved.Published.Time
+		// Only the appended marker exceeds the byte limit, even when the
+		// cut dropped an incomplete rune. This also covers older offers.
+		v.NotesTruncated = len(saved.ReleaseNotes) > releaseNotesLimit
 	}
 	if v.State == Installing || v.State == Preparing || v.State == Recovery {
 		return v, nil
 	}
 	if v.State != Prepared && (trustBlocksManaged(v.CheckCause) || trustBlocksManaged(v.Cause)) {
 		v.Candidate = nil
-		v.ReleaseNotes, v.ReleasePublished = "", time.Time{}
+		v.ReleaseNotes, v.ReleasePublished, v.NotesTruncated = "", time.Time{}, false
 	}
 	if s.Source != nil && !checkCoolingDown(p, s.Clock.Now()) && v.State != Prepared {
 		v.Actions = append(v.Actions, "check")

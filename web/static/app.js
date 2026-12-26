@@ -1164,9 +1164,10 @@
   let retryTimer = 0;
   function showUnreachable(error) {
     clearTimeout(retryTimer);
+    const heading = 'The VERNIMP server did not answer';
     showGate(html`<div class="gate-panel" role="alert">
-      <h1>The VERNIMP server did not answer</h1>
-      <p>${error.message} Nothing was changed. The console will try again by itself, or you can try now.</p>
+      <h1>${heading}</h1>
+      <p>${error.message !== heading + '.' && error.message} Nothing was changed. The console will try again by itself, or you can try now.</p>
       <div class="actions"><button class="primary" type="button" data-action="reload-view" autofocus>Try again</button></div>
     </div>`);
     retryTimer = setTimeout(() => !$('#gate').hidden && $('#gate [data-action="reload-view"]') && start(), 10000);
@@ -1874,6 +1875,8 @@
     if (app.tenantClosed) return;
     tenantContext(session);
     clock.sync(session.serverTime);
+    // The form that had the focus goes away. Without a new place, a keyboard starts at the top of the page.
+    const fromGate = !$('#gate').hidden;
     hideGate();
     $('#shell').hidden = false;
     $('#open-alerts').hidden = !sectionVisible(session.user.role, 'alerts');
@@ -1903,11 +1906,12 @@
     else if (!resumed) put($('#banners'), closedTenants(session));
     if (resumed) {
       if ($('#modal-body').childElementCount) $('#modal').showModal();
+      else $('#main').focus({ preventScroll: true });
       if (!views[current.name]?.form) await refresh({ force: true });
       return;
     }
     alertCount();
-    await navigate({ focus: false });
+    await navigate({ focus: fromGate });
   }
 
   function signedOut(options) {

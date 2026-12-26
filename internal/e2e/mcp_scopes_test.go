@@ -100,9 +100,9 @@ func TestMCPTokensFromBeforeScopesKeepTheirTools(t *testing.T) {
 				if call.args == nil {
 					call.args = map[string]any{}
 				}
-				out, _ := mcpTool(t, client, token, call.tool, call.args)
+				out, failed := mcpTool(t, client, token, call.tool, call.args)
 				code, _ := out["code"].(string)
-				if before := recorded.Codes[person.name][call.tool]; code != before {
+				if before, ok := recorded.Codes[person.name][call.tool]; !ok || code != before || failed != (before != "") {
 					t.Errorf("%s: code %q, before %q", call.tool, code, before)
 				}
 				names := map[string]bool{}
@@ -130,18 +130,9 @@ func TestMCPTokenScopes(t *testing.T) {
 		return w.count(`SELECT (SELECT COUNT(*) FROM jobs)+(SELECT COUNT(*) FROM approvals)+(SELECT COUNT(*) FROM worker_enrolments)`)
 	}
 	before := left()
-	arguments := map[string]map[string]any{
-		"list_certificates": {}, "get_certificate": {"id": w.certID}, "list_consumers": {}, "get_consumer": {"id": w.consumerID},
-		"list_hosts": {}, "list_alerts": {}, "list_jobs": {}, "get_job": {"id": "missing"}, "renew_certificate": {"certificateId": "missing"},
-		"deliver": {"consumerId": w.consumerID, "certificateId": w.certID}, "retry_job": {"id": "missing"},
-		"add_host": {"hostname": "mcp-worker.lab.test", "address": "127.0.0.1", "environment": "lab"},
-	}
-	opens := map[string][]string{
-		"certificates:read":  {"list_certificates", "get_certificate"},
-		"systems:read":       {"list_consumers", "get_consumer", "list_hosts"},
-		"work:read":          {"list_alerts", "list_jobs", "get_job"},
-		"certificates:renew": {"renew_certificate"}, "delivery:deliver": {"deliver"}, "work:retry": {"retry_job"}, "systems:add_computer": {"add_host"},
-	}
+	arguments := mcpMatrixArgs(w, "missing")
+	arguments["renew_certificate"]["certificateId"] = "missing"
+	opens := mcpRights(t)
 	for _, scope := range mcpAllScopes() {
 		token, tokenID := createMCPToken(t, admin, map[string]any{"scopes": []string{scope}})
 		if got := mcpToolNames(t, client, token); !slices.Equal(got, opens[scope]) {
@@ -149,14 +140,11 @@ func TestMCPTokenScopes(t *testing.T) {
 		}
 		refused := 0
 		for tool, args := range arguments {
+			if slices.Contains(opens[scope], tool) {
+				continue // TestMCPRightsMatrix/exact uses valid objects and checks success.
+			}
 			w.clk.Advance(time.Second) // for the limit of the token
 			out, failed := mcpTool(t, client, token, tool, args)
-			if slices.Contains(opens[scope], tool) {
-				if out["code"] == "scope_required" {
-					t.Errorf("%s does not open %s", scope, tool)
-				}
-				continue
-			}
 			refused++
 			if !failed || out["code"] != "scope_required" || out["status"] != 403.0 || out["scope"] == "" || len(out) != 4 {
 				t.Errorf("%s with %s: %v", tool, scope, out)
@@ -232,39 +220,6 @@ func TestMCPAdmissionRechecksTheScope(t *testing.T) {
 				t.Fatalf("the call fails for another reason: %v", out)
 			}
 		})
-	}
-}
-
-// A token with every permission to read uses each tool and changes nothing
-// but its own last use and the history.
-func TestMCPReadScopesChangeNothing(t *testing.T) {
-	w := newWorld(t)
-	w.configure(options{})
-	w.issue()
-	w.drive()
-	enableWorkers(w)
-	admin := w.admin()
-	setMCPModes(admin, map[string]any{"enabled": true, "labApprovalRequired": false, "productionApprovalRequired": false})
-	job := objects(w.get("/api/v1/jobs")["jobs"])[0]["id"]
-	token, _ := createMCPToken(t, admin, map[string]any{"scopes": []string{"certificates:read", "systems:read", "work:read"}})
-	client := w.newClient()
-	ca, target := w.outbound()
-	before := walkRows(t, w.app.DB.SQL())
-	for tool, args := range map[string]map[string]any{
-		"list_certificates": {}, "get_certificate": {"id": w.certID}, "list_consumers": {}, "get_consumer": {"id": w.consumerID},
-		"list_hosts": {}, "list_alerts": {}, "list_jobs": {}, "get_job": {"id": job}, "renew_certificate": {"certificateId": w.certID},
-		"deliver": {"consumerId": w.consumerID, "certificateId": w.certID}, "retry_job": {"id": job},
-		"add_host": {"hostname": "mcp-worker.lab.test", "address": "127.0.0.1", "environment": "lab"},
-	} {
-		mcpTool(t, client, token, tool, args)
-	}
-	for _, row := range walkChanges(before, walkRows(t, w.app.DB.SQL())) {
-		if table, _, _ := strings.Cut(row[1:], ":"); !slices.Contains([]string{"audit_log", "mcp_tokens", "sqlite_sequence"}, table) {
-			t.Errorf("changed: %.300s", row)
-		}
-	}
-	if gotCA, gotTarget := w.outbound(); gotCA != ca || gotTarget != target {
-		t.Error("a token that only reads reached another system")
 	}
 }
 

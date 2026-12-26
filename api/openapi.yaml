@@ -16361,7 +16361,7 @@ components:
       additionalProperties: false
       required: [network, environment, connections]
       properties:
-        network: {type: string, description: A private address or network such as 10.20.0.0/24.}
+        network: {type: string, description: A private address or network such as 10.20.0.0/24. A single address may include /32 for IPv4 or /128 for IPv6 on input. Responses omit that suffix.}
         environment: {type: string, enum: [lab, staging, production]}
         connections: {type: boolean, description: True when the server also connects there. Two tenants cannot have connections in the same network. False allows hosts with an agent only and may repeat.}
     ConversionBlocker:
@@ -17462,6 +17462,10 @@ components:
         directoryVerificationDays: {type: integer, minimum: 1, maximum: 30, default: 7}
     MCPScopes:
       type: array
+      description: >-
+        work:retry lets the client retry a failed or stopped job, including one
+        that removes an old certificate copy from a system. The original job's
+        role and approval requirements still apply.
       items:
         type: string
         enum: [certificates:read, certificates:renew, delivery:deliver, systems:add_computer, systems:read, work:read, work:retry]
@@ -17980,6 +17984,9 @@ components:
         releaseNotes:
           type: string
           description: Administrators only. Untrusted text from the checked release, truncated after 16 KiB with a marker. Usually Markdown, returned as written. Escape it for display. Omitted if absent or the candidate differs. Excluded from publisher verification.
+        releaseNotesTruncated:
+          type: boolean
+          description: Administrators only. True when the server shortened the release notes and appended the marker. Omitted otherwise.
         releasePublishedAt:
           type: string
           format: date-time
@@ -22258,7 +22265,7 @@ components:
               ok: {type: boolean}
               dnsProfileId: {type: string}
               dnsProfile: {type: string}
-              reason: {type: string}
+              reason: {type: string, description: 'Why the team, the chosen certificate authority or the validation through DNS refuses the name.'}
               unchecked: {type: boolean, description: 'The lookup failed, or it is not chosen yet who issues the certificate. This is not a refusal of the name.'}
               beyondTeam: {type: boolean, description: The owner team may not use this name. An administrator can allow it in the settings of the team.}
               zone: {type: string, description: The zone that the choices are for.}

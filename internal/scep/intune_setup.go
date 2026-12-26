@@ -63,14 +63,14 @@ type IntuneScript struct {
 
 // intuneDevices are the values of the SCEP certificate profile for Windows.
 type intuneDevices struct {
-	subject, keySize, keyUsage string
-	dnsName                    string // the same name as alternative name, if the CA does not add it
-	usages                     [][2]string
-	validity                   time.Duration
-	readAt                     time.Time // when an agent read the validity
-	threshold                  int
-	assumed                    bool                // the validity is a guess
-	chain                      []*x509.Certificate // the issuing CA through its root
+	subject, keyUsage string
+	dnsName           string // the same name as alternative name, if the CA does not add it
+	usages            [][2]string
+	validity          time.Duration
+	readAt            time.Time // when an agent read the validity
+	threshold         int
+	assumed           bool                // the validity is a guess
+	chain             []*x509.Certificate // the issuing CA through its root
 }
 
 // IntuneScript writes the script for the saved settings of a profile.
@@ -123,13 +123,9 @@ func (s *Server) intuneDevices(ctx context.Context, p Profile) (d intuneDevices,
 		}
 		return d, "None of the allowed names fits a whole group of devices. Allow a common name with an asterisk, for example Device-*, or a DNS name with at most 28 characters after the asterisk, for example *.devices.example.test.", nil
 	}
-	for _, size := range []string{"2048", "4096"} { // Intune offers no 3072
-		if d.keySize == "" && slices.Contains(p.KeyTypes, "rsa-"+size) {
-			d.keySize = "size" + size
-		}
-	}
-	if d.keySize == "" {
-		return d, "Intune creates RSA keys with 2048 or 4096 bits. Allow one of them in this profile.", nil
+	// Intune offers no 3072, and Windows creates 4096 only outside the TPM.
+	if !slices.Contains(p.KeyTypes, "rsa-2048") {
+		return d, "Windows keeps the key in the TPM only with RSA 2048. Allow RSA 2048 in this profile. For RSA 4096 in software, create the Intune profile by hand.", nil
 	}
 	d.keyUsage = "digitalSignature"
 	if slices.Contains(p.KeyUsages, "key_encipherment") {
@@ -332,9 +328,10 @@ func intuneScript(p Profile, d intuneDevices, missing string) (IntuneScript, err
 		line(3, "Marker = %s", "[VERNIMP "+p.ID+" SCEP]")
 		line(3, "Subject = %s", d.subject)
 		line(3, "DnsName = %s", d.dnsName)
-		line(3, "ValidityDays = %d", int(d.validity/(24*time.Hour)))
+		// Intune takes at most 24 months. The certificate itself may last longer.
+		line(3, "ValidityDays = %d", min(730, int(d.validity/(24*time.Hour))))
 		line(3, "RenewalThreshold = %d", d.threshold)
-		line(3, "KeySize = %s", d.keySize)
+		line(3, "KeySize = %s", "size2048")
 		line(3, "KeyUsage = %s", d.keyUsage)
 		line(3, "ExtendedKeyUsages = @(")
 		for _, u := range d.usages {

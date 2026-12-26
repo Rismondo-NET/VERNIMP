@@ -305,9 +305,14 @@ test('secure grants', () => runConsoleWalk('secure grants', async ({ page, dev, 
   // ---- following ends: after three failures, at once without the right, and after its time ----
   const FAIL = (status) => `Object.assign(new Vernimp.api.ApiError('The server does not answer.'), { status: ${status} })`;
   for (const [status, times] of [[500, 3], [403, 1]]) {
-    await open(one, `[${FREE}, ${MISSING}]`);
-    await page.eval(`asked = 0; answer = Promise.resolve(${FAIL(status)})`);
+    const owner = `use(3, '/etc/tls', '/etc/tls', ['owner_not_allowed'], { key_file: { uid: 33, gid: 33, mode: '0600' } })`;
+    await open(one, `[${FREE}, ${MISSING}, ${owner}]`);
+    await page.click('[data-detail=secure-blocked] summary');
+    assert.match(await places(), /does not report this change by itself/);
+    await page.eval(`document.querySelector('.secure-grant [data-action=secure-read]').focus();
+      asked = 0; answer = Promise.resolve(${FAIL(status)})`);
     await seen(`document.querySelector('#secure-follow [data-action=secure-read]')`, 'the reason and the way on');
+    assert.ok(await page.eval(`document.activeElement.matches('#secure-follow [data-action=secure-read]')`), 'focus follows the remaining action');
     assert.equal(await page.eval('asked'), times);
     assert.match(await page.text('#secure-follow'), /The list no longer changes by itself\.\s*Read again$/);
     assert.doesNotMatch(await places(), /Waiting until/);

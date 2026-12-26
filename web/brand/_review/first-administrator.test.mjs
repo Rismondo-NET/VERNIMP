@@ -113,6 +113,7 @@ test('first-administrator', () => runConsoleWalk('first-administrator', async ({
   await page.click('#bootstrap-form-submit');
   await page.wait(`!document.querySelector('#shell').hidden && document.querySelector('[data-setup-step=platform]')`, 'the setup guide', 10000);
   assert.equal(await page.text('#operator'), admin.username);
+  assert.equal(await page.eval(`document.activeElement.id`), 'main', 'the keyboard goes on in the page, as after every change of page');
   assert.ok(!page.requests.some((r) => r.url.includes(token) || r.url.includes(stale) || r.url.includes(admin.password)), 'no secret in a request address');
 
   // The guide goes on without a gap. Every step asks one thing, says when it is done, and has one main button.

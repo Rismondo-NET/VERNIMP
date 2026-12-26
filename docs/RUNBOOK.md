@@ -621,7 +621,7 @@ All sessions and MCP tokens of that account end. In a tenant installation the to
 
 Combined installations keep their current listener, enrollment codes, installed identities and update protocol. Do not reinstall agents. The following only applies to the separate platform and tenant databases; it is not an activation procedure.
 
-- Create the code and confirm the pending key fingerprint in the intended tenant under **Systems**. Adoption without a code works when exactly one tenant has the network of the host, see [Networks of added tenants](#networks-of-added-tenants). Agents of an added tenant require a direct connection from a private address in a network assigned to it. Do not use a relay, proxy, address translation or a host on the server itself. If local interface addresses cannot be determined, non-default enrollment is refused.
+- Create the code in the intended tenant. In **Systems** or **Agents**, choose **Compare and confirm…** next to the new computer and check its key fingerprint before confirming. Adoption without a code works when exactly one tenant has the network of the host, see [Networks of added tenants](#networks-of-added-tenants). Agents of an added tenant require a direct connection from a private address in a network assigned to it. Do not use a relay, proxy, address translation or a host on the server itself. If local interface addresses cannot be determined, non-default enrollment is refused.
 - Inspect a host, change its display name or Windows roles, store a PKCS#12 password and switch it between **Inspect only** and delivery on its page under **Systems** in its own tenant. Allowing delivery on a production host needs a single-use approval from an administrator of that tenant. Agent downloads are the same release for every tenant. An administrator of any tenant can download them.
 - On an interrupted enrollment, check the tenant's pending hosts before issuing a replacement code. Restart repairs the index from committed cell records. Retry collection with the original receipt within 24 hours. A lost one-time code cannot be displayed again; retire an unused bulk code. Never copy an identity or edit routing rows to move a host.
 - A suspended, deleted or unavailable tenant cannot use the channel. Check tenant availability and the platform tenant alert before replacing credentials. After restart, obtain a new device request code from the agent. Requests and update offers belong to the host's tenant. Production update halts apply locally; a platform halt on the same version and digest also blocks production offers and downloads. A tenant cannot clear a platform halt.
@@ -861,7 +861,7 @@ For the profiles in Intune:
 
 1. Create a **Trusted certificate** profile for each platform with the root certificate of the issuing CA, and another one for each CA between the root and the device certificate.
 2. Create a **SCEP certificate** profile for each platform and assign it to the same groups. Select the trusted certificate profile of the root under **Root certificate**.
-3. Subject, alternative names, key usage, key size and extended key usage must fit both profiles. Intune compares the request with its own profile, and VERNIMP with the SCEP profile. The page of the SCEP profile lists the matching values and the highest **Renewal threshold**.
+3. Subject, alternative names, key usage, key size and extended key usage must fit both profiles. Intune compares the request with its own profile, and VERNIMP with the SCEP profile. The page of the SCEP profile lists the matching values and the highest **Renewal threshold**. Allow RSA 2048 for Windows: larger keys are kept only in software (**Software KSP**), so the script needs it. In Intune a certificate can be valid for at most 24 months. The script enters that limit if the profile allows more. The certificates are for TLS clients and servers, not for S/MIME.
 4. Enter the **SCEP URL** under **SCEP Server URLs**. Android accepts HTTPS only. The devices must trust the certificate of this address.
 
 **What happens for each request**
@@ -960,7 +960,7 @@ The SCEP client that Windows uses for Intune sends each request without TLS firs
 
 ### Renew, replay and revoke
 
-- A device renews by signing with its current certificate. It needs no challenge, except with Intune. The names must be the same, the certificate must come from this profile, still be valid and be inside the renewal window. A revoked or expired certificate cannot renew.
+- A device renews by signing with its current certificate. It needs no challenge, except with Intune. The names must be the same, the certificate must come from this profile, still be valid and be inside the renewal window. A revoked or expired certificate cannot renew. Intune can also ask for a new certificate with a fresh challenge. These rules do not apply to it, and it works even if **Allow renewal with the existing certificate** is off in the profile.
 - Each certificate renews once. After that the device has to use the newer one. If the device lost it, enroll it again like a new device.
 - Several devices can share the same names, and one device can have certificates for different keys. Each of them renews on its own. A new enrollment therefore does not stop an older certificate. **If a key is lost or stolen, revoke its certificate.** Enrolling the device again is not enough.
 - A request with a valid new challenge always counts as a new enrollment. The device may sign it with an old certificate that has expired, was already renewed or is not due yet, and it may keep its key. A new one-time or Intune challenge always leads to a new certificate. A shared challenge does so for a new key. The same key gets the certificate it already has, as long as that is valid. The key of a revoked certificate is refused even then.
@@ -1652,7 +1652,7 @@ After a change to the device networks, read the certificate again. A changed env
 A host adopted from a network in no environment may use the worker channel from its one reviewed address. That does not let the server check endpoints there. Adding or changing such an endpoint is refused with `endpoint_not_allowed`, which names the address and the network setting. Nothing is written to the host.
 
 1. Keep the binding without an endpoint where its kind allows that, for example the Windows Certificate Store. It ends at **Bound**.
-2. If the endpoint must be checked live, a global administrator chooses **Allow this address…** beside the refused place in **Add a certificate…**. The setup then goes on with everything that was chosen. A whole network is added in **Settings → Device addresses** in the host's own environment. The list then decides for the host as well.
+2. If the endpoint must be checked live, a global administrator chooses **Allow this address…** beside the refused place in **Add a certificate…**. The setup then goes on with everything that was chosen. The review names the address even after a reload in the same tab. Discarding the draft leaves that address allowed. A whole network is added in **Settings → Device addresses** in the host's own environment. The list then decides for the host as well.
 3. If the address belongs in another environment's list, the host is refused from it after the change. Enroll it again for that environment.
 
 Do not widen a list beyond the addresses you reviewed.
@@ -2844,6 +2844,8 @@ The first tenant uses the addresses of the installation. An added tenant reaches
 - **Agents and connections.** Hosts with an agent report from the network. This server also connects to devices, delivery checks, monitored endpoints, scans and private notification or heartbeat destinations there. Such a network belongs to one tenant, because this server has one route to each address.
 - **Agents only.** Hosts with an agent report from the network, and this server never connects to it for the tenant. Several tenants can have the same network, for example customers that all use 10.0.0.0/24. A host is recognized by its enrollment and its certificate, not by its address.
 
+For a single private address you can include `/32` for IPv4 or `/128` for IPv6. The saved list shows the address alone.
+
 **DNS servers for ACME validation** are needed only if the tenant uses the ACME server. Without them, an order that needs a validation fails and names the reason. Each server must be inside a network for connections. An address that VERNIMP validates must be in such a network too.
 
 **Review networks** shows the effect before anything is saved. It counts what stops working and does not name it: the names belong to the tenant. A platform administrator who needs them opens the tenant, which its history records. A saved DNS name that gives no answer is counted as unknown. It also names the networks and DNS servers that are saved now and would be removed or changed. If somebody else changed the networks after you opened them, the review is refused. If the effect changes between the review and **Save networks**, nothing is saved. In both cases the dialog opens again with your entries next to the networks assigned now. Adjust them and review again: nothing is sent twice by itself. The same applies to a refused **Create tenant**. If the outcome of a creation is unknown, the form does not open again, because the tenant may exist. The change applies at once and is recorded as `tenant.networks_changed` in the platform history and in the history of the tenant. A suspended or closed tenant gets its entry when it next opens. When a deleted tenant is erased, its networks are free for other tenants. They remain in the platform history.
@@ -2959,6 +2961,8 @@ In **Alerts**, an unchanged certificate or connection credential expiry warning 
 ## Choose the first delivery of a new binding
 
 A certificate gets to a system in one way: **Add a certificate…** on the page of the system, or **Add a destination** on the certificate. Both lead to the same page, with what is known already filled in.
+
+Under **Names in the certificate**, each name says at once whether it can be used. If the team, the chosen certificate authority or the domain proof does not allow it, the reason stands there. Clear the name, enter another one or choose another authority.
 
 The review names every place, the certificate and what happens afterwards. If VERNIMP cannot bring back the certificate a place uses now, the review says so and names it by issuer, expiry and fingerprint. Confirming the review agrees to replace exactly that certificate. If the place uses another one when the delivery starts, nothing is written and the review asks once more.
 

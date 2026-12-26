@@ -703,28 +703,34 @@ test('console-ux', () => runConsoleWalk('console-ux', async ({ page, dev, captur
       // Force expiry with a draft open. A different role must start with its own view.
       const changed = { ...answers.session, user: { ...answers.session.user, role: 'requester' } };
       await setAnswers({ ...answers, session: changed });
-      await page.eval(`(() => {
-        const original = window.fetch;
-        window.fetch = (url, opts) => {
-          const path = new URL(url, location.href).pathname;
-          if (path === '/api/v1/hosts') return Promise.resolve(Response.json({}, {status: 401}));
-          if (path === '/api/v1/session') return Promise.resolve(Response.json(opts?.method === 'POST'
-            ? ${JSON.stringify(changed)} : {}, {status: opts?.method === 'POST' ? 200 : 401}));
-          if (path === '/api/v1/auth/options') return Promise.resolve(Response.json({}));
-          return original(url, opts);
-        };
-        window.Vernimp.api.call('hosts').catch(() => {});
-      })()`);
-      await page.wait("document.querySelector('#sign-in-form input[name=password]') && !document.querySelector('#gate').hidden", 'sign in again', 4500);
-      await page.eval(`(() => {
-        const form = document.querySelector('#sign-in-form');
-        form.username.value = 'local-fixture';
-        form.password.value = crypto.randomUUID();
-        form.requestSubmit();
-      })()`);
+      const signInAgain = async () => {
+        await page.eval(`(() => {
+          const original = window.fetch;
+          window.fetch = (url, opts) => {
+            const path = new URL(url, location.href).pathname;
+            if (path === '/api/v1/hosts') return Promise.resolve(Response.json({}, {status: 401}));
+            if (path === '/api/v1/session') return Promise.resolve(Response.json(opts?.method === 'POST'
+              ? ${JSON.stringify(changed)} : {}, {status: opts?.method === 'POST' ? 200 : 401}));
+            if (path === '/api/v1/auth/options') return Promise.resolve(Response.json({}));
+            return original(url, opts);
+          };
+          window.Vernimp.api.call('hosts').catch(() => {});
+        })()`);
+        await page.wait("document.querySelector('#sign-in-form input[name=password]') && !document.querySelector('#gate').hidden", 'sign in again', 4500);
+        await page.eval(`(() => {
+          const form = document.querySelector('#sign-in-form');
+          form.username.value = 'local-fixture';
+          form.password.value = crypto.randomUUID();
+          form.requestSubmit();
+        })()`);
+      };
+      await signInAgain();
       await page.wait("location.hash === '#requests' && !document.querySelector('#shell').hidden", 'changed role home', 4500);
       assert.equal(await page.exists('#binding-form'), false);
       assert.equal(await page.visible('#open-alerts'), false);
+      // The same person signs in again: the page stays, and the keyboard goes on in it.
+      await signInAgain();
+      await page.wait("!document.querySelector('#shell').hidden && document.activeElement?.id === 'main'", 'the focus after signing in again', 4500);
     }
     phase(role);
   }

@@ -14,7 +14,7 @@ import (
 func TestReleaseNotesFollowOnlyTheCheckedAsset(t *testing.T) {
 	s, _, dir := holdService(t)
 	s.CanCheck = func(context.Context) error { return nil }
-	const notes = "Line one\n<em>Line two</em>"
+	const notes = "Line one\n<em>Line two</em>\n[Release notes truncated]"
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, "/commits/") {
 			if err := json.NewEncoder(w).Encode(map[string]string{"sha": strings.Repeat("b", 40)}); err != nil {
@@ -41,7 +41,7 @@ func TestReleaseNotesFollowOnlyTheCheckedAsset(t *testing.T) {
 		t.Fatal(err)
 	}
 	v, err := s.View(t.Context())
-	if err != nil || v.Candidate == nil || v.ReleaseNotes != notes {
+	if err != nil || v.Candidate == nil || v.ReleaseNotes != notes || v.NotesTruncated {
 		t.Fatalf("checked release text is missing: %v", err)
 	}
 	c := *v.Candidate

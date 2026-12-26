@@ -45,7 +45,13 @@ func networksView(a store.TenantAssignment) tenantNetworks {
 func (in tenantNetworks) assignment() (store.TenantAssignment, error) {
 	var out store.TenantAssignment
 	for i, n := range in.Networks {
-		p, err := netguard.ParsePrivateNetwork(strings.TrimSpace(n.Network))
+		value := strings.TrimSpace(n.Network)
+		// Accept a full-length prefix here only. Keep the stored form and
+		// every other spelling subject to the same strict parser.
+		if p, err := netip.ParsePrefix(value); err == nil && p.IsSingleIP() && p.String() == value {
+			value = p.Addr().String()
+		}
+		p, err := netguard.ParsePrivateNetwork(value)
 		if err != nil {
 			return out, fmt.Errorf("%w: network %d: %v", lifecycle.ErrInvalid, i+1, err)
 		}

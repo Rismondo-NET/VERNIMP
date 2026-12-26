@@ -10,6 +10,7 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsplan"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
@@ -288,7 +289,15 @@ func (s *Service) setupCertificateChoices(ctx context.Context, out *SetupCheck, 
 			continue
 		}
 		if ca.ID != "" && ca.Source != store.CASourceACME {
-			out.Names = append(out.Names, SetupName{Name: one[0], OK: true})
+			view := SetupName{Name: one[0], OK: true}
+			if err := s.checkIssuerNames(ctx, s.DB.SQL(), ca, store.Certificate{Names: one}); err != nil {
+				if cause.Of(err).Code != cause.CANamesNotAllowed {
+					return err
+				}
+				view.OK = false
+				view.Reason = ca.Name + " does not allow this name. Choose another name or certificate authority"
+			}
+			out.Names = append(out.Names, view)
 			continue
 		}
 		view, err := s.setupName(ctx, one[0], ca, allDNS)

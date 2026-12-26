@@ -84,6 +84,39 @@ test('systems', async (t) => {
   await page.eval(readFileSync(new URL('../../static/causes/generic.js', import.meta.url), 'utf8'));
   const run = async (body) => JSON.parse(await page.eval(`(async()=>{${body}})().then((x) => JSON.stringify(x ?? null))`));
 
+  await t.test('a pending computer opens the same comparison from Systems as from Agents', async () => {
+    for (const [method, action] of [['bulk', 'review-host'], ['adoption', 'adopt-host']]) {
+      const got = await run(`await make({ host: { state: 'pending', enrollmentMethod: '${method}' }, alone: true, empty: true,
+        status: { level: 'amber', code: 'act' }, reason: { text: 'New computer', decision: true } });
+        const V = Vernimp, main = document.querySelector('#main');
+        V.current.data = await V.views.systems.load({});
+        V.ui.put(main, V.views.systems.render(V.current.data));
+        const button = main.querySelector('td[data-label=Next] button');
+        button?.click();
+        const result = [button?.dataset.action, button?.dataset.id, words(document.querySelector('#modal-title'))];
+        V.ui.closeModal();
+        return result;`);
+      assert.deepEqual(got, [action, 'h1', 'Compare and confirm web01.example.test']);
+    }
+  });
+
+  await t.test('a leaked key leads to its own incident even when another service came first', async () => {
+    const got = await run(`const sql = { id: 'other', title: 'SQL Server', level: 'amber', summary: 'SQL Server needs attention.',
+        object: {}, certificates: [], alerts: [], jobs: [], page: 'alerts' };
+      const leak = { ...sql, id: 'leak', title: 'Key leaked', summary: 'Replace the leaked key.', alerts: [{ condition: 'leaked_key' }],
+        page: 'certificates/crt_fw', pageName: 'the certificate' };
+      await make({ status: { level: 'red', code: 'leaked' }, incidents: [sql, leak] });
+      const result = async () => { const main = await show(); return [main.querySelector('.answer-next .primary')?.getAttribute('href'),
+        words(main.querySelector('.system-others'))]; };
+      const both = await result();
+      world.incidents = [sql];
+      return [both, await result()];`);
+    assert.equal(got[0][0], '#certificates/crt_fw');
+    assert.match(got[0][1], /SQL Server/);
+    assert.equal(got[1][0], null, 'the unrelated alert must not become the main action');
+    assert.match(got[1][1], /SQL Server/);
+  });
+
   await t.test('one verdict for a place: shape, words and why', async () => {
     const cases = [
       [{}, null, 'green', 'Right certificate', null],

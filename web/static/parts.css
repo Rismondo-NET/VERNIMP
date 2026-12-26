@@ -33,6 +33,7 @@
 }
 :root[data-theme='light'] .tag.warning { color: color-mix(in srgb, var(--orange) 80%, var(--ink)); }
 :is(td, .work-act) a.next { font-weight: var(--weight-medium); }
+.panel td button.link { justify-content: flex-start; font-weight: var(--weight-medium); text-align: start; }
 .work-act a.next { display: inline-flex; align-items: center; min-height: var(--control-height); color: var(--link); }
 .copied-value {
   display: inline-flex;
