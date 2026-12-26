@@ -173,6 +173,14 @@ func (s Settings) checkContent(csr *x509.CertificateRequest) error {
 	return nil
 }
 
+// knownContent says whether checkContent refuses a part for what it is. Older
+// versions also stored the identifiers of parts that pass now.
+func knownContent(id string) bool {
+	return strings.HasPrefix(id, oidStandard.String()+".") ||
+		slices.ContainsFunc(slices.Concat(refusedAttributes, refusedExtensions, []asn1.ObjectIdentifier{oidExtensions, oidNameValue}),
+			func(known asn1.ObjectIdentifier) bool { return known.String() == id })
+}
+
 // unknownExtension says that VERNIMP does not know the extension. It passes in
 // a request, but the CA must not copy it into the certificate.
 func unknownExtension(id asn1.ObjectIdentifier) bool {

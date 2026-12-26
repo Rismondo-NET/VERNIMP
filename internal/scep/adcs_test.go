@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/url"
 	"reflect"
+	"strings"
 	"testing"
 	"unicode/utf16"
 
@@ -241,6 +242,10 @@ func TestADCSRequestExtensions(t *testing.T) {
 		}
 		if got := adcsCause(t, p, der); got != want {
 			t.Errorf("%s: %q, want %q", id, got, want)
+		}
+		// Old records name parts that pass now. Their history must not ask for a change on the device.
+		if text := causeText(causeContent + ":" + id); id != "1.3.6.1.4.1.311.25.2" && strings.Contains(text, "Remove it on the device") == allowed {
+			t.Errorf("%s: %s", id, text)
 		}
 	}
 }

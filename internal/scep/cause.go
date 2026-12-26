@@ -70,6 +70,9 @@ func causeText(cause string) string {
 		return "The profile does not allow the value of the subject field " + field + " in the request. Remove the field on the device, or allow the value: edit the profile and add it under Advanced, Other subject fields."
 	}
 	if id, ok := strings.CutPrefix(cause, causeContent+":"); ok {
+		if !knownContent(id) {
+			return "VERNIMP refused a part of this request that it did not know (identifier " + id + "). Since version 0.1.49 it passes such a part on. Let the device ask again. If it is refused again, the request contains the part twice."
+		}
 		return "The request contains a part that could make the CA issue something else than this profile allows (identifier " + id + "). Remove it on the device."
 	}
 	switch cause {
@@ -96,7 +99,7 @@ func causeText(cause string) string {
 	case causeCA:
 		return "The device asked for a CA certificate."
 	case causeExtension:
-		return "The request contains a critical extension that is not supported."
+		return "VERNIMP refused a critical extension in this request. Since version 0.1.49 it accepts such a request. Let the device ask again."
 	case causeSubject:
 		return "A subject field is empty, too long or malformed, or this profile does not allow its value."
 	case causeSubjectField:
@@ -166,7 +169,7 @@ func causeText(cause string) string {
 	case causeAccount:
 		return "The request names a Windows account by its identifier (SID). VERNIMP does not pass that on, because the certificate could then sign in as that account. Remove the identifier from the request."
 	case causeContent:
-		return "The request asks the CA for a usage or setting that this profile does not allow, or contains one that VERNIMP does not know. It would go to the CA unchanged, so VERNIMP does not send it."
+		return "The request asks the CA for a usage or setting that this profile does not allow. It would go to the CA unchanged, so VERNIMP does not send it. Version 0.1.47 and older also gave this cause for parts that they did not know."
 	case OrderDenied:
 		return "The AD CS CA denied the request. The device has to create a new request."
 	case OrderUnusable:
