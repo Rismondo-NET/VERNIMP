@@ -5,7 +5,7 @@
     adcs_name_policy: plain('certificate', 'the AD CS profile refused a DNS name', 'Review the certificate names and the CA profile’s allowed names and suffixes.', '#settings/ca', 'Open certificate authorities'),
     adcs_agent_wait: plain('clock', 'waiting for the Windows enrollment agent', 'Check that the assigned agent is connected and in Deliver mode.', '#hosts', 'Open Agents'),
     adcs_pair_not_allowed: plain('lock', 'the local file on the Windows agent does not allow this CA and template', 'Add the pair to adcs-operations.json on the agent, or remove the file and allow certificate requests during agent setup.'),
-    adcs_permission_off: plain('lock', 'certificate requests are not allowed on the Windows agent', 'Run the agent setup on that computer as an administrator and choose Allow requests.', '#hosts', 'Open Agents'),
+    adcs_permission_off: plain('lock', 'certificate requests are not allowed on the Windows agent', 'A local administrator runs VERNIMP-Setup.exe on that computer and chooses Allow requests.', '#hosts', 'Open Agents'),
     adcs_permission_file_invalid: plain('lock', 'the local file on the Windows agent cannot be used', 'Correct or remove adcs-operations.json on the agent.'),
     adcs_agent_offline: plain('clock', 'the Windows agent is offline', 'Check that the computer runs and its agent service is started.', '#hosts', 'Open Agents'),
     adcs_agent_environment: plain('lock', 'the Windows agent belongs to another environment', 'Choose an agent of the same environment as the CA.', '#settings/ca', 'Open certificate authorities'),

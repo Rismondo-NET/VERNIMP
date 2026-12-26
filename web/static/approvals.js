@@ -313,7 +313,8 @@
         resolve(value);
       };
       function onClose() {
-        if (settled) return;
+        // A dialog that was closed just before this one opened reports it only now.
+        if (settled || modal.open) return;
         if (V.app.expired) return settle(CANCELLED); // reopen to review with the next session
         put($('#modal-body'), '');
         settle(CANCELLED);

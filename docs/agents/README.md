@@ -1011,7 +1011,7 @@ If `adcs-operations.json` exists, a pair serves devices only with its own `devic
 
 A kind of name without an entry is refused. A pair with `devices` and without `allowed_suffixes` holds these limits for every other request too.
 
-**Check it.** Open the host in **Agents**. **AD CS certificate requests** shows **Allowed on this computer**, **Not allowed on this computer**, **Limited by a local file** or **Local file cannot be used**. `powershell -ExecutionPolicy Bypass -File "C:\ProgramData\VERNIMP-Worker\agent-code\Status-Worker.ps1"` shows the same on the computer, in an elevated console.
+**Check it.** Open the computer under **Systems**. **AD CS certificate requests** shows **Allowed**, **Not allowed**, **Limited by a local file** or **Local file cannot be used**. For **Not allowed**, it also says what a local administrator does there and offers the setup. `powershell -ExecutionPolicy Bypass -File "C:\ProgramData\VERNIMP-Worker\agent-code\Status-Worker.ps1"` shows the same on the computer, in an elevated console.
 
 **What the agent reads.** For the AD CS form, the agent reads the enrollment services and certificate templates of its own forest over signed and encrypted LDAP. This changes nothing and works in **Inspect only** mode and without the permission above. It reports names, usages, periods, key settings, CA certificates and whether its computer account may enroll.
 

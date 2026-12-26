@@ -17,12 +17,20 @@
   const usable = (hosts) => hosts.filter((h) => h.state === 'active' && h.mode === 'deliver' &&
     h.agent_version && !h.linux && h.connection_profile_id && Date.parse(h.not_after) > V.ui.clock.now());
 
+  // Only a local administrator can allow requests. The console says how, and has no switch for it.
+  const ALLOW = html`A local administrator runs <code>VERNIMP-Setup.exe</code> there and chooses <strong>Allow requests</strong>. If setup opens with another page, choose <strong>Certificate requests…</strong> first.`;
   const PERMISSION = {
-    off: ['warning', 'Certificate requests are not allowed on this computer yet. Run the agent setup there as an administrator and choose Allow requests.'],
+    off: ['warning', html`Certificate requests are not allowed on this computer yet. ${ALLOW}`],
     invalid: ['warning', 'Its local file adcs-operations.json cannot be used, so it refuses every request.'],
     file: ['', 'Its local file adcs-operations.json limits which CAs and templates it may use.'],
     '': ['', 'This agent version allows only what its local file adcs-operations.json lists.'],
   };
+
+  const limit = (h) => PERMISSION[h.adcs_permission || '']?.[1] || '';
+  /** What the computer allows, and how that changes. Empty for an agent that does not report it. */
+  const permission = (h) => h.adcs_permission && html`${{ on: 'Allowed', file: 'Limited by a local file', invalid: 'Local file cannot be used', off: 'Not allowed' }[h.adcs_permission]}
+    <small>${h.adcs_permission === 'off' ? ALLOW : PERMISSION[h.adcs_permission]?.[1] || 'A local administrator allowed it. The CAs that name this computer decide which templates it uses.'}</small>
+    ${h.adcs_permission === 'off' && h.state === 'active' && may('manage') && !api.isSample() && html`<div class="actions">${V.ui.button('Get the setup…', { action: 'agent-downloads', data: { id: h.id, purpose: 'requests' } })}</div>`}`;
 
   // ---- what the agents read --------------------------------------------------------------------
   /**
@@ -370,7 +378,7 @@
     return html`${!blocked.length ? chip('success', one ? 'Agent ready' : `${agents.length} agents ready`)
       : blocked.length === agents.length ? chip('error', one ? 'Agent not available' : 'No agent available')
       : chip('warning', `${blocked.length} of ${agents.length} agents not available`)}
-      ${blocked.map((a) => html`<small>${a.name}: ${a.text}</small>`)}`;
+      ${blocked.map((a) => html`<small><a href="#hosts/${encodeURIComponent(a.id)}">${a.name}</a>: ${a.cause === 'adcs_permission_off' ? PERMISSION.off[1] : a.text}</small>`)}`;
   }
 
   // ---- the editor ------------------------------------------------------------------------------
@@ -438,8 +446,15 @@
               return template ? done : [];
             },
           })) },
-          { name: 'allowedNames', label: 'Allowed DNS names', type: 'list', rows: 3, value: settings.allowedNames || [], hint: 'One exact name per line. Enter a wildcard explicitly to allow it.' },
-          { name: 'allowedSuffixes', label: 'Allowed DNS suffixes', type: 'list', rows: 3, value: settings.allowedSuffixes || [], hint: 'One suffix per line. A suffix allows its subdomains. Enter the suffix itself under Allowed DNS names to allow it too.' },
+          { name: 'allowedNames', group: 'Allowed names', groupHint: 'VERNIMP requests certificates from this CA only for these names. Fill in at least one of the two lists.',
+            label: 'Allowed DNS names', type: 'list', flag: false, rows: 3, value: settings.allowedNames || [], hint: 'One exact name per line. Enter a wildcard explicitly to allow it.' },
+          // The server wants 1 to 256 in both lists together. The second one says so: whoever leaves the first can still fill it in.
+          { name: 'allowedSuffixes', group: 'Allowed names', label: 'Allowed DNS suffixes', type: 'list', flag: false, rows: 3, value: settings.allowedSuffixes || [],
+            hint: 'One suffix per line. A suffix allows its subdomains. Enter the suffix itself under Allowed DNS names to allow it too.',
+            validateEmpty: true, live: true, validateWith: 'allowedNames', validate(suffixes, all) {
+              const count = suffixes.length + all.allowedNames.length;
+              return !count ? 'Enter at least one DNS name or one suffix.' : count > 256 ? `Enter at most 256 names and suffixes together. There are ${count}.` : '';
+            } },
           { ...right, name: 'renewalDays', label: 'Template renewal period in days', type: 'number', min: 0, max: 3650, value: settings.renewalDays || 0, hint: 'Use 0 for timing based on the issued certificate lifetime.' },
           { ...right, name: 'allowClientAuth', label: 'Allow client authentication', type: 'checkbox', value: !!settings.allowClientAuth,
             hint: 'Needed when the template adds client authentication. Use a dedicated template for this.' },
@@ -470,5 +485,5 @@
     },
   };
 
-  V.adcs = { merge, chooser, agentList, availability, usable, PERMISSION };
+  V.adcs = { merge, chooser, agentList, availability, usable, permission, limit };
 })();

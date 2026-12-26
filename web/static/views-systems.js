@@ -654,6 +654,7 @@
         ['Last contact', contact(h)],
         ['Agent', html`${h.agent_version ? `Version ${h.agent_version}` : 'Version not reported'}${newer(h) && html`<small>Version ${newer(h)} is ready.</small>`}`],
         ['May do', mayDo(h)],
+        ...(h.adcs_permission ? [['AD CS certificate requests', V.adcs.permission(h)]] : []),
       ])}<div class="actions">${inspect(h)}${menu.length > 0 && rowMenu('agent-more', h.hostname, '', menu)}</div></div>
       ${h.state !== 'pending' && html`${parts.fold('agent-found', 'Certificates and services found on it', inventory ? html`${found ? count(found, 'certificate', 'certificates') : 'none'}, read ${parts.moment(inventory.observed_at)}` : 'not read yet', part('found'))}
       ${!h.linux && h.state === 'active' && h.agent_version && parts.fold('agent-roles', 'Services the agent may change', '', part('roles'))}`}
