@@ -92,6 +92,7 @@ Release archives come from [tools/package.ps1](tools/package.ps1), which also co
 | --- | --- |
 | Install, upgrade and remove | [Installation guide](docs/installation/README.md) |
 | Certificate sources and DNS providers | [Issuer guide](docs/issuers/README.md) |
+| Device and user certificates through Intune, Wi-Fi and VPN sign-in with NPS | [Device certificates](docs/DEVICE-CERTIFICATES.md) |
 | Firewalls, appliances and cloud services | [Consumer guide](docs/consumers/README.md) |
 | Windows and Linux hosts | [Agent guide](docs/agents/README.md) |
 | Daily work, monitoring and updates | [Operations guide](docs/operations/README.md) |
