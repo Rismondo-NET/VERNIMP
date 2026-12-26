@@ -9,7 +9,7 @@ export async function templatesWalk({ page, get, check, hash, submitForm, select
   await page.wait("document.querySelector('#issuing-ca-form')", 'the issuing CA form');
   await selectLabel(page, '#issuing-ca-form-environment', 'Lab');
   await page.fill('#issuing-ca-form-name', 'Lab issuing CA');
-  await selectLabel(page, '#issuing-ca-form-ekuTemplate', 'TLS server and client');
+  await page.click('#issuing-ca-form-ekuTemplate-tls_both');
   await page.fill('#issuing-ca-form-crlUrl', 'http://pki.example.test/lab.crl');
   await page.fill('#issuing-ca-form-issuerUrl', 'http://pki.example.test/lab.crt');
   await submitForm(page, 'issuing-ca-form');

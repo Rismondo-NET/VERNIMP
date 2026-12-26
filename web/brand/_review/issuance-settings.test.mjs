@@ -127,14 +127,17 @@ test('a new CA asks for what differs from CA to CA; the rest is closed', () => {
   vm.runInContext(readFileSync(new URL('../../static/views-issuingca.js', import.meta.url), 'utf8'), context);
   V.settingsFields = { environment: () => ({ name: 'environment', required: true, value: 'production' }) };
   const fields = (publicationOrigin, values) => {
-    V.views['issuing-ca-new'].bind(null, { publicationOrigin }, {}, { host: {}, onCancel: () => {} });
+    V.views['issuing-ca-new'].bind(null, { publicationOrigin }, {}, { host: { addEventListener() {} }, onCancel: () => {} });
     return V.form.fields({ kind: 'root', ...values });
   };
   const open = (list) => [...list.filter((f) => !f.advanced)].map((f) => f.name);
-  const usual = ['kind', 'environment', 'name', 'ekuTemplate', 'leafValidityDays', 'allowedNamePatterns'];
+  const usual = ['ekuTemplate', 'name', 'kind', 'environment', 'allowedNamePatterns', 'leafValidityDays'];
   assert.deepEqual(open(fields('https://pki.example.test')), usual);
   // Without an address of its own the CA cannot be created before both are typed: they must not hide.
   assert.deepEqual(open(fields('')), [...usual, 'issuerUrl', 'crlUrl']);
+  // The certificate of the CA fixes these for good. How many CAs may stand below it is no question: VERNIMP signs none.
+  const all = fields('https://pki.example.test').map((f) => f.name);
+  assert.ok(all.includes('permittedDNSDomains') && !all.includes('pathLength'));
   // What stays closed has a value that works.
   for (const f of fields('https://pki.example.test').filter((f) => f.advanced && f.required)) assert.ok(f.value !== undefined && f.value !== '', f.name);
 });
