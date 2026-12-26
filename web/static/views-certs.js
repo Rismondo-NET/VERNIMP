@@ -1516,6 +1516,16 @@
       const identity = V.templates.renderCertificateNameFields(choices, host);
       const suggestedName = consoleName || suggestedNames[0]?.replace(/^\*\./, '') || agentName || '';
       const isACME = (v) => choices.some((p) => p.id === v.caProfileId && p.source === 'acme');
+      const adcsOf = (v) => {
+        const { adcs } = choices.find((p) => p.id === v.caProfileId && p.source === 'adcs-agent') || {};
+        return adcs?.template ? adcs : null;
+      };
+      // The server refuses these names too. Here the person learns it at the field, before anything is sent.
+      const outsideAdcs = (names, v) => {
+        const adcs = adcsOf(v);
+        const outside = adcs ? (names || []).filter((name) => name && !V.hostIssuers.adcsAllows(adcs, name.toLowerCase().replace(/\.$/, ''))) : [];
+        return outside.length ? `This CA does not allow ${outside.join(', ')}.` : '';
+      };
       const existingOnly = (v) => admin && isACME(v) && !!v.acmePreauthorizedOnly;
       const withoutDNS = (v) => existingOnly(v) || choices.some((p) => p.id === v.caProfileId && p.source !== 'acme');
       const proof = (v) => existingOnly(v) ? { acmePreauthorizedOnly: true } : withoutDNS(v) ? {} : { dnsProfileIds: v.dnsProfileIds };
@@ -1557,7 +1567,10 @@
             { name: 'name', section: 'Names', value: suggestedName.slice(0, 64), label: 'Display name', type: 'text', required: true, hint: 'How VERNIMP lists it: 1 to 64 letters, digits, spaces, dots, hyphens or underscores.', validate: (v) => (/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/.test(v) ? '' : 'Use 1 to 64 letters, digits, spaces, dots, hyphens or underscores, starting with a letter or digit.') },
             { name: 'caProfileId', column: 'right', section: 'Issuer and proof', label: 'Certificate authority', type: 'select', required: true, half: template.showWhen(v), options: choices.map(profileOption), value: choices.length === 1 ? choices[0].id : '' },
             { ...template, half: true },
-            ...nameFields.map(f => suggestedName && f.name === 'names' ? { ...f, value: suggestedNames.length ? suggestedNames : [suggestedName] } : f),
+            ...nameFields.map(f => f.name !== 'names' ? f : {
+              ...f, validate: (names, all) => f.validate(names, all) || outsideAdcs(names, all),
+              ...(suggestedName && { value: suggestedNames.length ? suggestedNames : [suggestedName] }),
+            }),
             { name: 'acmePreauthorizedOnly', type: 'checkbox', value: false,
               label: 'Use only names already validated by the CA',
               showWhen: (v) => admin && isACME(v),
@@ -1590,6 +1603,7 @@
             return await api.call('createCertificate', { body, idempotencyKey: keyFor(body) });
           } catch (error) {
             if (error.cause?.code === 'certificate_environment_too_low') error.field = 'environment';
+            else if (error.cause?.code === 'ca_names_not_allowed') error.field = 'names';
             else error.field = identity.errorField(error, v) || error.field;
             if (v.renewalMode === 'override' && /renewBeforeDays|does not fit.*lifetime/i.test(error.message)) error.field = 'renewBeforeDays';
             throw error;
@@ -1629,9 +1643,13 @@
           return put(preview, html`<p>${existingProof}</p>`);
         }
         if (withoutDNS(v)) {
-          const vernimpCA = choices.some((p) => p.id === v.caProfileId && p.source === 'vernimp');
-          preview.hidden = !vernimpCA;
-          return vernimpCA ? put(preview, html`<p>The selected VERNIMP CA checks the names against its issuance policy when you issue the certificate.</p>`) : undefined;
+          const adcs = adcsOf(v);
+          preview.hidden = !adcs && !choices.some((p) => p.id === v.caProfileId && p.source === 'vernimp');
+          if (adcs) {
+            const allowed = [...(adcs.allowedNames || []), ...(adcs.allowedSuffixes || []).map((s) => 'names under ' + s)];
+            return put(preview, html`<p class="break">This CA allows ${allowed.slice(0, 6).join(', ')}${allowed.length > 6 && ` and ${allowed.length - 6} more`}.</p>`);
+          }
+          return preview.hidden ? undefined : put(preview, html`<p>VERNIMP checks the names against the issuance policy of this CA when you create the certificate.</p>`);
         }
         preview.hidden = false;
         if (!dnsProfiles.length) {

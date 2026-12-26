@@ -471,8 +471,35 @@ func TestADCSRefusesForeignNamesAndRequiresProductionApproval(t *testing.T) {
 	w, _, _, peer, settings, _ := newADCSWorld(t)
 	c := w.admin()
 	profile := id(w, c.must(201, "POST", adcsPath, settings))
-	path := createADCSCertificate(w, profile, "not-svc.lab.test")
+	foreign := map[string]any{"name": "foreign", "names": []string{"svc.lab.test", "not-svc.lab.test"}, "caProfileId": profile, "environment": "lab", "keyPolicy": "ecdsa-p256"}
+	refused := c.must(400, "POST", "/api/v1/certificates", foreign)
+	why, _ := refused["cause"].(map[string]any)
+	if text := fmt.Sprint(refused["error"]); why["code"] != cause.CANamesNotAllowed || !strings.Contains(text, "Lab AD CS does not allow not-svc.lab.test.") {
+		t.Fatalf("the refusal does not name the CA and the name: %v", refused)
+	}
+	if n := w.count(`SELECT count(*) FROM certificates`); n != 0 {
+		t.Fatalf("a refused certificate was stored: %d", n)
+	}
+
+	// The names of the CA can change later: before the order, nothing is ordered.
+	path := createADCSCertificate(w, profile, "svc.lab.test")
+	allow := func(name string) {
+		if _, err := w.app.DB.SQL().Exec(`UPDATE adcs_profiles SET allowed_names=json_array(?), allowed_suffixes='[]' WHERE ca_profile_id=?`, name, profile); err != nil {
+			t.Fatal(err)
+		}
+	}
+	certificate := strings.TrimPrefix(path, "/api/v1/certificates/")
+	allow("other.lab.test")
+	c.must(400, "POST", path+"/issue", nil)
+	c.must(400, "POST", path+"/force-renew", nil)
+	c.must(400, "POST", "/api/v1/approvals/preview", map[string]any{"action": approval.ActionIssue, "certificateId": certificate})
+	if n := w.count(`SELECT count(*) FROM jobs WHERE kind='issue'`); n != 0 {
+		t.Fatalf("an order exists for a name that the CA does not allow: %d", n)
+	}
+	// Between the order and its start, the order itself refuses.
+	allow("svc.lab.test")
 	jobID := c.must(202, "POST", path+"/issue", nil)["jobId"].(string)
+	allow("other.lab.test")
 	w.drive()
 	j, err := w.app.Engine.Job(w.ctx, jobID)
 	if err != nil || j.State != engine.JobFailed || j.CauseCode != cause.ADCSNamePolicy {

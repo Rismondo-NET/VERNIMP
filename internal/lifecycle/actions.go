@@ -73,6 +73,9 @@ func (s *Service) admit(sc approval.Scope, actor string) func(context.Context, *
 			if err == nil && s.Clock.Now().Before(version.NotAfter) {
 				return "", conflictf("a valid version exists; redeploy it, or use force renewal for a new one")
 			}
+			if err := s.checkOrderNames(ctx, tx, sc.Certificate, jobID); err != nil {
+				return "", err
+			}
 		}
 		grant, err := s.Approvals.Admit(ctx, tx, sc, actor, jobID)
 		if err == nil && (sc.Action == approval.ActionIssue || sc.Action == approval.ActionForceRenew) {
@@ -255,6 +258,9 @@ func (s *Service) forceRenewAs(ctx context.Context, actor string, cert store.Cer
 			if err := prepare(tx, id); err != nil {
 				return "", err
 			}
+		}
+		if err := s.checkOrderNames(ctx, tx, certificateID, id); err != nil {
+			return "", err
 		}
 		grant, err := admit(ctx, tx, id)
 		if err != nil {

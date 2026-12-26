@@ -201,6 +201,18 @@ func TestCAReissueReviewNamesWhatPreventsIt(t *testing.T) {
 	}
 }
 
+func TestCAReissueReviewFindsNamesTheNewCARefuses(t *testing.T) {
+	t.Parallel()
+	f := caReissue(t, 1)
+	f.certificate(store.Certificate{ID: "outside", Names: []string{"www.example.org"}})
+	f.adcsTarget()
+	f.exec(`UPDATE certificates SET environment='production'`)
+	got := f.review(CAReissueInput{TargetCAProfileID: "next"})
+	if blocker := got["outside"].Blocker; got["c0"].Blocker != "" || !strings.Contains(blocker, "Next CA does not allow www.example.org.") {
+		t.Errorf("move to a CA with a name list: %q and %q", got["c0"].Blocker, blocker)
+	}
+}
+
 func TestCAReissueRefusesUnusableTarget(t *testing.T) {
 	t.Parallel()
 	f := caReissue(t, 1)

@@ -51,6 +51,7 @@
       }),
     },
     ca_eab_required: plain('key', 'the CA needs an EAB credential that its profile does not have', 'Get the EAB key ID and HMAC key from the CA, add them to the CA profile, then retry.', '#settings/ca', 'Open certificate authorities'),
+    ca_names_not_allowed: plain('certificate', 'the CA does not allow a requested name', 'Change the name, or have the allowed names of this CA changed.', '#settings/ca', 'Open certificate authorities'),
     certificate_environment_too_low: plain('warning', 'the certificate environment is below that of a selected profile', 'Choose the highest environment of the selected CA and DNS providers or higher.'),
     caa_forbidden: plain('alert', 'a CAA record forbids issuance', 'Review the record and suggested change in the cause, then retry the parked issuance after DNS is corrected.', '#certificates', 'Open certificates'),
     ca_eab_rejected: plain('key', 'the CA refused the EAB credential', 'Create a new EAB credential at the CA, replace it on the CA profile, then retry. The refused one is not sent again.', '#settings/ca', 'Open certificate authorities'),

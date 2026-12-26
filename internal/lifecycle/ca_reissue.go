@@ -368,6 +368,9 @@ func (s *Service) reissued(ctx context.Context, q store.Querier, c store.Certifi
 		}
 	}
 	err := checkCertificateIdentity(ctx, q, target, &check, true)
+	if err == nil {
+		err = s.checkIssuerNames(ctx, q, target, next)
+	}
 	if c.Identity != nil {
 		next.TemplateVersionID = check.TemplateVersionID
 	}

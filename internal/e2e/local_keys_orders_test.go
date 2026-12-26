@@ -365,8 +365,8 @@ func TestLocalKeyOfALaterOrderIsNotUsedByAnEarlierOne(t *testing.T) {
 			w.secureLocally(ca)
 			w.run(w.delivered)
 			path := certificatesURL + w.certID
-			refuse()
 			first := c.must(202, "POST", path+"/force-renew", nil)["jobId"].(string)
+			refuse()
 			w.run(func() bool { return w.jobState(first) == engine.JobFailed })
 			if len(w.worker.MadeKeys) != 2 || len(w.versions()) != 1 {
 				t.Fatalf("fixture: %d keys, %d versions\n%s", len(w.worker.MadeKeys), len(w.versions()), w.jobs())
