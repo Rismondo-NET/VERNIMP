@@ -438,6 +438,22 @@ func TestSplitEntryACME(t *testing.T) {
 	sameEntryResponse(t, missing, get(first))
 }
 
+// sameOverHTTPS asks the console for the same public file. A browser that knows
+// the console opens even its http addresses over HTTPS.
+func sameOverHTTPS(t *testing.T, h http.Handler, method, url string, plain *http.Response, body []byte) {
+	t.Helper()
+	out := httptest.NewRecorder()
+	h.ServeHTTP(out, httptest.NewRequest(method, url, nil))
+	if out.Code != plain.StatusCode || !bytes.Equal(out.Body.Bytes(), body) {
+		t.Fatalf("%s %s over HTTPS: %d with %d bytes, want %d with %d", method, url, out.Code, out.Body.Len(), plain.StatusCode, len(body))
+	}
+	for _, name := range []string{"Content-Type", "Content-Length", "Cache-Control", "Allow"} {
+		if out.Header().Get(name) != plain.Header.Get(name) {
+			t.Fatalf("%s %s over HTTPS: %s %q, want %q", method, url, name, out.Header().Get(name), plain.Header.Get(name))
+		}
+	}
+}
+
 func TestSplitEntryPublication(t *testing.T) {
 	w, a, h := entryWorld(t)
 	ca := id(w, cellLogin(t, h).must(t, 201, "POST", issuingCAsPath, map[string]any{"name": "Lab issuer", "environment": "lab"}))
@@ -460,6 +476,7 @@ func TestSplitEntryPublication(t *testing.T) {
 		if resp.StatusCode != want {
 			t.Fatalf("publication: %d want %d", resp.StatusCode, want)
 		}
+		sameOverHTTPS(t, h, method, "https://127.0.0.1/pki/"+name, resp, b)
 		return b, resp.Header
 	}
 	for _, ext := range []string{"crt", "crl"} {

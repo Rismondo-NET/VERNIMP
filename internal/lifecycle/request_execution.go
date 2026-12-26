@@ -320,6 +320,9 @@ func (s *Service) failPortalAction(ctx context.Context, req store.CertificateReq
 			return s.setPortalState(ctx, req, store.RequestFailed, cause.KeyLeakedReason())
 		}
 	}
+	if cause.Of(err).Code == cause.CANamesNotAllowed {
+		return s.setPortalState(ctx, req, store.RequestFailed, "The certificate authority no longer allows a requested name. Ask a reviewer to check the allowed names of this CA.")
+	}
 	if errors.Is(err, authz.ErrRole) || errors.Is(err, ErrInvalid) || errors.Is(err, ErrConflict) || errors.Is(err, store.ErrNotFound) {
 		return s.setPortalState(ctx, req, store.RequestFailed, "The requested action could not start. Ask a reviewer to check the certificate and its current state.")
 	}

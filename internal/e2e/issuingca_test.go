@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -169,6 +170,9 @@ func TestIssuingRootDeliversAndPublishes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if strings.Contains(url, "/pki/") {
+			sameOverHTTPS(t, w.app.API.Handler(), method, "https"+strings.TrimPrefix(url, "http"), resp, body)
+		}
 		return body
 	}
 	issuer, err := x509.ParseCertificate(fetch("GET", base+".crt", 200, "application/pkix-cert"))
@@ -279,11 +283,18 @@ func TestIssuingRootConstraintsRefuseBeforeSigning(t *testing.T) {
 		"permittedDNSDomains": []string{".lab.example.test"}, "excludedDNSDomains": []string{"blocked.lab.example.test"},
 		"crlUrl": "http://pki.example.test/root.crl", "issuerUrl": "http://pki.example.test/root.crt",
 	}))
-	for _, name := range []string{"blocked.lab.example.test", "*.lab.example.test"} {
-		certID := id(w, admin.must(201, "POST", "/api/v1/certificates", map[string]any{
-			"name": "Restricted " + strings.ReplaceAll(name, "*", "wildcard"), "caProfileId": caID, "names": []string{name},
-		}))
+	for i, name := range []string{"blocked.lab.example.test", "*.lab.example.test"} {
+		body := map[string]any{"name": fmt.Sprintf("Restricted %d", i), "caProfileId": caID, "names": []string{name}}
+		if refused := admin.must(400, "POST", "/api/v1/certificates", body); !strings.Contains(fmt.Sprint(refused["error"]), "Restricted root does not allow "+name+".") {
+			t.Fatalf("the refusal does not name the CA and the name: %v", refused)
+		}
+		// The signature itself refuses a name that got there in another way.
+		body["names"] = []string{fmt.Sprintf("fine%d.lab.example.test", i)}
+		certID := id(w, admin.must(201, "POST", "/api/v1/certificates", body))
 		jobID := admin.must(202, "POST", "/api/v1/certificates/"+certID+"/issue", nil)["jobId"].(string)
+		if _, err := w.app.DB.SQL().Exec(`UPDATE certificates SET names=json_array(?),identity=NULL WHERE id=?`, name, certID); err != nil {
+			t.Fatal(err)
+		}
 		w.drive()
 		if _, err := store.LatestVersion(w.ctx, w.app.DB.SQL(), certID); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("restricted name %s reached signing: %v", name, err)

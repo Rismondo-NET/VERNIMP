@@ -283,7 +283,7 @@ const (
 // not-found answer and the console files (Server.muxes), and the plain HTTP
 // listener of internal/app (consolelistener.go, issuingca.go plainPKI), which
 // answers /pki/ files and the /scep/ profiles that allow it (both listeners share
-// the entries in Routes), and redirects everything else to HTTPS. The method "*"
+// the entries), and redirects everything else to HTTPS. The method "*"
 // is a pattern without a method. GET patterns also answer HEAD.
 func nonAPIRoutes() []Route {
 	return []Route{
@@ -297,7 +297,7 @@ func nonAPIRoutes() []Route {
 		{http.MethodGet, "/pki/ca_{id}-g{generation}.crt", scopeTenant, viaIssuingCA},
 		{http.MethodHead, "/pki/ca_{id}-g{generation}.crt", scopeTenant, viaIssuingCA},
 		{"*", "/.well-known/acme-challenge/", scopePublic, viaNone}, // HTTP-01 listener of internal/app (internal/challenge): answers held in memory, one 404 for the rest
-		{"*", "/pki/", scopePublic, viaNone},                        // plain listener: any other /pki/ path, 404 without a lookup
+		{"*", "/pki/", scopePublic, viaNone},                        // both listeners: any other /pki/ path, 404 without a lookup
 		{"*", "/", scopePublic, viaNone},                            // plain listener: everything else, redirect to HTTPS
 	}
 }

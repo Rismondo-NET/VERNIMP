@@ -96,6 +96,8 @@ type Server struct {
 	Limits     Limits
 	Enrollment http.Handler // RFC 8555 listener on the console TLS port
 	SCEP       *scep.Server // RFC 8894 on the same port, and RFC 7030 on the EST listener
+	// CAFiles answers the public /pki/ files of the issuing CAs.
+	CAFiles func(*http.Request) *http.Response
 	// InternalCA is the installation's own CA, when it has one: its certificate
 	// is public (GET /api/v1/internal-ca) and its fingerprint is in the health
 	// answer. Nothing of its key is reachable through this interface.
@@ -657,6 +659,10 @@ func (s *Server) consoleHandler() http.Handler {
 		// Never expose a child listener or an unbound platform service.
 		if s.CellID != "" || (s.Auth != nil && s.Auth.PlatformOnly() && s.SessionCell == nil) {
 			http.NotFound(w, r)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/pki/") && s.CAFiles != nil {
+			s.serveCAFiles(w, r)
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/acme/") && (s.SessionCell != nil || s.Enrollment != nil) {

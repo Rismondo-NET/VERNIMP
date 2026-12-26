@@ -129,5 +129,5 @@
     $('h3', step).focus();
   }
 
-  V.hostIssuers = { compare, recheck };
+  V.hostIssuers = { compare, recheck, adcsAllows };
 })();

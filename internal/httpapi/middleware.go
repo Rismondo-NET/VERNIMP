@@ -408,7 +408,7 @@ func (s *Server) fail(c *call, err error) {
 	}
 	// These forms name the refusal so clients can act without parsing the message.
 	if why := cause.Of(err); (why.Code == cause.CAEABRequired || why.Code == cause.CertificateEnvironmentTooLow || why.Code == cause.CAEnvironmentRequired ||
-		why.Code == cause.CertificateTemplateRefused) && errors.Is(err, lifecycle.ErrInvalid) {
+		why.Code == cause.CertificateTemplateRefused || why.Code == cause.CANamesNotAllowed) && errors.Is(err, lifecycle.ErrInvalid) {
 		writeJSON(c.w, http.StatusBadRequest, struct {
 			Error string     `json:"error"`
 			Cause *causeView `json:"cause"`

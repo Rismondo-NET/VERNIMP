@@ -818,7 +818,7 @@
             if (fold) fold.open = true;
             if (reported.isConnected) (fold ? control(failure.field) : reported).focus();
             // After the focus: leaving a field checks it again, which would clear what the server said about it.
-            if (failure instanceof api.ApiError && failure.field) show(failure.field, failure.fieldMessage || failure.message);
+            if (failure instanceof api.ApiError && failure.field) show(failure.field, failure.fieldMessage || plain(failure.message));
             return;
           } finally {
             clearPasswords();

@@ -467,7 +467,7 @@ const brand = "/brand/"
 }
 
 // TestRouteScopeCoversProtocolMounts checks the prefixes Handler sends past the
-// muxes (ACME, MCP, metrics) against the roots of the inventory.
+// muxes (ACME, MCP, metrics, CA files) against the roots of the inventory.
 func TestRouteScopeCoversProtocolMounts(t *testing.T) {
 	isPath := func(e ast.Expr) bool {
 		s, ok := e.(*ast.SelectorExpr)
@@ -506,6 +506,11 @@ func TestRouteScopeCoversProtocolMounts(t *testing.T) {
 			root += "/"
 		}
 		roots = append(roots, "/"+root)
+	}
+	for _, r := range nonAPIRoutes() {
+		if strings.HasPrefix(r.Path, "/pki/") { // the CA files, outside the API contract
+			roots = append(roots, "/pki/")
+		}
 	}
 	slices.Sort(roots)
 	roots = slices.Compact(roots)

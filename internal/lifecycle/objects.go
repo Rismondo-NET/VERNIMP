@@ -1224,6 +1224,9 @@ func (s *Service) prepareCertificate(ctx context.Context, actor, actingTeam stri
 	if err := checkCertificateIdentity(ctx, s.DB.SQL(), ca, &c, false); err != nil {
 		return c, err
 	}
+	if err := s.checkIssuerNames(ctx, s.DB.SQL(), ca, c); err != nil {
+		return c, err
+	}
 	// For DNS-01 every name needs a matching profile now. The CA decides
 	// whether prior authorizations suffice when each order is placed.
 	plan, _, err := s.PlanDNS(ctx, c)
@@ -1262,6 +1265,9 @@ func (s *Service) prepareCertificate(ctx context.Context, actor, actingTeam stri
 			return err
 		}
 		if err := checkCertificateIdentity(ctx, tx, ca, &c, false); err != nil {
+			return err
+		}
+		if err := s.checkIssuerNames(ctx, tx, ca, c); err != nil {
 			return err
 		}
 		if in.changes {
