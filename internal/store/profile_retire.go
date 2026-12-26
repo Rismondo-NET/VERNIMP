@@ -204,8 +204,7 @@ func forWork(name string, retired time.Time) error {
 // the one place that says whether a CA may be used for that, so every issuance
 // gets its CA here, and so does every form that names one. Revocation,
 // revocation lists and the delivery of a stored version go on after a CA was
-// retired and use GetCAProfile. A CA of VERNIMP is not retired as a profile: it
-// signs with its active generation or not at all.
+// retired and use GetCAProfile.
 func CAForWork(ctx context.Context, q Querier, id string) (CAProfile, error) {
 	p, err := GetCAProfile(ctx, q, id)
 	if err == nil {

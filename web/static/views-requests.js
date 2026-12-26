@@ -603,7 +603,13 @@
         .filter(t => t.consumers.length);
       return { ...list, ...options, host, destinations, issuerMissing: !!matching.length && !destinations.length };
     },
-    bind() {
+    bind(main, _data, params = {}) {
+      if (params.open) {
+        const trigger = main.ownerDocument.createElement('button');
+        trigger.dataset.id = params.open;
+        params.open = ''; // once, not at every refresh
+        V.actions.run('open-request', trigger);
+      }
       for (const id of ['#request-service', '#request-place']) {
         const el = $(id);
         if (el) el.onchange = () => { el.dataset.edited = 'true'; };

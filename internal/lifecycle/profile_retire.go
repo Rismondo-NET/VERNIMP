@@ -29,8 +29,9 @@ func (a Acting) RetireDNSProfile(ctx context.Context, id, confirmName string, re
 	return a.retireProfile(ctx, "dns_profile", id, confirmName, removedRecords)
 }
 
-// RetireCAProfile is RetireDNSProfile for an ACME or AD CS CA profile. The
-// account stays registered at the CA; VERNIMP deletes its key.
+// RetireCAProfile ends the use of a CA for good. The account of an ACME CA stays
+// registered there; VERNIMP deletes its key. A VERNIMP CA signs nothing more. It
+// keeps its key, for its revocation list.
 func (a Acting) RetireCAProfile(ctx context.Context, id, confirmName string) error {
 	if err := a.allowWork(ctx, authz.Manage); err != nil {
 		return err
@@ -60,6 +61,7 @@ type ProfileRetirement struct {
 	// Records are left DNS records that a person has to remove, because the
 	// stored credential cannot be opened.
 	Records []TXTRecord
+	Issuing *IssuingRetirement // only for a VERNIMP CA
 }
 
 // TXTRecord is one record at a DNS provider. Another one can have its name.
@@ -102,6 +104,13 @@ func (a Acting) retireProfile(ctx context.Context, typ, id, confirmName string, 
 		if found.Need != "" {
 			return conflictf("%s", found.Reason)
 		}
+		detail["name"] = found.Name
+		if found.Issuing != nil {
+			if err := a.retireIssuingCA(ctx, tx, id, found.Issuing, detail); err != nil {
+				return err
+			}
+			return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: a.who.ID, Action: typ + ".retired", ObjectType: typ, ObjectID: id, Detail: detail})
+		}
 		conditions, err := store.OpenAlertConditions(ctx, tx, typ, id)
 		if err != nil {
 			return err
@@ -125,7 +134,6 @@ func (a Acting) retireProfile(ctx context.Context, typ, id, confirmName string, 
 		if err != nil {
 			return err
 		}
-		detail["name"] = found.Name
 		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: a.who.ID, Action: typ + ".retired", ObjectType: typ, ObjectID: id, Detail: detail})
 	})
 	return err
@@ -160,15 +168,20 @@ func (a Acting) retirement(ctx context.Context, typ, id string, removedRecords [
 			if err != nil {
 				return err
 			}
-			if p.Source != store.CASourceACME && p.Source != store.CASourceADCS {
-				return conflictf("only ACME and AD CS profiles are retired here. A VERNIMP CA is retired on its own page")
+			if p.Source == store.CASourceManual {
+				return conflictf("%s stands for certificates that another CA signs by hand. It issues nothing, so it is not retired", p.Name)
 			}
 			found.Name, retired = p.Name, p.Retired
 			detail["environment"], detail["source"] = p.Environment, p.Source
 			if p.AccountURL != "" {
 				detail["account_url"] = p.AccountURL
 			}
-			need = func(ctx context.Context, tx *sql.Tx) (ProfileRetirement, error) { return s.caProfileNeed(ctx, tx, p) }
+			need = func(ctx context.Context, tx *sql.Tx) (ProfileRetirement, error) {
+				if p.Source == store.CASourceVernimp {
+					return s.issuingCARetirement(ctx, tx, p)
+				}
+				return s.caProfileNeed(ctx, tx, p)
+			}
 		}
 		if err := refuseRetired(found.Name, retired); err != nil {
 			return err
@@ -185,7 +198,7 @@ func (a Acting) retirement(ctx context.Context, typ, id string, removedRecords [
 				held = ProfileRetirement{}
 			}
 		}
-		if held.Need == "" {
+		if held.Need == "" && held.Issuing == nil {
 			if held, err = s.profileWork(ctx, tx, typ, id); err != nil {
 				return err
 			}
@@ -202,11 +215,20 @@ func (a Acting) retirement(ctx context.Context, typ, id string, removedRecords [
 
 // profileWork reports unfinished work and approvals that name the profile.
 func (s *Service) profileWork(ctx context.Context, tx *sql.Tx, typ, id string) (ProfileRetirement, error) {
+	out, err := s.profileUnfinished(ctx, tx, typ, id)
+	if err != nil || out.Need != "" {
+		return out, err
+	}
+	if err = s.profileApproved(ctx, tx, typ, id); errors.Is(err, ErrConflict) {
+		return ProfileRetirement{Need: NeedWork, Reason: strings.TrimPrefix(err.Error(), ErrConflict.Error()+": ")}, nil
+	}
+	return out, err
+}
+
+// profileUnfinished is profileWork without the approvals.
+func (s *Service) profileUnfinished(ctx context.Context, tx *sql.Tx, typ, id string) (ProfileRetirement, error) {
 	var out ProfileRetirement
 	err := s.profileBusy(ctx, tx, typ, id)
-	if err == nil {
-		err = s.profileApproved(ctx, tx, typ, id)
-	}
 	if err == nil || !errors.Is(err, ErrConflict) {
 		return out, err
 	}

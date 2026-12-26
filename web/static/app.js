@@ -190,6 +190,8 @@
         ...(/^[A-Za-z0-9_.-]{1,128}$/.test(selected.get('check') || '') ? { check: selected.get('check') } : {}) } };
     if (a === 'requests' && !b && selected.has('host')) return { name: 'requests', params: { host: selected.get('host').slice(0, 253),
       ...requestLink, device: selected.get('device') || '', destination: selected.get('destination') || '' } };
+    // One request opens on its page, for example from what still needs a CA.
+    if (a === 'requests' && !b && /^req_/.test(requestLink.request || '')) return { name: 'requests', params: { open: requestLink.request } };
     if (a === 'hosts' && b && c === 'certificates' && parts.length === 4 &&
         /^[a-f0-9]{64}$/i.test(d) && V.ui.may('read') && !api.isSample())
       return { name: 'host-certificate', params: { id: b, fingerprint: d.toLowerCase(), inspection: selected.get('inspection') || '' } };

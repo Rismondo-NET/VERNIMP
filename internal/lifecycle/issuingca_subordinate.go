@@ -27,7 +27,7 @@ func (a Acting) PutIssuingCACertificate(ctx context.Context, id string, in issui
 		return IssuingCA{}, err
 	}
 	s := a.s
-	err := s.DB.Tx(ctx, func(tx *sql.Tx) error {
+	err := s.issuingCATx(ctx, id, func(tx *sql.Tx) error {
 		admit := func(target approval.CAActivation) error {
 			scope := issuingCAActivationScope(id)
 			scope.RequireSingleUse = true

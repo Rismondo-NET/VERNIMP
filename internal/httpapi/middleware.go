@@ -486,7 +486,7 @@ func (s *Server) fail(c *call, err error) {
 		writeError(c.w, http.StatusRequestEntityTooLarge, "the request body is too large")
 	case errors.Is(err, lifecycle.ErrInvalid), errors.Is(err, authn.ErrWeak), errors.Is(err, errBadRequest):
 		writeError(c.w, http.StatusBadRequest, err.Error())
-	case errors.Is(err, lifecycle.ErrConflict):
+	case errors.Is(err, lifecycle.ErrConflict), errors.As(err, new(*store.RetiredError)):
 		writeError(c.w, http.StatusConflict, err.Error())
 	case errors.Is(err, store.ErrConflict):
 		text, said := strings.CutPrefix(err.Error(), store.ErrConflict.Error()+": ")

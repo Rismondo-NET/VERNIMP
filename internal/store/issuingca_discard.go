@@ -124,6 +124,10 @@ type IssuingCADraftPast struct {
 	Restores []string // every restore or undone update since, in order
 }
 
+// restoreRecorded finds the events after which this database can be older than
+// what it did.
+const restoreRecorded = `action IN ('backup.restored','tenant.restored','update.rollback_restored')`
+
 // GetIssuingCADraftPast reads the history of a draft. An event of the CA that
 // is missing counts as older than any backup or restore.
 func GetIssuingCADraftPast(ctx context.Context, q Querier, id string) (IssuingCADraftPast, error) {
@@ -137,7 +141,7 @@ func GetIssuingCADraftPast(ctx context.Context, q Querier, id string) (IssuingCA
 		return IssuingCADraftPast{}, err
 	}
 	rows, err := q.QueryContext(ctx, `SELECT hash FROM audit_log
-		WHERE action IN ('backup.restored','tenant.restored','update.rollback_restored') AND seq>?1
+		WHERE `+restoreRecorded+` AND seq>?1
 		ORDER BY seq`, since)
 	if err != nil {
 		return IssuingCADraftPast{}, err
@@ -167,7 +171,7 @@ type CAUser struct{ Need, ID, Name string }
 
 // UsersOfCA lists what names a CA, most important kind first.
 func UsersOfCA(ctx context.Context, q Querier, id string) ([]CAUser, error) {
-	rows, err := q.QueryContext(ctx, `SELECT need,id,name FROM (
+	return caUsers(ctx, q, `SELECT need,id,name FROM (
 		SELECT 1 AS rank,'certificates' AS need,id,name FROM certificates WHERE ca_profile_id=?1 AND archived=0
 		UNION ALL SELECT 2,'archived',id,name FROM certificates WHERE ca_profile_id=?1 AND archived<>0
 		UNION ALL SELECT 3,'acme',id,name FROM acmes_profiles WHERE ca_id=?1
@@ -178,6 +182,10 @@ func UsersOfCA(ctx context.Context, q Querier, id string) ([]CAUser, error) {
 		UNION ALL SELECT 7,'history','','' WHERE EXISTS(SELECT 1 FROM versions WHERE ca_profile_id=?1 UNION ALL SELECT 1 FROM ca_reissues WHERE ca_profile_id=?1 OR target_ca_profile_id=?1
 			UNION ALL SELECT 1 FROM ca_reissue_items WHERE ca_profile_id=?1 UNION ALL SELECT 1 FROM acme_orders WHERE ca_profile_id=?1)
 		) ORDER BY rank,name,id`, id)
+}
+
+func caUsers(ctx context.Context, q Querier, query string, args ...any) ([]CAUser, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

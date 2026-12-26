@@ -64,6 +64,7 @@ const (
 	ActionEnableWorkerDelivery    = "enable_worker_delivery"
 	ActionCAActivate              = "ca_activate"
 	ActionCARevoke                = "ca_revoke"
+	ActionCARetire                = "ca_retire"
 	ActionACMERevoke              = "acme_revoke_version"
 	ActionADCSResubmit            = "adcs_resubmit"
 	ActionConfirmUploadNotApplied = "confirm_upload_not_applied"
@@ -423,6 +424,8 @@ func (s Scope) Named() []Ref {
 		add("revocation_reason", fmt.Sprint(s.RevocationReason))
 	case ActionCARevoke:
 		add("version", s.Version)
+	case ActionCARetire:
+		add("ca_profile", s.CAProfile)
 	case ActionACMEActivate, ActionACMEEAB, ActionACMEEnroll:
 		add("acme_profile", s.ACMEProfile)
 	case ActionACMERenewGrant:
@@ -1372,7 +1375,7 @@ var objectTables = map[string]string{
 var allActions = []string{ActionIssue, ActionForceRenew, ActionReissueDeliver, ActionRenew, ActionDeliver, ActionRetry, ActionRollback, ActionRollbackCompensating,
 	ActionImportExisting, ActionExportKey,
 	ActionRetireImport, ActionImportOnly, ActionPair, ActionFirstDelivery, ActionPinChange, ActionCredentialReplace, ActionDeviceReplace, ActionDNSTest, ActionConfirmWorker, ActionEnableWorkerDelivery,
-	ActionAgentUpdate, ActionCAActivate, ActionCARevoke, ActionACMERevoke, ActionADCSResubmit, ActionConfirmUploadNotApplied,
+	ActionAgentUpdate, ActionCAActivate, ActionCARevoke, ActionCARetire, ActionACMERevoke, ActionADCSResubmit, ActionConfirmUploadNotApplied,
 	ActionACMEActivate, ActionACMEEAB, ActionACMERenewGrant, ActionTemplateAssign, ActionCATemplateLogon, ActionCertificateDelete, ActionExpiredKeyErase, ActionSCEPGrant,
 	ActionTrustRoot, ActionUntrustRoot}
 
@@ -1664,6 +1667,9 @@ func (s *Service) draft(ctx context.Context, q store.Querier, actor string, in C
 				!slices.ContainsFunc(a.Objects, func(r Ref) bool { return r.Type == CACertificateType }) ||
 				!slices.ContainsFunc(a.Objects, func(r Ref) bool { return r.Type == "ca_profile" })) {
 				return invalid("a CA activation approval must name the profile and the certificate from its preview")
+			}
+			if in.Action == ActionCARetire && (len(a.Objects) != 1 || a.Objects[0].Type != "ca_profile" || IsMCP(ctx)) {
+				return invalid("name the one CA to retire in a console approval")
 			}
 			if (in.Action == ActionACMEActivate || in.Action == ActionACMEEAB) &&
 				(len(a.Objects) != 1 || a.Objects[0].Type != "acme_profile") {

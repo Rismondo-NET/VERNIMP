@@ -155,6 +155,12 @@ func (s *Service) actionScope(ctx context.Context, q ApprovalQuestion) (approval
 		sc, _, err := rootTrustScope(ctx, s.DB.SQL(), s.Clock.Now(), q.CAProfileID, q.Action, q.TrustRoot, q.WorkerHostIDs)
 		return sc, err
 	}
+	if q.Action == approval.ActionCARetire {
+		if q.MCPPreview || approval.IsMCP(ctx) {
+			return sc, invalid("retire a CA in the console")
+		}
+		return s.retirementPreview(ctx, s.DB.SQL(), q.CAProfileID)
+	}
 	if q.Action == approval.ActionCATemplateLogon {
 		return templateLogonScope(ctx, s.DB.SQL(), q.CAProfileID)
 	}

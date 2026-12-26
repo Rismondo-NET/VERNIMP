@@ -161,3 +161,45 @@ test('records that VERNIMP cannot remove are confirmed one by one, also with the
   assert.deepEqual(JSON.parse(JSON.stringify(t.V.confirm.request()[1].body)), { confirmName: 'Old DNS', removedRecords: records });
   assert.equal(t.V.confirm.recover({ status: 409, message: 'It changed.' }).action.label, 'Review again');
 });
+
+test('a VERNIMP CA names everything that holds it, with a link and what to do', async () => {
+  const holds = [['certificates', 'crt_1', 'Intranet'], ['scep', 'scp_1', 'Phones <1>'], ['setup', 'set_1', ''], ['reissue', '', 'a selection of certificates'], ['reissue', 'ca_2', 'Next CA'],
+    ['renewal'], ['job', 'job_1', 'Mail'], ['job', 'job_2', ''], ['request', 'req_1', 'Shop'], ['rule', '', 'kiosk.example.test'], ['work', '', 'A restore waits.'], ['approval', 'apr_1', 'ca_template_logon']].map(([need, id, name]) => ({ need, id, name }));
+  const t = setup({ name: 'Lab CA', ready: false, need: 'certificates', reason: 'x', certificates: [], issuing: { kind: 'root', validUntil: '2031-01-01T00:00:00Z', production: false, restored: false, unsignedRequests: [], unpublished: [], holds, withoutRenewal: { count: 0, certificates: [] } } });
+  t.V.approvals = { ACTION_WORDS: { ca_template_logon: 'Allow logon' }, perform: () => assert.fail('asked although it is in use') };
+  await t.actions['retire-profile'](t.element('ca', 'vernimp'));
+  const text = t.dialogs[0];
+  assert.deepEqual([...text.matchAll(/<a class="break" href="([^"]*)">([^<]*)</g)].map((m) => [m[1], m[2]]), [['#certificates/crt_1', 'Intranet'], ['#settings/scep/scp_1', 'Phones &lt;1&gt;'],
+    ['#secure/set_1', 'A system'], ['#certificates/replace', 'a selection of certificates'], ['#settings/ca/reissue/ca_2', 'Next CA'], ['#jobs/job_1', 'Mail'], ['#jobs/job_2', 'A job'], ['#requests?request=req_1', 'Shop'], ['#approvals', 'Allow logon']]);
+  assert.match(text, /Discard renewal…[\s\S]*Mail[\s\S]*Unfinished job[\s\S]*Show 4 more[\s\S]*Certificate request\. Open the request to check its progress\. Have another reviewer decide any request you submitted\.[\s\S]*<strong>kiosk\.example\.test<\/strong>[\s\S]*Rule in the configuration[\s\S]*A restore waits\./);
+  assert.doesNotMatch(text, /button primary/, 'one certificate has its own link');
+});
+
+test('nothing on devices: the question says only what stays', async () => {
+  const t = setup({ name: 'Lab CA', ready: true, certificates: [], issuing: { kind: 'root', validUntil: '2031-01-01T00:00:00Z', production: false, restored: false, unsignedRequests: [], unpublished: [], holds: [], withoutRenewal: { count: 0, certificates: [] } } });
+  let asked;
+  t.V.approvals = { perform: (spec) => { asked = spec; } };
+  await t.actions['retire-profile'](t.element('ca', 'vernimp'));
+  assert.match(asked.body.text, /can’t be made active again[\s\S]*until 1 Jan 2031/);
+  assert.doesNotMatch(asked.body.text, /Certificates/);
+  assert.deepEqual(JSON.parse(JSON.stringify([asked.question, asked.request()])), [{ action: 'ca_retire', caProfileId: 'one' }, ['retireCaProfile', { params: { id: 'one' }, body: { confirmName: 'Lab CA' } }]]);
+});
+
+test('after a restore the question gives no last date, and it names what the CA leaves behind', async () => {
+  const issuing = { kind: 'root', validUntil: '2031-01-01T00:00:00Z', production: false, restored: true, holds: [], unsignedRequests: [{ id: 'crt_9', name: 'box.example.test' }],
+    unpublished: [{ generation: 1, serialNumber: 'ab', notAfter: '2030-01-01T00:00:00Z', issuerUrl: 'http://pki.example.test/ca.crt', crlUrl: 'http://pki.example.test/ca.crl' }],
+    withoutRenewal: { count: 2, certificates: [{ id: 'crt_1', name: 'door', validUntil: '2028-05-05T00:00:00Z' }, { id: 'crt_2', name: 'gate', validUntil: '2028-04-04T00:00:00Z' }] } };
+  const ask = async (more) => {
+    const t = setup({ name: 'Lab CA', ready: true, certificates: [], issuing: { ...issuing, ...more } });
+    let asked;
+    t.V.approvals = { perform: (spec) => { asked = spec; } };
+    t.V.issuingCA = { RESTORED: 'Some may be missing.', unpublished: (all) => all.map((g) => `generation ${g.generation} at ${g.crlUrl}`) };
+    await t.actions['retire-profile'](t.element('ca', 'vernimp'));
+    return asked.body.text;
+  };
+  const restored = await ask({});
+  assert.match(restored, /2 on devices stay valid\. Some may be missing\.[\s\S]*1 request waits for a signature[\s\S]*#certificates\/sign-csr\/crt_9[\s\S]*Not published[\s\S]*generation 1 at http:\/\/pki\.example\.test\/ca\.crl/);
+  assert.doesNotMatch(restored, /knows of ends on/);
+  assert.match(await ask({ restored: false }), /The last one VERNIMP knows of ends on 5 May 2028/);
+  assert.match(await ask({ withoutRenewal: { count: 0, certificates: [] } }), /Some may be missing\./);
+});

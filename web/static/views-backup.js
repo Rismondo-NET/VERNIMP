@@ -251,6 +251,7 @@
   V.actions.register('acknowledge-restore', () => V.current.data.status && V.approvals.perform({
     heading: 'Acknowledge the restore',
     body: html`<p>${ui.inTenant() ? 'Automatic work of this tenant may resume. The installation and the other tenants keep their own review.' : 'Automatic work may resume.'} Deliveries stay paused until you resume them for each system. Get fresh approval for production work.</p>
+      ${V.current.data.status?.revocationReconciliationRequired && html`<p>CAs are as they were on the day of the backup. Retire a CA again, and check its policy, if you changed it since.</p>`}
       ${V.current.data.review?.settings?.length > 0 && html`<p>These server settings from the backup still wait for you in <a href="#settings/server">Server settings</a>: ${V.current.data.review.settings.join('; ')}.</p>`}`,
     acknowledge: V.current.data.status?.revocationReconciliationRequired
       ? 'I compared the restored inventory and queued work with live systems, checked every issuing CA and recorded all missing revocations.'

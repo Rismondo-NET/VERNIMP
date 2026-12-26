@@ -167,7 +167,7 @@ test('a CA is created by its purpose, and its page says what it may issue', () =
   assert.equal(await page.eval(`document.querySelector('[aria-labelledby=panel-fixed-by-its-certificate] .actions a').textContent`), 'Renew CA certificate');
   assert.equal(await page.eval(`document.querySelectorAll('#main .page-title .primary').length`), 0, 'nothing has to be done');
   // Nothing that VERNIMP cannot do yet.
-  assert.doesNotMatch(await page.text('#main'), /Discard|Retire|Change…|Test (addresses|again)|Not tested|parent’s list/);
+  assert.doesNotMatch(await page.text('#main'), /Discard|Change…|Test (addresses|again)|Not tested|parent’s list/);
   await looks('page-active');
 
   // The server's warning makes renewing the one thing to do. The date alone doesn't: a warning can come much earlier.

@@ -50,10 +50,9 @@ func (s *Service) issuingRevocationScope(ctx context.Context, q store.Querier, c
 	if err != nil {
 		return approval.Scope{}, target, err
 	}
-	anchorErr := s.Environments.CheckCAProfile(ctx, q, ca)
-	production := ca.Source == store.CASourceVernimp && errors.Is(anchorErr, authz.ErrEnvironment)
-	if anchorErr != nil && !production {
-		return approval.Scope{}, target, anchorErr
+	production, err := s.anchorsNowProduction(ctx, q, ca)
+	if err != nil {
+		return approval.Scope{}, target, err
 	}
 	return approval.Scope{Action: approval.ActionCARevoke, Version: versionID, Certificate: target.CertificateID, CAProfile: caID, CAProduction: production}, target, nil
 }

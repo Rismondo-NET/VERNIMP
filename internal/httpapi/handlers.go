@@ -500,6 +500,13 @@ func (s *Server) listCAProfiles(c *call) (int, any, error) {
 	for _, p := range all {
 		if !p.Retired.IsZero() {
 			retired = append(retired, retiredProfileView{ID: p.ID, Name: p.Name, Environment: p.Environment, Type: p.Source, Scope: list(present(p.DirectoryURL)), RetiredAt: stamp(p.Retired)})
+			if p.Source == store.CASourceVernimp {
+				end, err := store.GetIssuingCAEnd(c.r.Context(), s.db(), p.ID, s.Service.Clock.Now())
+				if err != nil {
+					return failed(err)
+				}
+				retired[len(retired)-1].ValidUntil = stamp(end.PublishedUntil)
+			}
 			continue
 		}
 		offset, err := s.clockOffset(c.r.Context(), p.ID)

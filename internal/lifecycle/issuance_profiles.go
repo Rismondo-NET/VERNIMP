@@ -124,11 +124,11 @@ func (s *Service) profileBusy(ctx context.Context, tx *sql.Tx, typ, id string) e
 }
 
 func (s *Service) profileApproved(ctx context.Context, tx *sql.Tx, typ, id string) error {
-	held, err := store.ProfileApproval(ctx, tx, typ, id, s.Clock.Now())
+	held, err := store.ProfileApprovals(ctx, tx, typ, id, s.Clock.Now())
 	if err != nil {
 		return err
 	}
-	if held {
+	if len(held) != 0 {
 		return conflictf("review active approvals first. Revoke the approval that names this profile or wait for it to expire")
 	}
 	return nil

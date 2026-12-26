@@ -74,7 +74,7 @@ func reviewedState(path, name string) bool {
 		"internal/store/writer_order.go":    "checkWriters writing", // empty outside tests
 		"internal/leafnames/names.go":       "label",
 		// Protocol constants, problem templates, provider operations and schemas.
-		"internal/acmeserver/http.go":                   "badNonce unauthorized missingAccount missingResource rateLimited pausedProblem internalProblem",
+		"internal/acmeserver/http.go":                   "badNonce unauthorized missingAccount missingResource rateLimited pausedProblem internalProblem retiredCA",
 		"internal/acmeserver/jws.go":                    "accountAlgorithms",
 		"internal/acmeserver/service.go":                "encoding",
 		"internal/adapters/entra/auth.go":               "jwtBase64",
@@ -152,6 +152,7 @@ func reviewedState(path, name string) bool {
 		"internal/lifecycle/device_addresses.go":        "deviceOrder deviceEnvironments",
 		"internal/lifecycle/device_requests.go":         "errRequestPending errDestinationUnavailable",
 		"internal/lifecycle/issuer.go":                  "errCollectFirst",
+		"internal/lifecycle/issuingca_retire.go":        "retirementIgnores holdWords",
 		"internal/lifecycle/local_keys.go":              "errKeyReplaced errKeyStays",
 		"internal/lifecycle/objects.go":                 "environmentOrder",
 		"internal/lifecycle/system_setup.go":            "errCertificateUnavailable errSetupChanged",
