@@ -302,8 +302,15 @@ function Get-SendConnector { [CmdletBinding()] param() Use-Command; (Get-State).
 
 Describe 'What a mail port presents' {
     BeforeAll {
-        # A server on 127.0.0.1 in a runspace of its own, with a certificate that exists only for this test.
-        $script:leaf = New-SelfSignedCertificate -DnsName 'mail.example.test' -CertStoreLocation 'Cert:\CurrentUser\My' -NotAfter ([DateTime]::new(2099, 1, 1))
+        # A server on 127.0.0.1 in a runspace of its own. Its certificate is in no store: New-SelfSignedCertificate
+        # leaves a copy among the intermediate authorities of the user. TLS needs the key from a file, not from memory.
+        $key = [Security.Cryptography.RSA]::Create(2048)
+        try {
+            $request = [Security.Cryptography.X509Certificates.CertificateRequest]::new('CN=mail.example.test', $key, [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pkcs1)
+            $made = $request.CreateSelfSigned([DateTimeOffset]::new(2026, 1, 1, 0, 0, 0, [TimeSpan]::Zero), [DateTimeOffset]::new(2049, 1, 1, 0, 0, 0, [TimeSpan]::Zero))
+            $script:leaf = [Security.Cryptography.X509Certificates.X509Certificate2]::new($made.Export('Pfx', 'test'), 'test', 'UserKeySet')
+            $made.Dispose()
+        } finally { $key.Dispose() }
         function Start-Port([string[]] $Lines, [bool] $Tls) {
             $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0); $listener.Start()
             $shell = [PowerShell]::Create()
@@ -324,7 +331,7 @@ Describe 'What a mail port presents' {
         function Stop-Port($Server) { $Server.Listener.Stop(); try { $Server.Shell.EndInvoke($Server.Wait) } catch { } finally { $Server.Shell.Dispose() } }
         function Read-Port($Server, [bool] $Smtp) { return Read-WorkerMailPort @{ Address = [Net.IPAddress]::Loopback; Port = $Server.Port; Smtp = $Smtp } }
     }
-    AfterAll { Remove-Item -LiteralPath ('Cert:\CurrentUser\My\' + $script:leaf.Thumbprint) -DeleteKey }
+    AfterAll { $script:leaf.Dispose() }
 
     It 'reads the certificate behind <case>' -ForEach @(
         @{ case = 'TLS from the start'; smtp = $false; lines = @() }
