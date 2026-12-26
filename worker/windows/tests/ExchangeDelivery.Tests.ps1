@@ -1,6 +1,7 @@
 # The delivery to the mail services of Exchange. No real one exists for these tests. Get-Served stands in for it: what a
 # client gets, written from what was measured on Exchange Server Subscription Edition and not from the code of the agent.
 BeforeAll {
+    Set-StrictMode -Version 3
     $base = Split-Path -Parent $PSScriptRoot
     foreach ($file in @('Clock.ps1','Wire.ps1','State.ps1','Windows.ps1','Agent.ps1')) { . "$base/$file" }
     Initialize-WorkerTls

@@ -1,4 +1,5 @@
 BeforeAll {
+    Set-StrictMode -Version 3
     $base = Split-Path -Parent $PSScriptRoot
     . "$base/Clock.ps1"
     . "$base/Wire.ps1"
@@ -174,6 +175,7 @@ Describe 'A non-SNI IIS write needs an HTTP.sys entry that IIS owns' {
         @{ ip = '*'; other = '127.0.0.1'; case = 'the other in the central store'; flags = 2; reason = 'binding_shared_iis_endpoint' }
         @{ ip = '127.0.0.1'; other = '*'; case = 'the other in the central store, the other way'; flags = 2; reason = 'binding_shared_iis_endpoint' }
     ) {
+        param($ip, $other, $lose, $flags, $reason)
         Set-FakePair $ip $other
         if ($lose -ceq 'other') { $script:entries.Remove($otherEntry) }
         if ($lose -ceq 'hash') { $script:entries[$otherEntry].Hash = [byte[]]@() }
@@ -698,7 +700,7 @@ Describe 'An installed gateway is configured only when it says so' {
     ) {
         $script:row = [pscustomobject]$row
         Mock Get-CimInstance { $script:row }
-        $state = & { Set-StrictMode -Version 3; Get-WorkerGatewayState }
+        $state = Get-WorkerGatewayState
         $state.Present | Should -BeTrue
         $state.Configured | Should -Be $expected
     }

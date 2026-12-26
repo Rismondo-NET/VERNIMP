@@ -1,6 +1,7 @@
 #Requires -Version 5.1
 # Detection of CAs and templates. Active Directory is replaced: no test connects to a domain.
 BeforeAll {
+    Set-StrictMode -Version 3
     $base = Split-Path $PSScriptRoot -Parent
     . "$base/Wire.ps1"
     . "$base/State.ps1"

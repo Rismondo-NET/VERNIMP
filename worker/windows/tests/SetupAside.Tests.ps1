@@ -1,6 +1,7 @@
 #Requires -Version 5.1
 # How setup sets a former agent aside: a real folder, real records, real locks, a real program and real moves.
 # Replaced are only the service, the scheduled task, the server and the clock. Everything is below TestDrive.
+BeforeAll { Set-StrictMode -Version 3 }
 Describe 'Setup sets the former agent aside' {
     BeforeAll {
         $worker = [IO.Path]::GetFullPath("$PSScriptRoot/..")
@@ -129,6 +130,7 @@ function New-WorkerClock {
         @{ what = 'something of the agent still ran'; hold = 'instance.lock'; gone = $true; calls = 'uninstall;stop;' }
         @{ what = 'another program kept a file open'; hold = 'mode.json'; gone = $true; calls = 'uninstall;stop;unregister True True;' }
     ) {
+        param($flags, $hold, $gone, $calls)
         $before = Get-Records $state
         $page = Invoke-Phase 'Check'
         if ($flags) { Set-Flag $flags }

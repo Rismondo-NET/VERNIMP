@@ -1,5 +1,32 @@
 BeforeAll {
+    Set-StrictMode -Version 3
     . (Join-Path $PSScriptRoot 'fixtures/WorkerShards.ps1')
+}
+
+Describe 'Worker test files' {
+    BeforeAll {
+        # The test files below a folder that do not start strict or that change it later.
+        function Get-LooseTest([string] $Folder) {
+            foreach ($file in Get-ChildItem -LiteralPath $Folder -Recurse -File -Filter '*.Tests.ps1') {
+                $code = [Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$null)
+                $first = @($code.EndBlock.Statements | Where-Object { $_.Extent.Text -cmatch '\ABeforeAll \{\s+(?:#.*\s+)*Set-StrictMode -Version 3\b' })
+                $other = @($code.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -match '(?:\A|\\)Set-StrictMode\z' }, $true) |
+                    Where-Object { $_.Extent.Text -cne 'Set-StrictMode -Version 3' })
+                if (!$first.Count -or $other.Count) { $file.Name }
+            }
+        }
+    }
+    It 'run as strict as the agent itself' {
+        # Without it a test passes where the agent stops: at a missing property, a missing variable or an index beyond the end.
+        Get-LooseTest $PSScriptRoot | Should -BeNullOrEmpty
+    }
+    It 'are found in every folder, also when they are strict only at first' {
+        $below = (New-Item -ItemType Directory (Join-Path $TestDrive 'loose/below') -Force).FullName
+        $strict = "BeforeAll {`n    Set-StrictMode -Version 3`n"
+        foreach ($case in @(@('Good', "$strict}"), @('None', 'BeforeAll { }'), @('Off', "$strict    Set-StrictMode -Off`n}"),
+            @('Lower', "$strict}`nDescribe 'x' { It 'y' { Set-StrictMode -Version 2 } }"))) { [IO.File]::WriteAllText("$below/$($case[0]).Tests.ps1", $case[1]) }
+        @(Get-LooseTest (Split-Path -Parent $below) | Sort-Object) | Should -Be @('Lower.Tests.ps1', 'None.Tests.ps1', 'Off.Tests.ps1')
+    }
 }
 
 Describe 'Worker test shard planner and result aggregator' {
@@ -39,7 +66,7 @@ Describe 'Worker test shard planner and result aggregator' {
     It 'gives every file to both shells once over all parts, and what tests only Windows PowerShell to that one' {
         $testFiles = @(Get-ChildItem -LiteralPath $PSScriptRoot -File -Filter '*.Tests.ps1' | ForEach-Object FullName)
         $oneShell = @($testFiles | Where-Object { (Get-WorkerOneShellTestNames) -contains [IO.Path]::GetFileName($_) })
-        $oneShell.Count | Should -Be (Get-WorkerOneShellTestNames).Count
+        $oneShell.Count | Should -Be @(Get-WorkerOneShellTestNames).Count
         # The state that one shell writes and the other reads needs both of them as the writer.
         $testFiles | Should -Contain (Join-Path $PSScriptRoot 'Binary-Journal.Tests.ps1')
         $oneShell | Should -Not -Contain (Join-Path $PSScriptRoot 'Binary-Journal.Tests.ps1')

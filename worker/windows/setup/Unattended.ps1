@@ -12,8 +12,10 @@
 #      nor a valid vernimp-setup.json beside it. Or the server does not know the root.
 #  13  /ROOTSHA256= missing or not the root of this setup. 14 Code file refused. 15 No usable DNS name.
 #  16  An agent service, worker task or state already exists, belongs to another server, or its server no
-#      longer accepts it. Run the setup interactively to connect the computer anew.
-#  17  The server could not be reached for its settings. 10 to 17 change nothing.
+#      longer accepts it. Run the setup interactively to connect the computer anew. An empty folder is no
+#      state: it is removed just before the installation.
+#  17  The server could not be reached for its settings. 10 to 17 change nothing, with one
+#      exception: an empty folder of the agent can be gone after 14.
 #  20  Enrollment not sent (TLS or connection). 21 Refused by the server. Local state was removed.
 #  22  Request accepted but the service was not installed. The worker task keeps claiming with the
 #      saved receipt; run the setup EXE interactively to finish. Do not enroll again.
@@ -100,6 +102,12 @@ function Get-SetupInstallExit([int] $Code) {
 
 . "$PSScriptRoot/Steps.ps1" -Phase Define
 
+# An empty folder is no agent. Anybody can have made it, so it is not used either. A link is not followed.
+function Test-SetupFolderEmpty([string] $Directory) {
+    return !([IO.File]::GetAttributes($Directory) -band [IO.FileAttributes]::ReparsePoint) -and
+        !@(Get-ChildItem -LiteralPath $Directory -Force -ErrorAction Stop).Count
+}
+
 function Invoke-SetupUnattended {
     try { $arguments = ConvertFrom-SetupArguments (Read-SetupArgumentFile $ArgumentFile) }
     catch { return $script:SetupExit.Arguments }
@@ -110,7 +118,8 @@ function Invoke-SetupUnattended {
         if ((Get-WorkerLocalService 'VERNIMPAgent') -or (Get-OwnedWorkerTask $directory)) { return $script:SetupExit.Existing }
         # Uninstalling keeps the identity.
         $kept = Get-SetupKept $directory
-        $unreadable = $null -eq $kept -and (Test-Path -LiteralPath $directory -ErrorAction Stop)
+        $folder = $null -eq $kept -and (Test-Path -LiteralPath $directory -ErrorAction Stop)
+        $empty = $folder -and (Test-SetupFolderEmpty $directory)
     } catch { return $script:SetupExit.Existing }
     try { Initialize-WorkerTls } catch { return $script:SetupExit.Requirements }
     # Which server, then which root, then whose agent is here, and only then the network.
@@ -120,7 +129,7 @@ function Invoke-SetupUnattended {
     }
     if (!$server) { return $script:SetupExit.Package }
     if (!$arguments.RootSha256 -or !$arguments.RootSha256.StartsWith($server.Fingerprint, [StringComparison]::Ordinal)) { return $script:SetupExit.Root }
-    if ($unreadable -or (Test-SetupOtherRoot $kept $arguments.RootSha256)) { return $script:SetupExit.Existing }
+    if (($folder -and !$empty) -or (Test-SetupOtherRoot $kept $arguments.RootSha256)) { return $script:SetupExit.Existing }
     if ($null -ne $kept) {
         if (Test-SetupKeyRefused $directory) { return $script:SetupExit.Existing }
         try { Install-SetupService } catch { return $script:SetupExit.Service }
@@ -141,6 +150,13 @@ function Invoke-SetupUnattended {
         RootFile = (Join-Path $PSScriptRoot 'vernimp-root.pem'); RootFingerprint = $arguments.RootSha256
     }
     if ($arguments.CodeFile) { $options.CodeFile = $arguments.CodeFile } else { $options.RequestAdoption = $true }
+    if ($empty) {
+        # The server was asked since the first look. The deletion itself fails when something is in the folder.
+        try {
+            if (!(Test-SetupFolderEmpty $directory)) { return $script:SetupExit.Existing }
+            [IO.Directory]::Delete($directory)
+        } catch { return $script:SetupExit.Existing }
+    }
     # -NonInteractive makes any unexpected prompt fail instead of waiting.
     & "$PSScriptRoot/Install-Worker.ps1" @options -ReadOnly -FreshInstallOnly *> $null
     $installed = Get-SetupInstallExit $LASTEXITCODE

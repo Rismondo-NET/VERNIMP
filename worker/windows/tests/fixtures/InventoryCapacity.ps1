@@ -194,7 +194,7 @@ function Measure-CapacityLease($Context, [string] $Directory, [string] $Id) {
     try { $null = Invoke-WorkerRequest $probe 'report' -ReportBody $body -BudgetMs 1 }
     catch { if ([string]$_.Exception.Message -ceq 'protocol_request_size') { $gate = 'protocol_request_size' } }
     $report = ConvertFrom-Json $body
-    $certificates = @($report.result.certificates | Where-Object { $null -ne $_ })
+    $certificates = @(if ($report.result.PSObject.Properties['certificates']) { $report.result.certificates | Where-Object { $null -ne $_ } })
     $withDetails = @($certificates | Where-Object { $null -ne $_.PSObject.Properties['details'] })
     $detailBytes = 0
     foreach ($c in $withDetails) { $detailBytes += $script:WorkerUtf8.GetByteCount((ConvertTo-Json -InputObject $c.details -Compress -Depth 4)) }

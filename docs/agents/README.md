@@ -159,7 +159,7 @@ Silent setup installs and starts the service while the host waits for review. It
 | 13 | Root SHA-256 missing, or not the root of this server | Compare all 64 digits with **Agents → Install an agent…**. |
 | 14 | Code file refused | Check the file's path, owner and access list. |
 | 15 | No usable DNS name | Pass `/HOSTNAME`. |
-| 16 | An agent, worker task or agent state already exists, trusts another root certificate than this setup, or its server no longer accepts it | Check the existing installation and **Agents** first. To update an agent or to connect the computer anew, open setup interactively. It says so if the root is another one, and [what to do then](#install-with-the-wizard). |
+| 16 | An agent, worker task or agent state already exists, trusts another root certificate than this setup, or its server no longer accepts it | Check the existing installation and **Agents** first. To update an agent or to connect the computer anew, open setup interactively. It says so if the root is another one, and [what to do then](#install-with-the-wizard). An empty folder `C:\ProgramData\VERNIMP-Worker` does not count as an agent. |
 | 17 | The server could not be reached for its settings, also when they are in a file beside the setup | Check that the computer reaches the agent address and port, then run setup again. |
 | 20 | Request not sent | Check connectivity and trust. Local setup state was removed. |
 | 21 | Request refused | Check the enrollment method and the [source address](../RUNBOOK.md#the-host-does-not-appear-after-setup). Local setup state was removed. |
@@ -168,7 +168,7 @@ Silent setup installs and starts the service while the host waits for review. It
 
 If the agent was uninstalled before and its server still accepts the computer, silent setup installs it again with the kept identity and ends with 0.
 
-Exit codes 10 to 17 change nothing on the host.
+Exit codes 10 to 17 change nothing on the host, with one exception: after 14, an empty folder `C:\ProgramData\VERNIMP-Worker` can be gone.
 
 ### Microsoft Defender blocks the setup or the agent
 

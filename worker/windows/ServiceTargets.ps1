@@ -542,16 +542,18 @@ function Add-WorkerAdfsState($State, [string[]] $Nodes, [string[]] $Rows, [strin
         $communications = @(Get-WorkerAdfsCommunications)
         if ($communications.Count -ne 1 -or $communications[0] -cnotmatch '\A[0-9A-Fa-f]{40}\z') { throw 'operation_failed' }
     } catch { throw 'binding_adfs_farm_unreadable' }
+    # Without a TLS binding there is none, and nothing equals it.
+    $hash = if ($Hashes.Count) { $Hashes[0] } else { '' }
     # A service communications certificate of its own stays. In the middle of a change the record says
     # which of the two it was.
-    $own = if (@($Recorded).Count) { @($Recorded | Where-Object { $_ -clike 'comm-own=*' }).Count -gt 0 } else { $communications[0] -ine $Hashes[0] }
+    $own = if (@($Recorded).Count) { @($Recorded | Where-Object { $_ -clike 'comm-own=*' }).Count -gt 0 } else { $communications[0] -ine $hash }
     $State.Communications = if ($own) { '' } else { $communications[0].ToLowerInvariant() }
     $State.Facts = @(('comm' + $(if ($own) { '-own' }) + '=' + $communications[0])) + @($farm | ForEach-Object { 'node|' + $_ + '=member' })
     $differ = @()
     foreach ($answer in $answers) {
         if ($answer.Rows.Count -gt $script:WorkerFederationRows) { throw 'binding_service_too_many' }
         $State.Facts += @($answer.Rows | ForEach-Object { 'tls|' + $answer.Node + '|' + $_ })
-        if ($answer.Rows.Count -eq 0 -or @($answer.Rows | Where-Object { (Split-WorkerServiceFact $_)[1] -ine $Hashes[0] }).Count) { $differ += $answer.Node }
+        if ($answer.Rows.Count -eq 0 -or @($answer.Rows | Where-Object { (Split-WorkerServiceFact $_)[1] -ine $hash }).Count) { $differ += $answer.Node }
     }
     if (!$State['Problem'] -and $differ.Count) { $State.Problem = 'binding_adfs_node_differs:' + ($differ -join '+') }
     if ($Rows.Count) {

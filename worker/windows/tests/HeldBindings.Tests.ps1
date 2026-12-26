@@ -1,8 +1,8 @@
 #Requires -Version 5.1
 BeforeAll {
+    Set-StrictMode -Version 3
     $root = Split-Path $PSScriptRoot -Parent
     foreach ($file in @('Clock.ps1','Wire.ps1','State.ps1','Windows.ps1','ServiceTargets.ps1','Services.ps1','Agent.ps1')) { . (Join-Path $root $file) }
-    Set-StrictMode -Version 3
     $script:sql = @{ kind = 'sql_server'; params = @{ instance = 'PROD01' } }
     $script:wmsvc = @{ kind = 'wmsvc'; params = @{} }
     $script:iis = @{ kind = 'iis'; params = @{ site = 'Shop'; ip = '*'; port = '443'; hostname = 'shop.example.test' } }

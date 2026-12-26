@@ -5,6 +5,7 @@
 # as many as needed. In memory only: no store, journal file,
 # network or clock is touched.
 BeforeAll {
+    Set-StrictMode -Version 3
     $base = Split-Path -Parent $PSScriptRoot
     . "$base/Clock.ps1"
     . "$base/Wire.ps1"
@@ -36,7 +37,7 @@ Describe 'Inventory details within the report and journal limits' {
         Mock Get-WorkerCertificateDetails { [ordered]@{ name = 'web.example.test ' + $Certificate.Substring(0, 40) } }
         $result = New-FitResult 2000
         Add-WorkerInventoryDetails $script:Lease $result (Get-Leaves $result) $script:Clock 1000
-        $added = Get-Added $result
+        $added = @(Get-Added $result)
         $added.Count | Should -BeGreaterThan 0
         $added.Count | Should -BeLessThan 40
         $free = Get-WorkerReportSize $script:Lease $result
@@ -56,7 +57,7 @@ Describe 'Inventory details within the report and journal limits' {
         Mock Get-WorkerCertificateDetails { [ordered]@{ name = [regex]::Unescape('\u00e4' * 60); issuer = [regex]::Unescape('\u0151' * 60) } }
         $result = New-FitResult 3000
         Add-WorkerInventoryDetails $script:Lease $result (Get-Leaves $result) $script:Clock 1000
-        $added = Get-Added $result
+        $added = @(Get-Added $result)
         $added.Count | Should -BeGreaterThan 0
         $added.Count | Should -BeLessThan 40
         $free = Get-WorkerReportSize $script:Lease $result
@@ -71,7 +72,7 @@ Describe 'Inventory details within the report and journal limits' {
         Mock Get-WorkerCertificateDetails { [ordered]@{ name = 'a' } }
         $result = New-FitResult 60000
         Add-WorkerInventoryDetails $script:Lease $result (Get-Leaves $result) $script:Clock 1000
-        (Get-Added $result).Count | Should -Be 40
+        @(Get-Added $result).Count | Should -Be 40
     }
 
     It 'takes names off from the end when the measured sum disagrees, and keeps the rest' {
@@ -87,7 +88,7 @@ Describe 'Inventory details within the report and journal limits' {
             return @{ Bytes = 5; Chars = 5 }
         }
         Add-WorkerInventoryDetails $script:Lease $result (Get-Leaves $result) $script:Clock 1000
-        $added = Get-Added $result
+        $added = @(Get-Added $result)
         $added.Count | Should -Be 39
         $result.certificates[39].ContainsKey('details') | Should -BeFalse
         $script:Reads | Should -Be 3
@@ -98,6 +99,6 @@ Describe 'Inventory details within the report and journal limits' {
         $result = New-FitResult 60000
         $late = @{ Elapsed = { 990.0 }; Utc = { throw 'unexpected_utc' }; Wait = { throw 'unexpected_wait' } }
         Add-WorkerInventoryDetails $script:Lease $result (Get-Leaves $result) $late 1000
-        (Get-Added $result).Count | Should -Be 0
+        @(Get-Added $result).Count | Should -Be 0
     }
 }

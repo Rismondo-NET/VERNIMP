@@ -1,4 +1,5 @@
 BeforeAll {
+    Set-StrictMode -Version 3
     $base = Split-Path -Parent $PSScriptRoot
     . "$base/Clock.ps1"
     . "$base/Wire.ps1"
@@ -8,7 +9,6 @@ BeforeAll {
     . "$base/Export-RoleInventory.ps1"
     Initialize-WorkerTls
     function Invoke-TestInspection([switch] $Extended, $Clock = (New-WorkerClock)) {
-        Set-StrictMode -Version 3
         $context = New-WorkerContext $TestDrive $null $null $Clock
         $context.BindingDiscovery = $true
         $context.ExtendedDiscovery = [bool]$Extended
@@ -94,7 +94,7 @@ Describe 'Unpaired Windows certificate usage' {
         $report.coverage.rds_role | Should -BeExactly 'unsupported'
         $report.coverage.Contains('adfs') | Should -BeFalse
         $report.uses.Count | Should -Be 8
-        @($report.uses | Where-Object { $_.shared }).Count | Should -Be 3
+        @($report.uses | Where-Object { $_['shared'] }).Count | Should -Be 3
         ($report.uses | Where-Object { $_.place -eq 'Example *:443:a.example.test' }).fingerprint | Should -BeExactly $script:fp
         ($report.uses | Where-Object { $_.place -eq 'ip [::]:9443' }).fingerprint | Should -BeExactly $script:fp
         Should -Invoke Get-WorkerHttpSysPortEntries -Times 1 -Exactly -ParameterFilter { $Port -eq 0 }

@@ -3,6 +3,7 @@
 # certificate store, NTDS, a service or the network (the probe classifier runs against loopback
 # listeners this test owns).
 BeforeAll {
+    Set-StrictMode -Version 3
     $base = Split-Path -Parent $PSScriptRoot
     . "$base/Clock.ps1"
     . "$base/Wire.ps1"
@@ -16,7 +17,7 @@ BeforeAll {
         $hash = [byte[]]::new(20)
         $hash[0] = $Number
         $leaf = [pscustomobject]@{
-            RawData = [byte[]]@($Number); HasPrivateKey = $true; Hash = $hash
+            RawData = [byte[]]@($Number); HasPrivateKey = $true; Archived = $false; Hash = $hash
             Thumbprint = [BitConverter]::ToString($hash).Replace('-', '')
             NotBefore = [datetime]'2026-01-01T00:00:00Z'; NotAfter = [datetime]'2027-06-01T00:00:00Z'
         }
@@ -199,7 +200,7 @@ Describe 'Preflight and first setup of the local LDAPS binding' {
         $script:ntds.Certificates = @($target)
         $script:active = $target
         $journal.Written[(Get-WorkerBindingKey $binding)] = $targetFp
-        $report = & { Set-StrictMode -Version 3; Read-InitTestBinding }
+        $report = Read-InitTestBinding
         $report.status | Should -BeExactly 'ok'
         $report.result.fingerprint | Should -BeExactly $targetFp
         Should -Invoke Open-WorkerNtdsStore -Times 0 -Exactly -ParameterFilter { $Write }
@@ -211,7 +212,7 @@ Describe 'Preflight and first setup of the local LDAPS binding' {
         $script:ntds.Certificates = @($target, $foreign)
         $script:active = $target
         $journal.Written[(Get-WorkerBindingKey $binding)] = $targetFp
-        $report = & { Set-StrictMode -Version 3; Read-InitTestBinding }
+        $report = Read-InitTestBinding
         $report.result.reason | Should -BeExactly 'binding_ldaps_store_ambiguous'
         Should -Invoke Open-WorkerNtdsStore -Times 0 -Exactly -ParameterFilter { $Write }
         Should -Invoke Update-WorkerLdapsSelection -Times 0 -Exactly

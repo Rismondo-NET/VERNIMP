@@ -1,4 +1,5 @@
 BeforeAll {
+    Set-StrictMode -Version 3
     $base = Split-Path -Parent $PSScriptRoot
     . "$base/Clock.ps1"
     . "$base/Wire.ps1"
@@ -636,7 +637,7 @@ Describe 'Services with their own certificate selection' {
             [void](Invoke-TargetBind 'op_deliver' $oldFp $newFp)
             $points = @($script:steps)
             $points.Count | Should -BeGreaterThan 3
-            $ran = if ($plan -ceq 'ran before') { @($main, 'SQLAgent$PROD01', 'ExampleReport') } else { @() }
+            $ran = @(if ($plan -ceq 'ran before') { $main, 'SQLAgent$PROD01', 'ExampleReport' })
             for ($at = 1; $at -lt $points.Count; $at++) {
                 foreach ($service in @('stays as it is','starts with this selection','started before this selection','started with a third one in between','is stopped','starts by itself later','ends by itself later')) {
                     $because = 'ended after step ' + $at + ' (' + $points[$at - 1] + '), SQL Server ' + $service
@@ -1513,6 +1514,7 @@ Describe 'Services with their own certificate selection' {
             @{ what = 'the record belongs to another change'; arrange = { $script:dieOn = 'create ReportServerWebService' }; between = { [IO.Directory]::GetFiles($directory, 'service-settings-*') | ForEach-Object { [IO.File]::WriteAllText($_, [IO.File]::ReadAllText($_).Replace('op_deliver', 'op_other')) } } }
             @{ what = 'somebody made other settings after an interruption'; arrange = { $script:dieOn = 'create ReportServerWebService' }; between = { $script:entries['ip|0.0.0.0|443'].Policy = 'their settings' }; policy = 'their settings' }
         ) {
+            param($arrange, $between, $policy)
             $binding = $bindings.reporting_services
             $script:entries['ip|0.0.0.0|443'].Policy = 'client certificates'
             . $arrange
@@ -1568,7 +1570,7 @@ Describe 'Services with their own certificate selection' {
             $is, $other = if ($hash -ceq (Get-Hex $script:new)) { $newFp, $oldFp } else { $oldFp, $newFp }
             # Without the ID the reservation is what shows the owner.
             $script:urls.RemoveAt(0)
-            (Read-Target).result.reason | Should -BeNullOrEmpty
+            (Read-Target).result['reason'] | Should -BeNullOrEmpty
             (Invoke-TargetBind 'op_next' $is $other).result.reason | Should -BeExactly 'binding_service_shared_port'
         }
 

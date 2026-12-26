@@ -5,6 +5,7 @@
 # number of calls, so a regression that would hang fails within milliseconds instead.
 
 BeforeAll {
+    Set-StrictMode -Version 3
     $base = Split-Path -Parent $PSScriptRoot
     . "$base/Clock.ps1"
     . "$base/Wire.ps1"
