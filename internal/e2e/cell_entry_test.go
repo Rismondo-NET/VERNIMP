@@ -164,7 +164,7 @@ func TestSplitEntryMCP(t *testing.T) {
 		value := "vmcp_" + base64.RawURLEncoding.EncodeToString(raw)
 		d := sha256.Sum256([]byte(value))
 		id := store.NewID("mcp")
-		cellOK(t, store.CreateMCPToken(ctx, q, store.MCPToken{ID: id, UserID: u.ID, CreatedBy: u.ID, Name: id, Created: w.clk.Now(), Expires: expires, Role: u.Role, TeamGrants: u.TeamGrants}, d))
+		cellOK(t, store.CreateMCPToken(ctx, q, store.MCPToken{ID: id, UserID: u.ID, CreatedBy: u.ID, Name: id, Created: w.clk.Now(), Expires: expires, Role: u.Role, TeamGrants: u.TeamGrants, Scopes: []string{store.MCPBeforeScopes}}, d))
 		cellOK(t, store.CreateTenantRoute(ctx, p, store.TenantRoute{Kind: "mcp_token", TenantID: tenant, Digest: d, Created: w.clk.Now()}))
 		return value, id
 	}

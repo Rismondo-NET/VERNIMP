@@ -34,7 +34,7 @@ func TestTenantAccountDeletion(t *testing.T) {
 	clerk := s.person("clerk", map[string]authz.Role{"alpha": authz.Operator}, "alpha")
 	platform, cell := s.a.Platform.DB.SQL(), s.cell("alpha")
 	s.want(provider, 200, "PUT", "/api/v1/settings/mcp", joined(map[string]any{"enabled": true}, proof))
-	s.want(clerk, 201, "POST", "/api/v1/mcp/tokens", joined(map[string]any{"name": "assistant"}, proof))
+	s.want(clerk, 201, "POST", "/api/v1/mcp/tokens", joined(map[string]any{"name": "assistant", "scopes": []string{"certificates:read"}}, proof))
 	id := s.userID("clerk")
 	account := tenantUsers + "/" + id
 	path := account + "/delete"

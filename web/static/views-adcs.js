@@ -83,7 +83,7 @@
     let asked = ''; // 'list' or 'typed' once the person chose
     let filled = [];
     const original = { ...pair };
-    const readings = new Map(); // agent id -> { state: loading | none | reading | silent | ready | old | failed, directory, readAt, text }
+    const readings = new Map(); // agent id -> { state: loading | none | reading | silent | ready | old | off | failed, directory, readAt, closed, text }
 
     return function enhance(wrap, _form, show) {
       const base = $('[data-custom]', wrap).id;
@@ -120,7 +120,10 @@
             const view = await get();
             if (!alive()) return;
             if (!view.supported) return set({ state: 'old' });
-            if (view.directory) return set({ state: 'ready', directory: view.directory, readAt: view.readAt });
+            // A computer that takes no requests is not asked for anything. What it read before stays.
+            const closed = view.permission === 'off';
+            if (view.directory) return set({ state: 'ready', directory: view.directory, readAt: view.readAt, closed });
+            if (closed) return set({ state: 'off', closed });
             // Reading changes nothing. It starts by itself only while there is nothing to choose or to keep.
             if (entered()) return set({ state: 'none' });
           }
@@ -148,7 +151,7 @@
           if (alive()) set({ state: 'failed', text: V.forms.explain(error, { write: false }) });
         }
       }
-      const readAgain = () => current().filter((r) => !['old', 'loading', 'reading', 'silent'].includes(r.state)).forEach((r) => load(r.id, true));
+      const readAgain = () => current().filter((r) => !r.closed && !['old', 'loading', 'reading', 'silent'].includes(r.state)).forEach((r) => load(r.id, true));
 
       // ---- drawing
       const action = (name, label) => html`<button type="button" id="${base}-${name}" data-adcs="${name}">${label}</button>`;
@@ -164,9 +167,10 @@
         const silent = names('silent');
         return html`${silent.length > 0 && html`<p class="notice" role="status"><strong>${list(silent)} ${silent.length === 1 ? 'is' : 'are'} not answering.</strong> The list appears here once ${silent.length === 1 ? 'the agent answers' : 'they answer'}. Until then, enter the ${ca ? 'name' : 'names'}.</p>`}
           ${old.length > 0 && html`<p class="hint">${list(old)} ${old.length === 1 ? 'runs an agent version' : 'run agent versions'} that cannot read Active Directory. Update ${old.length === 1 ? 'the agent' : 'the agents'} to check ${old.length === 1 ? 'its' : 'their'} access.</p>`}
+          ${names('off').map((name) => html`<p class="notice" role="status"><strong>Certificate requests are not allowed on ${name} yet.</strong> ${ALLOW} Then open this form again to choose from a list. Until then, enter the ${ca ? 'name' : 'names'}.</p>`)}
           ${current().filter((r) => r.state === 'failed').map((r) => html`<p class="notice" role="alert"><strong>${r.name} could not read Active Directory.</strong> ${r.text}</p>`)}`;
       };
-      const canRead = () => current().some((r) => ['none', 'failed', 'ready'].includes(r.state));
+      const canRead = () => current().some((r) => !r.closed && ['none', 'failed', 'ready'].includes(r.state));
 
       function row(t, i) {
         const facts = [t.name !== t.displayName && t.name, t.validityDays > 0 && `valid for ${days(t.validityDays)}`].filter(Boolean).join(' · ');
@@ -203,7 +207,7 @@
           ${filled.length > 0 && html`<p class="hint" role="status">Filled in from the template: ${list(filled)}.</p>`}
           ${progress()}${troubles()}
           <p class="hint">Read from Active Directory ${when(times[0])}.${ready().some((r) => r.directory.truncated) && ' The list is incomplete. A name that is missing can be entered.'}</p>
-          <div class="actions">${action('read', 'Read again')}${action('typed', ca ? 'Enter the name' : 'Enter the names')}</div>`;
+          <div class="actions">${canRead() && action('read', 'Read again')}${action('typed', ca ? 'Enter the name' : 'Enter the names')}</div>`;
       }
 
       function typed() {
@@ -458,7 +462,8 @@
           { ...right, name: 'renewalDays', label: 'Template renewal period in days', type: 'number', min: 0, max: 3650, value: settings.renewalDays || 0, hint: 'Use 0 for timing based on the issued certificate lifetime.' },
           { ...right, name: 'allowClientAuth', label: 'Allow client authentication', type: 'checkbox', value: !!settings.allowClientAuth,
             hint: 'Needed when the template adds client authentication. Use a dedicated template for this.' },
-          { ...right, name: 'issuerRootsPem', label: 'Trust anchors (PEM)', type: 'textarea', mono: true, rows: 5, required: true, value: profile?.issuerRootsPem },
+          { ...right, name: 'issuerRootsPem', label: 'Trust anchors (PEM)', type: 'textarea', mono: true, rows: 5, required: true, value: profile?.issuerRootsPem,
+            hint: 'The self-signed root certificate of the CA, from -----BEGIN CERTIFICATE----- on. Choosing a CA above fills it in.' },
         ],
         onChange(_values, name) {
           if (name === 'environment') parts.agents.draw();
@@ -473,7 +478,7 @@
             if (error.cause?.code === 'ca_environment_required') {
               error.field = 'environment';
               known = { roots: v.issuerRootsPem, environment: error.cause.evidence?.environment };
-            }
+            } else if (/trust anchor/i.test(error.message)) error.field = 'issuerRootsPem';
             throw error;
           }
         },

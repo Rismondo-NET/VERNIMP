@@ -77,6 +77,8 @@
     mcpTokens: ['GET', '/api/v1/mcp/tokens'],
     createMCPToken: ['POST', '/api/v1/mcp/tokens'],
     reauthMCPToken: ['POST', '/api/v1/mcp/tokens/reauth'],
+    setMCPTokenScopes: ['PUT', '/api/v1/mcp/tokens/{id}/scopes'],
+    reauthMCPTokenScopes: ['POST', '/api/v1/mcp/tokens/{id}/scopes/reauth'],
     revokeMCPToken: ['DELETE', '/api/v1/mcp/tokens/{id}'],
     deleteMCPToken: ['POST', '/api/v1/mcp/tokens/{id}/delete'],
     reauthApproval: ['POST', '/api/v1/approvals/reauth'],

@@ -27,7 +27,7 @@ func TestRPCIDTypes(t *testing.T) {
 			rec := httptest.NewRecorder()
 			req := httptest.NewRequest(http.MethodPost, "/mcp",
 				strings.NewReader(`{"jsonrpc":"2.0","method":"ping","id":`+tc.id+`}`))
-			Serve(rec, req, "test", nil, func(string, Arguments) (json.RawMessage, bool) {
+			Serve(rec, req, "test", nil, nil, func(string, Arguments) (json.RawMessage, bool) {
 				t.Fatal("ping invoked a tool")
 				return nil, false
 			})
@@ -52,7 +52,7 @@ func TestRPCNotificationsDoNotInvokeTools(t *testing.T) {
 	} {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
-		Serve(rec, req, "test", []Tool{{Name: "write"}}, func(string, Arguments) (json.RawMessage, bool) {
+		Serve(rec, req, "test", []Tool{{Name: "write"}}, nil, func(string, Arguments) (json.RawMessage, bool) {
 			t.Fatal("a notification invoked a tool")
 			return nil, false
 		})

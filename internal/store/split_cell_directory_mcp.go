@@ -46,8 +46,8 @@ const cellMCPSchema = `SELECT EXISTS(SELECT 1 FROM main.sqlite_schema
 		WHERE type='table' AND name='mcp_tokens' AND sql GLOB 'CREATE TABLE *')
 	AND NOT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name COLLATE NOCASE='pragma_table_xinfo'
 		OR (type='trigger' AND tbl_name COLLATE NOCASE='mcp_tokens'))
-	AND (SELECT count(*)=12 AND max(hidden)=0 AND group_concat(name,',' ORDER BY cid)=
-		'id,token_hash,name,user_id,created_by,created_ms,last_used_ms,expires_ms,revoked_ms,revoked_reason,global_role,team_grants'
+	AND (SELECT count(*)=13 AND max(hidden)=0 AND group_concat(name,',' ORDER BY cid)=
+		'id,token_hash,name,user_id,created_by,created_ms,last_used_ms,expires_ms,revoked_ms,revoked_reason,global_role,team_grants,scopes'
 		FROM main.pragma_table_xinfo('mcp_tokens','main'))
 	AND (SELECT count(*)=2 AND count(DISTINCT "from") FILTER (WHERE "from" IN ('user_id','created_by')
 		AND "table"='users' AND "to"='id' AND seq=0 AND on_update='NO ACTION' AND on_delete='NO ACTION')=2

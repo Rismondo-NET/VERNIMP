@@ -2360,6 +2360,10 @@ dialog:not(.editor-dialog) .dialog-footer {
   padding: var(--space-3) var(--overlay-inset) var(--overlay-inset);
   background: var(--surface);
 }
+/* What gets the focus scrolls to above that footer, not under it. */
+dialog:not(.editor-dialog):has(.dialog-footer) {
+  scroll-padding-bottom: calc(var(--control-height) + var(--space-8) + var(--overlay-inset));
+}
 .dialog-footer .footer-lead {
   margin-inline-end: auto;
 }
@@ -2516,6 +2520,27 @@ textarea:not([hidden]) + .device-trust {
   .radio-choices[role] .check {
     min-height: 28px;
   }
+}
+/* Each choice has a line of its own below its name. */
+.radio-choices.stacked {
+  flex-direction: column;
+  row-gap: var(--space-1);
+  margin-top: var(--space-2);
+}
+.radio-choices.stacked .check {
+  align-items: flex-start;
+}
+/* The two addresses of a CA: name and download on one line, the address below. */
+.ca-address {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: var(--space-3);
+}
+.ca-address small {
+  flex-basis: 100%;
+}
+.ca-address + .ca-address {
+  margin-top: var(--space-3);
 }
 .period-days {
   display: flex;
@@ -3204,8 +3229,11 @@ dialog:has(#root-trust) {
 .form {
   max-width: 46rem;
 }
-#blackout-form > .form {
+:is(#blackout-form, #mcp-token-form-host, #mcp-permissions-host) > .form {
   max-width: none;
+}
+.definition + #mcp-permissions-host {
+  margin-top: var(--space-5);
 }
 #cert-manager-preview {
   max-width: none;

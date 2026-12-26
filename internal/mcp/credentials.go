@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -16,7 +17,14 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
-var ErrInvalidCredential = errors.New("invalid MCP token request")
+var (
+	ErrInvalidCredential = errors.New("invalid MCP token request")
+	// ErrScopesChanged refuses a change of permissions that rests on an old list.
+	ErrScopesChanged = errors.New("somebody changed the permissions of this token in the meantime. Open them again to see the current ones")
+	// ErrBeforeScopes refuses every change of permissions of an older token. The
+	// console shows the same sentence.
+	ErrBeforeScopes = errors.New("this token was made before permissions and cannot be changed. Make a new token, switch the client to it, then revoke this one")
+)
 
 // Credentials owns MCP credential and setting changes, including their audit.
 // The console is responsible for person confirmation of changes to the setting.
@@ -26,6 +34,8 @@ type Credentials struct {
 	Clock clock.Clock
 	// Addresses is nil in a combined installation.
 	Addresses *store.TenantAddresses
+	// Scopes are the permissions a token can be given here.
+	Scopes []string
 }
 
 func (s Credentials) ChangeSettings(ctx context.Context, actor store.User, change store.MCPSettingsChange) (store.MCPSettings, error) {
@@ -79,6 +89,32 @@ type TokenRequest struct {
 	Name      string     `json:"name"`
 	UserID    string     `json:"userId"`
 	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
+	Scopes    []string   `json:"scopes"`
+}
+
+// ScopeChange replaces the permissions of a token. Previous is what the person
+// saw, so a change never rests on a list that somebody else has edited since.
+type ScopeChange struct {
+	Previous []string `json:"previous"`
+	Scopes   []string `json:"scopes"`
+}
+
+func (in ScopeChange) Canonical() ScopeChange {
+	return ScopeChange{canonical(in.Previous), canonical(in.Scopes)}
+}
+
+func canonical(scopes []string) []string {
+	return slices.Compact(slices.Sorted(slices.Values(scopes)))
+}
+
+// known refuses the marker of older tokens like every other unknown name.
+func (s Credentials) known(scopes []string) error {
+	for _, scope := range scopes {
+		if !slices.Contains(s.Scopes, scope) {
+			return fmt.Errorf("%w: a token cannot have the permission %q here", ErrInvalidCredential, scope)
+		}
+	}
+	return nil
 }
 
 func (in TokenRequest) ForUser(userID string) TokenRequest {
@@ -90,6 +126,7 @@ func (in TokenRequest) ForUser(userID string) TokenRequest {
 		expires := in.ExpiresAt.UTC().Truncate(time.Millisecond)
 		in.ExpiresAt = &expires
 	}
+	in.Scopes = canonical(in.Scopes)
 	return in
 }
 
@@ -98,6 +135,12 @@ func (s Credentials) prepare(ctx context.Context, q store.Querier, actor store.U
 	in = in.ForUser(actor.ID)
 	if in.Name == "" || utf8.RuneCountInString(in.Name) > 100 {
 		return token, fmt.Errorf("%w: the token name must be 1 to 100 characters", ErrInvalidCredential)
+	}
+	if len(in.Scopes) == 0 {
+		return token, fmt.Errorf("%w: choose at least one permission", ErrInvalidCredential)
+	}
+	if err := s.known(in.Scopes); err != nil {
+		return token, err
 	}
 	current, err := store.GetUser(ctx, q, actor.ID)
 	if err != nil {
@@ -115,7 +158,7 @@ func (s Credentials) prepare(ctx context.Context, q store.Querier, actor store.U
 		return token, authz.ErrRole
 	}
 	now := s.Clock.Now()
-	token = store.MCPToken{Name: in.Name, UserID: in.UserID, CreatedBy: current.ID, CreatedByName: current.Name(), Created: now}
+	token = store.MCPToken{Name: in.Name, UserID: in.UserID, CreatedBy: current.ID, CreatedByName: current.Name(), Created: now, Scopes: in.Scopes}
 	if in.ExpiresAt != nil {
 		token.Expires = *in.ExpiresAt
 		if !token.Expires.After(now) {
@@ -165,7 +208,7 @@ func (s Credentials) Create(ctx context.Context, actor store.User, in TokenReque
 		if err := store.CreateMCPToken(ctx, tx, token, digest); err != nil {
 			return err
 		}
-		detail := map[string]any{"user_id": token.UserID}
+		detail := map[string]any{"user_id": token.UserID, "scopes": token.Scopes}
 		if since > 0 {
 			detail["platformSeq"] = since
 		}
@@ -177,6 +220,62 @@ func (s Credentials) Create(ctx context.Context, actor store.User, in TokenReque
 		return token, "", err
 	}
 	return token, secret, nil
+}
+
+func (s Credentials) prepareScopes(ctx context.Context, q store.Querier, actor store.User, id string, in ScopeChange) (store.MCPToken, []string, error) {
+	in = in.Canonical()
+	current, err := store.GetUser(ctx, q, actor.ID)
+	if err != nil {
+		return store.MCPToken{}, nil, err
+	}
+	if current.Disabled || !authz.Allow(authz.Role(current.Role), authz.Manage) {
+		return store.MCPToken{}, nil, authz.ErrRole
+	}
+	token, err := store.LiveMCPToken(ctx, q, id, s.Clock.Now())
+	if err != nil {
+		return token, nil, err
+	}
+	if token.BeforeScopes() {
+		return token, nil, ErrBeforeScopes
+	}
+	if err := s.known(in.Scopes); err != nil {
+		return token, nil, err
+	}
+	if len(in.Scopes) == 0 {
+		return token, nil, fmt.Errorf("%w: choose at least one permission", ErrInvalidCredential)
+	}
+	if !slices.Equal(token.Scopes, in.Previous) {
+		return token, nil, ErrScopesChanged
+	}
+	if slices.Equal(token.Scopes, in.Scopes) {
+		return token, nil, fmt.Errorf("%w: the token already has these permissions", ErrInvalidCredential)
+	}
+	return token, in.Scopes, nil
+}
+
+func (s Credentials) CheckScopes(ctx context.Context, actor store.User, id string, in ScopeChange) error {
+	_, _, err := s.prepareScopes(ctx, s.DB.SQL(), actor, id, in)
+	return err
+}
+
+// ChangeScopes replaces what a valid token may do.
+func (s Credentials) ChangeScopes(ctx context.Context, actor store.User, id string, in ScopeChange) error {
+	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		if err := approval.CheckConfirmation(ctx, tx); err != nil {
+			return err
+		}
+		token, scopes, err := s.prepareScopes(ctx, tx, actor, id, in)
+		if err != nil {
+			return err
+		}
+		if err := store.SetMCPTokenScopes(ctx, tx, id, scopes); err != nil {
+			return err
+		}
+		detail := map[string]any{"user_id": token.UserID, "old": token.Scopes, "new": scopes}
+		approval.ConfirmationDetail(ctx, detail)
+		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor.ID, Action: "mcp.token_scopes_changed", ObjectType: "mcp_token",
+			ObjectID: id, Outcome: audit.OutcomeOK, Detail: detail})
+	})
 }
 
 func (s Credentials) Revoke(ctx context.Context, actor store.User, id string) error {

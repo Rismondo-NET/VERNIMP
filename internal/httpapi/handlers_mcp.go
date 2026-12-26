@@ -16,6 +16,13 @@ func (s *Server) mcpCredentials() mcp.Credentials {
 	return mcp.Credentials{DB: s.Service.DB, Audit: s.Audit, Clock: s.Service.Clock, Addresses: s.Addresses}
 }
 
+// mcpEditor also knows which permissions a token can be given.
+func (s *Server) mcpEditor() mcp.Credentials {
+	c := s.mcpCredentials()
+	c.Scopes = s.mcpScopes()
+	return c
+}
+
 func (s *Server) mcpAdminRoutes() []route {
 	return []route{
 		{http.MethodGet, "/api/v1/settings/mcp", false, authz.Read, s.getMCPSettings, scopeTenant, viaSession},
@@ -24,6 +31,8 @@ func (s *Server) mcpAdminRoutes() []route {
 		{http.MethodGet, "/api/v1/mcp/tokens", false, authz.Read, s.listMCPTokens, scopeTenant, viaSession},
 		{http.MethodPost, "/api/v1/mcp/tokens", false, authz.Read, s.createMCPToken, scopeTenant, viaSession},
 		{http.MethodPost, "/api/v1/mcp/tokens/reauth", false, authz.Read, s.reauthMCPToken, scopeTenant, viaSession},
+		{http.MethodPut, "/api/v1/mcp/tokens/{id}/scopes", false, authz.Manage, s.setMCPTokenScopes, scopeTenant, viaSession},
+		{http.MethodPost, "/api/v1/mcp/tokens/{id}/scopes/reauth", false, authz.Manage, s.reauthMCPTokenScopes, scopeTenant, viaSession},
 		{http.MethodDelete, "/api/v1/mcp/tokens/{id}", false, authz.Read, s.revokeMCPToken, scopeTenant, viaSession},
 		{http.MethodPost, "/api/v1/mcp/tokens/{id}/delete", false, authz.Read, s.deleteMCPToken, scopeTenant, viaSession},
 	}
@@ -118,24 +127,31 @@ func (s *Server) reauthMCPSettings(c *call) (int, any, error) {
 }
 
 type mcpTokenView struct {
-	ID                     string  `json:"id"`
-	Name                   string  `json:"name"`
-	UserID                 string  `json:"userId"`
-	UserName               string  `json:"userName"`
-	Role                   string  `json:"role"`
-	CreatedBy              string  `json:"createdBy"`
-	CreatedByName          string  `json:"createdByName"`
-	CreatedAt              *string `json:"createdAt"`
-	LastUsedAt             *string `json:"lastUsedAt"`
-	ExpiresAt              *string `json:"expiresAt"`
-	RevokedAt              *string `json:"revokedAt"`
-	Directory              bool    `json:"directory"`
-	DirectoryVerifiedUntil *string `json:"directoryVerifiedUntil"`
+	ID                     string   `json:"id"`
+	Name                   string   `json:"name"`
+	UserID                 string   `json:"userId"`
+	UserName               string   `json:"userName"`
+	Role                   string   `json:"role"`
+	CreatedBy              string   `json:"createdBy"`
+	CreatedByName          string   `json:"createdByName"`
+	CreatedAt              *string  `json:"createdAt"`
+	LastUsedAt             *string  `json:"lastUsedAt"`
+	ExpiresAt              *string  `json:"expiresAt"`
+	RevokedAt              *string  `json:"revokedAt"`
+	Directory              bool     `json:"directory"`
+	DirectoryVerifiedUntil *string  `json:"directoryVerifiedUntil"`
+	Scopes                 []string `json:"scopes"` // none for a token from before permissions
+	BeforeScopes           bool     `json:"beforeScopes"`
 }
 
 func viewMCPToken(t store.MCPToken) mcpTokenView {
+	scopes := t.Scopes
+	if t.BeforeScopes() {
+		scopes = []string{}
+	}
 	return mcpTokenView{t.ID, t.Name, t.UserID, t.UserName, t.Role, t.CreatedBy, t.CreatedByName,
-		stamp(t.Created), stamp(t.Used), stamp(t.Expires), stamp(t.Revoked), t.Directory, stamp(t.DirectoryVerifiedUntil)}
+		stamp(t.Created), stamp(t.Used), stamp(t.Expires), stamp(t.Revoked), t.Directory, stamp(t.DirectoryVerifiedUntil),
+		scopes, t.BeforeScopes()}
 }
 
 func (s *Server) listMCPTokens(c *call) (int, any, error) {
@@ -164,16 +180,16 @@ func (s *Server) createMCPToken(c *call) (int, any, error) {
 	if err := s.tokenOwner(c, request.UserID); err != nil {
 		return failed(err)
 	}
-	if err := s.mcpCredentials().CheckCreate(ctx, c.user, request); err != nil {
-		return failed(mcpCreateError(err))
+	if err := s.mcpEditor().CheckCreate(ctx, c.user, request); err != nil {
+		return failed(mcpTokenError(err))
 	}
 	ctx, err := s.personConfirmation(c, in.confirmation, mcpTokenCreate, mcpTokenProof(request))
 	if err != nil {
 		return failed(err)
 	}
-	t, secret, err := s.mcpCredentials().Create(ctx, c.user, request)
+	t, secret, err := s.mcpEditor().Create(ctx, c.user, request)
 	if err != nil {
-		return failed(mcpCreateError(err))
+		return failed(mcpTokenError(err))
 	}
 	// This response is intentionally outside idempotentCreates so it is never
 	// saved for replay. The list and the audit have no credential field.
@@ -202,9 +218,12 @@ func (s *Server) tokenOwner(c *call, id string) error {
 	return err
 }
 
-func mcpCreateError(err error) error {
+func mcpTokenError(err error) error {
 	if errors.Is(err, mcp.ErrInvalidCredential) {
 		return fmt.Errorf("%w: %w", errBadRequest, err)
+	}
+	if errors.Is(err, mcp.ErrScopesChanged) || errors.Is(err, mcp.ErrBeforeScopes) {
+		return fmt.Errorf("%w: %w", store.ErrConflict, err)
 	}
 	return err
 }
@@ -228,8 +247,8 @@ func (s *Server) reauthMCPToken(c *call) (int, any, error) {
 	if err := s.tokenOwner(c, request.UserID); err != nil {
 		return failed(err)
 	}
-	if err := s.mcpCredentials().CheckCreate(ctx, c.user, request); err != nil {
-		return failed(mcpCreateError(err))
+	if err := s.mcpEditor().CheckCreate(ctx, c.user, request); err != nil {
+		return failed(mcpTokenError(err))
 	}
 	if err := s.atRegisteredAddress(c); err != nil {
 		return failed(err)
@@ -239,6 +258,61 @@ func (s *Server) reauthMCPToken(c *call) (int, any, error) {
 		return failed(err)
 	}
 	departure, err := s.startConfirmation(c, f, authn.PurposeAdministration, mcpTokenProof(request))
+	return s.leaveToConfirm(c, departure, err)
+}
+
+const mcpTokenScopes = "mcp.token_scopes"
+
+// mcpScopesProof binds a confirmation to the token, to the permissions that the
+// person saw and to the new ones.
+func mcpScopesProof(id string, change mcp.ScopeChange) any {
+	return struct {
+		Action  string `json:"action"`
+		TokenID string `json:"tokenId"`
+		mcp.ScopeChange
+	}{mcpTokenScopes, id, change}
+}
+
+func (s *Server) setMCPTokenScopes(c *call) (int, any, error) {
+	var in struct {
+		mcp.ScopeChange
+		confirmation
+	}
+	defer func() { in.OwnPassword.value.Zero() }()
+	if err := decode(c, &in); err != nil {
+		return failed(err)
+	}
+	change := in.ScopeChange.Canonical()
+	if err := s.mcpEditor().CheckScopes(c.r.Context(), c.user, c.id(), change); err != nil {
+		return failed(mcpTokenError(err))
+	}
+	ctx, err := s.personConfirmation(c, in.confirmation, mcpTokenScopes, mcpScopesProof(c.id(), change))
+	if err != nil {
+		return failed(err)
+	}
+	if err := s.mcpEditor().ChangeScopes(ctx, c.user, c.id(), change); err != nil {
+		return failed(mcpTokenError(err))
+	}
+	return nothing()
+}
+
+func (s *Server) reauthMCPTokenScopes(c *call) (int, any, error) {
+	var change mcp.ScopeChange
+	if err := decode(c, &change); err != nil {
+		return failed(err)
+	}
+	change = change.Canonical()
+	if err := s.mcpEditor().CheckScopes(c.r.Context(), c.user, c.id(), change); err != nil {
+		return failed(mcpTokenError(err))
+	}
+	if err := s.atRegisteredAddress(c); err != nil {
+		return failed(err)
+	}
+	f, err := s.console(c).federation()
+	if err != nil {
+		return failed(err)
+	}
+	departure, err := s.startConfirmation(c, f, authn.PurposeAdministration, mcpScopesProof(c.id(), change))
 	return s.leaveToConfirm(c, departure, err)
 }
 

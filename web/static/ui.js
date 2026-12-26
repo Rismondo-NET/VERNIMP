@@ -444,17 +444,28 @@
     $('#close-modal').disabled = false;
   }
 
+  function showEditor(state) {
+    const body = openModal('', { wide: state.wide });
+    editor = state;
+    body.append(state.root);
+    $('#modal').classList.add('editor-dialog');
+    $('#close-modal').disabled = state.busy;
+  }
+  /** Another editor takes the place of the open one, which keeps everything typed into it. The result shows it again. */
+  function setEditorAside() {
+    const state = editor;
+    state.root.remove();
+    editor = null;
+    return () => showEditor(state);
+  }
+
   /** Editors share the native dialog and keep the form in place while asking whether to discard. */
   function openEditor(heading, { description, wide, hash = location.hash, onClose, invoker = document.activeElement, owner = V.app?.session?.user?.id } = {}) {
     if (owner && parkedEditor?.owner === owner && parkedEditor.hash === hash && parkedEditor.heading === heading) {
-      const body = openModal('', { wide });
-      editor = parkedEditor;
+      const parked = Object.assign(parkedEditor, { onClose, invoker });
       clearEditorDraft();
-      Object.assign(editor, { onClose, invoker });
-      body.append(editor.root);
-      $('#modal').classList.add('editor-dialog');
-      $('#close-modal').disabled = editor.busy;
-      return editor.root;
+      showEditor(parked);
+      return parked.root;
     }
     const body = openModal(html`<section class="editor">
       <div class="editor-heading">
@@ -469,7 +480,7 @@
     </section>`, { wide });
     $('#modal').classList.add('editor-dialog');
     const root = body.firstElementChild;
-    editor = { root, heading, hash, onClose, invoker, owner, dirty: false, busy: false };
+    editor = { root, heading, hash, wide, onClose, invoker, owner, dirty: false, busy: false };
     const state = editor;
     root.addEventListener('input', () => { state.dirty = true; });
     root.addEventListener('change', () => { state.dirty = true; });
@@ -641,6 +652,6 @@
     $, html, put, escape, Markup, nextId, clock, day, span, calendarDays, inDays, durationWords, date, dateTime, localTimes, utcText, when, ago, agoText, chip, label, shape, state, environment, rememberFocus,
     ENVIRONMENTS, CERTIFICATE_STATES, shownState, certificateState, certificateStatus, pausedNearExpiry, certificateSchedule,
     expiryState, expiryInner, expiry, fingerprint, shortFp, sameLeaf, namedVersion, leafIdentity, title, tabs, empty, facts, panel, table, fit, slug,
-    may, drawFor, inTenant, tenantName, settingOpen, hrefOpen, settingLink, tenantDirectoryReadOnly, canManageTenants, canConvertTenants, role, roleReason, accessWords, roleNames: ROLE_NAMES, button, linkButton, rowMenu, rowMore, rowActions, rowMenuOpen, openModal, closeModal, openEditor, activeEditor, stillOpen, requestModalClose, clearEditorDraft, focusEditor, toast, hideToast, routeChanged,
+    may, drawFor, inTenant, tenantName, settingOpen, hrefOpen, settingLink, tenantDirectoryReadOnly, canManageTenants, canConvertTenants, role, roleReason, accessWords, roleNames: ROLE_NAMES, button, linkButton, rowMenu, rowMore, rowActions, rowMenuOpen, openModal, closeModal, openEditor, setEditorAside, activeEditor, stillOpen, requestModalClose, clearEditorDraft, focusEditor, toast, hideToast, routeChanged,
   };
 })();

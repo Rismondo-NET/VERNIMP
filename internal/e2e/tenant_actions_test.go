@@ -212,12 +212,12 @@ func TestTenantMCPTokens(t *testing.T) {
 	mint := func(c cellClient) (string, string) {
 		t.Helper()
 		before := len(s.spent(c.tab))
-		out := c.must(t, 201, "POST", tokens, joined(map[string]any{"name": "assistant"}, proof))
+		out := c.must(t, 201, "POST", tokens, joined(map[string]any{"name": "assistant", "scopes": []string{"certificates:read"}}, proof))
 		s.joinedProof(c.tab, "mcp.token_created", before)
 		return out["token"].(string), out["id"].(string)
 	}
-	s.want(alpha, 400, "POST", tokens, map[string]any{"name": "assistant"})
-	s.want(alpha, 403, "POST", tokens, map[string]any{"name": "assistant", "ownPassword": "not the password"})
+	s.want(alpha, 400, "POST", tokens, map[string]any{"name": "assistant", "scopes": []string{"certificates:read"}})
+	s.want(alpha, 403, "POST", tokens, map[string]any{"name": "assistant", "scopes": []string{"certificates:read"}, "ownPassword": "not the password"})
 	first, firstID := mint(alpha)
 	// Everybody who may read may have a token of their own.
 	viewer := s.person("reader", map[string]authz.Role{"alpha": authz.Viewer}, "alpha")
@@ -229,6 +229,14 @@ func TestTenantMCPTokens(t *testing.T) {
 	s.want(viewer, 404, "DELETE", tokens+"/"+firstID, nil)
 	beta := cellLogin(t, s.a.API.Handler()).enter(t, "/api/v1/session/switch", map[string]string{"tenantId": "beta"})
 	s.want(beta, 404, "DELETE", tokens+"/"+firstID, nil)
+	// A token in a tenant only reads, and only its tenant changes it.
+	for _, scope := range []string{"certificates:renew", "delivery:deliver", "work:retry", "systems:add_computer", store.MCPBeforeScopes} {
+		s.want(alpha, 400, "POST", tokens, joined(map[string]any{"name": "assistant", "scopes": []string{scope}}, proof))
+	}
+	change := map[string]any{"previous": []string{"certificates:read"}, "scopes": []string{"certificates:read", "work:read"}}
+	s.want(beta, 404, "PUT", tokens+"/"+firstID+"/scopes", joined(change, proof))
+	s.want(alpha, 400, "PUT", tokens+"/"+firstID+"/scopes", joined(change, map[string]any{"scopes": []string{"work:retry"}, "ownPassword": adminPassword}))
+	s.confirmedOnce(alpha, "PUT", tokens+"/"+firstID+"/scopes", change, "ownPassword", "mcp.token_scopes_changed", 204)
 	s.want(viewer, 204, "DELETE", tokens+"/"+secondID, nil)
 	if s.mcp(second) != 401 || s.mcp(first) != 200 || s.routes("mcp_token", "alpha") != 1 {
 		t.Fatal("the revoked token still has an address")
@@ -238,7 +246,7 @@ func TestTenantMCPTokens(t *testing.T) {
 	cell := s.cell("alpha")
 	_, err = cell.ExecContext(s.ctx, `CREATE TRIGGER stop_here BEFORE INSERT ON mcp_tokens BEGIN SELECT RAISE(ABORT,'stopped'); END`)
 	cellOK(t, err)
-	s.want(alpha, 500, "POST", tokens, joined(map[string]any{"name": "lost"}, proof))
+	s.want(alpha, 500, "POST", tokens, joined(map[string]any{"name": "lost", "scopes": []string{"certificates:read"}}, proof))
 	_, err = cell.ExecContext(s.ctx, `DROP TRIGGER stop_here`)
 	cellOK(t, err)
 	if s.routes("mcp_token", "alpha") != 1 {
@@ -271,7 +279,7 @@ func TestTenantMCPTokens(t *testing.T) {
 		return c
 	}
 	alpha = in("alpha")
-	short := alpha.must(t, 201, "POST", tokens, joined(map[string]any{"name": "short", "expiresAt": s.clk.Now().Add(time.Minute)}, proof))["id"].(string)
+	short := alpha.must(t, 201, "POST", tokens, joined(map[string]any{"name": "short", "scopes": []string{"certificates:read"}, "expiresAt": s.clk.Now().Add(time.Minute)}, proof))["id"].(string)
 	remove := func(id string) string { return tokens + "/" + id + "/delete" }
 	s.want(alpha, 409, "POST", remove(short), nil)
 	s.clk.Advance(2 * time.Minute)

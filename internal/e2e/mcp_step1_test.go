@@ -117,6 +117,9 @@ func mcpTool(t *testing.T, c *client, token, name string, args map[string]any) (
 func createMCPToken(t *testing.T, c *client, fields map[string]any) (string, string) {
 	t.Helper()
 	fields["name"] = "test agent"
+	if fields["scopes"] == nil {
+		fields["scopes"] = mcpAllScopes()
+	}
 	if fields["ownPassword"] == nil && fields["reauthId"] == nil {
 		fields["ownPassword"] = userPassword
 		session := c.must(200, "GET", "/api/v1/session", nil)
@@ -130,6 +133,11 @@ func createMCPToken(t *testing.T, c *client, fields map[string]any) (string, str
 		t.Fatal("the creation response did not contain a valid MCP token")
 	}
 	return token, id(c.w, out)
+}
+
+// mcpAllScopes lists every permission that a tool needs.
+func mcpAllScopes() []string {
+	return []string{"certificates:read", "certificates:renew", "delivery:deliver", "systems:add_computer", "systems:read", "work:read", "work:retry"}
 }
 
 func setMCP(c *client, enabled bool) {
@@ -250,7 +258,7 @@ func TestMCPTokenOwnership(t *testing.T) {
 	adminID, viewerID := w.userID("admin"), w.userID("viewer-user")
 	_, adminToken := createMCPToken(t, admin, map[string]any{})
 	delegated, tokenID := createMCPToken(t, admin, map[string]any{"userId": viewerID})
-	viewer.must(403, "POST", mcpTokensPath, map[string]any{"name": "other user", "userId": adminID})
+	viewer.must(403, "POST", mcpTokensPath, map[string]any{"name": "other user", "userId": adminID, "scopes": mcpAllScopes()})
 	viewer.must(404, "DELETE", mcpTokensPath+"/"+adminToken, nil)
 	tokens := objects(viewer.must(200, "GET", mcpTokensPath, nil)["tokens"])
 	if len(tokens) != 1 || tokens[0]["id"] != tokenID || tokens[0]["role"] != "viewer" || tokens[0]["createdBy"] != adminID {
@@ -547,12 +555,21 @@ func exerciseMCPEndpoints(t *testing.T, w *world) {
 	w.newClient().must(405, "GET", "/mcp", nil)
 	w.markExercised("GET /mcp")
 	admin.must(200, "GET", mcpTokensPath, nil)
+	admin.must(204, "PUT", mcpTokensPath+"/"+tokenID+"/scopes", confirmed(map[string]any{"previous": mcpAllScopes(), "scopes": []string{"work:read"}}))
+	_, other := createMCPToken(t, admin, map[string]any{})
 	admin.must(204, "DELETE", mcpTokensPath+"/"+tokenID, nil)
 	admin.must(204, "POST", mcpTokensPath+"/"+tokenID+"/delete", nil)
 
 	d := activateDirectory(w)
 	external, _ := w.directorySignIn(d, entradouble.Admin)
-	external.must(200, "POST", mcpTokenReauthPath, map[string]any{"name": "route coverage"})
+	external.must(200, "POST", mcpTokenReauthPath, map[string]any{"name": "route coverage", "scopes": mcpAllScopes()})
+	change := map[string]any{"previous": mcpAllScopes(), "scopes": []string{"work:read", "systems:read"}}
+	proof, _ := confirm(w, d, external, mcpTokensPath+"/"+other+"/scopes/reauth", change, entradouble.Admin)
+	external.must(403, "PUT", mcpTokensPath+"/"+other+"/scopes", map[string]any{"previous": mcpAllScopes(), "scopes": []string{"work:retry"}, "reauthId": proof})
+	external.must(204, "PUT", mcpTokensPath+"/"+other+"/scopes", map[string]any{"previous": mcpAllScopes(), "scopes": []string{"work:read", "systems:read"}, "reauthId": proof})
+	// The world of this test fills two tenants, and a token exists once.
+	external.must(204, "DELETE", mcpTokensPath+"/"+other, nil)
+	external.must(204, "POST", mcpTokensPath+"/"+other+"/delete", nil)
 	id, flow := confirm(w, d, external, mcpSettingsPath+"/reauth", map[string]any{"enabled": false}, entradouble.Admin)
 	if flow["purpose"] != "administration" || flow["status"] != "confirmed" {
 		t.Fatal("MCP confirmation did not complete as an administrative action")

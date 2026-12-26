@@ -1433,7 +1433,7 @@ func (s *Service) doCreateBinding(ctx context.Context, actor string, in BindingI
 	if cert.Archived {
 		return b, conflictf("restore the archived certificate before adding a binding")
 	}
-	if err := s.allowEnrollmentPairing(ctx, cert.ID); err != nil {
+	if err := allowPairing(ctx, s.DB.SQL(), cert.ID); err != nil {
 		return b, err
 	}
 	adapter, err := s.Adapters.Get(consumer.Adapter)
@@ -1566,6 +1566,10 @@ func (s *Service) doCreateBinding(ctx context.Context, actor string, in BindingI
 				return conflictf("the consumer changed. Reload it and review the destination before adding this binding")
 			}
 			if err := requireUnarchived(ctx, tx, cert.ID); err != nil {
+				return err
+			}
+			// A SCEP profile may have taken it since.
+			if err := allowPairing(ctx, tx, cert.ID); err != nil {
 				return err
 			}
 			if err := checkHold(tx); err != nil {

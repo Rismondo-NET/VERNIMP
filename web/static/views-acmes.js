@@ -64,7 +64,7 @@
     title: 'ACME enrollment',
     load: () => api.isSample() ? { profiles: [] } : load('acmeProfiles'),
     render({ profiles }) {
-      const add = may('manage') ? linkButton('New ACME profile', profileHome + '/new', 'primary') : '';
+      const add = may('manage') && !api.isSample() ? linkButton('New ACME profile', profileHome + '/new', 'primary') : '';
       const help = may('manage') && !api.isSample() && profiles.some((p) => ['lab', 'staging'].includes(p.environment))
         ? ' Open a lab or staging profile to preview cert-manager resources.' : '';
       return html`${V.settingsTitle('acme', 'Set policy for clients that enroll and renew through ACME.' + help, html`${V.issuanceSettingsButton?.()}${add}`)}

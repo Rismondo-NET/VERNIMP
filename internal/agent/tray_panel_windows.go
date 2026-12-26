@@ -135,6 +135,7 @@ type statusWindow struct {
 	latest         string
 	browser        bool
 	outcome        sendResult
+	checks         bool // the service offers to read the state of requests
 	availability   sendResult
 	icon           windows.Handle
 	code, validity string

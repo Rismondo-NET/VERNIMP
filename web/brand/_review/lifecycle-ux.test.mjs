@@ -246,6 +246,20 @@ test('a stalled first order can be resumed before any version exists, even after
   assert.doesNotMatch(fresh, /data-action="retry-job"/);
 });
 
+test('getting a request that waits at the CA says that nothing new is sent', async () => {
+  const { V, detail } = renewalConsole();
+  const job = { ...renewalJob, cause: { code: 'adcs_request_pending' } };
+  let dialog;
+  V.pieces.confirmAction = (spec) => { dialog = spec; };
+  await detail({ latestIssueJob: job, adcsRequest: { jobId: 'order', state: 'pending', requestId: 4711 } });
+  V.actions.run('retry-job', { dataset: { job: 'order', kind: 'issue' } });
+  assert.match(dialog.body.text, /about request 4711 again.*No new request is sent/);
+  assert.doesNotMatch(dialog.body.text, /new order|rate limits/);
+  await detail({ latestIssueJob: job, adcsRequest: { jobId: 'older', state: 'pending', requestId: 4711 } });
+  V.actions.run('retry-job', { dataset: { job: 'order', kind: 'issue' } });
+  assert.match(dialog.body.text, /a new order may be created/, 'the request of another order says nothing about this one');
+});
+
 test('a parked order uses its named approval, preserves role limits, and keeps recovery separate from reissue', async () => {
   const { V, detail } = renewalConsole();
   const retry = { ...renewalJob, approvalQuestion: { action: 'retry', jobId: 'order' }, cause: { code: 'approval_missing' } };
@@ -313,6 +327,11 @@ test('job retry follows the certificate permission across all destinations and r
   answers.job.cause = { code: 'clock_offset', summary: 'Clock held.' };
   assert.doesNotMatch(await jobPage(), /data-action="retry-job"/);
   delete answers.job.cause;
+  for (const kind of ['acme_validate', 'read_back_delivery', 'trust_root']) { // the server refuses these always
+    answers.job.kind = kind;
+    assert.doesNotMatch(await jobPage(), /data-action="retry-job"/, kind);
+  }
+  answers.job.kind = renewalJob.kind;
   for (const state of ['denied', 'refused', 'failed']) {
     const adcsRequest = { state, jobId: 'order' };
     answers.certificate = { ...renewalCertificate, adcsRequest };

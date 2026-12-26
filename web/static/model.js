@@ -533,8 +533,9 @@
   };
   function canRetryJob(job, delivery, request) {
     if (job?.cause?.code === 'clock_offset' || !['', 'collect'].includes(issueRecovery(job, request))) return false;
-    // A change of trusted roots starts again at its CA (views-root-trust.js).
-    if (!isParked(job) || ['read_back_delivery', 'trust_root'].includes(job.kind) || job.cause?.code === 'service_apply_unknown' ||
+    // A change of trusted roots starts again at its CA (views-root-trust.js). An ACME client whose name was not
+    // confirmed has to order again.
+    if (!isParked(job) || ['read_back_delivery', 'trust_root', 'acme_validate'].includes(job.kind) || job.cause?.code === 'service_apply_unknown' ||
         !V.causes.retryable(job.cause) || V.causes.waitsForCredential(job.cause)) return false;
     if (job.kind !== 'deploy' && job.kind !== 'rollback') return true;
     if (job.subjectType !== 'deployment') return job.kind === 'deploy' && job.subjectType === 'consumer';

@@ -170,7 +170,7 @@ test('an empty MCP token list fits the role and says when MCP is off', () => {
 
 test('an ended MCP token can be deleted, a valid one only revoked', () => {
   const f = fixture({ role: 'viewer', views: ['views-mcp'] });
-  const token = (id, fields) => ({ id, name: `Token ${id}`, userName: 'Ada', role: 'viewer', createdByName: 'Ada', createdAt: '2020-01-01T00:00:00Z', ...fields });
+  const token = (id, fields) => ({ id, name: `Token ${id}`, userName: 'Ada', role: 'viewer', scopes: ['certificates:read'], beforeScopes: false, createdByName: 'Ada', createdAt: '2020-01-01T00:00:00Z', ...fields });
   const page = f.V.views['settings-mcp'].render({ enabled: true, endpoint: 'https://vernimp.example/mcp', examples: [], approval: null,
     labApprovalRequired: true, productionApprovalRequired: true, directoryVerificationDays: 7,
     tokens: [token('live', {}), token('later', { expiresAt: '2999-01-01T00:00:00Z' }), token('expired', { expiresAt: '2020-02-01T00:00:00Z' }), token('revoked', { revokedAt: '2020-02-01T00:00:00Z' })] }).text;

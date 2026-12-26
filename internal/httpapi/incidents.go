@@ -172,6 +172,8 @@ func (m *member) rowID() string {
 		return "certificate:" + m.certificate + ":approval"
 	case m.kind == cause.HostInspectOnly && m.connection != "":
 		return "connection_profile:" + m.connection + ":" + m.kind
+	case m.kind == needsCA:
+		return m.pair() + ":" + needsCA
 	case m.failed && m.certificate != "":
 		return m.pair() + ":failed"
 	case group != nil && m.certificate != "":
@@ -382,6 +384,9 @@ func (s *Server) incidentMembers(c *call, f *fleet) ([]member, error) {
 		case "job":
 			m.certificate, m.consumer = pairs[a.ObjectID][0], pairs[a.ObjectID][1]
 		}
+		if kind == cause.IssuanceFailed {
+			f.waitAtCA(&m)
+		}
 		f.place(&m)
 		if failure(kind) && m.certificate != "" {
 			m.fault, m.change = m.pair(), m.consumer == "" && f.renewsUnchanged(m.certificate)
@@ -408,6 +413,9 @@ func (s *Server) incidentMembers(c *call, f *fleet) ([]member, error) {
 		}
 		m.nextStep = "Open the job, read its cause and correct it. Then retry it."
 		m.page, m.pageName = "jobs/"+j.ID, "job"
+		if j.Kind == "issue" && j.CauseCode == cause.ADCSPending {
+			f.waitAtCA(&m)
+		}
 		f.place(&m)
 		switch {
 		case m.certificate == "":
@@ -419,6 +427,21 @@ func (s *Server) incidentMembers(c *call, f *fleet) ([]member, error) {
 		out = append(out, m)
 	}
 	return out, nil
+}
+
+// waitAtCA says of a member about the orders of a certificate that the newest
+// one waits at the CA. The alert of an earlier order stays open until one
+// succeeds, but it is no failure as long as this one can still succeed.
+func (f *fleet) waitAtCA(m *member) {
+	if m.consumer != "" || !f.atCA[m.certificate] {
+		return
+	}
+	words := certificateNeeds[needsCA]
+	m.kind, m.failed = needsCA, false
+	m.cause = newCause(cause.Cause{Code: cause.ADCSPending}, false, "warning")
+	m.cause.Summary = words.summary
+	m.title, m.nextStep = f.certificates[m.certificate].Name+" "+words.title, words.next
+	m.page, m.pageName = "certificates/"+m.certificate, "certificate"
 }
 
 func (f *fleet) connectionOf(host string) string {

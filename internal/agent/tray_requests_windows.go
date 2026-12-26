@@ -216,7 +216,7 @@ func (p *statusWindow) resultContent() statusContent {
 func (p *statusWindow) trackedContent() statusContent {
 	a := p.history.entries[p.history.selected-1]
 	c := statusContent{title: destinationLabel(submittedChoice(a.destination)), tone: a.tone()}
-	c.state, c.summary = a.guidance()
+	c.state, c.summary = a.guidance(p.checks)
 	c.rows[0] = [2]string{"Computer", p.history.host}
 	c.rows[1] = [2]string{"Sent", trayTime(a.at)}
 	if a.draft != 0 || a.purpose != "" {

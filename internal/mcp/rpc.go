@@ -153,8 +153,10 @@ func send(w http.ResponseWriter, reply response) {
 }
 
 // Serve answers one authenticated request. The caller limits the request body.
+// Every tool can be called, so that a client with an older list is told why it
+// may not use one. The list shows only the tools that shown accepts.
 // Invoking a tool returns a compact JSON object and whether the operation failed.
-func Serve(w http.ResponseWriter, r *http.Request, version string, tools []Tool,
+func Serve(w http.ResponseWriter, r *http.Request, version string, tools []Tool, shown func(string) bool,
 	invoke func(string, Arguments) (json.RawMessage, bool)) {
 	reply := response{Version: "2.0"}
 	fail := func(code int, message string) {
@@ -203,7 +205,13 @@ func Serve(w http.ResponseWriter, r *http.Request, version string, tools []Tool,
 	case "ping":
 		reply.Result = map[string]any{}
 	case "tools/list":
-		reply.Result = map[string]any{"tools": tools}
+		list := []Tool{}
+		for _, tool := range tools {
+			if shown(tool.Name) {
+				list = append(list, tool)
+			}
+		}
+		reply.Result = map[string]any{"tools": list}
 	case "tools/call":
 		var call struct {
 			Name      string          `json:"name"`
