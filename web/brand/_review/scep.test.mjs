@@ -594,6 +594,16 @@ test('the form offers EST only with a listener and says how to get one', () => {
   const est = spec.fields({ protocol: 'est' });
   for (const name of ['authorization', 'tenantId', 'clientId', 'allowHttp', 'allow3des']) assert.ok(!names(est).includes(name), name);
   assert.deepEqual([...est.find((f) => f.name === 'estKeyTypes').value], ['rsa-2048', 'rsa-3072', 'rsa-4096', 'ecdsa-p256', 'ecdsa-p384']);
+  // EST device certificates usually authenticate the device to a network, so a chosen use
+  // that leaves out client authentication warns. An empty use keeps what the CA issues, and
+  // the positive AD CS note never applies to EST.
+  const estWarn = est.find((f) => f.name === 'estClientAuthWarning');
+  assert.equal(estWarn.showWhen({ extendedKeyUsages: [] }), false);
+  assert.equal(estWarn.showWhen({ extendedKeyUsages: ['server_auth'] }), true);
+  assert.equal(estWarn.showWhen({ extendedKeyUsages: ['client_auth'] }), false);
+  assert.equal(estWarn.showWhen({ extendedKeyUsages: ['client_auth', 'server_auth'] }), false);
+  assert.match(estWarn.value, /client authentication/);
+  assert.equal(est.find((f) => f.name === 'clientAuthNote'), undefined, 'the AD CS note does not apply to EST');
 });
 
 test('an EST profile is sent with its own keys and without values typed for SCEP', async () => {
