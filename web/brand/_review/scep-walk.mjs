@@ -62,6 +62,13 @@ try {
   await page.clickText('New profile', '#main');
   await page.wait("document.querySelector('#scep-profile')", 'the profile form');
   await both('scep-new');
+  const namesError = () => page.eval("[document.querySelector('#scep-profile-dns').getAttribute('aria-invalid'), document.querySelector('[data-field=dns]').classList.contains('has-error')].join()");
+  await page.eval("document.querySelector('#scep-profile-dns').focus(); document.querySelector('#scep-profile-commonNames').focus()");
+  check('form: leaving the first empty list says that a name is needed', (await namesError()) === 'true,true', await namesError());
+  await page.fill('#scep-profile-commonNames', 'Device-*');
+  check('form: a name in another list answers that at once', (await namesError()) !== 'true,true' && !/true/.test(await namesError()), await namesError());
+  await page.shot('scep-new-name-in-second-list');
+  await page.fill('#scep-profile-commonNames', '');
   await page.click('#scep-profile-submit');
   check('form: an empty form names the missing fields', /attention/.test(await page.text('#scep-profile-error')));
   await page.fill('#scep-profile-name', 'Office printers');
