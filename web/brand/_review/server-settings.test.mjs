@@ -253,13 +253,13 @@ test('a start value that would close the console is named as left out', () => {
 
 test('a long list opens on demand, and the addresses of the server are offered', () => {
   const many = Array.from({ length: 40 }, (_, i) => `10.40.${i}.0/24`);
-  const f = load({ data: { ...page({ settings: [setting('lab_networks', 'devices', many), setting('listen', 'console', '10.0.0.5:8443'), setting('allowed_hosts', 'console', ['vernimp.example.test']), setting('public_url', 'console', '')] }), serverAddresses: ['10.0.0.5', 'fd00::5'] } });
+  const f = load({ data: { ...page({ settings: [setting('lab_networks', 'devices', many), setting('listen', 'console', '10.0.0.5:8443'), setting('allowed_hosts', 'console', ['vernimp.example.test']), setting('public_url', 'console', '')] }), serverAddresses: ['172.17.0.1', '10.0.0.5', 'fd00::5'] } });
   const text = row(f.render(), 'lab_networks');
   assert.match(text, /<details class="setting-more"><summary>35 more<\/summary>/);
   assert.equal(text.match(/10\.40\.\d+\.0\/24/g).length, 40, 'every entry is there once');
   f.act('server-settings-edit', { group: 'console' });
   const list = (name) => plainJSON(f.forms[0].fields.find((field) => field.name === name).list);
-  assert.deepEqual(list('listen'), ['10.0.0.5:8443', '[fd00::5]:8443']);
+  assert.deepEqual(list('listen'), ['10.0.0.5:8443', '172.17.0.1:8443', '[fd00::5]:8443'], 'the address of the console comes first');
   assert.deepEqual(list('public_url'), ['https://vernimp.example.test:8443']);
 });
 

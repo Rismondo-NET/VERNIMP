@@ -31,10 +31,13 @@
     fields: (key, d, value, start, view) => [{ name: key, label: d.label, value: value || '', hint: about(d), placeholder: d.example, required: d.required, flag: false, list: d.suggest?.(view) }],
     read: (key, values) => values[key],
   });
-  /** The addresses of this server with a port, as the server found them. Any other can be typed. */
+  /** The addresses of this server with a port, as the server found them. Any other can be typed. The address of the console
+      comes first: the others may belong to a bridge that nobody outside reaches. */
   const own = (port, usable = () => true) => (view = V.current?.data) => (view?.serverAddresses || []).filter(usable)
+    .sort((a, b) => (b === consoleIp(view)) - (a === consoleIp(view)))
     .map((ip) => `${ip.includes(':') ? `[${ip}]` : ip}:${typeof port === 'function' ? port() : port}`);
   const valueOf = (key) => V.current?.data?.settings?.find((s) => s.key === key)?.value;
+  const consoleIp = (view) => String(view.settings?.find((s) => s.key === 'listen')?.value || '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
   const consolePort = () => String(valueOf('listen') || '').split(':').pop() || '8443';
   const list = (none) => ({
     show: (value) => isList(value).length ? lines(value) : none,
