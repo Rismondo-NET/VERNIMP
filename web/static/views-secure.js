@@ -512,7 +512,8 @@
       ${acme && html`<p>${issuer || 'This authority'} can change its issuer at any renewal. VERNIMP cannot renew this server by itself while a connector names an issuer.</p>`}
       <details class="snippet" data-detail="named-connectors"><summary>Remove the ${one ? 'name from the connector' : 'names from the connectors'}</summary>
         <p class="hint">An Exchange administrator runs ${one ? 'this' : 'these'} in the Exchange Management Shell. Exchange then looks for the FQDN of the connector, which has to be in the certificate.</p>
-        ${V.causes.commands(steps)}</details></div>`;
+        ${V.causes.commands(steps)}</details>
+      <p>In a hybrid deployment with Exchange Online, keep the name: install the new certificate and choose it in the Hybrid Configuration Wizard instead.</p></div>`;
   }
 
   const chosenNames = (draft) => draft.certificateId ? draft.check?.existing.find((c) => c.id === draft.certificateId)?.names || [] : draft.names.filter((n) => n.on).map((n) => n.name);

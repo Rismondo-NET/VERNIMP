@@ -814,7 +814,7 @@ Use a server that no user needs, with one client that can sign in with PEAP. If 
 
 #### Mail services of Exchange
 
-One place renews the certificate of every receive connector, of IMAP, of POP and of the send connectors of one server that use the same certificate. It needs Windows agent 1.1.48 and Exchange Server 2019 or Subscription Edition with the mailbox role. **How Exchange chooses a certificate and the delivery were tested on one server with Subscription Edition.** Go through [the checklist](#first-test-on-a-real-exchange-server) before you rely on it.
+One place renews the certificate of every receive connector, of IMAP, of POP and of the send connectors of one server that use the same certificate. It needs Windows agent 1.1.48 and Exchange Server 2019 or Subscription Edition with the mailbox role. **How Exchange chooses a certificate and the delivery were tested on one server with Subscription Edition.** Mail flow with Exchange Online ([hybrid](#hybrid-with-exchange-online)) is not tested. Go through [the checklist](#first-test-on-a-real-exchange-server) before you rely on it.
 
 1. On the page of the computer allow **Exchange** under **Services the agent may change**, then choose **Inspect now**.
 2. Choose **Add a certificate…**, the computer and **Mail services of Exchange**. If the mail services have several certificates, choose the one to replace. Each one says who uses it.
@@ -835,6 +835,7 @@ What to know:
 - **IIS or Remote Desktop on the same computer after Exchange.** If Exchange is waiting, for example after a refusal, these services use the new certificate while it is still hidden. That works.
 - **Connectors that name their certificate** need a new one with the same issuer and subject. See [below](#connectors-that-name-their-certificate).
 - **Send connectors** cannot be checked: no port shows their certificate. The review says so.
+- **The check is local.** The agent asks the ports from the server itself, and another receive connector can take that call than the one that takes mail from outside. A finished delivery proves what these ports show. It does not prove the mail flow with other organizations or with Exchange Online.
 - **The internal transport certificate** is never hidden. If a connector would keep it for that reason, the agent refuses. It also refuses if Exchange does not say which one it is. The agent reads this again directly before it hides anything.
 - **One place for each server.** Several servers behind one name each need the agent and a place, all with the same certificate. A second certificate of the mail services on the same server cannot have a place of its own.
 - **Roll back** gives each service the certificate it had before the last delivery, also a connector that had moved by itself. If the new certificate was visible before, for example for IIS, a connector between servers can keep it.
@@ -844,6 +845,8 @@ What to know:
 ##### Connectors that name their certificate
 
 An administrator can name a certificate at a connector, by its issuer and subject (`TlsCertificateName`). The Hybrid Configuration Wizard does this. VERNIMP does not write to connectors. If the new certificate has the same issuer and subject, everything works. If not, the agent refuses before it imports or changes anything, and names the connectors.
+
+**Is the server part of a hybrid deployment with Exchange Online? Then do not run these commands at its connectors.** Read [Hybrid with Exchange Online](#hybrid-with-exchange-online) first.
 
 The place page and the review show these connectors before you save, with the commands. An Exchange administrator runs them in the Exchange Management Shell:
 
@@ -860,6 +863,15 @@ Set-SendConnector -Identity '<Guid>' -Fqdn '<name in the certificate>' -TlsCerti
 - A public certificate authority with ACME can change its issuer at any renewal. VERNIMP cannot renew this server by itself while a connector names an issuer.
 - If a connector has to keep a name, enter the one of the new certificate before you choose **Check again**. Until the delivery ends, that connector has no certificate.
 
+##### Hybrid with Exchange Online
+
+**Not tested with VERNIMP.** The Hybrid Configuration Wizard names a certificate at the receive connector that takes mail from Exchange Online and at the send connector **Outbound to Office 365**. Exchange Online expects a certificate of a public authority there. A certificate of an internal authority does not work for this.
+
+- **Same issuer and subject:** the connectors need no change. VERNIMP can deliver the certificate.
+- **Another issuer or subject:** VERNIMP refuses and names the connectors. Do not clear the name. Follow Microsoft's guide [Renew TLS certificates in an Exchange Hybrid deployment](https://learn.microsoft.com/en-us/exchange/renew-certificates-exchange-hybrid-deployment): install the new certificate, then run the wizard again and choose it. With several servers or an Edge server, the guide has more steps.
+- **Before you change anything,** note `Name`, `Guid`, `Fqdn` and `TlsCertificateName` of both connectors. Keep the old certificate with its key until mail works in both directions.
+- **Afterwards** send a message in each direction. Then compare the thumbprint in the [protocol logs](https://learn.microsoft.com/en-us/exchange/mail-flow/connectors/analyze-protocol-logs) of the send and the receive connector with the new certificate. VERNIMP cannot see this.
+
 ##### If the agent refuses or stops
 
 | Cause | What to do |
@@ -868,7 +880,7 @@ Set-SendConnector -Identity '<Guid>' -Fqdn '<name in the certificate>' -TlsCerti
 | `binding_exchange_moves` | Leave the name of that service out of the certificate, or give the service another name in Exchange. |
 | `binding_exchange_unclear` | Two certificates with this name began at the same moment, or one has ended and is still there. Remove the one that nothing needs. |
 | `binding_exchange_untrusted` | Install the certificate of the authority that is named. |
-| `binding_exchange_named` | These connectors name another issuer or subject. Nothing was imported or changed. A long list ends with `and N more`: the first command there shows all of them. See [Connectors that name their certificate](#connectors-that-name-their-certificate). |
+| `binding_exchange_named` | These connectors name another issuer or subject. Nothing was imported or changed. In a hybrid deployment do not clear the name, see [Hybrid with Exchange Online](#hybrid-with-exchange-online). A long list ends with `and N more`: the first command there shows all of them. See [Connectors that name their certificate](#connectors-that-name-their-certificate). |
 | `binding_exchange_internal` | Exchange does not say which certificate its servers use between each other. Check that `Get-TransportService -Identity $env:COMPUTERNAME` shows an `InternalTransportCertificateThumbprint`. |
 | `binding_exchange_not_used` | No mail service uses the certificate to replace or the one of the last delivery any more. The agent does not guess which one is meant. Inspect the computer, remove the place and add it again. |
 | `binding_exchange_unexpected` | The port shows another certificate than the settings say. Restart that service at a suitable time. |
@@ -876,7 +888,7 @@ Set-SendConnector -Identity '<Guid>' -Fqdn '<name in the certificate>' -TlsCerti
 | `binding_exchange_not_back` | The settings from before are back, but this port does not show its former certificate yet. The agent asks again by itself. If it stays like this, restart the service of this port. |
 | `binding_exchange_shell` | Check that the Exchange services run and that the Exchange Management Shell opens. |
 | `binding_exchange_not_taken` | The previous certificate is in use again. The new one is hidden again, unless IIS or the connection between Exchange servers uses it. If it stays visible, check the connectors between servers. The access to its key that the agent gave NETWORK SERVICE stays. The event log says why Exchange refused the certificate. |
-| `binding_exchange_unreadable` | The agent could not read what is named, so it changes nothing more and looks again by itself. Check that the Exchange services run and that the Exchange Management Shell opens. If a connector was removed during the delivery, check the others and release the change with the command under `binding_exchange_record_missing`. |
+| `binding_exchange_unreadable` | The agent could not read what is named, so it changes nothing more and looks again by itself. Check that the Exchange services run and that the Exchange Management Shell opens. If a connector was removed during the delivery, check the others and release the change with the command under `binding_exchange_record_missing`. If the same version was delivered a second time, there is no open change to release: the next version of the certificate uses the present connectors. |
 | `binding_exchange_record_missing` | Restore `service-changes-4.jsonl` in the state folder. If you do not have it, check each connector, IMAP and POP, and release the change with `powershell -ExecutionPolicy Bypass -File "C:\ProgramData\VERNIMP-Worker\agent-code\Clear-WorkerHold.ps1" -ServiceChange`. Check every service it lists before you type `CLEAR`. It releases all of them. |
 | `import_exchange_leaf` | The new certificate is in the store without its key. Remove it there, then deliver again. |
 
