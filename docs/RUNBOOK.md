@@ -49,6 +49,7 @@ The report answers one question for its reader: were the certificates in order? 
 - A certificate counts as checked only if a check saw it at every one of its places in the period. A monitored address that never answered is one of them.
 - When a certificate leaves a customer or a team, the report says since when. It says nothing about the time after that.
 - A key reported as leaked and a revoked certificate are named until the certificate is replaced.
+- Certificates of phones, laptops and other clients are counted in a section of their own. Only the CSV file names each, see [Servers and services, clients and devices](#servers-and-services-clients-and-devices).
 - The PDF has Latin, Greek and Cyrillic letters. The console refuses a name or text with other characters and names them.
 - If the records begin within the period or were shortened, the report says so in its first sentence.
 - An address outside the names of the certificate appears as an internal address. System names appear only in the CSV file, and only with **Name the systems in the CSV file** under **Advanced**.
@@ -68,6 +69,7 @@ Open **Reports → Weekly mail**. The page shows the mail as it would be now, wh
 - **The last mail was not sent** means that VERNIMP gave up on it, with the cause below. It writes one new mail six hours later, or soon after a mail to you or a test message got through. It does not send the old one as well. If the regular time comes first, the regular mail takes its place. An alert stays open until the channel works.
 - After a mail that was not sent, **Send one now to me…** says for the chosen mail server whether VERNIMP then also sends the mail that it could not send through it.
 - **It is not known whether the last mail arrived** means that the mail server broke off after it had the message. VERNIMP repeats that message at most once, with the same Message-ID. It writes no new one, even if the repeat is refused. Use **Send one now to me…** to see whether mail gets through, or ask a recipient.
+- Certificates of phones, laptops and other clients have a section of their own with numbers, see [Servers and services, clients and devices](#servers-and-services-clients-and-devices).
 - Teams, Slack, ntfy, Gotify and syslog channels of the same rule get the same text. A webhook gets it in `overview`, next to `summary`.
 - A summary rule with an owner team, an environment or selected certificates is not this mail. It keeps its list of events.
 - Links in the mail need the server address under **Settings → Server settings → Console access**.
@@ -755,21 +757,32 @@ Before the first profile, prepare the template and the agents as described under
 
 #### Check a Windows CA's revocation list
 
-An administrator can open **Settings → Certificate authorities**, open **More** on a Microsoft AD CS row and choose **Revocation list…**. Checks are off by default. This option comes after setup because it needs a certificate issued through this profile.
+The server reads the revocation list of each Microsoft AD CS CA by itself, about once an hour. It starts once the CA has issued a certificate through VERNIMP. After an update it also starts for CAs added earlier, unless somebody had turned the checks off. Checks revoke nothing and never stop a renewal or delivery.
 
-1. Compare the issuer fingerprint and full list address with the CA’s publication settings. The newest eligible certificate issued through this profile supplies the address. A request carrying list addresses cannot supply it. Choose **Turn on checks** for each CA key in use. A renewed CA certificate with the same subject and key shares the same schedule. Review changes of trust, environment or address again.
-2. The server checks the signature and dates of the full list. If the CA publishes changes separately, the signed full list supplies a delta address. Compare an HTTP delta address with the CA’s settings, then choose **Use these addresses**. Until you do, or if the delta is available only through LDAP, only the full list counts. Reads continue on schedule without a failure alert. Both reads use HTTP within the environment’s allowed addresses. Redirects are refused. **Not read yet** includes LDAP, file shares and other unused addresses.
-3. Use **Reload status** for saved results or **Read now** to request a new read on the next scheduler pass. The server reads at most an hour apart while the list is current. Open **List addresses, issuer and schedule** for the last successful read and next scheduled read.
+An administrator sees the state in the CA's row under **Settings → Certificate authorities**. For details, open **More** there and choose **Revocation list…**.
 
-The count covers saved certificate versions across all keys. **On the list** appears first and includes temporary holds. A hold follows the signed list. **Not on the list of** gives the publication time, including after a hold was released. It says nothing about certificate validity. **Unknown** means there is no current evidence for that version. A removal (reason 8) in a full list alone leaves that serial unknown. Check it directly at the CA.
+| State | What to do |
+| --- | --- |
+| **Current** | Nothing. |
+| **Last check failed** | The last signed list still counts until the date shown. Correct the cause before then. |
+| **Expired** | Publish a new list at the CA and choose **Check now**. |
+| **Never read** | Correct the cause that the dialog names. The server tries again about every hour. |
+| **No address to read** | The certificates name no HTTP address, for example only LDAP. Enter your own address or upload the list. |
+| **Checks are off** | **Turn on checks** starts them for all keys of the CA. |
 
-**Last read failed since** gives the start of the failure. A signed list remains usable until **List valid until**. If the delta expires first, the server uses the dated full list alone. One warning per CA stays open through retries, about 10 to 13 minutes apart. Check the displayed address, HTTP status, server clock and CA publication. Serve the direct, signed DER files at those addresses, up to 16 MiB each. Partitioned and indirect lists are unsupported.
+**Where the list comes from.** Normally from the first HTTP address in the newest certificate that the CA issued. If the server cannot reach it, choose **Use own address…** and enter one that works. Issued certificates keep their address, and a list that names its own scope still has to fit it. **Use the certificate’s address** goes back. The server connects only to networks allowed under [Settings → Device addresses](#manage-device-addresses), follows no redirects and reads up to 16 MiB for each file over HTTP.
 
-The server remembers separate full and delta numbers for each key. If the number goes backwards, first check for an out-of-date copy. After a confirmed CA restore, choose **Accept the lower number…**, compare the signed content digest and number with the restored publication, then confirm **Accept list**. History records the decision. It applies only to that signed content on the next read. Different content reusing a number requires a new publication.
+**Delta lists.** A delta on the same server as the full list is read with it. For one on another server, compare the address with the CA's settings and choose **Use this address**.
 
-**Turn off checks** stops that schedule and clears holds and absences. A permanent revocation stays with the saved version, even after expiry or a restore from a backup containing the proof. A backup taken before the read cannot restore that proof. The first signed proof stays on record. A later report of key or CA compromise takes precedence over other reasons. If a certificate was permanently revoked by mistake, issue a new one.
+**Upload a list.** Export the current `.crl` file from the CA and choose **Upload a list…**, with the delta if there is one. This works without any address and while the checks are off. The server checks the files like those it reads. A newer list at the address replaces an uploaded one. Without an address, upload the next list before **Valid until**: no alert reminds you.
 
-A separate alert identifies a CA with a listed certificate still in use. Replace affected certificates. Checks do not revoke certificates or stop renewal or delivery. For a revoked device certificate, continue to use **Mark as revoked…**.
+**Lower numbers.** The server remembers the numbers of the full and delta list for each CA key. If a number goes backwards, first look for an old copy. Only after a confirmed restore of the CA choose **Accept the lower number…**, or **Use the older list** in an upload, and compare the digest. This applies only to that exact list. Other contents under a known number need a new publication.
+
+**Alerts.** One alert for each CA opens when a list that worked, or that you set up yourself, can no longer be read. A list that never worked by itself raises none. If the full list works and only a delta that never worked fails, the dialog shows it at once and the server tries again about every ten minutes. The alert opens if that lasts longer than an hour. Another alert names a CA with a listed certificate that is still in use: replace the certificate.
+
+**Results.** **On the list** includes temporary holds. **Not on the list of** gives the publication time and says nothing about the validity of the certificate. **Unknown** means there is no current list for it. A permanent revocation stays with the certificate, also after the checks are turned off. **Turn off checks** only stops reading, and the last list counts until it expires. For a revoked device certificate, use **Mark as revoked…**.
+
+**History** records every change and upload. Partitioned and indirect lists are not supported.
 
 #### Registration certificate for Windows and Intune
 
@@ -2557,14 +2570,14 @@ For an active agent, an operator or administrator can choose **… → Inspect n
 
 The strip at the top has one cell for each part. Each cell counts one thing and leads to the list with the same number. A cell without such a list is no link.
 
-- **Certificates**: how many are valid and were seen live.
+- **Certificates**: how many are valid and were seen live. Once a device got a certificate through SCEP or EST, this is **Servers and services**, and **Clients and devices** stands beside it with its own count and its own sign. See [Servers and services, clients and devices](#servers-and-services-clients-and-devices). The two counts add up to the total under the title, which leads to the complete inventory.
 - **Systems**: how many of those with a certificate were checked and show the right one.
 - **Computers**: how many of the computers with an agent report in. A new, suspended or revoked one does not count as reporting.
 - **Safety**: the last verified backup, and whether failures reach somebody. They do if a rule without a limit to a team, environment or certificate sends them to a channel that works. In a tenant the cell speaks of the channels of that tenant, and for a platform administrator also of those of the installation. It names the first problem and opens the settings where that is solved.
 
 One rule gives every cell its sign. It is red or amber only if a row under **Needs you** is about this part. It is green only if all that the cell counts is good, and a backup is good for 7 days. One paused, failed or unchecked item takes the green away. Without a sign nothing is wrong that VERNIMP knows of, but not all of it is proved. You see only the cells whose source your role may read.
 
-**Coming up** shows the next ten events by date. Green is a renewal that VERNIMP does by itself. Blue is an order or a delivery under way, whoever started it. A grey ring waits for somebody: an approval, a renewal by hand or a paused renewal. What waits for a repair stands only under **Needs you**, and so does an overdue approval that has a row there. Any other overdue approval stays in this list, also after the certificate has ended. **Done in the last 7 days** lists what VERNIMP finished by itself. The last line counts the certificates that Discovery found and VERNIMP does not manage, those from public logs and from earlier scans included.
+**Coming up** shows the next ten events by date. Green is a renewal that VERNIMP does by itself. Blue is an order or a delivery under way, whoever started it. A grey ring waits for somebody: an approval, a renewal by hand or a paused renewal. What waits for a repair stands only under **Needs you**, and so does an overdue approval that has a row there. Any other overdue approval stays in this list, also after the certificate has ended. It holds only servers and services. Devices of one profile with the same problem are one row under **Needs you**, and its button lists exactly them. **Done in the last 7 days** lists what VERNIMP finished by itself and counts the devices that got a certificate. The last line counts the certificates that Discovery found and VERNIMP does not manage, those from public logs and from earlier scans included.
 
 ### Hide a CT warning on Overview
 
@@ -3459,6 +3472,41 @@ When you skip versions, the same frame shows the offered release first, then eac
 Notes come from the release source and carry no publisher verification. The console formats headings, lists, emphasis, code and links to `https` addresses, and shows everything else as the text it is. It loads no images. Links open in a new tab. Each entry ends after 16 KiB with a mark if shortened. The console keeps up to 32 versions and 64 KiB of text in total. With publisher pins the console also flags missing notes if an earlier release lacks a usable signature file. Choose **Read all notes on GitHub** to open a single shortened release, or **View all releases on GitHub** for several versions or missing entries. Installation still requires separate confirmation.
 
 **Cancelling** means the server has recorded a request to discard the prepared release and is waiting for the updater. Refresh status to see its outcome. This status is shared across sessions.
+
+## Servers and services, clients and devices
+
+Once a device got a certificate through a SCEP or EST profile, **Certificates** has two lists. VERNIMP decides which one a certificate is in, and the Overview, the search and the API use the same answer.
+
+A certificate is under **Clients and devices** only if all three hold:
+
+1. A SCEP or EST profile issued it.
+2. Its newest version can only be used by a client. A certificate that a server, a CA or anything at all can use does not count, nor does one without a list of purposes.
+3. Nothing in VERNIMP uses it: no system, no service that an agent or a check sees, no SCEP or EST profile and not the console.
+
+Everything else is under **Servers and services**, also what VERNIMP cannot decide. A certificate from a profile that is listed there says why below its name. Certificates of ACME clients and from CSRs are always there.
+
+- The newest version that was accepted decides, so a renewal can move a certificate. One that is ordered or withheld changes nothing until it is accepted. A certificate without a first version is with the servers. An ended one stays where it was. If a version is deleted, the newest one left decides.
+- **In order** means issued and valid. VERNIMP does not see whether the device has installed its certificate. The column **Intune** says only whether Intune accepted the report.
+- **Ends soon** and **Ended** are without a renewal. **Waits for somebody** needs a person before the next renewal. **Revoked** needs nobody.
+- The number under the title opens the complete inventory. There each row names its list. A search in one list offers to search all.
+
+After an update the purposes of older certificates are read in the background. Until then they are read when they are needed, and the lists are already right.
+
+In the API, `GET /api/v1/certificates` takes `category=services` or `category=devices`. Its `counts` are of the complete inventory in every case.
+
+**Reports, exports and mails** use the same two parts:
+
+| Where | What it says about clients and devices |
+| --- | --- |
+| **Reports → All certificates** | A table by profile: in order, end soon, ended, waiting, revoked, and renewed in the last 7 days. Every other number, chart and date on the page is about servers and services. |
+| Weekly mail | A section with the numbers, how many got a certificate since the last mail, how many of these were renewals, and a line for each profile. No device is named except the one that ends first in a group that needs you. A webhook has the numbers in `overview.devices`. |
+| Reports for customers | A section with the numbers: in order, ending soon, ended, waiting for you, revoked, how many got a certificate in the period, and what Intune answered to the reports. It says that nobody sees whether a device installed its certificate. All that did not renew are one request to the customer. The headline, the list of all certificates and every other number are about servers and services. No profile is named. The CSV file has a row of the kind **Client or device** for each, with its state, the day of issue and the answer of Intune. |
+| **Certificate compliance**, Print / PDF | A table by profile after the rows of the servers and services |
+| Certificate inventory and compliance as CSV | A row for each certificate as before. The last two columns are new: `category` (`services` or `devices`) and `origin` (`vernimp`, `acme_server`, `csr`, `scep` or `est`). The JSON has `category` beside `source`. |
+| Expiry calendar | One entry for each profile and day. If you imported the calendar before, delete the old entries of single devices there. |
+| Summaries with a filter, expiry digest | The list ends after 100 entries. Servers and services come first, so that devices cannot push them out. |
+
+Thresholds, alerts and recipients are as before.
 
 ## Search and inventory lists
 

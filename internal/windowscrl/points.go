@@ -80,14 +80,18 @@ func tag(v asn1.RawValue, n int, compound bool) bool {
 	return v.Class == asn1.ClassContextSpecific && v.Tag == n && v.IsCompound == compound
 }
 
-// Windows can put several publication addresses in the same fullName.
-// They are used for comparison only, never as new download locations.
-func matchesAddress(der []byte, address string) bool {
+// matchesScope compares the addresses in the list with those of the
+// distribution point that it has to cover (RFC 5280, 6.3.3 b). One in common is
+// enough. They are used for comparison only, never as new download locations.
+// The placeholders of unusable addresses match nothing.
+func matchesScope(der []byte, scope []string) bool {
 	var point asn1.RawValue
 	rest, err := asn1.Unmarshal(der, &point)
-	if address == "" || err != nil || len(rest) != 0 {
+	if err != nil || len(rest) != 0 {
 		return false
 	}
 	names, err := pointURLs([]asn1.RawValue{point})
-	return err == nil && slices.Contains(names, address)
+	return err == nil && slices.ContainsFunc(names, func(name string) bool {
+		return strings.Contains(name, "://") && slices.Contains(scope, name)
+	})
 }

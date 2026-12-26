@@ -50,6 +50,28 @@
   const CLIENTS = { acme_server: 'ACME client', scep: 'device', est: 'device', csr: 'requester' };
   const clientOf = (c) => CLIENTS[c.source] || 'client';
   const deviceIssued = (c) => ['scep', 'est'].includes(c.source);
+
+  // ---- the two lists --------------------------------------------------------------------------
+  // The server puts each certificate into one of them and says why. Nothing here decides it again.
+  const LISTS = V.certificateLists = { services: 'Servers and services', devices: 'Clients and devices' };
+  const listHref = (list, q) => '#certificates' + (list === 'services' && !q ? '' : '?' + new URLSearchParams({ list, ...(q && { q }) }));
+  /** The list that the address asks for: services, devices or all. */
+  V.certificateList = () => {
+    const wanted = new URLSearchParams((globalThis.location?.hash || '').split('?')[1]).get('list');
+    return wanted === 'all' || Object.hasOwn(LISTS, wanted) ? wanted : 'services';
+  };
+  const KEPT = { not_issued: 'nothing is issued yet', system: 'a system uses it', registration: 'devices enroll with it', console: 'the console uses it', watched: 'it belongs to a watched service',
+    in_use: 'it is in use', server: 'servers can use it', any: 'it can be used for anything', unlisted: 'it can be used for anything', ca: 'it can issue certificates', other: 'it is not for clients', unreadable: 'its purpose cannot be read' };
+  const profileOf = (c) => `${(c.enrollmentProtocol || '').toUpperCase()} profile${c.enrollmentProfile ? ` ${c.enrollmentProfile.name}` : ''}`;
+  /** Why one that came through a profile for devices is with the servers and services. */
+  const keptWords = (c) => c.categoryReason && (KEPT[c.categoryReason] || KEPT.unreadable);
+  // In order says that it is issued and valid. Nobody sees whether the device installed it.
+  const DEVICE = { in_order: ['green', 'In order', 1], ending: ['amber', 'Ends soon', 3], ended: ['amber', 'Ended', 5], waiting: ['amber', 'Waits for somebody', 4], revoked: ['grey', 'Revoked', 0] };
+  const REASONS = { est: 'Its device has not renewed it', scep: 'Its device has not renewed it', by_client: 'Its device has not renewed it', early: 'Its device can renew it later', enroll_again: 'Renewal is off in the profile', intune: 'Needs a new request from Intune', disabled: 'The profile is off', missing_ca: 'The CA has no certificate',
+    intune_pending: 'The report to Intune is pending', intune_failed: 'Intune refused the report', scep_acme_withheld: 'The new certificate is held back' };
+  const reasonOf = (c) => REASONS[c.deviceReason] || '';
+  const INTUNE = { pending: 'Waits to be reported', sent: 'Reported', failed: 'Refused' };
+  const deviceState = (c) => { const [level, words] = DEVICE[c.deviceState] || ['grey', 'Not known']; return html`${parts.state(level, words)}${reasonOf(c) && html`<small>${reasonOf(c)}</small>`}`; };
   // One that its client holds is stored as paused, because VERNIMP never renews it. The server does not call it that either.
   const isPaused = (c) => c.paused && !c.source;
 
@@ -118,7 +140,8 @@
   // `renewal`: by which rule each one renews. The overview counts and links them by the same words.
   const RULES = { approve: 'Wait for an approval', by_client: 'Renewed by their client', by_hand: 'Renewed by hand', on_hold: 'Renewal on hold', none: 'No renewal planned', renew: 'Renew by themselves' };
   // The overview asks in the words of the server. A bookmark can still carry one of the earlier list, such as "Renewal due".
-  const inGroup = (c, wanted) => { const group = GROUPS.find(([id]) => id === wanted); return group ? !!group[2](c) : RULES[wanted] ? c.renewal === wanted : [c.next?.kind, c.status?.code, V.ui.certificateState(c)[1]].includes(wanted); };
+  const DEVICE_GROUPS = { open: ['ending', 'ended', 'waiting'], ended: ['ended'] };
+  const inGroup = (c, wanted) => { if (c.category === 'devices' && GROUPS.some(([id]) => id === wanted)) return !!DEVICE_GROUPS[wanted]?.includes(c.deviceState); const group = GROUPS.find(([id]) => id === wanted); return group ? !!group[2](c) : RULES[wanted] ? c.renewal === wanted : [c.next?.kind, c.status?.code, V.ui.certificateState(c)[1]].includes(wanted); };
 
   /** Whether the reader can do what the row waits for. The page of the certificate asks the server for each action. */
   const DELIVERY = ['delivery', 'old_served', 'wrong_served', 'not_serving', 'live_stale'];
@@ -133,14 +156,18 @@
     const items = filled([!c.source && !enrolls(c) && linkButton('Add to a system…', old.addPlaceHref(c)), approve, remove]);
     return items.length > 0 && rowMore(`certificate-actions-${c.id}`, c.name, items);
   }
-  function listOf(certificates, consoleNames) {
+  /** The way from a search in one list to everything. */
+  const inAll = (counts) => counts?.devices > 0 && ((q) => html`This list has only a part of the certificates. <a href="${listHref('all', q)}">Search all ${counts.total}</a>`);
+  /** `all`: the complete inventory, where each row says which list it is in. */
+  function listOf(certificates, consoleNames, counts, all) {
     const byEnd = [...certificates].sort((a, b) => (time(lastDay(a)) || Infinity) - (time(lastDay(b)) || Infinity));
     const sans = (c) => (c.sans?.length ? c.sans.map((s) => s.value) : c.names);
     const { plain } = tables;
     const others = (c) => c.names.filter((n) => n !== c.name).length;
-    return tables.list('certificate', byEnd, {
-      caption: 'Certificates', noun: 'certificates', placeholder: 'Name, system, CA or serial number', sort: '-state',
-      search: (c) => [c.name, c.names, sans(c), c.systems?.map((s) => s.name), c.registrationFor?.map((p) => p.name), c.caProfile, c.serial, c.ownerTeamName, c.templateName, V.ui.keyName(c.keyPolicy), c.environment, c.source, stateWords(c), textOf(nextOf(c).words)],
+    const device = (c) => c.category === 'devices';
+    return tables.list(all ? 'every-certificate' : 'certificate', byEnd, {
+      caption: all ? 'All certificates' : 'Certificates', noun: 'certificates', placeholder: 'Name, system, CA or serial number', sort: '-state', elsewhere: !all && inAll(counts),
+      search: (c) => [c.name, c.names, sans(c), c.enrollmentProfile?.name, all && LISTS[c.category], c.systems?.map((s) => s.name), c.registrationFor?.map((p) => p.name), c.caProfile, c.serial, c.ownerTeamName, c.templateName, V.ui.keyName(c.keyPolicy), c.environment, c.source, stateWords(c), textOf(nextOf(c).words)],
       filters: [
         { id: 'state', label: 'Show', all: 'All', match: inGroup, words: (word) => RULES[word] || STATUS[word] || (word === 'attempt' && 'Tried again by itself'), options: GROUPS.map(([id, label]) => [id, label]), scope: true },
         { id: 'ca', label: 'Filter by CA', all: 'All CAs', value: (c) => c.caProfile },
@@ -149,14 +176,15 @@
       columns: [
         { id: 'name', label: 'Certificate', locked: true, value: (c) => c.name,
           cell: (c) => html`<a href="${hrefOf(c)}"><strong>${wrapped(c.name)}</strong></a>${others(c) > 0 && html` <span class="muted" title="${c.names.join(', ')}">+${others(c)}</span>`}
-            ${parts.tag(c.environment)}${!readOnly() && V.consoleTLS?.inventoryLink(c, consoleNames)}` },
+            ${parts.tag(c.environment)}${!readOnly() && V.consoleTLS?.inventoryLink(c, consoleNames)}${keptWords(c) && html`<small class="break">${profileOf(c)}: ${keptWords(c)}</small>`}` },
+        ...(all ? [{ id: 'list', label: 'List', value: (c) => LISTS[c.category], cell: (c) => LISTS[c.category].replace(' and ', '\u00a0and ') }] : []),
         { id: 'system', label: 'System', value: (c) => c.systems?.[0]?.name, cell: (c) => html`${(c.systems?.length
-          ? html`${c.systems[0].name}${c.systems.length > 1 && html` <span class="muted" title="${c.systems.map((s) => s.name).join(', ')}">+${c.systems.length - 1}</span>`}` : !enrolls(c) && html`<span class="muted">${deviceIssued(c) ? 'Installation unknown' : c.source ? 'With its client' : 'None'}</span>`)}
+          ? html`${c.systems[0].name}${c.systems.length > 1 && html` <span class="muted" title="${c.systems.map((s) => s.name).join(', ')}">+${c.systems.length - 1}</span>`}` : !enrolls(c) && html`<span class="muted">${device(c) ? profileOf(c) : deviceIssued(c) ? 'Installation unknown' : c.source ? 'With its client' : 'None'}</span>`)}
             ${enrolls(c) && profilesOf(c).map((line) => html`<small class="break">${line}</small>`)}` },
-        { id: 'state', label: 'State', type: 'severity', value: rank, cell: stateOf },
+        { id: 'state', label: 'State', type: 'severity', value: (c) => (device(c) ? Math.min(4, DEVICE[c.deviceState]?.[2] ?? 0) : rank(c)), cell: (c) => (device(c) ? deviceState(c) : stateOf(c)) },
         { id: 'expires', label: 'Until', type: 'date', first: 'asc', value: (c) => (unknownEnd(c) ? null : lastDay(c)),
           cell: (c) => (!lastDay(c) ? parts.none : unknownEnd(c) ? html`<span class="muted newest">Newest ends ${day(c.notAfter)}</span>` : date(lastDay(c))) },
-        { id: 'renewal', label: 'Next', type: 'date', first: 'asc', value: (c) => c.next?.at, cell: nextCell },
+        { id: 'renewal', label: 'Next', type: 'date', first: 'asc', value: (c) => c.next?.at, cell: (c) => (!device(c) ? nextCell(c) : ['in_order', 'ending'].includes(c.deviceState) ? parts.next({ words: 'Its device renews it' }) : parts.none) },
         plain('ca', 'CA', (c) => c.caProfile),
         { id: 'bindings', label: 'Places', type: 'number', first: 'desc', optional: true, value: (c) => c.totalBindings, cell: (c) => c.totalBindings },
         plain('team', 'Owner team', (c) => c.ownerTeamName),
@@ -169,11 +197,46 @@
       ],
     });
   }
+  /** Those that clients and devices got through SCEP or EST. No system has one, so there is no column for it. */
+  function deviceList(certificates, counts) {
+    const { plain } = tables, id = (c) => c.enrollmentProfile?.id || '', names = new Map(certificates.map((c) => [id(c), c.enrollmentProfile?.name || '']));
+    const byEnd = [...certificates].sort((a, b) => (time(a.notAfter) || Infinity) - (time(b.notAfter) || Infinity));
+    const reported = certificates.some((c) => c.intuneReport);
+    return tables.list('device-certificate', byEnd, {
+      caption: LISTS.devices, noun: 'certificates', placeholder: 'Name, profile, CA or serial number', sort: '-state', elsewhere: inAll(counts),
+      search: (c) => [c.name, c.names, c.enrollmentProfile?.name, c.enrollmentProtocol, c.caProfile, c.serial, c.ownerTeamName, DEVICE[c.deviceState]?.[1], reasonOf(c)],
+      filters: [
+        { id: 'state', label: 'Show', all: 'All', value: (c) => c.deviceState, words: (state) => DEVICE[state]?.[1] || state, options: Object.entries(DEVICE).map(([state, [, words]]) => [state, words]), scope: true },
+        { id: 'profile', label: 'Filter by profile', all: 'All profiles', value: id, words: (profile) => names.get(profile) || 'Another profile', options: () => [...names].filter(([profile]) => profile).sort((a, b) => a[1].localeCompare(b[1])) },
+        { id: 'protocol', label: 'Filter by protocol', all: 'All protocols', value: (c) => c.enrollmentProtocol, words: (p) => p.toUpperCase() },
+        // Only a link sets it, so that its row count is that of the overview. Without one there is no such choice.
+        { id: 'reason', label: 'Filter by reason', all: 'All reasons', value: (c) => c.deviceReason, words: (reason) => REASONS[reason] || 'One reason', options: [] },
+        tables.environmentFilter,
+      ],
+      period: { label: 'Filter by issue date', value: (c) => c.issuedAt },
+      columns: [
+        { id: 'name', label: 'Certificate', locked: true, value: (c) => c.name, cell: (c) => html`<a href="${hrefOf(c)}"><strong>${wrapped(c.name)}</strong></a> ${parts.tag(c.environment)}` },
+        ...(names.has('') ? [] : [{ id: 'profile', label: 'Profile', value: (c) => c.enrollmentProfile.name, cell: (c) => html`<span class="break">${c.enrollmentProfile.name}</span>` }]),
+        { id: 'protocol', label: 'Protocol', fit: true, value: (c) => c.enrollmentProtocol, cell: (c) => c.enrollmentProtocol.toUpperCase() },
+        { id: 'issued', label: 'Issued', type: 'date', value: (c) => c.issuedAt, cell: (c) => (c.issuedAt ? day(c.issuedAt) : parts.none) },
+        { id: 'expires', label: 'Until', type: 'date', first: 'asc', value: (c) => c.notAfter, cell: (c) => (c.notAfter ? day(c.notAfter) : parts.none) },
+        { id: 'state', label: 'State', type: 'severity', value: (c) => DEVICE[c.deviceState]?.[2], cell: deviceState },
+        ...(reported ? [plain('intune', 'Intune', (c) => INTUNE[c.intuneReport], { optional: false, cell: (c) => (INTUNE[c.intuneReport] ? html`<span class="nowrap">${INTUNE[c.intuneReport]}</span>` : parts.none) })] : []),
+        plain('ca', 'CA', (c) => c.caProfile),
+        plain('team', 'Owner team', (c) => c.ownerTeamName),
+        plain('serial', 'Serial number', (c) => c.serial, { cell: (c) => (c.serial ? html`<code class="break">${c.serial}</code>` : parts.none) }),
+        plain('names', 'Names', (c) => c.names.join(', ')),
+        ...(actions.managesInventory() ? [{ id: 'actions', label: '', locked: true, fit: true, cell: (c) => { const remove = actions.archiveAction(c); return remove && rowMore(`certificate-actions-${c.id}`, c.name, [remove]); } }] : []),
+      ],
+    });
+  }
   /** A long name may break after a dot or a hyphen, not inside a word. */
   const wrapped = (name) => String(name).split(/(?<=[.-])/).map((part, i) => html`${i > 0 && html`<wbr>`}${part}`);
 
   Object.assign(views.certificates, {
-    render({ certificates, teams = [], archived = [], consoleNames = [], reissues }) {
+    render({ certificates, counts, list = 'services', teams = [], archived = [], consoleNames = [], reissues }) {
+      // Without a certificate of a device there is one list, and nothing says that there could be two.
+      const split = counts?.devices > 0 || list === 'devices', all = split && list === 'all';
       const manage = may('manage');
       const secure = manage || teams.some((team) => team.access === 'manage');
       const add = (tone) => secure && linkButton('Add a certificate…', '#secure', tone);
@@ -181,14 +244,23 @@
       const create = manage ? linkButton('Certificate without a system…', '#certificates/new')
         : teams.some((team) => team.canCreateCertificate) && button(secure ? 'Certificate without a system…' : 'New certificate…', { action: 'team-certificate-new', tone: secure ? '' : 'primary' });
       const rare = filled([secure && create, manage && linkButton('Create a manual CSR…', V.monitor.manualHref()), may('sign_csr') && linkButton('Sign a CSR…', '#certificates/sign-csr'),
-        actions.managesInventory() && some && button('Replace certificates…', { action: 'replace-certificates' })]);
+        actions.managesInventory() && some && !all && button('Replace certificates…', { action: 'replace-certificates' })]);
       const more = rare.length > 0 && rowMenu('certificates-more', 'certificates', '', rare);
-      const heading = title('Certificates', readOnly() ? 'Read only' : V.ui.role() === 'scoped' ? 'Certificates of your teams' : '', some && (secure || create || more) && html`${more}${secure ? add('primary') : create}`);
+      const whose = readOnly() ? 'Read only' : V.ui.role() === 'scoped' ? 'Certificates of your teams' : '';
+      const about = !split ? whose : html`${whose && `${whose}, `}${all ? `${counts.total} in both lists` : html`<a href="${listHref('all')}">${counts?.total ?? 0} in both lists</a>`}`;
+      const tabs = split && V.ui.tabs('Certificates', Object.entries(LISTS).map(([id, label]) => ({ href: listHref(id), current: id === list, label: html`${label} <span>${counts?.[id] ?? 0}</span>` })));
+      if (list === 'devices') return html`${title('Certificates', about, '', tabs)}
+        <section class="panel certificate-list" aria-label="${LISTS.devices}">${some ? html`<p class="list-note">Issued through SCEP and EST. VERNIMP does not see whether a device has installed its certificate.</p>${deviceList(certificates, counts)}`
+          : empty('No certificate of a client or device', 'They appear here once a device gets one through a SCEP or EST profile.')}</section>${archivedList(archived)}`;
+      const heading = title('Certificates', about, some && (secure || create || more) && html`${more}${secure ? add('primary') : create}`, ...(split ? [tabs] : []));
       return html`${heading}${V.caReissue?.line(reissues)}
-      ${some ? html`<section class="panel certificate-list" aria-label="Certificates">${listOf(certificates, consoleNames)}</section>`
-        : html`<section class="panel">${empty('No certificates yet', secure ? 'Choose a system: VERNIMP reads what it serves today, or orders a new certificate, and renews it from then on.' : 'Nobody has given you access to a certificate yet.',
+      ${some ? html`<section class="panel certificate-list" aria-label="Certificates">${listOf(certificates, consoleNames, counts, all)}</section>`
+        : html`<section class="panel">${empty(split ? 'No certificate of a server or service yet' : 'No certificates yet', secure ? 'Choose a system: VERNIMP reads what it serves today, or orders a new certificate, and renews it from then on.' : 'Nobody has given you access to a certificate yet.',
           (secure || create || more) && html`<div class="actions">${secure ? add('primary') : create}${more}</div>`)}</section>`}
-      ${actions.managesInventory() && archived.length > 0 && html`<details class="destination" id="archive-history" data-detail="archived"><summary>Archived certificates (${archived.length})</summary>
+      ${archivedList(archived)}`;
+    },
+  });
+  const archivedList = (archived) => actions.managesInventory() && archived.length > 0 && html`<details class="destination" id="archive-history" data-detail="archived"><summary>Archived certificates (${archived.length})</summary>
         <p>VERNIMP does not renew or deliver them. Installed copies stay on their systems.</p>
         ${tables.list('archived', archived, {
           caption: 'Archived certificates', noun: 'archived certificates', placeholder: 'Name or CA', sort: 'name', prefix: 'archived', quiet: true,
@@ -199,9 +271,7 @@
             tables.environmentColumn(),
             { id: 'actions', label: 'Actions', locked: true, cell: actions.archiveAction },
           ],
-        })}</details>`}`;
-    },
-  });
+        })}</details>`;
 
   // What the search and the filters leave is what the person means to replace.
   V.actions.register('replace-certificates', () => {
@@ -686,7 +756,8 @@
         <div><dt>Environment</dt><dd>${V.ui.ENVIRONMENTS[c.environment] || c.environment}${c.environment === 'production' && html`<small>Each order or delivery needs an approval.</small>`}</dd></div>
         ${V.templates.certificateTemplateDetail(c)}
         ${c.source === 'acme_server' && html`<div><dt>Source</dt><dd>${leads(`#settings/acme/${c.acmeProfileId}`, 'ACME server')}<small>Account ${c.acmeAccountId}</small></dd></div>`}
-        ${deviceIssued(c) && html`<div><dt>Source</dt><dd>${V.ui.role() === 'scoped' ? `${c.source.toUpperCase()} profile` : leads(`#settings/scep/${c.scepProfileId}`, `${c.source.toUpperCase()} profile`)}${c.namesConfirmedByIntune && html`<small>Name confirmed by Intune</small>`}</dd></div>`}
+        ${deviceIssued(c) && html`<div><dt>Source</dt><dd>${V.ui.role() === 'scoped' ? `${c.source.toUpperCase()} profile` : leads(`#settings/scep/${c.scepProfileId}`, `${c.source.toUpperCase()} profile`)}${c.enrollmentProfile && html` ${c.enrollmentProfile.name}`}${c.namesConfirmedByIntune && html`<small>Name confirmed by Intune</small>`}
+          ${c.category && html`<small>In the list <a href="${listHref(c.category)}">${LISTS[c.category]}</a>${keptWords(c) && `, because ${keptWords(c)}`}</small>`}</dd></div>`}
         ${c.source === 'csr' && html`<div><dt>Source</dt><dd>${leads(`#certificates/sign-csr/${c.id}`, 'CSR request and downloads')}</dd></div>`}
         ${dns && !c.acmePreauthorizedOnly && c.dnsProfiles?.length > 0 && html`<div><dt>DNS providers</dt><dd><ul class="plain">${c.dnsProfiles.map((p) => html`<li>${p.name}</li>`)}</ul></dd></div>`}
         ${enrolls(c) && html`<div><dt>Enrollment</dt><dd><ul class="plain">${profilesOf(c).map((line) => html`<li>${line}</li>`)}</ul></dd></div>`}

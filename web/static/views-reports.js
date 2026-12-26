@@ -166,6 +166,22 @@
       </details>`, { id: 'report-timeline' });
   }
 
+  // The charts, the agenda and the lists of this page would be only devices once there are thousands of them.
+  function devicePanel(counts) {
+    if (!counts?.devices) return '';
+    const protocol = { scep: 'SCEP', est: 'EST' };
+    const link = (p, n, label, fields = {}) => !n ? '0' : !p.profile ? n.toLocaleString() : html`<a href="#certificates?${new URLSearchParams({ list: 'devices', profile: p.profile.id, ...fields })}"
+      aria-label="${n.toLocaleString()} ${label} of ${p.profile.name}">${n.toLocaleString()}</a>`;
+    return panel('Clients and devices', html`<p class="muted report-description">Issued through SCEP and EST, and in none of the other numbers on this page.
+      A device renews its own certificate. VERNIMP does not see whether it has installed it.</p>
+      ${table(['Profile', 'Certificates', 'In order', 'End soon', 'Ended', 'Wait for somebody', 'Revoked', 'Renewed in 7 days'], counts.deviceProfiles.map((p) => [
+        p.profile ? html`<strong>${p.profile.name}</strong><small>${protocol[p.protocol]}</small>` : html`<strong>${protocol[p.protocol]}</strong>`,
+        link(p, p.devices, 'certificates'), link(p, p.states.in_order, 'in order', { state: 'in_order' }), link(p, p.states.ending, 'end soon', { state: 'ending' }),
+        link(p, p.states.ended, 'ended', { state: 'ended' }), link(p, p.states.waiting, 'wait for somebody', { state: 'waiting' }), link(p, p.states.revoked, 'revoked', { state: 'revoked' }),
+        p.renewed.toLocaleString(),
+      ]), 'Certificates of clients and devices by profile')}`, { id: 'report-devices', count: counts.devices.toLocaleString(), actions: V.ui.linkButton('Open list', '#certificates?list=devices') });
+  }
+
   const alertRank = { info: 0, warning: 1, error: 2 };
   const strongerAlert = (current, candidate) =>
     candidate && (!current || alertRank[candidate.severity] > alertRank[current.severity]) ? candidate : current;
@@ -533,7 +549,7 @@
     return html`${sample && html`<p class="muted">Downloads are available on a signed-in instance.</p>`}
       <div class="report-downloads">
         <div class="report-download-row">
-          <div><h3>Certificate inventory</h3><p>All visible certificates, including those outside the table filter. Includes renewal dates and place verification counts.</p></div>
+          <div><h3>Certificate inventory</h3><p>All visible certificates, including those outside the table filter. Includes renewal dates, place verification counts, and whether it is of a service or a device.</p></div>
           <div class="report-download-actions">
             ${link('CSV', 'certificate inventory', '/api/v1/reports/certificates?format=csv', 'inventoryCSV')}
             ${link('JSON', 'certificate inventory', '/api/v1/reports/certificates?format=json', 'inventoryJSON')}
@@ -549,7 +565,7 @@
           </div>
         </div>
         <div class="report-download-row">
-          <div><h3>Expiry calendar</h3><p>Import the next 90 days of certificate expiries, renewal starts, and CSR dates.</p></div>
+          <div><h3>Expiry calendar</h3><p>Import the next 90 days of certificate expiries, renewal starts, and CSR dates. Devices are one entry for each profile and day.</p></div>
           <div class="report-download-actions">
             ${link('iCalendar', 'expiry calendar', '/api/v1/reports/expiry.ics', 'expiryICS')}
           </div>
@@ -610,15 +626,16 @@
 
   async function reportData(trustOnly) {
     if (V.ui.role() === 'scoped' && !(await V.teamAccess()).teams.length) return { noAccess: true };
+    let counts;
     const [certificates, alerts, endpoints] = await Promise.all([
-      trustOnly ? optionalList('reportCertificates', 'certificates') : V.api.call('reportCertificates').then((r) => r.certificates),
+      trustOnly ? optionalList('reportCertificates', 'certificates') : V.api.call('reportCertificates').then((r) => { counts = r.counts; return r.certificates; }),
       trustOnly ? undefined : optionalList('alerts', 'alerts'),
       may('read') && !V.api.isSample() ? optionalList('monitorEndpoints', 'endpoints') : undefined,
     ]);
     const inventory = new Map((certificates || []).map((c) => [c.id, c]));
     const deployments = certificates?.some((c) => c.totalBindings) ? await optionalList('deployments', 'deployments') : [];
     // Refresh time-based filters on the shell's poll even when the API data is unchanged.
-    return { certificates, alerts, minute: Math.floor(clock.now() / 60000),
+    return { certificates, counts, alerts, minute: Math.floor(clock.now() / 60000),
       probes: certificates && deployments && deliveryProbes(deployments, inventory),
       monitors: endpoints && monitorRows(endpoints, inventory) };
   }
@@ -700,7 +717,7 @@
     load: () => reportData(false),
     render(data, params = {}) {
       if (data.noAccess) return title('Reports', 'You need read access to a team to see its certificates and reports.');
-      const { certificates, alerts } = data;
+      const { certificates, counts, alerts } = data;
       const from = V.current?.loadedAt || clock.now();
       const until = from + 90 * day;
       const alertFor = alertLookup(alerts);
@@ -708,7 +725,7 @@
       const bindings = bindingTotal(certificates);
       const weeks = scheduledWeeks(certificates, from, until);
       return html`<div class="reports-page">${title('Reports',
-        html`${!may('read') && 'Your teams · '}${count(certificates.length, 'certificate')} · ${count(bindings.total, 'binding')} · As of ${when(new Date(from).toISOString())}`,
+        html`${!may('read') && 'Your teams · '}${counts?.devices > 0 ? `${counts.total.toLocaleString()} certificates, ${counts.devices.toLocaleString()} of them of clients and devices` : count(certificates.length, 'certificate')} · ${count(bindings.total, 'binding')} · As of ${when(new Date(from).toISOString())}`,
         html`${V.ui.linkButton('Service trust', '#reports/trust')}
           <button type="button" data-jump="report-agenda">90-day agenda</button>
           <button type="button" data-jump="report-downloads">Downloads</button>`)}
@@ -716,6 +733,7 @@
         ${!alerts && html`<div class="report-warning" role="status">Alert details are unavailable. Certificate dates are still shown.
           <button type="button" data-report-retry>Try again</button></div>`}
         ${dashboard(groups, params, from)}
+        ${devicePanel(counts)}
         ${inventoryCharts(certificates, bindings)}
         ${weeks.some((week) => week.entries.length) && timeline(weeks, from, until)}
         ${agenda(weeks, alertFor, from, certificates.length > 0)}

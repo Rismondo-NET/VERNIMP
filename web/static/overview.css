@@ -61,9 +61,11 @@ body:has(.overview [data-restored]) #restore-banner { display: none; }
 .standing .state { grid-row: 1 / span 3; align-self: start; margin-top: 2px; }
 .standing :is(.standing-topic, .standing-proof) { color: var(--muted); font-size: var(--type-supporting); text-wrap: pretty; }
 .standing li > :is(a, strong) { color: var(--ink); font-size: var(--type-section); font-weight: var(--weight-semibold); line-height: var(--leading-title); text-decoration: none; }
-.standing a::after { position: absolute; inset: 0; content: ''; }
-.standing li:has(a:focus-visible) { outline: 2px solid var(--focus); outline-offset: -3px; border-radius: var(--card-radius); }
-.standing a:focus-visible { outline: 0; }
+/* A number inside the proof has a page of its own, above the link of the whole cell. */
+.standing-proof a { position: relative; z-index: 1; display: inline-block; padding-block: 2px; white-space: nowrap; }
+.standing li > a::after { position: absolute; inset: 0; content: ''; }
+.standing li:has(> a:focus-visible) { outline: 2px solid var(--focus); outline-offset: -3px; border-radius: var(--card-radius); }
+.standing li > a:focus-visible { outline: 0; }
 /* No cell is left alone in its row: two and two, or three. */
 @container (min-width: 40rem) and (max-width: 63.99rem) {
   .standing { grid-template-columns: repeat(6, minmax(0, 1fr)); }
@@ -73,6 +75,13 @@ body:has(.overview [data-restored]) #restore-banner { display: none; }
 }
 @container (min-width: 64rem) {
   .standing { grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column; grid-template-columns: none; }
+}
+/* The two parts of the certificates share the first row in equal halves. The others come below them. */
+@container (min-width: 40rem) {
+  .standing.is-split { grid-auto-flow: row; grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .standing.is-split > li:nth-child(n) { grid-column: span 2; }
+  .standing.is-split > li:nth-child(-n + 2), .standing.is-split:has(> li:nth-child(4):last-child) > li { grid-column: span 3; }
+  .standing.is-split > li:nth-child(3):last-child { grid-column: span 6; }
 }
 
 /* What happens without anybody. */

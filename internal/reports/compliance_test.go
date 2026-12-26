@@ -22,7 +22,7 @@ func TestComplianceCSVCells(t *testing.T) {
 		t.Fatal("missing CRLF record ending")
 	}
 	rows, err := csv.NewReader(&out).ReadAll()
-	if err != nil || len(rows) != len(values)+1 || len(rows[0]) != 19 {
+	if err != nil || len(rows) != len(values)+1 || len(rows[0]) != 21 {
 		t.Fatalf("CSV shape: %v %v", rows, err)
 	}
 	for i, value := range values {

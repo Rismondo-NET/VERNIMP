@@ -32,7 +32,7 @@ func TestPrintComplianceCountsServedRows(t *testing.T) {
 		})
 	}
 	report.Rows = append(report.Rows, reports.ComplianceRow{ID: "two", Served: "Unknown", Evidence: "No visible binding"})
-	body := renderPrintReport(t, compliancePage, report)
+	body := renderPrintReport(t, compliancePage, compliancePrint{ComplianceReport: report})
 	for _, want := range []string{
 		`id="report-print"`, "Visible certificates (2)", "Served version by row (5)",
 		"Latest 2 · Outdated 1 · Other 1 · Unknown 1", "No visible binding", "End of report · Evidence rows (5)",
@@ -72,7 +72,7 @@ func TestPrintHistorySeparatesUnknownAndAbsentChecks(t *testing.T) {
 
 func TestPrintEmptyReports(t *testing.T) {
 	for _, body := range []string{
-		renderPrintReport(t, compliancePage, reports.ComplianceReport{}),
+		renderPrintReport(t, compliancePage, compliancePrint{}),
 		renderPrintReport(t, historyPage, reports.HistoryReport{}),
 	} {
 		if strings.Contains(body, `id="report-print"`) || strings.Contains(body, "<table") || !strings.Contains(body, "Check your team access") {

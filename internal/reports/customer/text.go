@@ -31,6 +31,7 @@ var texts = map[string]map[string]string{
 		"resolved.cleared": "No longer detected", "resolved.ended": "Closed because the monitored object was changed or removed", "resolved.moved": "Still open when the certificate left this report", "resolved.lost": "Last seen at this time", "resolved.repaired": "Another certificate in use", "resolved.open": "Still open", "before": "before %s",
 		"next.planned": "Renewal planned from %s", "next.due": "Renewal is due", "next.late": "Renewal is overdue", "next.client": "Renewed on your system", "next.paused": "Renewal is paused",
 		"next.manual": "Needs a certificate signed by the authority", "next.held": "Renewal is on hold", "next.unplanned": "No renewal planned", "next.revoked": "Revoked, must be replaced", "next.issue": "First issue is outstanding",
+		"device.unseen": "Installation not visible to us", "intune.pending": "Report to Intune still to be sent", "intune.sent": "Report accepted by Intune", "intune.failed": "Report to Intune failed",
 		"live.of": "%d of %d confirmed live", "live.none": "No installation recorded",
 
 		"col.certificate": "Certificate", "col.date": "Date", "col.event": "Event", "col.previous": "Previous expiry", "col.expiry": "Valid until", "col.serial": "Serial number", "col.place": "Service", "col.result": "Result",
@@ -41,7 +42,7 @@ var texts = map[string]map[string]string{
 		"mail.attached": "The full report is attached as a PDF, the list as CSV.", "mail.reply": "Questions? Just reply to this mail.",
 
 		"csv.record": "Record", "csv.from": "Period from", "csv.to": "Period to", "csv.asof": "Data as of", "csv.customer": "Customer", "csv.fingerprint": "SHA-256 fingerprint", "csv.zone": "Time zone",
-		"csv.kind.certificate": "Certificate", "csv.kind.issue": "Issue", "csv.kind.delivery": "Installation", "csv.kind.service": "Service", "csv.kind.incident": "Incident",
+		"csv.kind.certificate": "Certificate", "csv.kind.device": "Client or device", "csv.kind.issue": "Issue", "csv.kind.delivery": "Installation", "csv.kind.service": "Service", "csv.kind.incident": "Incident",
 	},
 	"de": {
 		"domains.history": "Bei Zertifikaten mit früheren Namen außerhalb dieser Domains zeigen wir nur den aktuellen Stand.",
@@ -71,6 +72,7 @@ var texts = map[string]map[string]string{
 		"resolved.cleared": "Nicht mehr festgestellt", "resolved.ended": "Beendet, weil das überwachte Objekt geändert oder entfernt wurde", "resolved.moved": "Noch offen, als das Zertifikat diesen Bericht verließ", "resolved.lost": "Zuletzt zu diesem Zeitpunkt gesehen", "resolved.repaired": "Anderes Zertifikat in Verwendung", "resolved.open": "Noch offen", "before": "vor dem %s",
 		"next.planned": "Erneuerung geplant ab %s", "next.due": "Erneuerung ist fällig", "next.late": "Erneuerung ist überfällig", "next.client": "Wird auf Ihrem System erneuert", "next.paused": "Erneuerung ist pausiert",
 		"next.manual": "Benötigt ein von der Zertifizierungsstelle signiertes Zertifikat", "next.held": "Erneuerung ist angehalten", "next.unplanned": "Keine Erneuerung geplant", "next.revoked": "Widerrufen, muss ersetzt werden", "next.issue": "Erstausstellung steht aus",
+		"device.unseen": "Installation für uns nicht sichtbar", "intune.pending": "Meldung an Intune noch zu senden", "intune.sent": "Meldung von Intune angenommen", "intune.failed": "Meldung an Intune fehlgeschlagen",
 		"live.of": "%d von %d live bestätigt", "live.none": "Keine Installation aufgezeichnet",
 
 		"col.certificate": "Zertifikat", "col.date": "Datum", "col.event": "Ereignis", "col.previous": "Bisher gültig bis", "col.expiry": "Gültig bis", "col.serial": "Seriennummer", "col.place": "Dienst", "col.result": "Ergebnis",
@@ -81,6 +83,6 @@ var texts = map[string]map[string]string{
 		"mail.attached": "Der ganze Bericht liegt als PDF bei, die Liste als CSV.", "mail.reply": "Fragen? Antworten Sie einfach auf diese Mail.",
 
 		"csv.record": "Datensatz", "csv.from": "Zeitraum von", "csv.to": "Zeitraum bis", "csv.asof": "Datenstand", "csv.customer": "Kunde", "csv.fingerprint": "SHA-256-Fingerabdruck", "csv.zone": "Zeitzone",
-		"csv.kind.certificate": "Zertifikat", "csv.kind.issue": "Ausstellung", "csv.kind.delivery": "Installation", "csv.kind.service": "Dienst", "csv.kind.incident": "Störung",
+		"csv.kind.certificate": "Zertifikat", "csv.kind.device": "Client oder Gerät", "csv.kind.issue": "Ausstellung", "csv.kind.delivery": "Installation", "csv.kind.service": "Dienst", "csv.kind.incident": "Störung",
 	},
 }

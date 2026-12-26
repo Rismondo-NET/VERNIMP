@@ -115,6 +115,14 @@
   font-size: 13px;
 }
 
+.customer-report .devices .count {
+  font-weight: 700;
+  text-align: right;
+}
+.customer-report .notes {
+  margin-top: 8px;
+}
+
 /* One line for each certificate that was replaced, one mark for each thing
    that happened. The lines of the grid run through all rows. */
 .customer-report .days {

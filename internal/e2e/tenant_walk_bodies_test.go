@@ -92,6 +92,8 @@ func walkStored(id walkIDs) any {
 
 // Requests that a generated body cannot get past the form checks.
 var walkBodies = map[string][]func(walkIDs) any{
+	"PUT /api/v1/ca-profiles/{id}/adcs/revocation-list":       {func(walkIDs) any { return walkObject("enabled", false) }},
+	"POST /api/v1/ca-profiles/{id}/adcs/revocation-list/file": {func(walkIDs) any { return walkObject("full", "AAAA") }},
 	"POST /api/v1/certificates/{id}/manual/requests/{requestId}": {func(id walkIDs) any {
 		return walkObject("certificatePem", walkLeaf()+walkRoot(), "acknowledgeUntrusted", true)
 	}},
@@ -439,6 +441,7 @@ var walkOnly = map[string]string{
 	"/api/v1/connection-profiles/{id}/credential-certificate/prepared": "pending_connection_certificates.connection_id",
 	"/api/v1/ca-profiles/{id}/adcs":                                    "adcs_profiles.ca_profile_id",
 	"/api/v1/ca-profiles/{id}/adcs/revocation-list":                    "adcs_profiles.ca_profile_id",
+	"/api/v1/ca-profiles/{id}/adcs/revocation-list/file":               "adcs_profiles.ca_profile_id",
 	"/api/v1/certificates/{id}/leaked-key":                             "leaked_keys.certificate_id",
 }
 

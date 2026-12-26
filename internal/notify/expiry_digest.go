@@ -95,7 +95,7 @@ func (s *Service) expiryItems(ctx context.Context, q store.Querier, r Rule, w *E
 		JOIN versions v ON v.id=` + store.CurrentVersionID + `
 	)`
 	load := func(query, detail string, args ...any) ([]DigestItem, error) {
-		rows, err := q.QueryContext(ctx, base+query+" LIMIT ?", append(append([]any{scope, scope}, args...), sectionLimit+1)...)
+		rows, err := q.QueryContext(ctx, base+query, append([]any{scope, scope}, args...)...)
 		if err != nil {
 			return nil, err
 		}
@@ -108,6 +108,9 @@ func (s *Service) expiryItems(ctx context.Context, q store.Querier, r Rule, w *E
 			i.Object.Name, i.At, i.URL = display(i.Object.Name, 128), store.T(ms), s.link(i.Object)
 			return i, nil
 		})
+		if err == nil {
+			err = servicesFirst(ctx, q, items)
+		}
 		if len(items) > sectionLimit {
 			w.Truncated = true
 			items = items[:sectionLimit]
@@ -216,6 +219,9 @@ func (s *Service) addObservedExpiries(ctx context.Context, q store.Querier, r Ru
 			}
 			return a.At.Compare(b.At)
 		})
+		if err := servicesFirst(ctx, q, *section.target); err != nil {
+			return err
+		}
 		if len(*section.target) > sectionLimit {
 			w.Truncated = true
 			*section.target = (*section.target)[:sectionLimit]

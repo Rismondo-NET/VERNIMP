@@ -273,9 +273,11 @@ setting:POST /api/v1/ca-profiles/adcs#name
 setting:POST /api/v1/ca-profiles/adcs#renewalDays
 setting:POST /api/v1/ca-profiles/adcs#template
 `},
-	{step: "excluded", reason: "Revocation checks require a saved certificate issued by this Windows CA after setup.", items: `
+	{step: "excluded", reason: "The server reads the lists of a Windows CA by itself, once it has issued a certificate. The addresses, an own address and an upload are under Certificate authorities.", items: `
 api:GET /api/v1/ca-profiles/{id}/adcs/revocation-list
 api:PUT /api/v1/ca-profiles/{id}/adcs/revocation-list
+api:POST /api/v1/ca-profiles/{id}/adcs/revocation-list/file
+setting:PUT /api/v1/ca-profiles/{id}/adcs/revocation-list#address
 setting:PUT /api/v1/ca-profiles/{id}/adcs/revocation-list#enabled
 setting:PUT /api/v1/ca-profiles/{id}/adcs/revocation-list#key
 setting:PUT /api/v1/ca-profiles/{id}/adcs/revocation-list#readNow

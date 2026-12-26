@@ -91,6 +91,9 @@ func (f *fleet) needs(v certificateView) (out []need) {
 		return nil
 	}
 	newest, places := f.newest(v.ID), f.placesOf[v.ID]
+	if v.Category == store.Devices && f.revoked[newest.fingerprint] {
+		return nil // a lost device: its certificate is refused, and nobody can renew it here
+	}
 	ordered, decision, deliveries := false, false, map[string]time.Time{}
 	for _, w := range f.work {
 		switch {

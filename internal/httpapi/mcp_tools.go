@@ -76,9 +76,12 @@ func (s *Server) mcpTools() []mcpTool {
 		}, "hostname", "address", "environment")
 	host.mutates, host.run = true, mcpAddHost
 
+	certs := tool(scopeTenant, viaMCPToken, "certificates:read", "list_certificates", "List certificate names, expiry, renewal start, environment, CA profile and verified and total binding counts.",
+		"GET /api/v1/certificates", "", map[string]mcp.Property{"category": {Type: "string", Enum: []string{string(store.Services), string(store.Devices)},
+			Description: "Only the servers and services, or only the certificates that clients and devices got through SCEP or EST. Defaults to all."}})
+	certs.run = mcpListCertificates
 	return []mcpTool{
-		tool(scopeTenant, viaMCPToken, "certificates:read", "list_certificates", "List certificate names, expiry, renewal start, environment, CA profile and verified and total binding counts.",
-			"GET /api/v1/certificates", "", nil),
+		certs,
 		cert,
 		tool(scopeTenant, viaMCPToken, "systems:read", "list_consumers", "List certificate consumers.", "GET /api/v1/consumers", "", nil),
 		tool(scopeTenant, viaMCPToken, "systems:read", "get_consumer", "Get a consumer, its bindings and delivery state.",
@@ -110,6 +113,13 @@ func mcpListAlerts(c *call, handle func(*call) (int, any, error), args mcp.Argum
 		state = "open"
 	}
 	c.r.URL.RawQuery = url.Values{"state": {state}}.Encode()
+	return handle(c)
+}
+
+func mcpListCertificates(c *call, handle func(*call) (int, any, error), args mcp.Arguments) (int, any, error) {
+	if category := args.String("category"); category != "" {
+		c.r.URL.RawQuery = url.Values{"category": {category}}.Encode()
+	}
 	return handle(c)
 }
 

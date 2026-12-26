@@ -28,6 +28,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/remote"
 	"github.com/Rismondo-NET/VERNIMP/internal/secretstore"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/windowscrl"
 )
 
 // CookieName is the session cookie. The __Host- prefix makes browsers require
@@ -38,6 +39,13 @@ const CookieName = "__Host-vernimp_session"
 const CSRFHeader = "X-CSRF-Token"
 
 const maxBody = 1 << 20
+
+// maxFiles holds two lists of the largest size in base64. The time is for a
+// slow connection, all other requests have the timeouts of the listener.
+const (
+	maxFiles  = 2*(windowscrl.MaxBytes+2)/3*4 + 4096
+	filesTime = 5 * time.Minute
+)
 
 // secure applies the headers and the Host allowlist to every response.
 func (s *Server) secure(next http.Handler) http.Handler {
@@ -164,7 +172,11 @@ func (s *Server) endpoint(rt route) http.Handler {
 					return
 				}
 			}
-			r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+			limit := int64(maxBody)
+			if rt.method+" "+rt.path == uploadListRoute {
+				limit = maxFiles
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
 		}
 		c := &call{w: w, r: r}
 		signIns, anonymous := s.limiters()
@@ -259,6 +271,12 @@ func (s *Server) endpoint(rt route) http.Handler {
 				s.deny(w, r, c.user.ID, http.StatusForbidden, "your role does not allow this")
 				return
 			}
+			if rt.method+" "+rt.path == uploadListRoute {
+				// Only for somebody who may send files. Recorders have no deadline.
+				until := s.Service.Clock.Now().Add(filesTime)
+				_ = http.NewResponseController(w).SetReadDeadline(until)
+				_ = http.NewResponseController(w).SetWriteDeadline(until)
+			}
 			// The key of a certificate may open for this person, see keyuse.
 			_, token := mcpCaller(r)
 			c.r = c.r.WithContext(keyuse.ByPerson(c.r.Context(), c.user.ID, token))
@@ -303,7 +321,8 @@ func (s *Server) checkSharedUse(c *call, rt route) error {
 		if err != nil {
 			break // the end, or a body that its handler refuses
 		}
-		if text, ok := token.(string); ok {
+		// A longer text is a file, which names nothing that is shared.
+		if text, ok := token.(string); ok && len(text) <= maxBody {
 			texts = append(texts, text)
 		}
 	}

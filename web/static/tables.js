@@ -376,6 +376,7 @@
       count, filtered, remaining: matching - shown.length,
       body: shown.length && spec.layout ? spec.layout(shown, filtered) : shown.length ? V.ui.table(heads, shown.map((item) => columns.map((c) => c.cell(item))), caption)
         : html`<div class="empty table-empty"><strong>Nothing matches</strong>None of the ${all === undefined ? '' : all + ' '}${spec.noun || 'entries'} match the search and filters.</div>`,
+      elsewhere: spec.elsewhere && state.q.trim() ? spec.elsewhere(state.q.trim()) : '',
     };
   }
 
@@ -406,6 +407,7 @@
    *     bar above the list, each choice with its number of rows (not with `remote`: the page has only a part of them). The others say "All …"; with one value there is no choice,
    *   period: { label, value(item) },
    *   prefix: for a second table on one page, so both fit into the address,
+   *   elsewhere(q): a line below the rows of a search, for what this list leaves out,
    *   quiet: a list that is usually short gets search and filters only from `FEW` rows on,
    *   layout(items, filtered): draws the rows as something other than a table,
    *   remote: { total, all, load(): Promise<data>, spec(data): [items, spec] }.
@@ -420,7 +422,7 @@
     // The controls are bound when the shell has put this markup into the page.
     pending.set(key, { items, spec });
     drawn.set(key, { items, spec });
-    const { count, body, remaining, filtered } = result(key, items, spec);
+    const { count, body, remaining, filtered, elsewhere } = result(key, items, spec);
     const active = narrowed(state);
     const choices = (f) => {
       const options = optionsOf(f, items), value = state.filters[f.id];
@@ -451,7 +453,8 @@
     </div>
     <p class="error-text table-error" role="alert" id="${key}-error" hidden></p>
     <div class="inventory-rows" id="${key}-rows">${body}</div>
-    <button type="button" id="${key}-more" ${remaining <= 0 && html`hidden`}>Show more</button></div>`;
+    <button type="button" id="${key}-more" ${remaining <= 0 && html`hidden`}>Show more</button>
+    ${spec.elsewhere && html`<p class="table-elsewhere" id="${key}-elsewhere">${elsewhere}</p>`}</div>`;
   }
 
   // ---- behaviour ------------------------------------------------------------------------------
@@ -494,13 +497,14 @@
     }
     function update() {
       leaveRows();
-      const { count, body, remaining } = result(key, items, spec);
+      const { count, body, remaining, elsewhere } = result(key, items, spec);
       const focused = rows.contains(document.activeElement) ? document.activeElement.id : '';
       put(rows, body);
       gauged = drawWidths(key, spec, rows);
       if (focused) main.querySelector('#' + CSS.escape(focused))?.focus({ preventScroll: true });
       if (get('filter-count').textContent !== count) get('filter-count').textContent = count;
       more.hidden = remaining <= 0;
+      if (spec.elsewhere) put(get('elsewhere'), elsewhere);
       get('order').value = sortText(state.sort);
       get('reset').hidden = !changed(state, spec);
       const badge = get('narrow').firstElementChild;

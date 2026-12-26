@@ -35,6 +35,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/reports"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
+	"github.com/Rismondo-NET/VERNIMP/internal/windowscrl"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
 
@@ -537,6 +538,11 @@ func (s *Server) listCAProfiles(c *call) (int, any, error) {
 			}
 			if out[len(out)-1].ADCS, err = s.viewADCSProfile(c.r.Context(), p, profile); err != nil {
 				return failed(err)
+			}
+			if authz.Allow(authz.Role(c.user.Role), authz.Manage) && p.Retired.IsZero() {
+				if out[len(out)-1].ADCS.RevocationList, err = windowscrl.Summarize(c.r.Context(), s.db(), p.ID, s.Service.Clock.Now()); err != nil {
+					return failed(err)
+				}
 			}
 			if authz.Allow(authz.Role(c.user.Role), authz.Manage) && s.Service.Workers != nil {
 				view := out[len(out)-1].ADCS
@@ -1262,11 +1268,32 @@ func (s *Server) listCertificates(c *call) (int, any, error) {
 	if include == "archived" && (c.user.Role != string(authz.Admin) || approval.IsMCP(ctx)) {
 		return failed(errForbidden)
 	}
-	_, out, err := s.certificateViews(c, include == "archived", includeBindingIDs)
+	category := store.Category(c.r.URL.Query().Get("category"))
+	if category != "" && category != store.Services && category != store.Devices {
+		return failed(fmt.Errorf("%w: category is services or devices", errBadRequest))
+	}
+	f, all, err := s.certificateViews(c, include == "archived", includeBindingIDs)
 	if err != nil {
 		return failed(err)
 	}
-	return ok(map[string]any{"certificates": out})
+	answer := map[string]any{"certificates": all, "counts": countCertificates(all, f.now)}
+	if category != "" {
+		out, devices := []certificateView{}, []deviceRow{}
+		for _, v := range all {
+			if v.Category != category {
+				continue
+			}
+			if category == store.Devices {
+				devices = append(devices, deviceRowOf(v))
+			} else {
+				out = append(out, v)
+			}
+		}
+		if answer["certificates"] = out; category == store.Devices {
+			answer["devices"] = devices
+		}
+	}
+	return ok(answer)
 }
 
 // certificateViews are the certificates the caller may see, and what they were
@@ -1293,7 +1320,7 @@ func (s *Server) certificateViews(c *call, archived, includeBindingIDs bool) (*f
 			return nil, nil, err
 		}
 		v.OwnerTeamName, v.Serial = teams[cert.OwnerTeamID], sn.heads[cert.ID].Version.Serial
-		f.describe(&v)
+		f.describe(&v, sn.facts.enrolled)
 		out = append(out, v)
 	}
 	return f, out, nil
@@ -1332,7 +1359,7 @@ func (s *Server) getCertificate(c *call) (int, any, error) {
 	if err != nil {
 		return failed(err)
 	}
-	f.describe(&v)
+	f.describe(&v, sn.facts.enrolled)
 	out := certificateDetail{certificateView: v, Versions: sn.versionViews(cert.ID), Deployments: []deploymentView{}, Places: f.usedPlaces(f.placesOf[cert.ID])}
 	if out.PlatformAdminNeeded, err = s.platformAdminNeeded(c); err != nil {
 		return failed(err)

@@ -5682,13 +5682,15 @@ paths:
       summary: Review the Windows CA's list addresses and last observation
       description: |-
         Administrator session only. Reads saved data without contacting the CA.
-        Returns the newest issuer source and any other sources by CA key.
-        Counts span all sources. Pages contain up to 20 saved versions with
+        The server reads the list of each CA key by itself, from the address in the newest
+        issued certificate or from the administrator's own one. One key is
+        described here and any others in otherSources.
+        Counts span all keys. Pages contain up to 20 saved versions with
         proven entries first, then newest first. The first permanent proof
-        survives list expiry, a CA key change and disabling the schedule.
-        Holds and absences require current signed evidence. A failed read
+        survives list expiry, a CA key change and switching off.
+        Holds and absences need a signed list that is still valid. A failed read
         does not discard it. An expired delta falls back to the signed full list.
-        An LDAP-only or unreviewed delta leaves the full list on its normal
+        An unread delta leaves the full list on its normal
         schedule, without a read failure. A removal in the full list alone
         leaves that serial unknown unless permanent proof is already saved.
         A serial missing from a list is not proof of certificate validity.
@@ -5711,8 +5713,9 @@ paths:
                 type: object
                 allOf:
                 - $ref: '#/components/schemas/ADCSListSource'
-                required: [total, listed, unknown]
+                required: [automatic, total, listed, unknown]
                 properties:
+                  automatic: {type: boolean, description: The server reads the lists of this CA by itself. This is the default.}
                   otherSources: {type: array, items: {$ref: '#/components/schemas/ADCSListSource'}}
                   total: {type: integer, description: Saved versions issued through this profile}
                   listed: {type: integer, description: Permanent revocations and current holds}
@@ -5734,16 +5737,18 @@ paths:
                         future: {type: boolean, description: Revocation date more than ten minutes ahead of the server}
         default: {$ref: '#/components/responses/Error'}
     put:
-      summary: Manage a Windows CA list schedule or request an immediate read
+      summary: Change how the lists of a Windows CA are read
       description: |-
-        Administrator session only. To enable, supply the review value returned
-        by GET after inspecting the exact HTTP addresses and issuer. If these
-        change, review them again. The verified base may propose a delta
-        address which requires a separate review before its first read.
-        Use enabled=true and review with either readNow or acceptLower for
-        an existing schedule. Accepting a lower number is audited and applies
-        only to the exact signed publication on the next read. Disabling stops
-        reads and clears temporary evidence. No action revokes a certificate.
+        Administrator session only. Send exactly one of enabled, address,
+        review, readNow and acceptLower. All but enabled need the key.
+        Switching off stops the reads of all keys of the CA. The last signed
+        results count until they expire. An own address is read at
+        once and replaces the one in the certificate, also after a new certificate.
+        A list that names its own scope still has to match the
+        certificate, not this address. A delta on another server than the full
+        list is read only after a review. A lower number applies
+        only to the exact signed publication on the next read. Every change
+        is in the audit log. None revokes a certificate or changes a renewal.
       operationId: setADCSRevocationList
       x-role: admin
       x-setup-setting: true
@@ -5760,18 +5765,94 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [enabled]
               properties:
-                enabled: {type: boolean}
-                review: {type: string}
-                key: {type: string, description: Issuer identifier required when disabling one of several schedules}
+                enabled: {type: boolean, description: 'The switch of the CA. With a key and true, only turns on a key with keyOff.'}
+                key: {type: string, description: Identifier of the CA key from GET}
+                address: {type: string, maxLength: 2048, description: 'Own HTTP address of the full list. Empty goes back to the address in the certificate.'}
+                review: {type: string, description: Allows the delta address on another server that GET showed with this value}
                 readNow: {type: boolean, description: Make the current ticket due now}
                 acceptLower: {type: string, description: Use lower.review only after confirming the restored publication}
       responses:
         '204':
           description: Setting saved
         '409':
-          description: Review missing or out of date, or restore in progress
+          description: The list changed since it was shown, or a restore is in progress
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/ca-profiles/{id}/adcs/revocation-list/file:
+    post:
+      summary: Upload a revocation list of a Windows CA
+      description: |-
+        Administrator session only. Takes a full list and optionally its
+        delta, each up to 16 MiB as DER or as one PEM block. The server finds the
+        CA key and checks the files like lists that it reads itself. It keeps
+        all of them or none. Needs a certificate issued by the CA,
+        but neither an address nor the automatic reads, and does not turn them on.
+        A newer list at the address replaces an uploaded one.
+        The audit log has the key, numbers and digests, never the file.
+      operationId: uploadADCSRevocationList
+      x-role: admin
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string}
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [full]
+              properties:
+                full: {type: string, format: byte}
+                delta: {type: string, format: byte}
+                acceptLower: {type: string, description: Value of review from the 409 answer for exactly these files}
+      responses:
+        '200':
+          description: The list counts from now on
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [key, number, nextUpdate]
+                properties:
+                  key: {type: string}
+                  number: {type: string}
+                  deltaNumber: {type: string}
+                  nextUpdate: {type: string, format: date-time}
+        '400':
+          description: A file is not usable. Nothing changed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error: {type: string}
+                  file: {type: string, enum: [full, delta], description: The file that the error is about}
+        '409':
+          description: No certificate yet, a restore in progress, or a lower number than the saved one
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error: {type: string}
+                  review: {type: string, description: Send it as acceptLower to accept these files}
+                  lower:
+                    type: array
+                    items:
+                      type: object
+                      required: [kind, number, digest]
+                      properties:
+                        kind: {type: string, enum: [base, delta]}
+                        number: {type: string}
+                        digest: {type: string, description: SHA-256 of the signed list}
+        '413':
+          $ref: '#/components/responses/Error'
         default: {$ref: '#/components/responses/Error'}
   /api/v1/ca-profiles/{id}/registration-certificates:
     get:
@@ -8758,6 +8839,13 @@ paths:
         in: query
         description: By default lists active inventory. binding_ids includes the IDs of current visible bindings. Administrators may request archived to include archived certificates as well.
         schema: {type: string, enum: [binding_ids, archived]}
+      - name: category
+        in: query
+        description: >-
+          Lists one of the two parts of the inventory, everything by default. devices are the certificates that clients
+          and devices got through a SCEP or EST profile, services are all others. The counts are of the complete
+          inventory in every case.
+        schema: {$ref: '#/components/schemas/CertificateCategory'}
       x-role: viewer
       responses:
         '200':
@@ -8770,10 +8858,19 @@ paths:
                 properties:
                   certificates:
                     type: array
+                    description: Empty with category=devices, see devices.
                     items:
                       $ref: '#/components/schemas/Certificate'
+                  devices:
+                    type: array
+                    description: Only with category=devices. The rows are short because there can be thousands.
+                    items:
+                      $ref: '#/components/schemas/DeviceCertificate'
+                  counts:
+                    $ref: '#/components/schemas/CertificateCounts'
                 required:
                 - certificates
+                - counts
         '401':
           $ref: '#/components/responses/Error'
         '403':
@@ -19016,12 +19113,13 @@ components:
     CertificateReportRow:
       type: object
       additionalProperties: false
-      required: [id, name, names, environment, ca_profile, key_type, not_after, renewal_start, renewal_source, state, bindings_verified, bindings_total, bindings_unprobed, bindings_failed, bindings_in_progress, bindings_not_verified]
+      required: [category, id, name, names, environment, ca_profile, key_type, not_after, renewal_start, renewal_source, state, bindings_verified, bindings_total, bindings_unprobed, bindings_failed, bindings_in_progress, bindings_not_verified]
       properties:
         source: {type: string, enum: [acme_server, csr, scep, est]}
         acmeProfileId: {type: string}
         acmeAccountId: {type: string}
         scepProfileId: {type: string}
+        category: {$ref: '#/components/schemas/CertificateCategory'}
         namesConfirmedByIntune: {type: boolean, description: 'Intune confirmed the names of the newest version under a profile with managed names. It does not say which variable of Intune a name comes from. Omitted otherwise.'}
         id: {type: string}
         name: {type: string}
@@ -19122,7 +19220,7 @@ components:
         showTargets: {type: boolean, default: false, description: Name the systems a certificate was delivered to in the CSV file. A report for a team names only systems of that team.}
         own: {type: boolean, default: false, description: The report on the own certificates. One can exist.}
         paper: {type: string, enum: [a4, letter], default: a4}
-        annex: {type: boolean, default: false, description: Add the list of all certificates to the document.}
+        annex: {type: boolean, default: false, description: Add the list of all certificates to the document. Clients and devices are only counted there. The CSV file has a row for each.}
         delivery: {$ref: '#/components/schemas/CustomerReportDelivery'}
         seenRecipients:
           type: array
@@ -19187,7 +19285,7 @@ components:
           type: array
           description: The state of each period, the newest first. Tests are not included.
           items: {$ref: '#/components/schemas/CustomerReportSend'}
-        certificates: {type: integer, minimum: 0, description: Certificates the report covers now.}
+        certificates: {type: integer, minimum: 0, description: 'Certificates the report covers now, of servers and services and of clients and devices.'}
         partial: {type: integer, minimum: 0, description: Certificates left out because only some of their names match the domains.}
         teamMissing: {type: boolean, description: The selected team was deleted. The document is refused until the report is edited.}
     CustomerReportSend:
@@ -19429,6 +19527,19 @@ components:
         solved: {$ref: '#/components/schemas/NotificationOverviewPart'}
         coming: {$ref: '#/components/schemas/NotificationOverviewPart'}
         unplanned: {$ref: '#/components/schemas/NotificationOverviewPart'}
+        devices:
+          type: object
+          additionalProperties: false
+          required: [total, in_order, ending, issued, renewed, text, profiles]
+          description: The certificates of clients and devices, which are in none of done, coming and unplanned. Omitted as long as there are none.
+          properties:
+            total: {type: integer, minimum: 1}
+            in_order: {type: integer, minimum: 0, description: Issued and valid. It does not say that a device has installed its certificate.}
+            ending: {type: integer, minimum: 0, description: End soon without a renewal.}
+            issued: {type: integer, minimum: 0, description: Got a certificate since from.}
+            renewed: {type: integer, minimum: 0, description: How many of the issued ones had a certificate before.}
+            text: {type: string}
+            profiles: {$ref: '#/components/schemas/NotificationOverviewPart'}
         also: {$ref: '#/components/schemas/NotificationOverviewPart'}
         truncated: {type: boolean, description: There was more than even the counts have.}
         audit_head: {type: object, additionalProperties: false, required: [seq, hash], properties: {seq: {type: integer}, hash: {type: string}}}
@@ -19510,6 +19621,87 @@ components:
               pattern: '^[a-f0-9]{64}$'
             rows:
               type: integer
+    CertificateCategory:
+      type: string
+      enum: [services, devices]
+      description: >-
+        devices for a certificate that was issued through a SCEP or EST profile, can only be used as a client and that
+        nothing in VERNIMP uses. services for every other one, also when any of this is not known.
+    CertificateCategoryReason:
+      type: string
+      enum: [not_issued, system, registration, console, watched, in_use, server, any, unlisted, ca, other, unreadable]
+      description: >-
+        Why a certificate from a SCEP or EST profile is listed with the servers and services. Nothing is issued yet, or
+        a system, the registration of devices, the console or a watched address uses it. in_use replaces these for a
+        caller who may not see what uses it. The others are the purpose of the certificate, unreadable if it is
+        not known.
+    DeviceCertificateState:
+      type: string
+      enum: [in_order, ending, ended, waiting, revoked]
+      description: >-
+        in_order is issued and valid. It does not say that the device has installed or uses the certificate. ending and
+        ended are without a renewal. waiting needs a person. Omitted for an archived certificate.
+    CertificateCounts:
+      type: object
+      additionalProperties: false
+      required: [total, services, devices, deviceStates, devicesIssued, deviceProfiles]
+      description: What the caller may see, without archived certificates. services and devices add up to total, the states to devices.
+      properties:
+        total: {type: integer, minimum: 0}
+        services: {type: integer, minimum: 0}
+        devices: {type: integer, minimum: 0}
+        devicesIssued: {type: integer, minimum: 0, description: How many of the devices got their certificate in the last seven days.}
+        deviceStates: {$ref: '#/components/schemas/DeviceStateCounts'}
+        deviceProfiles:
+          type: array
+          description: The devices by the profile that issued their certificates, the largest first. They add up to devices.
+          items:
+            type: object
+            additionalProperties: false
+            required: [protocol, devices, states, issued, renewed]
+            properties:
+              profile:
+                allOf: [{$ref: '#/components/schemas/NameRef'}]
+                description: Omitted for access through single teams. All profiles of a protocol are one entry then.
+              protocol: {type: string, enum: [scep, est]}
+              devices: {type: integer, minimum: 1}
+              states: {$ref: '#/components/schemas/DeviceStateCounts'}
+              issued: {type: integer, minimum: 0, description: How many got their certificate in the last seven days.}
+              renewed: {type: integer, minimum: 0, description: How many of the issued ones had a certificate before.}
+    DeviceStateCounts:
+      type: object
+      additionalProperties: false
+      required: [in_order, ending, ended, waiting, revoked]
+      properties:
+        in_order: {type: integer, minimum: 0}
+        ending: {type: integer, minimum: 0}
+        ended: {type: integer, minimum: 0}
+        waiting: {type: integer, minimum: 0}
+        revoked: {type: integer, minimum: 0}
+    DeviceCertificate:
+      type: object
+      additionalProperties: false
+      required: [id, name, names, environment, caProfile, enrollmentProtocol, issuedAt, notAfter]
+      description: A certificate of a client or device in the list. GET /api/v1/certificates/{id} has the rest.
+      properties:
+        id: {type: string}
+        name: {type: string}
+        names: {type: array, items: {type: string}}
+        environment: {type: string, enum: [lab, staging, production]}
+        caProfile: {type: string}
+        serial: {type: string}
+        ownerTeamName: {type: string}
+        enrollmentProfile:
+          allOf: [{$ref: '#/components/schemas/NameRef'}]
+          description: Omitted for access through single teams.
+        enrollmentProtocol: {type: string, enum: [scep, est]}
+        issuedAt: {type: string, format: date-time, nullable: true}
+        notAfter: {type: string, format: date-time, nullable: true}
+        deviceState: {$ref: '#/components/schemas/DeviceCertificateState'}
+        deviceReason: {type: string}
+        intuneReport: {type: string, enum: [pending, sent, failed]}
+        archived: {type: boolean}
+        removableAfter: {type: string, format: date-time}
     SearchKind:
       type: string
       enum: [certificate, consumer, service, monitored_endpoint, host, connection, request, job, alert, approval, ca_profile, dns_profile, team, notification_channel]
@@ -19525,6 +19717,9 @@ components:
         state: {type: string, description: State of a host or work item and severity of an alert. Left out for an active standing approval because its scope is not checked here.}
         type: {type: string, description: 'Kind of job, request, CA, DNS provider or channel, condition of an alert, or action of an approval; standing for a standing approval. For a certificate the enrollment that renews it (csr, acme_server, scep, est), left out when VERNIMP does. For a connection supplied_secret or certificate_assertion, left out when no credential is entered.'}
         archived: {type: boolean, description: An archived certificate.}
+        category:
+          allOf: [{$ref: '#/components/schemas/CertificateCategory'}]
+          description: Of a certificate. Omitted unless the caller can list a certificate of a client or device.
         version:
           type: object
           additionalProperties: false
@@ -20705,14 +20900,27 @@ components:
       properties:
         name: {type: string, description: Root common name for display with any fingerprint-like suffix removed.}
         fingerprint: {type: string, description: SHA-256 of the root certificate.}
+    ADCSListState:
+      type: string
+      enum: [expired, never_read, failing, no_address, waiting, current, 'off', no_certificate]
+      description: >-
+        failing means the last read failed while a signed list is still valid. waiting means the
+        first read is due. no_address means the certificate names no HTTP address. off can
+        still have results from before.
     ADCSListSource:
       type: object
-      required: [enabled]
+      required: [enabled, state]
       properties:
         key: {type: string, description: SHA-256 identifier of issuer subject and public key}
-        enabled: {type: boolean}
-        review: {type: string, description: Approval digest for the displayed source}
-        needsReview: {type: boolean, description: New addresses require approval before use}
+        state: {$ref: '#/components/schemas/ADCSListState'}
+        enabled: {type: boolean, description: The server reads the list of this key}
+        keyOff: {type: boolean, description: This key was switched off before the CA had one switch for all keys}
+        address: {type: string, format: uri, description: The administrator's own address. It replaces that in the certificate.}
+        certificateAddress: {type: string, format: uri, description: HTTP address in the newest issued certificate}
+        uploaded: {type: boolean, description: The present result comes from an uploaded file}
+        digest: {type: string, description: SHA-256 of the signed full list}
+        review: {type: string, description: Approval value for the delta address. Only present with needsReview.}
+        needsReview: {type: boolean, description: The delta is on another server and is not read before an approval}
         signer: {type: string, description: SHA-256 fingerprint of the direct issuer certificate}
         base: {type: string, format: uri}
         delta: {type: string, format: uri}
@@ -21295,6 +21503,13 @@ components:
           - $ref: '#/components/schemas/ADCSProfileSettings'
           - type: object
             properties:
+              revocationList:
+                type: object
+                description: Administrators only. The state that needs attention first among the keys of the CA.
+                required: [state]
+                properties:
+                  state: {$ref: '#/components/schemas/ADCSListState'}
+                  since: {type: string, format: date-time, description: When the list expired}
               rootCheck:
                 type: object
                 description: Administrators only. A warning when recent complete reports from eligible agents verify a different root and no path reaches a selected root. Absent for missing, stale or uncertain evidence. Never changes trust, saving, ordering or renewal.
@@ -23823,6 +24038,15 @@ components:
         acmeProfileId: {type: string}
         acmeAccountId: {type: string}
         scepProfileId: {type: string}
+        category: {$ref: '#/components/schemas/CertificateCategory'}
+        categoryReason: {$ref: '#/components/schemas/CertificateCategoryReason'}
+        enrollmentProfile:
+          allOf: [{$ref: '#/components/schemas/NameRef'}]
+          description: The SCEP or EST profile it was issued through. Omitted for access through single teams.
+        enrollmentProtocol: {type: string, enum: [scep, est]}
+        intuneReport: {type: string, enum: [pending, sent, failed], description: What became of the report to Intune about the newest request. It does not say that the device installed the certificate.}
+        deviceState: {$ref: '#/components/schemas/DeviceCertificateState'}
+        deviceReason: {type: string, description: Why the certificate of a device is not in order.}
         namesConfirmedByIntune: {type: boolean, description: 'Intune confirmed the names of the newest version under a profile with managed names. It does not say which variable of Intune a name comes from. Omitted otherwise.'}
         acmePreauthorizedOnly:
           type: boolean
@@ -24276,6 +24500,12 @@ components:
               endsAt: {type: string, format: date-time, nullable: true, description: End of what is served there; of the newest version when that is not known.}
               failed: {type: boolean, description: False when it is only at risk.}
         systems: {type: array, items: {$ref: '#/components/schemas/NameRef'}}
+        devices:
+          type: integer
+          minimum: 1
+          description: >-
+            How many of the certificates are of clients and devices, left out without any. Those of one profile with
+            the same reason share a row, and its page lists exactly them.
         firstEnd: {type: string, format: date-time, nullable: true, description: First end of what the row is about. For a found certificate that VERNIMP does not manage it is the end of that certificate.}
         since: {type: string, format: date-time, nullable: true}
         nextAttemptAt: {type: string, format: date-time, nullable: true, description: 'When VERNIMP goes on by itself: the next attempt, or the start of the renewal.'}
@@ -24412,6 +24642,15 @@ components:
         acmeProfileId: {type: string}
         acmeAccountId: {type: string}
         scepProfileId: {type: string}
+        category: {$ref: '#/components/schemas/CertificateCategory'}
+        categoryReason: {$ref: '#/components/schemas/CertificateCategoryReason'}
+        enrollmentProfile:
+          allOf: [{$ref: '#/components/schemas/NameRef'}]
+          description: The SCEP or EST profile it was issued through. Omitted for access through single teams.
+        enrollmentProtocol: {type: string, enum: [scep, est]}
+        intuneReport: {type: string, enum: [pending, sent, failed], description: What became of the report to Intune about the newest request. It does not say that the device installed the certificate.}
+        deviceState: {$ref: '#/components/schemas/DeviceCertificateState'}
+        deviceReason: {type: string, description: Why the certificate of a device is not in order.}
         namesConfirmedByIntune: {type: boolean, description: 'Intune confirmed the names of the newest version under a profile with managed names. It does not say which variable of Intune a name comes from. Omitted otherwise.'}
         id:
           type: string
@@ -25981,6 +26220,7 @@ components:
           description: Only with finished=automatic, for orders and deliveries.
           properties:
             certificate: {$ref: '#/components/schemas/NameRef'}
+            category: {$ref: '#/components/schemas/CertificateCategory'}
             versionId: {type: string, description: The version that was issued or delivered.}
             system: {$ref: '#/components/schemas/NameRef'}
             seenAt: {type: string, format: date-time, description: When the live check of this delivery saw the delivered version. Omitted if it never did.}

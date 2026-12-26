@@ -91,7 +91,7 @@ test('each list sorts by heading, searches, keeps a column and returns to its vi
     window.questions = [];
     V.api.call = async (method, opts = {}) => {
       const list = server[method];
-      if (method === 'certificateInventory') {
+      if (/^certificateInventory/.test(method)) {
         const { certificates } = await demo('certificates');
         return { certificates: certificates.concat(Array.from({ length: ${count} }, (_, i) => ({ ...certificates[0], id: 'old' + i, name: 'item' + (i + 1), archived: true, paused: true }))) };
       }
@@ -218,8 +218,8 @@ test('each list sorts by heading, searches, keeps a column and returns to its vi
 
   // The CA page leads to the certificates it issued: the inventory, filtered by this CA.
   await page.eval("location.hash = '#settings/ca/vernimp/ca_1'");
-  await page.wait(`document.querySelector('#main a[href="#certificates?ca=Issuing%20CA"]')`, 'the CA page', 2500);
-  await page.click('#main a[href="#certificates?ca=Issuing%20CA"]');
+  await page.wait(`document.querySelector('#main a[href="#certificates?list=all&ca=Issuing%20CA"]')`, 'the CA page', 2500);
+  await page.click('#main a[href="#certificates?list=all&ca=Issuing%20CA"]');
   await page.wait("document.querySelector('#certificate-ca')?.value === 'Issuing CA'", 'the filtered inventory', 2500);
   assert.match(await page.text('#certificate-filter-count'), /^\d+ matching, \d+ in total$/);
 

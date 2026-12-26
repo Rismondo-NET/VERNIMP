@@ -356,6 +356,7 @@ func (s *Server) routes() []route {
 		{put, "/api/v1/ca-profiles/{id}/adcs", false, authz.Manage, s.updateADCSProfile, scopeTenant, viaSession},
 		{get, "/api/v1/ca-profiles/{id}/adcs/revocation-list", false, authz.Manage, s.adcsRevocationList, scopeTenant, viaSession},
 		{put, "/api/v1/ca-profiles/{id}/adcs/revocation-list", false, authz.Manage, s.setADCSRevocationList, scopeTenant, viaSession},
+		{post, "/api/v1/ca-profiles/{id}/adcs/revocation-list/file", false, authz.Manage, s.uploadADCSRevocationList, scopeTenant, viaSession},
 		{post, "/api/v1/ca-profiles/{id}/reset", false, authz.Manage, s.resetCAProfile, scopeTenant, viaSession},
 		{get, "/api/v1/ca-profiles/{id}/reissue", false, authz.Manage, s.caReissue, scopeTenant, viaSession},
 		{post, "/api/v1/ca-profiles/{id}/reissue", false, authz.Manage, s.startCAReissue, scopeTenant, viaSession},

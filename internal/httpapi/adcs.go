@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/windowscrl"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
 
@@ -22,6 +24,8 @@ type adcsProfileView struct {
 	// Agents say for each agent whether it can take a request now.
 	Agents    []adcsAgentView `json:"agents"`
 	RootCheck *adcs.RootCheck `json:"rootCheck,omitempty"`
+	// RevocationList is for administrators, who can open the dialog behind it.
+	RevocationList *windowscrl.Summary `json:"revocationList,omitempty"`
 }
 
 type adcsAgentView struct {
@@ -129,24 +133,57 @@ func (s *Server) adcsRevocationList(c *call) (int, any, error) {
 
 func (s *Server) setADCSRevocationList(c *call) (int, any, error) {
 	var in struct {
-		Enabled     *bool  `json:"enabled"`
-		Review      string `json:"review"`
-		Key         string `json:"key"`
-		ReadNow     bool   `json:"readNow"`
+		Enabled     *bool   `json:"enabled"`
+		Key         string  `json:"key"`
+		Address     *string `json:"address"`
+		Review      string  `json:"review"`
+		ReadNow     bool    `json:"readNow"`
+		AcceptLower string  `json:"acceptLower"`
+	}
+	if err := decode(c, &in); err != nil {
+		return failed(err)
+	}
+	if err := s.as(c).SetADCSRevocationList(c.r.Context(), c.id(), lifecycle.ADCSListChange{
+		Enabled: in.Enabled, Key: in.Key, Address: in.Address, Review: in.Review, ReadNow: in.ReadNow, AcceptLower: in.AcceptLower,
+	}); err != nil {
+		return failed(err)
+	}
+	return nothing()
+}
+
+const uploadListRoute = http.MethodPost + " /api/v1/ca-profiles/{id}/adcs/revocation-list/file"
+
+// uploadADCSRevocationList names the wrong file, so that the page can say it
+// beside its field. No answer repeats anything from a file but its numbers.
+func (s *Server) uploadADCSRevocationList(c *call) (int, any, error) {
+	var in struct {
+		Full        []byte `json:"full"`
+		Delta       []byte `json:"delta"`
 		AcceptLower string `json:"acceptLower"`
 	}
 	if err := decode(c, &in); err != nil {
 		return failed(err)
 	}
-	if in.Enabled == nil {
-		return failed(fmt.Errorf("%w: enabled is required", errBadRequest))
-	}
-	if err := s.as(c).SetADCSRevocationList(c.r.Context(), c.id(), lifecycle.ADCSListChange{
-		Enabled: *in.Enabled, Key: in.Key, Review: in.Review, ReadNow: in.ReadNow, AcceptLower: in.AcceptLower,
-	}); err != nil {
+	out, err := s.as(c).UploadADCSRevocationList(c.r.Context(), c.id(), lifecycle.ADCSListUpload{Full: in.Full, Delta: in.Delta, AcceptLower: in.AcceptLower})
+	var file *windowscrl.FileError
+	var lower *windowscrl.LowerUpload
+	switch {
+	case errors.As(err, &file):
+		name := "full"
+		if file.Delta {
+			name = "delta"
+		}
+		return http.StatusBadRequest, map[string]string{"file": name, "error": file.Error()}, nil
+	case errors.As(err, &lower):
+		numbers := make([]map[string]string, 0, len(lower.Lower))
+		for _, l := range lower.Lower {
+			numbers = append(numbers, map[string]string{"kind": l.Kind, "number": l.Number, "digest": l.Digest})
+		}
+		return http.StatusConflict, map[string]any{"error": lower.Error(), "lower": numbers, "review": lower.Review}, nil
+	case err != nil:
 		return failed(err)
 	}
-	return nothing()
+	return ok(out)
 }
 
 func (s *Server) recoverADCSRequest(c *call) (int, any, error) {

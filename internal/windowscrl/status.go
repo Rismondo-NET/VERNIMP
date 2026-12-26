@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"math/big"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,7 +19,11 @@ const (
 	NotListed = "not_listed"
 )
 
+// Status is what is saved for one key of a CA. Enabled holds only while the
+// checks of the CA and of this key are both on.
 type Status struct {
+	KeyOff, Uploaded, Chosen, Live                                      bool   // Live: an unexpired version was matched to the key
+	Address                                                             string // the administrator's own one
 	Enabled                                                             bool
 	Key, BaseReview, Review, Ticket, Problem                            string
 	Due, Started, Read, Published, Expires, Delta, DeltaExpires, Failed time.Time
@@ -27,9 +32,11 @@ type Status struct {
 	Lower, Accepted                                                     *LowerNumber
 }
 
-func Load(ctx context.Context, q store.Querier, id string) (map[string]Status, error) {
-	rows, err := q.QueryContext(ctx, `SELECT signer,enabled,base_review,review,ticket,due_ms,started_ms,read_ms,published_ms,expires_ms,delta_ms,delta_expires_ms,failed_ms,
- problem,checkpoint,freshest,lower_candidate,accepted_lower FROM adcs_revocation_lists WHERE ca_profile_id=?`, id)
+func Load(ctx context.Context, q store.Querier, id string, now time.Time) (map[string]Status, error) {
+	rows, err := q.QueryContext(ctx, `SELECT l.signer,l.enabled AND p.crl_checks,NOT l.enabled,l.address,l.uploaded,l.chosen,
+ EXISTS(SELECT 1 FROM adcs_revocation_evidence e JOIN versions v ON v.id=e.version_id WHERE e.ca_profile_id=l.ca_profile_id AND e.signer=l.signer AND v.not_after_ms>?),
+ base_review,review,ticket,due_ms,started_ms,read_ms,published_ms,expires_ms,delta_ms,delta_expires_ms,failed_ms,
+ problem,checkpoint,freshest,lower_candidate,accepted_lower FROM adcs_revocation_lists l JOIN adcs_profiles p ON p.ca_profile_id=l.ca_profile_id WHERE l.ca_profile_id=?`, store.Ms(now), id)
 	if err != nil {
 		return nil, err
 	}
@@ -40,7 +47,7 @@ func Load(ctx context.Context, q store.Querier, id string) (map[string]Status, e
 		var started, due int64
 		var read, published, expires, delta, deltaExpires, failed sql.NullInt64
 		var raw, fresh, lower, accepted string
-		if err := rows.Scan(&s.Key, &s.Enabled, &s.BaseReview, &s.Review, &s.Ticket, &due, &started, &read, &published, &expires, &delta, &deltaExpires, &failed, &s.Problem, &raw, &fresh, &lower, &accepted); err != nil {
+		if err := rows.Scan(&s.Key, &s.Enabled, &s.KeyOff, &s.Address, &s.Uploaded, &s.Chosen, &s.Live, &s.BaseReview, &s.Review, &s.Ticket, &due, &started, &read, &published, &expires, &delta, &deltaExpires, &failed, &s.Problem, &raw, &fresh, &lower, &accepted); err != nil {
 			return nil, err
 		}
 		s.Started, s.Due = store.T(started), store.T(due)
@@ -74,6 +81,123 @@ func (s Status) UnknownAt(now time.Time) time.Time {
 		return s.Expires
 	}
 	return time.Time{}
+}
+
+// Checks reports whether the lists of the CA are read, and the last mark.
+func Checks(ctx context.Context, q store.Querier, id string) (on bool, seen string, err error) {
+	err = q.QueryRowContext(ctx, `SELECT crl_checks,crl_seen FROM adcs_profiles WHERE ca_profile_id=?`, id).Scan(&on, &seen)
+	return on, seen, err
+}
+
+// Current reports whether a signed list counts now.
+func (s Status) Current(now time.Time) bool { return s.UnknownAt(now).IsZero() }
+
+// Quiet reports a failure that only the console shows: nobody asked for these
+// checks and they never worked, or an uploaded list still counts.
+func (s Status) Quiet(now time.Time) bool {
+	return !s.Chosen && s.Read.IsZero() || s.Uploaded && s.Current(now)
+}
+
+// deltaGrace is how long the retries of a delta that never worked may go on
+// before somebody has to look: the usual time between two reads.
+const deltaGrace = time.Hour
+
+// deltaOnly reports that the last read got a current full list and failed only
+// at its delta. A failure of the full list itself starts after the last read.
+func (s Status) deltaOnly(now time.Time) bool {
+	return s.Problem != "" && s.BaseReview != "" && len(s.Freshest) > 0 && s.Current(now) && !s.Failed.IsZero() && !s.Read.Before(s.Failed)
+}
+
+// RetryingDelta reports a delta that nobody asked for and that never worked,
+// while its first retries go on. The console shows it from the first failure.
+func (s Status) RetryingDelta(now time.Time) bool {
+	return !s.Chosen && s.Checkpoint.Delta == (Publication{}) && s.deltaOnly(now) && now.Before(s.Failed.Add(deltaGrace))
+}
+
+// Ended reports a key with nothing left to check: all certificates matched to
+// it have expired. While its reads fail nothing new can be matched, so a key
+// that still has an address goes on until a read works again.
+func (s Status) Ended() bool {
+	failing := s.Enabled && s.Problem != "" && s.BaseReview != ""
+	return !s.Read.IsZero() && !s.Live && !failing
+}
+
+// Alerts reports a failure that needs somebody.
+func (s Status) Alerts(now time.Time) bool {
+	return s.Enabled && s.Problem != "" && !s.Quiet(now) && !s.RetryingDelta(now) && !s.Ended()
+}
+
+// What a person sees first about a list. The order is that of a CA with
+// several keys: the first one that applies to any of them.
+const (
+	StateExpired       = "expired"
+	StateNeverRead     = "never_read"
+	StateFailing       = "failing"
+	StateNoAddress     = "no_address"
+	StateWaiting       = "waiting"
+	StateCurrent       = "current"
+	StateOff           = "off"
+	StateNoCertificate = "no_certificate"
+)
+
+var stateOrder = []string{StateExpired, StateNeverRead, StateFailing, StateNoAddress, StateWaiting, StateCurrent, StateOff}
+
+// State keeps an uploaded list visible while the checks are off: nothing else
+// tells that it has expired.
+func (s Status) State(now time.Time) string {
+	switch {
+	case !s.Enabled && !s.Uploaded:
+		return StateOff
+	case s.Published.IsZero() && s.BaseReview == "" && s.Problem == "":
+		return StateNoAddress
+	case s.Published.IsZero() && s.Problem != "":
+		return StateNeverRead
+	case s.Published.IsZero():
+		return StateWaiting
+	case !s.Current(now):
+		return StateExpired
+	case s.Problem != "" && !s.Uploaded:
+		return StateFailing
+	}
+	return StateCurrent
+}
+
+// Summary is the one state that the list of CAs shows.
+type Summary struct {
+	State string     `json:"state"`
+	Since *time.Time `json:"since,omitempty"`
+}
+
+// Summarize reads only saved results. A key that has ended says nothing about
+// the CA any more.
+func Summarize(ctx context.Context, q store.Querier, id string, now time.Time) (*Summary, error) {
+	on, _, err := Checks(ctx, q, id)
+	if err != nil {
+		return nil, err
+	}
+	out := &Summary{State: StateNoCertificate}
+	if !on {
+		out.State = StateOff
+	}
+	states, err := Load(ctx, q, id, now)
+	if err != nil {
+		return nil, err
+	}
+	at := len(stateOrder)
+	for _, st := range states {
+		if st.Ended() {
+			continue
+		}
+		state := st.State(now)
+		if i := slices.Index(stateOrder, state); i < at {
+			at, out.State, out.Since = i, state, nil
+			if state == StateExpired {
+				since := st.UnknownAt(now)
+				out.Since = &since
+			}
+		}
+	}
+	return out, nil
 }
 
 func (s Status) LowerReview() string {
@@ -192,7 +316,7 @@ func Versions(ctx context.Context, q store.Querier, id string, now time.Time, se
 	query := `WITH issued AS (
  SELECT v.id,c.name,v.serial,v.created_ms,v.rowid rid ` + issued + filter + `),
  results AS (SELECT v.*,e.signer,p.reason,p.revoked_ms,p.list_number,
- CASE WHEN l.enabled AND NOT e.base_unknown AND l.published_ms<=?2 AND ?2<l.expires_ms AND (l.delta_ms IS NULL OR l.delta_ms<=?2)
+ CASE WHEN NOT e.base_unknown AND l.published_ms<=?2 AND ?2<l.expires_ms AND (l.delta_ms IS NULL OR l.delta_ms<=?2)
  THEN CASE WHEN ?2<l.delta_expires_ms THEN l.delta_ms ELSE l.published_ms END END published
  FROM issued v LEFT JOIN adcs_revocation_evidence e ON e.version_id=v.id AND e.ca_profile_id=?1
  LEFT JOIN adcs_revocation_lists l ON l.ca_profile_id=e.ca_profile_id AND l.signer=e.signer

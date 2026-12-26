@@ -102,7 +102,7 @@ async function tenantConsole({ tenant = 'north', role = 'admin', platformAdmin =
       if (name === 'session') return reply(session);
       const params = Object.fromEntries(names.map((key, i) => [key, decodeURIComponent(match[i + 1])]));
       if (more[name]) return reply(more[name]);
-      try { return reply(sample(name === 'certificateInventory' ? 'certificates' : name, params, ['audit', 'jobs'].includes(name) && search ? Object.fromEntries(new URLSearchParams(search)) : undefined)); } catch { return reply({ error: 'not found' }, 404); }
+      try { return reply(sample(/^certificate(Inventory|InventoryOf|sOf)$/.test(name) ? 'certificates' : name, params, ['audit', 'jobs'].includes(name) && search ? Object.fromEntries(new URLSearchParams(search)) : undefined)); } catch { return reply({ error: 'not found' }, 404); }
     }
     return reply({ error: 'not found' }, 404);
   };

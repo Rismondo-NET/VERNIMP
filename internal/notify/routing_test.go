@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -202,6 +203,35 @@ func TestNotificationIntersectionAndDigestIsolation(t *testing.T) {
 	checkRouting(t, err)
 	if len(digest.OpenAlerts) != 0 || len(digest.CollectedEvents) != 1 || digest.CollectedEvents[0].Object.ID != "one" {
 		t.Fatalf("stale collection %+v", digest)
+	}
+}
+
+// A summary and an expiry digest end after some entries. A server that ends
+// after hundreds of phones is still among them.
+func TestSummaryKeepsServersBeforeDevices(t *testing.T) {
+	s, clk, _ := routingFixture(t)
+	ctx, now := t.Context(), clk.Now()
+	exec := func(query string, args ...any) {
+		_, err := s.db.SQL().ExecContext(ctx, query, args...)
+		checkRouting(t, err)
+	}
+	const phones = `WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<299) `
+	exec(`INSERT INTO scep_profiles(id,name,ca_id,environment,policy,created_by,created_ms,updated_ms) SELECT 'phones','Phones',ca_profile_id,'lab','{}','',0,0 FROM certificates LIMIT 1`)
+	exec(phones + `INSERT INTO certificates(id,name,names,ca_profile_id,environment,key_policy,renew_before_days,paused,created_ms)
+		SELECT 'phone'||i,'phone'||i,'[]',(SELECT ca_profile_id FROM certificates LIMIT 1),'lab','ecdsa-p256',0,1,0 FROM n`)
+	exec(phones+`INSERT INTO versions(id,certificate_id,order_id,leaf_pem,chain_pem,key_secret_id,fingerprint,not_before_ms,not_after_ms,serial,created_ms,purpose)
+		SELECT 'phone'||i,'phone'||i,'phone'||i,'','','','phone'||i,0,?,i,0,'client' FROM n`, store.Ms(now.Add(24*time.Hour)))
+	exec(phones + `INSERT INTO scep_requests(id,profile_id,transaction_id,message_type,request_hash,key_hash,identity,key_type,state,certificate_id,version_id,created_ms,updated_ms)
+		SELECT 'r'||i,'phones',i,'19',i,i,'{}','ecdsa-p256','issued','phone'||i,'phone'||i,0,0 FROM n`)
+	exec(`INSERT INTO versions(id,certificate_id,order_id,leaf_pem,chain_pem,key_secret_id,fingerprint,not_before_ms,not_after_ms,serial,created_ms) VALUES('a','a','a','','','','a',0,?,'',0)`, store.Ms(now.Add(48*time.Hour)))
+	digest, err := s.digest(ctx, s.db.SQL(), Rule{}, now.Add(-time.Hour), now, now.Add(72*time.Hour))
+	checkRouting(t, err)
+	window := ExpiryWindow{From: now, Through: now.Add(72 * time.Hour)}
+	checkRouting(t, s.expiryItems(ctx, s.db.SQL(), Rule{}, &window))
+	for name, items := range map[string][]DigestItem{"summary": digest.UpcomingExpiries, "expiry digest": window.UpcomingExpiries} {
+		if len(items) != sectionLimit || !slices.ContainsFunc(items, func(i DigestItem) bool { return i.Object.ID == "a" }) || !digest.Truncated || !window.Truncated {
+			t.Errorf("%s: %d entries without the server", name, len(items))
+		}
 	}
 }
 

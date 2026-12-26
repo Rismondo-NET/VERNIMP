@@ -441,9 +441,12 @@
     busy: (name) => `${name} accepts no more requests for now`,
     address: (name) => `The address of ${name} is not allowed`,
   };
+  // Devices of one profile with the same reason are one row. Its page lists exactly them.
+  const manyDevices = (i) => i.id.startsWith('devices:');
   function causeTitle(i) {
     const kind = i.id.split(':').at(-1);
     const { type, name } = i.object;
+    if (manyDevices(i)) return { title: i.title };
     if (Object.hasOwn(REPAIRS, kind) && name) return { title: REPAIRS[kind](name), said: true };
     const [c] = i.certificates;
     if (kind === 'failed' && c) return { title: i.id.startsWith('certificate:') ? `${c.name} could not be renewed`
@@ -455,6 +458,7 @@
   /** What is at stake: which certificates end, and when. */
   function atStake(i, title, now) {
     const { certificates: list, firstEnd } = i;
+    if (manyDevices(i)) return firstEnd ? `The first one ${endWords(firstEnd, now)}.` : '';
     if (!firstEnd || !list.length) return list.length > 1 ? `${list.length} certificates depend on it.` : '';
     if (list.length > 1) return `${list.length} certificates depend on it. The first one ${endWords(firstEnd, now)}.`;
     return `${title.includes(list[0].name) ? 'It' : list[0].name} ${endWords(firstEnd, now)}.`;
@@ -470,6 +474,7 @@
    * else the page that shows it, else its alert. Without a page the row itself says what to do. Only this function chooses.
    */
   function repairOf(i) {
+    if (manyDevices(i)) return { label: `Show ${i.devices} certificates`, href: '#' + i.page };
     const manage = may('manage') && !api.isSample() && !i.installation;
     const fix = V.repairDialog && manage && V.repair.step(i.cause, i.object);
     if (fix) return { label: fix.label, action: 'open-repair', data: { incident: i.id, name: i.object.name } };
@@ -503,7 +508,7 @@
       line(label + (items.length === 1 ? '' : 's'), listOf(items.map(draw), all));
     // The page of one system comes with views-systems.js.
     const systemLink = (s) => s.id && V.systems ? '#systems/' + encodeURIComponent(s.id) : '';
-    const certificates = list('Certificate', i.certificates, (c) => certificateLink(c.id), (c) => html`${link(certificateLink(c.id), c.name)}${c.endsAt && i.certificates.length > 1 && ` (${endWords(c.endsAt, now)})`}`);
+    const certificates = !manyDevices(i) && list('Certificate', i.certificates, (c) => certificateLink(c.id), (c) => html`${link(certificateLink(c.id), c.name)}${c.endsAt && i.certificates.length > 1 && ` (${endWords(c.endsAt, now)})`}`);
     const systems = silentTogether(i) ? list('Computer', i.systems, systemLink, (s) => link(systemLink(s), s.name), '#systems?show=agents&state=Silent')
       : list('System', i.systems, systemLink, (s) => link(systemLink(s), s.name));
     const page = pageHref(i), { clearToken } = i;
@@ -540,7 +545,7 @@
   });
 
   /** The first panel answers the question of the page: the number of the server, and the sources that gave no answer. */
-  function answerOf(open, { count: waiting, certificates, silent }, now) {
+  function answerOf(open, { count: waiting, certificates, counts, silent }, now) {
     if (waiting || silent.length) {
       const first = open.map((r) => r.end).filter(Boolean).sort((a, b) => Date.parse(a) - Date.parse(b))[0];
       return [[waiting > 0 && `${count(waiting, 'thing')} ${waiting === 1 ? 'needs' : 'need'} ${may('manage') ? 'you' : 'attention'}`, silent.length > 0 && `${count(silent.length, 'check')} did not answer`].filter(Boolean).join(', '),
@@ -548,9 +553,9 @@
           silent.length > 0 && `Not read: ${silent.join(', ')}.`, !waiting && 'What did answer needs nobody.'].filter(Boolean).join(' ')];
     }
     const total = certificates.length, right = certificates.filter((c) => c.seen === 'right');
-    const seen = right.map((c) => c.lastCheckedAt).filter(Boolean).sort().at(-1);
-    return [may('manage') ? 'Nothing needs you' : 'Nothing needs attention', !right.length ? 'No renewal or delivery has failed. No certificate is confirmed live right now.'
-      : html`${right.length === total ? (total === 1 ? 'The one certificate is served' : `${total === 2 ? 'Both' : `All ${total}`} certificates are served`) : `${right.length} of ${total} certificates are served`} as expected${seen && html`, last seen live ${when(seen)}`}.`];
+    const seen = right.map((c) => c.lastCheckedAt).filter(Boolean).sort().at(-1), of = counts?.devices ? ' of servers and services' : '';
+    return [may('manage') ? 'Nothing needs you' : 'Nothing needs attention', !total ? 'No certificate of a device waits for somebody.' : !right.length ? 'No renewal or delivery has failed. No certificate is confirmed live right now.'
+      : html`${right.length === total ? (total === 1 ? `The one certificate${of} is served` : `${total === 2 ? 'Both' : `All ${total}`} certificates${of} are served`) : `${right.length} of ${total} certificates${of} are served`} as expected${seen && html`, last seen live ${when(seen)}`}.`];
   }
 
   // The first button that repairs something is the main one. Without one it is the first button. Who may only read has none.
@@ -585,13 +590,13 @@
   const signOf = (rows, good) => rows.some((i) => i.level === 'red') ? 'red' : rows.length ? 'amber' : good ? 'green' : 'grey';
 
   /** The cells: each one claim, its proof, and the page behind it with as many rows as the claim counts. Without such a page it is no link. */
-  function cellsOf({ certificates, systems = [], backup, notificationChannels: channels, notificationRules: rules = [], installation, incidents, silent }, now) {
+  function cellsOf({ certificates, counts, systems = [], backup, notificationChannels: channels, notificationRules: rules = [], installation, incidents, silent }, now) {
     const about = (is) => incidents.filter((i) => !i.hidden && is(i)), alerted = (is) => about((i) => i.alerts.some(is));
     const cell = (topic, href, rows, good, claim, proof) => ({ topic, href, claim, level: signOf(rows, good), proof: rows.length ? `${causeTitle(rows[0]).title}${rows.length > 1 ? `, and ${rows.length - 1} more` : ''}` : proof });
     /** How many of a list the server calls right. The page behind it filters by the same word. */
     const counted = (key, list, words, proof) => {
       const right = list.filter((x) => x.status.code === 'ok'), ids = new Set(list.map((x) => x.id)), page = '#' + key, whole = list.length === { certificates, systems }[key].length;
-      return cell(key === 'systems' ? 'Systems' : 'Certificates', right.length ? page + '?state=ok' : whole && page, about((i) => i[key].some((x) => ids.has(x.id))),
+      return cell(key === 'systems' ? 'Systems' : counts?.devices ? LISTS.services : 'Certificates', right.length ? page + '?state=ok' : whole && page, about((i) => i[key].some((x) => ids.has(x.id))),
         right.length === list.length && !list.some((x) => x.leakedKeyValid), right.length < list.length ? partOf(right.length, list.length, 'is in order', 'are in order') : partOf(right.length, list.length, `is ${words}`, `are ${words}`), proof);
     };
     const [next] = certificates.filter(renewsItself).map((c) => c.next.at).filter((at) => at && !past(at, now)).sort(byTime);
@@ -614,14 +619,25 @@
       installation?.channels && told('#settings/installation', installation.channels, 'Server alerts', installation.channels.filter(works)), channels && told('#settings/notifications', channels, 'Failures', channels.filter((c) => works(c) && every.includes(c.id))),
       unread.find(same) || unread[0]].filter(Boolean).sort((a, b) => same(b) - same(a) || a.good - b.good);
     return [
-      counted('certificates', certificates, 'valid and seen live', next && `The next one renews on ${date(next)}`),
+      certificates.length > 0 && counted('certificates', certificates, 'valid and seen live', next && `The next one renews on ${date(next)}`),
+      counts?.devices > 0 && devicesCell(counts, about((i) => i.devices > 0)),
       silent.includes('systems') ? { topic: 'Systems', href: '#systems', level: 'grey', claim: 'Did not answer', proof: 'Nothing is known about it right now' } : used.length > 0 && counted('systems', used, 'checked and right', checked && html`Last checked ${ago(checked)}`),
       computers.length > 0 && cell('Computers', '#systems?type=agent', quiet, report === computers.length, partOf(report, computers.length, 'reports in', 'report in'), called && html`Last contact ${ago(called)}`),
       facts.length > 0 && cell('Safety', same(facts[0]) && pageHref(first) || facts[0].href, unsafe, facts.every((f) => f.good), facts[0].says, facts[1]?.says),
     ].filter(Boolean);
   }
 
-  const standing = (data, now) => html`<ul class="standing" aria-label="State">${cellsOf(data, now).map(({ topic, level, claim, proof, href }) => {
+  // Nobody sees a device use its certificate. In order means issued and valid, and the cell says no more than that.
+  const LISTS = { services: 'Servers and services', devices: 'Clients and devices' };
+  const OTHERS = { ended: ['ended'], ending: ['ends soon', 'end soon'], waiting: ['waits for somebody', 'wait for somebody'], revoked: ['is revoked', 'are revoked'] };
+  function devicesCell({ devices, deviceStates: by }, rows) {
+    const href = (state) => `#certificates?list=devices${state && `&state=${state}`}`, right = by.in_order;
+    const others = Object.entries(OTHERS).filter(([state]) => by[state] > 0).map(([state, [one, many = one]]) => html`<a href="${href(state)}">${by[state]} ${by[state] === 1 ? one : many}</a>`);
+    return { topic: LISTS.devices, href: href(right ? 'in_order' : ''), level: signOf(rows, right + by.revoked === devices), claim: right < devices ? partOf(right, devices, 'is in order', 'are in order') : partOf(right, devices, 'is issued and valid', 'are issued and valid'),
+      proof: others.length ? others.map((part, n) => html`${n > 0 && ', '}${part}`) : 'Installation on the device is not seen' };
+  }
+
+  const standing = (data, now) => html`<ul class="standing${data.counts?.devices > 0 && data.certificates.length > 0 ? ' is-split' : ''}" aria-label="State">${cellsOf(data, now).map(({ topic, level, claim, proof, href }) => {
     const words = html`<span class="visually-hidden">${topic}: </span>${claim}`;
     return html`<li>${V.parts.state(level, SIGNS[level] && html`<span class="visually-hidden">${SIGNS[level]}</span>`)}<span class="standing-topic" aria-hidden="true">${topic}</span>
       ${href && V.ui.hrefOpen(href) ? html`<a href="${href}">${words}</a>` : html`<strong>${words}</strong>`}<span class="standing-proof">${proof}</span></li>`;
@@ -667,13 +683,13 @@
 
   const month = new Intl.DateTimeFormat('en-GB', { month: 'short' });
   /** The next events of the certificates, on one axis from today on. */
-  function comingUp({ certificates, incidents }, now) {
+  function comingUp({ certificates, counts, incidents }, now) {
     const time = (e) => e.at ? Date.parse(e.at) : now;
     // An overdue approval with a row above does not stand here again.
     const asked = new Set(incidents.filter((i) => !i.hidden && forApproval(i)).map((i) => i.object.id)), above = (c) => c.next.kind === 'approve' && (!c.next.at || past(c.next.at, now)) && asked.has(c.id);
     const events = certificates.filter((c) => !above(c)).map((c) => { const e = eventOf(c, now); return e && { ...e, name: c.name, href: certificateLink(c.id), place: !c.systems.length ? (c.registrationFor?.length ? `${c.registrationFor[0].protocol.toUpperCase()} profile${c.registrationFor[0].name && ` ${c.registrationFor[0].name}`}` : c.registrationOnly ? 'SCEP registration' : 'No system yet') : c.systems.length === 1 ? c.systems[0].name : `${c.systems.length} systems` }; }).filter(Boolean)
-      .sort((a, b) => time(a) - time(b) || a.name.localeCompare(b.name)), rows = events.slice(0, COMING), counts = renewalCounts(certificates);
-    if (!rows.length && !counts) return '';
+      .sort((a, b) => time(a) - time(b) || a.name.localeCompare(b.name)), rows = events.slice(0, COMING), itself = renewalCounts(certificates);
+    if (!rows.length && !itself) return '';
     const more = events.slice(COMING).filter((e) => time(e) <= now + 30 * DAY).length;
 
     // Up to the last event. The ends that the renewals prevent are shown too, as long as they do not squeeze the events.
@@ -691,12 +707,12 @@
     };
     const has = (kind) => rows.some((e) => e.kind === kind);
     const key = [has('own') && ['own', 'VERNIMP renews it by itself'], has('work') && ['work', 'VERNIMP is working on it'], has('wait') && ['wait', 'Waits for somebody'], rows.some((e) => Date.parse(e.end) > time(e)) && ['end', 'Would end without the renewal']].filter(Boolean);
-    return panel('Coming up', html`${counts}
+    return panel('Coming up', html`${itself}
       ${rows.length > 0 ? html`<div class="coming"><div class="coming-axis" aria-hidden="true"><span></span><svg height="18"><text x="0" y="13">Today</text>${ticks.map(([p, words]) => words && html`<text x="${p}" dx="6" y="13">${words}</text>`)}</svg><span></span></div>
         <ol>${rows.map((e) => html`<li><div class="coming-name"><a href="${e.href}" title="${e.name}">${e.name}</a><small>${e.place}</small></div>${track(e)}<div class="coming-when">${e.at ? html`<time datetime="${e.at}">${e.says}</time>` : e.says}<small>${e.note}</small></div></li>`)}</ol></div>
         ${(more > 0 || events.length > rows.length) && html`<p class="feed-lead coming-more">${more > 0 ? `${more} more in the next 30 days.` : 'Nothing else in the next 30 days.'}</p>`}
         <p class="coming-key" aria-hidden="true">${key.map(([kind, words]) => html`<span class="is-${kind}">${words}</span>`)}</p>` : html`<p class="feed-lead">${certificates.some(above) ? 'What waits for an approval is in the list above.' : 'No date is known yet for the next one.'}</p>`}`,
-    { id: 'panel-renews', flush: true, actions: html`<a href="#certificates">All certificates</a>` });
+    { id: 'panel-renews', flush: true, actions: html`<a href="#certificates">${counts?.devices ? LISTS.services : 'All certificates'}</a>` });
   }
 
   const hour = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit' }), dayMonth = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short' });
@@ -705,11 +721,11 @@
     return html`<time datetime="${iso}" title="${dateTime(iso)}">${days ? `${days < -1 ? dayMonth.format(new Date(iso)) : inDays(iso)}, ` : ''}${hour.format(new Date(iso))}</time>`; };
 
   /** What was done by itself. One version of a certificate is one sentence, however many jobs it took. */
-  function doneLately(jobs) {
+  function doneLately(jobs, counts) {
     const done = new Map();
     for (const j of jobs || []) {
       const c = j.result?.certificate;
-      if (!['issue', 'deploy'].includes(j.kind) || !c) continue;
+      if (!['issue', 'deploy'].includes(j.kind) || !c || j.result.category === 'devices') continue;
       const key = j.result.versionId || j.id;
       const one = done.get(key) || { c, to: new Map(), delivered: 0, seen: 0, at: j.updatedAt };
       if (j.kind === 'issue') one.renewed = true;
@@ -724,9 +740,10 @@
       const where = to.has(undefined) ? '' : to.size === 1 ? ` to ${[...to.values()][0]}` : ` to ${to.size} systems`;
       return `was ${[renewed && 'renewed', delivered > 0 && `delivered${where}`].filter(Boolean).join(' and ')}${delivered > 0 && seen === delivered ? ', seen live' : ''}`;
     };
-    return panel('Done in the last 7 days', !jobs ? html`<p class="feed-lead">What was done could not be read.</p>`
+    const n = counts?.devicesIssued, devices = n > 0 && html`<p class="feed-lead"><a href="#certificates?list=devices&period=7">${n} ${n === 1 ? 'device' : 'devices'}</a> got a certificate.</p>`;
+    return panel('Done in the last 7 days', html`${!jobs ? html`<p class="feed-lead">What was done could not be read.</p>`
       : done.size ? html`<ul class="feed">${[...done.values()].slice(0, 8).map((one) => html`<li>${V.parts.state('green', '')}<span><a href="${certificateLink(one.c.id)}">${one.c.name}</a> ${what(one)}</span><span class="feed-end">${doneAt(one.at)}</span></li>`)}</ul>`
-        : html`<p class="feed-lead">No renewal or delivery finished by itself.</p>`,
+        : !devices && html`<p class="feed-lead">No renewal or delivery finished by itself.</p>`}${devices}`,
     { id: 'panel-done', flush: true, actions: html`<a href="#activity?show=jobs">All</a>` });
   }
 
@@ -763,28 +780,28 @@
       // A source that says "not for you" has answered. Any other failure is named in the heading.
       const silent = [];
       const ask = (what, reading) => reading.catch((error) => { if (error.status !== 403) silent.push(what); return null; });
-      const [{ certificates }, { incidents, count: waiting }, inventory, finished, backup, notify, discovery, blackouts, serverChannels, copies] = await Promise.all([
-        load('certificates'), load('incidents'), ask('systems', load('systems')),
+      const [{ certificates, counts }, { incidents, count: waiting }, inventory, finished, backup, notify, discovery, blackouts, serverChannels, copies] = await Promise.all([
+        load('certificatesOf', { category: 'services' }), load('incidents'), ask('systems', load('systems')),
         ask('what was done', load('finishedJobs', { since: new Date(clock.now() - 7 * DAY).toISOString() })),
         V.ui.inTenant() ? null : ask('the backup', load('backupStatus')), ask('notification channels', Promise.all([load('notificationChannels'), load('notificationRules')])), ask('discovery', V.discovery.summary()), ask('blackout periods', load('blackouts')),
         ...platform ? [ask('who is told about the installation', load('installationChannels')), ask('backup copies', load('installationBackup'))] : [],
       ]);
-      const guide = manage && !certificates.length && !api.isSample() ? await ask('the setup guide', load('setupGuide')) : null;
-      return { certificates: certificates.filter((c) => !c.archived), incidents, count: waiting, systems: inventory?.systems, jobs: finished?.jobs, backup, notificationChannels: notify?.[0].channels, notificationRules: notify?.[1].rules,
+      const guide = manage && !certificates.length && !counts?.devices && !api.isSample() ? await ask('the setup guide', load('setupGuide')) : null;
+      return { certificates: certificates.filter((c) => !c.archived), counts, incidents, count: waiting, systems: inventory?.systems, jobs: finished?.jobs, backup, notificationChannels: notify?.[0].channels, notificationRules: notify?.[1].rules,
         discovery, periods: blackouts?.blackouts, silent: silent.sort(), installation: platform ? { channels: serverChannels?.channels, backup: copies } : null, guide };
     },
     busy: (data) => data.certificates.some((c) => c.next.kind === 'running'),
     render(data) {
       const now = clock.now();
-      const { certificates, silent } = data;
+      const { certificates, counts, silent } = data, some = certificates.length > 0 || counts?.devices > 0;
       const rows = causeRows(data, now), open = rows.filter((r) => !r.hidden);
-      const fresh = !rows.length && !certificates.length && !silent.length && !data.count;
+      const fresh = !rows.length && !some && !silent.length && !data.count;
       const main = mainOf(open);
       return html`<div class="overview">
-        ${title('Overview', fresh && 'No certificate is managed yet. Start with one system, and VERNIMP renews its certificate from then on.', may('manage') && certificates.length > 0 && linkButton('Add a certificate…', '#secure', main ? '' : 'primary'))}
-        ${certificates.length > 0 && standing(data, now)}
-        ${!fresh && needs(rows, now, main, answerOf(open, data, now), !data.count && !silent.length)}${!certificates.length && begin(data.guide)}
-        <div class="overview-low">${comingUp(data, now)}${certificates.length > 0 && doneLately(data.jobs)}</div>
+        ${title('Overview', counts?.devices > 0 ? html`<a href="#certificates?list=all">${count(counts.total, 'certificate')} in all</a>` : fresh && 'No certificate is managed yet. Start with one system, and VERNIMP renews its certificate from then on.', may('manage') && some && linkButton('Add a certificate…', '#secure', main ? '' : 'primary'))}
+        ${some && standing(data, now)}
+        ${!fresh && needs(rows, now, main, answerOf(open, data, now), !data.count && !silent.length)}${!some && begin(data.guide)}
+        <div class="overview-low">${comingUp(data, now)}${some && doneLately(data.jobs, counts)}</div>
         ${footLine(data)}
       </div>`;
     },

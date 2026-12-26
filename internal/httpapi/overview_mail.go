@@ -48,13 +48,32 @@ func (s *Server) overviewFor(ctx context.Context, role string, w notify.Overview
 	if out.Coming.Unread, out.Unplanned.Unread = err != nil, err != nil; err == nil {
 		addPlans(&out, rows, certificates, w)
 	}
-	if out.Done, err = s.doneSince(ask(url.Values{"finished": {"automatic"}, "since": {w.From.UTC().Format(time.RFC3339Nano)}}), w); err != nil {
+	var devices notify.OverviewDevices
+	if out.Done, devices, err = s.doneSince(ask(url.Values{"finished": {"automatic"}, "since": {w.From.UTC().Format(time.RFC3339Nano)}}), w); err != nil {
 		out.Done = notify.OverviewPart{Unread: true}
+	}
+	if counts := countCertificates(certificates, w.Through); counts.Devices > 0 {
+		out.Devices = &devices
+		addDevices(out.Devices, counts)
 	}
 	if out.Solved, err = s.solved(ask(nil), w); err != nil {
 		out.Solved = notify.OverviewPart{Unread: true}
 	}
 	return out
+}
+
+// addDevices has numbers and no names: there can be thousands, and each device
+// renews its own certificate.
+func addDevices(out *notify.OverviewDevices, counts listCounts) {
+	out.Total, out.InOrder, out.Ending = counts.Devices, counts.DeviceStates[deviceInOrder], counts.DeviceStates[deviceEnding]
+	out.Text, out.Profiles.Count = deviceWords(counts.DeviceStates), len(counts.DeviceProfiles)
+	for _, p := range counts.DeviceProfiles {
+		item := notify.OverviewItem{Title: p.name(), Text: fmt.Sprintf("has %d: %s", p.Devices, deviceWords(p.States)), URL: "certificates?list=devices"}
+		if p.Profile != nil {
+			item.URL += "&profile=" + url.QueryEscape(p.Profile.ID)
+		}
+		out.Profiles.Items = append(out.Profiles.Items, item)
+	}
 }
 
 func addNeeds(out *notify.Overview, rows []*incidentView, certificates []certificateView, w notify.OverviewWindow) {
@@ -97,6 +116,9 @@ func addNeeds(out *notify.Overview, rows []*incidentView, certificates []certifi
 // heading names what is wrong with which thing, as causeTitle does in
 // views-overview.js. said is true if it leaves nothing to explain.
 func (row *incidentView) heading() (title string, said bool) {
+	if strings.HasPrefix(row.ID, "devices:") { // the title has the number and the profile
+		return row.Title, false
+	}
 	name := row.Object.Name
 	kind := row.ID[strings.LastIndex(row.ID, ":")+1:]
 	if name != "" {
@@ -157,7 +179,7 @@ func (row *incidentView) approvalBy(certificates []certificateView, zone *time.L
 func (row *incidentView) atStake(title string, w notify.OverviewWindow) string {
 	n := len(row.Certificates)
 	if row.FirstEnd == nil || n == 0 {
-		if n > 1 {
+		if n > 1 && !strings.HasPrefix(row.ID, "devices:") {
 			return fmt.Sprintf("%d certificates depend on it.", n)
 		}
 		return ""
@@ -165,6 +187,9 @@ func (row *incidentView) atStake(title string, w notify.OverviewWindow) string {
 	end := "ends on " + mailDay(row.FirstEnd, w.Zone) + "."
 	if !instant(row.FirstEnd).After(w.Through) {
 		end = "ended on " + mailDay(row.FirstEnd, w.Zone) + "."
+	}
+	if strings.HasPrefix(row.ID, "devices:") {
+		return "The first one, " + row.Certificates[0].Name + ", " + end
 	}
 	if n > 1 { // the first of the list ends first
 		return fmt.Sprintf("%d certificates depend on it. The first one, %s, %s", n, row.Certificates[0].Name, end)
@@ -178,6 +203,7 @@ func (row *incidentView) atStake(title string, w notify.OverviewWindow) string {
 // addPlans lists the certificates that come next and those that nothing
 // renews. One whose end the mail already tells is in neither. Of the others
 // that wait for the same repair nobody can say that they renew by themselves.
+// Those of devices have a section of their own.
 func addPlans(out *notify.Overview, rows []*incidentView, certificates []certificateView, w notify.OverviewWindow) {
 	told, waits := map[string]bool{}, map[string]bool{}
 	for _, row := range rows {
@@ -195,7 +221,7 @@ func addPlans(out *notify.Overview, rows []*incidentView, certificates []certifi
 		return at != nil && !t.Before(from) && t.Before(until)
 	}
 	for _, v := range certificates {
-		if told[v.ID] {
+		if told[v.ID] || v.Category == store.Devices {
 			continue
 		}
 		switch unplanned := slices.Contains([]string{"none", "paused", "on_hold", "by_hand"}, v.Renewal); {
@@ -225,7 +251,7 @@ func addPlans(out *notify.Overview, rows []*incidentView, certificates []certifi
 // proven are the renewals that are complete and the deliveries that were seen
 // live, whoever or whatever started them.
 const proven = `SELECT c.id,c.name,x.version_id,x.consumer_id,x.at_ms,
-	EXISTS(SELECT 1 FROM scep_requests WHERE certificate_id=c.id),
+	EXISTS(SELECT 1 FROM versions had JOIN versions got ON got.id=x.version_id WHERE had.certificate_id=c.id AND had.rowid<got.rowid),
 	EXISTS(SELECT 1 FROM observations o WHERE o.deployment_id=x.deployment_id AND o.purpose='deploy' AND o.fingerprint_match=1 AND o.error=''),
 	EXISTS(SELECT 1 FROM jobs j JOIN audit_log a ON a.ts_ms BETWEEN j.created_ms-60000 AND j.created_ms+60000 AND a.object_id=j.id
 		AND a.action='job.submitted' AND a.actor<>'system' WHERE j.id=x.job_id)
@@ -239,23 +265,29 @@ const proven = `SELECT c.id,c.name,x.version_id,x.consumer_id,x.at_ms,
 // it took: every delivery that finished by itself or was proven, with a word
 // where a person started it. A renewal has one time, its completion. Until then
 // a mail can say that it was delivered somewhere, not that it was renewed.
-func (s *Server) doneSince(c *call, w notify.OverviewWindow) (out notify.OverviewPart, err error) {
+// The certificates of devices are only counted.
+func (s *Server) doneSince(c *call, w notify.OverviewWindow) (out notify.OverviewPart, devices notify.OverviewDevices, err error) {
 	answer, err := s.askedJobs(c)
 	if err != nil {
-		return out, err
+		return out, devices, err
 	}
 	systems, err := s.systemNames(c)
 	if err != nil {
-		return out, err
+		return out, devices, err
 	}
+	categories, err := store.Categories(c.r.Context(), s.db(), nil)
+	if err != nil {
+		return out, devices, err
+	}
+	counted := map[string]bool{} // devices, and whether they had a certificate before
 	type delivery struct {
 		system       string // "" if it is gone
 		seen, person bool   // each of its deliveries
 	}
 	type done struct {
 		certificate     nameRef
-		renewed, person bool // a person started the renewal
-		device          bool
+		renewed, person bool   // a person started the renewal
+		via             string // SCEP or EST, for one that is no device
 		to              map[string]delivery
 		at              time.Time
 	}
@@ -285,21 +317,26 @@ func (s *Server) doneSince(c *call, w notify.OverviewWindow) (out notify.Overvie
 	}
 	rows, err := s.db().QueryContext(c.r.Context(), proven, store.Ms(w.From), store.Ms(w.Through))
 	if err != nil {
-		return out, err
+		return out, devices, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var certificate nameRef
 		var version, consumer string
 		var at int64
-		var device, seen, person bool
-		if err := rows.Scan(&certificate.ID, &certificate.Name, &version, &consumer, &at, &device, &seen, &person); err != nil {
-			return out, err
+		var again, seen, person bool
+		if err := rows.Scan(&certificate.ID, &certificate.Name, &version, &consumer, &at, &again, &seen, &person); err != nil {
+			return out, devices, err
+		}
+		enrolled := categories[certificate.ID]
+		if enrolled.Category == store.Devices {
+			counted[certificate.ID] = counted[certificate.ID] || again
+			continue
 		}
 		certificate.Name = store.CertificateDisplayName(certificate.ID, certificate.Name)
 		one := add(version, certificate, store.T(at))
 		if consumer == "" {
-			one.renewed, one.person, one.device, one.at = true, person, device, store.T(at)
+			one.renewed, one.person, one.via, one.at = true, person, strings.ToUpper(enrolled.Protocol), store.T(at)
 		} else if system, ok := systems[consumer]; ok {
 			deliver(one, &system, seen, person)
 		} else {
@@ -307,12 +344,17 @@ func (s *Server) doneSince(c *call, w notify.OverviewWindow) (out notify.Overvie
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return out, err
+		return out, devices, err
+	}
+	for _, again := range counted {
+		if devices.Issued++; again {
+			devices.Renewed++
+		}
 	}
 	for _, one := range by {
 		text, seen, person := "was renewed", len(one.to) > 0, len(one.to) > 0
-		if one.device {
-			text = "was issued for a device. Device installation is unconfirmed"
+		if one.via != "" {
+			text = "was issued through " + one.via + ". Installation is unconfirmed"
 		} else if len(one.to) > 0 {
 			if text += " and delivered"; !one.renewed {
 				text = "was delivered"
@@ -331,7 +373,7 @@ func (s *Server) doneSince(c *call, w notify.OverviewWindow) (out notify.Overvie
 				text += ", seen live"
 			}
 		}
-		if !one.device && (one.person || !one.renewed && person) {
+		if one.via == "" && (one.person || !one.renewed && person) {
 			text += ", started by a person"
 		}
 		out.Items = append(out.Items, notify.OverviewItem{Title: one.certificate.Name, Text: text, At: &one.at, URL: "certificates/" + one.certificate.ID})
@@ -340,7 +382,7 @@ func (s *Server) doneSince(c *call, w notify.OverviewWindow) (out notify.Overvie
 		return cmp.Or(b.At.Compare(*a.At), strings.Compare(a.Title, b.Title), strings.Compare(a.Text, b.Text))
 	})
 	out.Count = len(out.Items)
-	return out, nil
+	return out, devices, nil
 }
 
 // solved are the alerts that closed since the last mail, the failures first.

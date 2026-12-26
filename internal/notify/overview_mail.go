@@ -48,6 +48,8 @@ type Overview struct {
 	Coming   OverviewPart `json:"coming"`
 	// Unplanned certificates end and nothing renews them.
 	Unplanned OverviewPart `json:"unplanned"`
+	// Devices is missing as long as no client or device has a certificate.
+	Devices *OverviewDevices `json:"devices,omitempty"`
 	// Also has the requests that the rule collects.
 	Also OverviewPart `json:"also"`
 	// Truncated says that not even the counts have everything.
@@ -61,6 +63,18 @@ type OverviewPart struct {
 	Count  int            `json:"count"`
 	Items  []OverviewItem `json:"items"`
 	Unread bool           `json:"unread,omitempty"`
+}
+
+// OverviewDevices has the certificates of clients and devices as numbers.
+type OverviewDevices struct {
+	Total   int `json:"total"`
+	InOrder int `json:"in_order"`
+	Ending  int `json:"ending"`
+	// Issued since the last mail. Renewed are those that had one before.
+	Issued   int          `json:"issued"`
+	Renewed  int          `json:"renewed"`
+	Text     string       `json:"text"`
+	Profiles OverviewPart `json:"profiles"`
 }
 
 type OverviewItem struct {
@@ -150,7 +164,11 @@ func (s *Service) finishOverview(ctx context.Context, r Rule, o *Overview) error
 	} else {
 		o.addDigest(d)
 	}
-	for _, part := range []*OverviewPart{&o.Needs, &o.Done, &o.Solved, &o.Coming, &o.Unplanned, &o.Also} {
+	parts := []*OverviewPart{&o.Needs, &o.Done, &o.Solved, &o.Coming, &o.Unplanned, &o.Also}
+	if o.Devices != nil {
+		parts = append(parts, &o.Devices.Profiles)
+	}
+	for _, part := range parts {
 		n := overviewLines
 		if part == &o.Needs {
 			n = overviewNeeds
@@ -193,7 +211,9 @@ func (s *Service) alertSentence(ctx context.Context, a store.Alert) (string, err
 // addDigest takes what no other part of the mail has: approvals that end, and
 // the requests for certificates that the rule collects.
 func (o *Overview) addDigest(d Digest) {
-	o.Truncated, o.AuditHead = d.Truncated, d.AuditHead
+	// The other parts of the digest are not in the mail. A thousand devices that
+	// end would cut them every week.
+	o.Truncated, o.AuditHead = d.Truncated && max(len(d.UpcomingApprovals), len(d.CollectedEvents)) >= sectionLimit, d.AuditHead
 	for _, a := range d.UpcomingApprovals {
 		at, title, text := a.At, a.Object.Name, "has a "+strings.Replace(strings.ToLower(a.Detail), " ends", " that ends", 1)
 		if title == a.Object.ID {
@@ -342,12 +362,30 @@ func (s *Service) overviewPage(o *Overview) overviewPage {
 	section("Solved since "+day(o.From), "alerts?state=closed", o.Solved, true)
 	section("Done since "+day(o.From), "activity?show=jobs", o.Done, false)
 	section("Comes until "+day(o.Next), "certificates", o.Coming, true)
+	if d := o.Devices; d != nil {
+		const page = "certificates?list=devices"
+		lines := []overviewLine{{Title: plural(d.Total, "certificate:", "certificates:"), Text: d.Text + ".", URL: s.consoleLink(page)}}
+		if d.Issued > 0 {
+			text := "issued since " + day(o.From)
+			if d.Renewed > 0 {
+				text += fmt.Sprintf(", %d of them as a renewal", d.Renewed)
+			}
+			lines = append(lines, overviewLine{Title: plural(d.Issued, "certificate", "certificates"), Text: text + ". VERNIMP does not see whether a device installed it.", URL: s.consoleLink(page)})
+		}
+		if d.Profiles.Count > 1 && !(calm && d.InOrder == d.Total) {
+			for _, i := range d.Profiles.Items {
+				lines = append(lines, overviewLine{Title: i.Title, Text: i.Text + ".", URL: i.URL})
+			}
+			lines = append(lines, rest(d.Profiles, len(d.Profiles.Items), page)...)
+		}
+		p.Sections = append(p.Sections, overviewSection{"Clients and devices", lines})
+	}
 	section("Requests", "requests", o.Also, true)
 	var quiet []string
-	if !o.Done.Unread && o.Done.Count == 0 {
+	if !o.Done.Unread && o.Done.Count == 0 && (o.Devices == nil || o.Devices.Issued == 0) {
 		quiet = append(quiet, "nothing was renewed or delivered since "+day(o.From))
 	}
-	if !o.Coming.Unread && o.Coming.Count == 0 {
+	if !o.Coming.Unread && o.Coming.Count == 0 && (o.Devices == nil || o.Devices.Ending == 0) {
 		quiet = append(quiet, "nothing is due until "+day(o.Next))
 	}
 	if len(quiet) > 0 {

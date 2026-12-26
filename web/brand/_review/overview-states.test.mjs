@@ -43,8 +43,27 @@ const wrong = {
   summary: summary(4),
 };
 const crowd = Array.from({ length: 300 }, (_, i) => cert(`service-${String(i).padStart(3, '0')}.example.test`, 1 + i / 5, 31 + i / 5, ['WEB' + i]));
+// 3,000 devices of two profiles beside the servers. 40 of them end soon, 12 have ended, 7 wait for somebody and one is revoked.
+const PROFILES = [{ id: 'laptops', name: 'Laptops' }, { id: 'phones', name: 'Phones and tablets' }];
+const deviceList = (n) => Array.from({ length: n }, (_, i) => {
+  const [deviceState, deviceReason] = i < 40 ? ['ending', 'scep'] : i < 52 ? ['ended', 'intune'] : i < 59 ? ['waiting', 'scep_acme_withheld'] : i === 59 ? ['revoked'] : ['in_order'], phone = i < 40 ? 0 : i % 2;
+  return { id: 'device-' + i, name: `device-${String(i).padStart(4, '0')}.example.test`, names: [`device-${String(i).padStart(4, '0')}.example.test`], environment: 'production', caProfile: 'Example CA', serial: (0x5a0000 + i).toString(16), enrollmentProfile: PROFILES[phone], enrollmentProtocol: phone ? 'est' : 'scep',
+    issuedAt: at(i % 300 === 299 ? -2 : -40 - i % 300), notAfter: at(deviceState === 'ended' ? -3 : deviceState === 'ending' ? 5 : 60 + i % 300), deviceState, ...deviceReason && { deviceReason }, ...!phone && { intuneReport: 'sent' } };
+});
+const crowdOfDevices = deviceList(3000), healthy = deviceList(300).slice(60);
+const countsOf = (services, devices) => { const states = { in_order: 0, ending: 0, ended: 0, waiting: 0, revoked: 0 }; for (const d of devices) states[d.deviceState]++;
+  return { total: services.length + devices.length, services: services.length, devices: devices.length, devicesIssued: devices.filter((d) => Date.parse(d.issuedAt) >= NOW - 7 * DAY).length, deviceStates: states }; };
+const together = (state, reason, profile, title) => { const list = crowdOfDevices.filter((d) => d.deviceState === state && d.deviceReason === reason && d.enrollmentProfile.id === profile);
+  return incident('x', 'amber', `${list.length} device certificates of ${list[0].enrollmentProfile.name} ${title}`, 'The device did not renew it.', { id: `devices:${profile}:${state}:${reason}`, object: { type: 'scep_profile', id: profile, name: list[0].enrollmentProfile.name }, devices: list.length,
+    page: `certificates?list=devices&profile=${profile}&reason=${reason}&state=${state}`, pageName: 'certificates', certificates: list.map((d) => ({ id: d.id, name: d.name, endsAt: d.notAfter, failed: false })), firstEnd: list[0].notAfter }); };
+const needing = [together('ended', 'intune', 'phones', 'ended without a renewal'), together('ending', 'scep', 'laptops', 'end soon without a renewal'), together('waiting', 'scep_acme_withheld', 'phones', 'wait')];
 const STATES = {
   good: base,
+  devices: { ...base, devices: crowdOfDevices, incidents: needing },
+  calm: { ...base, devices: healthy },
+  // What a team member gets: the protocol, and no word about the profile.
+  teamdevices: { ...base, devices: crowdOfDevices.map(({ enrollmentProfile, ...d }) => d) },
+  onlydevices: { ...base, certificates: [], systems: [], jobs: [], devices: healthy },
   attention: { ...base, incidents: [takeOver] },
   first: { ...base, certificates: [], systems: [], jobs: [], backup: { lastBackup: null, ageSeconds: null }, channels: [], rules: [], summary: summary(0), guide: { finished: false, fresh: true } },
   found: { ...base, certificates: [], systems: [], jobs: [], summary: summary(2), guide: { finished: false, fresh: true } },
@@ -60,7 +79,7 @@ const STATES = {
 const answersOf = (s) => ({
   health: { status: 'ok', bootstrapRequired: false },
   session: { user: { id: 'usr', name: 'Example person', role: s.role || 'admin', source: 'local' }, version: 'test', serverTime: at(0), csrfToken: 'fixture', ...s.tenant ? { activeTenantId: 'north', tenants: [{ id: 'north', name: 'North' }], platformAdmin: false } : {} },
-  certificates: { certificates: s.certificates }, systems: { systems: s.systems }, incidents: { incidents: s.incidents, count: s.incidents.length }, 'jobs?finished': { jobs: s.jobs }, 'backup-status': s.backup, 'notification-channels': { channels: s.channels }, 'notification-rules': { rules: s.rules }, 'discovery/summary': s.summary, 'setup-guide': s.guide || { finished: true }, blackouts: { blackouts: [] },
+  certificates: { certificates: [...s.certificates.map((c) => ({ ...c, category: 'services' })), ...(s.devices || []).map((d) => ({ ...cert(d.name, 0, 60), ...d, source: d.enrollmentProtocol, category: 'devices', renewal: 'by_client', next: { kind: 'by_client', at: null } }))], counts: countsOf(s.certificates, s.devices || []) }, systems: { systems: s.systems }, incidents: { incidents: s.incidents, count: s.incidents.length }, 'jobs?finished': { jobs: s.jobs }, 'backup-status': s.backup, 'notification-channels': { channels: s.channels }, 'notification-rules': { rules: s.rules }, 'discovery/summary': s.summary, 'setup-guide': s.guide || { finished: true }, blackouts: { blackouts: [] },
   'console/names': { names: [] }, alerts: { alerts: [] }, jobs: { jobs: [] }, updates: { hold: { active: false }, installedVersion: 'test' }, approvals: { approvals: [] }, requests: { requests: [] }, 'device-requests': { items: [] }, teams: { teams: [] }, 'ca-profiles': { caProfiles: [] }, 'dns-profiles': { dnsProfiles: [] }, 'connection-profiles': { connectionProfiles: [] }, consumers: { consumers: [] }, hosts: { hosts: [] }, adapters: { adapters: [] },
   'discovery/sources': { items: [], scanAllowlist: [] }, 'discovery/sightings': { items: Array.from({ length: s.summary.total }, (_, i) => ({ id: 's' + i, sourceId: 'network_scan', names: [`found-${i}.example.test`], place: `found-${i}.example.test:443`, lastSeen: at(-1), notAfter: at(9), match: { status: 'unmanaged' }, findings: [] })), total: s.summary.total, all: s.summary.total, next: '' },
 });
@@ -75,6 +94,11 @@ const server = createServer((request, response) => {
   const send = (code, type, body) => response.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store', 'Content-Security-Policy': CSP }).end(body);
   if (path.startsWith('/api/v1/')) {
     if (path.endsWith('/sightings')) asked = new URL(request.url, 'http://x').searchParams;
+    const category = new URL(request.url, 'http://x').searchParams.get('category');
+    if (path.endsWith('/certificates') && category) {
+      const { certificates: all, counts } = answers.certificates;
+      return send(200, 'application/json', JSON.stringify({ certificates: category === 'devices' ? [] : all.filter((c) => c.category === category), counts, ...category === 'devices' && { devices: state.devices || [] } }));
+    }
     const name = path.slice(8) + (request.url.includes('finished=') ? '?finished' : ''), code = state.refused?.includes(name) ? 403 : state.broken?.includes(name) ? 503 : answers[name] ? 200 : 404;
     return send(code, 'application/json', JSON.stringify(code === 200 ? answers[name] : { error: 'Not in this example' }));
   }
@@ -133,6 +157,24 @@ test('the overview for each state of an installation', async () => {
       await page.eval(`location.hash = ${JSON.stringify(href)}`);
       await page.wait(`document.querySelectorAll('#main table tbody tr').length === ${rows}`, `${rows} rows behind ${name}, ${topic}, ${href}`, 5000);
     }
+    // Every number about devices leads to exactly that many rows, and the two parts add up to the total.
+    for (const name of ['devices', 'calm', 'onlydevices']) {
+      await show(name);
+      const links = await page.eval(`[...document.querySelectorAll('.page-title p a, .standing a, section[aria-labelledby="panel-done"] .feed-lead a, .work-rows a.button, .work-rows a.next')].filter((a) => /^#certificates(\\?|$)/.test(a.getAttribute('href')) && /\\d/.test(a.textContent)).map((a) => [a.getAttribute('href'), Number(a.textContent.match(/\\d+/)[0])])`);
+      const { counts } = answers.certificates;
+      assert.equal(counts.services + counts.devices, counts.total);
+      assert.deepEqual(links.filter(([href]) => href.endsWith('list=all')), [['#certificates?list=all', counts.total]], 'the total stands on the page once');
+      const wanted = { devices: 9, calm: 4, onlydevices: 3 }[name];
+      assert.ok(links.length >= wanted, `${name}: ${JSON.stringify(links)}`);
+      for (const [href, n] of links) {
+        await page.eval(`location.hash = ${JSON.stringify(href)}`);
+        await page.wait(`(document.querySelector('#main .inventory-controls [role=status]')?.textContent.match(/(\\d+) (matching|in total)|of (\\d+)$/) || []).some((x) => x === '${n}') && location.hash.startsWith(${JSON.stringify(href.split('&')[0])})`, `${n} rows behind ${name}, ${href}`, 8000);
+      }
+    }
+    assert.deepEqual(levels('devices'), { 'Servers and services': 'green', 'Clients and devices': 'amber', Systems: 'green', Computers: 'green', Safety: 'green' }, 'a phone never colours the servers');
+    assert.equal(seen.devices['Clients and devices'].claim, '2940 of 3000 are in order');
+    assert.deepEqual([seen.onlydevices['Clients and devices'].claim, seen.onlydevices['Servers and services']], ['All 240 are issued and valid', undefined]);
+
     // So is the number in the last line, on the first page too.
     for (const [name, rows] of [['good', 3], ['found', 2]]) {
       await show(name);
@@ -157,6 +199,60 @@ test('the overview for each state of an installation', async () => {
     await page.key('Enter', 13, '\r');
     await page.wait(`location.hash === '#settings/backup'`, 'the page behind the last cell', 5000);
   }
+});
+
+test('the lists of certificates with many, few and only devices', async () => {
+  const page = await browser.newPage({ width: 1280, height: 900, scheme: 'light' });
+  await page.cdp('Emulation.setTimezoneOverride', { timezoneId: 'Europe/Vienna' });
+  const open = async (name, hash) => {
+    state = STATES[name]; answers = answersOf(state);
+    page.clear();
+    await page.goto(`${origin}/?list=${name}${hash.length}${hash}`);
+    await page.wait(`document.querySelector('#main h1')?.textContent === 'Certificates' && document.querySelector('#main .certificate-list, #main .empty')`, name + hash, 15000);
+  };
+  const tabs = () => page.eval(`[...document.querySelectorAll('.section-tabs a')].map((a) => a.textContent.replace(/\\s+/g, ' ').trim() + (a.ariaCurrent === 'page' ? '*' : ''))`);
+  const shown = () => page.eval(`document.querySelector('#main .inventory-controls [role=status]')?.textContent`);
+  const heads = () => page.eval(`[...document.querySelectorAll('#main .certificate-list thead th')].map((h) => (h.querySelector('button')?.firstChild || h).textContent).filter(Boolean)`);
+  const views = [['devices', '#certificates'], ['devices', '#certificates?list=devices'], ['devices', '#certificates?list=all'], ['onlydevices', '#certificates'], ['good', '#certificates']];
+  for (const [name, hash] of views) {
+    await open(name, hash);
+    for (const [width, height] of [[390, 844], [1280, 900], [1920, 1080]]) {
+      await page.size(width, height);
+      await page.settle();
+      const over = await page.eval(OVERFLOW);
+      assert.ok(over.scroll <= 0, `${name} ${hash} ${width}: ${over.scroll} px wider than the window, ${over.over.join(', ')}`);
+      for (const scheme of shots || width === 1280 ? ['dark', 'light'] : ['light']) {
+        await page.scheme(scheme);
+        if (width === 1280) assert.deepEqual((await page.eval(CONTRAST)).bad, [], `${name} ${hash} ${scheme}`);
+        if (shots) await page.shot(`list-${name}-${hash.split('=')[1] || 'services'}-${width}-${scheme}`);
+      }
+    }
+    assert.deepEqual(page.problems.filter((p) => !/status of 40[34]|status of 503/.test(p)), [], name + hash);
+  }
+  await page.size(1280, 900);
+  await open('good', '#certificates');
+  assert.deepEqual([await tabs(), await shown()], [[], '6 in total'], 'without a device there are no tabs');
+  await open('devices', '#certificates');
+  assert.deepEqual([await tabs(), await shown()], [['Servers and services 6*', 'Clients and devices 3000'], '6 in total']);
+  // An old bookmark that searched for a device finds the way to it.
+  await open('devices', '#certificates?q=device-0007');
+  assert.match(await page.text('#certificate-rows'), /Nothing matches/);
+  await page.click('#certificate-elsewhere a');
+  await page.wait(`document.querySelectorAll('#every-certificate-rows tbody tr').length === 1`, 'the device in the complete inventory', 8000);
+  assert.match(await page.text('#every-certificate-rows'), /device-0007[^]*Clients and devices[^]*SCEP profile Laptops[^]*Ends soon/);
+  assert.deepEqual(await tabs(), ['Servers and services 6', 'Clients and devices 3000']);
+  await open('devices', '#certificates?list=devices');
+  assert.deepEqual([await tabs(), await shown()], [['Servers and services 6', 'Clients and devices 3000*'], '50 of 3000']);
+  assert.deepEqual(await heads(), ['Certificate', 'Profile', 'Protocol', 'Issued', 'Until', 'State', 'Intune'], 'no column for a system that no device has');
+  // What needs a person comes first, and the choices add up to all.
+  assert.match(await page.text('#device-certificate-rows tbody tr'), /Ended/);
+  const parts = await page.eval(`[...document.querySelectorAll('#device-certificate-scope button')].map((b) => Number(b.lastElementChild.textContent))`);
+  assert.equal(parts[0], parts.slice(1).reduce((a, b) => a + b, 0));
+  // The row about devices leads a team member to the protocol, because the list names no profile.
+  const wanted = STATES.teamdevices.devices.filter((d) => d.enrollmentProtocol === 'scep' && d.deviceState === 'ended' && d.deviceReason === 'intune').length;
+  assert.ok(wanted > 1);
+  await open('teamdevices', '#certificates?list=devices&protocol=scep&reason=intune&state=ended');
+  assert.equal(await shown(), `${wanted} matching, 3000 in total`);
 });
 
 after(async () => {

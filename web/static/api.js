@@ -119,6 +119,7 @@
     updateAdcsProfile: ['PUT', '/api/v1/ca-profiles/{id}/adcs'],
     adcsRevocationList: ['GET', '/api/v1/ca-profiles/{id}/adcs/revocation-list'],
     setAdcsRevocationList: ['PUT', '/api/v1/ca-profiles/{id}/adcs/revocation-list'],
+    uploadAdcsRevocationList: ['POST', '/api/v1/ca-profiles/{id}/adcs/revocation-list/file'],
     recoverAdcsRequest: ['POST', '/api/v1/jobs/{id}/adcs-recovery'],
     createCaProfile: ['POST', '/api/v1/ca-profiles'],
     caCatalogue: ['GET', '/api/v1/ca-catalogue'],
@@ -219,6 +220,8 @@
     search: ['GET', '/api/v1/search?q={q}'],
     searchMore: ['GET', '/api/v1/search?q={q}&kind={kind}&limit=50&offset={offset}'],
     certificateInventory: ['GET', '/api/v1/certificates?include=archived'],
+    certificatesOf: ['GET', '/api/v1/certificates?category={category}'],
+    certificateInventoryOf: ['GET', '/api/v1/certificates?include=archived&category={category}'],
     archiveCertificate: ['PUT', '/api/v1/certificates/{id}/archived'],
     certificateDeletion: ['GET', '/api/v1/certificates/{id}/deletion'],
     reauthCertificateDeletion: ['POST', '/api/v1/certificates/{id}/deletion/reauth'],
@@ -226,7 +229,7 @@
     reviewCertificateChange: ['POST', '/api/v1/certificates/{id}/change/review'],
     changeCertificate: ['POST', '/api/v1/certificates/{id}/change'],
     reauthCertificateChange: ['POST', '/api/v1/certificates/{id}/change/reauth'],
-    reportCertificates: ['GET', '/api/v1/certificates?include=binding_ids'],
+    reportCertificates: ['GET', '/api/v1/certificates?include=binding_ids&category=services'],
     createCertificate: ['POST', '/api/v1/certificates'],
     certificate: ['GET', '/api/v1/certificates/{id}'],
     certificateWithDestinations: ['GET', '/api/v1/certificates/{id}?include=destinations'],
@@ -654,7 +657,7 @@ ${JSON.stringify(body)}`);
       throw new ApiError('This download is not available.', { status: 400 });
     const [method, template] = file ? ['GET', file[0]] : ENDPOINTS[name];
     if (V.app?.session?.tenantDirectoryReadOnly === true && !V.app.expired) {
-      if (!['session', 'signOut', 'switchTenant', 'certificates'].includes(name) &&
+      if (!['session', 'signOut', 'switchTenant', 'certificates', 'certificatesOf'].includes(name) &&
           !(name === 'certificate' && /^[a-z0-9_-]+$/i.test(params.id || '')) &&
           !(name === 'tenants' && V.app.session.platformAdmin === true))
         throw new ApiError('This page is not available.', { status: 403 });
@@ -713,7 +716,7 @@ ${JSON.stringify(body)}`);
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
 
-    const timeout = AbortSignal.timeout(file && params.platform ? 300000 : ['createBackup', 'createInstallationBackup', 'startTenantConversion', 'sendCustomerReport'].includes(name) ? 60000 : TIMEOUT_MS);
+    const timeout = AbortSignal.timeout((file && params.platform) || name === 'uploadAdcsRevocationList' ? 300000 : ['createBackup', 'createInstallationBackup', 'startTenantConversion', 'sendCustomerReport'].includes(name) ? 60000 : TIMEOUT_MS);
     let response;
     let text = '';
     try {
@@ -786,6 +789,13 @@ ${JSON.stringify(body)}`);
       if (response.status === 409 && data?.code === 'networks_changed') error.code = data.code;
       if (response.status === 400 && data?.code === 'confirmation_needed') error.code = data.code;
       if (response.status === 400 && (SERVER_CALLS.has(name) || ['reviewCAPolicy', 'changeCAPolicy'].includes(name)) && typeof data?.field === 'string') error.field = data.field;
+      if (name === 'uploadAdcsRevocationList') {
+        if (response.status === 400 && ['full', 'delta'].includes(data?.file)) error.field = data.file;
+        if (response.status === 409 && Array.isArray(data?.lower)) {
+          error.lowerLists = data.lower;
+          error.review = data.review;
+        }
+      }
       if (response.status === 409 && name === 'startTenantConversion' && Array.isArray(data?.blockers))
         error.conversionBlockers = data.blockers;
       if (response.status === 409 && (name === 'saveSetupGuide' || name === 'finishSetupGuide'))

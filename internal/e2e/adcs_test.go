@@ -2,6 +2,7 @@ package e2e_test
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -129,24 +130,81 @@ func adcsReport(w *world, peer workerchan.Peer, l workerchan.Lease, report worke
 	}
 }
 
-func TestADCSListReviewRequiresAnIssuedCertificate(t *testing.T) {
+func TestADCSListOverTheAPI(t *testing.T) {
 	exerciseADCSList(t)
 }
 
 func exerciseADCSList(t *testing.T) *world {
-	w, _, _, _, settings, _ := newADCSWorld(t)
+	w, _, intermediate, peer, settings, _ := newADCSWorld(t)
 	c := w.admin()
 	profile := id(w, c.must(201, "POST", adcsPath, settings))
 	path := "/api/v1/ca-profiles/" + profile + "/adcs/revocation-list"
 	v := c.must(200, "GET", path, nil)
-	if v["enabled"] != false || v["review"] != nil || v["problem"] == nil {
+	if v["automatic"] != true || v["state"] != "no_certificate" || v["review"] != nil || v["problem"] == nil {
 		t.Fatalf("unexpected source before issuance: %+v", v)
 	}
 	c.must(400, "GET", path+"?offset=-1", nil)
 	c.must(400, "PUT", path, map[string]any{})
 	c.must(400, "PUT", path, map[string]any{"enabled": true, "base": "http://other.example.test/list.crl"})
-	c.must(409, "PUT", path, map[string]any{"enabled": true, "review": "stale"})
+	c.must(400, "PUT", path, map[string]any{"enabled": true, "address": "http://pki.example.test/list.crl"})
+	c.must(409, "PUT", path, map[string]any{"key": "gone", "review": "stale"})
 	c.must(204, "PUT", path, map[string]any{"enabled": false})
+	if v = c.must(200, "GET", path, nil); v["automatic"] != false {
+		t.Fatalf("the checks are still on: %+v", v)
+	}
+	// Both largest files fit in one request, and then need a certificate.
+	largest := make([]byte, 16<<20)
+	c.must(409, "POST", path+"/file", map[string]any{"full": largest, "delta": largest})
+	c.must(413, "POST", path+"/file", map[string]any{"full": largest, "delta": make([]byte, 17<<20)})
+	c.must(400, "POST", path+"/file", map[string]any{"file": "other"})
+
+	// The certificate names no address at all. An upload still works, and
+	// needs no automatic checks.
+	certificate := createADCSCertificate(w, profile, "listed.svc.lab.test")
+	c.must(202, "POST", certificate+"/issue", nil)
+	submit := adcsLease(w, peer, workerchan.SubmitCSR)
+	csr, err := x509.ParseCertificateRequest(submit.Operation.Enrollment.CSR)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := w.clk.Now()
+	leaf := signTestCertificate(t, &x509.Certificate{SerialNumber: big.NewInt(73), Subject: csr.Subject, DNSNames: csr.DNSNames, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		KeyUsage: x509.KeyUsageDigitalSignature, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(20 * 24 * time.Hour)}, intermediate.cert, intermediate.key, csr.PublicKey)
+	adcsReport(w, peer, submit, workerchan.EnrollmentResult{State: "issued", RequestID: 73, Leaf: leaf.Raw, Chain: [][]byte{intermediate.cert.Raw}})
+	w.clk.Advance(5 * time.Second)
+	w.drive()
+	if v = c.must(200, "GET", path, nil); v["state"] != "off" || v["key"] == nil || v["base"] != nil {
+		t.Fatalf("unexpected source after issuance: %+v", v)
+	}
+	publish := func(number int64) []byte {
+		der, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{Number: big.NewInt(number), ThisUpdate: now.Add(-time.Minute), NextUpdate: now.Add(24 * time.Hour),
+			RevokedCertificateEntries: []x509.RevocationListEntry{{SerialNumber: big.NewInt(73), RevocationTime: now.Add(-time.Minute), ReasonCode: 1}}}, intermediate.cert, intermediate.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return der
+	}
+	if v = c.must(400, "POST", path+"/file", map[string]any{"full": publish(5), "delta": []byte("text")}); v["file"] != "delta" {
+		t.Fatalf("the answer does not name the file: %+v", v)
+	}
+	if v = c.must(200, "POST", path+"/file", map[string]any{"full": publish(5)}); v["number"] != "5" {
+		t.Fatalf("unexpected answer: %+v", v)
+	}
+	older := map[string]any{"full": publish(4)}
+	v = c.must(409, "POST", path+"/file", older)
+	older["acceptLower"] = v["review"]
+	c.must(200, "POST", path+"/file", older)
+	v = c.must(200, "GET", path, nil)
+	if v["state"] != "current" || v["uploaded"] != true || v["automatic"] != false || v["listed"] != float64(1) || v["number"] != "4" {
+		t.Fatalf("unexpected state after the upload: %+v", v)
+	}
+	for _, p := range c.must(200, "GET", "/api/v1/ca-profiles", nil)["caProfiles"].([]any) {
+		if m := p.(map[string]any); m["id"] == profile && m["adcs"].(map[string]any)["revocationList"].(map[string]any)["state"] != "current" {
+			t.Fatalf("the list of CAs says something else: %+v", m)
+		}
+	}
+	c.must(204, "PUT", path, map[string]any{"enabled": true})
+	c.must(400, "PUT", path, map[string]any{"key": v["key"], "address": "https://pki.example.test/list.crl"})
 	return w
 }
 

@@ -240,6 +240,8 @@
     ];
     // The lists also carry the serial number of the current version.
     const certificateRows = certificates.map((c) => ({ ...c, ...(versions[c.id].length && { serial: versions[c.id][0].serial }) }));
+    // No device asked for one of these, so there is one list and no tabs.
+    const certificateAnswer = { certificates: certificateRows.map((c) => ({ ...c, category: 'services' })), counts: { total: certificateRows.length, services: certificateRows.length, devices: 0, devicesIssued: 0, deviceStates: { in_order: 0, ending: 0, ended: 0, waiting: 0, revoked: 0 } } };
     const certificateDetail = (id) => {
       const c = item(certificates, id);
       return {
@@ -325,7 +327,7 @@
       dnsProviders: { providers: [{ id: 'example-dns', common: true, displayName: 'Example DNS (sample)', tested: 'Sample provider. Nothing is contacted.', labOnly: false, fields: [{ name: 'api_token', description: 'API token', hint: 'The token needs permission to add and remove TXT records.', secret: true, required: true }] }, { id: 'sample-dns', displayName: 'Sample DNS (sample)', labOnly: false, fields: [{ name: 'api_token', description: 'API token', hint: 'The token needs permission to edit the zone.', secret: true, required: true }] }] },
       caCatalogue: { publicationOrigin: 'http://vernimp.example.test', entries: [{ id: 'example-ca', name: 'Example CA (sample)', directoryUrl: 'https://acme.staging.example.test/directory', eab: 'optional', environment: 'staging', docsUrl: 'https://example.test/acme', eabHelp: 'Your account at the CA shows both.', notes: '' }] },
       caProfiles: { caProfiles, retired: [] }, dnsProfiles: { dnsProfiles, retired: [] }, connectionProfiles: { connectionProfiles }, adapters: { adapters },
-      certificates: { certificates: certificateRows }, consumers: { consumers: consumers.map((c) => ({ ...c, lastDeliveryAt: deployments.find((d) => d.consumerId === c.id).updatedAt })) }, deployments: { deployments }, jobs: { jobs }, finishedJobs: { jobs: finishedJobs, total: finishedJobs.length, all: finishedJobs.length, next: '' }, alerts: { alerts }, incidents: { incidents, count: incidents.length },
+      certificates: certificateAnswer, certificatesOf: certificateAnswer, consumers: { consumers: consumers.map((c) => ({ ...c, lastDeliveryAt: deployments.find((d) => d.consumerId === c.id).updatedAt })) }, deployments: { deployments }, jobs: { jobs }, finishedJobs: { jobs: finishedJobs, total: finishedJobs.length, all: finishedJobs.length, next: '' }, alerts: { alerts }, incidents: { incidents, count: incidents.length },
       users: { users: [admin, { id: 'usr_op', name: 'sample-operator', role: 'operator', disabled: false, source: 'local' }] },
       ldapConfig: { directory: { mode: 'ad_upn', transport: 'ldaps', servers: [], groups: [] }, version: 0, active: false, directorySessionMinutes: 60, bindCredentialSet: false, testedAt: null, canActivate: false },
       signInConfig: { protocol: 'oidc', loginLabel: '', roleSources: { appRoles: true, groupMapping: false, groups: [] }, tenantId: '', clientId: '', localSignIn: 'break_glass_only', directorySessionMinutes: 60, active: false, redirectUri: 'https://console.example.test/api/v1/auth/entra/callback', redirectUriIsIpAddress: false, redirectUriHostAllowed: true, certificate: null, prepared: null, testedAt: null, canActivate: false },

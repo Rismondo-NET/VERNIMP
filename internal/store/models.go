@@ -877,11 +877,11 @@ func CreateVersion(ctx context.Context, q Querier, v Version) error {
 	if err := takeChange(ctx, q, v.CertificateID, v.OrderID); err != nil {
 		return err
 	}
-	_, err := q.ExecContext(ctx, `INSERT INTO versions(`+newVerCols+`,deleted_before) VALUES(?,?,?,?,?,?,?,?,?,?,
+	_, err := q.ExecContext(ctx, `INSERT INTO versions(`+newVerCols+`,deleted_before,purpose) VALUES(?,?,?,?,?,?,?,?,?,?,
 		MAX(?, COALESCE((SELECT MAX(created_ms)+1 FROM versions WHERE certificate_id=?), 0)),?,?,?,?,?,
-		COALESCE((SELECT MAX(deleted_before) FROM versions WHERE certificate_id=?), 0))`,
+		COALESCE((SELECT MAX(deleted_before) FROM versions WHERE certificate_id=?), 0),?)`,
 		v.ID, v.CertificateID, v.OrderID, v.LeafPEM, v.ChainPEM, v.KeySecretID, v.Fingerprint, Ms(v.NotBefore), Ms(v.NotAfter), v.Serial, Ms(v.Created), v.CertificateID,
-		NullMs(v.Created), NullMs(v.ClockDisagreement), NullMs(v.ClockSetback), v.ImportRestriction, v.ImportBindingID, v.CertificateID)
+		NullMs(v.Created), NullMs(v.ClockDisagreement), NullMs(v.ClockSetback), v.ImportRestriction, v.ImportBindingID, v.CertificateID, string(pki.PurposeOfPEM(v.LeafPEM)))
 	return mapUnique(err)
 }
 

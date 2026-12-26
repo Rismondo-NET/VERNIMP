@@ -422,6 +422,18 @@ test('the console with read-only fixtures in a browser', async () => {
       assert.equal(page.requests.some((r) => /\/(certificates|deployments|discovery\/monitored-endpoints)$/.test(r.url)), false);
       console.log('ok viewer and restricted team reports');
 
+      // Thousands of devices are one table by profile. Every number leads to its rows, and nothing else counts them.
+      const states = { in_order: 2550, ending: 180, ended: 180, waiting: 90, revoked: 0 };
+      answers.certificates = { certificates: [production], counts: { total: 3001, services: 1, devices: 3000, deviceStates: states, devicesIssued: 60, deviceProfiles: [
+        { profile: { id: 'phones', name: 'Phones' }, protocol: 'scep', devices: 2000, states: { in_order: 1700, ending: 120, ended: 120, waiting: 60, revoked: 0 }, issued: 40, renewed: 30 },
+        { profile: { id: 'switches', name: 'Switches' }, protocol: 'est', devices: 1000, states: { in_order: 850, ending: 60, ended: 60, waiting: 30, revoked: 0 }, issued: 20, renewed: 20 }] } };
+      answers.deployments = { deployments: [succeeded] };
+      await reportsAs('operator', 'devices');
+      assert.match(await page.text('.reports-page'), /3,001 certificates, 3,000 of them of clients and devices/);
+      assert.match(await page.text('#report-inventory'), /Certificates 1/);
+      assert.match(await page.text('.panel:has(#report-devices)'), /Clients and devices.*3,000.*Phones.*SCEP.*2,000.*1,700.*120.*120.*60.*0.*30.*Switches.*EST.*1,000/);
+      assert.deepEqual(await page.eval("[...document.querySelectorAll('.panel:has(#report-devices) tbody tr:first-child a')].map((a) => a.getAttribute('href'))"),
+        ['', '&state=in_order', '&state=ending', '&state=ended', '&state=waiting'].map((x) => '#certificates?list=devices&profile=phones' + x));
       const withProbe = (id, fields) => ({
         ...succeeded, id, bindings: [{ bindingId: id, state: 'verified', verifiable: true }],
         endpoints: [probe(id, { servedNotAfter: at(-3), ...fields })],
@@ -439,7 +451,7 @@ test('the console with read-only fixtures in a browser', async () => {
         { ...withProbe('old'), supersededBy: 'stale' }, { ...withProbe('ignored'), mode: 'import' },
       ] };
       await reportsAs('operator', 'probe-evidence');
-      assert.ok(page.requests.some((r) => r.url.endsWith('/certificates?include=binding_ids')));
+      assert.ok(page.requests.some((r) => r.url.endsWith('/certificates?include=binding_ids&category=services')));
       assert.match(await page.text('#report-renewals'), /Renewal work 1 .*1 due.*1 needs approval/);
       await page.click('#report-renewals');
       assert.match(await page.text('#report-detail tbody'), /Approval overdue.*7 Dec 2026.*8 Dec 2026/);

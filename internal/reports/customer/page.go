@@ -98,6 +98,7 @@ type view struct {
 	AsksTitle, OpenTitle, OpenMore                    string
 	Open                                              []Point
 	Graph                                             *graph
+	Devices                                           *devicesView
 	NextTitle, Next                                   string
 	Annex                                             *annex
 	Cutoff, Contact                                   string
@@ -207,6 +208,12 @@ func (r *Report) head() (state []string, asked string) {
 		asked = say.asked(len(r.Asks))
 	}
 	switch {
+	case r.onlyDevices():
+		state = []string{say.onlyDevices()}
+		if n := len(r.Open); n > 0 {
+			state = append(state, say.stillOpen(n))
+		}
+		return state, asked
 	case r.limited && r.noOthers():
 		if n := len(r.Open); n > 0 {
 			state = append(state, say.stillOpen(n))
@@ -214,7 +221,7 @@ func (r *Report) head() (state []string, asked string) {
 		return append(state, r.T("domains.history")), asked
 	case r.limited || !r.nothing():
 		state = say.headline(headline{period: r.Period, own: r.Own, partial: r.Partial(), down: r.Down, lapsed: r.Lapsed, unknown: len(r.Unknown), from: r.recordsStart(),
-			gaps: r.Incomplete || r.Unproven > 0, marks: len(r.Marks), others: r.limited,
+			gaps: r.Incomplete || r.Unproven > 0, marks: len(r.Marks), others: r.limited, servers: r.Devices.Total > 0,
 			seen: r.Seen, checkable: r.Checkable, open: len(r.Open), due: r.due()})
 		if r.limited {
 			state = append(state, r.T("domains.history"))
@@ -237,7 +244,7 @@ func (r *Report) due() int {
 		}
 	}
 	for _, i := range r.Issues {
-		if i.Kind == "renewed" {
+		if i.Kind == "renewed" && !i.Certificate.device {
 			n++
 		}
 	}
@@ -247,7 +254,7 @@ func (r *Report) due() int {
 // lead are the paragraphs under the headline.
 func (r *Report) lead() [][]words {
 	say := r.say()
-	if r.nothing() {
+	if r.nothing() || r.onlyDevices() {
 		return nil
 	}
 	var first, second []string
@@ -268,7 +275,7 @@ func (r *Report) lead() [][]words {
 			first = append(first, strings.Join(strings.Fields(r.Note.Cause), " "))
 		}
 	} else if r.Total > 0 {
-		second = append(second, say.care(r.Total+len(r.current), r.Customer, r.Own))
+		second = append(second, say.care(r.services(), r.Customer, r.Own, r.Devices.Total > 0))
 	}
 	if r.Seen < r.Checkable && len(r.Down) == 0 && (len(r.Lapsed) > 0 || len(r.Open) > 0 || r.Incomplete || r.Unproven > 0 || !r.recordsStart().IsZero()) {
 		second = append(second, say.checked(r.Seen, r.Checkable)) // Otherwise the headline says it.
@@ -473,16 +480,20 @@ func (r *Report) view(l Layout) (*view, error) {
 	if len(r.Rows) > 0 {
 		v.Graph = r.graph(l.Tight)
 	}
+	v.Devices = r.deviceView()
+	// The request about the devices names none and has said it.
+	asks := slices.DeleteFunc(slices.Clone(r.Asks), func(a Ask) bool { return a.Name == "" })
+	said := len(asks) < len(r.Asks) && r.Due+r.Theirs+len(asks) == 0
 	// Written after the next period, there is nothing to announce.
-	if next := r.Period.next(); r.Total+r.Later > 0 && next.To.After(r.At) && (!r.limited || r.Due+r.Theirs+len(r.Asks) > 0) {
-		v.NextTitle, v.Next = say.nextTitle(next), say.due(r.Due, r.Theirs, r.Asks)
+	if next := r.Period.next(); !said && r.Total+r.Devices.Total+r.Later > 0 && next.To.After(r.At) && (!r.limited || r.Due+r.Theirs+len(r.Asks) > 0) {
+		v.NextTitle, v.Next = say.nextTitle(next), say.due(r.Due, r.Theirs, asks)
 		if len(r.current) > 0 {
 			v.Next += " " + r.T("domains.due")
 		}
 	}
 	if r.Annex && !l.WithoutAnnex && len(r.Certificates)+len(r.current) > 0 {
 		all := r.inventory()
-		v.Annex = &annex{Title: say.annexTitle(len(all)), Columns: say.annexColumns()}
+		v.Annex = &annex{Title: say.annexTitle(len(all), r.Devices.Total > 0), Columns: say.annexColumns()}
 		for _, c := range all {
 			row := annexRow{lines(r.Title(c), nameShown+6), c.Issuer, r.T("unknown"), say.notSeen()}
 			if at := cmp.Or(c.Served, c.NotAfter); at != nil {

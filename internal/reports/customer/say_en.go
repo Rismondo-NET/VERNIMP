@@ -243,23 +243,24 @@ func (english) gone() string            { return "This report has no certificate
 func (e english) early(p Period) string { return "This report had no certificates " + e.in(p) + "." }
 
 func (e english) calm(x headline, in, own string) []string {
+	noun := pick(x.servers, "server certificate", "certificate")
 	if n := certificates(x.lapsed); len(x.lapsed) == 1 {
 		return []string{e.lapse(x.lapsed[0]), e.unseen(1)}
 	} else if n == 1 {
 		times := pick(len(x.lapsed) == 2, "twice", e.num(len(x.lapsed))+" times")
 		return []string{fmt.Sprintf("%s expired %s, most recently on %s.", e.expiredCertificate(x.lapsed[0]), times, e.day(x.lapsed[len(x.lapsed)-1].At)), e.unseen(1)}
 	} else if n > 1 {
-		return []string{up(e.num(n)) + " certificates expired" + e.late(x.lapsed), e.unseen(n)}
+		return []string{up(e.num(n)) + " " + noun + "s expired" + e.late(x.lapsed), e.unseen(n)}
 	}
 	clean := x.open == 0 && x.marks == 0 && x.unknown == 0 && x.checkable > 0 && x.seen == x.checkable
-	none := fmt.Sprintf(pick(x.unknown == 0 && x.seen == x.checkable, "No certificate in use expired %s.", "We know of no certificate in use that expired %s."), in)
+	none := fmt.Sprintf(pick(x.unknown == 0 && x.seen == x.checkable, "No "+noun+" in use expired %s.", "We know of no "+noun+" in use that expired %s."), in)
 	if x.others {
-		none = fmt.Sprintf(pick(x.unknown == 0 && x.seen == x.checkable, "No other certificate in use expired %s.", "We know of no other certificate in use that expired %s."), in)
+		none = fmt.Sprintf(pick(x.unknown == 0 && x.seen == x.checkable, "No other "+noun+" in use expired %s.", "We know of no other "+noun+" in use that expired %s."), in)
 	}
 	if x.gaps || !x.from.IsZero() {
-		known := fmt.Sprintf("As far as we recorded, %s certificates were in order %s.", strings.ToLower(own), in)
+		known := fmt.Sprintf("As far as we recorded, %s %ss were in order %s.", strings.ToLower(own), noun, in)
 		if !clean {
-			known = fmt.Sprintf("As far as we recorded, no "+pick(x.others, "other ", "")+"certificate in use expired %s.", in)
+			known = fmt.Sprintf("As far as we recorded, no "+pick(x.others, "other ", "")+noun+" in use expired %s.", in)
 		}
 		if !x.from.IsZero() {
 			return []string{known, fmt.Sprintf("Our records begin on %s.", e.day(x.from))}
@@ -276,9 +277,9 @@ func (e english) calm(x headline, in, own string) []string {
 		return []string{none}
 	}
 	if x.partial {
-		return []string{fmt.Sprintf("%s certificates have been in order %s so far.", own, in)}
+		return []string{fmt.Sprintf("%s %ss have been in order %s so far.", own, noun, in)}
 	}
-	out := []string{fmt.Sprintf("%s certificates were in order %s.", own, in)}
+	out := []string{fmt.Sprintf("%s %ss were in order %s.", own, noun, in)}
 	if x.due == 0 {
 		out = append(out, "None was due for replacement.")
 	}
@@ -299,8 +300,9 @@ func (e english) asked(n int) string {
 	return "We need " + e.num(n) + " things from you."
 }
 
-func (e english) care(n int, customer string, own bool) string {
-	what := pick(n == 1, "one certificate", grouping(n, ",")+" certificates")
+func (e english) care(n int, customer string, own, servers bool) string {
+	noun := pick(servers, "server certificate", "certificate")
+	what := pick(n == 1, "one "+noun, grouping(n, ",")+" "+noun+"s")
 	if own {
 		return "We run " + what + "."
 	}
@@ -516,8 +518,9 @@ func (e english) due(ours, theirs int, asks []Ask) string {
 
 func (e english) cutoff(t time.Time) string { return "Data as of " + e.year(t) + ", " + e.clock(t) }
 func (english) pages() (string, string)     { return "Page ", " of " }
-func (english) annexTitle(n int) string {
-	return pick(n == 1, "The certificate", "All "+grouping(n, ",")+" certificates")
+func (english) annexTitle(n int, servers bool) string {
+	noun := pick(servers, "server certificate", "certificate")
+	return pick(n == 1, "The "+noun, "All "+grouping(n, ",")+" "+noun+"s")
 }
 func (english) annexColumns() [4]string {
 	return [4]string{"Certificate", "Issued by", "Expires", "Last seen live"}

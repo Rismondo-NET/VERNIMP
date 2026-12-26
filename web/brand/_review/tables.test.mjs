@@ -128,7 +128,7 @@ test('headings, columns, address and keyboard in the browser', async (t) => {
     const day = (n) => new Date(Date.UTC(2026, 5, n)).toISOString();
     window.rows = [['web10', 3, 'Beta CA', '0a01'], ['web2', 1, 'Alpha CA', '0a02'], ['web1', 2, 'Beta CA', '0a03']].map(([name, n, ca, serial]) =>
       ({ ...base, id: name, name, names: [name + '.example.test'], notAfter: day(n), servedNotAfter: day(n), caProfile: ca, serial, ownerTeamName: 'Team ' + n, totalBindings: n }));
-    V.api.call = async (method, options) => method === 'certificates' ? { certificates: window.rows } : demo(method, options);
+    V.api.call = async (method, options) => /^certificates/.test(method) ? { certificates: window.rows } : demo(method, options);
     await V.app.redraw();
   })()`);
   const order = () => page.eval("[...document.querySelectorAll('#certificate-rows tbody tr td:first-child strong')].map(e => e.textContent).join()");

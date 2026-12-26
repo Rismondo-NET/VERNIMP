@@ -213,6 +213,24 @@ func withoutChannel(items []DigestItem, channel string) []DigestItem {
 	return slices.DeleteFunc(slices.Clone(items), func(i DigestItem) bool { return i.Object.Type == "notification_channel" && i.Object.ID == channel })
 }
 
+// servicesFirst puts the certificates of clients and devices behind the others.
+// A section ends after some entries, and a thousand phones must not push a
+// server out of it.
+func servicesFirst(ctx context.Context, q store.Querier, items []DigestItem) error {
+	if len(items) <= sectionLimit {
+		return nil
+	}
+	categories, err := store.Categories(ctx, q, nil)
+	device := func(i DigestItem) int {
+		if store.CategoryOf(categories, i.Object.ID) == store.Devices {
+			return 1
+		}
+		return 0
+	}
+	slices.SortStableFunc(items, func(a, b DigestItem) int { return device(a) - device(b) })
+	return err
+}
+
 func (s *Service) digest(ctx context.Context, q store.Querier, r Rule, from, due, next time.Time) (Digest, error) {
 	d := Digest{From: from, Through: due, Next: next, AuditHead: AuditHead{Hash: audit.GenesisHash}}
 	fromMS, dueMS, nextMS := store.Ms(from), store.Ms(due), store.Ms(next)
@@ -222,7 +240,11 @@ func (s *Service) digest(ctx context.Context, q store.Querier, r Rule, from, due
 	}
 	allow := ` AND (?='[]' OR c.id IN (SELECT value FROM json_each(?))) `
 	section := func(kind, query string, args ...any) ([]DigestItem, error) {
-		rows, err := q.QueryContext(ctx, query+` LIMIT 101`, args...)
+		limit := sectionLimit + 1
+		if kind == "certificate" {
+			limit = -1 // see servicesFirst
+		}
+		rows, err := q.QueryContext(ctx, query+` LIMIT ?`, append(args, limit)...)
 		if err != nil {
 			return nil, err
 		}
@@ -235,6 +257,9 @@ func (s *Service) digest(ctx context.Context, q store.Querier, r Rule, from, due
 			i.At, i.URL = store.T(ms), s.link(i.Object)
 			return i, err
 		})
+		if err == nil && kind == "certificate" {
+			err = servicesFirst(ctx, q, items)
+		}
 		if len(items) > sectionLimit {
 			d.Truncated = true
 			items = items[:sectionLimit]

@@ -271,24 +271,25 @@ func (g german) dative(n int) string {
 }
 
 func (g german) calm(x headline, in string) []string {
+	noun := pick(x.servers, "Serverzertifikat", "Zertifikat")
 	if n := certificates(x.lapsed); len(x.lapsed) == 1 {
 		return []string{g.lapse(x.lapsed[0]), g.unseen(1)}
 	} else if n == 1 {
 		times := pick(len(x.lapsed) == 2, "zweimal", fmt.Sprintf("%d-mal", len(x.lapsed)))
 		return []string{fmt.Sprintf("%s ist %s abgelaufen, zuletzt am %s.", g.expiredCertificate(x.lapsed[0]), times, g.day(x.lapsed[len(x.lapsed)-1].At)), g.unseen(1)}
 	} else if n > 1 {
-		return []string{up(g.num(n)) + " Zertifikate sind abgelaufen" + g.late(x.lapsed), g.unseen(n)}
+		return []string{up(g.num(n)) + " " + noun + "e sind abgelaufen" + g.late(x.lapsed), g.unseen(n)}
 	}
 	clean := x.open == 0 && x.marks == 0 && x.unknown == 0 && x.checkable > 0 && x.seen == x.checkable
 	other := pick(x.others, "anderes ", "")
-	none := fmt.Sprintf("%s ist kein %sverwendetes Zertifikat abgelaufen.", up(in), other)
+	none := fmt.Sprintf("%s ist kein %sverwendetes %s abgelaufen.", up(in), other, noun)
 	if x.unknown > 0 || x.seen < x.checkable {
-		none = fmt.Sprintf("Uns ist kein %sverwendetes Zertifikat bekannt, das %s abgelaufen ist.", other, in)
+		none = fmt.Sprintf("Uns ist kein %sverwendetes %s bekannt, das %s abgelaufen ist.", other, noun, in)
 	}
 	if x.gaps || !x.from.IsZero() {
-		known := fmt.Sprintf("Soweit aufgezeichnet, waren %s Zertifikate %s in Ordnung.", pick(x.others, "die übrigen", pick(x.own, "unsere", "Ihre")), in)
+		known := fmt.Sprintf("Soweit aufgezeichnet, waren %s %se %s in Ordnung.", pick(x.others, "die übrigen", pick(x.own, "unsere", "Ihre")), noun, in)
 		if !clean {
-			known = fmt.Sprintf("Soweit aufgezeichnet, ist %s kein %sverwendetes Zertifikat abgelaufen.", in, other)
+			known = fmt.Sprintf("Soweit aufgezeichnet, ist %s kein %sverwendetes %s abgelaufen.", in, other, noun)
 		}
 		if !x.from.IsZero() {
 			return []string{known, fmt.Sprintf("Unsere Aufzeichnungen beginnen am %s.", g.day(x.from))}
@@ -306,9 +307,9 @@ func (g german) calm(x headline, in string) []string {
 	}
 	own := pick(x.others, "Die übrigen", pick(x.own, "Unsere", "Ihre"))
 	if x.partial {
-		return []string{fmt.Sprintf("%s Zertifikate waren %s bisher in Ordnung.", own, in)}
+		return []string{fmt.Sprintf("%s %se waren %s bisher in Ordnung.", own, noun, in)}
 	}
-	out := []string{fmt.Sprintf("%s Zertifikate waren %s in Ordnung.", own, in)}
+	out := []string{fmt.Sprintf("%s %se waren %s in Ordnung.", own, noun, in)}
 	if x.due == 0 {
 		out = append(out, "Keines musste ersetzt werden.")
 	}
@@ -329,8 +330,9 @@ func (g german) asked(n int) string {
 	return "Wir brauchen " + g.num(n) + " Dinge von Ihnen."
 }
 
-func (g german) care(n int, customer string, own bool) string {
-	what := pick(n == 1, "ein Zertifikat", grouping(n, ".")+" Zertifikate")
+func (g german) care(n int, customer string, own, servers bool) string {
+	noun := pick(servers, "Serverzertifikat", "Zertifikat")
+	what := pick(n == 1, "ein "+noun, grouping(n, ".")+" "+noun+"e")
 	if own {
 		return "Wir betreiben " + what + "."
 	}
@@ -557,8 +559,9 @@ func (g german) cutoff(t time.Time) string {
 	return "Datenstand " + g.year(t) + ", " + g.clock(t) + " Uhr"
 }
 func (german) pages() (string, string) { return "Seite ", " von " }
-func (german) annexTitle(n int) string {
-	return pick(n == 1, "Das Zertifikat", "Alle "+grouping(n, ".")+" Zertifikate")
+func (german) annexTitle(n int, servers bool) string {
+	noun := pick(servers, "Serverzertifikat", "Zertifikat")
+	return pick(n == 1, "Das "+noun, "Alle "+grouping(n, ".")+" "+noun+"e")
 }
 func (german) annexColumns() [4]string {
 	return [4]string{"Zertifikat", "Ausgestellt von", "Läuft ab", "Zuletzt live gesehen"}

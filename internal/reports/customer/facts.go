@@ -32,8 +32,9 @@ type Facts struct {
 	Marks   []Mark
 	Asks    []Ask
 	Open    []Point // What the provider still has to finish.
-	Total   int     // Certificates in this report.
-	New     int     // Issued for the first time in the period.
+	Total   int     // Certificates of servers and services in this report.
+	Devices DeviceCounts
+	New     int // Issued for the first time in the period.
 	// Seen of Checkable were seen live at all their places in the period.
 	Seen, Checkable int
 	// Due is what the provider replaces in the next period, and Theirs what the
@@ -133,7 +134,7 @@ type Mark struct {
 type Ask struct {
 	By        *time.Time // Nil: now.
 	What, Why string
-	Name      string
+	Name      string // Empty for the one about all devices that did not renew.
 	// Approve: the provider replaces it after the reader agreed. Otherwise the
 	// reader renews it.
 	Approve bool
@@ -277,9 +278,16 @@ func (b *builder) facts(ctx context.Context) error {
 	}
 	for _, id := range keys(b.byID) {
 		c := b.byID[id]
-		b.history(c, places[id])
+		// A device has no place, and what it did not renew is counted. One that had
+		// a place in the period keeps what was seen there.
+		if !c.device || len(places[id]) > 0 {
+			b.history(c, places[id])
+		}
 		if c.former {
 			b.Former++
+			continue
+		}
+		if c.device {
 			continue
 		}
 		b.Checkable++
@@ -323,6 +331,9 @@ func (b *builder) facts(ctx context.Context) error {
 	slices.SortStableFunc(b.Down, func(x, y *Interruption) int { return x.Start.Compare(y.Start) })
 	for _, list := range [][]Lapse{b.Lapsed, b.Unknown} {
 		slices.SortStableFunc(list, func(x, y Lapse) int { return x.At.Compare(y.At) })
+	}
+	if err := b.countDevices(ctx); err != nil {
+		return err
 	}
 	b.marks()
 	b.asks()
@@ -1080,6 +1091,7 @@ func (b *builder) lapse(c *Certificate, name string, at time.Time, after reading
 
 // marks lists what is over but keeps the month from being in order.
 func (b *builder) marks() {
+	var devices []Mark // Last, because only the first ones have a sentence.
 	for _, i := range b.Incidents {
 		if i.about != nil && i.Closed != nil && (i.Kind == "leaked" || i.Kind == "revoked") {
 			m := Mark{Kind: i.Kind, Name: b.Title(i.about), At: i.Opened, Moved: i.Resolution == "moved"}
@@ -1089,9 +1101,14 @@ func (b *builder) marks() {
 			if i.Before {
 				m.At = time.Time{}
 			}
-			b.Marks = append(b.Marks, m)
+			if i.about.device {
+				devices = append(devices, m)
+			} else {
+				b.Marks = append(b.Marks, m)
+			}
 		}
 	}
+	b.Marks = append(b.Marks, devices...)
 }
 
 // Who has to act next on a certificate.
@@ -1134,6 +1151,9 @@ func (b *builder) task(c *Certificate, before time.Time) task {
 func (b *builder) asks() {
 	say := b.say()
 	for _, c := range slices.Concat(b.Certificates, b.later) {
+		if c.device {
+			continue
+		}
 		var by *time.Time
 		what := b.task(c, time.Time{})
 		if what != reader && what != agree {
@@ -1153,6 +1173,7 @@ func (b *builder) asks() {
 			b.Asks = append(b.Asks, Ask{by, say.renew(b.Title(c)), say.yours(*c.NotAfter, b.At), b.Title(c), false})
 		}
 	}
+	b.askDevices()
 	slices.SortStableFunc(b.Asks, func(x, y Ask) int {
 		switch {
 		case x.By == nil && y.By == nil:
@@ -1200,7 +1221,10 @@ func (b *builder) openPoints() {
 // period and in the rest of this one.
 func (b *builder) ahead() {
 	next := b.Period.next()
-	for _, c := range slices.Concat(b.Certificates, b.later) {
+	for _, c := range slices.Concat(b.Certificates, b.devices, b.later) {
+		if b.currentOnly[c.id] {
+			continue
+		}
 		switch b.task(c, next.To) {
 		case ours:
 			if b.Partial() && b.task(c, b.Period.To) == ours {
