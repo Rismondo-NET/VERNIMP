@@ -82,7 +82,7 @@
   function nextOf(c) {
     const { at, kind, early, about } = c.next || {}, t = c.trouble;
     const act = (words) => ({ words, person: true });
-    if (kind === 'running') return { words: 'Working on it now' };
+    if (kind === 'running') return { words: parts.planned(c.next) };
     if (kind === 'ca_decides') return act('Ask the CA to approve it');
     if (kind === 'attempt') return { words: at ? html`Tries again ${moment(at)}` : 'Tries again by itself' };
     if (replaced(c)) return act('Revoke the old version…');
@@ -375,7 +375,7 @@
       rows.at(-1).hand = T(nextAt);
       rows.push({ k: 'plan', name: next, note: `planned${alone}`, from: T(nextAt), to: T(nextAt) + life, end: [`Renews ${date(nextAt)}`, inDays(nextAt)] });
     } else {
-      const note = about === 'order' ? { repair: 'waits for a repair', approve: early ? `planned${alone}` : 'waits for approval', running: 'being ordered', ca_decides: 'waits for the CA', attempt: 'tried again by itself' }[kind]
+      const note = about === 'order' ? { repair: 'waits for a repair', approve: early ? `planned${alone}` : 'waits for approval', running: c.next.waitsFor ? `waits for ${c.next.waitsFor} to make the key` : 'being ordered', ca_decides: 'waits for the CA', attempt: 'tried again by itself' }[kind]
         : lanes.length === 1 && (kind === 'renew' || alone ? `due now${alone}` : kind === 'by_hand' && (c.manual?.pending ? 'waits for your CA' : 'you order it'));
       const due = nextAt || (!asked && c.renewalStartsAt);
       if (note) rows.push({ k: 'missing', name: next, note, end: !due || past(due) ? ['Not issued yet', ''] : ['attempt', 'ca_decides'].includes(kind) ? [asked ? 'VERNIMP asks again' : 'Next attempt', moment(due)] : [`Due ${date(due)}`, inDays(due)] });

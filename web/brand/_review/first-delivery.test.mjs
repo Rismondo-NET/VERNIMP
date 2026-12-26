@@ -32,6 +32,7 @@ function consoleViews(overrides = {}) {
   };
   const V = {
     views: {}, actions: { register() {} }, app: { session: { user: { role: 'admin' } } }, settingsTitle() {},
+    current: { name: '', data: null },
     api: {
       ENDPOINTS: {}, isSample: () => false, keyed() {},
       async call(name, options) {

@@ -21,7 +21,7 @@ export async function runConsoleWalk(name, walk) {
   const localGo = join(root, '.tools', 'go', 'bin', 'go.exe');
   const dev = await startDevServer({ root, outDir, go: existsSync(localGo) ? localGo : 'go' });
   phase('devserver');
-  const shots = join(outDir, 'screens');
+  const shots = process.env.VERNIMP_CHECK_SHOTS || join(outDir, 'screens');
   const capture = process.argv.includes('--screens');
   if (capture) console.log(shots);
 

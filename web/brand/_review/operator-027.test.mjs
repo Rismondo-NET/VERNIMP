@@ -11,7 +11,7 @@ function consoleFor(role, scripts) {
   const handlers = new Map();
   const V = {
     views: {}, current: { data: {} }, api: { isSample: () => false, keyed: () => Object.assign(() => 'key', { forget() {} }) },
-    actions: { register: (key, fn) => handlers.set(key, fn) },
+    serverSettings: { allowed: () => false }, actions: { register: (key, fn) => handlers.set(key, fn) },
     app: { session: { user: { role } }, reload() {} }, settingsTitle: () => '', confirm: { note: () => '' }, handlers,
     secure: { href: (id, { place }) => `#secure/system/${id}?place=${place}` },
   };

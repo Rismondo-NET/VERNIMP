@@ -377,6 +377,8 @@ func (s *Server) routes() []route {
 		{post, "/api/v1/issuing-cas", false, authz.Manage, s.createIssuingRoot, scopeTenant, viaSession},
 		{post, "/api/v1/issuing-cas/subordinate", false, authz.Manage, s.createIssuingSubordinate, scopeTenant, viaSession},
 		{get, "/api/v1/issuing-cas/{id}", false, authz.Read, s.issuingCA, scopeTenant, viaSession},
+		{get, "/api/v1/issuing-cas/{id}/draft", false, authz.Manage, s.reviewIssuingDraft, scopeTenant, viaSession},
+		{del, "/api/v1/issuing-cas/{id}/draft", false, authz.Manage, s.discardIssuingDraft, scopeTenant, viaSession},
 		{get, "/api/v1/issuing-cas/{id}/change-plan", false, authz.Read, s.caChangePlan, scopeTenant, viaSession},
 		{get, "/api/v1/issuing-cas/{id}/csr", false, authz.Read, s.issuingCACSR, scopeTenant, viaSession},
 		{get, "/api/v1/issuing-cas/{id}/publications/{file}", false, authz.Read, s.downloadIssuingPublication, scopeTenant, viaSession},

@@ -161,6 +161,7 @@ GET /api/v1/dns-profiles
 GET /api/v1/dns-providers
 GET /api/v1/issuing-cas/{id}
 GET /api/v1/issuing-cas/{id}/change-plan
+GET /api/v1/issuing-cas/{id}/draft
 GET /api/v1/issuing-cas/{id}/revocations
 `},
 	{area: "issuers", kind: mcpPreview, routes: `
@@ -429,6 +430,7 @@ PUT /api/v1/teams/{id}
 `},
 	{kind: mcpNever, why: "It sets up a CA, changes what computers trust, or destroys a key or certificate for good.", routes: `
 DELETE /api/v1/certificates/{id}/leaked-key
+DELETE /api/v1/issuing-cas/{id}/draft
 POST /api/v1/ca-profiles/{id}/trust
 POST /api/v1/certificates/{id}/expired-keys/erase
 POST /api/v1/certificates/{id}/versions/{versionId}/leaked-key

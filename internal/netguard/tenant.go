@@ -2,7 +2,6 @@ package netguard
 
 import (
 	"fmt"
-	"net"
 	"net/netip"
 	"slices"
 	"sync/atomic"
@@ -195,23 +194,11 @@ func (t TenantNetworks) Empty() bool { return !t.unrestricted && len(t.ranges) =
 func (t TenantNetworks) Limited() bool { return !t.unrestricted || len(t.excluded) > 0 }
 
 // ServerAddress reports whether addr is an address of this server. It belongs
-// to the platform, also inside a range that a tenant has. An unreadable
-// interface list counts as a match.
+// to the platform, also inside a range that a tenant has. An unreadable list of
+// own addresses counts as a match.
 func ServerAddress(addr netip.Addr) bool {
-	local, err := net.InterfaceAddrs()
-	if err != nil || len(local) == 0 {
-		return true
-	}
-	for _, item := range local {
-		n, ok := item.(*net.IPNet)
-		if !ok {
-			return true
-		}
-		if ip, ok := netip.AddrFromSlice(n.IP); !ok || reaches(addr, ip.Unmap()) {
-			return true
-		}
-	}
-	return false
+	local, err := OwnAddresses()
+	return err != nil || slices.ContainsFunc(local, func(own netip.Addr) bool { return reaches(addr, own) })
 }
 
 // reaches reports whether addr is own or carries it. An own 6to4 or Teredo

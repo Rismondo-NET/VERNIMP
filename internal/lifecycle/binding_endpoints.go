@@ -190,7 +190,9 @@ func (s *Service) checkEndpointAddresses(ctx context.Context, consumer store.Con
 				}
 				return refusal(invalid, causes.EndpointNotAllowed, evidence)
 			}
-			evidence["address"], evidence["detail"] = a.String(), err.Error()
+			// A resolver can give an IPv4 address in its IPv6 form.
+			a = a.Unmap()
+			evidence["address"], evidence["detail"] = a.String(), policy.Check(e.Host, a).Error()
 			if !s.Environments.Devices(conn.Environment).Allows(e.Host, a) {
 				evidence["reason"] = "outside"
 			}

@@ -10723,3 +10723,426 @@ func TestLinuxInspectionNamesTheOwnCertificateOfAService(t *testing.T) {
 		t.Fatalf("a CA before its chain: %+v, %+v", use, inv.Certificates)
 	}
 }
+
+// TestLinuxAllowProtectsExistingEntries exercises the real linuxHost.allow
+// entry point for --path, --unit, --service, --container and --quadlet:
+// first grant, same again, narrower, wider, replaced on purpose, removed,
+// recursive-ancestor shadowing, container identity renewal and Quadlet collision.
+func TestLinuxAllowProtectsExistingEntries(t *testing.T) {
+	t.Parallel()
+
+	newAllowHost := func(t *testing.T) (*releaseTest, func(string), *string, *string, *string) {
+		t.Helper()
+		r := newReleaseTest(t)
+		root := t.TempDir()
+		r.h.system = root
+		r.h.uid = uint32(os.Geteuid())
+		r.h.installed = func([]string) bool { return true }
+		cfg, err := r.h.config()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.Paths = []string{}
+		cfg.PathRules = nil
+		cfg.Units = map[string]linuxUnit{}
+		if err := linuxWriteJSON(r.h.paths.config, cfg); err != nil {
+			t.Fatal(err)
+		}
+		mkdir := func(rel string) {
+			t.Helper()
+			if err := os.MkdirAll(filepath.Join(root, rel), 0755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		dockerID := strings.Repeat("a", 64)
+		dockerProject := ""
+		quadletPath := linuxservices.QuadletDir + "/proxy.container"
+		mkdir(linuxservices.QuadletDir)
+		writeQuadlet := func(p, serviceName string) {
+			body := "[Unit]\nDescription=Proxy\n[Container]\nImage=example.test/proxy:1\nVolume=/srv/tls:/certs:ro\n"
+			if serviceName != "" {
+				body += "ServiceName=" + serviceName + "\n"
+			}
+			if err := os.WriteFile(filepath.Join(root, p), []byte(body), 0644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeQuadlet(quadletPath, "")
+		writeQuadlet(linuxservices.QuadletDir+"/proxy-v2.container", "proxy")
+
+		r.h.show = func(_ context.Context, args []string) ([]byte, error) {
+			if len(args) > 0 && args[0] == linuxDocker {
+				name := args[len(args)-1]
+				if name != "web" {
+					return nil, errors.New("not found")
+				}
+				labels := map[string]string{}
+				if dockerProject != "" {
+					labels["com.docker.compose.project"] = dockerProject
+					labels["com.docker.compose.service"] = "web"
+				}
+				raw, _ := json.Marshal([]map[string]any{{
+					"Id":    dockerID,
+					"Name":  "/web",
+					"State": map[string]any{"Running": true},
+					"Config": map[string]any{
+						"Labels": labels,
+					},
+					"Mounts": []map[string]any{{"Type": "bind", "Source": "/srv/tls", "Destination": "/certs"}},
+				}})
+				return raw, nil
+			}
+			unit := args[len(args)-1]
+			if slices.Contains(args, "--property=LoadState,ActiveState,SubState,SourcePath") {
+				return []byte("LoadState=loaded\nActiveState=active\nSubState=running\nSourcePath=" + quadletPath + "\n"), nil
+			}
+			if slices.Contains(args, "--property=LoadState,User,Group,DynamicUser") {
+				if unit == "missing.service" {
+					return []byte("LoadState=not-found\n"), nil
+				}
+				return []byte("LoadState=loaded\nUser=root\nGroup=root\nDynamicUser=no\n"), nil
+			}
+			if slices.Contains(args, "list-units") {
+				return []byte("nginx.service loaded active running nginx\n"), nil
+			}
+			if slices.Contains(args, "--property=Id,MainPID,ActiveState") {
+				return []byte("Id=nginx.service\nMainPID=42\nActiveState=active\n"), nil
+			}
+			return nil, errors.New("unexpected show: " + strings.Join(args, " "))
+		}
+		return r, mkdir, &dockerID, &dockerProject, &quadletPath
+	}
+
+	mustAllow := func(t *testing.T, r *releaseTest, args ...string) linuxAdvertisement {
+		t.Helper()
+		var out bytes.Buffer
+		if err := r.h.allow(t.Context(), r.c, args, &out); err != nil {
+			t.Fatalf("allow %v failed: %v", args, err)
+		}
+		var adv linuxAdvertisement
+		if err := json.Unmarshal(out.Bytes(), &adv); err != nil {
+			t.Fatalf("allow %v output not JSON: %v (%s)", args, err, out.String())
+		}
+		return adv
+	}
+
+	mustRefuse := func(t *testing.T, r *releaseTest, wantSubstr []string, args ...string) {
+		t.Helper()
+		beforeCfg, err := os.ReadFile(r.h.paths.config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		beforeCalls := len(r.systemd.calls)
+		err = r.h.allow(t.Context(), r.c, args, io.Discard)
+		if err == nil {
+			t.Fatalf("allow %v succeeded, expected refusal", args)
+		}
+		for _, want := range wantSubstr {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("allow %v error %q missing %q", args, err.Error(), want)
+			}
+		}
+		afterCfg, err := os.ReadFile(r.h.paths.config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(beforeCfg, afterCfg) {
+			t.Fatalf("allow %v mutated config on refusal", args)
+		}
+		if len(r.systemd.calls) != beforeCalls {
+			t.Fatalf("allow %v called systemd on refusal: %v", args, r.systemd.calls[beforeCalls:])
+		}
+	}
+
+	t.Run("path", func(t *testing.T) {
+		t.Parallel()
+		r, mkdir, _, _, _ := newAllowHost(t)
+		mkdir("/srv/tls/sub")
+		mkdir("/srv/direct/child")
+
+		// First grant.
+		mustAllow(t, r, "--path", "/srv/tls", "--recursive", "--uids", "0,33", "--gids", "0,33,115")
+		// Same again is harmless.
+		mustAllow(t, r, "--path", "/srv/tls", "--recursive", "--uids", "33,0", "--gids", "115,0,33")
+
+		// Narrower: missing --recursive and owners.
+		mustRefuse(t, r, []string{
+			"/srv/tls is already allowed",
+			"this directory and its subdirectories",
+			"UID 0, 33",
+			"GID 0, 33, 115",
+			"access to subdirectories (--recursive)",
+			"Nothing was changed",
+			"--replace",
+		}, "--path", "/srv/tls")
+
+		// Narrower: dropping one UID and one GID while keeping --recursive.
+		mustRefuse(t, r, []string{"UID 33", "GID 115", "--replace"},
+			"--path", "/srv/tls", "--recursive", "--uids", "0", "--gids", "0,33")
+
+		// Wider: adding UID 112 and GID 118 requires --replace too.
+		mustRefuse(t, r, []string{"widen", "add UID 112", "add GID 118", "--replace"},
+			"--path", "/srv/tls", "--recursive", "--uids", "0,33,112", "--gids", "0,33,115,118")
+
+		// Recursive ancestor shadowing: /srv/tls/sub is already covered by recursive /srv/tls.
+		mustRefuse(t, r, []string{"/srv/tls/sub is already covered by /srv/tls", "access to subdirectories (--recursive)", "--replace"},
+			"--path", "/srv/tls/sub")
+
+		// Overriding under recursive ancestor with --replace works on purpose.
+		mustAllow(t, r, "--path", "/srv/tls/sub", "--replace")
+		cfg, err := r.h.config()
+		if err != nil || !slices.Contains(cfg.Paths, "/srv/tls/sub") || cfg.PathRules["/srv/tls/sub"].Recursive {
+			t.Fatalf("unexpected sub rule after --replace: %+v %v", cfg.PathRules, err)
+		}
+
+		// Direct-only parent does NOT block a child grant.
+		mustAllow(t, r, "--path", "/srv/direct")
+		mustAllow(t, r, "--path", "/srv/direct/child")
+
+		// Widening direct-only -> recursive is refused without --replace, works with --replace.
+		mustRefuse(t, r, []string{"this directory only", "widen", "--recursive", "--replace"},
+			"--path", "/srv/direct", "--recursive")
+		mustAllow(t, r, "--path", "/srv/direct", "--recursive", "--replace")
+		cfg, err = r.h.config()
+		if err != nil || !cfg.PathRules["/srv/direct"].Recursive {
+			t.Fatalf("expected /srv/direct to be recursive after --replace: %+v %v", cfg.PathRules, err)
+		}
+
+		// Default owners -> explicit owners can drop the unit's service account, so refused without --replace.
+		mustRefuse(t, r, []string{"default service UID access", "default service GID access", "--replace"},
+			"--path", "/srv/direct/child", "--uids", "0,33", "--gids", "0,33")
+
+		// Replaced on purpose with --replace updates the rule.
+		mustAllow(t, r, "--path", "/srv/tls", "--uids", "0,44", "--gids", "0,44", "--replace")
+		cfg, err = r.h.config()
+		if err != nil || cfg.PathRules["/srv/tls"].Recursive || !slices.Equal(cfg.PathRules["/srv/tls"].UIDs, []int{0, 44}) {
+			t.Fatalf("unexpected rule after --replace: %+v %v", cfg.PathRules["/srv/tls"], err)
+		}
+
+		// Removed stays as before; --replace with --remove is refused.
+		mustRefuse(t, r, []string{"--replace"}, "--path", "/srv/tls", "--remove", "--replace")
+		mustAllow(t, r, "--path", "/srv/tls", "--remove")
+		cfg, err = r.h.config()
+		if err != nil || slices.Contains(cfg.Paths, "/srv/tls") {
+			t.Fatalf("/srv/tls not removed: %+v %v", cfg.Paths, err)
+		}
+	})
+
+	t.Run("owners written twice by hand", func(t *testing.T) {
+		t.Parallel()
+		r, mkdir, _, _, _ := newAllowHost(t)
+		mkdir("/srv/tls")
+		mustAllow(t, r, "--path", "/srv/tls", "--uids", "0,33", "--gids", "0,33")
+		cfg, err := r.h.config()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.PathRules["/srv/tls"] = linuxPathRule{UIDs: []int{0, 33, 33}, GIDs: []int{0, 0, 33}}
+		if err := linuxWriteJSON(r.h.paths.config, cfg); err != nil {
+			t.Fatal(err)
+		}
+		mustAllow(t, r, "--path", "/srv/tls", "--uids", "33,0", "--gids", "33,0")
+		mustRefuse(t, r, []string{"widen", "add UID 44"}, "--path", "/srv/tls", "--uids", "0,33,44", "--gids", "0,33")
+	})
+
+	t.Run("unit", func(t *testing.T) {
+		t.Parallel()
+		r, _, _, _, _ := newAllowHost(t)
+
+		// First grant.
+		mustAllow(t, r, "--unit", "app.service", "--profile", "generic_unit", "--action", "reload", "--uids", "33", "--gids", "33", "--", "/usr/bin/app-check", "-t")
+		// Same again is harmless.
+		mustAllow(t, r, "--unit", "app.service", "--profile", "generic_unit", "--action", "reload", "--uids", "33", "--gids", "33", "--", "/usr/bin/app-check", "-t")
+
+		// Narrower / different: profile, action, test, account.
+		mustRefuse(t, r, []string{"app.service is already allowed", "profile generic_unit", "action reload (would become restart)", "--replace"},
+			"--unit", "app.service", "--profile", "generic_unit", "--action", "restart", "--uids", "33", "--gids", "33", "--", "/usr/bin/app-check", "-t")
+		mustRefuse(t, r, []string{"test command \"/usr/bin/app-check -t\"", "--replace"},
+			"--unit", "app.service", "--profile", "generic_unit", "--action", "reload", "--uids", "33", "--gids", "33", "--", "/usr/bin/other-check")
+		mustRefuse(t, r, []string{"account 33:33 (would become 0:0)", "--replace"},
+			"--unit", "app.service", "--profile", "generic_unit", "--action", "reload", "--", "/usr/bin/app-check", "-t")
+		mustRefuse(t, r, []string{"profile generic_unit (would become pkcs12_unit)", "--replace"},
+			"--unit", "app.service", "--profile", "pkcs12_unit", "--action", "reload", "--uids", "33", "--gids", "33", "--", "/usr/bin/app-check", "-t")
+
+		// Replaced on purpose.
+		mustAllow(t, r, "--unit", "app.service", "--profile", "pkcs12_unit", "--action", "restart", "--replace", "--", "/usr/bin/app-check", "-p12")
+		cfg, err := r.h.config()
+		if err != nil || cfg.Units["app.service"].Profile != linuxbinding.PFXUnit || cfg.Units["app.service"].Action != "restart" {
+			t.Fatalf("unexpected unit after --replace: %+v %v", cfg.Units["app.service"], err)
+		}
+
+		// Removed.
+		mustAllow(t, r, "--unit", "app.service", "--remove")
+		cfg, err = r.h.config()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := cfg.Units["app.service"]; ok {
+			t.Fatal("app.service not removed")
+		}
+	})
+
+	t.Run("service", func(t *testing.T) {
+		t.Parallel()
+		r, _, _, _, _ := newAllowHost(t)
+
+		// First grant via --service.
+		mustAllow(t, r, "--service", "nginx", "--unit", "nginx.service")
+		// Same again is harmless.
+		mustAllow(t, r, "--service", "nginx", "--unit", "nginx.service")
+
+		// Different action or profile is refused without --replace.
+		mustRefuse(t, r, []string{"nginx.service is already allowed", "action reload (would become restart)", "--replace"},
+			"--service", "nginx", "--unit", "nginx.service", "--action", "restart")
+		mustRefuse(t, r, []string{"profile nginx (would become pkcs12_unit)", "--replace"},
+			"--service", "nginx", "--unit", "nginx.service", "--profile", "pkcs12_unit")
+
+		// Replaced on purpose.
+		mustAllow(t, r, "--service", "nginx", "--unit", "nginx.service", "--action", "restart", "--replace")
+		cfg, err := r.h.config()
+		if err != nil || cfg.Units["nginx.service"].Action != "restart" {
+			t.Fatalf("unexpected service unit after --replace: %+v %v", cfg.Units["nginx.service"], err)
+		}
+
+		// Removed via --unit --remove.
+		mustAllow(t, r, "--unit", "nginx.service", "--remove")
+		cfg, err = r.h.config()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := cfg.Units["nginx.service"]; ok {
+			t.Fatal("nginx.service not removed")
+		}
+	})
+
+	t.Run("container", func(t *testing.T) {
+		t.Parallel()
+		r, _, dockerID, dockerProject, _ := newAllowHost(t)
+
+		// First grant.
+		mustAllow(t, r, "--container", "web")
+		// Same again is harmless.
+		mustAllow(t, r, "--container", "web")
+
+		// Container identity changed (new ID): renewing works directly without --replace.
+		*dockerID = strings.Repeat("b", 64)
+		mustAllow(t, r, "--container", "web")
+		cfg, err := r.h.config()
+		if err != nil || cfg.Units["vernimp-container@web.service"].Container == nil || cfg.Units["vernimp-container@web.service"].Container.ID != *dockerID {
+			t.Fatalf("container identity renewal did not update ID: %+v %v", cfg.Units["vernimp-container@web.service"], err)
+		}
+
+		// Container switched to Compose project: renewing also works directly.
+		*dockerProject = "shop"
+		mustAllow(t, r, "--container", "web")
+		cfg, err = r.h.config()
+		if err != nil || cfg.Units["vernimp-container@web.service"].Container.Project != "shop" {
+			t.Fatalf("compose container renewal failed: %+v %v", cfg.Units["vernimp-container@web.service"], err)
+		}
+
+		// Replaced on purpose with --replace also works.
+		*dockerID = strings.Repeat("c", 64)
+		mustAllow(t, r, "--container", "web", "--replace")
+
+		// Removed.
+		mustAllow(t, r, "--container", "web", "--remove")
+		cfg, err = r.h.config()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := cfg.Units["vernimp-container@web.service"]; ok {
+			t.Fatal("container grant not removed")
+		}
+	})
+
+	t.Run("quadlet", func(t *testing.T) {
+		t.Parallel()
+		r, _, _, _, quadletPath := newAllowHost(t)
+
+		// Existing PKCS#12 unit grant under proxy.service: --quadlet proxy.service MUST refuse without --replace!
+		mustAllow(t, r, "--unit", "proxy.service", "--profile", "pkcs12_unit", "--action", "restart", "--", "/usr/bin/true")
+		mustRefuse(t, r, []string{"proxy.service is already allowed", "pkcs12_unit", "Nothing was changed", "--replace"},
+			"--quadlet", "proxy.service")
+
+		// Replacing PKCS#12 unit with Quadlet on purpose via --replace works.
+		mustAllow(t, r, "--quadlet", "proxy.service", "--replace")
+		cfg, err := r.h.config()
+		if err != nil || cfg.Units["proxy.service"].Container == nil || cfg.Units["proxy.service"].Container.Quadlet != *quadletPath {
+			t.Fatalf("quadlet grant missing after --replace: %+v %v", cfg.Units["proxy.service"], err)
+		}
+
+		// Same Quadlet again is harmless.
+		mustAllow(t, r, "--quadlet", "proxy.service")
+
+		// Renewing Quadlet whose .container SourcePath changed works directly without --replace.
+		*quadletPath = linuxservices.QuadletDir + "/proxy-v2.container"
+		mustAllow(t, r, "--quadlet", "proxy.service")
+		cfg, err = r.h.config()
+		if err != nil || cfg.Units["proxy.service"].Container.Quadlet != *quadletPath {
+			t.Fatalf("quadlet renewal did not update path: %+v %v", cfg.Units["proxy.service"], err)
+		}
+
+		// Replacing Quadlet with a regular systemd unit grant is refused without --replace.
+		mustRefuse(t, r, []string{"proxy.service is already allowed", "Podman Quadlet container", "container restart grant", "--replace"},
+			"--unit", "proxy.service", "--profile", "pkcs12_unit", "--action", "restart", "--", "/usr/bin/true")
+
+		// Removed.
+		mustAllow(t, r, "--quadlet", "proxy.service", "--remove")
+		cfg, err = r.h.config()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := cfg.Units["proxy.service"]; ok {
+			t.Fatal("quadlet grant not removed")
+		}
+	})
+}
+
+// TestLinuxServicesSkipsExistingGrants verifies that vernimp-agent services
+// never prints allow commands for directories or units already granted locally.
+func TestLinuxServicesSkipsExistingGrants(t *testing.T) {
+	t.Parallel()
+	scope := linuxScope{
+		paths: []string{"/srv/tls"},
+		rules: map[string]linuxPathRule{"/srv/tls": {Recursive: true, UIDs: []int{0, 33}, GIDs: []int{0, 33}}},
+	}
+	units := map[string]linuxUnit{
+		"proxy.service": {Profile: linuxbinding.PFXUnit, Action: "restart", Test: []string{"/usr/bin/true"}},
+	}
+	report := &workerchan.LinuxServices{Status: "read", Services: []workerchan.LinuxService{
+		{
+			ID: "nginx", Label: "nginx", Unit: "nginx.service", State: "running",
+			Uses: []workerchan.LinuxServiceUse{{
+				Certificate: "/srv/tls/sub/site.pem", Key: "/srv/new/site.key",
+				CertFile: &workerchan.LinuxFileOwner{UID: 0, GID: 0, Mode: "0644"},
+				KeyFile:  &workerchan.LinuxFileOwner{UID: 0, GID: 0, Mode: "0600"},
+				Kind:     linuxbinding.Nginx, Blockers: []string{"path_not_allowed"},
+			}},
+		},
+		{
+			ID: "containers", Label: "Containers", Unit: "docker.service", State: "running",
+			Uses: []workerchan.LinuxServiceUse{{
+				Certificate: "/srv/tls/p.pem", Key: "/srv/tls/p.key",
+				Container: "proxy", Unit: "proxy.service", Kind: linuxbinding.Generic,
+				Blockers: []string{"unit_not_allowed"},
+			}},
+		},
+	}}
+	var out bytes.Buffer
+	if err := linuxPrintServicesWithScope(&out, report, scope, units); err != nil {
+		t.Fatal(err)
+	}
+	text := out.String()
+	if strings.Contains(text, "allow --path /srv/tls") {
+		t.Errorf("printed allow for already-allowed recursive directory:\n%s", text)
+	}
+	if !strings.Contains(text, "sudo vernimp-agent allow --path /srv/new") {
+		t.Errorf("missing allow for uncovered directory /srv/new:\n%s", text)
+	}
+	if strings.Contains(text, "allow --quadlet proxy.service") {
+		t.Errorf("printed allow --quadlet for already-granted proxy.service:\n%s", text)
+	}
+	if !strings.Contains(text, "proxy.service is already allowed for another use") || !strings.Contains(text, "--replace") {
+		t.Errorf("missing existing-unit guidance for proxy.service:\n%s", text)
+	}
+}

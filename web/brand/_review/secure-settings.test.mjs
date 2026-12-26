@@ -39,14 +39,15 @@ test('secure settings', () => runConsoleWalk('secure settings', async ({ page, d
       adapters: async () => { const real = await call('adapters'); return { adapters: [...real.adapters.filter((a) => a.type === 'hostagent'), { type: 'cloud', display_name: 'Cloud certificates', capabilities: {}, config_schema: [],
         binding_kinds: [{ kind: 'certificate', description: 'Cloud certificate', params: ['arn', 'slot'], endpoint_optional: true, one_of: [{ param: 'slot', label: 'Import a new certificate', field: 'Name for it', hint: 'Lower-case letters, digits and hyphens.' }, { param: 'arn', label: 'Replace an imported certificate', field: 'ARN' }] }] }] }; },
       connectionProfiles: () => ({ connectionProfiles: [connection('cloud', 'cloud', 'Cloud account'), connection('linux', 'hostagent', 'app.example.test')] }),
-      hosts: () => ({ hosts: [host] }), hostCertificateReview: () => host, consumers: () => ({ consumers: [] }),
+      host: () => structuredClone(host), inspectHost: () => ({ jobId: 'job' }), job: () => ({ id: 'job', state: 'succeeded' }),
+      hosts: () => ({ hosts: [structuredClone(host)] }), hostCertificateReview: () => host, consumers: () => ({ consumers: [] }),
       connectionInventory: () => ({ inventory: { objects: [], bindings: {}, places: [] }, known: {} }),
       createLinuxPFXPassword: async () => { await window.saving; return { password_secret_id: 'sec_stored' }; },
       checkSystemSetup: () => ({ keyChoice: window.keyChoice, names: window.keyChoice ? [{ name: 'app.example.test', ok: true, reason: '' }] : [], cas: [{ id: 'ca', name: 'Lab CA', environment: 'lab' }], caProfileId: 'ca', dnsProfileIds: [], problems: window.problems || [],
         existing: [{ id: 'crt', name: 'Wildcard', names: ['*.example.test'], issuer: 'Lab CA', issuerEnvironment: 'lab', environment: 'lab', notAfter: new Date(Date.now() + 6e9).toISOString(), lacks: [] }] }),
       createSystemSetup: () => { throw new V.api.ApiError('Stopped by the test.'); },
     };
-    const host = { id: 'hst', hostname: 'app.example.test', state: 'active', connection_profile_id: 'linux', agent_version: '1.1.42', linux: { units: ['nginx.service', 'tomcat.service'], pkcs12_units: ['tomcat.service'], paths: ['/etc/app'] },
+    const host = window.host = { id: 'hst', hostname: 'app.example.test', state: 'active', connection_profile_id: 'linux', agent_version: '1.1.42', linux: { units: ['nginx.service', 'tomcat.service'], pkcs12_units: ['tomcat.service'], paths: ['/etc/app'] },
       observations: { inventory: { observed_at: new Date().toISOString(), result: { certificates: [] } } } };
     V.api.call = async (name, options) => { if (!answers[name]) return call(name, options); window.sent.push([name, JSON.parse(JSON.stringify(options?.body || {}))]); return answers[name](); };
   })()`);
@@ -124,7 +125,7 @@ test('secure settings', () => runConsoleWalk('secure settings', async ({ page, d
   await page.eval(`document.querySelector('[name="secure-certificate"][value=""]').click()`);
   await page.fill('#secure-name', 'app.example.test');
   await page.clickText('Add name', 'main');
-  await seen(`/The CA accepts it/.test(document.querySelector('#secure-certificate').textContent)`, 'the name');
+  await seen(`/Needs no DNS validation/.test(document.querySelector('#secure-certificate').textContent)`, 'the name');
   assert.equal(await page.eval(`document.querySelector('[data-detail=secure-key]').open`), false, 'most people need no answer');
   await page.click('[data-detail=secure-key] > summary');
   await looks('settings-key');
@@ -148,4 +149,24 @@ test('secure settings', () => runConsoleWalk('secure settings', async ({ page, d
   await seen(`window.sent.some(([n]) => n === 'createSystemSetup')`, 'the plan without it');
   assert.equal('keyOn' in (await sent('createSystemSetup'))[0].plan, false);
   phase('key');
+
+  // ---- a Windows computer where deliveries were stopped: the page says how, and goes on when the agent reports it ----
+  await page.eval(`(() => {
+    delete host.linux;
+    const fingerprint = 'ab'.repeat(32);
+    Object.assign(host, { windows_role_report: 'blocked' });
+    host.observations.inventory.result = { certificates: [{ fingerprint, not_after: new Date(Date.now() + 6e9).toISOString(), details: { dns_names: ['app.example.test'] } }],
+      discovery: { coverage: { iis: 'read' }, uses: [{ provider: 'iis', place: 'Shop *:8443:', fingerprint }] } };
+  })()`);
+  await page.eval(`location.hash = '#secure/system/cloud'`);
+  await seen(`/Cloud account/.test(document.querySelector('main h1')?.textContent)`, 'another system');
+  await page.eval(`location.hash = '#secure/host/hst'`);
+  await seen(`document.querySelector('[data-action=secure-read]')`, 'the computer again');
+  await page.click('[data-action=secure-read]');
+  await page.wait(`document.querySelector('[data-detail=secure-blocked]')`, 'the stopped place');
+  assert.match(await page.text('#secure-places'), /a local administrator runs VERNIMP-Setup\.exe there\..*Waiting until .* reports/);
+  await looks('settings-stopped');
+  await page.eval(`host.windows_role_report = 'local:iis'`);
+  await page.wait(`!document.querySelector('[data-detail=secure-blocked]') && /Shop/.test(document.querySelector('[data-place]')?.closest('ul').innerText)`, 'the place, without a click');
+  phase('stopped');
 }));

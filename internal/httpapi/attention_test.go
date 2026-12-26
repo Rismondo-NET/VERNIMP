@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
 
 const day = 24 * time.Hour
@@ -322,5 +324,59 @@ func TestAChainThatClientsRefuseIsOneRow(t *testing.T) {
 	rows := incidentsOf(t, s, t.Context(), everybody)
 	if len(rows) != 1 || len(rows[0].Alerts) != 1 || !slices.ContainsFunc(rows[0].Certificates, func(c incidentCertificate) bool { return c.ID == "0" }) {
 		t.Fatalf("with its alert: %d rows, first %+v", len(rows), rows[0])
+	}
+}
+
+// An alert that is only about a computer says nothing about the certificates
+// that VERNIMP delivers to it. One that stops deliveries does.
+func TestAComputersOwnMatterIsOfNoOtherCertificate(t *testing.T) {
+	t.Parallel()
+	s := factServer(t)
+	s.Service.Workers = &workerchan.Channel{DB: s.Service.DB, Clock: s.Service.Clock}
+	now := s.Service.Clock.Now()
+	run(t, s, `INSERT INTO worker_hosts(id,hostname,address,environment,fingerprint,state,created_ms,last_seen_ms,csr,connection_id) VALUES('host','web-01.example.test','192.0.2.10','lab','f','active',0,?,'','3')`, store.Ms(now))
+	before := certificatesOf(t, s, t.Context(), everybody)["3"]
+	found := now.Add(2 * day).UTC().Format(time.RFC3339)
+	for _, c := range []struct {
+		condition string
+		evidence  map[string]any
+		own       bool
+		end       string
+	}{
+		{cause.UnmanagedExpiring + ":ab", map[string]any{"service": "IIS", "certificateName": "old.example.test", "expires_at": found, "ended": false}, true, found},
+		{cause.UnmanagedExpiring + ":cd", nil, true, ""}, // from before the evidence was kept
+		{cause.RenewalUnseen, map[string]any{"expires_at": found, "ended": false}, true, ""},
+		{workerchan.TrustRootsCondition, nil, true, ""},
+		{cause.AgentUpdateRetriesExhausted, nil, true, ""},
+		{cause.AgentUpdateSlotStalled, nil, true, ""},
+		{cause.HostIdentityReturned, nil, true, ""},
+		{cause.HostSuspended, nil, false, *before.NotAfter},
+		{workerchan.SilentCondition, nil, false, *before.NotAfter},
+	} {
+		t.Run(c.condition, func(t *testing.T) {
+			raise(t, s, "worker_host", "host", c.condition, c.evidence)
+			defer run(t, s, `DELETE FROM alerts`)
+			rows := incidentsOf(t, s, t.Context(), everybody)
+			i := slices.IndexFunc(rows, func(row *incidentView) bool { return len(row.Alerts) == 1 && row.Alerts[0].Condition == c.condition })
+			if i < 0 {
+				t.Fatalf("the Overview has no row for it: %+v", rows)
+			}
+			row := rows[i]
+			if (len(row.Certificates) == 0) != c.own || !instant(row.FirstEnd).Equal(instant(&c.end)) || row.Level != levelAmber || len(row.Systems) != 1 || row.Systems[0].ID != "3" {
+				t.Errorf("row: certificates %v, end %q, level %s, systems %v", row.Certificates, value(row.FirstEnd), row.Level, row.Systems)
+			}
+			_, body, err := s.getSystem(factCall(t.Context(), everybody, "3"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v := body.(systemDetail); len(v.Incidents) != 1 || v.Incidents[0].ID != row.ID || v.Status.Code != "act" {
+				t.Errorf("the page of the system: %+v, %+v", v.Incidents, v.Status)
+			}
+			after := certificatesOf(t, s, t.Context(), everybody)["3"]
+			same := reflect.DeepEqual(after.Status, before.Status) && reflect.DeepEqual(after.Trouble, before.Trouble) && reflect.DeepEqual(after.Next, before.Next)
+			if same != c.own {
+				t.Errorf("the certificate: %+v, trouble %+v, next %+v, before %+v, %+v, %+v", after.Status, after.Trouble, after.Next, before.Status, before.Trouble, before.Next)
+			}
+		})
 	}
 }

@@ -89,6 +89,9 @@ func (s *Service) activationPreview(ctx context.Context, q store.Querier, questi
 		if errors.Is(err, issuingca.ErrSignedCertificate) {
 			err = invalid("%v", err)
 		}
+		if errors.Is(err, issuingca.ErrNoRequest) {
+			err = conflictf("%v", err)
+		}
 		return scope, err
 	}
 	ca, err := store.GetCAProfile(ctx, q, id)

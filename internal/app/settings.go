@@ -480,12 +480,10 @@ func (a *App) wireSettings(opt Options, publicURL string) {
 // privateAddresses are the addresses of this server in private networks.
 func privateAddresses() []string {
 	out := []string{}
-	local, _ := net.InterfaceAddrs() // without them the administrator types one
-	for _, item := range local {
-		if n, ok := item.(*net.IPNet); ok {
-			if a, ok := netip.AddrFromSlice(n.IP); ok && a.Unmap().IsPrivate() {
-				out = append(out, a.Unmap().String())
-			}
+	local, _ := netguard.OwnAddresses() // without them the administrator types one
+	for _, a := range local {
+		if a.IsPrivate() {
+			out = append(out, a.String())
 		}
 	}
 	return out

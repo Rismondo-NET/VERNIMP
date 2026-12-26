@@ -6,12 +6,14 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/linuxservices"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
+	"github.com/Rismondo-NET/VERNIMP/internal/workerchan/linuxbinding"
 )
 
 const leaf = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -29,14 +31,18 @@ func service(id, unit string, uses ...workerchan.LinuxServiceUse) workerchan.Lin
 	return workerchan.LinuxService{ID: id, Label: linuxservices.Lookup(id).Label, Unit: unit, State: "running", Uses: uses}
 }
 
-func plans(t *testing.T, services ...workerchan.LinuxService) []Plan {
+func plansWithScope(t *testing.T, scope *linuxbinding.HostScope, services ...workerchan.LinuxService) []Plan {
 	t.Helper()
 	report := &workerchan.LinuxServices{Status: "read", Services: services}
 	if !report.Valid() {
 		t.Fatal("the test report is not valid")
 	}
 	return Build(workerchan.InventoryResult{LinuxServices: report,
-		Certificates: []workerchan.Installed{{Fingerprint: leaf, NotAfter: time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)}}})
+		Certificates: []workerchan.Installed{{Fingerprint: leaf, NotAfter: time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)}}}, scope)
+}
+
+func plans(t *testing.T, services ...workerchan.LinuxService) []Plan {
+	return plansWithScope(t, nil, services...)
 }
 
 func commands(p Plan) (out []string) {
@@ -277,7 +283,7 @@ func TestStepsNeedCompleteFacts(t *testing.T) {
 	if got := plans(t, service("nginx", "nginx.service", use("/srv/a.pem", "/srv/a.key", "path_not_allowed"))); len(got) != 0 {
 		t.Errorf("a place that needs only a grant got steps: %+v", got)
 	}
-	if got := Build(workerchan.InventoryResult{}); got == nil || len(got) != 0 {
+	if got := Build(workerchan.InventoryResult{}, nil); got == nil || len(got) != 0 {
 		t.Errorf("no report: %+v", got)
 	}
 }
@@ -486,5 +492,106 @@ func TestOpenVPNStepsNameTheInstanceAndTheRestart(t *testing.T) {
 	keystore.Layout, keystore.Key, keystore.KeyFile, keystore.Certificate, keystore.Blockers = "pkcs12", "", nil, "/etc/openvpn/server/vpn.p12", []string{"no_live_check"}
 	if got := plans(t, service("openvpn", "", keystore)); len(got) != 0 {
 		t.Errorf("steps for a file that is only reported: %+v", got)
+	}
+}
+
+// Harbor and service steps never emit allow or --remove for a directory or unit
+// that the host's reported scope already covers.
+func TestStepsRespectExistingLinuxGrants(t *testing.T) {
+	t.Parallel()
+	allText := func(p Plan) string {
+		var b strings.Builder
+		for _, s := range p.Steps {
+			b.WriteString(s.Title + "\n" + s.Text + "\n")
+			for _, c := range s.Commands {
+				b.WriteString(c.Text + "\n" + c.Command + "\n")
+			}
+			if s.Undo != nil {
+				b.WriteString(s.Undo.Text + "\n" + strings.Join(s.Undo.Commands, "\n") + "\n")
+			}
+		}
+		return b.String()
+	}
+	harborUse := func(cert, key string, blockers ...string) workerchan.LinuxServiceUse {
+		u := use(cert, key, blockers...)
+		u.Config, u.Kind, u.Names, u.Port = "/opt/harbor/harbor.yml", "", []string{"hub.example.test"}, 443
+		u.KeyFile = owner(0, 10000, "0640")
+		return u
+	}
+
+	// Recursive ancestor /data covers /data/cert: no allow --path and no --remove.
+	rec := &linuxbinding.HostScope{Arch: "amd64", Paths: []string{"/data"}, Units: []string{}}
+	p := plansWithScope(t, rec, service(harborID, "", harborUse("/data/cert/hub.crt", "/data/cert/hub.key", "container")))[0]
+	if text := allText(p); strings.Contains(text, "allow --path") || strings.Contains(text, "allow --remove") {
+		t.Fatalf("recursive grant still emitted allow/remove:\n%s", text)
+	}
+	has(t, p, "sudo vernimp-agent status")
+	if p.Steps[0].Title != "Check the existing permission" || p.Steps[0].Undo != nil || !strings.Contains(p.Steps[0].Text, "/data/cert") || !strings.Contains(p.Steps[0].Text, "GID 0, 10000") {
+		t.Errorf("unexpected Harbor check step: %+v", p.Steps[0])
+	}
+
+	// Direct-only parent /data does NOT cover /data/cert: allow --path /data/cert is emitted.
+	direct := &linuxbinding.HostScope{Arch: "amd64", Paths: []string{"/data"}, DirectPaths: []string{"/data"}, Units: []string{}}
+	p = plansWithScope(t, direct, service(harborID, "", harborUse("/data/cert/hub.crt", "/data/cert/hub.key", "container", "path_not_allowed")))[0]
+	has(t, p, "sudo vernimp-agent allow --path /data/cert --uids 0 --gids 0,10000")
+
+	// Mixed Harbor directories: /data/cert is covered recursively, /srv/harbor-key is not.
+	p = plansWithScope(t, rec, service(harborID, "", harborUse("/data/cert/hub.crt", "/srv/harbor-key/hub.key", "container", "path_not_allowed")))[0]
+	has(t, p, "sudo vernimp-agent allow --path /srv/harbor-key --uids 0 --gids 0,10000", "sudo vernimp-agent status")
+	if text := allText(p); strings.Contains(text, "allow --path /data/cert") || strings.Contains(text, "allow --remove --path /data/cert") {
+		t.Fatalf("covered directory got allow/remove:\n%s", text)
+	}
+	if p.Steps[0].Undo == nil || len(p.Steps[0].Undo.Commands) != 1 || p.Steps[0].Undo.Commands[0] != "sudo vernimp-agent allow --remove --path /srv/harbor-key" {
+		t.Errorf("unexpected undo for mixed Harbor dirs: %+v", p.Steps[0].Undo)
+	}
+
+	// Containers that share files are judged one by one, in either order: a changed Docker container does not
+	// replace the permission of the Quadlet unit, and a changed Quadlet is renewed. What was allowed stays on undo.
+	in := func(name, unit, config string, blockers ...string) workerchan.LinuxServiceUse {
+		u := use("/etc/letsencrypt/live/web.example.test/fullchain.pem", "/etc/letsencrypt/live/web.example.test/privkey.pem", append(blockers, "acme_client")...)
+		u.Container, u.Unit, u.Config, u.Line = name, unit, config, 0
+		return u
+	}
+	const docker, quadlet = "vernimp-container@web.service", "proxy.service"
+	both := &linuxbinding.HostScope{Arch: "amd64", Paths: []string{}, Units: []string{quadlet, docker}}
+	for _, changed := range []string{docker, quadlet} {
+		of := func(unit string) []string {
+			if unit == changed {
+				return []string{linuxservices.BlockContainerGrant}
+			}
+			return nil
+		}
+		uses := []workerchan.LinuxServiceUse{in("web", docker, "/var/lib/docker/containers/ab/config.v2.json", of(docker)...),
+			in("proxy", quadlet, "/etc/containers/systemd/proxy.container", of(quadlet)...)}
+		for range 2 {
+			slices.Reverse(uses)
+			p = plansWithScope(t, both, service("containers", "docker.service", uses...))[0]
+			has(t, p, "sudo vernimp-agent allow --container web")
+			text := allText(p)
+			if got := strings.Contains(text, "sudo vernimp-agent allow --quadlet proxy.service"); got != (changed == quadlet) {
+				t.Errorf("%s changed, %s first: the Quadlet gets a command: %v", changed, uses[0].Unit, got)
+			}
+			if strings.Contains(text, "--container web --remove") || strings.Contains(text, "--quadlet proxy.service --remove") {
+				t.Errorf("%s changed: undo removes a permission that was there before:\n%s", changed, text)
+			}
+		}
+	}
+
+	// Regular service moving into an already-allowed directory and already-granted unit:
+	// neither allow --path nor allow --service nor allow --remove is emitted.
+	existing := &linuxbinding.HostScope{Arch: "amd64", Paths: []string{"/etc/nginx-tls"}, Units: []string{"nginx.service"}}
+	ng := use("/etc/ssl/private/site.pem", "/etc/ssl/private/site.key", "shared_directory", "unit_not_allowed")
+	p = plansWithScope(t, existing, service("nginx", "nginx.service", ng))[0]
+	if text := allText(p); strings.Contains(text, "vernimp-agent allow") {
+		t.Fatalf("already-allowed nginx dir and unit emitted allow:\n%s", text)
+	}
+	has(t, p, "sudo vernimp-agent status")
+
+	// A Java service needs a certain kind of permission, which the report does not show.
+	java := use("/etc/tomcat10/server.jks", "", "java_keystore")
+	java.Config, java.Layout, java.Kind, java.KeyFile, java.CertFile = "/etc/tomcat10/server.xml", "jks", "", nil, owner(0, 991, "0640")
+	p = plansWithScope(t, &linuxbinding.HostScope{Arch: "amd64", Units: []string{"tomcat10.service"}}, service("tomcat", "tomcat10.service", java))[0]
+	if text := allText(p); strings.Contains(text, "allow --service tomcat") || !strings.Contains(text, "needs it with --profile pkcs12_unit") || !strings.Contains(text, "an older agent replaces the entry at once") {
+		t.Errorf("held Java service:\n%s", text)
 	}
 }

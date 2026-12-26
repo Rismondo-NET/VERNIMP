@@ -887,6 +887,8 @@ api:PUT /api/v1/setup-guide
 api:PUT /api/v1/dns-profiles/{id}/zones
 api:DELETE /api/v1/dns-profiles/{id}
 api:DELETE /api/v1/ca-profiles/{id}
+api:GET /api/v1/issuing-cas/{id}/draft
+api:DELETE /api/v1/issuing-cas/{id}/draft
 api:GET /api/v1/dns-profiles/{id}/retirement
 api:GET /api/v1/ca-profiles/{id}/retirement
 api:POST /api/v1/dns-profiles/{id}/retire

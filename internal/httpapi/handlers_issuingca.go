@@ -52,3 +52,22 @@ func (s *Server) prepareIssuingRootActivation(c *call) (int, any, error) {
 	}
 	return ok(draft)
 }
+
+func (s *Server) reviewIssuingDraft(c *call) (int, any, error) {
+	found, err := s.as(c).ReviewIssuingCADraft(c.r.Context(), c.id())
+	if err != nil {
+		return failed(err)
+	}
+	return ok(found)
+}
+
+func (s *Server) discardIssuingDraft(c *call) (int, any, error) {
+	var in lifecycle.DiscardIssuingDraft
+	if err := decode(c, &in); err != nil {
+		return failed(err)
+	}
+	if err := s.as(c).DiscardIssuingCADraft(c.r.Context(), c.id(), in); err != nil {
+		return failed(err)
+	}
+	return nothing()
+}

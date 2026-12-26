@@ -10,7 +10,7 @@ function consoleFor(role, scripts, origin = 'https://console.example.test') {
     views: {}, current: { data: {} }, api: { isSample: () => false, keyed: () => ({}) },
     actions: { register: (key, fn) => handlers.set(key, fn) },
     app: { session: { user: { role } } }, settingsTitle: () => '',
-    confirm: { note: () => '' }, handlers,
+    confirm: { note: () => '' }, handlers, serverSettings: { allowed: () => false },
   };
   V.secure ??= { href: (id, { place, certificate, consumer } = {}) => `#secure/system/${id}?${new URLSearchParams({ ...(place && { place }), ...(certificate && { certificate }), ...(consumer && { consumer }) })}`.replace(/\?$/, '') };
   const ctx = vm.createContext({ window: { Vernimp: V }, location: { origin }, URL, URLSearchParams, Intl });
@@ -625,8 +625,14 @@ test('AD CS only offers confirmed Windows agents able to deliver and keeps the a
   assert.deepEqual(Array.from(V.adcs.agentList({ hosts, chosen: ['h3', 'h0'] }).agents(), (a) => a.name), ['host3', 'host0']);
   hosts.shift();
   const host = { innerHTML: '' };
-  V.views['settings-ca-adcs'].bind(null, { hosts }, {}, { host });
-  assert.match(host.innerHTML, /allow delivery.*check-in/);
+  const says = (list) => { V.views['settings-ca-adcs'].bind(null, { hosts: list }, {}, { host }); return host.innerHTML; };
+  // Only the computer that lacks nothing but the permission is named, with its page.
+  assert.match(says(hosts), /<a href="#hosts\/h2">host2<\/a> only inspects.*Allow delivery on its page first/);
+  assert.doesNotMatch(says(hosts), /host[13456]/);
+  assert.match(says(hosts.filter((h) => h.mode !== 'inspect')), /allow delivery.*check-in/);
+  const many = says(Array.from({ length: 5 }, (_, i) => ({ ...base, id: 'r' + i, hostname: 'reader' + i, mode: 'inspect' })));
+  assert.match(many, /5 computers only inspect.*reader0.*reader2<\/a> or another one under <a href="#agents">Agents/);
+  assert.doesNotMatch(many, /reader3/);
 });
 
 test('DNS credential replacement uses the provider schema and sends only the chosen fields', async () => {

@@ -31,6 +31,7 @@ DELETE /api/v1/dns-profiles/{id} tenant session
 DELETE /api/v1/hosts/enrollment-codes/{id} tenant session
 DELETE /api/v1/hosts/enrollment-codes/{id}/record tenant session
 DELETE /api/v1/installation/notification-channels/{id} platform none
+DELETE /api/v1/issuing-cas/{id}/draft tenant session
 DELETE /api/v1/mcp/tokens/{id} tenant session
 DELETE /api/v1/notification-channels/{id} tenant session
 DELETE /api/v1/notification-rules/{id} tenant session
@@ -136,6 +137,7 @@ GET /api/v1/internal-ca platform none
 GET /api/v1/issuing-cas/{id} tenant session
 GET /api/v1/issuing-cas/{id}/change-plan tenant session
 GET /api/v1/issuing-cas/{id}/csr tenant session
+GET /api/v1/issuing-cas/{id}/draft tenant session
 GET /api/v1/issuing-cas/{id}/publications/{file} tenant session
 GET /api/v1/issuing-cas/{id}/revocations tenant session
 GET /api/v1/jobs tenant session

@@ -11,6 +11,7 @@ import (
 type container struct {
 	name, unit string
 	definition string // of a Quadlet, empty for Docker
+	changed    bool   // the permission names an earlier container
 }
 
 func (c container) allow() []string {
@@ -23,7 +24,7 @@ func (c container) allow() []string {
 // containers lists every container that a grant can name, once per place.
 func (j *job) containers() (out []container) {
 	for _, u := range j.places {
-		c := container{name: linuxservices.ContainerName(u.Unit), unit: u.Unit}
+		c := container{name: linuxservices.ContainerName(u.Unit), unit: u.Unit, changed: slices.Contains(u.Blockers, linuxservices.BlockContainerGrant)}
 		if c.name == "" && linuxservices.QuadletUnit(u.Unit) && strings.HasPrefix(u.Config, linuxservices.QuadletDir+"/") {
 			c.name, c.definition = u.Container, u.Config
 		}
