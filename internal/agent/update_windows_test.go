@@ -411,6 +411,36 @@ func TestTrayLaunchOnlyHidesConsole(t *testing.T) {
 	if cmd.Env == nil {
 		t.Fatal("the tray must not inherit the entire environment")
 	}
+	if !slices.ContainsFunc(cmd.Env, func(entry string) bool { return strings.HasPrefix(entry, "SystemDrive=") }) {
+		t.Fatalf("Windows needs SystemDrive to find its known folders: %q", cmd.Env)
+	}
+}
+
+// An update starts the new tray with a short environment, and the running
+// tray of an earlier release passes on no SystemDrive. The new one must still
+// know that it is the installed tray, or it offers neither the inspection nor
+// the AD CS setting and misses the next update.
+func TestTrayStartedByAnUpdateKnowsItsPlace(t *testing.T) {
+	const child = "tray-with-a-short-environment"
+	if slices.Contains(os.Args, child) {
+		p, err := programPaths()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := installedTrayAt(p.trayExecutable()).paths; got.program != p.program {
+			t.Fatalf("the tray looks for its program at %q, not at %q", got.program, p.program)
+		}
+		return
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestTrayStartedByAnUpdateKnowsItsPlace$", "--", child)
+	for _, entry := range (agentPaths{program: t.TempDir()}).trayCommand().Env {
+		if !strings.HasPrefix(entry, "SystemDrive=") {
+			cmd.Env = append(cmd.Env, entry)
+		}
+	}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
 }
 
 func TestServiceProgramOpensInstalledTray(t *testing.T) {

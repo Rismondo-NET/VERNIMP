@@ -22,11 +22,15 @@ type trayReload struct {
 }
 
 func installedTray() trayReload {
-	p, err := windowsPaths()
+	exe, err := os.Executable()
 	if err != nil {
 		return trayReload{}
 	}
-	exe, err := os.Executable()
+	return installedTrayAt(exe)
+}
+
+func installedTrayAt(exe string) trayReload {
+	p, err := programPaths()
 	if err != nil || !strings.EqualFold(exe, p.trayExecutable()) {
 		return trayReload{}
 	}

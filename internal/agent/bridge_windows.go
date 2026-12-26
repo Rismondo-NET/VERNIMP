@@ -217,6 +217,9 @@ func newBridgeCommand(dir string) (*exec.Cmd, error) {
 		"windir=" + winDir,
 		"COMSPEC=" + filepath.Join(system, "cmd.exe"),
 		"PATH=" + strings.Join([]string{system, filepath.Dir(exe)}, ";"),
+		// Without it PowerShell opens a program like a document: it does not
+		// wait for it and sets no exit code.
+		"PATHEXT=.COM;.EXE;.BAT;.CMD",
 		"PSModulePath=" + filepath.Join(filepath.Dir(exe), "Modules"),
 		"OS=Windows_NT",
 		"TEMP=" + dir,
@@ -479,7 +482,7 @@ func (p agentPaths) trayCommand() *exec.Cmd {
 	// also hide the first Status window the user asks to open.
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
 	cmd.Env = []string{}
-	for _, key := range []string{"SystemRoot", "WINDIR", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"} {
+	for _, key := range []string{"SystemDrive", "SystemRoot", "WINDIR", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"} {
 		if value, ok := os.LookupEnv(key); ok {
 			cmd.Env = append(cmd.Env, key+"="+value)
 		}
