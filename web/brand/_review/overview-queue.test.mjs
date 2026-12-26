@@ -393,6 +393,13 @@ test('an approval whose date has passed stays in the list, with the end of the c
   }
 });
 
+test('an order that waits for a computer to make the key says so, and never promises another attempt', () => {
+  const next = { kind: 'running', about: 'order', at: null, waitsFor: 'web01.example.test' };
+  const page = draw({ certificates: [certificate('key', { next })] });
+  assert.match(events(page)[0].words, /waits for web01\.example\.test to make the key$/);
+  assert.doesNotMatch(events(page)[0].words, /again|attempt/i);
+});
+
 test('a delivery or an order under way is never called a renewal by itself, whoever renews the certificate', () => {
   for (const renewal of ['renew', 'approve', 'by_hand', 'paused', 'on_hold', 'by_client', 'none'])
     for (const [next, says] of [[{ kind: 'running', at: null, about: 'delivery' }, 'Now is being delivered'], [{ kind: 'running', at: null, about: 'order' }, 'Now a new version is on order'],

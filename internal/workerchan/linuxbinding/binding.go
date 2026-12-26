@@ -125,6 +125,16 @@ func ScopeDirectory(roots []string, name string) string {
 	return best
 }
 
+// CoversDirectory reports whether files directly inside dir are already covered
+// by this scope, using the same closest-rule precedence as the agent.
+func (s *HostScope) CoversDirectory(dir string) bool {
+	if s == nil || !Path(dir) {
+		return false
+	}
+	root := ScopeDirectory(s.Paths, dir+"/x")
+	return root != "" && (root == dir || !slices.Contains(s.DirectPaths, root))
+}
+
 // AllowsPKCS12Unit requires an explicit grant on the most recent poll.
 // File-only agents never advertise PKCS12Units. The agent rechecks its
 // own live configuration and filesystem immediately before use.

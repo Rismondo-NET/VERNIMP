@@ -106,7 +106,9 @@ type job struct {
 
 // Build returns a plan for each certificate that has to move or needs a
 // conversion. The report comes from the agent, so every value is checked again.
-func Build(inventory workerchan.InventoryResult) []Plan {
+// scope is the host's latest reported Linux scope (nil if unknown); directories
+// and units already covered by it never receive an overwriting allow command.
+func Build(inventory workerchan.InventoryResult, scope *linuxbinding.HostScope) []Plan {
 	plans := []Plan{}
 	report := inventory.LinuxServices
 	if !report.Valid() || report == nil {
@@ -127,7 +129,7 @@ func Build(inventory workerchan.InventoryResult) []Plan {
 			if p.Unavailable = j.refused; p.Unavailable == "" {
 				p.Directory = directory(s.ID)
 				if s.ID == harborID {
-					p.Unit, p.Steps = "", j.harbor(report, uids, gids)
+					p.Unit, p.Steps = "", j.harbor(report, scope, uids, gids)
 					if len(j.files) == 0 {
 						p.Directory = ""
 					}
@@ -138,7 +140,7 @@ func Build(inventory workerchan.InventoryResult) []Plan {
 					p.Unit = ""
 					p.Containers = shownContainers(j.containers())
 				}
-				p.Steps = j.steps(report, uids, gids)
+				p.Steps = j.steps(report, scope, uids, gids)
 			}
 			plans = append(plans, p)
 		}
@@ -376,13 +378,39 @@ func idList(ids []int) string {
 	return strings.Join(text, ",")
 }
 
+func plainList(items []string) string {
+	switch len(items) {
+	case 0:
+		return ""
+	case 1:
+		return items[0]
+	default:
+		return strings.Join(items[:len(items)-1], ", ") + " and " + items[len(items)-1]
+	}
+}
+
+func isAre(items []string) string {
+	if len(items) > 1 {
+		return "are"
+	}
+	return "is"
+}
+
+func ownerSummary(uids, gids []int) string {
+	u := slices.Clone(uids)
+	g := slices.Clone(gids)
+	slices.Sort(u)
+	slices.Sort(g)
+	return "UID " + strings.ReplaceAll(idList(slices.Compact(u)), ",", ", ") + "; GID " + strings.ReplaceAll(idList(slices.Compact(g)), ",", ", ")
+}
+
 func (f file) install(from string) string {
 	copyFile := sudo("install", "-o", strconv.Itoa(f.uid), "-g", strconv.Itoa(f.gid), "-m", f.mode, "--", from, f.to)
 	return sudo("test", "!", "-e", f.to) + " && " + copyFile
 }
 
-func (j *job) steps(report *workerchan.LinuxServices, uids, gids []int) []Step {
-	dir, unit := directory(j.found.ID), j.found.Unit
+func (j *job) steps(report *workerchan.LinuxServices, scope *linuxbinding.HostScope, uids, gids []int) []Step {
+	dir := directory(j.found.ID)
 	steps := []Step{{
 		Title:    "Create a directory for the certificate files",
 		Text:     "The agent writes only into directories that belong to root. This one is for the certificates of this service, which does not use it yet.",
@@ -394,23 +422,7 @@ func (j *job) steps(report *workerchan.LinuxServices, uids, gids []int) []Step {
 	} else {
 		steps = append(steps, j.copy())
 	}
-	grant := Step{
-		Title:    "Allow the agent to deliver here",
-		Text:     "This gives the agent write access to the new directory. It does not start a delivery.",
-		Commands: j.grants(dir, uids, gids),
-		Undo: &Undo{Text: "Withdraw the permission. Keep it if another certificate of this service uses it.",
-			Commands: []string{sudo("vernimp-agent", "allow", "--remove", "--path", dir)}},
-	}
-	if len(grant.Commands) > 1 {
-		grant.Text = "This gives the agent write access to the new directory and lets it " + j.service.Delivery.Action + " " + j.loads() + ". It does not start a delivery."
-		if j.service.Delivery.Container {
-			for _, c := range j.containers() {
-				grant.Undo.Commands = append(grant.Undo.Commands, sudo(append(c.allow(), "--remove")...))
-			}
-		} else {
-			grant.Undo.Commands = append(grant.Undo.Commands, sudo("vernimp-agent", "allow", "--remove", "--unit", unit))
-		}
-	}
+	grant := j.grantStep(dir, scope, uids, gids)
 	if j.service.Delivery.Container {
 		steps = append(steps, j.mount(), j.recreate(), grant)
 	} else {
@@ -674,33 +686,88 @@ func (j *job) activate() Step {
 	return step
 }
 
-func (j *job) grants(dir string, uids, gids []int) []Command {
-	allow := []string{"vernimp-agent", "allow", "--path", dir}
-	if u, g := idList(uids), idList(gids); u != "0" || g != "0" {
-		allow = append(allow, "--uids", u, "--gids", g)
+// replaces warns about the one command that can take a permission away.
+const replaces = "A new allow command replaces the whole entry, so repeat every option that you want to keep. The agent asks for --replace first, but an older agent replaces the entry at once."
+
+func (j *job) grantStep(dir string, scope *linuxbinding.HostScope, uids, gids []int) Step {
+	var commands []Command
+	var undo []string
+	var held []string
+	need := ""
+	grantedDir, grantedUnit := false, false
+	if scope != nil && scope.CoversDirectory(dir) {
+		held = append(held, dir)
+	} else {
+		allow := []string{"vernimp-agent", "allow", "--path", dir}
+		if u, g := idList(uids), idList(gids); u != "0" || g != "0" {
+			allow = append(allow, "--uids", u, "--gids", g)
+		}
+		commands = append(commands, Command{Command: sudo(allow...)})
+		undo = append(undo, sudo("vernimp-agent", "allow", "--remove", "--path", dir))
+		grantedDir = true
 	}
-	out := []Command{{Command: sudo(allow...)}}
 	if j.service.Delivery.Container {
-		// Recreating a container can end an earlier grant, so it is given again.
+		// Recreating a container can end an earlier grant, so it is given again,
+		// unless a Quadlet unit already has a conflicting non-container grant.
 		for _, c := range j.containers() {
-			out = append(out, Command{Command: sudo(c.allow()...)})
+			had := scope != nil && slices.Contains(scope.Units, c.unit)
+			if c.definition != "" && had && !c.changed {
+				held = append(held, c.unit)
+				continue
+			}
+			commands = append(commands, Command{Command: sudo(c.allow()...)})
+			// What was allowed before may serve something else, so undoing this step keeps it.
+			if !had {
+				undo = append(undo, sudo(append(c.allow(), "--remove")...))
+			}
+			grantedUnit = true
 		}
-		return out
+	} else {
+		keystore := j.use.Layout == linuxservices.LayoutJKS
+		if keystore || slices.Contains(j.use.Blockers, "unit_not_allowed") {
+			if scope != nil && slices.Contains(scope.Units, j.found.Unit) {
+				held = append(held, j.found.Unit)
+				if keystore {
+					need = " This service needs it with --profile " + linuxbinding.PFXUnit + "."
+				}
+			} else {
+				text := ""
+				unit := []string{"vernimp-agent", "allow", "--service", j.found.ID, "--unit", j.found.Unit}
+				if keystore || j.use.Kind == linuxbinding.PFXUnit {
+					unit = append(unit, "--profile", linuxbinding.PFXUnit)
+				}
+				if effect := j.service.Delivery.Confirm; effect != "" {
+					unit = append(unit, "--action", j.service.Delivery.Action)
+					text = "Every delivery then needs a " + j.service.Delivery.Action + ", which " + effect + ". Run this command only if that is acceptable."
+				}
+				commands = append(commands, Command{Text: text, Command: sudo(unit...)})
+				undo = append(undo, sudo("vernimp-agent", "allow", "--remove", "--unit", j.found.Unit))
+				grantedUnit = true
+			}
+		}
 	}
-	keystore := j.use.Layout == linuxservices.LayoutJKS
-	if keystore || slices.Contains(j.use.Blockers, "unit_not_allowed") {
-		text := ""
-		unit := []string{"vernimp-agent", "allow", "--service", j.found.ID, "--unit", j.found.Unit}
-		if keystore || j.use.Kind == linuxbinding.PFXUnit {
-			unit = append(unit, "--profile", linuxbinding.PFXUnit)
+	if len(commands) == 0 {
+		return Step{
+			Title:    "Check the existing permission",
+			Text:     plainList(held) + " " + isAre(held) + " already allowed on this computer. Check with the command below that the existing permission covers these files (" + ownerSummary(uids, gids) + ") and this use." + need + " " + replaces,
+			Commands: []Command{{Command: sudo("vernimp-agent", "status")}},
 		}
-		if effect := j.service.Delivery.Confirm; effect != "" {
-			unit = append(unit, "--action", j.service.Delivery.Action)
-			text = "Every delivery then needs a " + j.service.Delivery.Action + ", which " + effect + ". Run this command only if that is acceptable."
-		}
-		out = append(out, Command{Text: text, Command: sudo(unit...)})
 	}
-	return out
+	text := "This gives the agent write access to the new directory. It does not start a delivery."
+	if grantedDir && grantedUnit {
+		text = "This gives the agent write access to the new directory and lets it " + j.service.Delivery.Action + " " + j.loads() + ". It does not start a delivery."
+	} else if grantedUnit {
+		text = "This lets the agent " + j.service.Delivery.Action + " " + j.loads() + ". It does not start a delivery."
+	}
+	if len(held) > 0 {
+		text += " " + plainList(held) + " " + isAre(held) + " already allowed on this computer, so check the existing entry with sudo vernimp-agent status before changing it." + need + " " + replaces
+		commands = append(commands, Command{Text: "Check the existing permission.", Command: sudo("vernimp-agent", "status")})
+	}
+	step := Step{Title: "Allow the agent to deliver here", Text: text, Commands: commands}
+	if len(undo) > 0 {
+		step.Undo = &Undo{Text: "Withdraw the permission. Keep it if another certificate of this service uses it.", Commands: undo}
+	}
+	return step
 }
 
 // lineage is the certbot certificate a file belongs to, or "".

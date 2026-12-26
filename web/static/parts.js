@@ -63,7 +63,7 @@
   };
   const needsYou = (status) => ['red', 'amber'].includes(status?.level);
   /** What VERNIMP does by itself, from `next` of a certificate: { kind, at }. */
-  const planned = ({ kind, at } = {}) => kind === 'running' ? 'Working on it now' : kind === 'attempt' ? !at ? 'Tries again by itself' : Date.parse(at) > clock.now() ? html`Tries again ${moment(at)}` : 'Its next attempt is due'
+  const planned = ({ kind, at, waitsFor } = {}) => waitsFor ? `Waits for ${waitsFor} to make the key` : kind === 'running' ? 'Working on it now' : kind === 'attempt' ? !at ? 'Tries again by itself' : Date.parse(at) > clock.now() ? html`Tries again ${moment(at)}` : 'Its next attempt is due'
     : kind === 'renew' ? at && Date.parse(at) > clock.now() ? `Renews ${date(at)}` : 'Renews now' : kind === 'ca_decides' ? 'Waits for approval at the CA' : kind === 'by_client' ? 'Its client renews it' : kind === 'by_hand' && at ? `Renew by hand from ${date(at)}` : kind === 'paused' ? 'Does not renew' : '';
   // What a row of GET /incidents is about, from the end of its id. The title says what happened to which thing.
   const HAPPENED = {

@@ -620,7 +620,7 @@
                 'VERNIMP CA',
                 environment(p.environment),
                 'See CA details',
-                caRow(p, '', [V.templates.templateButton(p), V.caReissue?.button(p), V.rootTrust?.button(p)]),
+                caRow(p, '', [V.templates.templateButton(p), V.caReissue?.button(p), V.rootTrust?.button(p), V.caDiscard?.button(p)]),
               ] : p.adcs ? [
                 html`<strong>${p.name}</strong>`,
                 html`Microsoft AD CS<small><code class="break">${p.adcs.caConfig}</code> · ${p.adcs.template}</small>`,
@@ -1761,7 +1761,7 @@
       environment: adapter.connection?.environment || body.environment, config: body.config, certificateCredential: isCertificateCredential(adapter, body.config) };
   }
 
-  V.connections = { status: connectionStatus, nameField: connectionName, fields: connectionFields, withStore, create: createConnection, address: connectionAddress, form: connectionForm, kindName, identitySummary, confirmAddresses: reviewDeviceChange, addressRefusal, explainAddressRefusal };
+  V.connections = { status: connectionStatus, nameField: connectionName, fields: connectionFields, withStore, create: createConnection, address: connectionAddress, form: connectionForm, kindName, identitySummary, confirmAddresses: reviewDeviceChange, reviewAddress: reviewDeviceHost, addressRefusal, explainAddressRefusal };
 
   Object.assign(V.connections, { stopped: stoppedDeliveries, ownCredential: isCertificateCredential });
 

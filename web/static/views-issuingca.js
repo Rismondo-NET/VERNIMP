@@ -394,9 +394,10 @@
         : ca.activeGeneration ? due && renew('primary')
         : button('Activate CA', { action: 'activate-issuing-root', tone: 'primary', allowed: may('manage'), reason: roleReason('manage') });
       const plan = may('read') && !api.isSample() && linkButton('Plan CA change', href(ca.id) + '/change-plan');
-      return html`${title(ca.name, rootCA(ca) ? 'VERNIMP root CA' : 'VERNIMP subordinate CA', html`${V.ui.rowActions('issuing-ca-more', ca.name, may('manage') && action, [ca.activeGeneration && V.rootTrust?.button({ ...ca, source: 'vernimp' }), ca.activeGeneration && V.caReissue?.button(ca), plan])}`)}
+      return html`${title(ca.name, rootCA(ca) ? 'VERNIMP root CA' : 'VERNIMP subordinate CA', html`${V.ui.rowActions('issuing-ca-more', ca.name, may('manage') && action, [ca.activeGeneration && V.rootTrust?.button({ ...ca, source: 'vernimp' }), ca.activeGeneration && V.caReissue?.button(ca), plan, V.caDiscard?.button(ca)])}`)}
         ${facts([
-          ['State', state(ca), ca.pendingGeneration && ca.activeGeneration ? 'Generation ' + ca.pendingGeneration + ' is awaiting its signed certificate.' : ''],
+          ['State', state(ca), ca.pendingGeneration && ca.activeGeneration ? 'Generation ' + ca.pendingGeneration + ' is awaiting its signed certificate.'
+            : ca.draft === 'renewal' ? 'A renewal is prepared, but not active.' : ''],
           ['Environment', ca.pendingGeneration && !ca.activeGeneration ? 'Set by the parent CA' : environment(ca.environment)],
           ['CA certificate expires', Number.isFinite(Date.parse(ca.notAfter)) ? dateTime(ca.notAfter) : ca.activeGeneration ? 'Unknown' : 'After activation',
             due ? 'Renewal is due. This CA or one above it ends soon.' : ''],

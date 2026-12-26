@@ -616,7 +616,7 @@
     // The head of the page already says that a new computer waits.
     return { whole: true, note: h.state === 'pending' ? step.next : html`${step.says} ${step.next}`,
       control: repairs() && { confirm: () => confirmButton(h, tone), resume: () => resumeButton(h, alerts, h.trouble === 'copied' ? '' : tone),
-        install: () => button('Install an agent…', { action: 'agent-downloads', data: { id: h.id }, tone }) }[step.does]?.() };
+        install: () => button(html`Install an agent…<span class="visually-hidden"> ${h.hostname}</span>`, { action: 'agent-downloads', data: { id: h.id }, tone }) }[step.does]?.() };
   }
   function mayDo(h) {
     if (h.state === 'pending') return 'Nothing until it is confirmed';
@@ -911,7 +911,7 @@
   const OLD_ROOT = 'Not on the root of this tenant yet';
   const agentSpec = ({ alerts, updates }) => {
     // The same step as on the page of the computer.
-    const step = (h) => agentStep({ host: h, parts: { agent: { alerts } } });
+    const step = (h) => agentStep({ host: h, parts: { agent: { alerts } } }, '');
     const next = (h) => step(h) ? repairs() ? { words: agentWords(h) || 'See what to do', href: href(h.id) } : { words: 'Waits for an administrator' } : { words: newer(h, updates) ? `Version ${newer(h, updates)} is ready` : '' };
     const state = (h) => agentState(h).words, first = ['New computer', ...new Set(['reinstate', 'copied', 'restore', 'clock', 'silent'].map((t) => TROUBLE[t][1])), 'No contact yet', 'Connected'];
     return {
@@ -926,7 +926,7 @@
         { id: 'seen', label: 'Last contact', fit: true, type: 'number', words: ['needs you first', 'needs you last'], value: (h) => first.indexOf(state(h)) * FAR - Date.parse(h.last_seen || 0),
           cell: contact },
         { id: 'mode', label: 'May do', value: mayDo, cell: mayDo },
-        { id: 'next', label: 'Next', cell: (h) => parts.next(next(h)) },
+        { id: 'next', label: 'Next', cell: (h) => manages() && agentWords(h) ? step(h).control : parts.next(next(h)) },
         { ...V.tables.environmentColumn({ optional: true }) }, V.tables.plain('platform', 'Platform', platformOf), V.tables.time('created', 'Added', (h) => h.created),
         V.tables.time('identity', 'Agent identity ends', (h) => h.not_after, 'Not known', { first: 'asc' }),
         { id: 'actions', label: '', locked: true, fit: true, cell: (h) => {
@@ -946,7 +946,7 @@
       const more = rowMenu('agents-more', 'agents', '', [linkButton('LDAPS overview', '#hosts?show=ldaps'),
         manages() && ui.settingOpen('address') && linkButton('Address that agents connect to', '#settings/address')].filter(Boolean));
       return html`${title('Agents', 'The agent is a program on a Windows or Linux computer. It reads and changes certificates there.', html`${may('read') && more}${add}`)}
-        ${manages() && (!workerPort ? html`<p class="notice">Agents cannot connect yet: no port is set for them. ${ui.settingLink('#settings/server/listeners?setting=worker_listen', 'Turn it on', 'Ask a platform administrator to turn it on')}.</p>`
+        ${manages() && (!workerPort ? html`<p class="notice">Agents cannot connect yet: no port is set for them. ${V.serverSettings.allowed() ? button('Turn on the port…', { action: 'agent-port' }) : 'Ask a platform administrator to turn it on.'}</p>`
           : !workerNames?.length && html`<p class="notice">The certificate of this server names no address that agents can use. ${ui.settingLink('#settings/server/console?setting=allowed_hosts', 'Review the allowed names', 'Ask a platform administrator to review the allowed names')}.</p>`)}
         ${paused > 0 && V.backup?.restoreIsOpen(data.alerts) && html`<p class="notice">A backup was restored. ${ui.settingLink('#settings/backup', 'Review the restore', '')} before you resume the computers.</p>`}
         <section class="panel systems compact-list" aria-label="Agents">${hosts.length ? V.tables.list('agent', hosts, agentSpec(data))

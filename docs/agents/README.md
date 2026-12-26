@@ -31,7 +31,7 @@ The host must reach the server's worker listener over HTTPS, for example `https:
 
 ## Install an agent
 
-1. Sign in to the console as an administrator. Open **Systems → Agents → Install an agent…** and choose **Windows** or **Linux**.
+1. Sign in to the console as an administrator. Open **Systems → Agents → Install an agent…** and choose **Windows** or **Linux**. If the server has no port for agents yet, the dialog says so first. A platform administrator turns it on there, and the dialog goes on after the restart.
 2. On Windows, choose **Download for Windows**, copy the one file to the computer and open it. On Linux, copy the line and run it in a terminal on the computer.
 3. Leave the dialog open. The computer appears in it with its name, address and match code. Compare them with the screen of the computer and choose **Confirm computer**. The dialog then waits for the first contact and says **connected**.
 
@@ -47,7 +47,7 @@ The Linux line loads a script from the agent address and starts it only if its S
 
 | Method | Where to start | Best for |
 | --- | --- | --- |
-| **Adoption** | No code. Leave the code blank or use `--adopt`. Approve it with **Agents → Compare and confirm…**. | Individual hosts. On a network the server knows, the server derives the environment from the source address. From any other network the request waits as **Unassigned** and you choose the environment when you adopt it. |
+| **Adoption** | No code. Leave the code blank or use `--adopt`. Approve it with **Agents → Compare and confirm…**. | Individual hosts. On a network the server knows, the server derives the environment from the source address. From any other network the request waits as **Unassigned** and you choose the environment when you adopt it. Both follow the device addresses as they are now, also for a computer that already waits. |
 | **One-use code** | **Agents → Install an agent… → Other ways → Code for one computer…** | One prepared host. The code is tied to that host name, source address and environment, and lasts ten minutes. |
 | **Bulk code** | **Agents → Install an agent… → Other ways → Code for many computers…** | A fleet rollout. One code serves many hosts in one environment. |
 
@@ -68,6 +68,8 @@ Your server administrator can turn adoption off. In that case every host needs a
 ### Adopt a host
 
 **Agents → Compare and confirm…** shows the host name, source address, environment and a **match code**: the first 16 characters of the public key fingerprint in four groups, for example `3F9A 21C4 77DE 0B12`. The Windows wizard and `vernimp-agent enroll` show the same code. Compare the name, address and match code with the computer, tick the confirmation and choose **Confirm computer**. You do not type the fingerprint. The full fingerprint is under **Full key fingerprint**, and the console submits the exact key it shows. If the computer sent a new request in the meantime, adoption is refused and you review the new request.
+
+While the computer waits, its environment follows **Settings → Device addresses**. Add its network there and the open dialog shows the environment within seconds. An address in the lists of several environments is refused until only one of them has it. The confirmation checks the list again.
 
 A request from a source address that belongs to no configured environment is listed as **Unassigned**. Compare the name, the address and the match code with the computer, then choose its environment in the dialog. Adopting it always needs a single-use approval that names the host and the chosen environment, also for lab and staging. Production needs a production approval. The server limits outstanding unassigned requests to 64, and to 4 per address. To refuse them, turn off **Computers outside known networks** under **Settings → Server settings → Computer enrollment**. Requests from configured networks are not affected.
 
@@ -344,6 +346,8 @@ sudo vernimp-agent allow --unit nginx.service --profile nginx
 - Supported profiles: `nginx`, `apache`, `haproxy` (with `--haproxy-config PATH`), `generic_unit` (with your own test command after `--`), `pkcs12_unit`, `openclaw_gateway` and `unchecked_unit`. The last one is for a service whose certificate VERNIMP cannot check over the network, see [Services without a live check](LINUX-SERVICES.md#services-without-a-live-check).
 - For one container, use `sudo vernimp-agent allow --container NAME` for Docker or `--quadlet UNIT` for a Podman Quadlet. A delivery then restarts only that container. [Containers](LINUX-SERVICES.md#containers) has the rules.
 - To let VERNIMP change the trusted roots of this computer, use `sudo vernimp-agent allow --trust-roots on`, and `off` to take it back. It is off by default and works on Debian, Ubuntu, Red Hat Enterprise Linux and systems based on them. Every root still needs an approval in the console. `sudo vernimp-agent status` shows it as `trust_roots`. See [Trust a root certificate on computers](../RUNBOOK.md#trust-a-root-certificate-on-computers).
+- **Add a certificate…** shows the same commands beside a place that is not allowed yet, with **Copy**. It only shows them. Once you ran them on the computer, the page finds the place by itself with the next contact of the agent. It asks for ten minutes; then **Read again** does it.
+- `allow` never silently overwrites or narrows an existing `--path`, `--unit`, `--service`, `--container` or `--quadlet` entry. Running the same command twice stays harmless, and renewing a container whose identity changed (`--container` on an existing Docker grant or `--quadlet` on an existing Quadlet grant) works directly. For any other difference — or a path already covered by a recursive parent rule — `allow` changes nothing, prints what is currently allowed and what would be lost or changed, and requires `--replace` to replace the entry on purpose (include every option you want to keep, such as `--recursive` and all UIDs and GIDs). Because older agents still replace silently and do not know `--replace`, the console omits `allow` commands for directories and units that already have a grant and points you to `sudo vernimp-agent status` first. The agent does not report a change of owners only, so choose **Read again** afterwards.
 - To withdraw a grant: `sudo vernimp-agent allow --remove --path /etc/web-tls` or `sudo vernimp-agent allow --remove --unit nginx.service`.
 
 The console shows the new scope after the next poll. System trust directories, such as `/etc/ssl` and `/etc/pki`, and their parents are reserved.

@@ -141,6 +141,8 @@
     prepareIssuingRoot: ['POST', '/api/v1/issuing-cas/{id}/prepare-activation'],
     retryIssuingCrl: ['POST', '/api/v1/issuing-cas/{id}/retry-crl'],
     uploadIssuingCertificate: ['PUT', '/api/v1/issuing-cas/{id}/signed-certificate'],
+    issuingDraft: ['GET', '/api/v1/issuing-cas/{id}/draft'],
+    discardIssuingDraft: ['DELETE', '/api/v1/issuing-cas/{id}/draft'],
     renewIssuingCa: ['POST', '/api/v1/issuing-cas/{id}/renewal'],
     issuingRevocations: ['GET', '/api/v1/issuing-cas/{id}/revocations'],
     revokeACMEVersion: ['POST', '/api/v1/certificates/{id}/versions/{versionId}/revoke-acme'],

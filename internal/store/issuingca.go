@@ -48,10 +48,12 @@ func GetIssuingCARequest(ctx context.Context, q Querier, id string) (IssuingCARe
 	return request, notFound(err)
 }
 
+// IssuingCARequestGeneration is zero for a CA without a request, for example
+// after its renewal was discarded.
 func IssuingCARequestGeneration(ctx context.Context, q Querier, id string) (int, error) {
 	var generation int
-	err := q.QueryRowContext(ctx, `SELECT generation FROM issuing_ca_requests WHERE ca_profile_id=?`, id).Scan(&generation)
-	return generation, notFound(err)
+	err := q.QueryRowContext(ctx, `SELECT COALESCE(MAX(generation),0) FROM issuing_ca_requests WHERE ca_profile_id=?`, id).Scan(&generation)
+	return generation, err
 }
 
 func IssuingCAPolicy(ctx context.Context, q Querier, id string) (string, error) {

@@ -88,7 +88,8 @@ type Host struct {
 	DisplayName      string `json:"display_name,omitempty"`
 	EnrollmentMethod string `json:"enrollmentMethod,omitempty"`
 	// Unassigned marks an adoption request from an address in no configured
-	// environment. Its Environment is empty until an administrator adopts it.
+	// environment. Its Environment is empty until an administrator adopts it,
+	// or until one environment lists the address (Channel.Placed).
 	Unassigned bool `json:"unassigned,omitempty"`
 	// ReviewedAddress is set for a host adopted from such an address: the one
 	// source address an administrator reviewed for this host and no other.
@@ -272,7 +273,27 @@ func (h identity) deliveryStatus(now time.Time) error {
 
 func (h identity) active(now time.Time) bool { return h.State == "active" && now.Before(h.NotAfter) }
 
-func (c *Channel) Hosts(ctx context.Context) ([]Host, error) { return listHosts(ctx, c.DB.SQL()) }
+func (c *Channel) Hosts(ctx context.Context) ([]Host, error) {
+	hosts, err := listHosts(ctx, c.DB.SQL())
+	for i := range hosts {
+		hosts[i] = c.Placed(hosts[i])
+	}
+	return hosts, err
+}
+
+// Placed gives a computer that waits without a code the environment whose
+// device addresses list its source address now: the rule of its arrival, on
+// today's lists. With no such environment, or several, h stays as recorded.
+// Nothing is written; Confirm decides again in its transaction.
+func (c *Channel) Placed(h Host) Host {
+	if c == nil || h.State != "pending" || h.EnrollmentMethod != "adoption" {
+		return h
+	}
+	if env, err := c.knownEnvironment(h.Address); err == nil && env != "" {
+		h.Environment, h.Unassigned = env, false
+	}
+	return h
+}
 
 func listHosts(ctx context.Context, q store.Querier) ([]Host, error) {
 	rows, err := q.QueryContext(ctx, `SELECT `+hostCols+` FROM worker_hosts WHERE deleted_ms IS NULL ORDER BY hostname,created_ms,id`)
@@ -519,11 +540,11 @@ func connectionName(ctx context.Context, q store.Querier, hostname string) (stri
 // Confirm signs and publishes a leaf only in the transaction that records
 // approval and creates the connection profile for this exact identity.
 //
-// assign is the environment an administrator chose for an unassigned adoption
-// request. It is required for such a request and refused for every other host:
-// a known environment is derived from the source address and never chosen.
-// Assigning records the reviewed association of this host with its one source
-// address. admit receives the host with the chosen environment and Unassigned
+// assign is the environment an administrator reviewed for an adoption request;
+// every other host refuses one. If one environment lists the source address
+// now, it decides, and another reviewed one is ErrSource. If none does, assign
+// is the choice and is required: that records the reviewed association of this
+// host with its one source address, and admit receives the host with Unassigned
 // still set, so it can require the approval an unassigned adoption needs.
 func (c *Channel) Confirm(ctx context.Context, actor, id, fingerprint, adapter, assign string, admit func(*sql.Tx, Host) error) (Host, error) {
 	ca, err := c.CA.Load(ctx)
@@ -537,6 +558,8 @@ func (c *Channel) Confirm(ctx context.Context, actor, id, fingerprint, adapter, 
 			return err
 		}
 		now := c.Clock.Now()
+		// The lists may have changed since the request, and since it was shown.
+		h.Host = c.Placed(h.Host)
 		if c.routes != nil && (!c.routes.owns(ctx, key("agent_host", id)) || !c.addressAllowed(h.Host)) {
 			return ErrConflict
 		}
@@ -557,15 +580,14 @@ func (c *Channel) Confirm(ctx context.Context, actor, id, fingerprint, adapter, 
 				return ErrAdoption
 			}
 		}
-		if h.Unassigned != (assign != "") {
+		if assign != "" && h.EnrollmentMethod != "adoption" {
 			return ErrConflict
 		}
 		if h.Unassigned {
 			if assign != store.EnvLab && assign != store.EnvStaging && assign != store.EnvProduction {
 				return ErrInvalid
 			}
-			// The network may have been configured since the request: then the
-			// environment is derived again and cannot be chosen.
+			// More than one environment lists the address: nobody can choose.
 			if env, err := c.knownEnvironment(h.Address); err != nil || env != "" {
 				return ErrSource
 			}
@@ -573,6 +595,16 @@ func (c *Channel) Confirm(ctx context.Context, actor, id, fingerprint, adapter, 
 				return err
 			}
 			h.Environment, h.ReviewedAddress = assign, h.Address
+		} else if h.EnrollmentMethod == "adoption" {
+			// The environment follows from the address. One that was reviewed
+			// as another is not confirmed.
+			if assign != "" && assign != h.Environment || len(c.Environments(h.Address)) > 1 {
+				return ErrSource
+			}
+			// Stored before it is admitted, so the approval gate reads it.
+			if _, err := tx.ExecContext(ctx, `UPDATE worker_hosts SET environment=?,environment_unassigned=0 WHERE id=? AND state='pending'`, h.Environment, id); err != nil {
+				return err
+			}
 		}
 		if err := admit(tx, h.Host); err != nil {
 			return err
@@ -622,8 +654,11 @@ func (c *Channel) Confirm(ctx context.Context, actor, id, fingerprint, adapter, 
 		h.State, h.NotAfter, h.ConnectionID = "active", leaf.NotAfter, p.ID
 		out = h.Host
 		detail := map[string]any{"fingerprint": h.Fingerprint, "connection_profile_id": p.ID}
-		if assign != "" {
-			detail["environment"], detail["reviewed_address"] = assign, h.ReviewedAddress
+		if h.EnrollmentMethod == "adoption" {
+			detail["environment"] = h.Environment
+		}
+		if h.ReviewedAddress != "" {
+			detail["reviewed_address"] = h.ReviewedAddress
 		}
 		return c.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "worker.confirmed", ObjectType: "worker_host", ObjectID: id, Detail: detail})
 	})
@@ -883,16 +918,24 @@ func (c *Channel) knownEnvironment(address string) (string, error) {
 	if c.CheckAddress == nil {
 		return "", ErrUnavailable
 	}
-	var found string
+	switch known := c.Environments(address); len(known) {
+	case 0:
+		return "", nil
+	case 1:
+		return known[0], nil
+	}
+	return "", ErrSource
+}
+
+// Environments are those whose device addresses list the address now.
+func (c *Channel) Environments(address string) []string {
+	var known []string
 	for _, env := range []string{store.EnvLab, store.EnvStaging, store.EnvProduction} {
-		if c.CheckAddress(env, address) == nil {
-			if found != "" {
-				return "", ErrSource
-			}
-			found = env
+		if c.CheckAddress != nil && c.CheckAddress(env, address) == nil {
+			known = append(known, env)
 		}
 	}
-	return found, nil
+	return known
 }
 
 // Renew gives the host whose key the peer has proven an identity under the root

@@ -76,8 +76,39 @@ type linuxHost struct {
 	image     func() ([]byte, error)
 	hostname  func() (string, error)
 	mounts    func() ([]byte, error)
-	system    string                                // the root directory, for tests. Empty: /
-	run       func(context.Context, []string) error // of the root step, for tests
+	system    string                                          // the root directory, for tests. Empty: /
+	run       func(context.Context, []string) error           // of the root step, for tests
+	show      func(context.Context, []string) ([]byte, error) // of systemd/docker, for tests
+	installed func([]string) bool                             // of service tests, for tests
+	uid       uint32                                          // expected owner of scope dirs, 0 (root) in production
+}
+
+func (h linuxHost) rootDir() string {
+	if h.system != "" {
+		return h.system
+	}
+	return "/"
+}
+
+func (h linuxHost) showFunc() func(context.Context, []string) ([]byte, error) {
+	if h.show != nil {
+		return h.show
+	}
+	return linuxUnitShow
+}
+
+func (h linuxHost) runFunc() func(context.Context, []string) error {
+	if h.run != nil {
+		return h.run
+	}
+	return linuxCommand
+}
+
+func (h linuxHost) installedFunc() func([]string) bool {
+	if h.installed != nil {
+		return h.installed
+	}
+	return linuxInstalled
 }
 
 var linuxSystemHost = linuxHost{paths: linuxSystemPaths, manage: linuxSystemd, directory: linuxDirectory, hostname: os.Hostname,
@@ -438,6 +469,7 @@ func (h linuxHost) allow(ctx context.Context, c clock.Clock, args []string, out 
 	digest := flags.String("update-sha256", "", "trusted update digest")
 	updateVersion := flags.String("update-version", "", "numbered release for the trusted update digest")
 	remove := flags.Bool("remove", false, "remove the scope entry")
+	replace := flags.Bool("replace", false, "replace an existing entry on purpose")
 	recursive := flags.Bool("recursive", false, "also allow subdirectories")
 	uids := flags.String("uids", "", "additional numeric file owners, comma-separated")
 	gids := flags.String("gids", "", "additional numeric file groups, comma-separated")
@@ -461,7 +493,7 @@ func (h linuxHost) allow(ctx context.Context, c clock.Clock, args []string, out 
 		}
 		grantCtx, cancel := clock.WithTimeout(ctx, requestBudget)
 		var err error
-		*name, serviceUnit, err = chosen.grant(grantCtx, linuxUnitShow)
+		*name, serviceUnit, err = chosen.grant(grantCtx, h.showFunc(), h.installedFunc())
 		cancel()
 		if err != nil {
 			return err
@@ -470,7 +502,7 @@ func (h linuxHost) allow(ctx context.Context, c clock.Clock, args []string, out 
 	}
 	if *container != "" || *quadlet != "" {
 		if *container != "" && *quadlet != "" || *name != "" || *service != "" || *profile != "" || *haproxy != "" || *uids != "" || *gids != "" || flags.NArg() != 0 {
-			return errors.New("--container and --quadlet name one container and take no other option than --action restart or --remove")
+			return errors.New("--container and --quadlet name one container and take no other option than --action restart, --replace or --remove")
 		}
 		if actionSet && *action != "restart" {
 			return errors.New("the only action for a container is restart. No signal is known to load new files in every image")
@@ -485,7 +517,7 @@ func (h linuxHost) allow(ctx context.Context, c clock.Clock, args []string, out 
 		}
 		if !*remove {
 			var err error
-			containers := linuxContainers{clock: c, state: h.paths.state, show: linuxUnitShow, run: linuxCommand}
+			containers := linuxContainers{clock: c, state: h.paths.state, root: h.system, show: h.showFunc(), run: h.runFunc()}
 			if serviceUnit, err = containers.allow(ctx, *name, *quadlet != ""); err != nil {
 				return err
 			}
@@ -501,6 +533,9 @@ func (h linuxHost) allow(ctx context.Context, c clock.Clock, args []string, out 
 	}
 	if *trust != "" && *trust != "on" && *trust != "off" || *trust != "" && *remove {
 		return errors.New("--trust-roots takes on or off")
+	}
+	if *replace && (*remove || *inspection != "" || *trust != "" || *digest != "") {
+		return errors.New("--replace applies only when changing an existing --path, --unit, --service, --container or --quadlet entry")
 	}
 	for _, v := range []string{*path, *name, *digest, *inspection, *trust} {
 		if v != "" {
@@ -537,12 +572,10 @@ func (h linuxHost) allow(ctx context.Context, c clock.Clock, args []string, out 
 	var entry string
 	if *path != "" {
 		entry = *path
-		config.Paths = linuxScopeEntry(config.Paths, *path, *remove)
-		if config.PathRules == nil {
-			config.PathRules = make(map[string]linuxPathRule)
-		}
-		delete(config.PathRules, *path)
-		if !*remove {
+		if *remove {
+			config.Paths = linuxScopeEntry(config.Paths, *path, true)
+			delete(config.PathRules, *path)
+		} else {
 			owners, err := linuxParseIDs(*uids)
 			if err != nil {
 				return err
@@ -551,13 +584,26 @@ func (h linuxHost) allow(ctx context.Context, c clock.Clock, args []string, out 
 			if err != nil {
 				return err
 			}
-			config.PathRules[*path] = linuxPathRule{Recursive: *recursive, UIDs: owners, GIDs: groups}
-			scope := linuxScope{root: "/"}
+			rule := linuxPathRule{Recursive: *recursive, UIDs: owners, GIDs: groups}
+			if slices.Contains(config.Paths, *path) {
+				old := config.PathRules[*path]
+				if !old.equal(rule) && !*replace {
+					return linuxPathConflict(*path, "", old, rule)
+				}
+			} else if ancestor := linuxbinding.ScopeDirectory(config.Paths, *path); ancestor != "" && config.PathRules[ancestor].Recursive && !*replace {
+				return linuxPathConflict(*path, ancestor, config.PathRules[ancestor], rule)
+			}
+			scope := linuxScope{root: h.rootDir(), uid: h.uid}
 			probe, err := scope.openLocal(*path + "/.vernimp-scope-check")
 			if err != nil {
 				return err
 			}
 			probe.close()
+			config.Paths = linuxScopeEntry(config.Paths, *path, false)
+			if config.PathRules == nil {
+				config.PathRules = make(map[string]linuxPathRule)
+			}
+			config.PathRules[*path] = rule
 		}
 	} else if *name != "" {
 		entry = *name
@@ -566,29 +612,35 @@ func (h linuxHost) allow(ctx context.Context, c clock.Clock, args []string, out 
 		}
 		if *remove {
 			delete(config.Units, *name)
-		} else if serviceUnit.Container != nil {
-			config.Units[*name] = serviceUnit
 		} else {
-			owners, err := linuxParseIDs(*uids)
-			if err != nil || len(owners) > 1 {
-				return errors.New("a unit requires a single numeric --uids value")
-			}
-			groups, err := linuxParseIDs(*gids)
-			if err != nil || len(groups) > 1 {
-				return errors.New("a unit requires a single numeric --gids value")
-			}
-			if (len(owners) == 0) != (len(groups) == 0) {
-				return errors.New("unit ownership overrides require both --uids and --gids")
-			}
-			uid, gid, err := linuxUnitAccounts(ctx, *name, *profile, owners, groups, linuxUnitShow)
-			if err != nil {
-				return err
-			}
-			unit := linuxUnit{Profile: *profile, Action: *action, HAProxyConfig: *haproxy, Test: flags.Args()}
-			if *service != "" {
+			var unit linuxUnit
+			if serviceUnit.Container != nil {
 				unit = serviceUnit
+			} else {
+				owners, err := linuxParseIDs(*uids)
+				if err != nil || len(owners) > 1 {
+					return errors.New("a unit requires a single numeric --uids value")
+				}
+				groups, err := linuxParseIDs(*gids)
+				if err != nil || len(groups) > 1 {
+					return errors.New("a unit requires a single numeric --gids value")
+				}
+				if (len(owners) == 0) != (len(groups) == 0) {
+					return errors.New("unit ownership overrides require both --uids and --gids")
+				}
+				uid, gid, err := linuxUnitAccounts(ctx, *name, *profile, owners, groups, h.showFunc())
+				if err != nil {
+					return err
+				}
+				unit = linuxUnit{Profile: *profile, Action: *action, HAProxyConfig: *haproxy, Test: flags.Args()}
+				if *service != "" {
+					unit = serviceUnit
+				}
+				unit.UID, unit.GID = uid, gid
 			}
-			unit.UID, unit.GID = uid, gid
+			if old, exists := config.Units[*name]; exists && !old.equal(unit) && !old.sameContainerKind(unit) && !*replace {
+				return linuxUnitConflict(*name, old, unit)
+			}
 			config.Units[*name] = unit
 		}
 	} else if *inspection != "" {
@@ -767,6 +819,203 @@ func linuxScopeEntry(entries []string, entry string, remove bool) []string {
 	}
 	slices.Sort(entries)
 	return entries
+}
+
+// sameLinuxIDs ignores order and repetition, which a file written by hand can have.
+func sameLinuxIDs(a, b []int) bool {
+	a, b = slices.Clone(a), slices.Clone(b)
+	slices.Sort(a)
+	slices.Sort(b)
+	return slices.Equal(slices.Compact(a), slices.Compact(b))
+}
+
+func (r linuxPathRule) equal(other linuxPathRule) bool {
+	return r.Recursive == other.Recursive && sameLinuxIDs(r.UIDs, other.UIDs) && sameLinuxIDs(r.GIDs, other.GIDs)
+}
+
+func (u linuxUnit) equal(other linuxUnit) bool {
+	sameContainer := (u.Container == nil) == (other.Container == nil) &&
+		(u.Container == nil || *u.Container == *other.Container)
+	return u.Profile == other.Profile && u.Action == other.Action &&
+		u.HAProxyConfig == other.HAProxyConfig && slices.Equal(u.Test, other.Test) &&
+		u.UID == other.UID && u.GID == other.GID && u.Service == other.Service && sameContainer
+}
+
+// sameContainerKind reports whether both grants are for the same container
+// mechanism (Docker or Podman Quadlet), so renewing a recreated container works
+// without --replace while a collision with a non-container unit is refused.
+func (u linuxUnit) sameContainerKind(other linuxUnit) bool {
+	return u.Container != nil && other.Container != nil && (u.Container.Quadlet != "") == (other.Container.Quadlet != "")
+}
+
+func linuxJoinPlain(items []string) string {
+	switch len(items) {
+	case 0:
+		return ""
+	case 1:
+		return items[0]
+	default:
+		return strings.Join(items[:len(items)-1], ", ") + " and " + items[len(items)-1]
+	}
+}
+
+func linuxJoinIDs(ids []int) string {
+	parts := make([]string, len(ids))
+	for i, id := range ids {
+		parts[i] = strconv.Itoa(id)
+	}
+	return strings.Join(parts, ", ")
+}
+
+func linuxDescribePathRule(r linuxPathRule) string {
+	parts := []string{"this directory only"}
+	if r.Recursive {
+		parts[0] = "this directory and its subdirectories"
+	}
+	if len(r.UIDs) == 0 && len(r.GIDs) == 0 {
+		parts = append(parts, "owners: root and the service's account")
+	} else {
+		if len(r.UIDs) == 0 {
+			parts = append(parts, "UID: root and the service's account")
+		} else {
+			parts = append(parts, "UID "+linuxJoinIDs(r.UIDs))
+		}
+		if len(r.GIDs) == 0 {
+			parts = append(parts, "GID: root and the service's account")
+		} else {
+			parts = append(parts, "GID "+linuxJoinIDs(r.GIDs))
+		}
+	}
+	return strings.Join(parts, "; ")
+}
+
+func linuxDiffIDs(label string, oldIDs, nextIDs []int) (lost, added string) {
+	switch {
+	case sameLinuxIDs(oldIDs, nextIDs):
+		return "", ""
+	case len(oldIDs) == 0 && len(nextIDs) != 0:
+		return "default service " + label + " access", ""
+	case len(oldIDs) != 0 && len(nextIDs) == 0:
+		return "explicit " + label + "s (" + linuxJoinIDs(oldIDs) + ")", ""
+	}
+	var drop, add []int
+	for _, id := range oldIDs {
+		if !slices.Contains(nextIDs, id) {
+			drop = append(drop, id)
+		}
+	}
+	for _, id := range nextIDs {
+		if !slices.Contains(oldIDs, id) {
+			add = append(add, id)
+		}
+	}
+	if len(drop) > 0 {
+		lost = label + " " + linuxJoinIDs(drop)
+	}
+	if len(add) > 0 {
+		added = "add " + label + " " + linuxJoinIDs(add)
+	}
+	return lost, added
+}
+
+func linuxPathConflict(target, ancestor string, old, next linuxPathRule) error {
+	var lost, added []string
+	if old.Recursive && !next.Recursive {
+		lost = append(lost, "access to subdirectories (--recursive)")
+	} else if !old.Recursive && next.Recursive {
+		added = append(added, "also allow subdirectories (--recursive)")
+	}
+	if l, a := linuxDiffIDs("UID", old.UIDs, next.UIDs); l != "" {
+		lost = append(lost, l)
+	} else if a != "" {
+		added = append(added, a)
+	}
+	if l, a := linuxDiffIDs("GID", old.GIDs, next.GIDs); l != "" {
+		lost = append(lost, l)
+	} else if a != "" {
+		added = append(added, a)
+	}
+	if ancestor != "" {
+		if len(lost) > 0 {
+			return fmt.Errorf("%s is already covered by %s (%s). Adding a separate rule for %s would override it there and lose %s. Nothing was changed. To override it on purpose, run the command again with --replace.",
+				target, ancestor, linuxDescribePathRule(old), target, linuxJoinPlain(lost))
+		}
+		return fmt.Errorf("%s is already covered by %s (%s). Adding a separate rule for %s would override it there. Nothing was changed. To add it anyway, run the command again with --replace.",
+			target, ancestor, linuxDescribePathRule(old), target)
+	}
+	if len(lost) > 0 {
+		return fmt.Errorf("%s is already allowed (%s). Replacing it would lose %s. Nothing was changed. To replace it on purpose, run the command again with --replace (include every option you want to keep).",
+			target, linuxDescribePathRule(old), linuxJoinPlain(lost))
+	}
+	return fmt.Errorf("%s is already allowed (%s). This command would widen it to %s. Nothing was changed. To change it on purpose, run the command again with --replace.",
+		target, linuxDescribePathRule(old), linuxJoinPlain(added))
+}
+
+func linuxDescribeUnit(u linuxUnit) string {
+	if u.Container != nil {
+		if u.Container.Quadlet != "" {
+			return fmt.Sprintf("Podman Quadlet container (%s, action %s)", u.Container.Quadlet, u.Action)
+		}
+		if u.Container.Project != "" {
+			return fmt.Sprintf("Docker Compose container (%s/%s, action %s)", u.Container.Project, u.Container.Service, u.Action)
+		}
+		return fmt.Sprintf("Docker container (action %s)", u.Action)
+	}
+	parts := []string{"profile " + u.Profile, "action " + u.Action}
+	if u.Service != "" {
+		parts = append(parts, "service "+u.Service)
+	}
+	if u.HAProxyConfig != "" {
+		parts = append(parts, "HAProxy config "+u.HAProxyConfig)
+	}
+	if len(u.Test) > 0 {
+		parts = append(parts, "test "+strings.Join(u.Test, " "))
+	}
+	parts = append(parts, fmt.Sprintf("account %d:%d", u.UID, u.GID))
+	return strings.Join(parts, "; ")
+}
+
+func linuxUnitConflict(name string, old, next linuxUnit) error {
+	var lost []string
+	switch {
+	case old.Container != nil && next.Container == nil:
+		lost = append(lost, "the container restart grant")
+	case old.Container == nil && next.Container != nil:
+		lost = append(lost, fmt.Sprintf("the %s grant (%s)", old.Profile, linuxDescribeUnit(old)))
+	default:
+		if old.Profile != next.Profile {
+			lost = append(lost, fmt.Sprintf("profile %s (would become %s)", old.Profile, next.Profile))
+		}
+		if old.Action != next.Action {
+			lost = append(lost, fmt.Sprintf("action %s (would become %s)", old.Action, next.Action))
+		}
+		if old.Service != next.Service {
+			if old.Service != "" {
+				lost = append(lost, "service command for "+old.Service)
+			} else {
+				lost = append(lost, "plain unit activation (would use service "+next.Service+")")
+			}
+		}
+		if old.HAProxyConfig != next.HAProxyConfig {
+			if old.HAProxyConfig != "" {
+				lost = append(lost, "HAProxy config "+old.HAProxyConfig)
+			} else {
+				lost = append(lost, "previous configuration (would set HAProxy config "+next.HAProxyConfig+")")
+			}
+		}
+		if !slices.Equal(old.Test, next.Test) {
+			if len(old.Test) > 0 {
+				lost = append(lost, fmt.Sprintf("test command %q", strings.Join(old.Test, " ")))
+			} else {
+				lost = append(lost, fmt.Sprintf("built-in test (would use %q)", strings.Join(next.Test, " ")))
+			}
+		}
+		if old.UID != next.UID || old.GID != next.GID {
+			lost = append(lost, fmt.Sprintf("account %d:%d (would become %d:%d)", old.UID, old.GID, next.UID, next.GID))
+		}
+	}
+	return fmt.Errorf("%s is already allowed (%s). Replacing it would lose %s. Nothing was changed. To replace it on purpose, run the command again with --replace.",
+		name, linuxDescribeUnit(old), linuxJoinPlain(lost))
 }
 
 func linuxRecoverFiles(ctx context.Context, c clock.Clock, out io.Writer) error {

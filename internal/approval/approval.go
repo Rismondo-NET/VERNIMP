@@ -189,6 +189,12 @@ type Scope struct {
 	// is the environment of that host for the production gate, and a
 	// single-use approval for the adoption names it.
 	AdoptionEnvironment string
+	// NetworkEnvironment is for the preview of a confirm_worker: the
+	// environment that the device addresses give WorkerHost now, while another
+	// one, or a placeholder, is still recorded. The server alone sets it. The
+	// confirmation records the environment before it is admitted and leaves
+	// this empty.
+	NetworkEnvironment string
 	// WindowsRoles are the Windows service roles a host gains by the change. A
 	// single-use approval names each of them, so that it allows no other
 	// service and no other restart.
@@ -666,6 +672,10 @@ func productionObjects(ctx context.Context, q store.Querier, sc Scope, computers
 		if sc.AdoptionEnvironment == store.EnvProduction {
 			out = append(out, "worker host "+sc.WorkerHost)
 		}
+	} else if sc.Action == ActionConfirmWorker && sc.NetworkEnvironment != "" {
+		if sc.NetworkEnvironment == store.EnvProduction {
+			out = append(out, "worker host "+sc.WorkerHost)
+		}
 	} else if !slices.Contains(out, "worker host "+sc.WorkerHost) {
 		if err := check("worker_hosts", "worker host", sc.WorkerHost); err != nil {
 			return nil, err
@@ -885,13 +895,15 @@ func (s *Service) Need(ctx context.Context, q store.Querier, sc Scope) (Need, er
 		} else if sc.Action == ActionConfirmWorker {
 			why = "adopting a host from a network in no configured environment requires approval in every environment"
 		} else if sc.Action == ActionDeviceReplace {
-			why = "a replaced device gets the certificates and private keys of the recorded one, so it is named in an approval in every environment"
+			why = "the new device can receive the certificates and private keys of the recorded one, so it is named in an approval in every environment"
 		} else if sc.Action == ActionTrustRoot {
 			why = "a computer that trusts a root accepts every certificate of its CA, so it is named in an approval in every environment"
 		} else if sc.Action == ActionInitializeBinding {
 			why = "the first setup of a service binding requires its own approval in every environment"
-		} else {
+		} else if sc.Action == ActionCAActivate {
 			why = "activating a subordinate CA requires an approval in every environment"
+		} else {
+			why = "this action requires its own approval in every environment"
 		}
 	}
 	list, err := s.active(ctx, q)

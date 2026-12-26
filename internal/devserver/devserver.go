@@ -535,6 +535,8 @@ func (s *Server) controlHandler() http.Handler {
 			err = s.askToJoin(r.Context(), r.URL.Query().Get("name"))
 		case "host-reports":
 			err = s.reportHost(r.Context())
+		case "host-works":
+			err = s.workAsLinux(r.Context(), r.URL.Query().Get("allowed") == "true", r.URL.Query().Get("harbor") == "true")
 		case "backup", "backup-stale":
 			result, err = s.makeBackup(r.Context(), r.PathValue("name") == "backup-stale")
 		case "renewal-window", "renewal-due":

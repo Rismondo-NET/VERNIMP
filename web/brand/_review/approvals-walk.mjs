@@ -690,7 +690,7 @@ export async function productionWalk(c) {
   };
   await openReview();
   const reviewText = await text('#main');
-  check('first delivery (production): the review names the certificate, the system, the change and how it is checked afterwards, and says what is production', /Nothing has changed yet/.test(reviewText) && /Waiting shop/.test(reviewText) && /Production firewall/.test(reviewText) && /During the change/.test(reviewText) && /Afterwards VERNIMP reads the setting back/.test(reviewText) && await page.eval(`[...document.querySelectorAll('.secure-summary .tag')].some((tag) => tag.textContent.trim() === 'Production')`), reviewText.slice(0, 900));
+  check('first delivery (production): the review names the certificate, the system, the change and how it is checked afterwards, and says what is production', /Nothing is ordered or delivered yet/.test(reviewText) && /Waiting shop/.test(reviewText) && /Production firewall/.test(reviewText) && /During the change/.test(reviewText) && /Afterwards VERNIMP reads the setting back/.test(reviewText) && await page.eval(`[...document.querySelectorAll('.secure-summary .tag')].some((tag) => tag.textContent.trim() === 'Production')`), reviewText.slice(0, 900));
   // Renewal without asking again is a choice of its own. The standing approval is given further down.
   check('first delivery (production): the review offers renewal without a further approval as a choice', await page.exists('#secure-unattended'));
   if (await page.eval(`document.querySelector('#secure-unattended').checked`)) await page.click('#secure-unattended');

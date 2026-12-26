@@ -1257,6 +1257,8 @@
 
   views.certificate = {
     renewalTiming,
+    /** Orders a new certificate from a form that was its confirmation. The dialog opens only if an approval is missing. */
+    order: (c) => pieces.confirmAction({ ...issueSpec(c, null), silentWhenFree: true }),
     section: 'certificates',
     parent: ['certificates', 'Certificates'],
     title: (c) => c.name,
@@ -1565,7 +1567,7 @@
           : registration ? html`<p class="notice">The template of the CA has to allow digital signature and key encipherment with an RSA key.${registration.environment === 'production' && ' The order needs an approval.'}</p>`
           : agentName && agentIntro(agentName, agentTarget, route),
         labelledBy,
-        submit: 'Create certificate',
+        submit: test ? 'Create and issue' : 'Create certificate',
         onCancel,
         columns: !!onCancel,
         summaryAt: 'left',
@@ -1619,9 +1621,9 @@
             throw error;
           }
         },
-        onSuccess: (r, _values, submitter) => {
-          V.forms.created(r, consoleName || route?.consumer ? 'Certificate defined. Review the place before issuing.' : 'Certificate defined. The next step is to issue it.');
-          if (onSaved) return onSaved(r, submitter);
+        onSuccess: (r, values, submitter) => {
+          if (!test) V.forms.created(r, consoleName || route?.consumer ? 'Certificate defined. Review the place before issuing.' : 'Certificate defined. The next step is to issue it.');
+          if (onSaved) return onSaved(r, submitter, values);
           else location.hash = `#certificates/${r.id}`;
         },
       });
@@ -2861,7 +2863,7 @@
     const c = context ? context.data.testCertificates.find((certificate) => certificate.id === button.dataset.id)
       : V.current.name === 'settings-address' ? current()?.rows.find(row => row.order?.id === button.dataset.id)?.order : current();
     if (!c) return;
-    return pieces.confirmAction(issueSpec(c, context?.reload || refresh));
+    return pieces.confirmAction(issueSpec(c, context?.ordered || refresh));
   });
   function issueSpec(c, after) {
     const delivers = deliversAfterIssue(c);

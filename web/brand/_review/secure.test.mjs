@@ -99,6 +99,9 @@ test('a Windows server is read although some of its services name no place that 
   const places = plain(logic.hostPlaces({ host, adapter: agent }));
   assert.deepEqual(places.map((p) => [p.detail, !!p.reason, p.managed]), [['dc.example.test:636', false, null], ['dc.example.test:3269', true, null],
     ['Shop, port 8443', false, null], ['Token-Signing primary', true, null], ['ip 0.0.0.0:5986', true, null]]);
+  // Somebody at the computer stopped deliveries. Only somebody there can allow them again, and the place says how.
+  const stopped = plain(logic.hostPlaces({ host: { ...host, windows_role_report: 'blocked' }, adapter: agent }));
+  assert.match(stopped.find((p) => p.detail === 'Shop, port 8443').reason, /a local administrator runs VERNIMP-Setup\.exe there\.$/);
 });
 
 test('network policies are chosen by name, and those with the same certificate belong together', () => {

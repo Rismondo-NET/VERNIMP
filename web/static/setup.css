@@ -75,7 +75,7 @@ main:has(> .setup-layout) { padding-bottom: var(--space-4); }
 .setup-panel h2 {
   margin: 0 0 var(--space-3);
 }
-.setup-panel #setup-heading:focus {
+.setup-panel :is(#setup-heading, [data-setup-list='issuance']):focus {
   outline: none;
 }
 .setup-panel #setup-error:focus-visible {
@@ -212,9 +212,6 @@ main:has(> .setup-layout) { padding-bottom: var(--space-4); }
 .setup-editor :is(input, select, textarea) {
   min-width: 0;
   max-width: 100%;
-}
-.setup-recheck {
-  margin-block: var(--space-4);
 }
 /* A list under a row of buttons keeps the same gap as the rest of the step. */
 .setup-panel .actions + [data-setup-list] {

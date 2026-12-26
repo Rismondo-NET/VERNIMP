@@ -122,18 +122,16 @@ func (a Acting) confirmWorkerHost(ctx context.Context, id, fp, environment strin
 	if err != nil {
 		return workerchan.Host{}, err
 	}
-	// Only an unassigned adoption request takes a chosen environment. A known
-	// environment is derived from the source address and only confirmed here.
+	// Read first, so that a refusal gives the reason; Confirm decides again in
+	// its transaction.
+	if current, err = a.s.adoptionPlace(current, environment); err != nil {
+		return workerchan.Host{}, err
+	}
+	if current.Unassigned && environment == "" {
+		return workerchan.Host{}, invalid("choose the environment for the host requesting adoption from an unassigned network")
+	}
 	assign := ""
-	if current.Unassigned {
-		// Read first, so the refusal names the network; Confirm decides again
-		// in its transaction.
-		if err := a.s.adoptionNetworkClaimed(current); err != nil {
-			return workerchan.Host{}, err
-		}
-		if environment == "" {
-			return workerchan.Host{}, invalid("choose the environment for the host requesting adoption from an unassigned network")
-		}
+	if current.EnrollmentMethod == "adoption" {
 		assign = environment
 	}
 	h, err := a.s.Workers.Confirm(ctx, a.who.ID, id, fp, a.s.WorkerAdapter, assign, func(tx *sql.Tx, h workerchan.Host) error {
@@ -150,10 +148,10 @@ func (a Acting) confirmWorkerHost(ctx context.Context, id, fp, environment strin
 		return a.admitWorker(ctx, tx, h)
 	})
 	if errors.Is(err, workerchan.ErrSource) {
-		if claimed := a.s.adoptionNetworkClaimed(current); claimed != nil {
-			return h, claimed
+		if _, reason := a.s.adoptionPlace(current, environment); reason != nil {
+			return h, reason
 		}
-		return h, conflictf("the host's source address now belongs to a configured environment. Refresh Agents and review the request again")
+		return h, conflictf("the device addresses changed while the computer was confirmed. Compare it again")
 	}
 	if errors.Is(err, workerchan.ErrAdoption) {
 		return h, conflictf("this host can no longer be adopted without a code. Reject the request and enroll the host with a code")
@@ -251,32 +249,24 @@ func (s *Service) WorkerSourceAllowed(environment, address, reviewed string) err
 	return fmt.Errorf("%w: the worker address must belong to the configured %s device addresses", authz.ErrEnvironment, environment)
 }
 
-// adoptionNetworkClaimed refuses to adopt a host from an unassigned network
-// into a chosen environment once a configured network holds its address: the
-// environment then follows from that network, and the request has to be
-// reviewed again. It applies the rule workerchan.Confirm applies in the
-// transaction (the device policy of each environment, as the worker channel
-// is given it), reads only, and changes no policy. A host that is not
-// unassigned, or whose address does not parse, is left to Confirm.
-func (s *Service) adoptionNetworkClaimed(h workerchan.Host) error {
-	if !h.Unassigned {
-		return nil
+// adoptionPlace is a computer that waits without a code as the device addresses
+// place it now, for a preview or a confirmation in the chosen environment. An
+// address that one environment lists decides alone; a choice that differs, and
+// an address in several, is refused with the reason. It reads only;
+// workerchan.Confirm applies the same rule again in its transaction.
+func (s *Service) adoptionPlace(h workerchan.Host, chosen string) (workerchan.Host, error) {
+	if s.Workers == nil || h.State != "pending" || h.EnrollmentMethod != "adoption" {
+		return h, nil
 	}
-	addr, err := netip.ParseAddr(h.Address)
-	if err != nil {
-		return nil
+	known := s.Workers.Environments(h.Address)
+	if len(known) > 1 {
+		return h, conflictf("the address %s of the computer is in the device addresses of %s. Leave it in one of them, then confirm the computer", h.Address, strings.Join(known, " and "))
 	}
-	var known []string
-	for _, env := range []string{store.EnvLab, store.EnvStaging, store.EnvProduction} {
-		if s.Environments.AgentPolicy(env).Check(h.Address, addr) == nil {
-			known = append(known, env)
-		}
+	h = s.Workers.Placed(h)
+	if !h.Unassigned && chosen != "" && chosen != h.Environment {
+		return h, conflictf("the address %s of the computer now belongs to the %s device addresses, so the computer belongs to %s and not to %s. Compare it again", h.Address, h.Environment, h.Environment, chosen)
 	}
-	if len(known) == 0 {
-		return nil
-	}
-	return conflictf("the host's source address %s now belongs to the configured %s device addresses, so its environment follows from that network and cannot be chosen. "+
-		"Refresh Agents and review the request again", h.Address, strings.Join(known, " and "))
+	return h, nil
 }
 
 // WorkerConfirmScope is the approval scope of confirming or adopting a host. An
