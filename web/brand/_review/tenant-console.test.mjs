@@ -88,7 +88,7 @@ for (const admin of [false, true]) test(`directory ${admin ? 'administrator' : '
   assert.match(main(), /Read only/);
   assert.match(main(), /href="#certificates\/crt_example"/);
   assert.doesNotMatch(main(), /New certificate|Create a manual CSR|Sign a CSR|#settings|#certificates\/sign-csr|Actions/);
-  assert.deepEqual(f.calls.map(c => c.url), ['/api/v1/session', '/api/v1/certificates']);
+  assert.deepEqual(f.calls.map(c => c.url), ['/api/v1/session', '/api/v1/certificates?category=services']);
   f.transport.reply = () => answer(guestCertificate);
   f.location.hash = '#certificates/crt_example';
   await f.V.app.redraw();
@@ -110,7 +110,7 @@ for (const admin of [false, true]) test(`directory ${admin ? 'administrator' : '
   }
   for (const name of ['archiveCertificate', 'renameTenant', 'alerts', 'updates', 'certificateWithDestinations', ...(admin ? [] : ['tenants'])])
     await assert.rejects(f.V.api.call(name), { status: 403 });
-  assert.deepEqual(f.calls.slice(4).map(c => c.url), Array(4).fill('/api/v1/certificates'));
+  assert.deepEqual(f.calls.slice(4).map(c => c.url), Array(4).fill('/api/v1/certificates?category=services'));
   if (admin) {
     f.transport.reply = () => answer({ tenants: [] });
     await f.V.api.call('tenants');

@@ -43,7 +43,7 @@ test('inventory search, role limits, local filters, progressive rows and keyboar
     window.calls = [];
     V.api.call = async (method, opts) => {
       window.calls.push(method);
-      if (method === 'certificateInventory' || method === 'certificates') return {certificates};
+      if (/^certificate(sOf|InventoryOf|s)$/.test(method)) return {certificates};
       if (method === 'teamAccess') return {teams: window.noTeams ? [] : [{id:'test'}]};
       if (method === 'hosts' && window.slow) return new Promise(resolve => { window.complete = () => resolve({hosts}); });
       if (method === 'hosts') return {hosts};

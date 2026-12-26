@@ -2568,14 +2568,14 @@ For an active agent, an operator or administrator can choose **… → Inspect n
 
 The strip at the top has one cell for each part. Each cell counts one thing and leads to the list with the same number. A cell without such a list is no link.
 
-- **Certificates**: how many are valid and were seen live.
+- **Certificates**: how many are valid and were seen live. Once a device got a certificate through SCEP or EST, this is **Servers and services**, and **Clients and devices** stands beside it with its own count and its own sign. See [Servers and services, clients and devices](#servers-and-services-clients-and-devices). The two counts add up to the total under the title, which leads to the complete inventory.
 - **Systems**: how many of those with a certificate were checked and show the right one.
 - **Computers**: how many of the computers with an agent report in. A new, suspended or revoked one does not count as reporting.
 - **Safety**: the last verified backup, and whether failures reach somebody. They do if a rule without a limit to a team, environment or certificate sends them to a channel that works. In a tenant the cell speaks of the channels of that tenant, and for a platform administrator also of those of the installation. It names the first problem and opens the settings where that is solved.
 
 One rule gives every cell its sign. It is red or amber only if a row under **Needs you** is about this part. It is green only if all that the cell counts is good, and a backup is good for 7 days. One paused, failed or unchecked item takes the green away. Without a sign nothing is wrong that VERNIMP knows of, but not all of it is proved. You see only the cells whose source your role may read.
 
-**Coming up** shows the next ten events by date. Green is a renewal that VERNIMP does by itself. Blue is an order or a delivery under way, whoever started it. A grey ring waits for somebody: an approval, a renewal by hand or a paused renewal. What waits for a repair stands only under **Needs you**, and so does an overdue approval that has a row there. Any other overdue approval stays in this list, also after the certificate has ended. **Done in the last 7 days** lists what VERNIMP finished by itself. The last line counts the certificates that Discovery found and VERNIMP does not manage, those from public logs and from earlier scans included.
+**Coming up** shows the next ten events by date. Green is a renewal that VERNIMP does by itself. Blue is an order or a delivery under way, whoever started it. A grey ring waits for somebody: an approval, a renewal by hand or a paused renewal. What waits for a repair stands only under **Needs you**, and so does an overdue approval that has a row there. Any other overdue approval stays in this list, also after the certificate has ended. It holds only servers and services. Devices of one profile with the same problem are one row under **Needs you**, and its button lists exactly them. **Done in the last 7 days** lists what VERNIMP finished by itself and counts the devices that got a certificate. The last line counts the certificates that Discovery found and VERNIMP does not manage, those from public logs and from earlier scans included.
 
 ### Hide a CT warning on Overview
 
@@ -3470,6 +3470,27 @@ When you skip versions, the same frame shows the offered release first, then eac
 Notes come from the release source and carry no publisher verification. The console formats headings, lists, emphasis, code and links to `https` addresses, and shows everything else as the text it is. It loads no images. Links open in a new tab. Each entry ends after 16 KiB with a mark if shortened. The console keeps up to 32 versions and 64 KiB of text in total. With publisher pins the console also flags missing notes if an earlier release lacks a usable signature file. Choose **Read all notes on GitHub** to open a single shortened release, or **View all releases on GitHub** for several versions or missing entries. Installation still requires separate confirmation.
 
 **Cancelling** means the server has recorded a request to discard the prepared release and is waiting for the updater. Refresh status to see its outcome. This status is shared across sessions.
+
+## Servers and services, clients and devices
+
+Once a device got a certificate through a SCEP or EST profile, **Certificates** has two lists. VERNIMP decides which one a certificate is in, and the Overview, the search and the API use the same answer.
+
+A certificate is under **Clients and devices** only if all three hold:
+
+1. A SCEP or EST profile issued it.
+2. Its newest version can only be used by a client. A certificate that a server, a CA or anything at all can use does not count, nor does one without a list of purposes.
+3. Nothing in VERNIMP uses it: no system, no service that an agent or a check sees, no SCEP or EST profile and not the console.
+
+Everything else is under **Servers and services**, also what VERNIMP cannot decide. A certificate from a profile that is listed there says why below its name. Certificates of ACME clients and from CSRs are always there.
+
+- The newest version that was accepted decides, so a renewal can move a certificate. One that is ordered or withheld changes nothing until it is accepted. A certificate without a first version is with the servers. An ended one stays where it was. If a version is deleted, the newest one left decides.
+- **In order** means issued and valid. VERNIMP does not see whether the device has installed its certificate. The column **Intune** says only whether Intune accepted the report.
+- **Ends soon** and **Ended** are without a renewal. **Waits for somebody** needs a person before the next renewal. **Revoked** needs nobody.
+- The number under the title opens the complete inventory. There each row names its list. A search in one list offers to search all.
+
+After an update the purposes of older certificates are read in the background. Until then they are read when they are needed, and the lists are already right.
+
+In the API, `GET /api/v1/certificates` takes `category=services` or `category=devices`. Its `counts` are of the complete inventory in every case.
 
 ## Search and inventory lists
 

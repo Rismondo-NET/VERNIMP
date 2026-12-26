@@ -534,7 +534,7 @@
           ['Environment', ca.pendingGeneration && !ca.activeGeneration ? 'Set by the parent CA' : environment(ca.environment)],
           ['CA certificate expires', Number.isFinite(Date.parse(ca.notAfter)) ? dateTime(ca.notAfter) : ca.activeGeneration ? 'Unknown' : 'After activation',
             due ? 'Renewal is due. This CA or one above it ends soon.' : ''],
-          (ca.activeGeneration || retired) && ['Certificates', html`<a href="#certificates?ca=${encodeURIComponent(ca.name)}">Show certificates from this CA</a>`,
+          (ca.activeGeneration || retired) && ['Certificates', html`<a href="#certificates?list=all&ca=${encodeURIComponent(ca.name)}">Show certificates from this CA</a>`,
             retired && (ca.restored ? 'Some may be missing here after the restore.' : lastEnd(ca) > clock.now() ? `The last one VERNIMP knows of ends on ${V.ui.date(new Date(lastEnd(ca)).toISOString())}` : '')],
         ].filter(Boolean))}
         ${V.rootTrust?.notice(ca, trust)}

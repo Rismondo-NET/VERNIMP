@@ -245,8 +245,14 @@ func (s *Server) search(c *call) (int, any, error) {
 			if err != nil {
 				return failed(err)
 			}
+			var devices bool // without any there is only one list
+			if err := s.db().QueryRowContext(c.r.Context(), "SELECT EXISTS(SELECT 1 FROM scep_requests WHERE certificate_id IS NOT NULL)").Scan(&devices); err != nil {
+				return failed(err)
+			}
 			for i := range page {
-				page[i].Category = store.CategoryOf(categories, page[i].ID)
+				if devices {
+					page[i].Category = store.CategoryOf(categories, page[i].ID)
+				}
 				enrolled, err := acmeserver.CertificateSource(c.r.Context(), s.db(), page[i].ID)
 				if err != nil {
 					return failed(err)

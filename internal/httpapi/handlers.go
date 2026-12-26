@@ -1272,11 +1272,11 @@ func (s *Server) listCertificates(c *call) (int, any, error) {
 	if category != "" && category != store.Services && category != store.Devices {
 		return failed(fmt.Errorf("%w: category is services or devices", errBadRequest))
 	}
-	_, all, err := s.certificateViews(c, include == "archived", includeBindingIDs)
+	f, all, err := s.certificateViews(c, include == "archived", includeBindingIDs)
 	if err != nil {
 		return failed(err)
 	}
-	answer := map[string]any{"certificates": all, "counts": countCertificates(all)}
+	answer := map[string]any{"certificates": all, "counts": f.countCertificates(all)}
 	if category != "" {
 		out, devices := []certificateView{}, []deviceRow{}
 		for _, v := range all {

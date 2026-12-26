@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
@@ -138,9 +139,12 @@ type listCounts struct {
 	Services     int            `json:"services"`
 	Devices      int            `json:"devices"`
 	DeviceStates map[string]int `json:"deviceStates"`
+	// DevicesIssued is how many of the devices got their certificate in the
+	// last seven days, for the first time or again.
+	DevicesIssued int `json:"devicesIssued"`
 }
 
-func countCertificates(all []certificateView) listCounts {
+func (f *fleet) countCertificates(all []certificateView) listCounts {
 	out := listCounts{DeviceStates: map[string]int{}}
 	for _, state := range deviceStates {
 		out.DeviceStates[state] = 0
@@ -150,12 +154,19 @@ func countCertificates(all []certificateView) listCounts {
 		case v.Archived:
 			continue
 		case v.Category == store.Devices:
+			out.Total++
 			out.Devices++
 			out.DeviceStates[v.DeviceState]++
+			if v.IssuedAt == nil {
+				continue
+			}
+			if issued, err := time.Parse(time.RFC3339, *v.IssuedAt); err == nil && !issued.Before(f.now.AddDate(0, 0, -7)) {
+				out.DevicesIssued++
+			}
 		default:
+			out.Total++
 			out.Services++
 		}
-		out.Total++
 	}
 	return out
 }

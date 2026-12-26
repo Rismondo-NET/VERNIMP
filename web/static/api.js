@@ -220,6 +220,8 @@
     search: ['GET', '/api/v1/search?q={q}'],
     searchMore: ['GET', '/api/v1/search?q={q}&kind={kind}&limit=50&offset={offset}'],
     certificateInventory: ['GET', '/api/v1/certificates?include=archived'],
+    certificatesOf: ['GET', '/api/v1/certificates?category={category}'],
+    certificateInventoryOf: ['GET', '/api/v1/certificates?include=archived&category={category}'],
     archiveCertificate: ['PUT', '/api/v1/certificates/{id}/archived'],
     certificateDeletion: ['GET', '/api/v1/certificates/{id}/deletion'],
     reauthCertificateDeletion: ['POST', '/api/v1/certificates/{id}/deletion/reauth'],
@@ -655,7 +657,7 @@ ${JSON.stringify(body)}`);
       throw new ApiError('This download is not available.', { status: 400 });
     const [method, template] = file ? ['GET', file[0]] : ENDPOINTS[name];
     if (V.app?.session?.tenantDirectoryReadOnly === true && !V.app.expired) {
-      if (!['session', 'signOut', 'switchTenant', 'certificates'].includes(name) &&
+      if (!['session', 'signOut', 'switchTenant', 'certificates', 'certificatesOf'].includes(name) &&
           !(name === 'certificate' && /^[a-z0-9_-]+$/i.test(params.id || '')) &&
           !(name === 'tenants' && V.app.session.platformAdmin === true))
         throw new ApiError('This page is not available.', { status: 403 });

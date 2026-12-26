@@ -229,13 +229,16 @@
     load: async () => {
       const limited = V.ui.tenantDirectoryReadOnly?.();
       const { teams } = limited ? { teams: [] } : await V.teamAccess();
-      if (!limited && V.ui.role() === 'scoped' && !teams.length) return { certificates: [], teams };
-      const manage = managesInventory();
-      const [{ certificates }, consoleNames, { reissues }] = await Promise.all([
-        load(manage ? 'certificateInventory' : 'certificates'), manage && !V.ui.inTenant() ? V.consoleTLS.suggestions() : [],
+      const list = V.certificateList();
+      if (!limited && V.ui.role() === 'scoped' && !teams.length) return { certificates: [], teams, list };
+      const manage = managesInventory(), of = list !== 'all' && { category: list };
+      const [{ certificates: read, devices, counts }, consoleNames, { reissues }] = await Promise.all([
+        load(`certificate${manage ? 'Inventory' : 's'}${of ? 'Of' : ''}`, of || {}), manage && !V.ui.inTenant() ? V.consoleTLS.suggestions() : [],
         may('read') && !limited && !api.isSample() ? api.call('caReissues').catch(() => ({ reissues: [] })) : { reissues: [] },
       ]);
-      return { certificates: certificates.filter(c => !c.archived), archived: certificates.filter(c => c.archived), teams, consoleNames, reissues };
+      // The short rows of devices get what every row has. Nothing in VERNIMP uses such a certificate.
+      const certificates = devices?.map(d => ({ ...d, category: 'devices', source: d.enrollmentProtocol, totalBindings: 0 })) || read;
+      return { list, counts, certificates: certificates.filter(c => !c.archived), archived: certificates.filter(c => c.archived), teams, consoleNames, reissues };
     },
   };
 

@@ -19638,12 +19638,13 @@ components:
     CertificateCounts:
       type: object
       additionalProperties: false
-      required: [total, services, devices, deviceStates]
+      required: [total, services, devices, deviceStates, devicesIssued]
       description: What the caller may see, without archived certificates. services and devices add up to total, the states to devices.
       properties:
         total: {type: integer, minimum: 0}
         services: {type: integer, minimum: 0}
         devices: {type: integer, minimum: 0}
+        devicesIssued: {type: integer, minimum: 0, description: How many of the devices got their certificate in the last seven days.}
         deviceStates:
           type: object
           additionalProperties: false
@@ -19693,7 +19694,9 @@ components:
         state: {type: string, description: State of a host or work item and severity of an alert. Left out for an active standing approval because its scope is not checked here.}
         type: {type: string, description: 'Kind of job, request, CA, DNS provider or channel, condition of an alert, or action of an approval; standing for a standing approval. For a certificate the enrollment that renews it (csr, acme_server, scep, est), left out when VERNIMP does. For a connection supplied_secret or certificate_assertion, left out when no credential is entered.'}
         archived: {type: boolean, description: An archived certificate.}
-        category: {$ref: '#/components/schemas/CertificateCategory'}
+        category:
+          allOf: [{$ref: '#/components/schemas/CertificateCategory'}]
+          description: Of a certificate. Omitted as long as no SCEP or EST profile issued one.
         version:
           type: object
           additionalProperties: false
@@ -26176,6 +26179,7 @@ components:
           description: Only with finished=automatic, for orders and deliveries.
           properties:
             certificate: {$ref: '#/components/schemas/NameRef'}
+            category: {$ref: '#/components/schemas/CertificateCategory'}
             versionId: {type: string, description: The version that was issued or delivered.}
             system: {$ref: '#/components/schemas/NameRef'}
             seenAt: {type: string, format: date-time, description: When the live check of this delivery saw the delivered version. Omitted if it never did.}

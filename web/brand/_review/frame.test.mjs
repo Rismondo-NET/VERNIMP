@@ -135,7 +135,7 @@ test('the entries, their lists and the old addresses in the browser, for every r
     const empty = { retention: { items: [], generatedAt: '2026-12-11T09:00:00Z' }, teamAccess: { teams: [{ id: 't', name: 'Team' }] }, portalOptions: { teams: [] }, portalRequests: { requests: [] }, systemSetups: { systemSetups: [] }, deviceRequests: { items: [] },
       discoveryScanJobs: { items: [], total: 0, all: 0, next: '' },
       discoverySummary: { total: 0, byFinding: {} }, discoverySightings: { items: [], total: 0, all: 0, next: '' }, hosts: { hosts: [{ id: 'h', hostname: 'h.example.test', state: 'active' }] } };
-    V.api.call = async (name, options) => empty[name] || sample(name === 'certificateInventory' ? 'certificates' : name, options).catch((error) => { console.warn('no sample answer for ' + name); throw error; });
+    V.api.call = async (name, options) => empty[name] || sample(/^certificate(Inventory|InventoryOf|sOf)$/.test(name) ? 'certificates' : name, options).catch((error) => { console.warn('no sample answer for ' + name); throw error; });
     V.api.isSample = () => false;
   })()`);
 
@@ -297,7 +297,7 @@ test('an action from the search touches only its own dialog, and is offered wher
       if (/^search/.test(name)) lab.asked.push({ ...params });
       if (options?.body && name !== 'approvalPreview') lab.sent.push(name);
       if (name === lab.hold) await new Promise((go) => lab.held.push(go));
-      return answer[name] ? answer[name](params) : sample(name === 'certificateInventory' ? 'certificates' : name, options);
+      return answer[name] ? answer[name](params) : sample(/^certificate(Inventory|InventoryOf|sOf)$/.test(name) ? 'certificates' : name, options);
     };
     V.api.isSample = () => false;
   })()`);
@@ -361,7 +361,7 @@ test('an action from the search touches only its own dialog, and is offered wher
   });
 
   await t.test('a page that finishes loading opens nothing over a dialog opened meanwhile', async () => {
-    for (const [query, name, base] of [['renew vpn', 'certificateWithDestinations', '#certificates/crt_vpn'], ['new certificate', 'certificateInventory', '#certificates']]) {
+    for (const [query, name, base] of [['renew vpn', 'certificateWithDestinations', '#certificates/crt_vpn'], ['new certificate', 'certificateInventoryOf', '#certificates']]) {
       await page.eval(`location.hash = '#overview'`);
       await page.wait("Vernimp.current.name === 'overview' && Vernimp.current.data", 'the overview', 4000);
       await page.eval(`window.lab.found ||= window.lab.groups; window.lab.groups = (q) => q === 'vpn' ? [{ kind: 'certificate', total: 1, results: [{ id: 'crt_vpn', name: 'vpn.example.test' }] }] : window.lab.found(q)`);

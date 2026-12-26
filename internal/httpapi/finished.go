@@ -17,6 +17,8 @@ const finishedAlone = `state=? AND EXISTS(SELECT 1 FROM audit_log a WHERE a.ts_m
 
 type jobResult struct {
 	Certificate *nameRef `json:"certificate,omitempty"`
+	// Category is that of the certificate now.
+	Category store.Category `json:"category,omitempty"`
 	// VersionID is the version that was issued or delivered.
 	VersionID string   `json:"versionId,omitempty"`
 	System    *nameRef `json:"system,omitempty"`
@@ -57,7 +59,7 @@ func (s *Server) addJobResults(c *call, views []jobView) error {
 		return err
 	}
 	defer rows.Close()
-	results := map[string]*jobResult{}
+	results, certificates := map[string]*jobResult{}, []string{}
 	for rows.Next() {
 		var id, consumer, version string
 		var certificate nameRef
@@ -70,10 +72,20 @@ func (s *Server) addJobResults(c *call, views []jobView) error {
 		if ref, ok := systems[consumer]; ok {
 			out.System = &ref
 		}
-		results[id] = out
+		results[id], certificates = out, append(certificates, certificate.ID)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	categories, err := store.Categories(c.r.Context(), s.db(), certificates)
+	if err != nil {
+		return err
+	}
+	for _, out := range results {
+		out.Category = store.CategoryOf(categories, out.Certificate.ID)
 	}
 	for i := range views {
 		views[i].Result = results[views[i].ID]
 	}
-	return rows.Err()
+	return nil
 }

@@ -13,7 +13,7 @@ function overviewConsole(role = 'admin', { sample = false, answers = {}, platfor
   const calls = [];
   const V = {
     views: {}, current: { data: {}, name: 'overview' },
-    api: { isSample: () => sample, keyed: () => ({}), call: async (name) => { calls.push(name); const answer = answers[name] ?? 503; if (typeof answer === 'number') throw Object.assign(new Error(name), { status: answer }); return answer; } },
+    api: { isSample: () => sample, keyed: () => ({}), call: async (name) => { calls.push(name); const answer = answers[name === 'certificatesOf' ? 'certificates' : name] ?? 503; if (typeof answer === 'number') throw Object.assign(new Error(name), { status: answer }); return answer; } },
     systems: {}, actions: { register: () => {} }, app: { session: { user: { id: 'usr', role } }, reload: () => {} },
     settingsTitle: () => '', confirm: { note: () => '' }, discovery: { summary: async () => null },
   };
@@ -523,7 +523,7 @@ test('the page reads the installation only for its administrators, and leaves co
   const own = overviewConsole('admin', { answers });
   const loaded = await own.V.views.overview.load();
   assert.equal(loaded.certificates.length, 1, 'an archived certificate is not managed any more');
-  assert.deepEqual([...own.calls].sort(), ['backupStatus', 'blackouts', 'certificates', 'finishedJobs', 'incidents', 'notificationChannels', 'notificationRules', 'systems']);
+  assert.deepEqual([...own.calls].sort(), ['backupStatus', 'blackouts', 'certificatesOf', 'finishedJobs', 'incidents', 'notificationChannels', 'notificationRules', 'systems']);
   // Without the certificates or the incidents there is no answer to give.
   for (const name of ['certificates', 'incidents']) await assert.rejects(overviewConsole('admin', { answers: { ...answers, [name]: undefined } }).V.views.overview.load(), { status: 503 });
 });
