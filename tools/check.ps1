@@ -130,7 +130,8 @@ $testGroups = [ordered]@{
         '^Test(SplitTerminalProcessExit|PrepareLocalConversion|PrepareTenantSource)$'
         '^TestSplit'
         # These kill, recover or convert whole installations.
-        '^Test(AdminRecovery|ConvertedErasure|Crash)'
+        '^TestConvertedErasure$'
+        '^Test(AdminRecovery|Crash)'
         '^Test(Convert|Conversion|EveryConversion)'
         '^TestRestore'
         '^Test(InstallationBackup|InstallationCopy|TenantErasure)'
@@ -139,20 +140,25 @@ $testGroups = [ordered]@{
     splitrecovery = @('^Test\w*(Projection|Flip)')
     authn = @('^TestSplitSAMLGuestViewerSession', '^TestSplitSAMLGuestViewer', '^TestSplitSAMLGuest')
     store = @('^Test\w*Split\w*SAML', '^Test\w*Split\w*(Projection|Inactive|Access|Authority|Inventory|Users)', '^Test\w*Split')
-    # One group: about six minutes in all.
+    # One group each. They are here because one of them alone would hold up the
+    # job of the other packages.
     backup = @()
+    updater = @()
+    vernimpd = @('^TestServe', '^Test(Supervisor|Daemon|Settings)')
 }
+$packagePaths = @{ vernimpd = 'cmd/vernimpd' } # all others are in internal
 
-# Seconds of each group in a Linux race run, the median of green CI runs. They
+# Seconds of each group in a Linux race run, the mean of green CI runs. They
 # decide the order and the split over the CI jobs, never which tests run. Every
 # group prints its time and its slowest tests. CONTRIBUTING.md says how to renew
 # the numbers. Two lanes take the next group whenever one finishes.
 $groupSeconds = [ordered]@{
-    'app/1' = 173; 'app/2' = 235; 'app/3' = 168; 'app/4' = 194; 'app/5' = 228; 'app/6' = 512; 'app/7' = 402; 'app/8' = 271; 'app/9' = 257; 'app/10' = 331; 'app/11' = 340; 'app/12' = 451
-    'splitrecovery/1' = 21; 'splitrecovery/2' = 71
-    'authn/1' = 256; 'authn/2' = 275; 'authn/3' = 171; 'authn/4' = 194
-    'store/1' = 188; 'store/2' = 101; 'store/3' = 210; 'store/4' = 310
-    'backup/1' = 376
+    'app/1' = 169; 'app/2' = 352; 'app/3' = 219; 'app/4' = 232; 'app/5' = 433; 'app/6' = 688; 'app/7' = 302; 'app/8' = 190; 'app/9' = 491; 'app/10' = 341; 'app/11' = 323; 'app/12' = 370; 'app/13' = 527
+    'splitrecovery/1' = 23; 'splitrecovery/2' = 46
+    'authn/1' = 213; 'authn/2' = 254; 'authn/3' = 216; 'authn/4' = 194
+    'store/1' = 152; 'store/2' = 99; 'store/3' = 233; 'store/4' = 368
+    'backup/1' = 653; 'updater/1' = 394
+    'vernimpd/1' = 250; 'vernimpd/2' = 160; 'vernimpd/3' = 170
 }
 $groupQueue = [string[]]@($groupSeconds.Keys | Sort-Object -Stable -Descending { $groupSeconds[$_] })
 
@@ -190,9 +196,10 @@ function Get-GoTestPlan([string] $Component) {
         # Two groups run at once. Two tests each load a runner with four CPUs.
         if ($env:VERNIMP_LOCAL_QA_FAST -ceq '1') { $flags += '-parallel=2' }
     }
-    $package = "./internal/$Component"
+    $path = $packagePaths[$Component] ?? "internal/$Component"
+    $package = "./$path"
     $name = go list $package 2>$null
-    if ($LASTEXITCODE -ne 0 -or @($name).Count -ne 1 -or $name -cnotlike "*/internal/$Component") { throw 'Cannot identify the Go package.' }
+    if ($LASTEXITCODE -ne 0 -or @($name).Count -ne 1 -or $name -cnotlike "*/$path") { throw 'Cannot identify the Go package.' }
     $listing = @(go test @flags -list '.*' $package 2>$null)
     if ($LASTEXITCODE -ne 0) { throw 'Cannot enumerate Go tests.' }
     $all = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
@@ -397,6 +404,7 @@ function Invoke-GoGroupBatch([string] $Root, [int] $PackageLimit, [string[]] $Qu
         $PSNativeCommandUseErrorActionPreference = $false
         Set-Location -LiteralPath $using:Root
         $testGroups = $using:testGroups
+        $packagePaths = $using:packagePaths
         ${function:Get-GoTestPlan} = [scriptblock]::Create($using:planBody)
         $plan = Get-GoTestPlan $_
         Write-Host "== $_ (race detector, $($plan.Groups.Count) groups)"
@@ -517,7 +525,7 @@ function Test-HostedGroups {
 
 # Test the inventory and the event checks with a synthetic Go command.
 function Invoke-GroupCoverageCase([string] $Fault, [string] $Target = 'app') {
-    $stubPackage = "example.invalid/internal/$Target"
+    $stubPackage = "example.invalid/" + ($packagePaths[$Target] ?? "internal/$Target")
     $local:LASTEXITCODE = 0
     $patterns = [Collections.Generic.List[string]]::new()
     $inventory = @(
@@ -530,6 +538,7 @@ function Invoke-GroupCoverageCase([string] $Fault, [string] $Target = 'app') {
             'TestSplitTerminalProcessExit'
             'TestPrepareLocalConversion'
             'TestPrepareTenantSource'
+            'TestConvertedErasure'
             'TestCrashSample'
             'TestConvertSample'
             'TestRestoredSample'
@@ -541,6 +550,7 @@ function Invoke-GroupCoverageCase([string] $Fault, [string] $Target = 'app') {
         'TestSplitSAMLGuestViewerSample'
         if ($Target -eq 'authn') { 'TestSplitSAMLGuestViewerSessionSample' }
         if ($Target -eq 'store') { 'TestCheckSplitInactiveSample' }
+        if ($Target -eq 'vernimpd') { 'TestServeSample'; 'TestSupervisorSample' }
         'TestOrdinary'
         'ExampleServer'
         'FuzzReader'
@@ -605,19 +615,20 @@ function Invoke-GroupCoverageCase([string] $Fault, [string] $Target = 'app') {
     }
     Invoke-GroupedGoTests $Target 6>$null
     if ($Target -eq 'app') {
-        if ($patterns.Count -ne 12 -or
+        if ($patterns.Count -ne 13 -or
             $patterns[0] -cne '^(TestSplitFlipWorker)$' -or
             $patterns[1] -cne '^(TestSplitFlipRefusals)$' -or
             $patterns[2] -cne '^(TestSplitOriginalProcessExit|TestSplitConfirmInterruption)$' -or
             $patterns[3] -cne '^(TestSplitCoordinatorRestart)$' -or
             $patterns[4] -cne '^(TestSplitTerminalProcessExit|TestPrepareLocalConversion|TestPrepareTenantSource)$' -or
             $patterns[5] -cne '^(TestSplitFlipWorkerExtra|TestSplitSAMLGuestSample|TestSplitSAMLGuestViewerSample)$' -or
-            $patterns[6] -cne '^(TestCrashSample)$' -or
-            $patterns[7] -cne '^(TestConvertSample)$' -or
-            $patterns[8] -cne '^(TestRestoredSample)$' -or
-            $patterns[9] -cne '^(TestInstallationBackupSample)$' -or
-            $patterns[10] -cne '^(TestTenantSample)$' -or
-            $patterns[11] -cne '^(TestOrdinary|ExampleServer|FuzzReader)$') {
+            $patterns[6] -cne '^(TestConvertedErasure)$' -or
+            $patterns[7] -cne '^(TestCrashSample)$' -or
+            $patterns[8] -cne '^(TestConvertSample)$' -or
+            $patterns[9] -cne '^(TestRestoredSample)$' -or
+            $patterns[10] -cne '^(TestInstallationBackupSample)$' -or
+            $patterns[11] -cne '^(TestTenantSample)$' -or
+            $patterns[12] -cne '^(TestOrdinary|ExampleServer|FuzzReader)$') {
             throw 'Incorrect group selection.'
         }
     } elseif ($Target -eq 'store') {
@@ -634,9 +645,16 @@ function Invoke-GroupCoverageCase([string] $Fault, [string] $Target = 'app') {
             $patterns[1] -cne '^(TestSplitSAMLGuestSample|TestSplitSAMLGuestViewerSample|TestOrdinary|ExampleServer|FuzzReader)$') {
             throw 'Incorrect group selection.'
         }
-    } elseif ($Target -eq 'backup') {
+    } elseif ($Target -in 'backup', 'updater') {
         if ($patterns.Count -ne 1 -or
             $patterns[0] -cne '^(TestSplitFlipWorker|TestSplitFlipWorkerExtra|TestSplitSAMLGuestSample|TestSplitSAMLGuestViewerSample|TestOrdinary|ExampleServer|FuzzReader)$') {
+            throw 'Incorrect group selection.'
+        }
+    } elseif ($Target -eq 'vernimpd') {
+        if ($patterns.Count -ne 3 -or
+            $patterns[0] -cne '^(TestServeSample)$' -or
+            $patterns[1] -cne '^(TestSupervisorSample)$' -or
+            $patterns[2] -cne '^(TestSplitFlipWorker|TestSplitFlipWorkerExtra|TestSplitSAMLGuestSample|TestSplitSAMLGuestViewerSample|TestOrdinary|ExampleServer|FuzzReader)$') {
             throw 'Incorrect group selection.'
         }
     } elseif ($patterns.Count -ne 4 -or
@@ -767,10 +785,9 @@ if ($IsLinux -and $env:VERNIMP_LOCAL_QA_FAST -ceq '1') {
 $suiteWatch = [System.Diagnostics.Stopwatch]::StartNew()
 if ($IsLinux) {
     foreach ($component in $testGroups.Keys) {
-        $suffix = "*/internal/$component"
-        if (@($packages -clike $suffix).Count -ne 1) {
-            throw "Expected exactly one internal/$component package."
-        }
+        $path = $packagePaths[$component] ?? "internal/$component"
+        $suffix = "*/$path"
+        if (@($packages -clike $suffix).Count -ne 1) { throw "Expected exactly one $path package." }
         $packages = @($packages -cnotlike $suffix)
     }
     if ($parts) {

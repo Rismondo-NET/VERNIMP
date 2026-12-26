@@ -7,8 +7,8 @@
   -ShardIndex runs one shard (one-based). -Parallel runs the shards in
   separate Go processes. -WorkersPerShard splits each CI job into independent
   Go processes. Linux runs with the race detector.
-  -TimingLog reads verbose Go logs, or the logs of all E2E jobs of one CI run,
-  and prints new weights.
+  -TimingLog reads verbose Go logs, or the logs of all E2E jobs of one or more
+  CI runs, one file per job, and prints new weights.
   -ReplayLog sums recorded durations per planned worker without running tests.
 #>
 [CmdletBinding(DefaultParameterSetName = 'All')]
@@ -113,18 +113,38 @@ if ($TimingLog -or $ReplayLog) {
     # Never use log text to select tests. Accept one top-level pass per name
     # in the current inventory, including the time spent in its subtests.
     $elapsed = [Collections.Generic.Dictionary[string,double]]::new([StringComparer]::Ordinal)
-    foreach ($line in (Get-Content -LiteralPath ($TimingLog ?? $ReplayLog))) {
-        # GitHub puts the time before each line.
-        $line = $line -creplace '^\d{4}-\d\d-\d\dT[\d:.]+Z '
-        if ($line -cmatch '^\s*--- (FAIL|SKIP): |^FAIL(?:\s|$)') { throw 'Failed or skipped e2e timings.' }
-        if ($line -cmatch '^--- PASS: (\w+) \(([0-9.]+)s\)$') {
-            $name = $Matches[1]
-            if (!$unique.Contains($name)) { throw "Unexpected timing for $name." }
-            if ($elapsed.ContainsKey($name)) { throw "Duplicate timing for $name." }
-            $elapsed.Add($name, [double]$Matches[2])
+    $times = [Collections.Generic.Dictionary[string,Collections.Generic.List[double]]]::new([StringComparer]::Ordinal)
+    foreach ($file in ($TimingLog ?? $ReplayLog)) {
+        $seconds = [Collections.Generic.Dictionary[string,double]]::new([StringComparer]::Ordinal)
+        foreach ($line in (Get-Content -LiteralPath $file)) {
+            # GitHub puts the time before each line.
+            $line = $line -creplace '^\d{4}-\d\d-\d\dT[\d:.]+Z '
+            if ($line -cmatch '^\s*--- (FAIL|SKIP): |^FAIL(?:\s|$)') { throw 'Failed or skipped e2e timings.' }
+            if ($line -cmatch '^--- PASS: (\w+) \(([0-9.]+)s\)$') {
+                $name = $Matches[1]
+                if (!$unique.Contains($name)) { throw "Unexpected timing for $name." }
+                if ($seconds.ContainsKey($name) -or ($ReplayLog -and $times.ContainsKey($name))) { throw "Duplicate timing for $name." }
+                $seconds[$name] = [double]$Matches[2]
+            }
+        }
+        if (!$seconds.Count) { throw "No timings in $file." }
+        # One CI machine can take twice as long as another. For weights, count
+        # in typical tests of the same machine instead of seconds.
+        $unit = 1.0
+        if ($TimingLog) { $unit = @($seconds.Values | Sort-Object)[[Math]::Floor($seconds.Count / 2)] }
+        if (!$unit) { throw 'Cannot estimate the typical test duration.' }
+        foreach ($name in $seconds.Keys) {
+            if (!$times.ContainsKey($name)) { $times[$name] = [Collections.Generic.List[double]]::new() }
+            $times[$name].Add($seconds[$name] / $unit)
         }
     }
-    if ($elapsed.Count -ne $tests.Count) { throw 'Incomplete e2e timings.' }
+    foreach ($name in $times.Keys) { $elapsed.Add($name, ($times[$name] | Measure-Object -Average).Average) }
+    $untimed = @($tests | Where-Object { !$elapsed.ContainsKey($_) })
+    if ($untimed -and $ReplayLog) { throw 'Incomplete e2e timings.' }
+    # A test that is newer than the runs still runs. It counts as a typical one.
+    # So many of them mean that the log of a job is missing.
+    if ($untimed.Count -gt $tests.Count / 10) { throw "No time for $($untimed.Count) of $($tests.Count) tests. Pass the logs of all jobs." }
+    if ($untimed) { Write-Warning "No time for $($untimed.Count) of $($tests.Count) tests: $($untimed -join ', ')" }
 }
 if ($TimingLog) {
     $long = [Math]::Ceiling($tests.Count / 10)
