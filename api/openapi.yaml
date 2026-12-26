@@ -14,8 +14,8 @@ info:
     In the explicit multi-cell test harness only, the authenticated session selects exactly one active cell.
     In that harness, MCP and ACME use indexed credentials or profile IDs instead of session selection.
     Creating a profile, an issuer or a token publishes its address; each start repairs missing entries.
-    Plain HTTP GET and HEAD /pki/ca_{id}-g{generation}.crt and .crl use the issuing CA ID and verify
-    generation ownership locally. Missing and misrouted files return 404; there is no directory listing.
+    GET and HEAD /pki/ca_{id}-g{generation}.crt and .crl, over plain HTTP and over HTTPS, use the issuing CA ID
+    and verify generation ownership locally. Missing and misrouted files return 404; there is no directory listing.
     Routes that act on the whole installation (console address, backups, updates, sign-in provider, metrics token) return 404 before the tab check. Loss of membership or suspension invalidates the session (401). A valid session
     whose selected cell is quarantined receives 503 on tenant operations; it can still switch or sign out.
     An unavailable or unauthorized switch destination returns 404. At sign-in only, if the preferred cell is

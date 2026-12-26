@@ -238,7 +238,7 @@ Certificates for Wi-Fi, VPN or 802.1X that a RADIUS server checks without Active
 
 1. Open **Settings → Certificate authorities → Create VERNIMP CA…**.
 2. Choose **Self-signed root** or **Subordinate CA**, the environment, the **CA signing key**, the **Issued certificate validity in days** and the **Issued certificate use**. Limit what it can sign with **Allowed DNS name patterns** and, under **Advanced**, **Permitted DNS domains**.
-3. Check the suggested publication URLs for the CA certificate and revocation list. Use custom addresses if clients reach them elsewhere. They must stay reachable for the lifetime of every certificate that references them.
+3. Check the suggested publication URLs for the CA certificate and revocation list. Use custom addresses if clients reach them elsewhere. They must stay reachable for the lifetime of every certificate that references them. **Up to date** on the CA page says that the list on this server is current, not that others reach the address. Test both addresses from another computer, for example with `curl`. A browser is no proof for the suggested addresses: once it knows the console, it opens everything under that name over HTTPS, where VERNIMP serves the same files.
 4. Lab and staging roots are active immediately. A production root starts as a draft. Select **Activate CA** on its page and confirm the single-use approval. For a subordinate, select **Download CSR**, have the parent CA sign it, then use **Upload signed certificate** with the parent chain through the root.
 5. Define certificates against the CA profile. No DNS provider is needed. The CA checks names against its policy when you issue.
 

@@ -40,8 +40,10 @@ func pkiOrigin(cfg Config, consoleURL string) string {
 
 var pkiFile = regexp.MustCompile(`^/pki/(ca_[0-9a-f]{24}-g[1-9][0-9]*)\.(crl|crt)$`)
 
-// plainPKI answers only under the PKI path. The console redirects all other
-// plaintext requests to HTTPS, including its authentication routes.
+// plainPKI answers only under the PKI path, on both listeners. The console
+// redirects all other plaintext requests to HTTPS, including its authentication
+// routes. A browser that knows the console opens even an http address of it over
+// HTTPS (Strict-Transport-Security), so the same public files answer there too.
 func (a *App) plainPKI(r *http.Request) *http.Response {
 	if !strings.HasPrefix(r.URL.Path, "/pki/") {
 		return nil

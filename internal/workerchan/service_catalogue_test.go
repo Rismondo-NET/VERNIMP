@@ -123,6 +123,12 @@ func TestPolicyNamesInTheReport(t *testing.T) {
 	if got, err := report(exchange, relay); err != nil || got != relay {
 		t.Errorf("names: %+v, %v", got, err)
 	}
+	// The agent sends the ID of a send connector too. Refusing it would cost the
+	// whole inspection of the computer.
+	relay.Connector = guid
+	if got, err := report(exchange, relay); err != nil || got != relay || got.connectorPort() != "" {
+		t.Errorf("send connector with its ID: %+v, %v", got, err)
+	}
 	for name, names := range map[string]string{"too long": strings.Repeat("ü", maxNames+1), "control character": "a\nb"} {
 		if _, err := report(exchange, ServiceUseSeen{Place: "IMAP", Names: names}); !errors.Is(err, ErrInvalid) {
 			t.Errorf("names, %s: accepted", name)

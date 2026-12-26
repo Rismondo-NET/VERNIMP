@@ -1,6 +1,8 @@
 # Exchange Server. No real one exists for these tests. The first part stands in for its settings and ports, the second one
 # runs the real process with a module in the place of the snap-in, the third one asks real ports of this computer.
 BeforeAll {
+    # As the agent runs. Without it a field that Exchange or the reader does not give is only empty here.
+    Set-StrictMode -Version 3
     $base = Split-Path -Parent $PSScriptRoot
     foreach ($file in @('Clock.ps1','Wire.ps1','State.ps1','Windows.ps1','Agent.ps1')) { . "$base/$file" }
     Initialize-WorkerTls
@@ -26,7 +28,7 @@ Describe 'Exchange Server in the inspection' {
         $script:new = New-ExchangeLeaf 0x90 'Example CA 1' 'mail.example.test'
         $script:setup = @{ MsiProductMajor = 15; MsiProductMinor = 2 }
         $script:receive = @((New-Connector 'Default Frontend EX1' 25), (New-Connector 'Client Frontend EX1' 587))
-        $script:send = @(@{ label = 'Outbound'; name = $script:own.Names })
+        $script:send = @(@{ id = '00000000-0000-0000-0000-000000000009'; label = 'Outbound'; name = $script:own.Names })
         $script:down = @(); $script:asked = [Collections.Generic.List[string]]::new()
         # What each port presents. One that is missing here does not answer.
         $script:ports = @{ 25 = $script:old; 587 = $script:old; 2525 = $script:own; 993 = $script:old; 995 = $null }
@@ -43,7 +45,7 @@ Describe 'Exchange Server in the inspection' {
         $relay = New-Connector 'Relay' 25 $script:old.Names; $relay.ranges = @('192.0.2.7')
         $plain = New-Connector 'Plain' 2526; $plain.tls = $false
         $script:receive = @($between, $scanner, $relay, $plain, $script:receive[1], $script:receive[0]); $script:receive[4].label = 'B' + [char]0xfc + 'ro'
-        $script:send += @{ label = 'Gone'; name = '<I>CN=Example CA 3<S>CN=gone.example.test' }
+        $script:send += @{ id = '00000000-0000-0000-0000-000000000008'; label = 'Gone'; name = '<I>CN=Example CA 3<S>CN=gone.example.test' }
         $script:ports.Remove(587)
         $scan = Get-Catalogue
         $scan.found | Should -BeTrue
@@ -61,6 +63,8 @@ Describe 'Exchange Server in the inspection' {
             'Send connector: Gone = <I>CN=Example CA 3<S>CN=gone.example.test Gone'
             'IMAP = old '
             'POP = no_tls ') -join "`n")
+        # As Exchange gives them. The server takes the ID of a send connector too (TestPolicyNamesInTheReport).
+        @($scan.rows | Where-Object { $_.place -clike 'Send connector: *' } | ForEach-Object { $_['connector'] }) -join ', ' | Should -BeExactly '00000000-0000-0000-0000-000000000009, 00000000-0000-0000-0000-000000000008'
         $script:asked -join ', ' | Should -BeExactly '::1:25 smtp, ::1:587 smtp, ::1:2525 smtp, ::1:993, 127.0.0.1:995'
     }
     It 'leaves out a service that does not run' {
@@ -193,7 +197,7 @@ Describe 'Exchange Server in the inspection' {
         '  "' + $name + '": ' + (ConvertTo-Json -Compress -Depth 6 -InputObject $sent[0]) | Should -BeExactly $saved[0].TrimEnd(',')
     }
     It 'shortens what a connector names, and takes nothing that is hidden' {
-        $script:receive = @(); $script:send = @(@{ label = 'Long'; name = "<I>CN=A$([char]0x202e)`n<S>CN=" + 'b' * 600 })
+        $script:receive = @(); $script:send = @(@{ id = '00000000-0000-0000-0000-000000000009'; label = 'Long'; name = "<I>CN=A$([char]0x202e)`n<S>CN=" + 'b' * 600 })
         $names = (Get-Catalogue).rows[0].names
         $names.Length | Should -Be 512
         $names | Should -BeLikeExactly '<I>CN=A__<S>CN=bbb*'
@@ -250,7 +254,7 @@ function Get-SendConnector { [CmdletBinding()] param() Use-Command; (Get-State).
             Receive = @(@{ Guid = [Guid]'00000000-0000-0000-0000-000000000001'; Identity = 'EX1\Default Frontend'; Name = 'Default Frontend'; Fqdn = 'ex1'; TlsCertificateName = '<I>CN=Example CA<S>CN=M' + [char]0xfc + 'ller'; AuthMechanism = 'Tls, Integrated'; Enabled = $true; TransportRole = 'FrontendTransport'; Bindings = @('[::]:25','0.0.0.0:25'); RemoteIPRanges = @('::1', '0.0.0.0-255.255.255.255') }
                 @{ Guid = [Guid]'00000000-0000-0000-0000-000000000002'; Identity = 'EX1\Client Proxy'; Name = 'Client Proxy'; Fqdn = 'ex1'; TlsCertificateName = $null; AuthMechanism = 'Integrated'; Enabled = $true; TransportRole = 'HubTransport'; Bindings = @('0.0.0.0:465'); RemoteIPRanges = @(@{ LowerBound = '192.0.2.0'; UpperBound = '192.0.2.255' }) }
                 @{ Guid = [Guid]'00000000-0000-0000-0000-000000000006'; Identity = 'EX1\Off'; Name = 'Off'; Enabled = $false; RemoteIPRanges = @('::1') })
-            Send = @(@{ Name = 'Outbound'; TlsCertificateName = '<I>CN=Example CA<S>CN=EX1'; SourceTransportServers = @($here, @{ Name = 'EX2' }) }
+            Send = @(@{ Guid = [Guid]'00000000-0000-0000-0000-000000000009'; Name = 'Outbound'; TlsCertificateName = '<I>CN=Example CA<S>CN=EX1'; SourceTransportServers = @($here, @{ Name = 'EX2' }) }
                 @{ Name = 'Of another server'; TlsCertificateName = '<I>CN=Example CA<S>CN=EX1'; SourceTransportServers = @(@{ Name = 'EX2' }) }
                 @{ Name = 'Without a name'; TlsCertificateName = $null; SourceTransportServers = @($here) }) }
         function Save-State { $script:state | Export-Clixml -LiteralPath $script:file -Depth 6 }
@@ -269,6 +273,16 @@ function Get-SendConnector { [CmdletBinding()] param() Use-Command; (Get-State).
         ($shell.StandardOutput.ReadToEnd() -split "`n")[-2] | Should -MatchExactly '\AVERNIMP '
         $shell.WaitForExit(5000) | Should -BeTrue
         $shell.Dispose()
+    }
+    It 'gives the inspection every field that it reads' {
+        $script:own = New-ExchangeLeaf 0x20 'EX1' 'EX1'
+        Mock Get-WorkerRegistryValue { @{ MsiProductMajor = 15; MsiProductMinor = 2 }[$Name] } -ParameterFilter { $Path -ceq 'SOFTWARE\Microsoft\ExchangeServer\v15\Setup' }
+        Mock Get-WorkerLocalService { @{ Status = 'Running' } }
+        Mock Read-WorkerMailPort { $script:own }
+        $scan = Get-Catalogue
+        # One field less, and the list ended at the send connector, without IMAP and POP.
+        $scan.state | Should -BeExactly 'read'
+        @($scan.rows | ForEach-Object { $_.place + ' ' + $_['connector'] }) -join ', ' | Should -BeExactly 'Receive connector on port 25: Default Frontend 00000000-0000-0000-0000-000000000001, Send connector: Outbound 00000000-0000-0000-0000-000000000009, IMAP , POP '
     }
     It 'ends with the agent, also in a command that hangs' {
         $agent = [Diagnostics.Process]::Start([Diagnostics.ProcessStartInfo]@{ FileName = [IO.Path]::Combine([Environment]::SystemDirectory, 'WindowsPowerShell\v1.0\powershell.exe'); Arguments = '-NoProfile -NonInteractive -Command "[void][Console]::In.ReadLine()"'; UseShellExecute = $false; CreateNoWindow = $true; RedirectStandardInput = $true })

@@ -170,6 +170,9 @@ func TestIssuingRootDeliversAndPublishes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if strings.Contains(url, "/pki/") {
+			sameOverHTTPS(t, w.app.API.Handler(), method, "https"+strings.TrimPrefix(url, "http"), resp, body)
+		}
 		return body
 	}
 	issuer, err := x509.ParseCertificate(fetch("GET", base+".crt", 200, "application/pkix-cert"))
