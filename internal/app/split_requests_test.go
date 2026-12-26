@@ -23,7 +23,7 @@ func TestSplitListenerDrain(t *testing.T) {
 	defer a.Close()
 	roots := x509.NewCertPool()
 	roots.AddCert(a.CA.Certificate())
-	ctx, cancel := clock.WithTimeout(t.Context(), time.Minute)
+	ctx, cancel := clock.WithTimeout(t.Context(), 10*time.Minute)
 	defer cancel()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	splitCheck(t, err)

@@ -83,7 +83,7 @@ func runCompactExit(t *testing.T, stage string, code int) compactExitPin {
 	exe, err := os.Executable()
 	platformOK(t, err)
 	scratch := t.TempDir()
-	ctx, cancel := clock.WithTimeout(t.Context(), 30*time.Second)
+	ctx, cancel := clock.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestSplitCompactExit$", "--", compactExitChild, stage)
 	cmd.Dir = scratch

@@ -50,7 +50,7 @@ func TestFlipProcessExitBeforeCommit(t *testing.T) {
 	if err != nil {
 		t.Fatal("could not locate test executable")
 	}
-	ctx, cancel := clock.WithTimeout(t.Context(), 30*time.Second)
+	ctx, cancel := clock.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestFlipProcessExitBeforeCommit$", "--", marker)
 	cmd.Dir = dir

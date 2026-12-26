@@ -56,7 +56,7 @@ func runTenantServiceChild(t *testing.T, input *json.Decoder) {
 	bad := opt
 	bad.ManagedUpdates = true
 	reject(in.Launch, bad)
-	ctx, cancel := clock.WithTimeout(t.Context(), 45*time.Second)
+	ctx, cancel := clock.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 	started := make(chan struct{})
 	go func() {

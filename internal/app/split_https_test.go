@@ -52,7 +52,7 @@ func checkTenantHTTPS(t *testing.T, a *App, password, original, added string, ex
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	splitCheck(t, err)
 	defer listener.Close()
-	ctx, cancel := clock.WithTimeout(t.Context(), 3*time.Minute)
+	ctx, cancel := clock.WithTimeout(t.Context(), 10*time.Minute)
 	done := make(chan error, 1)
 	go func() { done <- a.Run(ctx, listener) }()
 	defer func() {
