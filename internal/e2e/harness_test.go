@@ -114,6 +114,9 @@ type worldOptions struct {
 	// loopback is the test seam: objects of every environment may reach the
 	// doubles on loopback.
 	loopback bool
+	// asReleased refuses new profiles that leave names to Intune, as every
+	// release does.
+	asReleased bool
 	// labNetworks, stagingDevices, productionDevices and stagingZones replace the
 	// configuration of the default world when set.
 	labNetworks, stagingDevices, productionDevices, stagingZones []string
@@ -276,16 +279,17 @@ func (w *world) open() {
 		validation = w.wired.validation()
 	}
 	a, err := app.New(w.ctx, w.cfg, app.Options{
-		Clock:            w.clk,
-		Validation:       validation,
-		Adapters:         adapters.NewRegistry(fortios.New(), hostagent.New(), vernimpconsole.New()),
-		WorkerAdapter:    hostagent.Type,
-		DNS:              dnsprovider.NewRegistry(append(defs, w.wired.dnsProviders...)...),
-		WorkerDNS:        w.wired.workerDNS,
-		Log:              logging.New(w.logs, slog.LevelDebug),
-		Version:          "test",
-		LoopbackForTests: w.wired.loopback,
-		HostResolvers:    func() []string { return w.wired.hostResolvers },
+		Clock:               w.clk,
+		Validation:          validation,
+		Adapters:            adapters.NewRegistry(fortios.New(), hostagent.New(), vernimpconsole.New()),
+		WorkerAdapter:       hostagent.Type,
+		DNS:                 dnsprovider.NewRegistry(append(defs, w.wired.dnsProviders...)...),
+		WorkerDNS:           w.wired.workerDNS,
+		Log:                 logging.New(w.logs, slog.LevelDebug),
+		Version:             "test",
+		LoopbackForTests:    w.wired.loopback,
+		IntuneNamesForTests: !w.wired.asReleased,
+		HostResolvers:       func() []string { return w.wired.hostResolvers },
 	})
 	if err != nil {
 		w.t.Fatalf("open server: %v", err)

@@ -77,7 +77,8 @@ const PARTS = {
   } },
   start: { seed: EMPTY, errors: ['Failed to load resource'], run: startWalk },
   production: { seed: PROFILES, errors: ['Failed to load resource'], run: productionPart },
-  microsoft: { seed: PROFILES, errors: ['Failed to load resource'], run: async (c) => signInWalk(c, await seedProductionDelivered(c)) },
+  // Cancelled and refused sign-ins cost an attempt, and this part makes several: it has the limit of the product.
+  microsoft: { seed: PROFILES, limits: [], errors: ['Failed to load resource'], run: async (c) => signInWalk(c, await seedProductionDelivered(c)) },
   causes: { seed: DELIVERED, errors: ['Failed to load resource'], async run(c) { await causeCoverage(c); await readBackChecks(c); await causesWalk(c); } },
   operations: { seed: DELIVERED, errors: ['Failed to load resource'], run: operationsWalk },
   screens: { seed: DELIVERED, errors: ['Failed to load resource'], run: async (c) => screensWalk({ ...c, production: await seedProduction(c) }, 1280) },
@@ -313,7 +314,7 @@ async function runPart(name) {
     for (const f of readdirSync(shots)) if (f.endsWith('.png')) unlinkSync(join(shots, f));
   const outDir = join(buildRoot, name);
   mkdirSync(outDir, { recursive: true });
-  const dev = await startDevServer({ root, outDir, go, args: ['-signin-burst', '3', '-signin-every', '6s'] });
+  const dev = await startDevServer({ root, outDir, go, args: part.limits ?? ['-signin-burst', '3', '-signin-every', '6s'] });
   const { info: server } = dev;
   info(`dev server at ${server.url}`);
   let browser;

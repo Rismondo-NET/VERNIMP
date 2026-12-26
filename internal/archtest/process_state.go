@@ -240,7 +240,7 @@ func reviewedState(path, name string) bool {
 		"internal/devserver/fixtures.go":   "fixtureAdmin",
 		"internal/devserver/scenarios.go":  "scenarios",
 		"internal/devserver/updates.go":    "releaseStandIn",
-		"internal/archtest/archtest.go":    "notShipped handlerReads seamHomes fixedSeamNames fixedSeamFiles wallClock generic ctxDeadline",
+		"internal/archtest/archtest.go":    "notShipped handlerReads testSeams intuneNamesFiles seamHomes fixedSeamNames fixedSeamFiles wallClock generic ctxDeadline",
 		"internal/archtest/route_scope.go": "listenerFiles classifiedTypes scopeNames viaNames serveFuncs",
 		"internal/archtest/tenancy.go":     "storeOwners",
 		"internal/archtest/registered.go":  "registeredExceptions",

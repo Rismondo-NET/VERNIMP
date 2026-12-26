@@ -50,6 +50,7 @@
     const adapters = [
       {
         type: 'aws-acm',
+        storeFields: ['access_key_id', 'secret_access_key'],
         sign_in: { credential: 'Access key', format: '{"access_key_id": "…", "secret_access_key": "…"}' },
         setup: ['Choose the region and the imported certificate to update.'],
         display_name: 'AWS Certificate Manager',
@@ -66,6 +67,7 @@
       },
       {
         type: 'azure-key-vault',
+        storeFields: ['credential'],
         sign_in: { credential: 'Client secret' },
         setup: ['Use a dedicated application with access to the selected vault.'],
         display_name: 'Azure Key Vault',
@@ -86,6 +88,7 @@
       },
       {
         type: 'fortios',
+        storeFields: ['credential'],
         sign_in: { port: 443, credential: 'API token' },
         setup: ['Use a dedicated API identity and verify the management certificate.'],
         display_name: 'FortiGate (FortiOS REST API)',
@@ -137,7 +140,7 @@
       const ca = caProfiles[profile], dns = dnsProfiles[profile];
       const starts = vs.length ? new Date(Date.parse(vs[0].notAfter) - 30 * day).toISOString() : null;
       return {
-        id, name, names, templateId: 'default', environment: ca.environment, caProfile: ca.name, caProfileId: ca.id, dnsProfile: dns.name, dnsProfiles: [{ id: dns.id, name: dns.name }], keyPolicy: 'ecdsa-p256',
+        id, name, names, templateId: 'default', createdAt: at(-60 * day), environment: ca.environment, caProfile: ca.name, caProfileId: ca.id, dnsProfile: dns.name, dnsProfiles: [{ id: dns.id, name: dns.name }], keyPolicy: 'ecdsa-p256',
         renewBeforeDays: 0, paused: false, renewalTimingRange: vs.length ? { min: 15, max: 81, automaticOnly: false } : { min: 1, max: 365, automaticOnly: false },
         state: !vs.length ? 'not_issued' : Date.parse(vs[0].notAfter) <= now ? 'expired' : Date.parse(starts) <= now ? 'renewal_due' : 'valid',
         notAfter: vs.length ? vs[0].notAfter : null,

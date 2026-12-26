@@ -832,7 +832,7 @@ The server opens HTTPS connections to `login.microsoftonline.com`, `graph.micros
 
 **Connect with the script**
 
-1. Create a SCEP profile with **Microsoft Intune** and leave **Create with a script** selected. Most Intune profiles ask for client authentication, so select it under **Certificate use** if the issuing CA allows it. Leave **Names managed by Intune** selected, see [Names managed by Intune](#names-managed-by-intune). The script then requests `CN={{AAD_Device_ID}},OU=<ID of the profile>`: the device ID of Entra ID, and the ID that binds the request to this profile. If you choose **Only names on this list** instead, allow a name that every device can have, for example the common name `Device-*` or the DNS name `*.devices.example.test`. The script puts the device ID in place of the asterisk. With a DNS name and Microsoft AD CS, the devices request the name as common name and as alternative name, because the CA gets the request unchanged. The profile has the status **Connect to Intune** and takes no enrollment until it is connected. Devices that ask earlier get the answer to try again later.
+1. Create a SCEP profile with **Microsoft Intune** and leave **Create with a script** selected. Most Intune profiles ask for client authentication, so select it under **Certificate use** if the issuing CA allows it. Allow a name that every device can have, for example the common name `Device-*` or the DNS name `*.devices.example.test`. The script puts the device ID of Entra ID in place of the asterisk, because the user of a device cannot choose it. With a DNS name and Microsoft AD CS, the devices request the name as common name and as alternative name, because the CA gets the request unchanged. The profile has the status **Connect to Intune** and takes no enrollment until it is connected. Devices that ask earlier get the answer to try again later.
 2. If the issuing CA is Microsoft AD CS, choose a **Registration certificate** in the profile first. Without one, Windows devices cannot enroll, see [Registration certificate for Windows and Intune](#registration-certificate-for-windows-and-intune). A VERNIMP CA needs none. Windows devices cannot use a profile with a public CA.
 3. On the profile page, choose **Copy script** and paste it into PowerShell 7 on your computer. It needs the module `Microsoft.Graph.Authentication`. Install it with `Install-Module Microsoft.Graph.Authentication -Scope CurrentUser`. Windows can block a downloaded script. Read it, then start it with `pwsh -ExecutionPolicy Bypass -File vernimp-intune.ps1`, or copy it instead.
 4. Sign in as a Global Administrator of the tenant that manages the devices. Privileged Role Administrator, Cloud Application Administrator and Intune Administrator together are enough too. The sign-in ends with the script.
@@ -874,71 +874,6 @@ For the profiles in Intune:
 - VERNIMP does not revoke a certificate when a device is wiped or leaves Intune. Revoke it under **Enrollments**.
 
 The certificate of the app registration is valid for one year. VERNIMP raises an alert 30 days before it expires. Choose **Create new certificate…** and run the script on the profile page again, or upload the certificate by hand. VERNIMP uses the previous certificate until Entra ID accepts the new one, so devices keep enrolling. Afterwards remove the previous certificate in Entra ID.
-
-#### Names managed by Intune
-
-Intune already knows which names a device may have. A SCEP profile can therefore leave the common name, and also the other subject fields, to it instead of listing them a second time. A new Intune profile starts with only the common name. The other subject fields are under **Advanced**. Which names Intune manages is fixed when the profile is created, and a profile with managed names stays with Microsoft Intune in the same Entra tenant. Create a new profile to change that, because Intune needs a new profile for it too.
-
-**The ID of the profile in the subject.** Intune does not tell VERNIMP for which SCEP server it made a challenge. The subject therefore has to contain the ID of the VERNIMP profile exactly once, as the field `OU`. The page of the profile shows the text with a **Copy** button, and the script enters it:
-
-| In Intune | What to enter |
-| --- | --- |
-| **Subject name format** for devices | `CN={{AAD_Device_ID}},OU=scp_0123456789abcdef01234567`, with the ID of your profile |
-| **Subject name format** of your own | Your format, and `,OU=scp_0123456789abcdef01234567` at its end, with the ID of your profile |
-
-- A request without the ID, with the ID of another profile or with the ID twice is refused. The ID needs no entry under **Other subject fields**. Other `OU` values follow the usual rules.
-- VERNIMP checks the ID again in the certificate that AD CS returns. If the CA leaves the field out, the device does not get the certificate and the profile stops. Try one device first. No real CA was tested with this field.
-- If the computer of a Windows agent has `adcs-operations.json`, add `OU=scp_0123456789abcdef01234567` with your ID to `subject` in its [limits for devices](agents/README.md#limits-for-devices).
-- Never put a variable alone into an `OU` in any SCEP certificate profile of the tenant, for example `OU={{DeviceName}}`. Whoever can choose that value could enter the ID of a VERNIMP profile there.
-
-**What is checked**
-
-- VERNIMP asks Intune about every single request, renewals included. Without a yes for exactly this request nothing is issued and nothing is sent to AD CS.
-- If a kind is left to Intune and also has a list, a name has to match both. The list of common names then applies to every common name, also to one that repeats an alternative name. Every alternative name is refused unless it is listed: DNS names, user principal names, email addresses, URIs and IP addresses, because Microsoft does not document how Intune compares additional alternative names. An email address in the subject (`EMAILADDRESS`) is a subject field and follows **Other subject fields**.
-- Intune does not vouch for anything else in a request. VERNIMP therefore refuses an account identifier (SID) and other known parts that ask for more than names, a second common name, a field other than `OU` and `DC` that is given twice, unusual string types and an asterisk. Extensions and attributes that VERNIMP does not know are accepted. With AD CS, VERNIMP compares the finished certificate before the device gets it.
-- Key types, certificate use, validity, the limits of the CA, the grant and the hourly limit stay as they are.
-- With **Server authentication**, a common name has to be a device ID or be on a list. Intune does not know which servers a device may stand for.
-- **Name confirmed by Intune** in **Enrollments** and on the certificate means only that. Intune does not say which variable a name came from, so VERNIMP does not call it a device ID.
-- **Active Directory:** Windows may accept such a certificate as the sign-in of the account with that name. Whoever holds a device can forge names like `{{DeviceName}}`. Use `{{AAD_Device_ID}}` for devices.
-- If the profile is edited while a request is waiting for AD CS and the stored request no longer fits the profile, VERNIMP does not send an unsent request to the CA. If the CA already issued a certificate that matches the request and still passes the certificate use, key usage, profile mark and chain checks of the profile now, VERNIMP withholds only that certificate (cause `adcs_profile_changed`, naming the CA request number to revoke in **Enrollments** and on the certificate) and the profile keeps running for other devices. If the returned certificate fails a usage, mark or chain check, the profile stops as for a template fault.
-
-Microsoft documents these variables for its [SCEP certificate profile](https://learn.microsoft.com/intune/device-configuration/certificates/scep-profiles). None of the combinations below was seen on a real device with this setting.
-
-"Kind in VERNIMP" names what the profile leaves to Intune. **List** means that the value always needs an entry in the profile.
-
-| Variable | For | Kind in VERNIMP | Can the holder forge it? | Note |
-| --- | --- | --- | --- | --- |
-| `{{AAD_Device_ID}}` | Devices and users, all platforms | Common names | Not the ID itself. See below for what this depends on | Recommended for devices |
-| `{{DeviceId}}` (Intune ID) | Devices and users, all platforms | Common names. As a URI: list | Not documented | As the subject on Windows it breaks the synchronization, says Microsoft |
-| `{{DeviceName}}` | Devices | Common names. As a DNS name: list | Yes | |
-| `{{FullyQualifiedDomainName}}` | Windows devices in a domain | Common names. As a DNS name: list | Yes | Not for Entra-only computers |
-| `{{SerialNumber}}`, `{{IMEI}}`, `{{MEID}}` | Devices | Common names | Yes | Not available from Android 12 on for personally owned devices with a work profile |
-| `{{UserPrincipalName}}` | Users | Common names. As a user principal name: list | Not documented | Dedicated Android devices have no user |
-| `{{UserName}}`, `{{EmailAddress}}` | Users | Common names. As an email address: list | Not documented | `{{UserName}}` is not supported as an alternative name on corporate-owned Android |
-| `{{OnPremisesSecurityIdentifier}}` | Users, and hybrid joined Windows computers | List: `tag:microsoft.com,2022-09-14:sid:` under **URI prefixes** | No | Names a Windows account |
-| `{{OnPrem_Distinguished_Name}}` | Users | Common names and Other subject fields | Not documented | A common name with more than 64 characters is refused |
-| `G=`, `SN=` | Users, for public S/MIME CAs | None | | Open point: VERNIMP refuses these subject fields |
-
-**What the device ID proves.** Intune confirms that the subject is the one that a certificate profile of the tenant gives this device. It does not say which variable a value came from. With another certificate profile that uses `CN={{DeviceName}}`, a holder could name the device like the device ID of somebody else. The ID in the `OU` closes this way: only the certificate profiles that contain it count here. This rests on two assumptions that no test against the real service has shown:
-
-- Intune compares the whole subject, so nobody can add the `OU` to a request.
-- The value of a variable cannot add a subject field. Microsoft's page above says that Intune rejects a value that contains `=` together with a comma, a semicolon or a plus sign, except for `{{OnPrem_Distinguished_Name}}`. Do not use that variable in a certificate profile next to this setting unless you trust everybody who can change distinguished names in the directory.
-
-What is known for each platform. *Double* means that a test sent a request in the shape that public sources describe, to a copy of the Intune service. That is no proof that a device works. No platform was seen on a real device with this setting, neither the first certificate nor a renewal.
-
-| Platform | Documented by Microsoft | Request accepted, against a double | Notes |
-| --- | --- | --- | --- |
-| Windows, device certificate | Yes | Yes, VERNIMP CA and AD CS | The profile of the script. Keys of 4096 bits only in the software store |
-| Windows, user certificate | Yes | Only its names, not a request in the shape of Windows | Create the Intune profile by hand |
-| iOS and iPadOS, device and user | Yes | Yes: POST and GET, SHA-256 and SHA-512, AES | Renews only while the device is unlocked, and not after the expiry. Older versions sent 3DES, see **Accept 3DES from old devices** |
-| macOS, device and user | Yes | Not tested. We assume the shape of iOS | As for iOS |
-| Android, work profile on a personal device | Yes | Yes: POST, AES, SHA-256 and SHA-512 | HTTPS only |
-| Android, corporate-owned work profile and fully managed | Yes | Not tested. We assume the shape of the work profile | HTTPS only. Intune shows no certificate report for fully managed devices |
-| Android, dedicated | Yes, device certificates | Not tested. We assume the shape of the work profile | HTTPS only. No user variables |
-
-To see how the real service compares names, take one genuine request of a lab device with a valid challenge and an app registration of the lab. `go run ./tools/intune-names-check -request device.der` lists the changed requests and contacts nobody. With `-send`, the two IDs, the certificate and the key of the app registration, it asks Intune about each of them. It only asks, issues nothing and reports nothing. Use a request that contains the ID of the profile and one more subject field. The tool names what the request could not show. If Intune accepts a changed subject, do not leave names to it.
-
-Open points that a real device has to show: how Intune compares the order, the case and additional alternative names, whether every platform reads the AES reply, how long a device waits for AD CS (Apple devices ask three times in short intervals by default), and that each platform renews by itself. Always refused: SHA-1, keys of 1024 bits and requests with a known extension or attribute that asks for more than the profile allows.
 
 ### How SCEP tells tenants apart
 
@@ -995,11 +930,7 @@ The SCEP client that Windows uses for Intune sends each request without TLS firs
 | AD CS returned other names or uses | The template. Set the subject to **Supply in the request** and keep only the uses of the profile. Revoke the certificate at the CA. |
 | Intune could not be reached | The connection from the server to the three Microsoft addresses. Choose **Check connection**. |
 | Microsoft refused the app registration | Choose **Check connection**. It names the missing permission, a wrong ID or a certificate that is not uploaded. |
-| The names in the request are written in a way that programs can read differently | The profile leaves names to Intune. Remove the second value, the asterisk or the unusual characters in the certificate profile of Intune, or use a list instead. |
-| The subject has to contain the ID of this profile | Copy the subject name format from the profile page into the SCEP certificate profile in Intune and synchronize the device. If it is there, the device used the challenge of another certificate profile: check which one is assigned to it and which **SCEP Server URL** it contains. |
-| AD CS returned a subject without the ID of the enrollment profile | The template or the CA left the `OU` out or changed it. Set the subject of the template to **Supply in the request**, and check that the CA keeps `OU` fields. Revoke the certificate at the CA, then start the profile again. |
 | The profile was changed while the CA worked on this request | The profile was edited after AD CS received the request, so the stored request no longer fits it. Revoke the named CA request at the CA. The profile stays active and the device can ask again. |
-| Intune has not confirmed the names of this request | The request has no recorded confirmation from Intune for this profile's tenant. Synchronize the device with Intune. |
 | The names, key size or key usage differ from the SCEP profile in Intune | Intune compares the request with its own profile. Correct the profile in Intune and synchronize the device. |
 | The Intune challenge has expired | Synchronize the device with Intune. It receives a new challenge. |
 | The hourly limit was reached | A device that repeats new requests, or a limit that is too low for a rollout. |
@@ -2063,7 +1994,7 @@ A managed update holds new work, drains active operations, stops the server, tak
 - **Metrics token and rollback.** Updaters through 0.1.36 cannot prove their own rollback when the pre-update backup holds a metrics token: the database is restored and the token revoked, but the update stops at `rollback_data` with **Recovery required**, and `recover rollback` repeats that result. The fix takes effect only after a successful update, because a failed update is rolled back by the updater that was installed before it. Before updating a server from 0.1.36 or earlier, revoke the metrics token in **Settings → Monitoring → Prometheus metrics**, update, then generate a new token. Without a metrics token nothing changes.
 - **Recovery required.** Leave the hold and boot protection intact. Confirm which release and data snapshot belong together. Read the recovery options from the matching updater. Preserve both releases and the backup until recovery is complete.
 - **Database changes after 0083.** Before upgrading, verify a backup and access to the matching keys and binaries. Migrations 0085 through 0093 add delivery holds, notification routing, request tracking, certificate revisions, binding switches, revocation records and indexes. Numbers 0084 and 0091 are unused. The upgrade records the existing destinations for pending deliveries without a plan. Reconcile all external changes, especially revocations and unresolved orders, before resuming from a restored backup.
-- **Manual downgrade.** An update can change the database, and an earlier release then refuses to start on it with `database schema … is newer than this release`. The first release with [names managed by Intune](#names-managed-by-intune) does this too. Do not run an older server in place. Use a compatible backup taken just before the update, its matching key material and the earlier release, and follow [Restore an archive](#restore-an-archive) on an isolated host. Keep the newest intact erasure ledger with the database. Releases through 0.1.36 ignore it; see [Updates, rollback and earlier releases](#updates-rollback-and-earlier-releases). Restoring loses database changes after the snapshot. It does not undo orders already placed or changes already written to targets. Review those external changes separately.
+- **Manual downgrade.** An update can change the database, and an earlier release then refuses to start on it with `database schema … is newer than this release`. Do not run an older server in place. Use a compatible backup taken just before the update, its matching key material and the earlier release, and follow [Restore an archive](#restore-an-archive) on an isolated host. Keep the newest intact erasure ledger with the database. Releases through 0.1.36 ignore it; see [Updates, rollback and earlier releases](#updates-rollback-and-earlier-releases). Restoring loses database changes after the snapshot. It does not undo orders already placed or changes already written to targets. Review those external changes separately.
 
 ## Free disk space
 

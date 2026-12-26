@@ -24,7 +24,7 @@ import (
 // platform route to a tenant cell and are nil on a combined installation.
 func (s *Service) EnableSCEP(origin string, grantWarningDays int, publish, withdraw func(context.Context, string) error) error {
 	opts := scep.Options{Origin: origin, HTTPOrigin: s.IssuingCA.PublicationOrigin, ESTOrigin: s.ESTOrigin, WorkHeld: s.UpdatePending, Log: s.Log,
-		GrantWarningDays: func() int { return grantWarningDays }, Publish: publish, Withdraw: withdraw, Orders: scepOrders{s}, Intune: s.Intune}
+		GrantWarningDays: func() int { return grantWarningDays }, Publish: publish, Withdraw: withdraw, Orders: scepOrders{s}, Intune: s.Intune, IntuneNames: s.IntuneNames}
 	if opts.Intune == nil {
 		opts.Intune = &intune.Client{Guard: s.Guard, Clock: s.Clock}
 	}

@@ -625,7 +625,7 @@ test('editing a profile turns 3DES on and off and leaves it alone otherwise', as
 test('a new Intune profile leaves the common names to Intune, and the lists are one step further', async () => {
   const sent = [];
   const { V, forms } = load({ api: { createSCEPProfile: ({ body }) => { sent.push(plain(body)); return intuneProfile; } } });
-  V.views['settings-scep-new'].bind({ addEventListener() {} }, { caProfiles: [...caProfiles, adcsCA], dnsProfiles }, {}, { host: {}, onSaved: async () => {}, onCancel() {} });
+  V.views['settings-scep-new'].bind({ addEventListener() {} }, { caProfiles: [...caProfiles, adcsCA], dnsProfiles, intuneNames: true }, {}, { host: {}, onSaved: async () => {}, onCancel() {} });
   const [form] = forms;
   const fields = (values) => { const all = form.fields(values); return (name) => all.find((f) => f.name === name); };
   let field = fields({ caId: 'ca_1', authorization: 'intune' });
@@ -680,6 +680,23 @@ test('a new Intune profile leaves the common names to Intune, and the lists are 
   assert.deepEqual(sent.map((body) => body.names.intune), [['common_name', 'subject'], undefined, undefined, undefined]);
 });
 
+test('a new Intune profile asks for a list while the server does not leave names to Intune', async () => {
+  const sent = [];
+  const { V, forms } = load({ api: { createSCEPProfile: ({ body }) => { sent.push(plain(body)); return intuneProfile; } } });
+  V.views['settings-scep-new'].bind({ addEventListener() {} }, { caProfiles: [...caProfiles, adcsCA], dnsProfiles, intuneNames: false }, {}, { host: {}, onSaved: async () => {}, onCancel() {} });
+  const [form] = forms;
+  for (const caId of ['ca_1', 'ca_3']) {
+    const all = form.fields({ caId, authorization: 'intune' });
+    const field = (name) => all.find((f) => f.name === name);
+    for (const name of ['nameSource', 'nameSourceInfo', 'intuneChecks', 'intuneSubject', 'intuneMark', 'intuneKinds']) assert.equal(field(name), undefined, `${caId} ${name}`);
+    assert.deepEqual([field('dns').section, field('dns').advanced, field('dns').label], ['Allowed names', undefined, 'DNS names']);
+    assert.match(field('dns').validate([], { dns: [] }), /at least one/);
+    assert.equal(all.filter((f) => f?.section === 'Allowed names').length, 1, 'one heading for the names');
+  }
+  await form.onSubmit({ name: 'Clients', caId: 'ca_1', authorization: 'intune', nameSource: 'intune', commonNames: ['Device-*'], keyTypes: ['rsa-2048'], keyUsage: 'ca', extendedKeyUsages: ['client_auth'], maxPerHour: 60, allowRenewal: true }, { keyFor: () => 'k' });
+  assert.deepEqual([sent[0].names.intune, sent[0].names.commonNames], [undefined, ['Device-*']]);
+});
+
 const managedProfile = { ...intuneProfile, names: { ...names, dns: [], subject: {}, intune: ['common_name'] } };
 
 test('an existing Intune profile shows its fixed name source as plain text and keeps managed names on edit', async () => {
@@ -691,8 +708,8 @@ test('an existing Intune profile shows its fixed name source as plain text and k
   const listedForm = open(intuneProfile);
   const listed = listedForm.fields({});
   assert.equal(listed.find((f) => f.name === 'nameSource'), undefined, 'no radio on edit');
-  assert.equal(listed.find((f) => f.name === 'nameSourceInfo').value, 'Only names on this list');
-  assert.match(listed.find((f) => f.name === 'nameSourceInfo').hint, /create a new profile here and in Intune/);
+  assert.equal(listed.find((f) => f.name === 'nameSourceInfo'), undefined, 'only its lists');
+  assert.equal(listed.filter((f) => f.section === 'Allowed names').length, 1, 'one heading for the names');
   assert.equal(listed.find((f) => f.name === 'intuneKinds'), undefined);
   assert.doesNotMatch(description, /certificate to revoke/, 'non-AD CS profile omits CA revoke note');
 

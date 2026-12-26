@@ -1154,11 +1154,12 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [profiles, estAvailable, serverAddressSet]
+                required: [profiles, estAvailable, serverAddressSet, intuneNames]
                 properties:
                   profiles: {type: array, items: {$ref: '#/components/schemas/SCEPProfile'}}
                   estAvailable: {type: boolean, description: 'Whether est_listen and the server address are set. Without them no EST profile can be created. It does not say that the listener is open or that devices reach it.'}
                   serverAddressSet: {type: boolean, description: Whether the server address (public_url) is set. Without it no profile can be created.}
+                  intuneNames: {type: boolean, description: 'Whether a new profile can leave names to Intune (names.intune). This release always answers false.'}
         default: {$ref: '#/components/responses/Error'}
     post:
       summary: Create a SCEP or EST profile
@@ -16625,7 +16626,8 @@ components:
         intune:
           type: array
           description: >-
-            The kinds of names that Intune manages. Only with authorization intune and a VERNIMP or AD CS CA. Any other
+            The kinds of names that Intune manages. This release refuses a profile whose list is not empty, because it was
+            not tested with the real service yet. Only with authorization intune and a VERNIMP or AD CS CA. Any other
             profile that contains it is refused. A kind in this list needs no entries in its own list. With entries, a name
             has to match them and Intune. Alternative names always need their lists. Nothing is issued unless Intune
             confirms this very request, also for a renewal. The subject of each request, and of the certificate that AD CS

@@ -234,15 +234,16 @@
     ];
   };
 
-  function profileFields(p, { caProfiles, dnsProfiles = [], estAvailable, serverAddressSet, registrations = {}, returned }, values = {}) {
+  function profileFields(p, { caProfiles, dnsProfiles = [], estAvailable, serverAddressSet, intuneNames, registrations = {}, returned }, values = {}) {
     const ca = caProfiles.find((c) => c.id === (p ? p.caId : values.caId));
     const publicCA = isPublic(ca);
     const adcs = isADCS(ca);
     const est = isEST(p || values);
     const deviceKeys = est ? keyChoices : rsaChoices;
     // Intune can only stand in for a list where it checks each request and the CA takes the answer.
-    const canManage = !est && !publicCA;
+    // The server says whether a new profile may do that at all.
     const fixedManaged = !!p && managedKinds(p).length > 0;
+    const canManage = (fixedManaged || !!intuneNames) && !est && !publicCA;
     const nameSource = p ? (fixedManaged ? 'intune' : 'list') : (values.nameSource ?? 'intune');
     const managed = canManage && authOf(p, values) === 'intune' && nameSource === 'intune';
     const listed = (key) => (key === 'subject' ? values.subject ?? subjectLines(p?.names.subject) : values[key] ?? p?.names[key]);
@@ -295,7 +296,7 @@
             { value: 'list', label: html`Only names on this list<small>A name also has to match what you enter below.</small>` }] }),
       ...intuneFields,
       ...(publicCA ? NAMES.slice(0, 1) : NAMES).map(([key, label, hint], i) => ({ name: key, ...beside(key, label, hint), type: 'list', rows: 2, value: p?.names[key] || [],
-        ...(i === 0 ? { ...(!publicCA && authOf(p, values) !== 'intune' && { section: 'Allowed names' }), ...(!managed && { validate: anyName, validateEmpty: true }) } : {}),
+        ...(i === 0 ? { ...(!publicCA && !(canManage && authOf(p, values) === 'intune') && { section: 'Allowed names' }), ...(!managed && { validate: anyName, validateEmpty: true, validateWith: NAMES.slice(1).map(([other]) => other) }) } : {}),
         // A list with entries still counts when Intune manages names, so it stays in sight.
         ...((managed ? !filled(listed(key)) : i > 1) && { advanced: true }) })),
       adcs && accountNote(p),
@@ -324,7 +325,7 @@
     ].filter(Boolean);
   }
 
-  function profileBody(v, p, { caProfiles }) {
+  function profileBody(v, p, { caProfiles, intuneNames }) {
     const ca = caProfiles.find((c) => c.id === (p ? p.caId : v.caId));
     const publicCA = isPublic(ca);
     const est = isEST(p || v);
@@ -339,7 +340,7 @@
       name: v.name, protocol: est ? 'est' : 'scep', caId: p ? p.caId : v.caId, authorization,
       names: { ...Object.fromEntries(NAMES.map(([key]) => [key, !publicCA || key === 'dns' ? v[key] || [] : []])), subject,
         ...(fixedManaged ? { intune: managedKinds(p) }
-          : !p && authorization === 'intune' && !publicCA && v.nameSource === 'intune' && { intune: v.intuneKinds?.length ? v.intuneKinds : ['common_name'] }) },
+          : !p && intuneNames && authorization === 'intune' && !publicCA && v.nameSource === 'intune' && { intune: v.intuneKinds?.length ? v.intuneKinds : ['common_name'] }) },
       ...(publicCA ? { dnsProfileIds: v.dnsProfileIds, keyUsages: [], extendedKeyUsages: ['server_auth'], validityDays: 0 }
         : { keyUsages: v.keyUsage === 'ca' ? [] : v.keyUsage.split(','), extendedKeyUsages: v.extendedKeyUsages, validityDays: isADCS(ca) ? 0 : v.validityDays || 0 }),
       ...(isADCS(ca) && { template: v.template.template }),
@@ -374,7 +375,7 @@
     title: 'New SCEP or EST profile',
     description: 'Choose who can enroll, the names a device may request and the certificate it receives.',
     wide: true,
-    load: () => Promise.all([load('caProfiles'), load('dnsProfiles'), load('scepProfiles')]).then(async ([{ caProfiles }, { dnsProfiles }, { estAvailable, serverAddressSet }]) => ({ caProfiles, dnsProfiles, estAvailable, serverAddressSet, registrations: await registrationsOf(caProfiles) })),
+    load: () => Promise.all([load('caProfiles'), load('dnsProfiles'), load('scepProfiles')]).then(async ([{ caProfiles }, { dnsProfiles }, { estAvailable, serverAddressSet, intuneNames }]) => ({ caProfiles, dnsProfiles, estAvailable, serverAddressSet, intuneNames, registrations: await registrationsOf(caProfiles) })),
     destination: (profile) => profileHref(profile.id),
     unavailable: ({ caProfiles, dnsProfiles }) => !issuingChoices(caProfiles, dnsProfiles).length && html`<p>Create and activate a VERNIMP issuing CA first, add Microsoft AD CS, or add an ACME CA and a DNS provider.</p>
       <p>${linkButton('Certificate authorities', '#settings/ca')}</p>`,

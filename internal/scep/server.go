@@ -83,6 +83,8 @@ type Options struct {
 	Orders Orders
 	// Intune validates the challenges of devices Intune manages.
 	Intune *intune.Client
+	// IntuneNames lets a new profile leave names to Intune, see managedKinds.
+	IntuneNames bool
 }
 
 // Server answers the devices of one installation or tenant that enroll through
@@ -160,6 +162,12 @@ const profileColumns = `p.id,p.name,p.ca_id,p.environment,p.policy,p.enabled,ca.
 
 const profileFrom = ` FROM scep_profiles p JOIN ca_profiles ca ON ca.id=p.ca_id LEFT JOIN approvals g ON g.id=p.grant_id`
 
+const namesClosed = "this release cannot leave names to Intune. Remove names.intune and list the names this profile allows"
+
+func (s *Server) closedNames(p Settings) bool {
+	return len(p.managed()) != 0 && !s.opts.IntuneNames
+}
+
 func (s *Server) scanProfile(row interface{ Scan(...any) error }) (Profile, error) {
 	var p Profile
 	var policy, source string
@@ -179,6 +187,8 @@ func (s *Server) scanProfile(row interface{ Scan(...any) error }) (Profile, erro
 	if p.Protocol == "" { // stored before EST existed
 		p.Protocol = ProtocolSCEP
 	}
+	// Made by a build between two releases: it stays readable, and off.
+	p.Enabled = p.Enabled && !s.closedNames(p.Settings)
 	switch source {
 	case store.CASourceVernimp:
 		p.Issuer = issuerVernimp
@@ -481,6 +491,9 @@ func (s *Server) CreateProfile(ctx context.Context, actor string, in ProfileInpu
 		}
 		id = store.NewID("est")
 	}
+	if len(in.Names.Intune) != 0 && !s.opts.IntuneNames {
+		return Profile{}, none, input(namesClosed)
+	}
 	key, err := s.prepareRA(in.Settings)
 	if err != nil {
 		return Profile{}, none, err
@@ -598,6 +611,12 @@ func (s *Server) UpdateProfile(ctx context.Context, actor, id string, in Profile
 		}
 		if in.onlyTurnsOff(p) {
 			return s.turnOff(ctx, tx, actor, p)
+		}
+		if s.closedNames(p.Settings) {
+			return input("this release cannot leave names to Intune, so this profile stays off. Create a new profile with a list of names")
+		}
+		if len(in.Names.Intune) != 0 && !s.opts.IntuneNames {
+			return input(namesClosed)
 		}
 		if len(p.managed()) != 0 && in.Authorization != AuthIntune {
 			return input("a profile whose names Intune manages stays with Microsoft Intune. Create a new profile, because Intune needs a new profile for it too")

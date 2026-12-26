@@ -85,7 +85,7 @@ func newWorldAt(t *testing.T, days int, environment string, change func(*issuing
 	w := &world{t: t, ctx: ctx, clk: clk}
 	ts := httptest.NewUnstartedServer(nil)
 	t.Cleanup(ts.Close)
-	s, err := New(ca, Options{Origin: "https://" + ts.Listener.Addr().String(), HTTPOrigin: "http://console.example.test:8443", Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	s, err := New(ca, Options{Origin: "https://" + ts.Listener.Addr().String(), HTTPOrigin: "http://console.example.test:8443", IntuneNames: true, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	if err != nil {
 		t.Fatal(err)
 	}

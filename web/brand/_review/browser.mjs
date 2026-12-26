@@ -408,13 +408,13 @@ export async function launch({ spki, shots, profileRoot = tmpdir(), flags = [] }
       exists: (selector) => page.eval(`!!document.querySelector(${JSON.stringify(selector)})`),
       visible: (selector) => page.eval(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});return !!e && !e.closest('[hidden]') && e.getClientRects().length>0})()`),
       async click(selector) {
-        await page.eval(`(()=>{const e=document.querySelector(${JSON.stringify(selector)}); if(!e) throw new Error('no element ${selector.replace(/'/g, '')}'); e.click()})()`);
-        if (fastMode()) await settleFast(); else await sleep(120);
+        await leaving(() => page.eval(`(()=>{const e=document.querySelector(${JSON.stringify(selector)}); if(!e) throw new Error('no element ${selector.replace(/'/g, '')}'); e.click()})()`));
+        if (fastMode()) { if (await leaving(settleFast)) await leaving(settleFast); } else await sleep(120);
       },
       /** Clicks the visible button or link in `root` whose text is exactly `label`. */
       async clickText(label, root = 'body') {
-        await page.eval(`(()=>{const e=[...document.querySelector(${JSON.stringify(root)}).querySelectorAll('button,a')].find(b=>b.textContent.replace(/\\s+/g,' ').trim()===${JSON.stringify(label)} && b.getClientRects().length>0); if(!e) throw new Error('no button ${label.replace(/'/g, '')} in ${root}'); e.click()})()`);
-        if (fastMode()) await settleFast(); else await sleep(120);
+        await leaving(() => page.eval(`(()=>{const e=[...document.querySelector(${JSON.stringify(root)}).querySelectorAll('button,a')].find(b=>b.textContent.replace(/\\s+/g,' ').trim()===${JSON.stringify(label)} && b.getClientRects().length>0); if(!e) throw new Error('no button ${label.replace(/'/g, '')} in ${root}'); e.click()})()`));
+        if (fastMode()) { if (await leaving(settleFast)) await leaving(settleFast); } else await sleep(120);
       },
       /** Types into a field the way a person does: value, then input and change events. */
       async fill(selector, value) {
@@ -460,6 +460,13 @@ export async function launch({ spki, shots, profileRoot = tmpdir(), flags = [] }
         await send('Target.closeTarget', { targetId }).catch(() => {});
       },
     };
+    /** A click can lead to another page before Edge has answered for this one. Answers whether it did. */
+    async function leaving(act) {
+      try { await act(); return false; } catch (error) {
+        if (!/Inspected target navigated or closed|Execution context was destroyed/.test(error.message)) throw error;
+        return true;
+      }
+    }
     async function settleFast() {
       await page.idle();
       if (await waitForIdle()) {
