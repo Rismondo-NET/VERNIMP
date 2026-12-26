@@ -126,6 +126,66 @@ Describe 'Worker memory-only import against disposable CurrentUser stores' {
             try { $store.Certificates.Count | Should -Be 0 } finally { $store.Dispose() }
         } finally { if ($j.Import) { Undo-WorkerPfx $j.Import $false $personal $intermediate } }
     }
+    It 'imports a certificate out of sight, finds it by its thumbprint, and brings it in sight and back' {
+        $j = New-ImportJournal 'aside'
+        $plain = { $store = [Security.Cryptography.X509Certificates.X509Store]::new($personal, 'CurrentUser'); $store.Open('OpenExistingOnly'); try { $store.Certificates.Count } finally { $store.Dispose() } }
+        # The store of the computer needs an administrator, so this one stands in for it.
+        Mock Open-WorkerStore { $store = [Security.Cryptography.X509Certificates.X509Store]::new($personal, 'CurrentUser'); $store.Open('OpenExistingOnly, ReadWrite, IncludeArchived'); $store } -ParameterFilter { $Name -ceq 'My' }
+        try {
+            Install-WorkerPfx $pfx $password $fp {} $j 'aside' $false $personal $intermediate -Aside { param($Leaf) $script:asked = $Leaf.Thumbprint }
+            $script:asked | Should -BeExactly $cert.Thumbprint
+            & $plain | Should -Be 0 -Because 'other programs do not see it'
+            $hash = $cert.Thumbprint
+            # What the rule of Exchange needs of it. The names come from the certificate itself.
+            $users = @(@{ kind = 'front'; host = 'LOCALHOST'; name = '' })
+            @(Get-WorkerExchangeLeaves $users @() (New-WorkerClock) @{}).Count | Should -Be 0 -Because 'it is out of sight and of no delivery'
+            $leaf = @(Get-WorkerExchangeLeaves $users @($fp) (New-WorkerClock) @{})[0]
+            ($leaf.id, $leaf.seen, $leaf.self, $leaf.trusted, $leaf.ended, $leaf.name -join ' ') | Should -BeExactly "$hash False True False False <I>$($cert.Issuer)<S>$($cert.Subject)"
+            $leaf.since | Should -Be $cert.NotBefore.ToUniversalTime().Ticks
+            $leaf.names | Should -Contain 'localhost'
+            $store = Open-WorkerStore 'My' $false
+            try { (Find-WorkerThumbprint $store.Certificates $cert.GetCertHash()).Archived | Should -BeTrue } finally { $store.Dispose() }
+            Set-WorkerExchangeSight $hash $true
+            & $plain | Should -Be 1
+            Set-WorkerExchangeSight $hash $false
+            & $plain | Should -Be 0
+            $store = Open-WorkerStore $personal $false $false
+            try { (Find-WorkerInStore $store $fp).HasPrivateKey | Should -BeTrue } finally { $store.Dispose() }
+        } finally { if ($j.Import) { Undo-WorkerPfx $j.Import $false $personal $intermediate } }
+        $store = Open-WorkerStore $personal $false $false
+        try { $store.Certificates.Count | Should -Be 0 } finally { $store.Dispose() }
+    }
+    It 'writes nothing when Exchange speaks against the certificate' {
+        $j = New-ImportJournal 'refused'
+        { Install-WorkerPfx $pfx $password $fp {} $j 'refused' $false $personal $intermediate -Aside { throw 'binding_exchange_named:Frontend' } } | Should -Throw -ExpectedMessage 'binding_exchange_named:Frontend'
+        $j.Import | Should -BeNullOrEmpty
+        $store = Open-WorkerStore $personal $false $false
+        try { $store.Certificates.Count | Should -Be 0 } finally { $store.Dispose() }
+    }
+    It 'gives no key to a certificate that is in the store without one, where Exchange would use it at once' {
+        $j = New-ImportJournal 'keyless'
+        $store = [Security.Cryptography.X509Certificates.X509Store]::new($personal, 'CurrentUser'); $store.Open('ReadWrite')
+        $public = [Security.Cryptography.X509Certificates.X509Certificate2]::new($cert.RawData)
+        try {
+            $store.Add($public)
+            { Install-WorkerPfx $pfx $password $fp {} $j 'keyless' $false $personal $intermediate -Aside {} } | Should -Throw -ExpectedMessage 'import_exchange_leaf'
+            $look = Open-WorkerStore $personal $false $false
+            try { (Find-WorkerInStore $look $fp).HasPrivateKey | Should -BeFalse } finally { $look.Dispose() }
+            [Security.Cryptography.CngKey]::Exists($j.Import.key) | Should -BeFalse
+        } finally { $store.Remove($public); $public.Dispose(); $store.Dispose() }
+    }
+    It 'names the certificate that keeps this computer from trusting another one' {
+        $key = [Security.Cryptography.RSACng]::new(2048); $root = $null; $leaf = $null
+        try {
+            $request = { param($Name) [Security.Cryptography.X509Certificates.CertificateRequest]::new("CN=$Name", $key, [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pkcs1) }
+            $ask = & $request 'VERNIMP test root'
+            $ask.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]::new($true, $false, 0, $true))
+            $root = $ask.CreateSelfSigned($utc.AddDays(-1), $utc.AddDays(2))
+            $leaf = (& $request 'mail.example.test').Create($root, $utc.AddMinutes(-5), $utc.AddDays(1), [byte[]]@(1, 2, 3))
+            Get-WorkerExchangeTrust $leaf | Should -BeExactly 'VERNIMP test root'
+            Get-WorkerExchangeTrust $cert | Should -BeExactly 'localhost'
+        } finally { foreach ($item in @($leaf, $root, $key)) { if ($null -ne $item) { $item.Dispose() } } }
+    }
     It 'restores the earlier delivered key link on rollback and leaves its container alone after replacement' {
         $j = New-ImportJournal 'refetch'
         $first = New-ImportJournal 'first_copy'

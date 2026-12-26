@@ -74,6 +74,8 @@ type SetupCertificate struct {
 	NotAfter   time.Time `json:"notAfter,omitzero"`
 	// SignedByHand means that a person requests and uploads every new version.
 	SignedByHand bool `json:"signedByHand"`
+	// ACME means that the CA issues over ACME. It can change its issuer at any renewal.
+	ACME bool `json:"acme"`
 }
 
 // SetupCheck helps to make a plan. It decides nothing: the review says what a
@@ -445,7 +447,7 @@ func (s *Service) setupExisting(ctx context.Context, owner string, conn store.Co
 		if leaf, err := pki.ParseCertificatesPEM([]byte(v.LeafPEM)); err == nil && len(leaf) != 0 {
 			issuerName = adapters.IssuerName(leaf[0])
 		}
-		out = append(out, SetupCertificate{ID: c.ID, Name: c.Name, Names: c.Names, Environment: c.Environment, Issuer: ca.Name, IssuerEnvironment: ca.Environment, IssuerName: issuerName, NotAfter: v.NotAfter, SignedByHand: ca.Source == store.CASourceManual})
+		out = append(out, SetupCertificate{ID: c.ID, Name: c.Name, Names: c.Names, Environment: c.Environment, Issuer: ca.Name, IssuerEnvironment: ca.Environment, IssuerName: issuerName, NotAfter: v.NotAfter, SignedByHand: ca.Source == store.CASourceManual, ACME: ca.Source == store.CASourceACME})
 	}
 	// One that renews by itself first, then the environment of the system, then
 	// the one with just these names.

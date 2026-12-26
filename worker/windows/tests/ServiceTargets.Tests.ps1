@@ -291,7 +291,7 @@ Describe 'Services with their own certificate selection' {
             Use-Host
             $a = $Arguments
             $found = @($script:rows | Where-Object { $Server.Config -ceq 'ssrs' })
-            if ($Method -ceq 'ListSSLCertificateBindings') { return @{ Length = $found.Count; Application = @($found.Application); CertificateHash = @($found.Hash); IPAddress = @($found | ForEach-Object { $_.Address }); Port = @($found.Port) } }
+            if ($Method -ceq 'ListSSLCertificateBindings') { return @{ Length = $found.Count; Application = @($found | ForEach-Object { $_.Application }); CertificateHash = @($found | ForEach-Object { $_.Hash }); IPAddress = @($found | ForEach-Object { $_.Address }); Port = @($found | ForEach-Object { $_.Port }) } }
             if ($Method -ceq 'ListReservedUrls') { return @{ AccountSID = @($script:reportSid, $script:reportSid) } }
             . $script:onWrite ($Method.Substring(0, 6) + ' ' + $a.Application)
             $key = 'ip|' + $a.IPAddress + '|' + $a.Port

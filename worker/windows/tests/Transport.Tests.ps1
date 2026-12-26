@@ -815,6 +815,7 @@ function Get-WorkerCertificates {
         (Invoke-WorkerRequest $ctx 'poll' @{agent_version='1.0.0'}).FailureReason | Should -BeFalse
         (Invoke-WorkerRequest $ctx 'poll' @{agent_version='1.0.0'}).FailureDetail | Should -BeFalse
         (Invoke-WorkerRequest $ctx 'poll' @{agent_version='1.0.0'}).Exchange | Should -BeFalse
+        (Invoke-WorkerRequest $ctx 'poll' @{agent_version='1.0.0'}).ExchangePlan | Should -BeFalse
         Set-Fixture 'shared'
         try {
             (Invoke-WorkerRequest $ctx 'claim' @{receipt=(New-WorkerSecret)}).SharedBinding | Should -BeFalse
@@ -822,6 +823,7 @@ function Get-WorkerCertificates {
             (Invoke-WorkerRequest $ctx 'poll' @{agent_version='1.0.0'}).FailureReason | Should -BeTrue
             (Invoke-WorkerRequest $ctx 'poll' @{agent_version='1.0.0'}).FailureDetail | Should -BeTrue
             (Invoke-WorkerRequest $ctx 'poll' @{agent_version='1.0.0'}).Exchange | Should -BeTrue
+            (Invoke-WorkerRequest $ctx 'poll' @{agent_version='1.0.0'}).ExchangePlan | Should -BeTrue
         } finally { Set-Fixture 'normal' }
         (Invoke-WorkerRequest $ctx 'poll' @{agent_version='1.0.0'}).SharedBinding | Should -BeFalse
     }

@@ -178,6 +178,17 @@ a.secure-row:focus-visible {
 .secure-typed small {
   color: var(--muted);
 }
+/* The certificates of one place, to choose one from. */
+.secure-replaces {
+  margin-block: var(--space-2) var(--space-3);
+}
+.secure-replaces > legend {
+  padding: 0;
+  font-weight: var(--weight-semibold);
+}
+.secure-option .secure-when > span .state {
+  margin-inline-start: 0;
+}
 .secure-check > .hint {
   margin-top: var(--space-2);
 }
@@ -317,6 +328,10 @@ a.secure-row:focus-visible {
 .secure-new > .notice {
   margin: var(--space-4) 0 0;
 }
+#secure-certificate-body > .notice {
+  max-width: 46rem;
+  margin-top: var(--space-4);
+}
 .secure-new .error-text:empty,
 #secure-form > .error-text:empty,
 .secure-confirm .error-text:empty,
@@ -330,6 +345,10 @@ a.secure-row:focus-visible {
 }
 .secure-summary small {
   color: var(--muted);
+}
+.secure-summary .notice,
+.secure-summary .secure-names {
+  margin-top: var(--space-2);
 }
 .secure-confirm {
   max-width: 46rem;

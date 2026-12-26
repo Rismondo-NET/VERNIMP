@@ -7,7 +7,7 @@ BeforeAll {
     foreach ($file in @('Clock.ps1','Wire.ps1','State.ps1','Windows.ps1','Agent.ps1')) { . "$base/$file" }
     Initialize-WorkerTls
     function New-ExchangeLeaf([byte] $Thumb, [string] $Issuer, [string] $Subject) {
-        return [pscustomobject]@{ RawData = [byte[]]@($Thumb); HasPrivateKey = $true; Names = '<I>CN=' + $Issuer + '<S>CN=' + $Subject
+        return [pscustomobject]@{ RawData = [byte[]]@($Thumb); HasPrivateKey = $true; Archived = $false; Names = '<I>CN=' + $Issuer + '<S>CN=' + $Subject
             NotAfter = [DateTime]::new(2027, 6, 15, 0, 0, 0, [DateTimeKind]::Utc) } | Add-Member ScriptMethod Dispose { } -PassThru
     }
     function New-Connector([string] $Label, [int] $Port, [string] $Name = '') {
@@ -34,7 +34,7 @@ Describe 'Exchange Server in the inspection' {
         $script:ports = @{ 25 = $script:old; 587 = $script:old; 2525 = $script:own; 993 = $script:old; 995 = $null }
         Mock Get-WorkerRegistryValue { $script:setup[$Name] } -ParameterFilter { $Path -ceq 'SOFTWARE\Microsoft\ExchangeServer\v15\Setup' }
         Mock Get-WorkerLocalService { if ($Name -cnotin $script:gone) { @{ Status = $(if ($Name -cin $script:down) { 'Stopped' } else { 'Running' }) } } }
-        Mock Read-WorkerExchange { ConvertFrom-Json (ConvertTo-Json -Compress -Depth 6 @{ imap = @('[::]:993','0.0.0.0:993'); pop = @('0.0.0.0:995'); receive = @($script:receive); send = @($script:send) }) }
+        Mock Read-WorkerExchange { ConvertFrom-Json (ConvertTo-Json -Compress -Depth 6 @{ imap = @{ bindings = @('[::]:993','0.0.0.0:993') }; pop = @{ bindings = @('0.0.0.0:995') }; receive = @($script:receive); send = @($script:send) }) }
         Mock Read-WorkerMailPort { $script:asked.Add([string]$At.Address + ':' + $At.Port + $(if ($At['Smtp']) { ' smtp' })); $port = if ($script:ports.ContainsKey("$($At.Address):$($At.Port)")) { "$($At.Address):$($At.Port)" } else { $At.Port }; if (!$script:ports.ContainsKey($port)) { throw [TimeoutException]::new() }; $script:ports[$port] }
         $script:gone = @()
     }
@@ -232,8 +232,9 @@ if ([IO.File]::Exists($file + '.refuse')) { throw 'no snap-in' }
 Write-Output 'something else'; Write-Warning 'a warning'
 function Get-State { Import-Clixml -LiteralPath $file }
 function Use-Command([string] $Server) { if ($Server -and $Server -ne [Environment]::MachineName) { throw 'another server' }; $state = Get-State; if ($state.Fails -ceq (Get-PSCallStack)[1].Command) { throw 'refused' }; if ($state.Hangs) { Start-Sleep -Seconds 60 } }
-function Get-ImapSettings { [CmdletBinding()] param([string] $Server) Use-Command $Server; [pscustomobject]@{ SSLBindings = @('[::]:993','0.0.0.0:993') } }
-function Get-PopSettings { [CmdletBinding()] param([string] $Server) Use-Command $Server; [pscustomobject]@{ SSLBindings = @('0.0.0.0:995') } }
+function Get-ImapSettings { [CmdletBinding()] param([string] $Server) Use-Command $Server; [pscustomobject]@{ X509CertificateName = 'imap.example.test'; SSLBindings = @('[::]:993','0.0.0.0:993') } }
+function Get-PopSettings { [CmdletBinding()] param([string] $Server) Use-Command $Server; [pscustomobject]@{ X509CertificateName = 'pop.example.test'; SSLBindings = @('0.0.0.0:995') } }
+function Get-TransportService { [CmdletBinding()] param([string] $Identity) Use-Command $Identity; [pscustomobject]@{ InternalTransportCertificateThumbprint = 'AB' * 20 } }
 function Get-ReceiveConnector { [CmdletBinding()] param([string] $Server) Use-Command $Server; (Get-State).Receive | ForEach-Object { $_.RemoteIPRanges = @($_.RemoteIPRanges | ForEach-Object { if ($_ -is [string]) { $_ } else { [pscustomobject]$_ | Add-Member ScriptMethod ToString { '192.0.2.0/24' } -Force -PassThru } }); [pscustomobject]$_ } }
 function Get-SendConnector { [CmdletBinding()] param() Use-Command; (Get-State).Send | ForEach-Object { [pscustomobject]$_ } }
 '@)
@@ -241,36 +242,39 @@ function Get-SendConnector { [CmdletBinding()] param() Use-Command; (Get-State).
             # The real command line, but with this module in the place of the snap-in.
             $start = [Diagnostics.ProcessStartInfo]::new([IO.Path]::Combine([Environment]::SystemDirectory, 'WindowsPowerShell\v1.0\powershell.exe'),
                 ('-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ". ''' + (Join-Path $base 'ServiceTargets.ps1') + '''; Start-WorkerExchangeHost ' + $Parent + ' ''Import-Module'' ''' + $script:module + '''"'))
-            $start.UseShellExecute = $false; $start.CreateNoWindow = $true; $start.RedirectStandardOutput = $true
+            $start.UseShellExecute = $false; $start.CreateNoWindow = $true; $start.RedirectStandardOutput = $true; $start.RedirectStandardInput = $true
             $start.EnvironmentVariables['PSModulePath'] = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
             return [Diagnostics.Process]::Start($start)
         }
     }
     BeforeEach {
-        $script:file = Join-Path $script:root ([Guid]::NewGuid().ToString('N') + '.xml')
+        $script:started = 0; $script:file = Join-Path $script:root ([Guid]::NewGuid().ToString('N') + '.xml')
         $env:VERNIMP_TEST_EXCHANGE = $script:file
         $here = @{ Name = [Environment]::MachineName }
         $script:state = @{ Fails = ''; Hangs = $false
             Receive = @(@{ Guid = [Guid]'00000000-0000-0000-0000-000000000001'; Identity = 'EX1\Default Frontend'; Name = 'Default Frontend'; Fqdn = 'ex1'; TlsCertificateName = '<I>CN=Example CA<S>CN=M' + [char]0xfc + 'ller'; AuthMechanism = 'Tls, Integrated'; Enabled = $true; TransportRole = 'FrontendTransport'; Bindings = @('[::]:25','0.0.0.0:25'); RemoteIPRanges = @('::1', '0.0.0.0-255.255.255.255') }
                 @{ Guid = [Guid]'00000000-0000-0000-0000-000000000002'; Identity = 'EX1\Client Proxy'; Name = 'Client Proxy'; Fqdn = 'ex1'; TlsCertificateName = $null; AuthMechanism = 'Integrated'; Enabled = $true; TransportRole = 'HubTransport'; Bindings = @('0.0.0.0:465'); RemoteIPRanges = @(@{ LowerBound = '192.0.2.0'; UpperBound = '192.0.2.255' }) }
                 @{ Guid = [Guid]'00000000-0000-0000-0000-000000000006'; Identity = 'EX1\Off'; Name = 'Off'; Enabled = $false; RemoteIPRanges = @('::1') })
-            Send = @(@{ Guid = [Guid]'00000000-0000-0000-0000-000000000009'; Name = 'Outbound'; TlsCertificateName = '<I>CN=Example CA<S>CN=EX1'; SourceTransportServers = @($here, @{ Name = 'EX2' }) }
+            Send = @(@{ Guid = [Guid]'00000000-0000-0000-0000-000000000011'; Identity = 'Outbound'; Name = 'Outbound'; TlsCertificateName = '<I>CN=Example CA<S>CN=EX1'; SourceTransportServers = @($here, @{ Name = 'EX2' }) }
+                @{ Guid = [Guid]'00000000-0000-0000-0000-000000000012'; Identity = 'Relay'; Name = 'Relay'; TlsCertificateName = '<I>CN=Example CA<S>CN=EX1'; SourceTransportServers = @($here) }
                 @{ Name = 'Of another server'; TlsCertificateName = '<I>CN=Example CA<S>CN=EX1'; SourceTransportServers = @(@{ Name = 'EX2' }) }
                 @{ Name = 'Without a name'; TlsCertificateName = $null; SourceTransportServers = @($here) }) }
         function Save-State { $script:state | Export-Clixml -LiteralPath $script:file -Depth 6 }
-        Mock Open-WorkerExchange { $script:shell = Start-Fake; $script:number = $script:shell.Id; $script:shell }
+        Mock Test-WorkerExchange { $true }
+        Mock Open-WorkerExchange { $script:started++; $script:shell = Start-Fake; $script:number = $script:shell.Id; $script:shell }
         Save-State
     }
-    AfterEach { $script:WorkerExchangeWait = 30; $script:WorkerExchangeSize = 4MB; Remove-Item Env:VERNIMP_TEST_EXCHANGE }
+    AfterEach { Close-WorkerExchange; $script:WorkerExchangeWait = 30; $script:WorkerExchangeSize = 4MB; Remove-Item Env:VERNIMP_TEST_EXCHANGE }
 
     It 'reads the connectors of this server, and ends' {
         $read = Read-WorkerExchange
-        ($read.imap -join ' ') + ' ' + ($read.pop -join ' ') | Should -BeExactly '[::]:993 0.0.0.0:993 0.0.0.0:995'
+        $read.imap.host + ' ' + ($read.imap.bindings -join ' ') + ' ' + $read.pop.host + ' ' + ($read.pop.bindings -join ' ') + ' ' + $read.internal | Should -BeExactly ('imap.example.test [::]:993 0.0.0.0:993 pop.example.test 0.0.0.0:995 ' + 'AB' * 20)
         @($read.receive | ForEach-Object { $_.label + ' ' + $_.name + ' ' + $_.front + ' ' + $_.tls + ' ' + ($_.ranges -join ' ') }) -join ', ' | Should -BeExactly ('Default Frontend <I>CN=Example CA<S>CN=M' + [char]0xfc + 'ller True True ::1 0.0.0.0-255.255.255.255, Client Proxy  False False 192.0.2.0-192.0.2.255')
-        @($read.send | ForEach-Object { $_.label + ' ' + $_.name }) -join ', ' | Should -BeExactly 'Outbound <I>CN=Example CA<S>CN=EX1'
+        @($read.send | ForEach-Object { $_.label + ' ' + $_.name }) -join ', ' | Should -BeExactly 'Outbound <I>CN=Example CA<S>CN=EX1, Relay <I>CN=Example CA<S>CN=EX1'
         # By itself, not because the agent ends it.
         $shell = Start-Fake
-        ($shell.StandardOutput.ReadToEnd() -split "`n")[-2] | Should -MatchExactly '\AVERNIMP '
+        $shell.StandardInput.Close()
+        ($shell.StandardOutput.ReadToEnd() -split "`n")[-2] | Should -MatchExactly '\AVERNIMP ok '
         $shell.WaitForExit(5000) | Should -BeTrue
         $shell.Dispose()
     }
@@ -282,21 +286,23 @@ function Get-SendConnector { [CmdletBinding()] param() Use-Command; (Get-State).
         $scan = Get-Catalogue
         # One field less, and the list ended at the send connector, without IMAP and POP.
         $scan.state | Should -BeExactly 'read'
-        @($scan.rows | ForEach-Object { $_.place + ' ' + $_['connector'] }) -join ', ' | Should -BeExactly 'Receive connector on port 25: Default Frontend 00000000-0000-0000-0000-000000000001, Send connector: Outbound 00000000-0000-0000-0000-000000000009, IMAP , POP '
+        @($scan.rows | ForEach-Object { $_.place + ' ' + $_['connector'] }) -join ', ' | Should -BeExactly 'Receive connector on port 25: Default Frontend 00000000-0000-0000-0000-000000000001, Send connector: Outbound 00000000-0000-0000-0000-000000000011, Send connector: Relay 00000000-0000-0000-0000-000000000012, IMAP , POP '
     }
     It 'ends with the agent, also in a command that hangs' {
         $agent = [Diagnostics.Process]::Start([Diagnostics.ProcessStartInfo]@{ FileName = [IO.Path]::Combine([Environment]::SystemDirectory, 'WindowsPowerShell\v1.0\powershell.exe'); Arguments = '-NoProfile -NonInteractive -Command "[void][Console]::In.ReadLine()"'; UseShellExecute = $false; CreateNoWindow = $true; RedirectStandardInput = $true })
         $script:state.Hangs = $true; Save-State
         $shell = Start-Fake $agent.Id
+        $shell.StandardInput.WriteLine('read'); $shell.StandardInput.Flush()
         $shell.WaitForExit(4000) | Should -BeFalse
         $agent.StandardInput.Close(); $agent.WaitForExit(20000) | Should -BeTrue
         $shell.WaitForExit(20000) | Should -BeTrue
         $shell.Dispose(); $agent.Dispose()
     }
-    It 'fails at once when <case>' -ForEach @(@{ case = 'a command fails' }, @{ case = 'a connector has no ID' }, @{ case = 'the snap-in does not load' }) {
+    It 'fails at once when <case>' -ForEach @(@{ case = 'a command fails'; why = ':Get-SendConnector' }, @{ case = 'a connector has no ID'; why = ':read' }, @{ case = 'the snap-in does not load'; why = ':Add-PSSnapin' }) {
         if ($case -clike 'a command*') { $script:state.Fails = 'Get-SendConnector'; Save-State } elseif ($case -clike 'a connector*') { $script:state.Receive[0].Guid = $null; Save-State } else { [IO.File]::WriteAllText($script:file + '.refuse', '') }
         $watch = [Diagnostics.Stopwatch]::StartNew()
-        { Read-WorkerExchange } | Should -Throw 'operation_failed'
+        { Read-WorkerExchange } | Should -Throw ('binding_exchange_shell' + $why)
+        Close-WorkerExchange
         $watch.Elapsed.TotalSeconds | Should -BeLessThan 25
         $left = Get-Process -Id $script:number -ErrorAction SilentlyContinue
         if ($null -ne $left) { $left.WaitForExit(5000) | Should -BeTrue }
@@ -304,11 +310,11 @@ function Get-SendConnector { [CmdletBinding()] param() Use-Command; (Get-State).
     It 'gives a process that <case> no more time' -ForEach @(@{ case = 'does not answer in time' }, @{ case = 'says too much' }) {
         if ($case -clike '*in time') { $script:state.Hangs = $true; Save-State; $script:WorkerExchangeWait = 3 } else { $script:WorkerExchangeSize = 100 }
         Mock Open-WorkerExchange {
-            $script:shell = Start-Fake; $script:number = $script:shell.Id; $script:waited = -1
-            $script:shell | Add-Member ScriptMethod WaitForExit { param($Time) $script:waited = $Time; $false } -Force -PassThru
+            $script:shell = Start-Fake; $script:number = $script:shell.Id; $script:waited = @()
+            $script:shell | Add-Member ScriptMethod WaitForExit { param($Time) $script:waited += @($Time); $false } -Force -PassThru
         }
-        { Read-WorkerExchange } | Should -Throw 'operation_failed'
-        $script:waited | Should -Be 0
+        { Read-WorkerExchange } | Should -Throw 'binding_exchange_shell'
+        $script:waited | Should -Contain 0
         $left = Get-Process -Id $script:number -ErrorAction SilentlyContinue
         if ($null -ne $left) { $left.WaitForExit(5000) | Should -BeTrue }
     }

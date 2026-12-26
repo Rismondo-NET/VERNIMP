@@ -3,6 +3,7 @@ package workerchan
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"regexp"
 	"strings"
@@ -120,32 +121,32 @@ func TestPolicyNamesInTheReport(t *testing.T) {
 		t.Errorf("connector: %+v, %v", got, err)
 	}
 	relay := ServiceUseSeen{Place: "Send connector: Relay", Policy: "Relay", Names: "<I>CN=Example CA<S>CN=Müller"}
-	if got, err := report(exchange, relay); err != nil || got != relay {
+	if got, err := report(ExchangeBinding, relay); err != nil || got != relay {
 		t.Errorf("names: %+v, %v", got, err)
 	}
-	// The agent sends the ID of a send connector too. Refusing it would cost the
-	// whole inspection of the computer.
+	// The agent sends the ID of a send connector too. Without this the whole
+	// inspection of such a computer was refused.
 	relay.Connector = guid
-	if got, err := report(exchange, relay); err != nil || got != relay || got.connectorPort() != "" {
+	if got, err := report(ExchangeBinding, relay); err != nil || got != relay || got.connectorPort() != "" {
 		t.Errorf("send connector with its ID: %+v, %v", got, err)
 	}
 	for name, names := range map[string]string{"too long": strings.Repeat("ü", maxNames+1), "control character": "a\nb"} {
-		if _, err := report(exchange, ServiceUseSeen{Place: "IMAP", Names: names}); !errors.Is(err, ErrInvalid) {
+		if _, err := report(ExchangeBinding, ServiceUseSeen{Place: "IMAP", Names: names}); !errors.Is(err, ErrInvalid) {
 			t.Errorf("names, %s: accepted", name)
 		}
 	}
-	if _, err := report(exchange, ServiceUseSeen{Place: "IMAP", Names: "x", Fingerprint: strings.Repeat("a", 64)}); !errors.Is(err, ErrInvalid) {
+	if _, err := report(ExchangeBinding, ServiceUseSeen{Place: "IMAP", Names: "x", Fingerprint: strings.Repeat("a", 64)}); !errors.Is(err, ErrInvalid) {
 		t.Error("names beside a certificate: accepted")
 	}
 	for name, u := range map[string]ServiceUseSeen{"not an ID": {Place: connector.Place, Connector: "Büro"}, "missing": {Place: connector.Place}, "no connector": {Place: "IMAP", Connector: guid}} {
-		if _, err := report(exchange, u); !errors.Is(err, ErrInvalid) {
+		if _, err := report(ExchangeBinding, u); !errors.Is(err, ErrInvalid) {
 			t.Errorf("ID, %s: accepted", name)
 		}
 	}
 	if _, err := report(NPSBinding, ServiceUseSeen{Place: connector.Place, Connector: guid}); !errors.Is(err, ErrInvalid) {
 		t.Error("ID of a connector at another service: accepted")
 	}
-	for service, ok := range map[string]bool{exchange: true, SQLServerBinding: false} {
+	for service, ok := range map[string]bool{ExchangeBinding: true, SQLServerBinding: false} {
 		_, err := resultForLease(Operation{Kind: Inventory}, catalogueReport(t, []ServiceCertificates{{Service: service, State: "absent", Uses: []ServiceUseSeen{}}}), true)
 		if (err == nil) != ok {
 			t.Errorf("%s absent: %v", service, err)
@@ -173,6 +174,36 @@ func TestPolicyNamesInTheReport(t *testing.T) {
 	}
 }
 
+// The plan of Exchange is complete or not there, so one wrong row refuses it all.
+func TestExchangePlanIsChecked(t *testing.T) {
+	t.Parallel()
+	const guid = "00000000-0000-0000-0000-000000000001"
+	good := PlannedService{ID: guid, Kind: "send", Name: "Büro", Ports: []int{}, Named: true, Certificates: []string{fpA}}
+	valid := func(service string, plan ...PlannedService) bool {
+		return (&Discovery{Services: []ServiceCertificates{{Service: service, State: "read", Uses: []ServiceUseSeen{}, Plan: plan}}}).validServices(true)
+	}
+	with := func(change func(*PlannedService)) PlannedService { p := good; change(&p); return p }
+	if !valid(ExchangeBinding, good) || !valid(ExchangeBinding) {
+		t.Fatal("a right plan is refused")
+	}
+	many := []PlannedService{}
+	for i := range maxPlannedServices + 1 {
+		many = append(many, with(func(p *PlannedService) { p.ID = fmt.Sprintf("00000000-0000-0000-0000-%012d", i) }))
+	}
+	if !valid(ExchangeBinding, many[1:]...) || valid(ExchangeBinding, many...) || valid(ExchangeBinding, good, good) || valid(NPSBinding, good) {
+		t.Error("the number of rows, their IDs or the service are not checked")
+	}
+	for name, change := range map[string]func(*PlannedService){
+		"no ID": func(p *PlannedService) { p.ID = "Büro" }, "another kind": func(p *PlannedService) { p.Kind = "relay" }, "IMAP as a connector": func(p *PlannedService) { p.ID = "IMAP" },
+		"hidden name": func(p *PlannedService) { p.Name = "a\u200bb" }, "port of a send connector": func(p *PlannedService) { p.Ports = []int{25} }, "receive connector without a port": func(p *PlannedService) { p.Kind = "front" },
+		"no list": func(p *PlannedService) { p.Certificates = nil }, "no fingerprint": func(p *PlannedService) { p.Certificates = []string{"x"} },
+	} {
+		if valid(ExchangeBinding, with(change)) {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
 // VERNIMP only shows the certificates of Exchange, so none of its places has a
 // kind. Its website is a place of IIS.
 func TestExchangePlacesInUse(t *testing.T) {
@@ -189,7 +220,7 @@ func TestExchangePlacesInUse(t *testing.T) {
 	for _, p := range list[0].Places {
 		got = append(got, p.Place+"="+p.Kind)
 	}
-	want := "Default Web Site *:443:=iis\nIIS Default Web Site *:443:=\nReceive connector on port 25: Büro=\nReceive connector between servers on port 2525: Default EX1=\nSend connector: Büro=\nIMAP="
+	want := "Default Web Site *:443:=iis\nIIS Default Web Site *:443:=\nReceive connector on port 25: Büro=exchange\nReceive connector between servers on port 2525: Default EX1=exchange\nSend connector: Büro=exchange\nIMAP=exchange"
 	if strings.Join(got, "\n") != want {
 		t.Errorf("places:\n%s", strings.Join(got, "\n"))
 	}

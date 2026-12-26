@@ -87,13 +87,14 @@ func TestCertificatesInUse(t *testing.T) {
 		Discovery: &Discovery{
 			Uses: []CertificateUse{
 				{Provider: "iis", Place: "Default Web Site *:443:", Fingerprint: fp("b")}, {Provider: "http_sys", Place: "ip 0.0.0.0:443", Fingerprint: fp("b")},
-				{Provider: "adfs", Place: "Token-Signing primary", Fingerprint: fp("c")}, {Provider: "adfs", Place: "Token-Signing secondary", Fingerprint: fp("d")}},
+				{Provider: "adfs", Place: "Token-Signing primary", Fingerprint: fp("c")}, {Provider: "adfs", Place: "Token-Signing secondary", Fingerprint: fp("d")}, {Provider: "exchange", Place: "Exchange SMTP assigned", Fingerprint: fp("c")}},
 			Services: []ServiceCertificates{
 				{Service: "nps", Uses: []ServiceUseSeen{{Place: "Policy 1", Policy: "1", Manual: "form", Fingerprint: fp("a"), NotAfter: &end}, {Place: "Network policy 2", Fingerprint: fp("a"), NotAfter: &end},
 					{Place: "Network policy B_ro _ TLS a:443", Policy: "Büro & TLS a:443", Fingerprint: fp("a"), NotAfter: &end}, {Place: "Network policy 4", Policy: "4", Manual: "form", Fingerprint: fp("a"), NotAfter: &end},
 					{Place: "Network policy 5", Manual: "name", Fingerprint: fp("a"), NotAfter: &end}, {Place: "Policy 3", Note: "missing"}}},
 				{Service: "wsus", Uses: []ServiceUseSeen{{Place: "WSUS Administration *:8531:", Fingerprint: fp("b"), NotAfter: &end}}},
 				{Service: "sql_server", Uses: []ServiceUseSeen{{Place: "Instance PROD01", Fingerprint: fp("e"), NotAfter: &end}, {Place: "Instance OLD", Fingerprint: fp("f")}}},
+				{Service: "exchange", Uses: []ServiceUseSeen{{Place: frontend, Fingerprint: fp("8"), NotAfter: &end}, {Place: "IMAP", Fingerprint: fp("8"), NotAfter: &end}, {Place: "Send connector: Outbound", Fingerprint: fp("8"), NotAfter: &end}}},
 				{Service: "web_hosting_store", Uses: []ServiceUseSeen{{Place: "Web Hosting", Fingerprint: fp("d"), NotAfter: &end}}}},
 		},
 	}, end)
@@ -106,9 +107,11 @@ func TestCertificatesInUse(t *testing.T) {
 		seen = append(seen, fmt.Sprintf("%s %t %q %s", c.Fingerprint[:1], c.Installed, c.Name, strings.Join(places, ",")))
 	}
 	// A replaced token certificate, a certificate that only lies in a store and
-	// one whose end nobody reported are not in the list. A network policy can be
+	// one whose end nobody reported are not in the list. A delivery changes the mail
+	// services of Exchange, not what its snapshot names. A network policy can be
 	// changed only if the agent gave its exact name and no reason against it.
-	want := []string{`a true "radius.example.test" nps/,nps/,nps/nps,nps/,nps/`, `b true "" iis/iis,http_sys/,wsus/`, `c true "" adfs/`, `e false "" sql_server/sql_server`}
+	want := []string{`a true "radius.example.test" nps/,nps/,nps/nps,nps/,nps/`, `b true "" iis/iis,http_sys/,wsus/`, `c true "" adfs/,exchange/`, `e false "" sql_server/sql_server`,
+		`8 false "" exchange/exchange,exchange/exchange,exchange/exchange`}
 	if !slices.Equal(seen, want) {
 		t.Fatalf("got  %q\nwant %q", seen, want)
 	}
@@ -273,6 +276,7 @@ func TestUnmanagedPlaces(t *testing.T) {
 		"Linux file":                     {[]PlaceInUse{{Service: "nginx", Place: "/etc/tls/a.pem", Kind: "nginx"}, {Service: "nginx", Place: "/etc/tls/b.pem", Kind: "nginx"}}, []Binding{{Kind: "nginx", Params: map[string]string{"fullchain_path": "/etc/tls/a.pem"}}}, "nginx"},
 		"Exchange and its website":       {[]PlaceInUse{place("iis", "Default Web Site *:443:"), place("exchange", "IIS Default Web Site *:443:"), place("http_sys", "ip 0.0.0.0:443"), place("exchange", "IMAP")}, nil, "iis,exchange"},
 		"named like an address":          {[]PlaceInUse{place("exchange", frontend+" 0.0.0.0:443:"), place("iis", "Default Web Site *:443:")}, nil, "exchange,iis"},
+		"managed mail services":          {[]PlaceInUse{place("exchange", frontend), place("exchange", "IMAP"), {Service: "exchange", Place: "IIS Default Web Site *:443:"}}, []Binding{{Kind: ExchangeBinding}}, "exchange"},
 		"managed network policy":         {[]PlaceInUse{place("nps", "Network policy Büro & Gast"), place("nps", "Network policy büro & gast"), place("nps", "Network policy Bäro & Gast")}, []Binding{{Kind: NPSBinding, Params: map[string]string{"policy": "Büro & Gast"}}}, "nps,nps"},
 	} {
 		var got []string

@@ -9988,7 +9988,7 @@ paths:
         endpoints are changed later; otherwise the pairing is refused with the cause endpoint_not_allowed and nothing is spent.
         A read_back_only kind, including FortiGate SAML SP signing and a network policy (nps), accepts only omitted or empty endpoints, and so does an iis place on a loopback address.
         A nonempty list returns 400 with binding_read_back_only before spending pairing approval.
-        An own_consumer kind (sql_server, reporting_services, wmsvc, adfs, wap, nps) is refused with 409 and binding_needs_own_consumer on a consumer that has a binding,
+        An own_consumer kind (sql_server, reporting_services, wmsvc, adfs, wap, nps, exchange) is refused with 409 and binding_needs_own_consumer on a consumer that has a binding,
         and so is any other binding on the consumer of such a kind. Nothing is spent.
         An AD FS binding (adfs) lists every server of the farm. 409 and binding_adfs_host_missing: the list has no entry for the enrolled
         host. 409 and binding_adfs_node_restricted: it names an enrolled host that is suspended, in inspect-only mode or blocked by its
@@ -13728,7 +13728,7 @@ paths:
               additionalProperties: false
               required: [roles, previous, report]
               properties:
-                roles: {type: string, description: 'Sorted unique roles joined by + (adfs from Windows payload 1.1.43, http_sys_app from Windows payload 1.1.40, iis, ldaps, nps from Windows payload 1.1.46, rdgw, rdp_listener, rds_role, reporting_services, sql_server and sql_server_restart from Windows payload 1.1.41, sstp, wap from Windows payload 1.1.41, winrm_https, wmsvc from Windows payload 1.1.41) or - for none. A role ending in _restart lets the agent restart the service after a certificate change. The role adfs lets the agent on the primary server change the certificate of every AD FS server that a binding names. The roles from Windows payload 1.1.41, 1.1.43 and 1.1.46 are never granted by the local rules of the host.'}
+                roles: {type: string, description: 'Sorted unique roles joined by + (adfs from Windows payload 1.1.43, exchange from Windows payload 1.1.48, http_sys_app from Windows payload 1.1.40, iis, ldaps, nps from Windows payload 1.1.46, rdgw, rdp_listener, rds_role, reporting_services, sql_server and sql_server_restart from Windows payload 1.1.41, sstp, wap from Windows payload 1.1.41, winrm_https, wmsvc from Windows payload 1.1.41) or - for none. A role ending in _restart lets the agent restart the service after a certificate change. The role adfs lets the agent on the primary server change the certificate of every AD FS server that a binding names. The roles from Windows payload 1.1.41, 1.1.43, 1.1.46 and 1.1.48 are never granted by the local rules of the host.'}
                 previous: {type: string, description: 'Previous windows_roles or an empty string for local control.'}
                 report: {type: string, description: 'Exact windows_role_report reviewed by the administrator.'}
       responses:
@@ -18471,7 +18471,7 @@ components:
       additionalProperties: false
       required: [kind, params]
       properties:
-        kind: {type: string, enum: [rdgw, iis, rdp_listener, ldaps, winrm_https, sstp, rds_role, http_sys_app, sql_server, reporting_services, wmsvc, adfs, wap, nps, pem_files, pkcs12_file, pkcs12_unit, nginx, apache, haproxy, generic_unit, openclaw_gateway, unchecked_unit]}
+        kind: {type: string, enum: [rdgw, iis, rdp_listener, ldaps, winrm_https, sstp, rds_role, http_sys_app, sql_server, reporting_services, wmsvc, adfs, wap, nps, exchange, pem_files, pkcs12_file, pkcs12_unit, nginx, apache, haproxy, generic_unit, openclaw_gateway, unchecked_unit]}
         params:
           type: object
           description: >-
@@ -18495,7 +18495,11 @@ components:
             Policy Server (nps, Windows worker payload 1.1.46 or later) uses policy:
             its exact name, 1 to 256 UTF-16 units without control or hidden
             characters and without a space at the ends. Names are compared
-            character by character.
+            character by character. The mail services of Exchange (exchange,
+            Windows worker payload 1.1.48 or later) are one place without a
+            selector. The optional option.replaces is the SHA-256 fingerprint, in
+            lower case, of the certificate that the first delivery replaces.
+            Without it only the one of the last delivery to this place is replaced.
             See docs/WORKER-PROTOCOL.md for the other selectors.
           additionalProperties: {type: string, maxLength: 2048}
     WorkerLease:
@@ -21353,6 +21357,9 @@ components:
                     unlisted:
                       type: boolean
                       description: Only a place that the inventory does not list needs this choice.
+                    certificate:
+                      type: boolean
+                      description: The value is the SHA-256 fingerprint, in lower case, of a certificate that the place uses now, and values is empty. The last inspection of the computer names the possible ones.
               endpoint_optional:
                 type: boolean
               public_endpoint:
@@ -21700,11 +21707,22 @@ components:
         opensAt: {type: string, format: date-time, description: Start of the delivery window it waits for.}
         action: {type: string, enum: [approve, confirm, continue, order, retry, check, deliver, resume, restart]}
         problem: {$ref: '#/components/schemas/SystemSetupProblem'}
+    SystemSetupService:
+      type: object
+      additionalProperties: false
+      description: One service that a delivery can change, by its settings at the last inspection. All of it is part of the revision.
+      required: [id, kind, name, ports, named]
+      properties:
+        id: {type: string}
+        kind: {type: string, enum: [front, hub, send, mail], description: 'A receive connector of clients or between servers, a send connector, or IMAP or POP.'}
+        name: {type: string}
+        ports: {type: array, description: 'Empty for a send connector, IMAP and POP.', items: {type: integer}}
+        named: {type: boolean, description: 'Its settings name the certificate by issuer and subject. VERNIMP does not change that. A new certificate with another issuer or subject is refused before anything is written.'}
     SystemSetupReview:
       type: object
       additionalProperties: false
       description: What a person agrees to, written by the server. Not in the list.
-      required: [revision, system, host, port, adapter, environment, ownerTeam, certificate, missingNames, validatedBy, places, unattended, standing, agents, beyondTeam, approvals, production, previous, problems]
+      required: [revision, system, host, port, adapter, environment, ownerTeam, certificate, missingNames, validatedBy, places, unattended, standing, agents, beyondTeam, approvals, production, newName, previous, problems]
       properties:
         revision: {type: string, description: 'Digest of the facts and, after the dot, of the approvals. Continuing requires the same facts, approving all of it.'}
         system: {type: string}
@@ -21717,7 +21735,7 @@ components:
         keyOnComputer: {type: boolean, description: True if the computer makes the private key and never sends it. Omitted otherwise.}
         missingNames:
           type: array
-          description: Names in use on the system that the chosen certificate does not cover.
+          description: Names in use on the system that the certificate does not cover.
           items: {type: string}
         validatedBy:
           type: array
@@ -21728,7 +21746,7 @@ components:
           items:
             type: object
             additionalProperties: false
-            required: [kind, params, options, endpoints, check, replaces]
+            required: [kind, params, options, endpoints, check, replaces, before]
             properties:
               kind: {type: string}
               params: {type: object, additionalProperties: {type: string}}
@@ -21754,6 +21772,33 @@ components:
                   notAfter: {type: string, format: date-time, nullable: true}
                   fingerprint: {type: string}
                   notice: {type: string, description: What the target type says about it. Empty if nothing is there yet.}
+              before:
+                type: object
+                nullable: true
+                additionalProperties: false
+                description: >-
+                  The certificate that a delivery to this place replaces, if a person chose it from several, as the last inspection
+                  of the computer had it when the plan was saved.
+                required: [name, issuer, notAfter, names, moreNames, usedBy, canChange]
+                properties:
+                  name: {type: string}
+                  issuer: {type: string}
+                  notAfter: {type: string, format: date-time}
+                  names: {type: array, items: {type: string}}
+                  moreNames: {type: boolean, description: It has more DNS names than the agent reported.}
+                  usedBy: {type: array, description: The services that use it now by their settings. No port was asked for this., items: {$ref: '#/components/schemas/SystemSetupService'}}
+                  canChange: {type: array, description: Services that do not use it and can change to the new one by themselves., items: {$ref: '#/components/schemas/SystemSetupService'}}
+        newName:
+          type: object
+          nullable: true
+          additionalProperties: false
+          description: >-
+            What services that name their certificate by issuer and subject get. Null while no version is issued, or if no place
+            has such services. Not part of the revision, because it follows from the certificate.
+          required: [issuer, subject]
+          properties:
+            issuer: {type: string}
+            subject: {type: string, description: Can be empty.}
         unattended: {type: boolean}
         standing:
           type: object
@@ -21836,7 +21881,7 @@ components:
     SystemSetupCertificate:
       type: object
       additionalProperties: false
-      required: [id, name, names, environment, issuer, issuerEnvironment, signedByHand]
+      required: [id, name, names, environment, issuer, issuerEnvironment, signedByHand, acme]
       properties:
         id: {type: string, description: Empty for a new certificate.}
         name: {type: string}
@@ -21849,6 +21894,7 @@ components:
         issuerName: {type: string, description: Issuer in its current version. Only for a certificate of the list existing.}
         notAfter: {type: string, format: date-time}
         signedByHand: {type: boolean, description: A person requests and uploads every new version. Such a certificate is never chosen in advance.}
+        acme: {type: boolean, description: Its certificate source issues over ACME and can change the issuer at any renewal.}
     SystemSetupCheck:
       type: object
       additionalProperties: false

@@ -117,7 +117,7 @@
   };
   /** Whether the host said that it holds the place: further IIS writes there are refused until released on the host. */
   const holds = (cause) => cause?.evidence?.held === true || cause?.evidence?.hostReason === 'binding_iis_write_held';
-  const WORKER_KINDS = { iis: 'IIS', rdgw: 'Remote Desktop Gateway', rdp_listener: 'Remote Desktop listener', http_sys_app: 'HTTP.sys application', sql_server: 'SQL Server', reporting_services: 'Report server', wmsvc: 'IIS Management Service', adfs: 'AD FS', wap: 'Web Application Proxy', nps: 'Network Policy Server' };
+  const WORKER_KINDS = { iis: 'IIS', rdgw: 'Remote Desktop Gateway', rdp_listener: 'Remote Desktop listener', http_sys_app: 'HTTP.sys application', sql_server: 'SQL Server', reporting_services: 'Report server', wmsvc: 'IIS Management Service', adfs: 'AD FS', wap: 'Web Application Proxy', nps: 'Network Policy Server', exchange: 'Mail services of Exchange' };
   /** The server's name for a place on a worker host (kind?name=value&…), as words; any other name as it is. */
   const placeWords = (key) => {
     const [kind, query] = String(key).split('?');

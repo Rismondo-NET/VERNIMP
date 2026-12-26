@@ -76,13 +76,16 @@ const (
 	ServiceRestartNeeded = "service_restart_needed"
 	// LocalKeyMissing: the computer that made the key of a version has lost it.
 	LocalKeyMissing = "local_key_missing"
+	// ExchangeElsewhere: every port on the computer presents the new certificate,
+	// and the address that VERNIMP checks still the previous one.
+	ExchangeElsewhere = "exchange_elsewhere"
 )
 
 func init() {
 	registerFixedSentences(map[string]string{
 		HTTPSysAppPayloadRequired: "Certificates of other HTTP.sys applications require Windows worker payload 1.1.40 or later. Update the agent and wait for the computer to poll before retrying.",
 
-		ServiceTargetPayloadRequired: "This Windows service requires a newer Windows worker payload: 1.1.43 or later for AD FS, 1.1.41 or later for the others. Update the agent and wait for the computer to poll before retrying.",
+		ServiceTargetPayloadRequired: "This Windows service requires a newer Windows worker payload: 1.1.48 or later for the mail services of Exchange, 1.1.46 or later for Network Policy Server, 1.1.43 or later for AD FS, 1.1.41 or later for the others. Update the agent and wait for the computer to poll before retrying.",
 
 		HostSuspended:       "The restore paused this computer. An administrator must compare its key fingerprint and resume it.",
 		HostRevoked:         "The computer was removed. Deliveries to it are parked until an approved computer is available.",
@@ -157,6 +160,9 @@ func init() {
 		ServiceRestartNeeded: func(Cause, bool) string {
 			return "The new certificate is selected, and the service still serves the previous one. It reads the selection only when it starts. Restart the service at a suitable time, then retry the check. To let the agent restart it on the next delivery, allow the restart under Windows service roles of the computer."
 		},
+		ExchangeElsewhere: func(Cause, bool) string {
+			return "The mail services of Exchange present the new certificate on the computer itself, but the address that VERNIMP checks still presents the previous one. Another server or a load balancer answers there. Correct the address of the place, then retry the check."
+		},
 		GatewayRestartNeeded: func(c Cause, _ bool) string {
 			ev := c.Evidence
 			at := endpointSuffix(ev)
@@ -190,6 +196,7 @@ var hostRefusals = map[string]struct{ what, next string }{
 	"linux_password_unavailable":          {"the computer's PKCS#12 password is unavailable", "Check the password reference on this computer's place."},
 	"worker_read_only":                    {"the computer is set to read-only, so it imports and binds nothing", "An administrator of the computer turns delivery on by running the installer again with -EnableDelivery; then retry."},
 	"powershell_logging_active":           {"PowerShell Module Logging or Transcription is on there, or whether it is cannot be read", "Turn it off for that computer by policy, or leave the computer read-only; then retry."},
+	"import_exchange_leaf":                {"the certificate is already in the certificate store, but without its private key. With the key, Exchange would use it at once, before anything is checked", "Remove it from the store, then deliver again."},
 	"import_leaf_foreign_key":             {"the certificate is already installed with a key VERNIMP did not deliver", "Check what uses it and remove it on the computer, or deliver a new certificate."},
 	"import_leaf_selected":                {"the RDP listener or RD Gateway uses the installed certificate, and importing would replace its key", "Select another certificate there by hand, then retry."},
 	"adcs_directory_unavailable":          {"the agent could not read the certificate authorities in Active Directory", "Check that the computer is joined to the domain and reaches a domain controller, then detect again. You can also enter the CA and the template name."},

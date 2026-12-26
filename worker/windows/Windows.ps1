@@ -381,6 +381,8 @@ function Open-WorkerStore([string] $Name, [bool] $Write = $false, [bool] $Machin
     $store = [Security.Cryptography.X509Certificates.X509Store]::new($Name, $location)
     try {
         $flags = [Security.Cryptography.X509Certificates.OpenFlags]::OpenExistingOnly
+        # Also what a delivery to Exchange has put out of sight: another service of this computer can still use it.
+        if ($Name -cnotin @('Root','Disallowed')) { $flags = $flags -bor [Security.Cryptography.X509Certificates.OpenFlags]::IncludeArchived }
         if ($Write) { $flags = $flags -bor [Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite }
         $store.Open($flags)
         return $store
@@ -1006,13 +1008,15 @@ function Undo-WorkerPfx($Intent, [bool] $Machine = $true, [string] $Personal = '
         if ($null -ne $my) { $my.Dispose() }
     }
 }
-function Install-WorkerPfx([byte[]] $Bytes, [Vernimp.Windows.Secret] $Password, [string] $Fingerprint, [scriptblock] $MayWrite, $Journal, [string] $Id, [bool] $Machine = $true, [string] $Personal = 'My', [string] $Intermediate = 'CA', [bool] $LegacyKey = $false) {
+function Install-WorkerPfx([byte[]] $Bytes, [Vernimp.Windows.Secret] $Password, [string] $Fingerprint, [scriptblock] $MayWrite, $Journal, [string] $Id, [bool] $Machine = $true, [string] $Personal = 'My', [string] $Intermediate = 'CA', [bool] $LegacyKey = $false, [scriptblock] $Aside = $null) {
+    # With $Aside the certificate stays out of sight. That is also a check of the leaf before the first write.
     if ([Security.Cryptography.X509Certificates.X509Certificate2]::GetCertContentType($Bytes) -ne 'Pfx') { throw 'pfx_type' }
     $temporary = $null; $mine = $null; $my = $null; $ca = $null; $check = $null
     try {
         $flags = [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet -bor [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::Exportable
         $temporary = Open-WorkerPfx $Bytes $Password $flags
         $leaf = Find-WorkerPfxLeaf $temporary $Fingerprint
+        if ($null -ne $Aside) { & $Aside $leaf; & $MayWrite }
         # Only an RSA key can go into the older provider. The service that needs one refuses another key itself.
         if ($leaf.PublicKey.Oid.Value -cne '1.2.840.113549.1.1.1') { $LegacyKey = $false }
         $issuers = @($temporary | Where-Object { !$_.HasPrivateKey -and $_.Subject -cne $_.Issuer })
@@ -1062,10 +1066,13 @@ function Install-WorkerPfx([byte[]] $Bytes, [Vernimp.Windows.Secret] $Password, 
                 }
                 if (!$own) { throw 'import_leaf_foreign_key' }
             }
+            # Exchange would use one that is in sight as soon as it has a key, before anything was checked.
+            if ($null -ne $Aside -and $null -ne $mine -and !$mine.HasPrivateKey -and !$mine.Archived) { throw 'import_exchange_leaf' }
             if ($intent.had_leaf -ne ($null -ne $mine)) { throw 'pfx_concurrent_leaf' }
             if ($null -eq $mine) {
                 $mine = [Security.Cryptography.X509Certificates.X509Certificate2]::new($leaf.RawData)
                 [Vernimp.Windows.DeliveryKey]::WriteLink($mine, $intent.key, $provider, $type, $scope, $spec)
+                if ($null -ne $Aside) { $mine.Archived = $true }
                 if (![Vernimp.Windows.DeliveryKey]::AddNew($my, $mine, $null)) { throw 'pfx_concurrent_leaf' }
             } else { [Vernimp.Windows.DeliveryKey]::WriteLink($mine, $intent.key, $provider, $type, $scope, $spec) }
             $mine.Dispose(); $mine = $null
@@ -1084,7 +1091,7 @@ function Install-WorkerPfx([byte[]] $Bytes, [Vernimp.Windows.Secret] $Password, 
             }
         } catch {
             # Thrown before the first write, so there is nothing to undo.
-            if ($_.Exception.Message -ceq 'import_leaf_foreign_key') { throw 'import_leaf_foreign_key' }
+            if ($_.Exception.Message -cin @('import_leaf_foreign_key','import_exchange_leaf')) { throw $_.Exception.Message }
             try { Undo-WorkerPfx $intent $Machine $Personal $Intermediate } catch { throw 'pfx_rollback_uncertain' }
             # The rollback finished. Let the report preserve the original refusal or exception type.
             throw

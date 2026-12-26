@@ -65,6 +65,12 @@ type Double struct {
 	// FarmWaits names the other servers of an AD FS farm that do not have the
 	// new certificate yet, joined with a plus sign.
 	FarmWaits string
+	// ExchangeRefuses is why the agent changes no mail service of Exchange, and
+	// ExchangeNames the service it names with that. A connector that names another
+	// issuer or subject is a reason to import nothing.
+	ExchangeRefuses, ExchangeNames string
+	// ImportReplaces is what the last import for Exchange said that it replaces.
+	ImportReplaces *string
 	// SlowBinds is how many changes of a service the agent gives up before the
 	// write, because the time of the lease is over. FarmUnreadable: a server of
 	// the farm does not answer. FarmStale names servers with another certificate.
@@ -155,6 +161,7 @@ type Lease struct {
 		workerchan.Operation
 		Password         string            `json:"password"`
 		Token            string            `json:"artifact_token"`
+		Replaces         *string           `json:"replaces"`
 		BindingPasswords map[string]string `json:"binding_passwords"`
 	} `json:"operation"`
 }
@@ -639,6 +646,12 @@ func (d *Double) Apply(ctx context.Context, l Lease) (any, error) {
 	case workerchan.CreateRequest:
 		return d.localKey(*o.Request)
 	case workerchan.ImportPFX:
+		if l.Operation.Replaces != nil {
+			d.ImportReplaces = l.Operation.Replaces
+		}
+		if l.Operation.Replaces != nil && d.ExchangeRefuses == "binding_exchange_named" {
+			return nil, refusal{reason: d.ExchangeRefuses, detail: d.ExchangeNames}
+		}
 		if d.Faults.Lie != o.Kind {
 			d.installed[o.Fingerprint] = imported
 			d.owned[o.Fingerprint] = true
@@ -655,6 +668,9 @@ func (d *Double) Apply(ctx context.Context, l Lease) (any, error) {
 				return nil, refusal{reason: cause.NetworkPolicyServerStopped}
 			}
 			return nil, refusal{reason: "binding_nps_not_running"}
+		}
+		if o.Binding.Kind == workerchan.ExchangeBinding && d.ExchangeRefuses != "" {
+			return nil, refusal{reason: d.ExchangeRefuses, detail: d.ExchangeNames}
 		}
 		if workerchan.ServiceTarget(o.Binding.Kind) && d.SlowBinds > 0 {
 			d.SlowBinds--

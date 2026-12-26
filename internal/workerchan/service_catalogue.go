@@ -25,10 +25,17 @@ const PolicyNamesFeature = "service-policy-names"
 // there is no Exchange: an agent that says nothing did not look.
 const ExchangeFeature = "service-exchange"
 
+// ExchangePlanFeature asks for the plan of Exchange beside what its ports
+// present (ServiceCertificates.Plan). A server before it refuses a report with it.
+const ExchangePlanFeature = "exchange-plan"
+
 const (
 	maxServiceUses       = 24
 	maxCatalogueServices = 40
 	maxNames             = 512
+	// maxPlannedServices are the 60 ports and send connectors that the agent
+	// changes at most ($script:WorkerExchangeMost in ServiceTargets.ps1), IMAP and POP.
+	maxPlannedServices = 62
 )
 
 // ServiceCertificates is one service of the catalogue. It is an observation for
@@ -37,6 +44,36 @@ type ServiceCertificates struct {
 	Service string           `json:"service"`
 	State   string           `json:"state"`
 	Uses    []ServiceUseSeen `json:"uses"`
+	// Plan is what the settings of Exchange mean now. Nobody saw it on a port. It
+	// names every service that a delivery can change, or it is not there.
+	Plan []PlannedService `json:"plan,omitempty"`
+}
+
+// PlannedService is one service of Exchange that presents a certificate: a
+// connector, IMAP or POP.
+type PlannedService struct {
+	// ID is the ID of the connector in Exchange, or IMAP or POP.
+	ID string `json:"id"`
+	// Kind is front (a receive connector of clients), hub (one between servers),
+	// send or mail (IMAP and POP).
+	Kind  string `json:"kind"`
+	Name  string `json:"name"`
+	Ports []int  `json:"ports"`
+	// Named: the connector names its certificate by issuer and subject.
+	Named bool `json:"named"`
+	// Moves: the service can take a new certificate with its name although it does
+	// not use the one that is replaced. Only the agent knows that rule.
+	Moves bool `json:"moves"`
+	// Certificates is the one that the settings mean, several if it depends on
+	// something that only Exchange knows, and none if there is no such one.
+	Certificates []string `json:"certificates"`
+}
+
+func (p PlannedService) valid() bool {
+	own := p.ID == "IMAP" || p.ID == "POP"
+	return (own || connectorID.MatchString(p.ID)) && own == (p.Kind == "mail") && slices.Contains([]string{"front", "hub", "send", "mail"}, p.Kind) && policyName(p.Name) &&
+		p.Ports != nil && len(p.Ports) <= maxPlannedServices && (len(p.Ports) > 0) == (p.Kind == "front" || p.Kind == "hub") && !slices.ContainsFunc(p.Ports, func(n int) bool { return n < 1 || n > 65535 }) &&
+		p.Certificates != nil && len(p.Certificates) <= 8 && !slices.ContainsFunc(p.Certificates, func(fp string) bool { return !fingerprint(fp) })
 }
 
 // ServiceUseSeen is one place of a service. NotAfter is what the certificate at
@@ -141,10 +178,17 @@ func (d *Discovery) validServices(offered bool) bool {
 			return false
 		}
 		seen[s.Service] = true
+		planned := map[string]bool{}
+		for _, p := range s.Plan {
+			if s.Service != ExchangeBinding || len(s.Plan) > maxPlannedServices || planned[p.ID] || !p.valid() {
+				return false
+			}
+			planned[p.ID] = true
+		}
 		switch s.State {
 		case "read", "partial", "truncated":
 		case "present", "unavailable", "absent":
-			if len(s.Uses) != 0 || s.State == "absent" && s.Service != exchange {
+			if len(s.Uses) != 0 || s.State == "absent" && s.Service != ExchangeBinding {
 				return false
 			}
 		default:
@@ -157,10 +201,10 @@ func (d *Discovery) validServices(offered bool) bool {
 				(u.NotAfter != nil && (u.Fingerprint == "" || u.NotAfter.Year() < 1900 || u.NotAfter.Year() > 9999)) ||
 				!slices.Contains([]string{"", "automatic", "missing", "no_tls", "central_store"}, u.Note) ||
 				(u.Note != "" && u.Fingerprint != "") ||
-				(u.Names != "" && (s.Service != exchange || u.Fingerprint != "" || len([]rune(u.Names)) > maxNames || strings.ContainsFunc(u.Names, unicode.IsControl))) ||
-				!slices.Contains([]string{"", manualForm, manualName}, u.Manual) || (s.Service != NPSBinding && s.Service != exchange && (u.Policy != "" || u.Manual != "")) ||
-				(s.Service == exchange && mailPort(u.Place) != "" && u.Connector == "") ||
-				(u.Connector != "" && (s.Service != exchange || !mailConnector.MatchString(u.Place) || !connectorID.MatchString(u.Connector))) {
+				(u.Names != "" && (s.Service != ExchangeBinding || u.Fingerprint != "" || len([]rune(u.Names)) > maxNames || strings.ContainsFunc(u.Names, unicode.IsControl))) ||
+				!slices.Contains([]string{"", manualForm, manualName}, u.Manual) || (s.Service != NPSBinding && s.Service != ExchangeBinding && (u.Policy != "" || u.Manual != "")) ||
+				(s.Service == ExchangeBinding && mailPort(u.Place) != "" && u.Connector == "") ||
+				(u.Connector != "" && (s.Service != ExchangeBinding || !mailConnector.MatchString(u.Place) || !connectorID.MatchString(u.Connector))) {
 				return false
 			}
 			if u.Policy != "" && !policyName(u.Policy) {

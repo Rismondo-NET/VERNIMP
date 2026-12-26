@@ -30,7 +30,7 @@ Describe 'Unpaired Windows certificate usage' {
         $script:hash = [byte[]](1..20)
         $script:leaf = [pscustomobject]@{
             Thumbprint = [BitConverter]::ToString($script:hash).Replace('-','')
-            RawData = [byte[]](21..40); HasPrivateKey = $true
+            RawData = [byte[]](21..40); HasPrivateKey = $true; Archived = $false
             NotAfter = [datetime]::new(2040, 5, 1, 0, 0, 0, [DateTimeKind]::Utc)
         }
         $script:leaf | Add-Member ScriptMethod Dispose {}
@@ -171,7 +171,7 @@ Describe 'Unpaired Windows certificate usage' {
         Mock Get-WorkerCertificates {
             $all = @(foreach ($n in 0..256) {
                 $cert = [pscustomobject]@{
-                    Thumbprint = ('{0:X40}' -f $n); HasPrivateKey = $true
+                    Thumbprint = ('{0:X40}' -f $n); HasPrivateKey = $true; Archived = $false
                     RawData = [BitConverter]::GetBytes([int]$n); NotAfter = $script:leaf.NotAfter
                 }
                 $cert | Add-Member ScriptMethod Dispose {}
@@ -482,7 +482,7 @@ Describe 'Unpaired Windows certificate usage' {
     }
     It 'reports Exchange service assignments, both leaf candidates on renewal and local send connectors only' {
         Mock Get-Service { @{Status='Running'} } -ParameterFilter { $Name -eq 'MSExchangeServiceHost' }
-        $script:other = [pscustomobject]@{Thumbprint=('B' * 40);RawData=[byte[]](9..15);HasPrivateKey=$true;NotAfter=$script:leaf.NotAfter}
+        $script:other = [pscustomobject]@{Thumbprint=('B' * 40);RawData=[byte[]](9..15);HasPrivateKey=$true;Archived=$false;NotAfter=$script:leaf.NotAfter}
         $script:other | Add-Member ScriptMethod Dispose {}
         Mock Get-WorkerCertificates { ,@($script:leaf,$script:other) }
         Mock Get-RoleInventoryExchangeRows {
