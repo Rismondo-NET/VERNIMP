@@ -668,6 +668,12 @@ func (f *fleet) finish(row *incidentView) {
 	if f.endsWithinAWeek(first) {
 		row.Level = levelRed
 	}
+	if m.kind == cause.UnmanagedExpiring {
+		// The end that counts is that of the found certificate. Its colour stays
+		// that of a warning, because somebody else may renew it.
+		end, _ := m.alert.RenewalEvidence["expires_at"].(string)
+		row.FirstEnd = stamp(instant(&end))
+	}
 	row.Urgent = row.has(cause.Restored, cause.RevokedInUse, cause.LeakedKey, cause.ADCSRevoked, cause.HostIdentityExpired) ||
 		first.IsZero() && (row.Level == levelRed || row.Cause.Severity == "error")
 }
@@ -702,8 +708,22 @@ func (m member) weight() int {
 	return 30 + rank
 }
 
+// computerOnly reports the alerts of a computer that hold up no delivery to it
+// and say nothing about the certificates that VERNIMP delivers there: a
+// certificate of somebody else, a trusted root, the update of the agent.
+func computerOnly(kind string) bool {
+	switch kind {
+	case cause.UnmanagedExpiring, cause.RenewalUnseen, workerchan.TrustRootsCondition,
+		cause.AgentUpdateRetriesExhausted, cause.AgentUpdateSlotStalled, cause.HostIdentityReturned:
+		return true
+	}
+	return false
+}
+
 // reach finds what m is about. When the object itself is broken, that is all
-// that depends on the provider, CA, connection or host.
+// that depends on the provider, CA, connection or host. Everything that ties an
+// alert to a certificate asks here: the Overview, the page of a system, and the
+// state, the reason and the next step of a certificate.
 func (f *fleet) reach(m *member) (out reach) {
 	if m.certificate != "" {
 		out.certificates = append(out.certificates, m.certificate)
@@ -721,7 +741,7 @@ func (f *fleet) reach(m *member) (out reach) {
 				out.certificates = append(out.certificates, id)
 			}
 		}
-	case m.object.Type == "connection_profile", m.object.Type == "worker_host" && m.connection != "",
+	case m.object.Type == "connection_profile", m.object.Type == "worker_host" && m.connection != "" && !computerOnly(m.kind),
 		m.kind == cause.HostInspectOnly, m.kind == "delivery_window_invalid":
 		if m.connection != "" && m.kind != "delivery_window_invalid" { // a window is of one consumer
 			out.consumers = f.members[m.connection]

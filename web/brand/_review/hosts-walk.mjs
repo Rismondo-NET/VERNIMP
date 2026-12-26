@@ -6,8 +6,8 @@ import { agentAction } from './system-page.mjs';
 async function hostEnrolment({ page, check, hash, dialogGone, screenVariants }) {
   await hash(page, 'agents');
   await page.click('[data-action=agent-downloads]');
-  // This build has no agent. The path with one is in agent-setup.test.mjs.
-  check('agent setup: a build without an agent says so and offers no download', /no agent for Windows|names no address/.test(await page.text('#modal')) && !(await page.exists('#modal a[download]')));
+  // This server has no port for agents. The path with one is in agent-setup.test.mjs and agent-to-certificate.test.mjs.
+  check('agent setup: a server without a port for agents says so and offers no download', /no port is set for them/.test(await page.text('#modal')) && !(await page.exists('#modal a[download]')));
   await screenVariants(page, 'dialog-agent-downloads');
   await page.click('#setup-more details:last-child > summary');
   await page.click('#modal [data-action=add-host]');
@@ -34,11 +34,8 @@ export async function hostsWalk(c) {
   await hash(page, 'agents');
   const pending = (await get('/api/v1/hosts')).hosts.find((h) => h.state === 'pending');
   check('hosts: server-backed pending, active and silent states are shown', !!pending && /New computer/.test(await page.text('#main')) && /Silent/.test(await page.text('#main')), await page.text('#main'));
-  await hash(page, 'hosts');
-  // "Next" in the row opens the page of the computer. The comparison is started there.
-  await page.click(`.systems a.next[href="#systems/${pending.id}"]`);
-  await page.wait("document.querySelector('.answer-next .primary')", 'the page of the computer');
-  await page.click('.answer-next .primary');
+  // "Next" in the list of agents opens the comparison itself.
+  await page.click(`.systems [data-action=review-host][data-id="${pending.id}"]`);
   await page.wait("document.querySelector('#review-fingerprint')", 'the comparison to open');
   check('host review: not prefilled, and cannot confirm without matching the observed key', await page.eval(`document.querySelector('#review-fingerprint').value==='' && document.querySelector('#host-confirm').disabled`));
   await page.fill('#review-fingerprint', '0'.repeat(64));
@@ -49,6 +46,7 @@ export async function hostsWalk(c) {
   await dialogGone(page);
   const confirmed = (await get('/api/v1/hosts')).hosts.find((h) => h.id === pending.id);
   check('host review: a matching fingerprint activates the host and creates its connection', confirmed.state === 'active' && !!confirmed.connection_profile_id);
+  await hash(page, `systems/${pending.id}`);
   await agentAction(page, 'revoke-host');
   await confirmDialog(page, 'Remove');
   await submitDialog(page);

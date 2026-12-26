@@ -321,7 +321,7 @@ export async function firstConnectionWalk({ page, check, hash, selectLabel, serv
   const { systemSetups } = await get('/api/v1/system-setups');
   const draft = await get(`/api/v1/system-setups/${systemSetups.find((s) => s.connectionName === 'NAS management').id}`);
   check('first connection: the review pairs the NAS web UI with the selected certificate, and nothing is done yet',
-    /NAS HTTPS/.test(review) && review.includes(first) && /Nothing has changed yet\./.test(review) && draft.state === 'draft' && draft.plan.places.length === 1 &&
+    /NAS HTTPS/.test(review) && review.includes(first) && /Nothing is ordered or delivered yet\./.test(review) && draft.state === 'draft' && draft.plan.places.length === 1 &&
     draft.plan.places[0].kind === 'web_ui' && draft.plan.certificateId === certificateId && !(await get('/api/v1/consumers')).consumers.some((c) => c.connectionProfileId === draft.connectionProfileId),
     JSON.stringify(draft.plan) + review);
   // Leave the review so the next walk starts from a plain page.

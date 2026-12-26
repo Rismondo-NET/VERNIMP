@@ -6,7 +6,7 @@ import vm from 'node:vm';
 function consoleViews() {
   const actions = new Map();
   const V = {
-    api: { isSample: () => false }, views: {}, actions: { register: (name, fn) => actions.set(name, fn), run: (name, el) => actions.get(name)(el) }, app: { session: { user: { role: 'admin' } } },
+    api: { isSample: () => false }, views: {}, serverSettings: { allowed: () => false }, actions: { register: (name, fn) => actions.set(name, fn), run: (name, el) => actions.get(name)(el) }, app: { session: { user: { role: 'admin' } } },
     settingsTitle() {},
   };
   const ctx = vm.createContext({ window: { Vernimp: V } });

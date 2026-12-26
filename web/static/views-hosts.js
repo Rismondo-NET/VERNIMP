@@ -363,7 +363,7 @@
   };
   const linuxBlockers = {
     path_not_allowed: 'The directory is not allowed on this computer.', unit_not_allowed: 'The service is not allowed on this computer.',
-    owner_not_allowed: 'The file owner is outside the allowed scope. Allow its UID and GID for the directory.',
+    owner_not_allowed: 'The owner of the files is not allowed for this directory.',
     shared_directory: 'The directory is reserved. Move the files to a directory for this service.',
     symbolic_link: 'The path contains a symbolic link. Set the path of the file itself in the service configuration.',
     directory_access: 'The directory or file must belong to root, without write access for others.',
@@ -419,30 +419,67 @@
   const hasHostSteps = (s, u) => needsHostSteps(u) || s.id === 'harbor' && !!u.certificate;
   const linuxBlocker = (s, b) => (b === 'no_live_check' && linuxCheckNotes[s.id]) || (b === 'key_unknown' && s.id === 'strongswan' && swanKeyNote) || (b === 'container' && s.id === 'harbor'
     && 'Harbor copies this certificate with its own script and must be restarted as a whole. VERNIMP can deliver the files. Then run the script on the computer.') || linuxBlockers[b] || b;
-  function linuxCommands(s, u) {
-    const commands = [];
+  const plainList = (items) => items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
+  /** Whether the files of a directory are allowed already. The closest rule counts, as on the computer (ScopeDirectory). */
+  function linuxDirectoryAllowed(scope, dir) {
+    const [rule] = scope.paths.filter((p) => dir === p || dir.startsWith(p + '/')).sort((a, b) => b.length - a.length);
+    return !!rule && (rule === dir || !scope.direct_paths?.includes(rule));
+  }
+  const LINUX_STATUS = 'sudo vernimp-agent status';
+  /**
+   * What an administrator does on the computer for one place.
+   *  commands  allow what is not allowed yet. "allow" replaces a rule with its owners and subdirectories without a word,
+   *            so nothing that is allowed already ever gets one.
+   *  wide      how far these commands reach
+   *  review    what does not fit about a permission that is there already. LINUX_STATUS only shows it.
+   *  reported  the agent reports the change, so a page can wait for it
+   *  silent    a change that the agent does not report
+   */
+  function linuxAccess(h, s, u) {
+    const commands = [], directories = [], held = [], scope = h.linux, blocked = (b) => !!u.blockers?.includes(b);
+    const none = { commands, wide: '', review: '', reported: false, silent: false };
     // The steps for the host already contain the commands, in their order.
-    if (s.check === 'unsupported' || u.blockers?.includes('no_live_check') || needsHostSteps(u)) return commands;
-    if (u.blockers?.includes('path_not_allowed') || u.blockers?.includes('owner_not_allowed')) {
+    if (s.check === 'unsupported' || blocked('no_live_check') || needsHostSteps(u)) return none;
+    const owners = { uids: new Set(), gids: new Set() };
+    // Every distinct owner, because the agent refuses any other one.
+    const ids = (set) => [...set].sort((a, b) => a - b).join(',');
+    if (blocked('path_not_allowed') || blocked('owner_not_allowed')) {
       const dirs = new Map();
       for (const [name, file] of [[u.certificate, u.certificate_file], [u.key, u.key_file], [u.chain, null]]) {
         if (!plainPath(name)) continue;
         const dir = name.slice(0, name.lastIndexOf('/')) || '/';
-        const owner = dirs.get(dir) || { uids: [0], gids: [0] };
-        dirs.set(dir, { uids: [...owner.uids, Number(file?.uid) || 0], gids: [...owner.gids, Number(file?.gid) || 0] });
+        if (!dirs.has(dir)) dirs.set(dir, { uids: new Set([0]), gids: new Set([0]) });
+        for (const [all, id] of [['uids', file?.uid], ['gids', file?.gid]]) {
+          dirs.get(dir)[all].add(Number(id) || 0);
+          if (file) owners[all].add(Number(id) || 0);
+        }
       }
-      // Every distinct owner, because the agent refuses any other one.
-      const ids = (list) => [...new Set(list)].sort((a, b) => a - b).join(',');
-      for (const [dir, { uids, gids }] of dirs)
+      for (const [dir, { uids, gids }] of dirs) {
+        if (linuxDirectoryAllowed(scope, dir)) { held.push(dir); continue; }
+        directories.push(dir);
         commands.push(`sudo vernimp-agent allow --path ${dir}${ids(uids) !== '0' || ids(gids) !== '0' ? ` --uids ${ids(uids)} --gids ${ids(gids)}` : ''}`);
+      }
+      // A directory that is allowed already is no question as long as another one is missing.
+      if (directories.length && !blocked('owner_not_allowed')) held.length = 0;
     }
+    let renewed = false;
     if (u.container) {
       const docker = /^vernimp-container@([a-zA-Z0-9][a-zA-Z0-9_.-]{0,82})\.service$/.exec(u.unit || '');
       const allow = docker ? `--container ${docker[1]}` : /^[a-zA-Z0-9][a-zA-Z0-9:_.-]*\.service$/.test(u.unit || '') && `--quadlet ${u.unit}`;
-      if (allow && u.blockers?.some((b) => b === 'unit_not_allowed' || b === 'container_changed')) commands.push('sudo vernimp-agent allow ' + allow);
-    } else if (u.blockers?.includes('unit_not_allowed') && /^[a-z0-9_-]+$/.test(s.id) && /^[a-zA-Z0-9:_.@-]+\.service$/.test(u.unit || s.unit || ''))
-      commands.push(`sudo vernimp-agent allow --service ${s.id} --unit ${u.unit || s.unit}${u.kind === 'pkcs12_unit' ? ' --profile pkcs12_unit' : ''}${linuxInterrupts[s.id] ? ' --action restart' : ''}`);
-    return commands;
+      renewed = !!allow && blocked('container_changed');
+      if (renewed) commands.push('sudo vernimp-agent allow ' + allow);
+      else if (allow && blocked('unit_not_allowed')) {
+        if (scope.units?.includes(u.unit)) held.push(u.unit);
+        else commands.push('sudo vernimp-agent allow ' + allow);
+      }
+    } else if (blocked('unit_not_allowed') && /^[a-z0-9_-]+$/.test(s.id) && /^[a-zA-Z0-9:_.@-]+\.service$/.test(u.unit || s.unit || '')) {
+      const unit = u.unit || s.unit;
+      if (scope.units?.includes(unit)) held.push(unit);
+      else commands.push(`sudo vernimp-agent allow --service ${s.id} --unit ${unit}${u.kind === 'pkcs12_unit' ? ' --profile pkcs12_unit' : ''}${linuxInterrupts[s.id] ? ' --action restart' : ''}`);
+    }
+    return { commands, reported: commands.length > (renewed ? 1 : 0), silent: held.length > 0 || renewed,
+      wide: directories.length > 1 ? `The whole directories ${plainList(directories)} are then allowed, not only these files.` : directories.length ? `The whole directory ${directories[0]} is then allowed, not only this file.` : '',
+      review: !held.length ? '' : `${plainList(held)} ${held.length > 1 ? 'are' : 'is'} already allowed, but not for ${blocked('owner_not_allowed') && owners.uids.size ? `every owner of these files (UID ${ids(owners.uids).replaceAll(',', ', ')}; GID ${ids(owners.gids).replaceAll(',', ', ')})` : 'this use'}. A new permission replaces the present one, so look at that first:` };
   }
   /** The steps for the computer administrator. The server fills them in from the latest inspection. */
   function hostStepsView(plan) {
@@ -599,14 +636,14 @@
       return linuxSuggestion(s, u).reason || html`${chip('success', 'Allowed on this computer')}<small>${linuxActivation(s, u)}</small>`;
     };
     const rows = report.services.flatMap((s) => (s.uses || []).map((u) => {
-      const commands = linuxCommands(s, u);
+      const access = linuxAccess(h, s, u);
       return [
         html`${service(s, linuxNoUnit(u) ? 'No single unit' : !u.container && u.unit)}${u.container && html`<small class="break">Container ${u.container}</small>`}${partly(s)}`,
         html`${u.fingerprint ? html`<span class="break">${leafNames(h, u.fingerprint)}</span>` : linuxFileStates[u.state] || 'No certificate read'}
           ${u.certificate && html`<small><code class="break">${u.certificate}</code></small>`}
           ${u.config && html`<small class="break">Set in ${u.config}${u.line > 0 && `, line ${u.line}`}</small>`}`,
         html`${delivery(s, u)}
-          ${commands.length > 0 && html`<details><summary>Commands for the computer</summary>${commands.map((c) => html`<div><code class="break">${c}</code></div>`)}</details>`}
+          ${(access.commands.length > 0 || access.review) && html`<details><summary>Commands for the computer</summary>${access.wide && html`<p>${access.wide}</p>`}${access.commands.map((c) => html`<div><code class="break">${c}</code></div>`)}${access.review && html`<p>${access.review}</p><div><code class="break">${LINUX_STATUS}</code></div>`}</details>`}
           ${hasHostSteps(s, u) && h.id && may('read') && !api.isSample() && html`<div class="actions">${button(html`Steps for the computer…<span class="visually-hidden"> for ${s.label}, ${u.certificate}</span>`,
             { action: 'linux-host-steps', data: { id: h.id, service: s.id, certificate: u.certificate, key: u.key || '', chain: u.chain || '', unit: !u.container && u.unit || '' } })}</div>`}`,
         u.blockers?.includes('nss_database') && may('manage') && !api.isSample() && ldapsAddress(h, u)
@@ -618,7 +655,7 @@
       ];
     }));
     const without = report.services.filter((s) => !s.uses?.length);
-    const pending = report.services.some((s) => s.uses?.some((u) => linuxCommands(s, u).length));
+    const pending = report.services.some((s) => s.uses?.some((u) => linuxAccess(h, s, u).commands.length));
     return html`${heading}
       <p>Read from the service configurations on this computer. Private keys are not part of the report.</p>
       ${report.status === 'partial' && html`<p class="notice">Some configurations were not read completely. The list can miss certificates.</p>`}
@@ -854,9 +891,11 @@
   /** Steps 1 and 2 of the dialog. */
   function setupSteps({ data, platform, host, wanted, requests }) {
     const at = agentAddress(data, wanted), root = data.rootSha256;
-    if (!at.origin) return html`<p class="notice">${at.name ? 'Agents cannot connect yet: no port is set for them.' : 'The certificate of this server names no address that agents can use.'}
-      ${at.name ? ui.settingLink('#settings/server/listeners?setting=worker_listen', 'Turn it on', 'Ask a platform administrator to turn it on')
-        : ui.settingLink('#settings/server/console?setting=allowed_hosts', 'Review the allowed names', 'Ask a platform administrator to review the allowed names')}.</p>`;
+    // Without a port the server names no addresses either, so the port comes first.
+    if (!at.port) return html`<p>Agents cannot connect yet: no port is set for them.${!V.serverSettings.allowed() && ' Ask a platform administrator to turn it on.'}</p>
+      ${V.serverSettings.allowed() && html`<div class="actions">${button('Turn on the port…', { action: 'agent-port', tone: 'primary' })}</div>`}`;
+    if (!at.origin) return html`<p class="notice">The certificate of this server names no address that agents can use.
+      ${ui.settingLink('#settings/server/console?setting=allowed_hosts', 'Review the allowed names', 'Ask a platform administrator to review the allowed names')}.</p>`;
     const windows = platform === 'windows', packages = data.packages.filter((p) => p.platform.startsWith(platform + '-')), version = packages[0]?.version;
     if (!packages.length) return html`<p class="notice">This server has no agent for ${windows ? 'Windows' : 'Linux'}. An installed release of VERNIMP brings it along.</p>`;
     const code = data.adoptionDisabled && !host && html`<p>Setup asks for a code, because requests without one are off here.</p><div class="actions">${adminButton('Create a code…', 'add-host')}</div>`;
@@ -899,7 +938,7 @@
         ${commandLine(windows ? `Test-NetConnection ${name} -Port ${port}` : `curl -sk -o /dev/null -w '%{http_code}\\n' ${origin}/`)}
         <p>${windows ? html`<strong>TcpTestSucceeded</strong> must be True. If the name is not found, correct it in DNS.` : 'Every number other than 000 is good. If it is 000, check the name in DNS and the firewall.'}</p></li>
       ${windows && html`<li>If Windows warns about an unknown publisher: the setup has no publisher signature. Choose <strong>More info</strong> and <strong>Run anyway</strong> for a file that you downloaded here.</li>`}
-      ${program && html`<li>If Windows says <strong>Access is denied</strong> or that an administrator blocked it: Microsoft Defender can be the reason. Two of its rules block programs that are not signed and not widely known. If it was one of them, the administrator of Defender can allow these two files:
+      ${program && html`<li>If Windows says <strong>Access is denied</strong> or that an administrator blocked it: Microsoft Defender can be the reason. Two of its rules block programs that are not signed and not widely known. If it was one of them, the Windows event log <strong>Windows Defender, Operational</strong> has an event 1121 with its name. Whoever manages Defender can allow these two files:
         <dl class="definition"><div><dt>SHA-256 of the setup</dt><dd><code class="break">${program.setup_sha256}</code></dd></div>
           <div><dt>SHA-256 of vernimp-agent.exe</dt><dd><code class="break">${program.binary_sha256}</code></dd></div></dl>
         <p>Or exclude the setup and <code class="break">C:\\Program Files\\VERNIMP Agent\\vernimp-agent.exe</code> from two rules. The agent guide names the rules and all paths under <strong>Microsoft Defender blocks the setup or the agent</strong>.</p></li>`}
@@ -1026,6 +1065,13 @@
       known = new Set([...(known || []), ...waiting.map((h) => h.id)]);
       if (chosen && !waiting.some((h) => h.id === chosen.id && h.fingerprint === chosen.fingerprint)) choose(null, html`<p>${chosen.hostname} no longer waits. Somebody confirmed or rejected it, or it asked again.</p>`);
       if (!chosen && fresh) choose(fresh);
+      // The device addresses can change meanwhile. Then the form shows where the computer belongs now, and the comparison is repeated.
+      const now = chosen && waiting.find((h) => h.id === chosen.id);
+      if (now && (now.environment !== chosen.environment || !!now.unassigned !== !!chosen.unassigned)) {
+        const here = slot('compare').contains(document.activeElement);
+        choose(now);
+        if (here) ($('#adopt-environment, #adopt-matched', root) || $('#setup-compare button', root))?.focus();
+      }
       showOthers(waiting.filter((h) => h.id !== chosen?.id));
       if (chosen) say(html`<strong>${chosen.hostname}</strong> asks to join.`);
       else wait(waits);
@@ -1068,7 +1114,7 @@
       return followSetup(root, view);
     }
     const root = openModal(html`<div id="setup-dialog"><h2 id="modal-title">${view.requests ? 'Allow certificate requests' : 'Install an agent'}${host && html` on ${host.hostname}`}</h2>
-      ${!host && html`<div class="table-scope"><div class="segmented" role="group" aria-label="Operating system of the computer">${[['windows', 'Windows'], ['linux', 'Linux']].map(([key, name]) =>
+      ${!host && !!agentAddress(view.data, view.wanted).port && html`<div class="table-scope"><div class="segmented" role="group" aria-label="Operating system of the computer">${[['windows', 'Windows'], ['linux', 'Linux']].map(([key, name]) =>
         html`<button type="button" data-setup-platform="${key}">${name}</button>`)}</div></div>`}
       <div id="setup-steps"></div><ol class="host-steps" id="setup-last" start="3"><li><h3>${host ? 'Wait for its contact' : 'Confirm the computer'}</h3>${setupWait}
         ${setupHelp(html`<div id="setup-trouble"></div>`)}</li></ol><div id="setup-more"></div></div>`);
@@ -1086,9 +1132,19 @@
       if (address) address.onchange = () => { view.wanted = address.value; draw(); $('#setup-address', root).closest('details').open = true; $('#setup-address', root).focus(); };
     };
     draw();
+    $('#setup-steps [data-action=agent-port]', root)?.focus();
     followSetup(root, view);
   }
 
+  // From the dialog or from the page: after the restart the setup goes on with what the server offers then.
+  V.actions.register('agent-port', (el) => {
+    const view = V.actions.context(el)?.view || { platform: 'windows' };
+    V.serverSettings.agentPort(async () => {
+      V.app.reload({ behind: true });
+      try { openSetup({ ...view, data: setupData(await api.call('hosts')) }); }
+      catch (error) { toast(V.forms.explain(error, { write: false })); }
+    });
+  });
   V.actions.register('agent-downloads', async (el) => {
     if (!may('manage') || api.isSample()) return;
     const { token } = V.current;
@@ -1441,7 +1497,7 @@
     };
     apply();
   }
-  V.hostInventory = { reportedDetails, inventoryMatch, usageReport, catalogue, adoptionRows: (data) => adoptionRows(data) };
+  V.hostInventory = { LINUX_STATUS, reportedDetails, inventoryMatch, usageReport, catalogue, adoptionRows: (data) => adoptionRows(data) };
 
   // A review is tied to one immutable inspection ID and SHA-256. A subject
   // name alone can never connect an installed certificate to a service.
@@ -1537,7 +1593,7 @@
     function add(kind, label, suggestion, reason, shared, more = {}) {
       const manifest = adapter.binding_kinds?.find(k => k.kind === kind && k.agent_platform === (linux ? 'linux' : 'windows'));
       if (!manifest) reason = 'VERNIMP cannot deliver to this service on this computer.';
-      else if (!linux && host.windows_role_report === 'blocked') reason = 'Blocked on this computer by local policy.';
+      else if (!linux && host.windows_role_report === 'blocked') reason = 'Delivery to Windows services is stopped on this computer. To allow it again, a local administrator runs VERNIMP-Setup.exe there.';
       const params = suggestion?.params || {};
       const key = suggestion ? serviceKey({ kind, params }) : JSON.stringify([kind, label, reason, more.seen]);
       const paired = suggestion ? local.find(({ b }) => serviceKey(b) === key) : undefined;
@@ -1556,11 +1612,11 @@
       if (!u.kind || !linuxUnit(s, u) || !u.certificate) {
         // Without a binding kind the service is only explained.
         const key = JSON.stringify(['service', s.id, label]);
-        rows.set(key, { key, kind: '', service: s.label, label, params: {}, reason: blocked || linuxBlockers.unresolved });
+        rows.set(key, { key, kind: '', service: s.label, label, params: {}, reason: blocked || linuxBlockers.unresolved, access: linuxAccess(host, s, u) });
         continue;
       }
       const { params, fill, reason, port, sni, note } = linuxSuggestion(s, u);
-      add(u.kind, label, { params, port }, blocked || reason, false, { service: s.label, fill, sni, note });
+      add(u.kind, label, { params, port }, blocked || reason, false, { service: s.label, fill, sni, note, access: linuxAccess(host, s, u) });
     }
     const apps = catalogueUses(discovery, leaf.fingerprint).filter((u) => V.model.CATALOGUE_KINDS.includes(u.provider) || u.provider === 'exchange');
     for (const use of [...localUses(discovery), ...(linux ? [] : apps)]) {

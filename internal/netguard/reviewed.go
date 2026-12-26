@@ -35,7 +35,7 @@ func (p Policy) CheckReviewed(host string, addr, reviewed netip.Addr, configured
 	}
 	for _, l := range append([]*AddressList{p.Within}, configured...) {
 		if l != nil && l.Allows(host, addr) {
-			return fmt.Errorf("%w: %s (%s)", ErrReviewedAddressClaimed, host, addr)
+			return fmt.Errorf("%w: %s (%s)", ErrReviewedAddressClaimed, host, addr.Unmap())
 		}
 	}
 	exact := reviewed.Unmap()

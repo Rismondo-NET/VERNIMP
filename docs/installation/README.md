@@ -45,7 +45,7 @@ Choose a user name and a password. You are signed in, and the setup guide opens.
 
 ## 4. Continue in the console
 
-The setup guide leads to the first delivered certificate in seven short steps: backup, certificate source, domain proof, first delivery, alerts, sign-in and automation. Each step says when it is done. You can skip a step, or leave the guide and return at **Settings → Setup guide**. Stay with test certificates and test systems until the step **First delivery** says that VERNIMP has seen a certificate in use. Production always needs a named approval.
+The setup guide leads to the first delivered certificate in seven short steps: backup, certificate source, domain proof, first delivery, alerts, sign-in and automation. Each step says when it is done. **Try it with a test certificate** makes and issues one with a CA for tests in one go. The line below follows the order by itself and says why if it fails. You can skip a step, or leave the guide and return at **Settings → Setup guide**. Stay with test certificates and test systems until the step **First delivery** says that VERNIMP has seen a certificate in use. Production always needs a named approval.
 
 One thing belongs outside the console: **keep a copy of the backups and of the key on another system.** Without the key the backups are useless. See [Back up the data and the key](REFERENCE.md#back-up-the-data-and-the-key).
 

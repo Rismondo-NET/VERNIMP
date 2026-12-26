@@ -225,21 +225,26 @@ func (s *Service) actionScope(ctx context.Context, q ApprovalQuestion) (approval
 		if err != nil {
 			return sc, err
 		}
+		// The preview refuses as the confirmation would, with the reason.
+		stored := h
+		if h, err = s.adoptionPlace(h, q.AdoptionEnvironment); err != nil {
+			return sc, err
+		}
 		if h.Unassigned {
-			// A network configured since the request decides the environment:
-			// the preview refuses as the confirmation would, with the reason.
-			if err := s.adoptionNetworkClaimed(h); err != nil {
-				return sc, err
-			}
 			if err := checkEnvironment(q.AdoptionEnvironment); err != nil {
 				return sc, invalid("choose the environment for the host requesting adoption from an unassigned network")
 			}
 			h.Environment = q.AdoptionEnvironment
-		} else if q.AdoptionEnvironment != "" {
+		} else if q.AdoptionEnvironment != "" && !stored.Unassigned {
 			return sc, invalid("only a host requesting adoption from an unassigned network takes an environment")
 		}
-		// The same scope the confirmation itself is admitted under.
-		return WorkerConfirmScope(h), nil
+		// The same scope the confirmation itself is admitted under. It stores
+		// the environment of the address first; the preview only says it.
+		sc = WorkerConfirmScope(h)
+		if !h.Unassigned && (stored.Unassigned || stored.Environment != h.Environment) {
+			sc.NetworkEnvironment = h.Environment
+		}
+		return sc, nil
 	case approval.ActionEnableWorkerDelivery:
 		h, err := workerchan.GetHost(ctx, db, q.WorkerHostID)
 		if err != nil {

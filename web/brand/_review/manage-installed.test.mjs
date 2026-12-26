@@ -482,9 +482,9 @@ const database = (extra = {}, more = {}) => ({ id: 'postgresql', label: 'Postgre
 const mail = (extra = {}, more = {}) => ({ id: 'postfix', label: 'Postfix', unit: 'postfix.service', state: 'running', action: 'reload', config_test: true, check: 'smtp_starttls', port: 25,
   uses: [site({ config: '/etc/postfix/main.cf', certificate: '/srv/tls/mail.pem', key: '/srv/tls/mail.key', key_file: { ...rootKey, mode: '0640' }, port: 587, kind: 'generic_unit', ...extra })], ...more });
 
-function linuxFixture(services, status = 'read', role) {
+function linuxFixture(services, status = 'read', role, scope) {
   const f = fixture(role);
-  f.host.linux = { arch: 'amd64', units: ['nginx.service'], paths: ['/srv/tls'] };
+  f.host.linux = { arch: 'amd64', units: ['nginx.service'], paths: ['/srv/tls'], ...scope };
   f.host.mode = 'deliver';
   f.consumer.agentPlatform = 'linux';
   f.leaf.paths = ['/srv/tls/site.pem'];
@@ -509,7 +509,7 @@ test('the host page lists service certificates, what blocks a delivery and the e
       site({ layout: 'pkcs12', kind: 'pkcs12_unit', certificate: '/srv/tls/app.p12', key: undefined, fingerprint: undefined, state: 'password_required', blockers: ['unit_not_allowed'] })] },
     { id: 'containers', label: 'Containers', state: 'running', uses: [site({ container: 'web-1', kind: undefined, blockers: ['container'] })] },
     { id: 'redis', label: 'Redis or Valkey', unit: 'redis.service', state: 'running', reasons: ['include_missing', 'variable'], uses: [] },
-  ], 'partial');
+  ], 'partial', undefined, { units: [] });
   const page = f.hostPage();
   assert.match(page, /Services with certificates/);
   assert.match(page, /Set in \/etc\/nginx\/conf\.d\/site\.conf, line 7/);
@@ -707,7 +707,7 @@ test('Postfix gets exactly the settings of its live check, or an explanation', a
 
 test('host commands name every distinct owner and nothing for a service without a live check', () => {
   const owned = nginx([site({ certificate_file: { uid: 0, gid: 115, mode: '0640' }, key_file: { uid: 112, gid: 118, mode: '0600' }, blockers: ['path_not_allowed'] })]);
-  assert.match(linuxFixture([owned]).hostPage(), /sudo vernimp-agent allow --path \/srv\/tls --uids 0,112 --gids 0,115,118</);
+  assert.match(linuxFixture([owned], 'read', undefined, { paths: [] }).hostPage(), /sudo vernimp-agent allow --path \/srv\/tls --uids 0,112 --gids 0,115,118</);
   const blocked = ['path_not_allowed', 'unit_not_allowed'];
   for (const service of [
     database({ blockers: ['no_live_check'] }, { id: 'mysql', label: 'MySQL or MariaDB', unit: 'mariadb.service', check: 'unsupported', port: 0 }),
@@ -719,6 +719,34 @@ test('host commands name every distinct owner and nothing for a service without 
   }
   assert.match(linuxFixture([database({ blockers: ['no_live_check'] })]).hostPage(), /cannot check this certificate over the network/);
   assert.match(linuxFixture([nginx([site({ blockers: ['unit_not_supported'] })])]).hostPage(), /no verified test and activation for this unit/);
+});
+
+test('no command replaces a permission that is there already', () => {
+  const shown = (use, scope) => linuxFixture([nginx([site(use)])], 'read', undefined, scope).hostPage();
+  const mixed = { certificate: '/srv/tls/a/site.pem', key: '/srv/new/site.key', blockers: ['path_not_allowed'] };
+  // Everything below /srv/tls is allowed, so only the directory of the key is missing.
+  let page = shown(mixed);
+  assert.match(page, /allow --path \/srv\/new</);
+  assert.doesNotMatch(page, /allow --path \/srv\/tls/);
+  assert.match(page, /The whole directory \/srv\/new is then allowed, not only this file\./);
+  assert.doesNotMatch(page, /look at that first/);
+  // A rule for the directory itself does not reach further down. The closest rule counts.
+  page = shown(mixed, { direct_paths: ['/srv/tls'] });
+  assert.match(page, /allow --path \/srv\/tls\/a</);
+  assert.match(page, /The whole directories \/srv\/tls\/a and \/srv\/new are then allowed/);
+  page = shown({ ...mixed, certificate: '/srv/tls/a/b/site.pem' }, { paths: ['/srv/tls', '/srv/tls/a'], direct_paths: ['/srv/tls/a'] });
+  assert.match(page, /allow --path \/srv\/tls\/a\/b</);
+  // Only the owner, a permission of the service for another use, and a refusal that the reported rules do not explain.
+  for (const [use, scope, words] of [
+    [{ blockers: ['owner_not_allowed'], key_file: { uid: 33, gid: 34, mode: '0600' } }, {}, /\/srv\/tls is already allowed, but not for every owner of these files \(UID 0, 33; GID 0, 34\)\./],
+    [{ blockers: ['path_not_allowed'] }, {}, /\/srv\/tls is already allowed, but not for this use/],
+    [{ blockers: ['unit_not_allowed'] }, {}, /nginx\.service is already allowed, but not for this use/],
+  ]) {
+    page = shown(use, scope);
+    assert.match(page, words);
+    assert.match(page, /first:<\/p><div><code class="break">sudo vernimp-agent status</);
+    assert.doesNotMatch(page, /allow --(path|service) [/a-z]/);
+  }
 });
 
 test('the link to manage a service certificate needs the inspection that lists it', () => {
@@ -805,6 +833,18 @@ test('a container is allowed by its name and never through the engine', () => {
   assert.doesNotMatch(page, /allow --container off|allow [^<]*(docker\.service|--service containers|\$\()/);
 });
 
+test('a Quadlet whose unit already has another grant never gets an allow command', () => {
+  const quadlet = inContainer({ container: 'proxy', unit: 'proxy.service', certificate: '/srv/tls/p.pem', blockers: ['unit_not_allowed'] });
+  const page = linuxFixture([containers([quadlet])], 'read', undefined, { units: ['proxy.service'], pkcs12_units: ['proxy.service'] }).hostPage();
+  assert.doesNotMatch(page, /allow --quadlet proxy\.service/);
+  assert.match(page, /proxy\.service is already allowed, but not for this use/);
+  assert.match(page, /sudo vernimp-agent status/);
+  // Renewing a Quadlet whose container identity changed still offers the command.
+  const changed = inContainer({ container: 'proxy', unit: 'proxy.service', certificate: '/srv/tls/p.pem', blockers: ['container_changed'] });
+  const renewed = linuxFixture([containers([changed])], 'read', undefined, { units: ['proxy.service'] }).hostPage();
+  assert.match(renewed, /sudo vernimp-agent allow --quadlet proxy\.service</);
+});
+
 test('the console says before a delivery that the container is unavailable', async () => {
   const f = linuxFixture([containers([inContainer(), inContainer({ container: 'mail', unit: 'vernimp-container@mail.service', blockers: ['unit_not_allowed'] })])]);
   assert.match(f.hostPage(), /A delivery restarts the container web\. It is unavailable for a short time\. mail reads the same file and must be restarted by hand/);
@@ -816,11 +856,16 @@ test('the console says before a delivery that the container is unavailable', asy
 });
 
 test('Harbor gets steps for a person and no delivery that restarts it', () => {
-  const page = linuxFixture([{ id: 'harbor', label: 'Harbor', state: 'absent', uses: [site({ kind: undefined, blockers: ['container', 'path_not_allowed'] })] }]).hostPage();
+  const page = linuxFixture([{ id: 'harbor', label: 'Harbor', state: 'absent', uses: [site({ kind: undefined, blockers: ['container', 'path_not_allowed'] })] }], 'read', undefined, { paths: [] }).hostPage();
   assert.match(page, /Harbor copies this certificate with its own script/);
   assert.match(page, /Steps for the computer…/);
   assert.match(page, /sudo vernimp-agent allow --path \/srv\/tls</);
   assert.doesNotMatch(page, /allow --service harbor|allow --container/);
+  // When a recursive grant already covers Harbor's directory, the host page emits no allow --path for it.
+  const covered = linuxFixture([{ id: 'harbor', label: 'Harbor', state: 'absent', uses: [site({ certificate: '/data/cert/hub.crt', key: '/data/cert/hub.key', kind: undefined, blockers: ['container', 'path_not_allowed'] })] }],
+    'read', undefined, { paths: ['/data'] }).hostPage();
+  assert.doesNotMatch(covered, /allow --path \/data\/cert/);
+  assert.match(covered, /Steps for the computer…/);
 });
 
 test('SQL Server is set up in another system when this one has bindings', async () => {

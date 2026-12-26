@@ -97,4 +97,20 @@ test('a SCEP profile takes its template from the shared list', () => runConsoleW
   await page.wait(`!document.querySelector('#modal').open`, 'the profile to be saved', 8000);
   const sent = JSON.parse(page.requests.filter((r) => r.method === 'POST' && path(r.url) === 'scep-profiles').at(-1).body);
   assert.deepEqual([sent.caId, sent.template, sent.extendedKeyUsages, sent.keyUsages, sent.renewalDays, sent.protocol], ['office', 'DeviceAuth', ['client_auth'], ['digital_signature'], 42, 'est']);
+
+  // The CA of a profile that exists is shown and cannot be changed. So it is neither required nor optional.
+  const profile = { ...sent, id: 'scp1', enabled: true, status: 'active', grantState: 'none', deviceNames: [], createdAt: at };
+  await page.rules([{ match: (url, m) => m === 'GET' && path(url) === 'scep-profiles/scp1', fulfill: { body: profile } }, { match: (url, m) => m === 'GET' && path(url) === 'scep-profiles/scp1/requests', fulfill: { body: { requests: [] } } },
+    { match: (url, m) => m === 'GET' && path(url) === 'scep-profiles/scp1/challenges', fulfill: { body: { challenges: [] } } },
+    ...Object.entries(answers).map(([name, body]) => ({ match: (url, m) => m === 'GET' && path(url) === name, fulfill: { body } })), { match: (url, m) => m === 'GET' && new URL(url).pathname.startsWith('/api/v1/'), fulfill: { body: {} } }]);
+  await page.goto(dev.info.url + '/?fixture=edit#settings/scep/scp1');
+  await page.wait(`!!document.querySelector('[data-action=edit-scep-profile]')`, 'the profile', 8000);
+  await page.click('[data-action=edit-scep-profile]');
+  await page.wait(`!!document.querySelector('#scep-profile-edit [data-field=caId]')`, 'the editor', 8000);
+  assert.match(await page.text('#scep-profile-edit [data-field=caId]'), /^Issuing CA\s+Office CA/);
+  for (const [width, scheme] of capture ? [[1920, 'light'], [1280, 'dark'], [390, 'light']] : []) {
+    await page.size(width, 900);
+    await page.scheme(scheme);
+    await page.shot(`edit-${scheme}-${width}`, { viewport: true });
+  }
 }));

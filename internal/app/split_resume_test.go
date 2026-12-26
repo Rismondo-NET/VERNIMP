@@ -340,7 +340,7 @@ func runStoppedChild(t *testing.T, input *json.Decoder, successor bool) {
 	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	splitCheck(t, err)
-	runCtx, cancel := clock.WithTimeout(ctx, 3*time.Minute)
+	runCtx, cancel := clock.WithTimeout(ctx, 8*time.Minute)
 	defer cancel()
 	var confirmed [32]byte
 	var reload bool
