@@ -93,14 +93,15 @@ func renewalID(v store.Version) (string, error) {
 }
 
 // replacementID trusts the order provenance recorded when VERNIMP sent the
-// previous newOrder. A leaf's issuer name cannot establish its ACME account. A
-// CA accepts only an order that shares a name with what it replaces (RFC 9773).
+// previous newOrder. A leaf's issuer name cannot establish its ACME account.
+// Which CA profile ordered it does not matter: the CA knows only the account. It
+// accepts only an order that shares a name with what it replaces (RFC 9773).
 func (s *Issuer) replacementID(ctx context.Context, ca store.CAProfile, names []string, v store.Version) (string, error) {
 	var same bool
 	err := s.DB.SQL().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM acme_orders
-		WHERE id=? AND certificate_id=? AND state='valid' AND ca_profile_id=?
+		WHERE id=? AND certificate_id=? AND state='valid'
 		AND directory_url=? AND directory_url<>'' AND account_url=? AND account_url<>'')`,
-		v.OrderID, v.CertificateID, ca.ID, ca.DirectoryURL, ca.AccountURL).Scan(&same)
+		v.OrderID, v.CertificateID, ca.DirectoryURL, ca.AccountURL).Scan(&same)
 	if err != nil || !same {
 		return "", err
 	}

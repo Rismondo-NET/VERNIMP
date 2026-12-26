@@ -6183,11 +6183,13 @@ paths:
       summary: Replace selected certificates
       description: >-
         As the reissue of a CA, for certificates from any CA. The soonest risk is ordered first: what was to be revoked,
-        then what expires first. Three orders are open at each CA profile at a time, over all replacements, besides those a
-        person retries. If five orders in a row fail at one CA profile, counted over all replacements in the order in which
-        they end, the certificates for that profile wait in every replacement until somebody tries again. The others go on. Ordinary renewals and other orders are not counted
-        in either case. Several of these can be open, but a certificate
-        waits in one only. With production certificates it needs a confirmation and records one approval for each of
+        then what expires first. It places no further order while three are open at a CA profile, whoever asked for
+        them, or while a rate limit of the CA holds, at every profile of that CA. A retry of a stopped order of a
+        replacement needs one of these three places too and is refused with 409 without one. If five orders in a row
+        fail at one CA profile, counted over all replacements when each of them ends, the certificates for that profile
+        wait in every replacement until somebody tries again. A retry does not end this. The others go on. Ordinary
+        renewals and other orders never wait for a place and do not count as failures. Several of these can be open,
+        but a certificate waits in one only. With production certificates it needs a confirmation and records one approval for each of
         them. Global administrators only, not available to MCP tokens. Recorded as ca_reissue.started,
         ca_reissue.approved and certificate.reissue_ordered.
       operationId: startReplacement
@@ -19187,9 +19189,15 @@ components:
             type: object
             nullable: true
             additionalProperties: false
-            required: [orders, domain, exact]
+            required: [orders, domain, exact, directory, account]
             description: New orders of one account, certificates for one registered domain or IP address and certificates for exactly the same names.
             properties:
+              directory:
+                type: string
+                description: >-
+                  The first CA profile of this review at the same directory. The CA counts domains and sets of names
+                  together for all profiles with the same value.
+              account: {type: string, description: The first CA profile of this review with the same account at that directory. The CA counts new orders together for all profiles with the same value.}
               orders: {$ref: '#/components/schemas/CAAllowance'}
               domain: {$ref: '#/components/schemas/CAAllowance'}
               exact: {$ref: '#/components/schemas/CAAllowance'}
@@ -19231,7 +19239,8 @@ components:
               enum: ['', 'no', 'yes', unknown]
               description: >-
                 no for a VERNIMP CA, and for an order that names the certificate it replaces (RFC 9773) at a CA with
-                published limits, provided that its directory still offers this when the order is placed. unknown if the CA
+                published limits. The same account has to have ordered that one, through any CA profile, and the
+                directory still has to offer this when the order is placed. unknown if the CA
                 publishes none that VERNIMP knows. Empty if there will be no order.
             domains: {type: array, items: {type: string}, description: 'The registered domains, IPv4 addresses and IPv6 networks (/64) it counts for.'}
             again: {type: boolean, description: 'VERNIMP ordered exactly these names there before, so it counts only for that set of names.'}
@@ -19262,7 +19271,7 @@ components:
             startedAt: {type: string, format: date-time}
             finishedAt: {type: string, format: date-time, nullable: true}
             counts: {$ref: '#/components/schemas/CAReissueCounts'}
-            atOnce: {type: integer, description: How many orders are open at each CA profile at a time.}
+            atOnce: {type: integer, description: No further certificate is ordered while so many orders are open at a CA profile.}
             items:
               type: array
               items:
@@ -19295,7 +19304,7 @@ components:
                   jobId: {type: string}
                   bindings: {type: integer}
                   verifiedBindings: {type: integer}
-                  opensAt: {type: string, format: date-time, nullable: true, description: The maintenance window that the delivery waits for.}
+                  opensAt: {type: string, format: date-time, nullable: true, description: 'When it goes on by itself: the maintenance window that the delivery waits for, or the end of the rate limit that a waiting certificate waits for.'}
                   old:
                     type: object
                     nullable: true

@@ -148,6 +148,8 @@ type ReissueChoice struct {
 	ApprovalID string `json:"approvalId"`
 	// item is the item of a CA reissue that the approval was given for.
 	item string
+	// yields says that the order lets all other work of the server go first.
+	yields bool
 	// change is what the order changes about its certificate.
 	change store.CertificateChange
 }

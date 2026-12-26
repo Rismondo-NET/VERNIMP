@@ -53,12 +53,13 @@
 
   const stateOf = (item) => item.needs ? 'needs' : item.state === 'delivering' && item.opensAt ? 'window' : item.state;
 
-  function detail(item) {
+  function detail(item, r) {
     const reason = item.reason && html`<span class="break">${item.reason}</span>`;
     const open = (label) => html`<small><a href="${certificateHref(item)}" aria-label="Open ${item.name}">${label}</a></small>`;
     if (['certificate', 'delivery'].includes(item.needs)) return html`${reason}${open('Open the certificate')}`;
     if (item.needs) return reason;
     if (item.state === 'delivering') return html`${item.verifiedBindings} of ${count(item.bindings, 'place')} verified.${item.opensAt && html` Next window: ${V.ui.when(item.opensAt)}`}`;
+    if (item.state === 'waiting' && item.opensAt) return html`<span>${reason} The CA accepts no new orders before ${V.ui.when(item.opensAt)}. ${r.state === 'running' && 'It goes on by itself then.'}</span>`;
     if (item.state === 'done') return reason || (item.bindings ? 'Verified on every place.' : 'Issued. It is on no system.');
     return reason;
   }
@@ -126,7 +127,7 @@
           { id: 'name', label: 'Certificate', locked: true, value: (i) => i.name, cell: link },
           { id: 'ca', label: 'CA', optional: true, value: (i) => i.caName, cell: (i) => html`<span class="break">${i.caName}</span>` },
           { id: 'state', label: 'State', fit: true, type: 'number', words: ['problems first', 'problems last'], value: (i) => ORDER.indexOf(stateOf(i)), cell: (i) => chip(...STATES[stateOf(i)]) },
-          { id: 'detail', label: 'Details', cell: detail },
+          { id: 'detail', label: 'Details', cell: (i) => detail(i, r) },
           ...(replaced ? [{ id: 'old', label: 'Old certificate', type: 'number', words: ['problems first', 'problems last'], value: (i) => i.old ? OLD_ORDER.indexOf(oldState(i)) : OLD_ORDER.length, cell: oldCell }] : []),
           { id: 'job', label: 'Order', fit: true, cell: (i) => i.jobId && html`<a href="#jobs/${encodeURIComponent(i.jobId)}" aria-label="Order of ${i.name}">Open</a>` },
         ],
@@ -143,35 +144,34 @@
     })}`;
   }
 
-  /** How long the published limits of each CA hold up these certificates at least, the longest first: { name, seconds, what }. */
+  /**
+   * How long the published limits hold up these certificates at least, the longest first: { items, seconds, what }. A CA counts
+   * names for its whole directory and new orders for an account, whichever CA profile they come from.
+   */
   function limited(r, items) {
-    const late = (n, allowance) => Math.max(0, n - allowance.atOnce) * allowance.seconds;
-    const most = (map) => [...map].reduce((a, b) => (b[1] > a[1] ? b : a), ['', 0]);
-    const add = (map, key) => map.set(key, (map.get(key) || 0) + 1);
-    const byCA = new Map();
-    for (const i of items) if (i.limit.counts === 'yes') byCA.set(i.targetCaProfileId, [...(byCA.get(i.targetCaProfileId) || []), i]);
-    return [...byCA].map(([ca, some]) => {
-      // Exactly the same names count together. Only the first order for them is new to the CA, and only if it never issued them before.
-      const sets = new Map(), fresh = new Map(), domains = new Map();
-      for (const i of some) {
-        const names = [...new Set(i.names.map((name) => name.toLowerCase()))].sort().join(' ');
-        add(sets, names);
-        if (!i.limit.again) fresh.set(names, i.limit.domains);
-      }
-      for (const domain of [...fresh.values()].flat()) add(domains, domain);
-      const [domain, sameDomain] = most(domains), sameNames = most(sets)[1], limits = r.limits[ca];
-      return [
-        { seconds: late(sameNames, limits.exact), what: `new certificates for exactly the same names, and ${sameNames} have them` },
-        { seconds: late(sameDomain, limits.domain), what: `new certificates for ${domain}, and ${sameDomain} are for it` },
-        { seconds: late(fresh.size, limits.orders), what: 'new orders' },
-      ].map((l) => ({ ...l, name: r.names[ca] || 'the CA' })).reduce((a, b) => (b.seconds > a.seconds ? b : a));
-    }).sort((a, b) => b.seconds - a.seconds);
+    const limits = (i) => r.limits[i.targetCaProfileId], setOf = (i) => [...new Set(i.names.map((name) => name.toLowerCase()))].sort().join(' ');
+    const counted = items.filter((i) => i.limit.counts === 'yes').map((i) => ({ i, key: `${limits(i).directory} ${setOf(i)}` }));
+    // Exactly the same names count together. Only the first order for them is new to the CA, and only if it never issued them before.
+    const fresh = [...new Map(counted.filter(({ i }) => !i.limit.again).map((e) => [e.key, e.i])).values()];
+    const late = (limit, entries, what) => [...Map.groupBy(entries, (e) => e.key).values()].map((same) => {
+      const { atOnce, seconds } = limits(same[0].i)[limit];
+      return { items: same.map((e) => e.i), seconds: Math.max(0, same.length - atOnce) * seconds, what: what(same.length, same[0]) };
+    });
+    return [
+      ...late('exact', counted, (n) => `new certificates for exactly the same names, and ${n} have them`),
+      ...late('domain', fresh.flatMap((i) => i.limit.domains.map((domain) => ({ i, domain, key: `${limits(i).directory} ${domain}` }))), (n, { domain }) => `new certificates for ${domain}, and ${n} are for it`),
+      ...late('orders', fresh.map((i) => ({ i, key: limits(i).account })), () => 'new orders'),
+    ].sort((a, b) => b.seconds - a.seconds);
   }
   /** The waiting time at the CAs. A number only where a published limit gives one, and "no wait" only where VERNIMP signs itself. */
   function limitWords(r, items) {
     const [slow] = limited(r, items);
-    if (slow?.seconds) return [`At least ${V.ui.span(slow.seconds * 1000)}`, `${slow.name} publishes a limit for ${slow.what}. The rest waits and goes on by itself.`];
     const name = (i) => r.names[i.targetCaProfileId] || 'the CA';
+    if (slow?.seconds) {
+      const of = [...new Set(slow.items.map(name))];
+      const who = of.length > 1 ? `${of.slice(0, -1).join(', ')} and ${of.at(-1)} share` : `${of[0]} publishes`;
+      return [`At least ${V.ui.span(slow.seconds * 1000)}`, `${who} a limit for ${slow.what}. The rest waits and goes on by itself.`];
+    }
     const unknown = items.find((i) => i.limit.counts === 'unknown'), counted = items.find((i) => i.limit.counts === 'yes');
     if (unknown) return ['Can take longer', `VERNIMP does not know the limits of ${name(unknown)}. Orders it slows down wait and go on by themselves.`];
     if (counted) return ['Can take longer', `Earlier orders count against the limits of ${name(counted)} too. Orders it slows down wait and go on by themselves.`];
