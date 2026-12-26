@@ -213,6 +213,10 @@ func (s *Service) observeAlert(ctx context.Context, tx *sql.Tx, a audit.Event, a
 		m.Subject = "Resolved: " + m.Object.Name
 		m.Cause = &MessageCause{Code: m.Cause.Code, Severity: "info", Summary: "The alert is no longer open. It reported: " + m.Cause.Summary, Evidence: m.Cause.Evidence}
 		m.NextAction = "No action is required unless the condition returns."
+		if stringField(a.Detail, "reason") == audit.NotWatched {
+			m.Cause.Summary = "VERNIMP does not warn about this any more. It reported: " + strings.TrimPrefix(m.Cause.Summary, "The alert is no longer open. It reported: ")
+			m.NextAction = "VERNIMP does not know whether the certificate was renewed. No action is required if somebody else takes care of it."
+		}
 	} else if !firstLive && a.Action == "alert.updated" && m.Cause.Code == beforeCode && m.Cause.Severity == beforeSeverity {
 		// Preserve current safe evidence for a later resolution or summary without
 		// treating a change in the detail alone as a new notification.

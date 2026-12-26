@@ -25,7 +25,7 @@ func TestMigration0144KeepsChoices(t *testing.T) {
 			t.Errorf("%s was accepted", refused)
 		}
 	}
-	migrationFixtures(t, db, `INSERT INTO host_certificate_choices VALUES('g',NULL,'service','nps','x',1)`)
+	migrationFixtures(t, db, `INSERT INTO host_certificate_choices(id,host_id,covers,value,actor,created_ms) VALUES('g',NULL,'service','nps','x',1)`)
 	migrationFixtures(t, db, `DELETE FROM worker_hosts`)
 	if choices, err = HostCertificateChoices(t.Context(), db.SQL()); err != nil || len(choices) != 1 || choices[0].HostID != "" {
 		t.Fatalf("only what counts for every computer outlives one: %+v %v", choices, err)

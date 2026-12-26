@@ -145,8 +145,9 @@ func (s *Server) systemView(f *fleet, id string) systemDetail {
 		if concerns {
 			out.Incidents = append(out.Incidents, row)
 		}
-		// The first one is what the page of the system starts with.
-		c.decision = c.decision || concerns && len(out.Incidents) == 1 && row.decision()
+		// The first one is what the page of the system starts with. What is not
+		// known of a place does not explain one that is about something else.
+		c.decision = c.decision || concerns && len(out.Incidents) == 1 && (row.decision() || computerOnly(row.shown.kind))
 		c.act, c.failed = c.act || concerns, c.failed || failed
 	}
 	v.Paused, v.Seen, v.Certificates, v.LastCheckedAt = c.paused, f.worstSeen(places), len(certificates), stamp(checked)
@@ -158,10 +159,29 @@ func (s *Server) systemView(f *fleet, id string) systemDetail {
 		title, _ := notify.Words(store.Alert{Condition: trouble, ObjectType: "worker_host"})
 		v.Reason = &actReason{title, false}
 	} else if v.Reason == nil {
-		v.Reason = &actReason{out.Incidents[0].Title, c.decision}
+		first := out.Incidents[0]
+		v.Reason = &actReason{first.reason(), first.decision()}
 	}
 	out.systemView = v
 	return out
+}
+
+// reason names what a system waits for. The title of an alert about a certificate
+// that VERNIMP does not manage does not say which service uses it.
+func (row *incidentView) reason() string {
+	if a := row.shown.alert; a != nil {
+		service, _ := a.RenewalEvidence["service"].(string)
+		switch {
+		case service == "":
+		case row.shown.kind == cause.RenewalUnseen:
+			return service + ": renewal cannot be seen"
+		case row.shown.kind == cause.UnmanagedExpiring && a.RenewalEvidence["ended"] == true:
+			return service + ": certificate has ended"
+		case row.shown.kind == cause.UnmanagedExpiring:
+			return service + ": certificate ends soon"
+		}
+	}
+	return row.Title
 }
 
 // concerns reports whether a row is about this system, and whether something

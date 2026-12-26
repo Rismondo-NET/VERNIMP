@@ -248,6 +248,21 @@ func (s *Server) workerHost(c *call) (int, any, error) {
 	if err != nil {
 		return failed(err)
 	}
+	selfRenewing := []hostSelfRenewing{}
+	if v.Inventory != nil {
+		// A report that cannot be read names no services. The page still opens.
+		var inventory workerchan.InventoryResult
+		if json.Unmarshal(v.Inventory.Result, &inventory) != nil {
+			inventory = workerchan.InventoryResult{}
+		}
+		services, err := s.Service.SelfRenewingServices(c.r.Context(), h.ID, inventory)
+		if err != nil {
+			return failed(err)
+		}
+		for _, x := range services {
+			selfRenewing = append(selfRenewing, hostSelfRenewing{x, blockViews(x.Blocks)})
+		}
+	}
 	return ok(struct {
 		consoleWorkerHost
 		ServiceSteps               *[]linuxsteps.Plan               `json:"serviceSteps,omitempty"`
@@ -256,10 +271,11 @@ func (s *Server) workerHost(c *call) (int, any, error) {
 		Observations               workerchan.InspectionView        `json:"observations"`
 		CertificatesElsewhere      []certificateElsewhereView       `json:"certificatesElsewhere"`
 		CertificateStates          []lifecycle.HostCertificateState `json:"certificateStates"`
+		SelfRenewing               []hostSelfRenewing               `json:"selfRenewing"`
 		Update                     workerchan.AgentUpdateStatus     `json:"agent_updates"`
 		AdoptionDisabled           bool                             `json:"adoptionDisabled,omitempty"`
 		UnassignedAdoptionDisabled bool                             `json:"unassignedAdoptionDisabled,omitempty"`
-	}{s.consoleWorker(h), steps, matches, destination, v, elsewhere, states, update, disabled, disabled || s.WorkerUnassignedAdoptionDisabled || p.UnassignedDisabled})
+	}{s.consoleWorker(h), steps, matches, destination, v, elsewhere, states, selfRenewing, update, disabled, disabled || s.WorkerUnassignedAdoptionDisabled || p.UnassignedDisabled})
 }
 
 func (s *Server) workerInventory(c *call) (int, any, error) {

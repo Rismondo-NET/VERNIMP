@@ -53,9 +53,16 @@ func (f *initFixture) quiet(c store.HostCertificateChoice, elsewhere bool) {
 	f.must(f.s.As(Actor{ID: "admin", Role: authz.Admin}).SetCertificateWarnings(f.t.Context(), c, elsewhere))
 }
 
-// The certificate in use warns before its end like any other.
+// watchConnector is the choice to be warned about the connector on all computers.
+func (f *initFixture) watchConnector() {
+	f.t.Helper()
+	f.quiet(store.HostCertificateChoice{Covers: store.CoversService, Value: "entra_connector"}, false)
+}
+
+// Where somebody watches it, the certificate in use warns before its end like any other.
 func TestConnectorCertificateInUseWarns(t *testing.T) {
 	f := newInitFixture(t)
+	f.watchConnector()
 	end := f.clk.Now().Add(20 * day)
 	seenAt(f, "one", connectorInventory("read", connectorUse("Connector certificate", firstLeaf, end)))
 	f.watch()
@@ -87,7 +94,7 @@ func TestConnectorCertificateInUseWarns(t *testing.T) {
 }
 
 // Without knowing which certificate is in use there is no alarm, and an alarm
-// that is open stays.
+// of a watched connector that is open stays.
 func TestUnknownConnectorCertificate(t *testing.T) {
 	const condition = unmanagedExpiring + firstLeaf
 	states := func(f *initFixture) string {
@@ -120,6 +127,7 @@ func TestUnknownConnectorCertificate(t *testing.T) {
 	}
 	t.Run("an open alarm stays", func(t *testing.T) {
 		f := newInitFixture(t)
+		f.watchConnector()
 		end := f.clk.Now().Add(5 * day)
 		seenAt(f, "one", connectorInventory("read", connectorUse("Connector certificate", firstLeaf, end)))
 		f.watch()
@@ -160,7 +168,7 @@ func TestServiceAndIssuerChoices(t *testing.T) {
 		f.must(err)
 		var got []string
 		for _, o := range options {
-			got = append(got, fmt.Sprintf("%s %s ends %d and %d, remains %v, quiet %v", o.Covers, o.Name, o.Here.Ends, o.Everywhere.Ends, o.Remains, o.Everywhere.Services))
+			got = append(got, fmt.Sprintf("%s %s ends %d and %d, remains %v, quiet %v", o.Covers, o.Name, o.Here.Ends, o.Everywhere.Ends, o.Here.Remains, o.Everywhere.Services))
 		}
 		if !slices.Equal(got, want) {
 			t.Fatalf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

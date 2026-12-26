@@ -266,3 +266,30 @@ func TestExchangeReportsOfTheAgent(t *testing.T) {
 		}
 	}
 }
+
+func TestLastInUseTieBreak(t *testing.T) {
+	t.Parallel()
+	end := time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)
+	a := CertificateInUse{Fingerprint: strings.Repeat("a", 64), NotAfter: end, Places: []PlaceInUse{{Service: connector, Place: connectorUnsure}}}
+	b := CertificateInUse{Fingerprint: strings.Repeat("b", 64), NotAfter: end, Places: []PlaceInUse{{Service: connector, Place: connectorUnsure}}}
+	for name, uses := range map[string][]CertificateInUse{
+		"a then b": {a, b},
+		"b then a": {b, a},
+	} {
+		got, _, ok := LastInUse(uses, connector)
+		if !ok || got.Fingerprint != a.Fingerprint {
+			t.Errorf("%s: got %q (ok=%v), want %q", name, got.Fingerprint, ok, a.Fingerprint)
+		}
+	}
+	// Confirmed in-use always beats store-only regardless of order or earlier expiry.
+	inUse := CertificateInUse{Fingerprint: strings.Repeat("c", 64), NotAfter: end.Add(-time.Hour), Places: []PlaceInUse{{Service: connector, Place: connectorInUse}}}
+	for name, uses := range map[string][]CertificateInUse{
+		"in use first": {inUse, a},
+		"in use last":  {a, inUse},
+	} {
+		got, p, ok := LastInUse(uses, connector)
+		if !ok || got.Fingerprint != inUse.Fingerprint || p.Unsure() {
+			t.Errorf("%s: got %q (unsure=%v, ok=%v)", name, got.Fingerprint, p.Unsure(), ok)
+		}
+	}
+}

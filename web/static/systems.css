@@ -24,7 +24,8 @@
 .system-access > dl { flex: 1 1 28rem; margin: 0; }
 .system-access > .actions { flex: none; margin: 0; }
 /* The one check of the page, beside the time of the last one. */
-.answer-head [data-action="check-system"] { min-height: 28px; margin-inline-start: var(--space-2); padding-block: 2px; font-size: var(--type-supporting); }
+.answer-head p:has(> [data-action="check-system"]) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.answer-head [data-action="check-system"] { min-height: 28px; padding-block: 2px; font-size: var(--type-supporting); }
 .place-rows .definition { margin: 0; }
 .place-rows .fold-body > h3 { margin-top: var(--space-5); }
 /* A fold inside a fold or a panel starts at the edge of the text around it. */
@@ -81,7 +82,7 @@
 .system-feed li + li { border-top: 1px solid var(--line-soft); }
 .system-feed time { color: var(--muted); font-size: var(--type-supporting); }
 @media (max-width: 700px) {
-  .answer-head [data-action="check-system"] { min-height: 44px; margin-block-start: var(--space-2); margin-inline-start: 0; }
+  .answer-head [data-action="check-system"] { min-height: 44px; }
   .system-repair { flex-direction: column; }
   .system-repair > :first-child { flex: none; }
   .system-repair > .actions, .system-repair .button, .system-repair button { width: 100%; }

@@ -41,7 +41,7 @@
     smb_quic: ['SMB over QUIC', storeThen('map it to the server name with Set-SmbServerCertificateMapping.')],
     ikev2: ['Routing and Remote Access (IKEv2)', 'Detected only. The agent does not read which certificate IKEv2 uses. Check it on the computer.'],
     admin_center: ['Windows Admin Center', 'Detected only. The agent does not read its certificate. Change it with the Windows Admin Center setup.'],
-    entra_connector: ['Microsoft Entra private network connector', 'Renewed by the connector itself. Expiry here means that the connector stopped renewing it.'],
+    entra_connector: ['Microsoft Entra private network connector', 'Renewed by the service itself.'],
     entra_connect: ['Microsoft Entra Connect', 'Detected only. The agent does not read its certificates.'],
     prtg: ['PRTG', 'Detected only. PRTG reads certificate files from its program folder. Replace them there.'],
     horizon: ['Horizon Connection Server', storeThen('give it the friendly name vdm, remove that name from the old one and restart the service.')],
@@ -93,13 +93,14 @@
   V.hostServiceRenewal = (key) => catalogue[key]?.[1] || '';
   const catalogueLabel = (key) => providerLabels[key] || catalogue[key]?.[0] || key;
   // Warnings about certificates that services use and VERNIMP does not manage.
-  const elsewhereOf = (h, covers = 'computer', value = '') => (h?.certificatesElsewhere || []).find((c) => c.covers === covers && c.value === value);
+  const elsewhereOf = (h, covers = 'computer', value = '') => (h?.certificatesElsewhere || []).find((c) => !c.watched && c.covers === covers && c.value === value);
   const watchSwitch = (h) => ['active', 'suspended'].includes(h?.state) && may('manage') && !api.isSample();
   /** Every read of the inspection succeeded, or only services with a delivery of their own could not be read. */
   const readApartFromHeld = (job) => job.state === 'succeeded' || (job.steps?.length > 1 && job.steps.at(-1).name === 'read_services' && job.steps.slice(0, -1).every((s) => s.state === 'succeeded'));
   /** Services that the last inspection could not read. Everything else on the page was read. */
   const heldNote = (h) => h?.observations?.held?.length > 0 && html`<p class="notice" id="host-held">Could not read ${h.observations.held.map(({ binding, held }) => `${V.causes?.serviceName(binding.kind, binding.params) || binding.kind} (${V.causes?.CODES[held.reason]?.short || held.reason})`).join(', ')}. The other services are not affected.</p>`;
-  const watchAgain = (h, covers, value, what) => button(html`Warn again${what && html`<span class="visually-hidden"> for ${what}</span>`}`, { action: 'host-certificate-watch', data: { id: h.id, covers, value }, tone: 'link' });
+  const watchAgain = (h, covers, value, what) => button(html`Warn again${what && html`<span class="visually-hidden"> for ${what}</span>`}`,
+    { action: 'host-certificate-watch', data: { id: h.id, covers, value }, tone: 'link' });
   const handledBy = (c, words = 'Handled elsewhere.') => html`<small>${words} ${c.by}, ${when(c.at)}</small>`;
   const certificateState = (h, fp) => (h?.certificateStates || []).find((s) => sameFingerprint(s.fingerprint, fp));
   // The agent names a certificate this way that the connector had: its settings name another.
@@ -113,6 +114,7 @@
   function certificateWatch(h, fp, name, keys = [], issuer = '') {
     const state = certificateState(h, fp);
     if (state?.state === 'unsure') return html`<small>${(h.windows_payload_version || '0').localeCompare('1.1.44', 'en', { numeric: true }) < 0 ? 'Unknown whether it is still used. Update the agent, then choose Inspect now.' : 'Unknown whether it is still used. The agent could not read everything about the service.'}</small>`;
+    if (state?.state === 'renews_itself') return html`<small>The service renews it by itself.</small>`;
     if (!Array.isArray(h?.certificatesElsewhere) || elsewhereOf(h)) return '';
     const choice = elsewhereOf(h, 'certificate', String(fp).toLowerCase());
     if (choice?.hostId) return html`<div>${handledBy(choice)} ${watchSwitch(h) && watchAgain(h, 'certificate', choice.value, name)}</div>`;
@@ -125,7 +127,7 @@
     if (!Array.isArray(h?.certificatesElsewhere)) return '';
     const choice = elsewhereOf(h);
     return choice ? html`<p class="notice" id="host-certificate-watch">No warnings about certificates that VERNIMP does not manage on this computer. ${handledBy(choice, 'Turned off.')} ${watchSwitch(h) && watchAgain(h, 'computer', '')}</p>`
-      : html`<p id="host-certificate-watch">VERNIMP warns before a certificate expires that a service here uses and VERNIMP does not manage. ${watchSwitch(h) && button('Turn off for this computer…',
+      : html`<p id="host-certificate-watch">VERNIMP warns before a certificate expires that a service here uses and VERNIMP does not manage, unless the service renews it by itself. ${watchSwitch(h) && button('Turn off for this computer…',
         { action: 'host-certificate-elsewhere', data: { id: h.id, host: h.hostname, fingerprint: '', name: '' }, tone: 'link' })}</p>`;
   }
   const setElsewhere = (body) => api.call('setCertificatesElsewhere', { body });
@@ -143,19 +145,24 @@
     const { options } = await api.call('hostCertificateElsewhereOptions', { params: { id }, query: { fingerprint } });
     if (!options.length) { toast('There is nothing to turn off. VERNIMP does not warn about this certificate.'); return V.app.reload(); }
     const chosen = (v) => ({ o: options[Number(v.what)], everywhere: v.where === 'all' });
+    // Somebody turned on warnings about the service for this computer alone, and the choice for all leaves that.
+    const keepsOwn = (v) => { const { o, everywhere } = chosen(v); return everywhere && o.covers === 'service' && !!o.everywhere.remains?.includes(o.name); };
     // What changes, before anything is saved.
     const names = (list) => new Intl.ListFormat('en-GB').format(list);
     const effect = (v) => {
-      const { o, everywhere } = chosen(v), { ends, services = [] } = everywhere ? o.everywhere : o.here, remains = o.remains || [], where = everywhere ? 'on all computers' : `on ${host}`;
+      const { o, everywhere } = chosen(v);
+      const { ends, services = [] } = everywhere ? o.everywhere : o.here, own = keepsOwn(v);
+      const remains = ((everywhere ? o.everywhere : o.here).remains || []).filter((x) => !own || x !== o.name), where = everywhere ? 'on all computers' : `on ${host}`;
       return [ends ? `${ends === 1 ? 'One warning ends' : `${ends} warnings end`} ${where}.` : 'No open warning ends.',
         remains.length > 0 && `${names(remains)} on ${host} ${remains.length === 1 ? 'uses' : 'use'} the same certificate and still ${remains.length === 1 ? 'warns' : 'warn'} about it.`,
+        own ? `${host} has its own choice and still warns, also about later certificates. To stop that, choose Only ${host}.` : everywhere && o.covers === 'service' && 'A computer with a choice of its own keeps it.',
         services.length > 0 && `Quiet ${where}: ${names(services)}.`,
-        o.covers === 'certificate' ? 'Its replacement is another certificate, so VERNIMP warns about that one again.' : 'Later ones are quiet too, also when nobody renews them.'].filter(Boolean).join(' ');
+        !own && (o.covers === 'certificate' ? 'Its replacement is another certificate, so VERNIMP warns about that one again.' : 'Later ones are quiet too, also when nobody renews them.')].filter(Boolean).join(' ');
     };
     const root = openModal(html`<h2 id="modal-title">Handled elsewhere</h2>
       <p>Choose what somebody else renews. VERNIMP stops warning about it.</p><div id="elsewhere-form"></div>`);
     // The first choice about a service that ends the warning here, otherwise only this certificate.
-    const ending = options.findIndex((o) => o.covers === 'service' && !o.remains?.length);
+    const ending = options.findIndex((o) => o.covers === 'service' && !o.here.remains?.length);
     const first = { what: String(ending < 0 ? options.length - 1 : ending), where: 'here' };
     V.forms.mount($('#elsewhere-form', root), { id: 'host-elsewhere', labelledBy: 'modal-title', submit: 'Stop warning', onCancel: closeModal,
       fields: [
@@ -165,25 +172,102 @@
       ],
       onChange: (v) => ui.put(root.querySelector('#host-elsewhere-effect'), effect(v)),
       onSubmit: (v) => { const { o, everywhere } = chosen(v); return setElsewhere({ ...(!everywhere && { hostId: id }), covers: o.covers, value: o.value, elsewhere: true }); },
-      onSuccess: () => done('Warnings stopped. Settings, Renewal policy lists what is quiet.') });
+      onSuccess: (_answer, v) => done(v && keepsOwn(v) ? `Warnings are off where a computer has no choice of its own. ${host} still warns.` : 'Warnings stopped. Settings, Renewal policy lists what is quiet.') });
   });
   V.actions.register('host-certificate-watch', async (el) => {
-    const { id, covers, value, quiet } = el.dataset;
+    const { id, covers, value } = el.dataset;
     await setElsewhere({ ...(id && { hostId: id }), covers, value, elsewhere: false });
-    toast(quiet ? 'Choice removed. The other choice still keeps this certificate quiet.' : 'VERNIMP warns again.');
+    toast('Choice removed.');
     return V.app.reload();
   });
+  // ---- services that renew their certificate by themselves --------------------------------------
+  // The server says which these are (`selfRenewing`), what the last inspection knows, and whether somebody watches them.
+  /** Why nobody knows whether such a service has renewed its certificate, and what helps: { text, control }, or null. */
+  function renewalUnknown(h, x) {
+    if (x.state === 'read') return null;
+    const version = h.windows_payload_version || '', old = x.state === 'unsure' && version.localeCompare('1.1.44', 'en', { numeric: true }) < 0;
+    const reported = h.observations?.inventory?.result?.discovery?.services?.some((s) => s.service === x.service);
+    const update = old && h.agent_updates?.available_version && h.agent_update_supported && watchSwitch(h);
+    return { text: `Not known whether it was renewed since. ${old ? `${version ? `Agent ${version}` : 'The agent'} cannot read which certificate the service uses. Version 1.1.44 or later can.`
+      : x.state === 'unread' ? 'The agent could not read the certificate that the service uses.' : reported ? 'The agent could not read the settings of the service.' : 'The last inspection says nothing about the service.'}`,
+    control: old ? update && button('Update agent…', { action: 'update-host-agent', data: { id: h.id } }) : inspectRow(h) };
+  }
+  function selfRenewingRow(h, x) {
+    const last = x.last, unknown = renewalUnknown(h, x), inspected = h.observations?.inventory?.observed_at;
+    const choices = (h.certificatesElsewhere || []).filter((c) => c.watched && c.value === x.service), choice = choices.find((c) => c.hostId) || choices[0];
+    const data = { id: h.id, host: h.hostname, service: x.service, name: x.name };
+    const hidden = html`<span class="visually-hidden">: ${x.name}</span>`;
+    const seen = last?.leftover ? 'Found in the certificate store' : 'Last seen in use';
+    const status = x.warns ? 'Warnings on.'
+      : x.watched && x.blockedBy?.length ? html`Warnings on, but none come: ${V.hostCertificates.blockWords(x.blockedBy)}. <a href="#settings/policy">See what is quiet</a></p><p>`
+        : 'VERNIMP does not warn about it.';
+    return [html`${x.name}`, x.state === 'read' ? 'In use' : last ? html`${seen}${last.seenAt && html` ${when(last.seenAt)}`}` : html`<span class="muted">Not known</span>`,
+      last ? ui.leafIdentity(last.fingerprint, [], null, h) : 'No certificate seen yet',
+      last ? html`${when(last.notAfter)}${x.warns && expiryNote(h, last.fingerprint, last.notAfter)}` : html`<span class="muted">Not known</span>`,
+      html`<div class="self-renewing"><p>The service renews its certificate by itself.</p>
+        <p>${status}
+          ${watchSwitch(h) && (x.watched ? button(html`Stop warning${hidden}`, { action: 'service-unwatch', tone: 'link', data }) : button(html`Warn about this service…${hidden}`, { action: 'service-watch', tone: 'link', data }))}
+          ${x.watched && choice && html`<small>Chosen by ${choice.by}, ${when(choice.at)}${!choice.hostId && html`, <a href="#settings/policy">for all computers</a>`}</small>`}</p>
+        <p class="muted">Computer inspected ${when(inspected)}.</p>
+        ${unknown && html`<p>${unknown.text}</p>`}${unknown?.control && html`<div class="actions">${unknown.control}</div>`}</div>`];
+  }
+  /** Warn about a service that renews its certificate by itself: on one computer, or on all. Without `id` it is on all. */
+  V.actions.register('service-watch', async (el) => {
+    const { id, host, service, name } = el.dataset, { blockWords, quietComputers } = V.hostCertificates;
+    const { choices = [], selfRenewing = [] } = await api.call('certificatesElsewhere');
+    const quiet = selfRenewing.find((x) => x.id === service)?.quietOn || [];
+    const globalWatched = choices.some((c) => c.watched && !c.hostId && c.covers === 'service' && c.value === service);
+    // A choice about the service on this computer is the one that this dialog replaces.
+    const here = (quiet.find((q) => q.hostId === id)?.blockedBy || []).filter((c) => c.covers !== 'service');
+    const first = id ? 'here' : 'all', all = (v) => (v?.where || first) === 'all';
+    const note = (v) => {
+      if (all(v)) {
+        if (!quiet.length) return '';
+        const single = quiet.length === 1 && quiet[0].blockedBy.length === 1;
+        return `None come yet on ${quietComputers(quiet)}. To be warned there too, take ${single ? 'that choice' : 'those choices'} back in Renewal policy.`;
+      }
+      return here.length ? `None come yet: ${blockWords(here)}. To be warned, take ${here.length === 1 ? 'that choice' : 'those choices'} back in Renewal policy.` : '';
+    };
+    const effect = (v) => [
+      `Turns on warnings ${all(v) ? 'for every computer with this service, also for later ones' : `for ${host}`}. They appear in Systems and in mails.`,
+      note(v),
+    ].filter(Boolean).join(' ');
+    const heading = id && globalWatched ? `Warn about this service on ${host}` : id ? 'Warn about this service' : 'Warn about this service on all computers';
+    const root = openModal(html`<h2 class="break" id="modal-title">${heading}</h2>
+      <p>${name} renews its certificate by itself. With warnings on, VERNIMP tells you when the certificate ends soon, or when its renewal cannot be seen.</p><div id="service-watch-form"></div>`);
+    V.forms.mount($('#service-watch-form', root), { id: 'service-watch', labelledBy: 'modal-title', submit: 'Turn on warnings', onCancel: closeModal,
+      fields: [
+        ...(id && !globalWatched ? [{ name: 'where', label: 'Computers', type: 'radio', required: true, flag: false, value: first, options: [{ value: 'here', label: `Only ${host}` }, { value: 'all', label: 'All computers' }] }] : []),
+        { name: 'effect', label: 'What changes', type: 'display', flag: false, value: effect() },
+      ],
+      onChange: (v) => ui.put(root.querySelector('#service-watch-effect'), effect(v)),
+      onSubmit: (v) => setElsewhere({ ...(!all(v) && { hostId: id }), covers: 'service', value: service, elsewhere: false }),
+      onSuccess: (_answer, v) => { closeModal(); const extra = note(v); toast(`Warnings about ${name} are on ${all(v) ? 'for all computers' : `for ${host}`}.${extra ? ` ${extra}` : ''}`); return V.app.reload(); } });
+  });
+  V.actions.register('service-unwatch', async (el) => {
+    const { id, host, service, name } = el.dataset;
+    await setElsewhere({ ...(id && { hostId: id }), covers: 'service', value: service, elsewhere: true });
+    toast(id ? `VERNIMP does not warn about ${name} any more on ${host}.` : `Warnings about ${name} are off. A computer with a choice of its own keeps it.`);
+    return V.app.reload();
+  });
+
   function serviceCatalogue(discovery, h, services = []) {
-    if (!discovery?.services) return html`<h3>Other services with certificates</h3>
-      <p>Not reported. Windows agent 1.1.40 or later also looks for SQL Server, NPS, Web Application Proxy, FTP and other services. Update the agent, then choose Inspect now.</p>`;
     const installed = h?.observations?.inventory?.result?.certificates || [];
     const states = { present: 'Installed · certificate not read', unavailable: 'Could not read', partial: 'Partly read', truncated: 'More entries than shown' };
-    const rows = discovery.services.filter((s) => s.state !== 'absent').flatMap((s) => {
+    const own = h?.selfRenewing || [];
+    const named = (discovery?.services || []).filter((s) => s.state !== 'absent');
+    // What an earlier inspection found stays until one proves that it is gone.
+    const rows = [...named, ...own.filter((x) => !named.some((s) => s.service === x.service))].flatMap((s) => {
+      const self = own.find((x) => x.service === s.service);
+      if (self) return [{ at: Date.parse(self.last?.notAfter) || Infinity, cells: selfRenewingRow(h, self) }, ...rowsOf({ ...s, uses: (s.uses || []).filter((u) => u.place === REPLACED) }, true)];
+      return rowsOf(s);
+    }).sort((a, b) => a.at - b.at);
+    function rowsOf(s, rest) {
       const service = html`${catalogueLabel(s.service)}${states[s.state] && html`<small>${states[s.state]}</small>`}`;
       const words = catalogue[s.service]?.[1] || 'Detected only.';
       const renews = (u) => s.service === 'exchange' ? u.fingerprint && mailReason(h) || words : s.service !== 'nps' ? words : policyReason(h, u) || 'Renews when this policy is a place in VERNIMP.';
       const setup = (u) => V.model.CATALOGUE_KINDS.includes(s.service) && u.fingerprint && serviceActions(h, { ...u, provider: s.service }, services);
-      if (!s.uses?.length) return [{ at: Infinity, cells: [service, html`<span class="muted">No location reported</span>`, html`<span class="muted">Unknown</span>`, html`<span class="muted">Not reported</span>`, words] }];
+      if (!s.uses?.length) return rest ? [] : [{ at: Infinity, cells: [service, html`<span class="muted">No location reported</span>`, html`<span class="muted">Unknown</span>`, html`<span class="muted">Not reported</span>`, words] }];
       return s.uses.map((u) => {
         const renewal = renews(u);
         const replaced = u.place === REPLACED && NOT_USED;
@@ -191,11 +275,12 @@
           u.fingerprint ? ui.leafIdentity(u.fingerprint, [], null, h) : u.names ? html`<span class="break">${connectorNames(u)}</span>` : s.service === 'exchange' && exchangeNotes[u.note || ''] || catalogueNotes[u.note] || 'No certificate identified',
           u.not_after ? html`${when(u.not_after)}${!replaced && expiryNote(h, u.fingerprint, u.not_after)}` : html`<span class="muted">Not reported</span>`, html`${replaced ? replaced : setup(u) ? html`<p>${renewal}</p>${setup(u)}` : renewal}${u.fingerprint && !replaced && !installed.some((c) => sameFingerprint(c.fingerprint, u.fingerprint)) && certificateWatch(h, u.fingerprint, catalogueLabel(s.service), [s.service])}`] };
       });
-    }).sort((a, b) => a.at - b.at);
+    }
     return html`<h3>Other services with certificates</h3>
+      ${!discovery?.services && html`<p>The last inspection did not report them. Windows agent 1.1.40 or later also looks for SQL Server, NPS, Web Application Proxy, FTP and other services. Update the agent, then choose Inspect now.</p>`}
       ${rows.length ? html`<p>Read from the local configuration, soonest expiry first. Only a live check shows what a service presents.</p>
         ${table(['Service', 'Location', 'Certificate', fit('Expires'), 'Renewal'], rows.map((r) => r.cells), 'Other services with certificates')}`
-        : html`<p>The agent found none of the other services it knows.</p>`}`;
+        : discovery?.services && html`<p>The agent found none of the other services it knows.</p>`}`;
   }
   const roleKeys = ['adfs', 'exchange', 'http_sys_app', 'iis', 'ldaps', 'nps', 'rdgw', 'rdp_listener', 'rds_role', 'reporting_services', 'sql_server', 'sql_server_restart', 'sstp', 'wap', 'winrm_https', 'wmsvc'];
   // A restart is allowed separately from the change of the certificate. What it does to users is said where it is chosen.
@@ -339,7 +424,7 @@
   });
 
   function usageReport(discovery, h, services = []) {
-    if (!discovery) return html`<p>Service discovery was not reported. Check the Windows agent version and run Inspect now. A certificate without a reported use can still be in use.</p>`;
+    if (!discovery) return html`<p>Service discovery was not reported. Check the Windows agent version and run Inspect now. A certificate without a reported use can still be in use.</p>${h?.selfRenewing?.length > 0 && serviceCatalogue(null, h, services)}`;
     const coverage = Object.entries(discovery.coverage);
     const scope = {
       exchange: 'Local IIS settings plus service assignments from the Exchange snapshot. SMTP connector matches there are candidates. What the mail ports present is under Other services with certificates.',

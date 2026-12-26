@@ -76,7 +76,7 @@ var notShipped = []string{"internal/testutil", "internal/devserver"}
 // handler until it has been put behind Acting.
 var handlerReads = map[string][]string{
 	"As": nil, "DB": nil, "Clock": nil, "ConnectionPins": nil, "WhatApproval": nil, "ScopeOf": nil, "PlanDNS": nil, "DNSCheck": nil,
-	"RollbackAvailable": nil, "DeploymentRollbackAvailable": nil, "Policy": nil, "ConnectionPreparedCertificate": nil, "UpdateView": nil, "HeldExpiryWarnings": nil, "UnmanagedHostCertificate": nil, "CertificateWarnings": nil, "WarningOptions": nil, "HostCertificateStates": nil, "CheckUpdateAllowed": nil, "UpdatePending": nil, "UpdateDrained": nil, "CheckUpdateRequest": nil,
+	"RollbackAvailable": nil, "DeploymentRollbackAvailable": nil, "Policy": nil, "ConnectionPreparedCertificate": nil, "UpdateView": nil, "HeldExpiryWarnings": nil, "UnmanagedHostCertificate": nil, "CertificateWarnings": nil, "WarningOptions": nil, "HostCertificateStates": nil, "SelfRenewingServices": nil, "QuietComputers": nil, "CheckUpdateAllowed": nil, "UpdatePending": nil, "UpdateDrained": nil, "CheckUpdateRequest": nil,
 	"DNSDraft": nil, "PreviewStanding": nil, "RenewalPlan": nil, "RenewalApprovals": nil, "RenewalPlanForReport": nil, "RenewalPlansForReport": nil, "CustomerReportSource": nil, "CustomerReport": nil, "ReportFiles": nil,
 	"IssueRecovery": nil, "CurrentIssueJob": nil, "RenewalHold": nil, "ClosableOrders": nil, "RedeliveryStatus": nil, "RedeliveryStatusFrom": nil, "RedeliveryFacts": nil, "HeldDeliveries": nil, "DeliveryApproved": nil, "RenewalApproved": nil, "FirstDeliveryStep": nil,
 	"CheckOrderNames":     nil, // Compares names with the stored rules of the CA.

@@ -35,7 +35,7 @@
    */
   const stateOf = (s) => s.place && !(s.status.code === 'ends_soon' && s.place.seen === 'right') ? parts.verdict(s.place, s.status).words : s.reason?.text || parts.STATES[s.status.code] || NOT_SEEN[s.seen] || 'Not known now';
   // What an administrator has to look at first. Within a state the earliest date counts.
-  const ORDER = ['ended', 'revoked', 'failed', 'ends_soon', 'not_right', 'not_accepted', 'act', 'stale', 'never', 'unused', 'running', 'cannot_see', 'ok', 'paused'];
+  const ORDER = ['ended', 'revoked', 'leaked', 'failed', 'ends_soon', 'not_right', 'not_accepted', 'act', 'ca_decides', 'stale', 'never', 'unused', 'running', 'cannot_see', 'ok', 'paused'];
   const FAR = 1e13;
   const rank = (s) => ORDER.indexOf(s.status.code !== 'not_seen' ? s.status.code : s.status.level === 'amber' ? 'act' : s.seen) * FAR + (Date.parse(s.servedNotAfter) || FAR - 1);
   const SHOWN = [['open', parts.NEEDS_YOU], ['ok', 'Checked and right'], ['unknown', 'Not seen'], ['unused', 'Without certificate']];
@@ -190,7 +190,8 @@
   const byEnd = (a, b) => (Date.parse(a.servedNotAfter) || Infinity) - (Date.parse(b.servedNotAfter) || Infinity);
   /**
    * The state of the page in a sentence, and how it is known. Its colour is the server's, as in the list. Only what was
-   * seen live is said to be served. `bindings` add the name of each place.
+   * seen live is said to be served. `bindings` add the name of each place. What asks for a person can be something else
+   * than these places. Then that is the sentence (`named`), and what is served here follows it.
    */
   function truth(s, bindings = []) {
     const known = new Map(bindings.map((b) => [b.id, b]));
@@ -203,37 +204,42 @@
     const seen = (p) => html`${where(p)}. Seen ${parts.moment(p.checkedAt)}.`;
     const right = by('right'), good = right.filter((p) => !p.verdict.refusal && !ended(p));
     const others = (some) => good.length > 0 && good.length + some.length === n && ` The other ${good.length === 1 ? 'place is' : `${good.length} places are`} right.`;
-    const say = (says, proof) => ({ level: s.status.level, says, proof, places: all });
-    if (!n) return s.agent?.state === 'pending' ? say('This computer is new and waits for confirmation.', 'Until then it gets no certificate and no key.') : say('VERNIMP manages no certificate here.', '');
+    // `why`: this sentence says itself why the page has its colour, always (true) or if one of these places has it too.
+    const say = (says, proof, why = []) => {
+      const { code, level } = s.status, itself = why === true || (!['leaked', 'ca_decides'].includes(code) && why.some((p) => p.verdict.level === level || code === 'not_seen'));
+      const named = parts.needsYou(s.status) && !itself && (s.reason?.text || parts.STATES[code]);
+      return { level, places: all, named: !!named, ...(named ? { says: named.replace(/[^.!?]$/, '$&.'), proof: html`${says} ${proof}` } : { says, proof }) };
+    };
+    if (!n) return s.agent?.state === 'pending' ? say('This computer is new and waits for confirmation.', 'Until then it gets no certificate and no key.', true) : say('VERNIMP manages no certificate here.', '');
     const over = all.filter(ended).sort(byEnd);
-    if (over.length) return say(over.length === 1 ? `The certificate that is served here ended on ${date(over[0].servedNotAfter)}.` : `${over.length} certificates that are served here have ended.`, html`${seen(over[0])}${others(over)}`);
-    const stopped = (p, some) => { // what was seen there is too old to say anything about now
+    if (over.length) return say(over.length === 1 ? `The certificate that is served here ended on ${date(over[0].servedNotAfter)}.` : `${over.length} certificates that are served here have ended.`, html`${seen(over[0])}${others(over)}`, true);
+    const stopped = (p, some, why = some) => { // what was seen there is too old to say anything about now
       const silent = Date.parse(p.attemptedAt) > Date.parse(p.checkedAt), over = Date.parse(p.servedNotAfter) <= ui.clock.now();
       const what = p.servedVersion === p.currentVersion ? 'The right certificate' : p.servedVersion ? 'An older version' : 'Another certificate';
       return say(some.length > 1 ? `${some.length} of ${n} places have not been seen lately.` : `${what} was served on ${date(p.checkedAt)}${over ? `. It ended on ${date(p.servedNotAfter)}` : ''}. Now it is not known.`,
-        html`${where(p)}. ${silent ? html`It did not answer the last check, ${parts.moment(p.attemptedAt)}.` : 'The last check is too old.'}${others(some)}`);
+        html`${where(p)}. ${silent ? html`It did not answer the last check, ${parts.moment(p.attemptedAt)}.` : 'The last check is too old.'}${others(some)}`, why);
     };
     // An end that is the reason of the state is said before anything else that is wrong here.
     const cause = ending(s) && all.find((p) => p.bindingId === s.place?.bindingId);
-    if (cause?.seen === 'stale') return stopped(cause, [cause]);
-    if (cause?.seen === 'right' && right.length < n) return say(`The certificate that is served here ends on ${date(cause.servedNotAfter)}.`, seen(cause));
-    if (s.status.code === 'revoked') return say('A certificate that is served here was revoked.', by('right', 'old', 'other')[0] && seen(by('right', 'old', 'other')[0]));
+    if (cause?.seen === 'stale') return stopped(cause, [cause], true);
+    if (cause?.seen === 'right') return say(`The certificate that is served here ends on ${date(cause.servedNotAfter)}.`, seen(cause), true);
+    if (s.status.code === 'revoked') return say('A certificate that is served here was revoked.', by('right', 'old', 'other')[0] && seen(by('right', 'old', 'other')[0]), true);
     const wrong = by('old', 'other');
     if (wrong.length) {
       const [p] = wrong, until = p.servedNotAfter ? `, until ${date(p.servedNotAfter)}` : '';
-      return say(wrong.length > 1 ? `${wrong.length} of ${n} places do not serve the right certificate.` : p.seen === 'old' ? `${s.name} still serves an older version${until}.` : `Another certificate is served${until}.`, html`${seen(p)}${others(wrong)}`);
+      return say(wrong.length > 1 ? `${wrong.length} of ${n} places do not serve the right certificate.` : p.seen === 'old' ? `${s.name} still serves an older version${until}.` : `Another certificate is served${until}.`, html`${seen(p)}${others(wrong)}`, wrong);
     }
     const doubtful = right.filter((p) => p.verdict.refusal);
-    if (doubtful.length) return say('Clients can refuse the certificate that is served here.', html`${seen(doubtful[0])}${others(doubtful)}`);
+    if (doubtful.length) return say('Clients can refuse the certificate that is served here.', html`${seen(doubtful[0])}${others(doubtful)}`, doubtful);
     if (right.length === n) return say(n === 1 ? `The right certificate is served, until ${date(right[0].servedNotAfter)}.` : `${n === 2 ? 'Both places' : `All ${n} places`} serve the right certificate. The first one ends on ${date(right[0].servedNotAfter)}.`,
       n === 1 ? seen(right[0]) : html`Last seen ${parts.moment(s.lastCheckedAt)}.`);
     const waiting = all.filter(parts.undelivered);
     if (waiting.length) return say(waiting.length > 1 ? `Nothing was delivered to ${waiting.length} of ${n} places yet.` : 'Nothing was delivered here yet.',
-      html`${where(waiting[0])}.${waiting.every((p) => p.nextBy === 'vernimp') && ' VERNIMP delivers it by itself when no pause or delivery window holds it back.'}${others(waiting)}`);
+      html`${where(waiting[0])}.${waiting.every((p) => p.nextBy === 'vernimp') && ' VERNIMP delivers it by itself when no pause or delivery window holds it back.'}${others(waiting)}`, waiting);
     const stale = by('stale'), never = by('never'), cannot = by('cannot');
     if (stale.length) return stopped(stale[0], stale);
     if (never.length) return say(never.length > 1 ? `${never.length} of ${n} places have not been seen yet.` : 'It has not been seen yet what is served here.',
-      html`${where(never[0])}. ${never[0].installedAt ? html`The certificate was installed ${parts.moment(never[0].installedAt)}.` : 'Nothing was delivered there yet.'}${others(never)}`);
+      html`${where(never[0])}. ${never[0].installedAt ? html`The certificate was installed ${parts.moment(never[0].installedAt)}.` : 'Nothing was delivered there yet.'}${others(never)}`, never);
     // Installed is only what the system itself reported.
     const installed = cannot.every((p) => p.installedAt);
     return say(!installed ? 'It cannot be seen live what is used here.' : cannot.length > 1 ? `${cannot.length} certificates are installed here. They cannot be seen live.` : 'The certificate is installed here. It cannot be seen live.',
@@ -413,7 +419,7 @@
       const repair = repairOf(first, data), step = repair.note || first.nextStep;
       // What the agent waits for is not hidden behind something else that is open here.
       const agent = !s.incidents.some(aboutAgent) && agentStep(data, '');
-      return row(html`${s.reason && html`<p><strong>${s.reason.text}</strong></p>`}${!repair.whole && html`<p>${ui.localTimes(first.summary) || first.title}</p>`}${step && step !== first.summary && html`<p class="${!repair.whole && 'muted'}">${step}</p>`}
+      return row(html`${s.reason && !said.named && html`<p><strong>${s.reason.text}</strong></p>`}${!repair.whole && html`<p>${ui.localTimes(first.summary) || first.title}</p>`}${step && step !== first.summary && html`<p class="${!repair.whole && 'muted'}">${step}</p>`}
         ${goesOn(first.nextAttemptAt, first.nextAttemptOf)}${repair.more}`, repair.control, rest(agent));
     }
     const agent = agentStep(data);
@@ -868,7 +874,7 @@
       return html`${params.back && html`<p class="back-link"><a href="${params.back}">← Back${params.from ? ` to ${params.from}` : ''}</a></p>`}
         ${title(html`${s.name}${tag(s.environment)}`, about, moreMenu(data))}
         ${data.platformAdminNeeded && html`<p class="notice"><strong>This is the console of all tenants.</strong> Only a platform administrator can change what is delivered here.</p>`}
-        ${parts.answer({ level: said.level, says: said.says, proof: check ? html`${said.proof} ${check}` : said.proof, next: todo,
+        ${parts.answer({ level: said.level, says: said.says, proof: check ? html`<span>${said.proof}</span> ${check}` : said.proof, next: todo,
           falls: end && Date.parse(end) > ui.clock.now() && `If nobody acts, ${s.certificates === 1 ? 'the certificate' : 'the first certificate'} ends on ${date(end)}, ${ui.inDays(end)}.` })}
         ${placesPart(data, params, said)}
         <section class="panel panel-flush system-folds" aria-label="More about ${s.name}">

@@ -632,7 +632,7 @@ api:POST /api/v1/customer-reports/{id}/note
 api:POST /api/v1/customer-reports/{id}/send
 api:GET /api/v1/customer-reports/{id}/document
 `},
-	{step: "excluded", reason: "Which certificates VERNIMP does not warn about is decided when a warning is there, or on the page Renewal policy.", items: `
+	{step: "excluded", reason: "Which certificates outside VERNIMP it warns about, and about which services that renew their certificate themselves, is decided on the page of a computer, when a warning is there, or on the page Renewal policy.", items: `
 api:GET /api/v1/certificates-elsewhere
 api:PUT /api/v1/certificates-elsewhere
 `},

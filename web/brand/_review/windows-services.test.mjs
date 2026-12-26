@@ -35,7 +35,7 @@ test('each service names its place, certificate, expiry and way of renewal, soon
 });
 
 test('an older agent, an empty catalogue and a hostile report each read as what they are', () => {
-  assert.match(page(undefined), /Not reported\. Windows agent 1\.1\.40 or later/);
+  assert.match(page(undefined), /The last inspection did not report them\. Windows agent 1\.1\.40 or later/);
   assert.match(page([]), /found none of the other services/);
   const out = page([{ service: '<img src=x>', state: 'read', uses: [{ place: '<script>', note: '<b>' }] }]);
   assert.doesNotMatch(out, /<img|<script|<b>/);

@@ -37,21 +37,95 @@ func covers(c store.HostCertificateChoice, host string, u workerchan.Certificate
 	return false
 }
 
+// watches finds the choice that says whether VERNIMP warns about a service that
+// renews its certificate by itself. The one for the computer comes before the one
+// for all of them. Without a choice VERNIMP does not warn.
+func (r certificateRules) watches(host, service string) (c store.HostCertificateChoice, ok bool) {
+	for _, o := range r {
+		if o.Covers == store.CoversService && o.Value == service && (o.HostID == host || o.HostID == "" && !ok) {
+			c, ok = o, true
+		}
+	}
+	return c, ok
+}
+
+// warns reports whether VERNIMP warns about this place of a certificate, and if
+// not, which choices keep it quiet. The alerts and what the console says about
+// them both come from here.
+func (r certificateRules) warns(host string, u workerchan.CertificateInUse, p workerchan.PlaceInUse) (bool, []store.HostCertificateChoice) {
+	self, watched := workerchan.RenewsItself(p.Service), true
+	var blocks []store.HostCertificateChoice
+	if self {
+		c, ok := r.watches(host, p.Service)
+		if watched = ok && c.Watch; ok && !c.Watch {
+			blocks = append(blocks, c)
+		}
+	}
+	for _, c := range r {
+		if !(self && c.Covers == store.CoversService) && covers(c, host, u, p) {
+			blocks = append(blocks, c)
+		}
+	}
+	return watched && len(blocks) == 0, blocks
+}
+
+// warnsAbout is warns for a self-renewing service of a computer. It asks for the
+// certificate that an alert would be about. Without one only a choice about the
+// service or the whole computer counts.
+func (r certificateRules) warnsAbout(host string, uses []workerchan.CertificateInUse, service string) (bool, []store.HostCertificateChoice) {
+	u, p, ok := workerchan.LastInUse(uses, service)
+	if !ok {
+		p.Service = service
+	}
+	return r.warns(host, u, p)
+}
+
+// with is what the choices are after somebody saves c, that somebody else renews
+// it. For a service that renews itself this follows store.SetServiceWatch.
+func (r certificateRules) with(c store.HostCertificateChoice) certificateRules {
+	same := func(o store.HostCertificateChoice) bool {
+		return o.HostID == c.HostID && o.Covers == c.Covers && o.Value == c.Value
+	}
+	next := slices.DeleteFunc(slices.Clone(r), func(o store.HostCertificateChoice) bool { return o.Watch && same(o) })
+	if slices.ContainsFunc(next, same) {
+		return next
+	}
+	if c.Covers == store.CoversService && workerchan.RenewsItself(c.Value) {
+		if all, _ := next.watches("", c.Value); c.HostID == "" || !all.Watch {
+			return next // quiet without a choice
+		}
+	}
+	return append(next, c)
+}
+
+// watchEverything is what counts if nobody had made a choice to be quiet.
+func watchEverything() (r certificateRules) {
+	for _, service := range workerchan.SelfRenewing() {
+		r = append(r, store.HostCertificateChoice{Covers: store.CoversService, Value: service, Watch: true})
+	}
+	return r
+}
+
 // warned leaves the places that VERNIMP warns about.
 func (r certificateRules) warned(host string, u workerchan.CertificateInUse, places []workerchan.PlaceInUse) (left []workerchan.PlaceInUse) {
 	for _, p := range places {
-		if !p.Unsure() && !slices.ContainsFunc(r, func(c store.HostCertificateChoice) bool { return covers(c, host, u, p) }) {
+		if ok, _ := r.warns(host, u, p); ok && !p.Unsure() {
 			left = append(left, p)
 		}
 	}
 	return left
 }
 
-// hostWarning is a certificate that VERNIMP warns about now.
-type hostWarning struct {
-	workerchan.CertificateInUse
-	// places are those that VERNIMP warns about.
+// hostAlert is one warning VERNIMP gives for a computer: an expiring certificate
+// in use (unmanaged_expiring:<fingerprint>) or a self-renewing service whose
+// renewal cannot be seen (renewal_unseen).
+type hostAlert struct {
+	condition string
+	use       workerchan.CertificateInUse
+	// places are those that VERNIMP warns about for unmanaged_expiring.
 	places []workerchan.PlaceInUse
+	// service is the service label for renewal_unseen.
+	service string
 }
 
 type hostCondition struct{ host, condition string }
@@ -93,20 +167,47 @@ func (c *warningCheck) unmanaged(ctx context.Context, h inspectedHost, u workerc
 	return places, err
 }
 
-// host lists what VERNIMP warns about on one host.
-func (c *warningCheck) host(ctx context.Context, h inspectedHost, rules certificateRules) ([]hostWarning, error) {
-	last := func(u workerchan.CertificateInUse) int {
-		if _, ok := c.open[hostCondition{h.id, unmanagedExpiring + u.Fingerprint}]; ok {
+func (c *warningCheck) isOpen(hostID, condition string) bool {
+	_, ok := c.open[hostCondition{hostID, condition}]
+	return ok
+}
+
+// evaluate returns every warning VERNIMP gives for one computer under rules: up
+// to warningsPerHost about certificates that end, open ones first, and one if the
+// renewal of a service cannot be seen.
+func (c *warningCheck) evaluate(ctx context.Context, h inspectedHost, rules certificateRules) ([]hostAlert, error) {
+	var unseen *hostAlert
+	for _, service := range workerchan.SelfRenewing() {
+		last, place, ok := workerchan.LastInUse(h.uses, service)
+		if !ok || !place.Unsure() || !last.NotAfter.Before(c.until) {
+			continue
+		}
+		if warns, _ := rules.warnsAbout(h.id, h.uses, service); !warns {
+			continue
+		}
+		// A monitored endpoint or VERNIMP itself can already watch this certificate.
+		places, err := c.unmanaged(ctx, h, last)
+		if err != nil {
+			return nil, err
+		}
+		if slices.Contains(places, place) {
+			unseen = &hostAlert{condition: cause.RenewalUnseen, use: last, service: place.Label}
+			break
+		}
+	}
+	rank := func(u workerchan.CertificateInUse) int {
+		if c.isOpen(h.id, unmanagedExpiring+u.Fingerprint) {
 			return 0
 		}
 		return 1
 	}
-	slices.SortFunc(h.uses, func(a, b workerchan.CertificateInUse) int {
-		return cmp.Or(last(a)-last(b), a.NotAfter.Compare(b.NotAfter), strings.Compare(a.Fingerprint, b.Fingerprint))
+	uses := slices.Clone(h.uses)
+	slices.SortFunc(uses, func(a, b workerchan.CertificateInUse) int {
+		return cmp.Or(rank(a)-rank(b), a.NotAfter.Compare(b.NotAfter), strings.Compare(a.Fingerprint, b.Fingerprint))
 	})
-	var out []hostWarning
-	for _, u := range h.uses {
-		if len(out) >= warningsPerHost && last(u) == 1 {
+	var out []hostAlert
+	for _, u := range uses {
+		if len(out) >= warningsPerHost && rank(u) == 1 {
 			break
 		}
 		if !u.NotAfter.Before(c.until) {
@@ -120,42 +221,17 @@ func (c *warningCheck) host(ctx context.Context, h inspectedHost, rules certific
 			return nil, err
 		}
 		if places = rules.warned(h.id, u, places); len(places) > 0 {
-			out = append(out, hostWarning{u, places})
+			out = append(out, hostAlert{condition: unmanagedExpiring + u.Fingerprint, use: u, places: places})
 		}
+	}
+	if unseen != nil {
+		out = append(out, *unseen)
 	}
 	return out, nil
 }
 
-// unseenRenewal finds the service of a host that renews its certificate by itself
-// while the agent cannot tell which one it uses now. It returns the last one that
-// was seen, once that is due, and the name of the service. A certificate that is
-// known to be in use there has a warning of its own.
-func (c *warningCheck) unseenRenewal(ctx context.Context, h inspectedHost, rules certificateRules) (last workerchan.CertificateInUse, service string, err error) {
-	var place workerchan.PlaceInUse
-	for _, u := range h.uses {
-		for _, p := range u.Places {
-			if p.Unsure() && (place.Service == "" || u.NotAfter.After(last.NotAfter)) {
-				last, place = u, p
-			}
-		}
-	}
-	if place.Service == "" || !last.NotAfter.Before(c.until) ||
-		slices.ContainsFunc(rules, func(r store.HostCertificateChoice) bool { return covers(r, h.id, last, place) }) ||
-		slices.ContainsFunc(h.uses, func(u workerchan.CertificateInUse) bool {
-			return slices.ContainsFunc(u.Places, func(p workerchan.PlaceInUse) bool { return p.Service == place.Service && !p.Unsure() })
-		}) {
-		return last, "", nil
-	}
-	// A monitored endpoint or VERNIMP itself can already watch this certificate.
-	places, err := c.unmanaged(ctx, h, last)
-	if err != nil || !slices.Contains(places, place) {
-		return last, "", err
-	}
-	return last, place.Label, nil
-}
-
 // CertificateWarningChoice is an entry of the list of what VERNIMP does not
-// warn about.
+// warn about, or of the self-renewing services that it watches.
 type CertificateWarningChoice struct {
 	store.HostCertificateChoice
 	// Name is what people call the service or the certificate.
@@ -164,7 +240,7 @@ type CertificateWarningChoice struct {
 	Count int
 }
 
-// CertificateWarnings lists everything that VERNIMP does not warn about.
+// CertificateWarnings lists every choice about the warnings.
 func (s *Service) CertificateWarnings(ctx context.Context) ([]CertificateWarningChoice, error) {
 	q := s.DB.SQL()
 	choices, err := store.HostCertificateChoices(ctx, q)
@@ -267,9 +343,6 @@ type WarningOption struct {
 	Covers string `json:"covers"`
 	Value  string `json:"value"`
 	Name   string `json:"name,omitempty"`
-	// Remains are the services on this computer that use the same certificate
-	// and keep warning about it.
-	Remains []string `json:"remains,omitempty"`
 	// Here and Everywhere are what the choice does on this computer and on all.
 	Here       WarningEffect `json:"here"`
 	Everywhere WarningEffect `json:"everywhere"`
@@ -282,6 +355,9 @@ type WarningEffect struct {
 	// Services become quiet. Only an issuer has them: the other choices say it
 	// themselves.
 	Services []string `json:"services,omitempty"`
+	// Remains are the services on this computer that use the same certificate and
+	// keep warning about it.
+	Remains []string `json:"remains,omitempty"`
 }
 
 // WarningOptions are the ways not to be warned about one certificate in use on
@@ -311,13 +387,11 @@ func (s *Service) WarningOptions(ctx context.Context, hostID, fingerprint string
 	out := []WarningOption{}
 	var use workerchan.CertificateInUse
 	var places []workerchan.PlaceInUse
-	before := make([][]hostWarning, len(hosts))
+	before := make([][]hostAlert, len(hosts))
 	for i, h := range hosts {
-		warnings, err := check.host(ctx, h, rules)
-		if err != nil {
+		if before[i], err = check.evaluate(ctx, h, rules); err != nil {
 			return nil, err
 		}
-		before[i] = warnings
 		if h.id != hostID {
 			continue
 		}
@@ -341,25 +415,22 @@ func (s *Service) WarningOptions(ctx context.Context, hostID, fingerprint string
 		out = append(out, WarningOption{Covers: store.CoversIssuer, Value: use.Issuer, Name: use.Issuer})
 	}
 	out = append(out, WarningOption{Covers: store.CoversCertificate, Value: fingerprint, Name: plainName(use.Name)})
+	ended := func(host string, old, next []hostAlert) (n int) {
+		for _, w := range old {
+			if check.isOpen(host, w.condition) && !slices.ContainsFunc(next, func(a hostAlert) bool { return a.condition == w.condition }) {
+				n++
+			}
+		}
+		return n
+	}
 	for i := range out {
 		o := &out[i]
-		with := append(certificateRules(slices.Clone(rules)), store.HostCertificateChoice{Covers: o.Covers, Value: o.Value})
-		o.Remains = serviceLabels(with.warned(hostID, use, places))
+		hereRules := certificateRules(rules).with(store.HostCertificateChoice{HostID: hostID, Covers: o.Covers, Value: o.Value})
+		allRules := certificateRules(rules).with(store.HostCertificateChoice{Covers: o.Covers, Value: o.Value})
+		o.Here.Remains = serviceLabels(hereRules.warned(hostID, use, places))
+		o.Everywhere.Remains = serviceLabels(allRules.warned(hostID, use, places))
 		for n, h := range hosts {
-			var e WarningEffect
-			if len(before[n]) > 0 {
-				after, err := check.host(ctx, h, with)
-				if err != nil {
-					return nil, err
-				}
-				// Another certificate can take the place of one that ends.
-				for _, w := range before[n] {
-					_, open := check.open[hostCondition{h.id, unmanagedExpiring + w.Fingerprint}]
-					if open && !slices.ContainsFunc(after, func(a hostWarning) bool { return a.Fingerprint == w.Fingerprint }) {
-						e.Ends++
-					}
-				}
-			}
+			var services []string
 			if o.Covers == store.CoversIssuer {
 				for _, u := range h.uses {
 					if u.Issuer != o.Value {
@@ -369,14 +440,27 @@ func (s *Service) WarningOptions(ctx context.Context, hostID, fingerprint string
 					if err != nil {
 						return nil, err
 					}
-					e.Services = append(e.Services, serviceLabels(certificateRules(rules).warned(h.id, u, quiet))...)
+					services = append(services, serviceLabels(certificateRules(rules).warned(h.id, u, quiet))...)
 				}
 			}
 			if h.id == hostID {
-				o.Here = WarningEffect{e.Ends, distinct(e.Services)}
+				if len(before[n]) > 0 {
+					afterHere, err := check.evaluate(ctx, h, hereRules)
+					if err != nil {
+						return nil, err
+					}
+					o.Here.Ends = ended(h.id, before[n], afterHere)
+				}
+				o.Here.Services = distinct(services)
 			}
-			o.Everywhere.Ends += e.Ends
-			o.Everywhere.Services = distinct(append(o.Everywhere.Services, e.Services...))
+			if len(before[n]) > 0 {
+				afterAll, err := check.evaluate(ctx, h, allRules)
+				if err != nil {
+					return nil, err
+				}
+				o.Everywhere.Ends += ended(h.id, before[n], afterAll)
+			}
+			o.Everywhere.Services = distinct(append(o.Everywhere.Services, services...))
 		}
 	}
 	return out, nil
@@ -392,7 +476,8 @@ func distinct(names []string) []string {
 type HostCertificateState struct {
 	Fingerprint string `json:"fingerprint"`
 	// State is elsewhere, or unsure: the inspection could not tell whether the
-	// certificate is still in use.
+	// certificate is still in use. renews_itself: only services use it that renew
+	// it by themselves, and nobody watches them.
 	State string `json:"state"`
 }
 
@@ -416,14 +501,102 @@ func (s *Service) HostCertificateStates(ctx context.Context, hostID string) ([]H
 		state := HostCertificateState{Fingerprint: u.Fingerprint, State: "elsewhere"}
 		if slices.ContainsFunc(u.Places, workerchan.PlaceInUse.Unsure) {
 			state.State = "unsure"
+		} else if !slices.ContainsFunc(u.Places, func(p workerchan.PlaceInUse) bool {
+			c, _ := certificateRules(rules).watches(hostID, p.Service)
+			return !workerchan.RenewsItself(p.Service) || c.Watch
+		}) {
+			state.State = "renews_itself"
 		}
 		out = append(out, state)
 	}
 	return out, nil
 }
 
+// SelfRenewingService is a service of a computer that renews its certificate by
+// itself, and whether VERNIMP warns about it.
+type SelfRenewingService struct {
+	workerchan.SelfRenewal
+	// Watched: somebody chose to be warned. Warns: and nothing keeps it quiet.
+	Watched bool `json:"watched"`
+	Warns   bool `json:"warns"`
+	// Blocks are the choices that keep it quiet, whether it is watched or not.
+	Blocks []store.HostCertificateChoice `json:"-"`
+}
+
+// SelfRenewingServices lists those of a computer, from its latest inspection and
+// what earlier ones found that no later one disproved.
+func (s *Service) SelfRenewingServices(ctx context.Context, hostID string, inventory workerchan.InventoryResult) ([]SelfRenewingService, error) {
+	q := s.DB.SQL()
+	out := []SelfRenewingService{}
+	hosts, err := inspectedHosts(ctx, q, hostID)
+	if err != nil {
+		return nil, err
+	}
+	var uses []workerchan.CertificateInUse
+	if len(hosts) > 0 {
+		uses = hosts[0].uses
+	}
+	rules, err := store.HostCertificateChoices(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range workerchan.SelfRenewals(uses, inventory) {
+		v := SelfRenewingService{SelfRenewal: r}
+		c, _ := certificateRules(rules).watches(hostID, r.Service)
+		v.Watched = c.Watch
+		v.Warns, v.Blocks = certificateRules(rules).warnsAbout(hostID, uses, r.Service)
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+// QuietComputer is a computer where VERNIMP does not warn about a service although
+// somebody chooses that for all computers, and the choices that keep it quiet.
+type QuietComputer struct {
+	HostID, Hostname string
+	Blocks           []store.HostCertificateChoice
+}
+
+// QuietComputers lists them for a self-renewing service, by name.
+func (s *Service) QuietComputers(ctx context.Context, service string) ([]QuietComputer, error) {
+	q := s.DB.SQL()
+	choices, err := store.HostCertificateChoices(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	hosts, err := inspectedHosts(ctx, q, "")
+	if err != nil {
+		return nil, err
+	}
+	names, uses := map[string]string{}, map[string][]workerchan.CertificateInUse{}
+	for _, h := range hosts {
+		names[h.id], uses[h.id] = h.name, h.uses
+	}
+	rules := certificateRules{{Covers: store.CoversService, Value: service, Watch: true}}
+	for _, c := range choices {
+		// A choice can be about a computer that nobody inspected yet.
+		if c.HostID != "" {
+			names[c.HostID] = c.Hostname
+		} else if c.Covers == store.CoversService && c.Value == service {
+			continue // the choice for all replaces it
+		}
+		rules = append(rules, c)
+	}
+	out := []QuietComputer{}
+	for id, name := range names {
+		if warns, blocks := rules.warnsAbout(id, uses[id], service); !warns {
+			out = append(out, QuietComputer{id, name, blocks})
+		}
+	}
+	slices.SortFunc(out, func(a, b QuietComputer) int {
+		return cmp.Or(strings.Compare(a.Hostname, b.Hostname), strings.Compare(a.HostID, b.HostID))
+	})
+	return out, nil
+}
+
 // SetCertificateWarnings stops the warnings that a choice covers, or starts
-// them again. The alerts follow at once.
+// them again. A service that renews its certificate by itself is quiet without a
+// choice, so to start its warnings is a choice too. The alerts follow at once.
 func (a Acting) SetCertificateWarnings(ctx context.Context, c store.HostCertificateChoice, elsewhere bool) error {
 	if err := a.allowWork(ctx, authz.Manage); err != nil {
 		return err
@@ -468,7 +641,13 @@ func (a Acting) SetCertificateWarnings(ctx context.Context, c store.HostCertific
 			}
 			event.ObjectType, event.ObjectID = "worker_host", c.HostID
 		}
-		changed, err := store.SetHostCertificateChoice(ctx, tx, c, elsewhere)
+		var changed bool
+		if c.Covers == store.CoversService && workerchan.RenewsItself(c.Value) {
+			c.Watch = !elsewhere
+			changed, err = store.SetServiceWatch(ctx, tx, c)
+		} else {
+			changed, err = store.SetHostCertificateChoice(ctx, tx, c, elsewhere)
+		}
 		if err != nil || !changed {
 			return err
 		}

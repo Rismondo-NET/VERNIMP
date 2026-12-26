@@ -6,9 +6,11 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
 
-// certificateElsewhereView is one choice not to be warned.
+// certificateElsewhereView is one choice not to be warned, or with Watched the
+// choice to watch a service that renews its certificate by itself.
 type certificateElsewhereView struct {
 	// HostID and Host name the computer. Without them it stands for all of them.
 	HostID string  `json:"hostId,omitempty"`
@@ -20,11 +22,40 @@ type certificateElsewhereView struct {
 	At     *string `json:"at"`
 	// Count is how many certificates it covers now. The page of a computer
 	// leaves it out.
-	Count *int `json:"count,omitempty"`
+	Count   *int `json:"count,omitempty"`
+	Watched bool `json:"watched,omitempty"`
 }
 
 func elsewhereView(c store.HostCertificateChoice, name string, count *int) certificateElsewhereView {
-	return certificateElsewhereView{c.HostID, c.Hostname, c.Covers, c.Value, name, c.ActorName, stamp(c.Created), count}
+	return certificateElsewhereView{c.HostID, c.Hostname, c.Covers, c.Value, name, c.ActorName, stamp(c.Created), count, c.Watch}
+}
+
+// selfRenewingView is a service that renews its certificate by itself. On the
+// computers in QuietOn VERNIMP does not warn about it, also not if somebody turns
+// the warnings on for all.
+type selfRenewingView struct {
+	nameRef
+	QuietOn []quietComputerView `json:"quietOn"`
+}
+
+type quietComputerView struct {
+	HostID    string                     `json:"hostId"`
+	Host      string                     `json:"host"`
+	BlockedBy []certificateElsewhereView `json:"blockedBy"`
+}
+
+func blockViews(blocks []store.HostCertificateChoice) []certificateElsewhereView {
+	out := []certificateElsewhereView{}
+	for _, c := range blocks {
+		out = append(out, elsewhereView(c, lifecycle.WarningChoiceName(c), nil))
+	}
+	return out
+}
+
+// hostSelfRenewing is such a service on one computer.
+type hostSelfRenewing struct {
+	lifecycle.SelfRenewingService
+	BlockedBy []certificateElsewhereView `json:"blockedBy"`
 }
 
 // hostCertificatesElsewhere are the choices that count for one computer.
@@ -39,7 +70,8 @@ func (s *Server) hostCertificatesElsewhere(ctx context.Context, host string) ([]
 	return out, err
 }
 
-// certificatesElsewhere lists everything that VERNIMP does not warn about.
+// certificatesElsewhere lists the choices, and the services that renew their
+// certificate by themselves, about which VERNIMP warns only by choice.
 func (s *Server) certificatesElsewhere(c *call) (int, any, error) {
 	entries, err := s.Service.CertificateWarnings(c.r.Context())
 	if err != nil {
@@ -49,7 +81,19 @@ func (s *Server) certificatesElsewhere(c *call) (int, any, error) {
 	for _, e := range entries {
 		choices = append(choices, elsewhereView(e.HostCertificateChoice, e.Name, &e.Count))
 	}
-	return ok(map[string]any{"choices": choices})
+	services := []selfRenewingView{}
+	for _, service := range workerchan.SelfRenewing() {
+		quiet, err := s.Service.QuietComputers(c.r.Context(), service)
+		if err != nil {
+			return failed(err)
+		}
+		v := selfRenewingView{nameRef{service, workerchan.ServiceLabel(service)}, []quietComputerView{}}
+		for _, h := range quiet {
+			v.QuietOn = append(v.QuietOn, quietComputerView{h.HostID, h.Hostname, blockViews(h.Blocks)})
+		}
+		services = append(services, v)
+	}
+	return ok(map[string]any{"choices": choices, "selfRenewing": services})
 }
 
 // certificateElsewhereOptions are the ways not to be warned about one
