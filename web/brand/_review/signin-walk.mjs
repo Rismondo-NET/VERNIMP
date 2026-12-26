@@ -364,8 +364,8 @@ export async function signInWalk(c, ids) {
   await admin.click('[data-action=update-check]');
   await stateIs(admin, 'Update available');
   check('updates: after the check the newer release is shown and can be prepared, not installed', (await offered(admin)) === 'Download & verify|Check again' && /2\.0\.0/.test(await admin.text('#main')), await offered(admin));
-  await admin.click('.update-notes summary');
-  check('updates: notes are available before download and markup stays text',
+  check('updates: notes are visible before download without a click, and markup stays text',
+    (await admin.exists('.update-notes[open] .update-notes-text')) &&
     (await admin.text('.update-notes summary')).includes('Release notes for 2.0.0') &&
     (await admin.text('.update-notes-text')).includes('<em>Plain text</em>') && !(await admin.exists('.update-notes em')));
   await look(admin, 'updates-available');

@@ -55,8 +55,9 @@ type Catalog interface {
 // response. Cached candidates from older versions decode with a missing proof.
 type catalogCandidate struct {
 	Candidate
-	Signature    *Signature `json:"publisher_signature,omitempty"`
-	ReleaseNotes string     `json:"notes,omitempty"`
+	Signature    *Signature  `json:"publisher_signature,omitempty"`
+	ReleaseNotes string      `json:"notes,omitempty"`
+	Published    displayDate `json:"published,omitzero"`
 }
 
 func SignatureCause(err error) string {
@@ -160,15 +161,16 @@ func (b *InstallBlock) Unwrap() error { return ErrDelivery }
 
 type View struct {
 	Status
-	ReleaseNotes        string   `json:"releaseNotes,omitempty"`
-	CancellationPending bool     `json:"cancellationPending,omitempty"`
-	ObservedVersion     string   `json:"observedVersion,omitempty"`
-	Hold                HoldView `json:"hold"`
-	Repository          string   `json:"repository"`
-	PolicyRevision      string   `json:"policyRevision"`
-	Daily               bool     `json:"daily"`
-	TokenConfigured     bool     `json:"tokenConfigured"`
-	TokenSourceChanged  bool     `json:"tokenSourceChanged,omitempty"`
+	ReleaseNotes        string    `json:"releaseNotes,omitempty"`
+	ReleasePublished    time.Time `json:"releasePublishedAt,omitzero"`
+	CancellationPending bool      `json:"cancellationPending,omitempty"`
+	ObservedVersion     string    `json:"observedVersion,omitempty"`
+	Hold                HoldView  `json:"hold"`
+	Repository          string    `json:"repository"`
+	PolicyRevision      string    `json:"policyRevision"`
+	Daily               bool      `json:"daily"`
+	TokenConfigured     bool      `json:"tokenConfigured"`
+	TokenSourceChanged  bool      `json:"tokenSourceChanged,omitempty"`
 	// PublicSource says the repository is PublicRepository: checks and
 	// preparation run anonymously and a stored token (TokenConfigured) is
 	// neither used nor reported as belonging to another source.
@@ -285,14 +287,14 @@ func (s *Service) view(p policy, root Status) (View, error) {
 	// The root status can describe another release. Attach catalog text only
 	// to the same asset, never to the updater protocol or signed evidence.
 	if c := v.Candidate; c != nil && c.ReleaseID == saved.ReleaseID && c.AssetID == saved.AssetID && c.Identity() == saved.Identity() {
-		v.ReleaseNotes = saved.ReleaseNotes
+		v.ReleaseNotes, v.ReleasePublished = saved.ReleaseNotes, saved.Published.Time
 	}
 	if v.State == Installing || v.State == Preparing || v.State == Recovery {
 		return v, nil
 	}
 	if v.State != Prepared && (trustBlocksManaged(v.CheckCause) || trustBlocksManaged(v.Cause)) {
 		v.Candidate = nil
-		v.ReleaseNotes = ""
+		v.ReleaseNotes, v.ReleasePublished = "", time.Time{}
 	}
 	if s.Source != nil && !checkCoolingDown(p, s.Clock.Now()) && v.State != Prepared {
 		v.Actions = append(v.Actions, "check")
@@ -511,7 +513,7 @@ func (s *Service) Check(ctx context.Context, actor string, daily bool) error {
 				if !candidate.Valid() {
 					return ErrRelease
 				}
-				b, _ := json.Marshal(catalogCandidate{Candidate: *candidate, Signature: candidate.Proof, ReleaseNotes: releaseNotes(candidate.Notes)})
+				b, _ := json.Marshal(catalogCandidate{Candidate: *candidate, Signature: candidate.Proof, ReleaseNotes: releaseNotes(candidate.Notes), Published: displayDate{candidate.Published}})
 				raw = string(b)
 			}
 			if _, e := tx.ExecContext(detached, `UPDATE platform_updates SET candidate=? WHERE one=1`, raw); e != nil {

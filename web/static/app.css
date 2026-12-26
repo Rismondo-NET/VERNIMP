@@ -1823,9 +1823,78 @@ td .installed-fingerprint {
 .update-panel > .update-notes {
   margin: var(--space-6);
 }
+/* The notes scroll in their own frame, so that text of any length leaves the buttons and the state where they are. */
+.update-hero:has(.update-notes) {
+  align-items: flex-start;
+}
+.update-hero:has(.update-notes) > div:first-child {
+  flex: 1 1 28rem;
+}
+.update-notes > p {
+  max-width: var(--measure);
+  margin: var(--space-2) 0 0;
+}
 .update-notes-text {
+  max-width: calc(var(--measure) + 2 * var(--space-5));
+  max-height: clamp(12rem, 45vh, 26rem);
+  margin-top: var(--space-3);
+  padding: var(--space-4) var(--space-5);
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  /* The lower edge is shaded while there is more to read, also where the scroll bar hides: the first layer moves
+     with the text and covers the second one at its end. */
+  background:
+    linear-gradient(to top, var(--raised) 50%, transparent) bottom / 100% var(--space-8) no-repeat local,
+    linear-gradient(to top, color-mix(in srgb, var(--muted) 24%, var(--raised)), transparent) bottom / 100% var(--space-4) no-repeat scroll,
+    var(--raised);
+}
+.update-notes-text:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+/* Room for the focus ring of a link, at the edge of the frame and of the window. */
+.update-notes-text a {
+  scroll-margin: var(--space-3);
+}
+.update-notes-text > :first-child {
+  margin-top: 0;
+}
+.update-notes-text > :last-child {
+  margin-bottom: 0;
+}
+.update-notes-text :is(h4, h5, h6) {
+  margin: var(--space-5) 0 var(--space-2);
+  font-size: var(--type-body);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-title);
+}
+.update-notes-text h4 {
+  font-size: var(--type-section);
+}
+.update-notes-text :is(p, ul, ol, pre) {
+  margin: 0 0 var(--space-3);
+}
+/* What is no known formatting, such as a table, keeps the lines its author gave it. */
+.update-notes-text p {
+  white-space: pre-line;
+}
+.update-notes-text :is(ul, ol) {
+  padding-inline-start: var(--space-6);
+}
+.update-notes-text li > :is(p, ul, ol, pre) {
+  margin-bottom: var(--space-2);
+}
+/* What the author wrote beside the fence, as the language. It is no part of the code. */
+.update-notes-text .update-notes-code {
+  margin-bottom: var(--space-1);
+}
+.update-notes-text pre {
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
   white-space: pre-wrap;
-  max-width: 72ch;
 }
 .update-hero h2 {
   margin: 0;
@@ -1848,7 +1917,7 @@ td .installed-fingerprint {
   font-size: var(--type-body);
   font-weight: var(--weight-semibold);
 }
-.update-hero-status :is(strong, .muted) + .muted::before {
+.update-hero-status :is(strong, .muted):has(+ .muted)::after {
   content: '·' / '';
   margin-inline: var(--space-2);
 }

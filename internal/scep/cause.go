@@ -15,8 +15,8 @@ const (
 	causeCSR             = "request"
 	causeKeyType         = "key_type"
 	causeCA              = "ca_request"
-	causeExtension       = "extension"
-	causeSubject         = "subject" // or subject:FIELD for a value that the profile does not allow
+	causeExtension       = "extension" // only in requests that 0.1.48 and older refused
+	causeSubject         = "subject"   // or subject:FIELD for a value that the profile does not allow
 	causeSubjectField    = "subject_field"
 	causeSAN             = "alternative_names"
 	causeNoName          = "no_name"
@@ -51,7 +51,7 @@ const (
 	causeIntuneReport    = "intune_report"
 	causeOrder           = "acme_order"
 	causeAccount         = "account_identifier"
-	causeContent         = "request_content" // or request_content:OID for a part that is not passed on
+	causeContent         = "request_content" // or request_content:OID for a part that AD CS would act on
 	causeBinding         = "channel_binding"
 )
 
@@ -70,7 +70,7 @@ func causeText(cause string) string {
 		return "The profile does not allow the value of the subject field " + field + " in the request. Remove the field on the device, or allow the value: edit the profile and add it under Advanced, Other subject fields."
 	}
 	if id, ok := strings.CutPrefix(cause, causeContent+":"); ok {
-		return "The request contains a part that VERNIMP does not know or does not pass on (identifier " + id + "). It would go to the CA unchanged, so VERNIMP does not send it. Remove it on the device."
+		return "The request contains a part that could make the CA issue something else than this profile allows (identifier " + id + "). Remove it on the device."
 	}
 	switch cause {
 	case "":
