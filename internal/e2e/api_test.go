@@ -482,6 +482,9 @@ var minimumRole = map[string]string{
 	"DELETE /api/v1/discovery/ct-watches/{id}/issuances/{sightingId}/acknowledgement": "admin",
 
 	"GET /api/v1/issuing-cas/{id}/draft":               "admin",
+	"GET /api/v1/issuing-cas/{id}/policy":              "viewer",
+	"POST /api/v1/issuing-cas/{id}/policy/review":      "admin",
+	"PUT /api/v1/issuing-cas/{id}/policy":              "admin",
 	"DELETE /api/v1/issuing-cas/{id}/draft":            "admin",
 	"GET /api/v1/issuing-cas/{id}/publications/{file}": "viewer",
 	"POST /api/v1/issuing-cas/{id}/prepare-activation": "admin",

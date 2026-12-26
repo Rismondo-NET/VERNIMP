@@ -620,7 +620,7 @@
                 'VERNIMP CA',
                 environment(p.environment),
                 'See CA details',
-                caRow(p, '', [V.templates.templateButton(p), V.caReissue?.button(p), V.rootTrust?.button(p), V.caDiscard?.button(p), V.profileRetire?.issuingButton(p)]),
+                caRow(p, '', [V.caPolicy?.button(p), V.templates.templateButton(p), V.caReissue?.button(p), V.rootTrust?.button(p), V.caDiscard?.button(p), V.profileRetire?.issuingButton(p)]),
               ] : p.adcs ? [
                 html`<strong>${p.name}</strong>`,
                 html`Microsoft AD CS<small><code class="break">${p.adcs.caConfig}</code> · ${p.adcs.template}</small>`,

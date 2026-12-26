@@ -889,6 +889,15 @@ api:PUT /api/v1/dns-profiles/{id}/zones
 api:DELETE /api/v1/dns-profiles/{id}
 api:DELETE /api/v1/ca-profiles/{id}
 api:GET /api/v1/issuing-cas/{id}/draft
+api:GET /api/v1/issuing-cas/{id}/policy
+api:POST /api/v1/issuing-cas/{id}/policy/review
+api:PUT /api/v1/issuing-cas/{id}/policy
+setting:POST /api/v1/issuing-cas/{id}/policy/review#policy
+setting:POST /api/v1/issuing-cas/{id}/policy/review#reviewed
+setting:POST /api/v1/issuing-cas/{id}/policy/review#revision
+setting:PUT /api/v1/issuing-cas/{id}/policy#policy
+setting:PUT /api/v1/issuing-cas/{id}/policy#reviewed
+setting:PUT /api/v1/issuing-cas/{id}/policy#revision
 api:DELETE /api/v1/issuing-cas/{id}/draft
 api:GET /api/v1/dns-profiles/{id}/retirement
 api:GET /api/v1/ca-profiles/{id}/retirement

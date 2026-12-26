@@ -123,7 +123,8 @@ test('trust on computers', () => runConsoleWalk('root trust', async ({ page, dev
   await seen(`document.querySelector('#approval-password')`, 'the approval with a password');
   assert.match(await modal(), /Approve: Trust Example Root CA on 2 computers.*A computer that trusts a root accepts every certificate of its CA.*Certificate authority ?Example Root CA.*Root certificate.*app01\.example\.test.*app02\.example\.test/);
   assert.ok((await modal()).replaceAll(' ', '').includes(root.fingerprint), 'the approval shows the whole SHA-256');
-  assert.doesNotMatch(await modal(), /db01|private key/);
+  // SHA-256 and ids are other ones in each run and can contain these four characters by chance.
+  assert.doesNotMatch((await modal()).replace(/[0-9a-f]{8,}/g, ''), /db01|private key/);
   await looks('root-trust-approve');
   await page.click('#action-cancel');
   await seen(`document.querySelector('#root-trust-add')?.textContent === 'Trust on 2 computers…'`, 'back in the list with the same choice');

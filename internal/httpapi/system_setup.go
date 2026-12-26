@@ -167,6 +167,7 @@ func (s *Server) fromSetup(c *call, r *approvalRequest) error {
 		return err
 	}
 	r.Kind, r.Action, r.Objects, r.CertificateID, r.ScopeHash, r.BindingIDs, r.Actions, r.Reason = in.Kind, in.Action, in.Objects, in.CertificateID, in.ScopeHash, in.BindingIDs, in.Actions, in.Reason
+	r.PolicyVersion = in.PolicyVersion
 	if !in.End.IsZero() {
 		r.ExpiresAt = &in.End
 	}

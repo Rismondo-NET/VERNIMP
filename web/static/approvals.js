@@ -49,6 +49,7 @@
     acme_revoke_version: 'Revoke an ACME certificate version',
     ca_revoke: 'Revoke an issued certificate version',
     ca_retire: 'Retire a VERNIMP CA for good',
+    ca_policy_change: 'Change what a VERNIMP CA may issue',
     ca_template_logon: 'Allow Kerberos KDC authentication and smart card logon on a CA',
     certificate_delete: 'Delete the certificate and its private keys permanently',
     expired_key_erase: 'Erase the private keys of expired certificate versions',
@@ -94,6 +95,7 @@
     version: 'Certificate version',
     certificate_template_version: 'Template version',
     ca_certificate: 'CA certificate',
+    ca_policy: 'New limits',
     acme_profile: 'ACME profile',
     scep_profile: 'SCEP or EST profile',
     adcs_template: 'AD CS template',
@@ -733,6 +735,7 @@
           let approval;
           try {
             const request = { kind: 'single_use', action: state.need.action, objects: state.need.named, expiresInMinutes: state.need.limits?.singleUse?.defaultMinutes || LIMITS.singleUseMinutes };
+            if (state.need.policyVersion) request.policyVersion = state.need.policyVersion;
             // A reason is kept only when a person typed one: the heading of the dialog says nothing the approval does not.
             if (reason) request.reason = reason.slice(0, 500);
             if (spec.approvalOnly?.renewalJob) request.renewalJobId = spec.approvalOnly.renewalJob;
@@ -1182,6 +1185,7 @@
           }
           try {
             const request = { kind: 'standing', certificateId, scopeHash: preview.scopeHash, bindingIds: v.bindingIds, actions: v.actions, reason: v.reason };
+            if (preview.policyVersion) request.policyVersion = preview.policyVersion;
             if (v.endDate) request.expiresAt = v.endDate === endDate && end ? end.toISOString() : new Date(v.endDate).toISOString();
             return await V.confirm.guarded({ covered: !!confirmed, values: v, passwordAs: 'password', route: 'reauthApproval', body: request, host, unchanged: '' }, (proof) => {
               const body = { ...request, ...proof };
@@ -1396,7 +1400,7 @@
     if (type === 'ca_certificate') {
       try { return 'Generation ' + JSON.parse(id).generation; } catch { return 'Generation unavailable'; }
     }
-    if (['certificate_template_version', 'adoption_environment', 'windows_role', 'binding_initialization', 'binding_place', 'adcs_template', 'scep_settings', 'enrollment_days', 'device', 'device_key', 'device_ca'].includes(type))
+    if (['certificate_template_version', 'adoption_environment', 'windows_role', 'binding_initialization', 'binding_place', 'adcs_template', 'scep_settings', 'ca_policy', 'enrollment_days', 'device', 'device_key', 'device_ca'].includes(type))
       return nameOf(map, type, id, templates);
     return map.get(type + ':' + id)?.name || 'Name not available';
   }
@@ -1463,6 +1467,11 @@
     const at = String(id).lastIndexOf('\\');
     return `${id.slice(at + 1)} at ${id.slice(0, at)}`;
   }
+  /** The review that the person saw lists them. Any other change needs an approval of its own. */
+  const reviewedPolicy = (id) => {
+    try { return `as reviewed (${JSON.parse(id).sha256.slice(0, 8)})`; } catch { return 'as reviewed'; }
+  };
+
   function nameOf(map, type, id, templateVersionLabels) {
     if (type === 'certificate_template_version') return templateVersionLabels?.[id] || 'Unavailable template version';
     if (type === 'adoption_environment') return V.ui.ENVIRONMENTS[id] || (id ? String(id) : 'Unassigned');
@@ -1470,6 +1479,7 @@
     if (type === 'binding_initialization') return initializationName(id);
     if (type === 'adcs_template') return adcsTemplateName(id);
     // The profile page shows the settings. A later change makes this approval useless.
+    if (type === 'ca_policy') return reviewedPolicy(id);
     if (type === 'scep_settings') return `as of the approval (${String(id).slice(0, 8)})`;
     if (type === 'enrollment_days') return `${id} days`;
     if (type === 'binding_place') return placeName(id, map?.get(type + ':' + id)?.name);

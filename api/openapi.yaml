@@ -280,6 +280,7 @@ paths:
                 ownPassword: {type: string, writeOnly: true}
                 reauthId: {type: string, writeOnly: true}
                 confirmWithSession: {type: boolean, deprecated: true, description: Accepted and ignored. A sign-in counts without asking for it.}
+                policyVersion: {type: string, description: "The policyVersion of the request that you reviewed. Needed for production once the policy of the VERNIMP CA has changed; another one is refused with 409."}
       responses:
         '200':
           description: Approved request
@@ -6717,6 +6718,60 @@ paths:
                 $ref: '#/components/schemas/IssuingCA'
         default:
           $ref: '#/components/responses/Error'
+  /api/v1/issuing-cas/{id}/policy:
+    get:
+      operationId: get_issuing_cas_id_policy
+      summary: Read what a VERNIMP CA may issue, its limits and its history
+      description: "`limits` is what the active certificate and its chain fix. A CA that is not active has none."
+      x-role: viewer
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CAPolicy'}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      operationId: put_issuing_cas_id_policy
+      summary: Change what an active VERNIMP CA may issue from now on
+      description: "Stores the next revision. The CA certificate, issued certificates, profiles and approvals stay as they are. An approval from before the change covers only what both the policy at that time and the present one allow. A production CA spends a single-use ca_policy_change approval that names the CA and exactly this policy. 400 with `field` when the certificate of the CA or of a parent does not allow it. 409 when the revision or what the review showed changed."
+      x-role: admin
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CAPolicyInput'}
+      responses:
+        '204': {description: Success}
+        '400': {$ref: '#/components/responses/CAPolicyRefused'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/issuing-cas/{id}/policy/review:
+    post:
+      operationId: post_issuing_cas_id_policy_review
+      summary: Say what a change of what the CA may issue would mean
+      description: Changes nothing. Send `reviewed` of the answer with the change.
+      x-role: admin
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CAPolicyInput'}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CAPolicyReview'}
+        '400': {$ref: '#/components/responses/CAPolicyRefused'}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/issuing-cas/{id}/draft:
     get:
       operationId: get_issuing_cas_id_draft
@@ -16203,6 +16258,16 @@ components:
         application/json:
           schema: {$ref: '#/components/schemas/UpdateSelection'}
   responses:
+    CAPolicyRefused:
+      description: The certificate of the CA or of a parent does not allow the policy, or the input is not valid.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error: {type: string}
+              field: {type: string, description: The property of the policy that has to be another. Empty or missing when it is none of them.}
     ACMEProblem:
       description: ACME protocol problem.
       headers:
@@ -16389,6 +16454,7 @@ components:
         requesterId: {type: string}
         requesterName: {type: string}
         requesterHasTeamGrant: {type: boolean, description: Whether the submitter currently has a grant from the owner team.}
+        policyVersion: {type: string, description: "Only for a production request that you can review: the version of what its VERNIMP CA may issue. Send it back when you approve."}
         createdAt: {type: string, format: date-time}
         updatedAt: {type: string, format: date-time}
     PortalTeamOptions:
@@ -19450,6 +19516,7 @@ components:
         production: {type: boolean, description: Starting the reissue approves this certificate for production.}
         blocker: {type: string, description: Why it cannot be reissued. Empty if it can.}
         notes: {type: array, items: {type: string}, description: What else changes with it.}
+        renewalApproval: {type: string, description: "When the certificate stays at the same VERNIMP CA and its standing renewal approval keeps other limits, names those limits."}
         review: {type: string}
     CAReissueResult:
       type: object
@@ -19668,6 +19735,7 @@ components:
         scopeHash:
           type: string
           description: Submit this hash when creating a standing approval. It identifies the certificate, template version and binding scope in this preview.
+        policyVersion: {type: string, description: "The version of what the VERNIMP CA of the certificate may issue. Submit it with the approval."}
         templateName: {type: string}
         templateVersion: {type: integer, minimum: 1}
         caProfileId: {type: string}
@@ -20990,6 +21058,112 @@ components:
         crlUrl:
           type: string
           description: Plain HTTP URL embedded as the CRL Distribution Point. Defaults to /pki/{id}-g{generation}.crl at the console name.
+    CAIssuancePolicy:
+      type: object
+      description: The part of the policy that an active CA can change. The rest is part of its certificate.
+      additionalProperties: false
+      properties:
+        ekuTemplate: {type: string, enum: [tls_server, tls_client, tls_both]}
+        keyUsages: {type: array, items: {type: string, enum: [digital_signature, key_encipherment]}}
+        allowedNamePatterns: {type: array, items: {type: string}, description: As in IssuingCAPolicy.}
+        leafValidityDays: {type: integer, minimum: 1, description: At most the days until the first certificate of the chain ends.}
+        crlValidityDays: {type: integer, minimum: 1}
+        expiryNoticeDays: {type: integer, minimum: 0, maximum: 10950}
+        allowKerberosLogon: {type: boolean, description: Can only be switched off here. Allow it with the template-logon action.}
+    CAPolicyInput:
+      type: object
+      additionalProperties: false
+      required: [revision, policy]
+      properties:
+        revision: {type: integer, description: The revision that the change starts from.}
+        policy: {$ref: '#/components/schemas/CAIssuancePolicy'}
+        reviewed: {type: string, description: "The `reviewed` value of the review that the person saw. Required to change the policy."}
+    CAPolicyValueChange:
+      type: object
+      additionalProperties: false
+      required: [field, before, after]
+      properties:
+        field: {type: string, enum: [ekuTemplate, keyUsages, allowedNamePatterns, leafValidityDays, crlValidityDays, expiryNoticeDays, allowKerberosLogon]}
+        before: {}
+        after: {}
+    CAChainCertificate:
+      type: object
+      additionalProperties: false
+      required: [name, own]
+      properties:
+        name: {type: string}
+        own: {type: boolean, description: The certificate of the CA itself. Otherwise the one of a parent.}
+    CAUseLimit:
+      type: object
+      additionalProperties: false
+      required: [allowed]
+      properties:
+        allowed: {type: boolean}
+        forbiddenBy: {$ref: '#/components/schemas/CAChainCertificate'}
+    CAPolicy:
+      type: object
+      additionalProperties: false
+      required: [revision, policy, history]
+      properties:
+        revision: {type: integer}
+        policy: {$ref: '#/components/schemas/CAIssuancePolicy'}
+        limits:
+          type: object
+          additionalProperties: false
+          required: [serverAuth, clientAuth, days, endsAt, endsFirst, names]
+          properties:
+            serverAuth: {$ref: '#/components/schemas/CAUseLimit'}
+            clientAuth: {$ref: '#/components/schemas/CAUseLimit'}
+            days: {type: integer, description: Whole days until the first certificate of the chain ends.}
+            endsAt: {type: string, format: date-time}
+            endsFirst: {$ref: '#/components/schemas/CAChainCertificate'}
+            pathLength: {type: integer, description: "What the certificate of this CA says: how many CAs may follow below. Missing if it sets no limit."}
+            names:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required: [certificate, permitted, excluded]
+                properties:
+                  certificate: {$ref: '#/components/schemas/CAChainCertificate'}
+                  permitted: {type: array, items: {type: string}}
+                  excluded: {type: array, items: {type: string}}
+        history:
+          type: array
+          description: Newest first. The oldest is the policy that the CA was created with, or had when VERNIMP began to keep a history.
+          items:
+            type: object
+            additionalProperties: false
+            required: [revision, createdAt, changes]
+            properties:
+              revision: {type: integer}
+              createdAt: {type: string, format: date-time}
+              createdBy: {type: string, description: Missing for a team member.}
+              createdByName: {type: string}
+              changes: {type: array, items: {$ref: '#/components/schemas/CAPolicyValueChange'}}
+    CAPolicyReview:
+      type: object
+      additionalProperties: false
+      required: [name, production, revision, changes, effects, reviewed]
+      properties:
+        name: {type: string}
+        production: {type: boolean, description: The change spends a single-use ca_policy_change approval.}
+        revision: {type: integer}
+        changes: {type: array, items: {$ref: '#/components/schemas/CAPolicyValueChange'}}
+        effects:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [kind, id, name, effect, text]
+            properties:
+              kind: {type: string, enum: [certificate, order, template, acme, acme_order, scep, scep_request, request, unsigned], description: "`order` is a certificate whose order is not done, also a pending change or a waiting reissue. For `acme_order` and `scep_request` the id is the one of the profile."}
+              id: {type: string}
+              itemId: {type: string, description: "The waiting order, request, job or reissue item when `id` names its profile or certificate."}
+              name: {type: string}
+              effect: {type: string, enum: [refused, partly, changed, kept], description: "`refused`: the CA will not issue it any more. `partly`: it will not issue some of the names, which `text` lists. `changed`: the next certificate is another one. `kept`: its approval keeps the former limits."}
+              text: {type: string}
+        reviewed: {type: string, description: Stands for this answer. Send it back to make exactly this change.}
     IssuingCADraft:
       type: object
       description: What discarding a draft of a VERNIMP CA deletes, or the first thing that needs it.
@@ -24599,6 +24773,9 @@ components:
         scopeHash:
           type: string
           description: Required for standing approvals. Copy the hash from the standing preview.
+        policyVersion:
+          type: string
+          description: "The policyVersion of the preview, for an approval that lets a VERNIMP CA sign. The approval never covers more than that version. Needed once the policy of the CA has changed; another version is refused with 409."
         bindingIds:
           type: array
           nullable: true
@@ -24648,6 +24825,9 @@ components:
         scopeHash:
           type: string
           description: Required for standing approvals. Use the same hash in the confirmation and the approval request.
+        policyVersion:
+          type: string
+          description: Use the same version in the confirmation and the approval request.
         bindingIds:
           type: array
           nullable: true
@@ -24684,7 +24864,7 @@ components:
           type: string
         caProfileId:
           type: string
-          description: The CA profile for ca_activate, ca_revoke, ca_retire or acme_revoke_version.
+          description: The CA profile for ca_activate, ca_policy_change, ca_revoke, ca_retire or acme_revoke_version.
         reasonCode: {type: integer, enum: [0, 1, 3, 4, 5], description: Required for acme_revoke_version.}
         acmeProfileId:
           type: string
@@ -24711,6 +24891,9 @@ components:
           properties:
             certificatePem: {type: string}
             chainPem: {type: string}
+        caPolicy:
+          allOf: [{$ref: '#/components/schemas/CAPolicyInput'}]
+          description: The change to review for ca_policy_change.
         versionId:
           type: string
           description: Exact version for ca_revoke, acme_revoke_version or export_key. Supply certificateId for the last two. certificate_delete and expired_key_erase take certificateId alone.
@@ -25136,6 +25319,9 @@ components:
           type: string
         coveredByKind:
           type: string
+        policyVersion:
+          type: string
+          description: "For an action that lets a VERNIMP CA sign: the version of what the CA may issue. Submit it with the approval."
         named:
           type: array
           items:

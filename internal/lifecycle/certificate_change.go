@@ -46,6 +46,7 @@ type ChangePlan struct {
 	Places      []ChangePlace `json:"places"`
 
 	standing approval.Approval
+	policy   string // the version of the CA's policy that Review covers
 }
 
 type ChangeApproval struct {
@@ -130,7 +131,7 @@ func (a Acting) ChangeCertificate(ctx context.Context, id, requestKey string, in
 			}
 		}
 		if plan.Production {
-			if err := s.Approvals.GrantReissue(ctx, tx, a.who.ID, choice.ApprovalID, next.cert, choice.item); err != nil {
+			if err := s.Approvals.GrantReissue(ctx, tx, a.who.ID, choice.ApprovalID, next.cert, choice.item, now.policy); err != nil {
 				return err
 			}
 		}
@@ -305,7 +306,12 @@ func (s *Service) changePlan(ctx context.Context, q store.Querier, change change
 	if err != nil {
 		return plan, err
 	}
-	digest := sha256.Sum256([]byte(store.JSONString([]any{version.ID, old, next, config, change.dnsPlan, bindings, reissue.Scope, plan.standing.ID, plan})))
+	policy, err := store.CurrentIssuingCAPolicy(ctx, q, ca.ID)
+	if err != nil {
+		return plan, err
+	}
+	plan.policy = policy.ID
+	digest := sha256.Sum256([]byte(store.JSONString([]any{version.ID, old, next, config, plan.policy, change.dnsPlan, bindings, reissue.Scope, plan.standing.ID, plan})))
 	plan.Review = fmt.Sprintf("%x", digest)
 	return plan, nil
 }

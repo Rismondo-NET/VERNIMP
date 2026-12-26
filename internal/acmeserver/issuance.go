@@ -141,6 +141,7 @@ func (s *Server) finalize(r signedRequest) (response, error) {
 		return response{}, err
 	}
 	leaf := leafRequest(csr, r.profile.ValidityDays, o.NotBefore, o.NotAfter, o.AccountID)
+	leaf.ApprovalID = grant
 	v, err := s.ca.IssueCSR(r.ctx, r.tx, o.ID, c, leaf)
 	if errors.Is(err, issuingca.ErrCSRPolicy) {
 		return response{}, problem(400, "badCSR", err.Error())

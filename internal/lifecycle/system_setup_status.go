@@ -95,6 +95,7 @@ type setupNow struct {
 	places  []setupPlace
 	todo    []setupTodo
 	gone    string // connection or certificate, if it is not there any more
+	policy  string // version of the policy of a VERNIMP CA that the review shows
 }
 
 type setupPlace struct {

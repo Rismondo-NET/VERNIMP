@@ -198,6 +198,7 @@ func TestEveryEndpointAnswers(t *testing.T) {
 	}{
 		{exerciseCARetirement(t), []string{"GET /api/v1/ca-profiles/{id}/retirement", "POST /api/v1/ca-profiles/{id}/retire"}},
 		{exerciseIssuingDraft(t), []string{"GET /api/v1/issuing-cas/{id}/draft", "DELETE /api/v1/issuing-cas/{id}/draft"}},
+		{exerciseCAPolicy(t), []string{"GET /api/v1/issuing-cas/{id}/policy", "POST /api/v1/issuing-cas/{id}/policy/review", "PUT /api/v1/issuing-cas/{id}/policy"}},
 		{exerciseTrustRoots(t), []string{"GET /api/v1/ca-profiles/{id}/trust", "POST /api/v1/ca-profiles/{id}/trust"}},
 		{exerciseDNSMove(t), []string{"GET /api/v1/dns-profiles/{id}/retirement", "POST /api/v1/dns-profiles/{id}/retire", "POST /api/v1/dns-profiles/{id}/replacement"}},
 		{exerciseCertificateChange(t), []string{"POST /api/v1/certificates/{id}/change/review", "POST /api/v1/certificates/{id}/change/reauth", "POST /api/v1/certificates/{id}/change"}},

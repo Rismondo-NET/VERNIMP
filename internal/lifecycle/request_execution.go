@@ -92,7 +92,7 @@ func (s *Service) recordPortalGrant(ctx context.Context, tx *sql.Tx, req *store.
 		return err
 	}
 	grant, err := s.PortalGrants.CreateSingleUseIn(ctx, tx, req.ReviewerID, req.ID, approval.CreateInput{
-		Kind: approval.SingleUse, Action: sc.Action, Objects: need.Named, Reason: "Certificate request " + req.ID,
+		Kind: approval.SingleUse, Action: sc.Action, Objects: need.Named, PolicyVersion: req.PolicyVersion, Reason: "Certificate request " + req.ID,
 	})
 	req.ApprovalID = grant.ID
 	return err

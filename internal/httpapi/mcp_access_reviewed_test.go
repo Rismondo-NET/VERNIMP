@@ -162,6 +162,7 @@ GET /api/v1/dns-providers
 GET /api/v1/issuing-cas/{id}
 GET /api/v1/issuing-cas/{id}/change-plan
 GET /api/v1/issuing-cas/{id}/draft
+GET /api/v1/issuing-cas/{id}/policy
 GET /api/v1/issuing-cas/{id}/revocations
 `},
 	{area: "issuers", kind: mcpPreview, routes: `
@@ -438,12 +439,14 @@ POST /api/v1/certificates/{id}/versions/{versionId}/revoke-acme
 POST /api/v1/issuing-cas
 POST /api/v1/issuing-cas/subordinate
 POST /api/v1/issuing-cas/{id}/activate
+POST /api/v1/issuing-cas/{id}/policy/review
 POST /api/v1/issuing-cas/{id}/prepare-activation
 POST /api/v1/issuing-cas/{id}/renewal
 POST /api/v1/issuing-cas/{id}/revocations
 POST /api/v1/issuing-cas/{id}/template-logon
 PUT /api/v1/connection-profiles/{id}/pins
 PUT /api/v1/connection-profiles/{id}/trusted-roots
+PUT /api/v1/issuing-cas/{id}/policy
 PUT /api/v1/issuing-cas/{id}/signed-certificate
 `},
 	{kind: mcpNever, why: "It answers with a file or a script for a person to save. The facts in it are in the read routes.", routes: `

@@ -258,6 +258,7 @@ label.check:has(> [name=service-role]) small {
   overflow-wrap: anywhere;
 }
 #manual-csr-form,
+#ca-policy .form,
 #adoption-step .form:has(.editor-columns) {
   max-width: none;
 }
@@ -2673,6 +2674,20 @@ dialog:has(#root-trust) {
   margin-top: var(--space-2);
 }
 .retire-needs + p {
+  margin-top: var(--space-3);
+}
+/* The entries stand below the label that opens them. */
+[data-detail='ca-policy-history'] h3 {
+  font-size: var(--type-supporting);
+}
+[data-detail='ca-policy-history'][open] > summary > [data-closed],
+[data-detail='ca-policy-history']:not([open]) > summary > [data-open] {
+  display: none;
+}
+#ca-policy-review h3 {
+  margin-top: var(--space-4);
+}
+#ca-policy-way-on {
   margin-top: var(--space-3);
 }
 .retire-needs small {

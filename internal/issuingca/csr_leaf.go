@@ -76,8 +76,9 @@ func allowedLeafNames(p Policy, chain []*x509.Certificate, names []string, ips [
 }
 
 // CheckEnrollmentNames applies the CA's current name policy before ACME
-// queues any validation calls for an order.
-func (a *Authority) CheckEnrollmentNames(ctx context.Context, q store.Querier, caID string, names []string, ips []net.IP) error {
+// queues any validation calls for an order. The policy of the grant counts too,
+// if there is one yet.
+func (a *Authority) CheckEnrollmentNames(ctx context.Context, q store.Querier, caID, approvalID string, names []string, ips []net.IP) error {
 	g, err := store.ActiveIssuingCAGeneration(ctx, q, caID)
 	if err != nil {
 		return err
@@ -93,7 +94,19 @@ func (a *Authority) CheckEnrollmentNames(ctx context.Context, q store.Querier, c
 	if err := allowedLeafNames(policy, chain, names, ips); err != nil {
 		return fmt.Errorf("%w: %v", ErrCSRPolicy, err)
 	}
-	return nil
+	approved, err := approvedPolicy(ctx, q, caID, approvalID, false)
+	if err == nil && approved != nil {
+		if _, err = policy.within(approved); err == nil {
+			err = allowedLeafNames(*approved, nil, names, ips)
+		}
+		if err != nil {
+			return refuseApproval(&CSRLeaf{}, err)
+		}
+	}
+	if errors.Is(err, errNotApproved) {
+		return refuseApproval(&CSRLeaf{}, err)
+	}
+	return err
 }
 
 func (c CSRLeaf) window(now, chainEnd time.Time, caDays int) (time.Time, time.Time, error) {
@@ -196,7 +209,18 @@ func (a *Authority) issueCSR(ctx context.Context, tx *sql.Tx, orderID string, c 
 	if err != nil {
 		return store.Version{}, err
 	}
-	if err := a.signLeaf(ctx, tx, engine.Job{ID: orderID}, c, g, p, nil, nil, &csr); err != nil {
+	ca, err := store.GetCAProfile(ctx, tx, c.CAProfileID)
+	if err != nil {
+		return store.Version{}, err
+	}
+	approved, err := approvedPolicy(ctx, tx, ca.ID, csr.ApprovalID, ca.Environment == store.EnvProduction)
+	if errors.Is(err, errNotApproved) {
+		return store.Version{}, refuseApproval(&csr, err)
+	}
+	if err != nil {
+		return store.Version{}, err
+	}
+	if err := a.signLeaf(ctx, tx, engine.Job{ID: orderID}, c, g, p, approved, nil, nil, &csr); err != nil {
 		return store.Version{}, err
 	}
 	return store.GetVersionByOrder(ctx, tx, orderID)

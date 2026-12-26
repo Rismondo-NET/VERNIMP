@@ -53,7 +53,7 @@ func (s *Service) CreateSingleUseIn(ctx context.Context, tx *sql.Tx, actor, requ
 		return Approval{}, err
 	}
 	a.Objects = append(a.Objects, Ref{Type: portalRequestType, ID: requestID})
-	return a, s.insert(ctx, tx, a)
+	return a, s.insert(ctx, tx, a, asReviewed(in.PolicyVersion))
 }
 
 // ClosePortalGrant revokes an unspent grant in the same transaction that

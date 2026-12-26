@@ -71,7 +71,7 @@ test('a CA is created by its purpose, and its page says what it may issue', () =
   assert.equal(await page.eval(`document.querySelector('#issuing-ca-form .field').dataset.field`), 'ekuTemplate');
   assert.deepEqual(await page.eval(`[...document.querySelectorAll('#issuing-ca-form [data-field=ekuTemplate] label')].map((l) => l.textContent)`),
     ['ServersWebsites, appliances and services', 'Devices and peopleWi-Fi, VPN and sign-in with a certificate', 'BothOne CA for everything']);
-  assert.match(await summary(), /What you get.*Server certificates, valid for up to 90 days\. ?It issues no client certificates\. ?Names ?Every name\. ?After creation/);
+  assert.match(await summary(), /What you get.*Server certificates, valid for up to 90 days\. ?It issues no client certificates\. ?Names ?Every name\. ?Later ?You can change use, names and validity, as far as the certificate of the CA allows it\./);
   assert.doesNotMatch(await page.text('#modal'), /subordinate CA depth|path length|change later/i);
   await looks('form-root');
 
@@ -84,7 +84,7 @@ test('a CA is created by its purpose, and its page says what it may issue', () =
   await page.click(F + 'ekuTemplate-tls_client');
   await page.fill(F + 'allowedNamePatterns', '*.devices.example.test\n\nprinter.example.test');
   await page.fill(F + 'leafValidityDays', '1');
-  assert.match(await summary(), /Client certificates, valid for up to 1 day\. ?It issues no server certificates\. ?Names ?Only \*\.devices\.example\.test, printer\.example\.test\. No IP addresses, user names or device names without a domain\. ?After/);
+  assert.match(await summary(), /Client certificates, valid for up to 1 day\. ?It issues no server certificates\. ?Names ?Only \*\.devices\.example\.test, printer\.example\.test\. No IP addresses, user names or device names without a domain\. ?Later/);
   await page.fill(F + 'leafValidityDays', '');
   assert.match(await summary(), /valid for up to …/);
   await page.fill(F + 'leafValidityDays', '365');
@@ -210,7 +210,7 @@ test('a CA is created by its purpose, and its page says what it may issue', () =
   const generation = { ...made, issuerUrl: 'http://pki.example.test' + made.certificatePath, crlUrl: 'http://pki.example.test' + made.crlPath };
   await page.rules([{ match: path(sub.id), fulfill: { body: { ...sub, environment: 'production', status: 'active', activeGeneration: 1, pendingGeneration: undefined, notAfter: root.notAfter, generations: [generation] } } }]);
   await show(sub.id);
-  assert.match(await panel('fixed-by-its-certificate'), /The parent can have signed narrower ones\./);
+  assert.match(await panel('fixed-by-its-certificate'), /The parent can have signed narrower ones\./, 'without the signed limits it says what was asked for');
   assert.match(await panel('addresses'), /If these are addresses of your own, copy the files there yourself/);
   await looks('page-subordinate');
   await page.rules([]);

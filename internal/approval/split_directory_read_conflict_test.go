@@ -15,7 +15,7 @@ func TestSplitDirectoryReadEnrollment(t *testing.T) {
 		Action: ActionACMEEnroll, Objects: []Ref{{Type: "acme_profile", ID: "fixture"}},
 		CAProfileID: "ca", Actions: []string{ActionACMEEnroll}, CreatedBy: f.binding.UserID,
 		Created: f.at, Expires: f.at.Add(time.Hour)}
-	if err := f.s.DB.Tx(ctx, func(tx *sql.Tx) error { return f.s.insert(ctx, tx, grant) }); err != nil {
+	if err := f.s.DB.Tx(ctx, func(tx *sql.Tx) error { return f.s.insert(ctx, tx, grant, noCAPolicy) }); err != nil {
 		t.Fatal("could not seed synthetic enrollment row")
 	}
 	f.commitWithdrawal(t)

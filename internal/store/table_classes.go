@@ -111,6 +111,7 @@ var tableClasses = map[string]tableClass{
 	"issuing_ca_crl_failures":         tenantOnly,
 	"issuing_ca_crl_restore_margin":   tenantOnly,
 	"issuing_ca_generations":          tenantOnly,
+	"issuing_ca_policy_versions":      tenantOnly,
 	"issuing_ca_profiles":             tenantOnly,
 	"issuing_ca_requests":             tenantOnly,
 	"issuing_ca_revocations":          tenantOnly,

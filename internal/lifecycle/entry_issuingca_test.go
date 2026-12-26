@@ -17,5 +17,8 @@ func init() {
 		"RenewIssuingCA":               authz.Manage,
 		"ListIssuingRevocations":       authz.Read,
 		"RevokeIssuingVersion":         authz.Manage,
+		"GetCAPolicy":                  authz.Read,
+		"ReviewCAPolicy":               authz.Manage,
+		"ChangeCAPolicy":               authz.Manage,
 	})
 }
