@@ -634,6 +634,7 @@
     const event = (time, sort, says, note) => ({ at: time, kind: sort, says, note, end });
     if (kind === 'running') return event('', 'work', 'Now', delivery ? 'is being delivered' : 'a new version is on order');
     if (kind === 'attempt') return event(on ? at : '', 'work', on ? `Tries again ${on}` : 'Tries again now', delivery ? 'to deliver it' : 'to get a new version');
+    if (kind === 'ca_decides') return event('', 'wait', 'Waits for approval at the CA', ends && `ends ${ends}`);
     if (renewsItself(c)) return event(on ? at : '', 'own', on ? `Renews ${on}` : 'Renews now', ends && `would end ${ends}`);
     // The list above has it, or its client renews it.
     if (kind === 'repair' || kind === 'by_client') return null;

@@ -25,6 +25,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/requesttrack"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
+	"golang.org/x/sys/windows/svc"
 )
 
 func TestStatusPipeDescriptorAllowsInteractiveReadOnly(t *testing.T) {
@@ -579,7 +580,7 @@ func TestTrayServiceConditionNeedsAnAnswer(t *testing.T) {
 			t.Errorf("state %d is %q, want %q", state, got, want)
 		}
 	}
-	if state := serviceState("VERNIMP no such service"); state != 0 {
+	if state, _ := serviceState("VERNIMP no such service"); state != 0 {
 		t.Errorf("a service that doesn't exist has the state %d", state)
 	}
 	text := describeTray(Status{Condition: conditionUnknown}, "", time.Unix(100, 0)).detail
@@ -5862,6 +5863,9 @@ func trayScreens() []trayScreen {
 		{name: "status-not-connected", setup: func(w *trayWindow) { w.status.LastContact = w.clock.Now().Add(-2 * time.Hour) }},
 		{name: "status-reading", setup: service(conditionReading)},
 		{name: "status-service-stopped", setup: service(conditionStopped)},
+		{name: "status-service-stopped-reason", setup: func(w *trayWindow) {
+			w.status = Status{Hostname: w.status.Hostname, Condition: conditionStopped, StopExit: stopRecords}
+		}},
 		{name: "status-service-silent", setup: service(conditionSilent)},
 		{name: "status-service-unknown", setup: service(conditionUnknown)},
 		{name: "status-all-warnings", setup: func(w *trayWindow) {
@@ -7936,6 +7940,72 @@ func ownDialog() uintptr {
 		owner.Call(window, uintptr(unsafe.Pointer(&pid)))
 		if pid == windows.GetCurrentProcessId() {
 			return window
+		}
+	}
+}
+
+// The first answer of the operation process decides the exit code that
+// Windows shows. Before, every reason ended with 1.
+func TestServiceEndsWithTheReasonOfTheWorker(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		reply Reply
+		err   error
+		exit  uint32
+	}{
+		"records refused":  {reply: Reply{Failure: "operation_state"}, exit: 20001},
+		"no identity":      {reply: Reply{Hostname: "win.lab.example"}, exit: 20001},
+		"journal refused":  {reply: Reply{Failure: "journal_incomplete"}, exit: 20002},
+		"no answer at all": {err: errors.New("invented"), exit: 20004},
+		"unknown failure":  {reply: Reply{Failure: "invented"}, exit: 20000},
+	} {
+		updates := make(chan svc.Status, 8)
+		specific, exit := serviceControl(clock.NewFake(time.Unix(0, 0)), func(context.Context, chan<- struct{}) error {
+			return initialStop(tt.reply, tt.err)
+		}, make(chan svc.ChangeRequest), updates)
+		if !specific || exit != tt.exit {
+			t.Errorf("%s: exit %v %d, want %d", name, specific, exit, tt.exit)
+		}
+	}
+	if err := initialStop(Reply{Hostname: "win.lab.example", Server: "vernimp.lab.example:8444"}, nil); err != nil {
+		t.Errorf("a good first answer stops the service: %v", err)
+	}
+}
+
+// While Windows starts the service again after it stopped by itself, the tray
+// keeps the reason instead of changing to a state that says nothing.
+func TestTrayKeepsTheReasonBetweenStarts(t *testing.T) {
+	t.Parallel()
+	s := Status{Hostname: "win.lab.example", Condition: "connected"}.withoutAnswer(windows.SERVICE_STOPPED, 20001)
+	if s.Condition != conditionStopped || s.StopExit != 20001 {
+		t.Fatalf("stopped: %+v", s)
+	}
+	if again := s.withoutAnswer(windows.SERVICE_START_PENDING, 0); again != s {
+		t.Fatalf("starting again: %+v", again)
+	}
+	if runs := s.withoutAnswer(windows.SERVICE_RUNNING, 0); runs.Condition != conditionSilent || runs.StopExit != 0 {
+		t.Fatalf("running: %+v", runs)
+	}
+	stopped := Status{}.withoutAnswer(windows.SERVICE_STOPPED, 0) // by an administrator
+	if starts := stopped.withoutAnswer(windows.SERVICE_START_PENDING, 0); starts.Condition != conditionUnknown {
+		t.Fatalf("a first start: %+v", starts)
+	}
+}
+
+// F93: the text promises checks only while the service offers them.
+func TestTrayPromisesChecksOnlyWithTracking(t *testing.T) {
+	t.Parallel()
+	const promise = "checks its state at each contact"
+	sent := trayAttempt{tag: newTrayTag(), receipt: sendAccepted}
+	if _, text := sent.guidance(true); !strings.Contains(text, promise) {
+		t.Errorf("with tracking: %q", text)
+	}
+	for _, receipt := range []sendResult{sendAccepted, sendUnknown} {
+		sent.receipt = receipt
+		with, _ := sent.guidance(true)
+		without, text := sent.guidance(false)
+		if with != without || strings.Contains(text, promise) || !strings.Contains(text, "checks again when it does") {
+			t.Errorf("without tracking: %q %q", without, text)
 		}
 	}
 }

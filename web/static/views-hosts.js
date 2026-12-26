@@ -1001,16 +1001,13 @@
       }
       // With a wrong clock it is confirmed and cannot go on. Only somebody at the computer can correct that.
       const advice = h.state === 'active' && h.clock_offset_seconds && stop ? html`<p class="notice">${stop.says} ${stop.next}</p>` : '';
-      if (String(advice.text ?? advice) !== advised) { advised = String(advice.text ?? advice); put(slot('compare'), advice); }
-      if (advice) { say(html`${name} is ${view.host ? 'known' : 'confirmed'}, but its clock is wrong. This dialog goes on when the time is right.`, true); return false; }
-      if (h.state !== 'active' || h.trouble && h.trouble !== 'silent' || !(Date.parse(h.last_seen || 0) > view.expects.since)) { wait(waits); return false; }
+      const reports = h.state === 'active' && (!h.trouble || h.trouble === 'silent') && Date.parse(h.last_seen || 0) > view.expects.since;
       // Only the computer's own "on" is success. A local file or an unknown state is said, and the wait goes on.
-      if (view.requests && h.adcs_permission !== 'on') {
-        const limit = h.adcs_permission === 'off' ? '' : html`<p class="notice">${V.adcs.limit(h)}</p>`;
-        if (String(limit.text ?? limit) !== advised) { advised = String(limit.text ?? limit); put(slot('compare'), limit); }
-        wait(waits);
-        return false;
-      }
+      const limit = reports && view.requests && !['on', 'off'].includes(h.adcs_permission) && html`<p class="notice">${V.adcs.limit(h)}</p>`;
+      const notice = advice || limit || '', shows = String(notice.text ?? notice);
+      if (shows !== advised) { advised = shows; put(slot('compare'), notice); }
+      if (advice) { say(html`${name} is ${view.host ? 'known' : 'confirmed'}, but its clock is wrong. This dialog goes on when the time is right.`, true); return false; }
+      if (!reports || view.requests && h.adcs_permission !== 'on') { wait(waits); return false; }
       if (view.requests) { put(slot('compare'), ''); say(html`${V.parts.state('green', `${name} allows certificate requests`)}`); return ended(); }
       say(html`${V.parts.state('green', `${name} is connected`)}`);
       put(slot('compare'), html`<p>${h.mode === 'deliver' ? 'It gets its certificates again.' : 'It only inspects until you allow delivery on its page.'}</p>

@@ -514,6 +514,14 @@ func (s *Service) setupTodo(ctx context.Context, n *setupNow) ([]setupTodo, erro
 		case p.binding.ID == "":
 			var q *ApprovalQuestion
 			if p.consumer != "" && n.cert.ID != "" {
+				// Without the key there is no approval to ask for. The step says why.
+				if err := checkKeyReaches(ownerView(ctx, n.setup.OwnerTeamID), s.DB.SQL(), n.cert.ID, n.conn.ID); err != nil {
+					if !refusedStep(err) {
+						return out, err
+					}
+					out = append(out, setupTodo{step: SetupStepPlace, place: i, err: err})
+					continue
+				}
 				q = &ApprovalQuestion{CertificateID: n.cert.ID, ConsumerID: p.consumer, BindingKind: p.want.Kind, BindingParams: n.setup.Plan.Places[i].Params, FirstDelivery: true}
 			}
 			if err := add(SetupStepPlace, i, approval.ActionPair, production || n.adapter.Manifest().Capabilities.ReceivesPrivateKey, q); err != nil {

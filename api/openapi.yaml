@@ -7441,6 +7441,12 @@ paths:
           $ref: '#/components/responses/Error'
         '404':
           $ref: '#/components/responses/Error'
+        '409':
+          description: What the plan names cannot be used as it is now, and the answer says why. A private key on another computer is no such case. The setup then opens and names it as a problem.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '421':
           $ref: '#/components/responses/Error'
         '429':
@@ -23129,10 +23135,10 @@ components:
       properties:
         kind:
           type: string
-          enum: [running, attempt, repair, approve, renew, by_hand, by_client, paused, none]
-          description: attempt is VERNIMP trying again by itself, repair needs a person, approve is needed by the time at, by_client is renewed by the client that holds the key.
+          enum: [running, attempt, ca_decides, repair, approve, renew, by_hand, by_client, paused, none]
+          description: attempt is VERNIMP trying again by itself, ca_decides waits until the administrator of an AD CS CA approves the request and has the time at which VERNIMP asks the CA again, repair needs a person, approve is needed by the time at, by_client is renewed by the client that holds the key.
         at: {type: string, format: date-time, nullable: true}
-        about: {type: string, enum: [order, delivery], description: "Whether a new version is ordered or an existing one is delivered or rolled back. Present for running, attempt, repair and approve."}
+        about: {type: string, enum: [order, delivery], description: "Whether a new version is ordered or an existing one is delivered or rolled back. Present for running, attempt, ca_decides, repair and approve."}
         deliver: {type: boolean, description: "Present and true when a person has to start a first delivery (nextBy of a place is person), also while the certificate is paused."}
         early: {type: boolean, description: "Present and true for approve until the approvalNoticeDays of the policy begin. Until then nobody has to act, and the status is what it is without the missing approval."}
     Status:
@@ -23143,9 +23149,9 @@ components:
         level: {type: string, enum: [red, amber, running, green, grey]}
         code:
           type: string
-          enum: [ended, failed, leaked, revoked, ends_soon, act, not_right, not_accepted, running, ok, paused, archived, not_issued, not_seen, cannot_see, undelivered, unused]
+          enum: [ended, failed, leaked, revoked, ends_soon, act, ca_decides, not_right, not_accepted, running, ok, paused, archived, not_issued, not_seen, cannot_see, undelivered, unused]
           description: >-
-            Red is a failed renewal or delivery, or a certificate that ended, was revoked or ends within 7 days. Red with leaked is a version with a leaked key that is still valid while its replacement was not seen everywhere. A certificate that its client renews is grey when it ended or was revoked. Amber needs a person although nothing failed. If what is known of a place is the reason, the code says it: not_right, not_accepted when clients can refuse the right certificate for its chain or its name, not_seen, or undelivered when a person has to start the first delivery to a place that no live check can see. Otherwise it is act. Grey with undelivered starts by itself. Green was seen live at every place that can be seen, and the target reported the newest version at every other place.
+            Red is a failed renewal or delivery, or a certificate that ended, was revoked or ends within 7 days. Red with leaked is a version with a leaked key that is still valid while its replacement was not seen everywhere. A certificate that its client renews is grey when it ended or was revoked. Amber needs a person although nothing failed. If what is known of a place is the reason, the code says it: not_right, not_accepted when clients can refuse the right certificate for its chain or its name, not_seen, or undelivered when a person has to start the first delivery to a place that no live check can see. ca_decides is an order that waits for an approval at the CA, also while the alert of an earlier order is still open. Otherwise it is act. Grey with undelivered starts by itself. Green was seen live at every place that can be seen, and the target reported the newest version at every other place.
     Place:
       type: object
       additionalProperties: false

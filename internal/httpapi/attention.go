@@ -15,6 +15,9 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
+// needsCA is an order that waits until somebody at the CA approves it.
+const needsCA = "ca_decides"
+
 // certificateNeeds is what a certificate needs somebody for although no alert
 // says it: the scheduler has not looked yet, or it raises none. The title
 // follows the name of the certificate.
@@ -30,7 +33,7 @@ var certificateNeeds = map[string]struct{ title, summary, next string }{
 	"not_accepted":         {"can be refused by clients", "Its newest version is served, but its chain or its names do not fit.", "Open the certificate and read what the last live check says."},
 	"not_seen":             {"has no current live check", "Nobody can say what its systems serve now.", "Check it now. If the check fails, read what it says."},
 	"not_delivered":        {"is not delivered", "Its newest version has not reached all its systems, and nothing is on its way.", "Open the certificate and deliver its newest version."},
-	"ca_decides":           {"waits for its certificate authority", "The authority keeps its order until somebody there decides.", "Ask a certificate manager of the authority to decide on the request."},
+	needsCA:                {"waits for its certificate authority", "The authority keeps its order until somebody there decides.", "Ask a certificate manager of the authority to decide on the request."},
 	"not_issued":           {"is not issued yet", "Its first certificate is missing.", "Issue it, then deliver it to its systems."},
 	"by_hand":              {"is due for its renewal by hand", "VERNIMP does not renew it.", "Take its request to your certificate authority and upload the answer."},
 	"paused":               {"is paused and will not be renewed", "Less than a third of its lifetime is left.", "Resume its renewal, or replace it before it ends."},
@@ -98,11 +101,12 @@ func (f *fleet) needs(v certificateView) (out []need) {
 			ordered, decision = true, decision || w.decision
 		}
 	}
+	decision = decision || f.atCA[v.ID]
 	switch code := f.renewalNeed(v, ordered); {
 	case f.revoked[newest.fingerprint], f.status(condition{places: places}).Code == "revoked":
 		return []need{{code: "revoked", ends: f.ends(v.ID, places)}}
 	case decision:
-		out = append(out, need{code: "ca_decides", ends: newest.notAfter})
+		out = append(out, need{code: needsCA, ends: newest.notAfter})
 	case newest.number > 0 && !f.now.Before(newest.notAfter) && code != "approval":
 		out = append(out, need{code: "ended", ends: newest.notAfter, next: certificateNeeds[code].next})
 	case code != "":

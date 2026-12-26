@@ -3161,9 +3161,11 @@
     const question = setup ? null : button.dataset.question || job?.approvalQuestion;
     const collect = issue && (button.dataset.recovery || job?.issueRecovery) === 'collect';
     if (question?.action === 'standing' && question.certificateId) return V.approvals.standingDialog(question.certificateId);
+    const sent = issue && current()?.adcsRequest;
+    const waits = sent && sent.jobId === button.dataset.job && sent.state === 'pending';
     return pieces.confirmAction({
       heading,
-      body: collect ? html`<p>VERNIMP resumes the submitted order to collect its certificate. No new order is placed.</p>` : issue
+      body: waits ? html`<p>VERNIMP asks the CA about ${sent.requestId ? `request ${sent.requestId}` : 'the request'} again. If it is approved there, VERNIMP collects the certificate. No new request is sent.</p>` : collect ? html`<p>VERNIMP resumes the submitted order to collect its certificate. No new order is placed.</p>` : issue
         ? html`<p>Resumes the order where it stopped. If the CA has already issued the certificate, nothing is ordered again. If the order never reached that point, a new order may be created at the CA, which counts against its rate limits.</p>`
         : html`<p>${detail} Nothing is ordered from the CA.</p>`,
       confirm: again ? 'Check again' : 'Retry',

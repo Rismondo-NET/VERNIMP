@@ -98,6 +98,8 @@ for (const [what, retry, more, page] of [
   assert.match(pageOf(page('dns_provider_authentication_failed', { credentialReplaced: true, dnsProfileId: 'd' })).primary[0].words, /^(Continue|Retry) (order|delivery)…?$/);
 });
 
+const atCA = { status: { level: 'amber', code: 'ca_decides' }, trouble: undefined, next: { kind: 'ca_decides', at: at(0.2) } };
+
 const CASES = {
   'paused': [certificate({ paused: true, status: { level: 'grey', code: 'paused' }, next: { kind: 'paused', at: null } }), 'Renewal is paused. The certificate ends on 21 Feb 2027.', 'pause-certificate'],
   'on no system': [certificate({ ...SPARE, status: { level: 'grey', code: 'unused' } }), 'It is valid until 21 Feb 2027, but on no system.', '#secure?certificate=c1'],
@@ -105,7 +107,8 @@ const CASES = {
   'manual, CSR ready': [manual(), 'The renewal waits for your CA.', 'manual-csr-upload'],
   'manual, CSR cancelled': [manual({ status: { level: 'green', code: 'ok' }, trouble: undefined }, { pending: null, renewalCSRCancelled: true }), 'Load balancer serves the right certificate, until 21 Feb 2027.', 'manual-csr-generate'],
   'AD CS, result unknown': [adcs('parked', 'adcs_request_unknown', { canRecover: true }), 'The renewal fails. The certificate ends on 21 Feb 2027.', 'adcs-read-back'],
-  'AD CS, waits for its administrator': [adcs('pending', '', { requestId: 4711 }, { status: { level: 'running', code: 'running' }, trouble: undefined, next: { kind: 'attempt', at: at(0.2) }, issueJob: order({ state: 'queued', nextRunAt: at(0.2) }) }), 'The renewal waits for the administrator of the CA.', null],
+  'AD CS, waits for its administrator': [adcs('pending', '', { requestId: 4711 }, { ...atCA, issueJob: order({ state: 'queued', nextRunAt: at(0.2) }) }), 'The renewal waits for the administrator of the CA.', null],
+  'AD CS, waits longer than a day': [adcs('pending', 'adcs_request_pending', { requestId: 4711 }, { ...atCA, next: { kind: 'ca_decides', at: null } }), 'The renewal waits for the administrator of the CA.', 'retry-job'],
   'AD CS, denied': [adcs('denied', 'adcs_request_denied', { requestId: 4711 }), 'The renewal fails. The certificate ends on 21 Feb 2027.', 'reissue-deliver'],
   'AD CS, request of a device': [clientHeld('scep', { adcsRequest: { jobId: 'j9', device: true, state: 'unknown', closeCase: 'outcome_unknown', canRecover: true } }), 'It is valid until 21 Feb 2027.', 'adcs-read-back'],
   'chain incomplete': [certificate({ status: { level: 'amber', code: 'not_accepted' }, trouble: { kind: 'not_accepted', code: 'incomplete' }, places: [place({ chainResult: 'incomplete', nameMatch: true })] }), 'Clients can refuse the certificate on Load balancer.', 'redeploy'],
@@ -125,6 +128,12 @@ test('what is folded away does not contradict the head', () => {
   assert.match(words, /Unattended renewal paused/);
   assert.doesNotMatch(words, /renews by itself/);
   assert.doesNotMatch(pageOf(CASES['AD CS, result unknown'][0]).words, /AD CS request panel/);
+});
+
+test('an order that waits at the CA says who acts and what comes next', () => {
+  const waits = pageOf(CASES['AD CS, waits for its administrator'][0]);
+  assert.match(waits.next, /The administrator of the CA has to approve request 4711\. VERNIMP asks again/);
+  assert.match(pageOf(CASES['AD CS, waits longer than a day'][0]).next, /Once it is approved, retry the order to get the certificate\./);
 });
 
 // ---- the list ---------------------------------------------------------------------------------
@@ -148,18 +157,17 @@ test('a row says what is wrong and what helps', () => {
   const words = Object.fromEntries(listOf(ALL).rows.map((cells) => [byName.get(cells[0].split(' ')[0]).seed, `${cells[2]} > ${cells[4]}`]));
   assert.deepEqual(words, {
     paused: 'Paused > Does not renew', 'on no system': 'On no system > Renews 22 Jan 2027', 'needs an approval': 'Waits for approval > Approve by 1 Jan 2027', 'manual, CSR ready': 'Waits for the CA > Upload signed certificate…',
-    'manual, CSR cancelled': 'Right certificate > Renew by hand', 'AD CS, result unknown': 'Cannot renew > Enter CA request ID…', 'AD CS, waits for its administrator': words['AD CS, waits for its administrator'], 'AD CS, denied': 'Cannot renew > Renew now…',
+    'manual, CSR cancelled': 'Right certificate > Renew by hand', 'AD CS, result unknown': 'Cannot renew > Enter CA request ID…', 'AD CS, waits for its administrator': 'Waits for approval at the CA > Ask the CA to approve it', 'AD CS, waits longer than a day': 'Waits for approval at the CA > Ask the CA to approve it', 'AD CS, denied': 'Cannot renew > Renew now…',
     'AD CS, request of a device': 'Valid > Its device renews it', 'chain incomplete': 'Clients can refuse it > Deliver again…', 'own root unknown': 'Clients can refuse it > Open the CA settings', 'leaked key in use': 'Key leaked > Renew now…',
     'ended tablet': 'Ended > Not renewed by its device', 'revoked tablet': 'Revoked > Needs a new request', healthy: 'Right certificate > Renews 22 Jan 2027', soon: 'Right certificate > Renews 26 Dec 2026',
     'ACME client, ended': 'Ended > Not renewed by its ACME client', 'signed CSR, ended': 'Ended > Not renewed by its requester', 'EST device': 'Valid > Its device renews it', ended: 'Ended > Renew now…', 'not issued': 'Not issued > Approve renewal…', 'leaked key replaced': 'Leaked key still valid > Revoke the old version…',
   });
-  assert.match(words['AD CS, waits for its administrator'], /^In progress > Tries again today/);
 });
 
 test('each filter shows the rows that belong to it', () => {
   const show = (state) => listOf(ALL, { state }).rows.map((cells) => byName.get(cells[0].split(' ')[0]).seed).sort();
   const want = {
-    open: ['AD CS, denied', 'AD CS, result unknown', 'chain incomplete', 'ended', 'leaked key in use', 'leaked key replaced', 'manual, CSR cancelled', 'manual, CSR ready', 'needs an approval', 'not issued', 'own root unknown'],
+    open: ['AD CS, denied', 'AD CS, result unknown', 'AD CS, waits for its administrator', 'AD CS, waits longer than a day', 'chain incomplete', 'ended', 'leaked key in use', 'leaked key replaced', 'manual, CSR cancelled', 'manual, CSR ready', 'needs an approval', 'not issued', 'own root unknown'],
     soon: ['healthy', 'on no system', 'soon'], unused: ['not issued', 'on no system'], paused: ['paused'],
     ended: ['ACME client, ended', 'ended', 'ended tablet', 'signed CSR, ended'],
   };
@@ -185,7 +193,7 @@ test('a step that the reader may not take is no link', () => {
 test('what needs a person comes first, and what its client let end comes last', () => {
   const order_ = listOf(ALL).rows.map((cells) => byName.get(cells[0].split(' ')[0]));
   const level = (c) => (c.status.level === 'red' ? 0 : c.status.level === 'amber' ? 1 : 2);
-  assert.deepEqual(order_.map(level).filter((x) => x < 2), order_.slice(0, 10).map(level).filter((x) => x < 2).sort(), 'red before amber');
+  assert.deepEqual(order_.map(level).filter((x) => x < 2), order_.map(level).filter((x) => x < 2).sort(), 'red before amber');
   assert.deepEqual(order_.slice(-3).map((c) => c.seed).sort(), ['ACME client, ended', 'ended tablet', 'signed CSR, ended']);
 });
 

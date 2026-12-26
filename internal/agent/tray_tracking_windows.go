@@ -91,8 +91,9 @@ func (w *trayWindow) refreshHistory(ctx context.Context, s Status, name *uint16,
 }
 
 // guidance names the state of a request and what to do next. Only what
-// VERNIMP confirmed counts.
-func (a trayAttempt) guidance() (string, string) {
+// VERNIMP confirmed counts. checks says whether the service still offers to
+// read the state of requests.
+func (a trayAttempt) guidance(checks bool) (string, string) {
 	switch a.decision {
 	case "pending":
 		return "Waiting for approval", "An administrator decides on this request. You do not need to send it again."
@@ -121,6 +122,13 @@ func (a trayAttempt) guidance() (string, string) {
 	case "declined":
 		return "Declined", "An administrator declined this request. Ask why before you send another."
 	default:
+		if !checks {
+			state := "Decision unknown"
+			if a.receipt == sendAccepted {
+				state = "Sent"
+			}
+			return state, "The agent does not offer to check requests at the moment. This window checks again when it does. Until then, ask an administrator before you send it again."
+		}
 		if a.receipt == sendAccepted {
 			return "Sent", "VERNIMP received the request. This window checks its state at each contact. If none appears, ask an administrator before you send it again."
 		}
@@ -145,6 +153,6 @@ func (a trayAttempt) row(now time.Time) requestRow {
 	if day := a.at.In(time.Local); day.Format(time.DateOnly) == now.In(time.Local).Format(time.DateOnly) {
 		sent = "Sent today, " + day.Format("15:04")
 	}
-	state, _ := a.guidance()
+	state, _ := a.guidance(true) // The name of a state is the same either way.
 	return requestRow{name: destinationLabel(submittedChoice(a.destination)), sent: sent, state: state, tone: a.tone()}
 }
