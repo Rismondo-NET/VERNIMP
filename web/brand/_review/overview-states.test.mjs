@@ -61,6 +61,8 @@ const STATES = {
   good: base,
   devices: { ...base, devices: crowdOfDevices, incidents: needing },
   calm: { ...base, devices: healthy },
+  // What a team member gets: the protocol, and no word about the profile.
+  teamdevices: { ...base, devices: crowdOfDevices.map(({ enrollmentProfile, ...d }) => d) },
   onlydevices: { ...base, certificates: [], systems: [], jobs: [], devices: healthy },
   attention: { ...base, incidents: [takeOver] },
   first: { ...base, certificates: [], systems: [], jobs: [], backup: { lastBackup: null, ageSeconds: null }, channels: [], rules: [], summary: summary(0), guide: { finished: false, fresh: true } },
@@ -246,6 +248,11 @@ test('the lists of certificates with many, few and only devices', async () => {
   assert.match(await page.text('#device-certificate-rows tbody tr'), /Ended/);
   const parts = await page.eval(`[...document.querySelectorAll('#device-certificate-scope button')].map((b) => Number(b.lastElementChild.textContent))`);
   assert.equal(parts[0], parts.slice(1).reduce((a, b) => a + b, 0));
+  // The row about devices leads a team member to the protocol, because the list names no profile.
+  const wanted = STATES.teamdevices.devices.filter((d) => d.enrollmentProtocol === 'scep' && d.deviceState === 'ended' && d.deviceReason === 'intune').length;
+  assert.ok(wanted > 1);
+  await open('teamdevices', '#certificates?list=devices&protocol=scep&reason=intune&state=ended');
+  assert.equal(await shown(), `${wanted} matching, 3000 in total`);
 });
 
 after(async () => {

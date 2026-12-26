@@ -43,6 +43,16 @@ func (v *certificateView) category(all map[string]store.Enrolled, limited bool) 
 	}
 }
 
+// enrolledBy is what devices are grouped by, as a filter of their list: the
+// profile, or the protocol for a reader who may not learn which profile it is.
+// SCEPProfileID stays set for that reader, so nothing here may use it.
+func (v certificateView) enrolledBy() (filter, value string) {
+	if v.EnrollmentProfile != nil {
+		return "profile", v.EnrollmentProfile.ID
+	}
+	return "protocol", v.EnrollmentProtocol
+}
+
 // deviceState says how the certificate of a device is, and for one that is not
 // in order what the reason is, in the word of its alert.
 func (f *fleet) deviceState(v certificateView) (state, reason string) {
@@ -184,10 +194,7 @@ func countCertificates(all []certificateView, now time.Time) listCounts {
 			out.Total++
 			out.Devices++
 			out.DeviceStates[v.DeviceState]++
-			key := v.EnrollmentProtocol
-			if v.EnrollmentProfile != nil {
-				key = v.EnrollmentProfile.ID
-			}
+			_, key := v.enrolledBy()
 			of := profiles[key]
 			if of == nil {
 				of = &deviceProfile{Profile: v.EnrollmentProfile, Protocol: v.EnrollmentProtocol, States: noStates()}
@@ -250,7 +257,8 @@ func (f *fleet) joinDevices(rows []*incidentView, certificates []certificateView
 			continue
 		}
 		v := devices[row.Certificates[0].ID]
-		key := strings.Join([]string{v.SCEPProfileID, v.DeviceState, v.DeviceReason}, ":")
+		_, by := v.enrolledBy()
+		key := strings.Join([]string{by, v.DeviceState, v.DeviceReason}, ":")
 		if groups[key] == nil {
 			groups[key], order = &group{v: v}, append(order, key)
 		}
@@ -300,10 +308,10 @@ func deviceIncident(key string, v certificateView, parts []*incidentView) *incid
 	row.Devices, row.FirstEnd = len(row.Certificates), row.Certificates[0].EndsAt
 	// The next attempt and the place of one of them say nothing about the others.
 	row.NextAttemptAt, row.NextAttemptOf, row.Systems = nil, nil, []nameRef{}
-	row.Object = incidentObject{Type: "scep_profile", ID: v.SCEPProfileID}
+	row.Object = incidentObject{Type: "scep_profile"}
 	of := ""
 	if v.EnrollmentProfile != nil {
-		row.Object.Name, of = v.EnrollmentProfile.Name, " of "+v.EnrollmentProfile.Name
+		row.Object.ID, row.Object.Name, of = v.EnrollmentProfile.ID, v.EnrollmentProfile.Name, " of "+v.EnrollmentProfile.Name
 	}
 	switch v.DeviceState {
 	case deviceEnded:
@@ -317,7 +325,8 @@ func deviceIncident(key string, v certificateView, parts []*incidentView) *incid
 		}
 		row.Title = fmt.Sprintf("%d device certificates%s: %s", row.Devices, of, title)
 	}
-	row.Page = "certificates?" + url.Values{"list": {string(store.Devices)}, "profile": {v.SCEPProfileID}, "state": {v.DeviceState}, "reason": {v.DeviceReason}}.Encode()
+	filter, value := v.enrolledBy()
+	row.Page = "certificates?" + url.Values{"list": {string(store.Devices)}, filter: {value}, "state": {v.DeviceState}, "reason": {v.DeviceReason}}.Encode()
 	row.PageName = "certificates"
 	if row.Cause != nil {
 		// The evidence is that of one certificate.

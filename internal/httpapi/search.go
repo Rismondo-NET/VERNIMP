@@ -245,8 +245,8 @@ func (s *Server) search(c *call) (int, any, error) {
 			if err != nil {
 				return failed(err)
 			}
-			var devices bool // without any there is only one list
-			if err := s.db().QueryRowContext(c.r.Context(), "SELECT EXISTS(SELECT 1 FROM scep_requests WHERE certificate_id IS NOT NULL)").Scan(&devices); err != nil {
+			devices, err := s.hasDevices(as)
+			if err != nil {
 				return failed(err)
 			}
 			for i := range page {
@@ -263,6 +263,23 @@ func (s *Server) search(c *call) (int, any, error) {
 		groups = append(groups, searchGroup{source.kind, len(found), page})
 	}
 	return ok(map[string]any{"searched": kinds, "groups": groups})
+}
+
+// hasDevices says whether the caller's own inventory has two lists. Without
+// one certificate of a device a result names none, and what others have is
+// nobody's business.
+func (s *Server) hasDevices(c *call) (bool, error) {
+	certs, err := s.visibleCertificates(c)
+	if err != nil {
+		return false, err
+	}
+	categories, err := store.Categories(c.r.Context(), s.db(), nil)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(certs, func(cert store.Certificate) bool {
+		return !cert.Archived && store.CategoryOf(categories, cert.ID) == store.Devices
+	}), nil
 }
 
 // visibleCertificates returns what GET /api/v1/certificates lists to the

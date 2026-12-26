@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/notify"
@@ -305,11 +306,99 @@ func TestCategoriesForEveryReader(t *testing.T) {
 			t.Errorf("%s: the profile of a device is %+v", name, got)
 		}
 	}
+
+	// Several devices of the team need somebody. What the row leads to has its
+	// number of rows, and the profile that the list hides is nowhere in the answer.
+	run(t, s, `UPDATE certificates SET owner_team_id='team' WHERE id IN ('dev00085','dev00086','dev00087','dev00088','dev00089','dev00090','dev00095','dev00099')`)
+	member := store.User{ID: "reader", Role: string(authz.Scoped), TeamGrants: []store.TeamGrant{{TeamID: "team", Access: authz.TeamRead}}}
+	rows := listed(t, s, team, member, "category=devices").Devices
+	_, body, err := s.listIncidents(factCall(team, member, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, hidden := range []string{"scepProfileId", "phones", "laptops", "switches", "Phones", "Laptops", "Switches"} {
+		if strings.Contains(string(wire), hidden) {
+			t.Errorf("the team member reads %q in what needs somebody", hidden)
+		}
+	}
+	groups := 0
+	for _, row := range body.(map[string]any)["incidents"].([]*incidentView) {
+		if !strings.HasPrefix(row.ID, "devices:") {
+			continue
+		}
+		groups++
+		_, query, _ := strings.Cut(row.Page, "?")
+		asked, err := url.ParseQuery(query)
+		if err != nil || asked.Has("profile") || asked.Get("protocol") == "" || row.Object.ID != "" {
+			t.Errorf("%q leads to %q, object %+v", row.Title, row.Page, row.Object)
+		}
+		there := 0
+		for _, v := range rows {
+			if v.Protocol == asked.Get("protocol") && v.State == asked.Get("state") && v.Reason == asked.Get("reason") {
+				there++
+			}
+		}
+		if there != 2 || row.Devices != there {
+			t.Errorf("%q counts %d and leads to %d rows", row.Title, row.Devices, there)
+		}
+	}
+	if groups != 4 { // the withheld ones are of two SCEP profiles
+		t.Errorf("%d groups of devices", groups)
+	}
+
 	c := factCall(t.Context(), store.User{Role: string(authz.Admin)}, "")
 	c.r.URL.RawQuery = "category=phones"
 	if status, _, err := s.listCertificates(c); err == nil {
 		t.Errorf("an unknown category was answered with %d", status)
 	}
+}
+
+// A result names its list only if the reader has both. Neither the devices of
+// another team nor a server certificate from a profile make a second one.
+func TestSearchCategoryKeepsTheTeamScope(t *testing.T) {
+	t.Parallel()
+	s := deviceServer(t, 4, 3)
+	s.Service.Approvals = &approval.Service{DB: s.Service.DB, Clock: s.Service.Clock}
+	run(t, s, `INSERT INTO teams(id,name) VALUES('team','Network')`)
+	run(t, s, `UPDATE certificates SET owner_team_id='team' WHERE id='l100'`)
+	member := store.User{ID: "reader", Role: string(authz.Scoped), TeamGrants: []store.TeamGrant{{TeamID: "team", Access: authz.TeamRead}}}
+	found := func(user store.User) map[string]store.Category {
+		t.Helper()
+		_, body, err := s.search(&call{r: httptest.NewRequestWithContext(t.Context(), "GET", "/api/v1/search?limit=50&kind=certificate&q=example", nil), user: user})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]store.Category{}
+		for _, g := range body.(map[string]any)["groups"].([]searchGroup) {
+			for _, r := range g.Results {
+				out[r.ID] = r.Category
+			}
+		}
+		return out
+	}
+	want := func(step string, got, want map[string]store.Category) {
+		t.Helper()
+		for id, category := range want {
+			if had, ok := got[id]; !ok || had != category {
+				t.Errorf("%s: %s is %q (found: %t), want %q", step, id, had, ok, category)
+			}
+		}
+	}
+	admin := store.User{ID: "admin", Role: string(authz.Admin)}
+	want("administrator", found(admin), map[string]store.Category{"l100": store.Services, "dev00000": store.Devices})
+	got := found(member)
+	if want("only other teams have devices", got, map[string]store.Category{"l100": ""}); len(got) != 1 {
+		t.Errorf("the team member found %v", got)
+	}
+	run(t, s, `UPDATE certificates SET owner_team_id='team' WHERE id='dev00000'`)
+	run(t, s, `UPDATE versions SET purpose='server' WHERE certificate_id='dev00000'`)
+	want("a server certificate from a profile", found(member), map[string]store.Category{"l100": "", "dev00000": ""})
+	run(t, s, `UPDATE versions SET purpose='client' WHERE certificate_id='dev00000'`)
+	want("a device of the team", found(member), map[string]store.Category{"l100": store.Services, "dev00000": store.Devices})
 }
 
 // A lost phone is revoked and done with. It asks nobody for anything.

@@ -19719,7 +19719,7 @@ components:
         archived: {type: boolean, description: An archived certificate.}
         category:
           allOf: [{$ref: '#/components/schemas/CertificateCategory'}]
-          description: Of a certificate. Omitted as long as no SCEP or EST profile issued one.
+          description: Of a certificate. Omitted unless the caller can list a certificate of a client or device.
         version:
           type: object
           additionalProperties: false
