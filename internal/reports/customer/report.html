@@ -32,6 +32,12 @@
 {{else}}<tr><td class="name">{{range $i, $part := .Name}}{{if $i}}<br>{{end}}{{$part}}{{end}}</td><td class="line">{{.Drawing}}</td><td class="date">{{.Date}}</td><td class="end">{{.Spare}}</td></tr>
 {{end}}{{end}}</tbody></table>
 <table class="key"><tbody><tr>{{range .Keys}}<td class="mark" width="22">{{.Drawing}}</td><td>{{.Text}}</td>{{end}}</tr></tbody></table>
+{{end}}{{with .Devices}}<h2>{{.Title}}</h2>
+<p>{{.Lead}}</p>
+<table class="open devices"><colgroup><col width="12%"><col width="30%"><col width="58%"></colgroup><tbody>
+{{range .Rows}}<tr><td class="count">{{.Count}}</td><td>{{.State}}</td><td class="why">{{.Meaning}}</td></tr>
+{{end}}</tbody></table>
+<p class="notes">{{.Notes}}</p>
 {{end}}{{if .Next}}<h2>{{.NextTitle}}</h2>
 <p>{{.Next}}</p>
 {{end}}{{with .Annex}}<h2 class="annex">{{.Title}}</h2>

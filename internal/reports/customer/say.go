@@ -20,7 +20,7 @@ type speaker interface {
 
 	headline(headline) []string
 	asked(n int) string
-	care(n int, customer string, own bool) string
+	care(n int, customer string, own, servers bool) string
 	happened(d *Interruption, i, n int) string // The one at i of n.
 	many(services int) string
 	warning() string
@@ -70,11 +70,25 @@ type speaker interface {
 	stillOpen(n int) string
 	cutoff(time.Time) string
 	pages() (page, of string)
-	annexTitle(n int) string
+	annexTitle(n int, servers bool) string
 	annexColumns() [4]string
 	notSeen() string
 	places(seen, of int) string
 	empty(own bool) string
+
+	number(n int) string
+	devicesTitle() string
+	devices(n int) string
+	devicesOf(n, services int) string // How many, and with the others in total.
+	deviceState(state string) (words, meaning string)
+	devicesIssued(n, renewed int, p Period) string
+	devicesReported(sent, pending, failed int) string
+	devicesUnseen() string
+	devicesListed() string
+	onlyDevices() string
+	devicesWait() string
+	devicesLeaked() string
+	checkDevices(ended, ending int) (what, why string)
 }
 
 // headline is what the first sentence depends on.
@@ -86,6 +100,7 @@ type headline struct {
 	unknown         int
 	from            time.Time // Records begin here, within the period.
 	gaps            bool      // Other records of this time are missing.
+	servers         bool      // Clients and devices have a section of their own.
 	others          bool      // Speaks of the others: some certificates show only current details.
 	seen, checkable int
 	open            int

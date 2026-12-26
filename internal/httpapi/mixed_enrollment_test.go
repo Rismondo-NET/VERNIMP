@@ -3,11 +3,14 @@ package httpapi
 import (
 	"crypto/x509"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/reports"
+	"github.com/Rismondo-NET/VERNIMP/internal/reports/customer"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -98,6 +101,31 @@ func TestMixedEnrollmentKeepsEveryCertificate(t *testing.T) {
 				t.Errorf("%s: %s is %q in the export and %q in the list", step, v.ID, v.Category, views[v.ID].Category)
 			}
 		}
+		// The report for a customer has the same two parts.
+		of := customerReport(t, s, customer.Spec{Scope: customer.ScopeAll, Annex: true})
+		if of.Total != counts.Services || of.Devices.Total != counts.Devices || len(of.Certificates) != counts.Services ||
+			of.Total+of.Devices.Total != stored || sum(of.Devices.States) != counts.Devices || sum(of.Devices.Reports) != counts.Devices {
+			t.Fatalf("%s: %d stored, the customer report has %d servers and devices %+v", step, stored, of.Total, of.Devices)
+		}
+		for state, n := range counts.DeviceStates {
+			if of.Devices.States[state] != n {
+				t.Errorf("%s: %d devices are %s in the customer report and %d in the list", step, of.Devices.States[state], state, n)
+			}
+		}
+		if got := of.kinds["Certificate"]; got != counts.Services || of.kinds["Client or device"] != counts.Devices {
+			t.Errorf("%s: the CSV file of the customer has %v", step, of.kinds)
+		}
+		if has := strings.Contains(of.page, "<h2>Clients and devices</h2>"); has != (counts.Devices > 0) {
+			t.Errorf("%s: the section of the customer report: %t", step, has)
+		}
+		for _, hidden := range []string{"Example phones", "Example switches", "mixed-phones", "mixed-switches"} {
+			if strings.Contains(of.page+of.table+of.mail, hidden) {
+				t.Errorf("%s: the customer reads %q", step, hidden)
+			}
+		}
+		if strings.Contains(of.page+of.mail, "device-1.example.test") && views[mixedEST].Category == store.Devices || strings.Contains(of.page+of.mail, "device-2.example.test") {
+			t.Errorf("%s: the document has a line for a device", step)
+		}
 		return views, rows, counts
 	}
 
@@ -141,6 +169,16 @@ func TestMixedEnrollmentKeepsEveryCertificate(t *testing.T) {
 			if v := views[id]; v.IssuedAt == nil || v.VerifiedBindings != 0 || v.Seen != "" || v.LastCheckedAt != nil {
 				t.Errorf("reported %q: %s claims to be installed: %d, %q", report, id, v.VerifiedBindings, v.Seen)
 			}
+		}
+		of := customerReport(t, s, customer.Spec{Scope: customer.ScopeAll})
+		want, said := map[string]int{"": 1}, map[string]string{"pending": "0 accepted, 1 still to be sent, 0 failed", "sent": "1 accepted, 0 still to be sent, 0 failed", "failed": "0 accepted, 0 still to be sent, 1 failed"}[report]
+		want[report]++
+		if !maps.Equal(of.Devices.Reports, want) || strings.Contains(of.page, "Reports to Intune") != (report != "") || !strings.Contains(of.page, said) ||
+			!strings.Contains(of.page, "not whether the device installed it") || strings.Count(of.table, "Installation not visible to us") != 2 {
+			t.Errorf("reported %q: the customer reads %+v", report, of.Devices)
+		}
+		if words := map[string]string{"pending": "Report to Intune still to be sent", "sent": "Report accepted by Intune", "failed": "Report to Intune failed"}; strings.Count(of.table, " Intune") != min(1, len(report)) || !strings.Contains(of.table, words[report]) {
+			t.Errorf("reported %q: the CSV file of the customer says something else", report)
 		}
 		if v := views[mixedServer]; v.Seen != seenRight || v.LastCheckedAt == nil {
 			t.Errorf("the server that was seen live is %q", v.Seen)

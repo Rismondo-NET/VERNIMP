@@ -19220,7 +19220,7 @@ components:
         showTargets: {type: boolean, default: false, description: Name the systems a certificate was delivered to in the CSV file. A report for a team names only systems of that team.}
         own: {type: boolean, default: false, description: The report on the own certificates. One can exist.}
         paper: {type: string, enum: [a4, letter], default: a4}
-        annex: {type: boolean, default: false, description: Add the list of all certificates to the document.}
+        annex: {type: boolean, default: false, description: Add the list of all certificates to the document. Clients and devices are only counted there. The CSV file has a row for each.}
         delivery: {$ref: '#/components/schemas/CustomerReportDelivery'}
         seenRecipients:
           type: array
@@ -19285,7 +19285,7 @@ components:
           type: array
           description: The state of each period, the newest first. Tests are not included.
           items: {$ref: '#/components/schemas/CustomerReportSend'}
-        certificates: {type: integer, minimum: 0, description: Certificates the report covers now.}
+        certificates: {type: integer, minimum: 0, description: 'Certificates the report covers now, of servers and services and of clients and devices.'}
         partial: {type: integer, minimum: 0, description: Certificates left out because only some of their names match the domains.}
         teamMissing: {type: boolean, description: The selected team was deleted. The document is refused until the report is edited.}
     CustomerReportSend:

@@ -49,6 +49,7 @@ The report answers one question for its reader: were the certificates in order? 
 - A certificate counts as checked only if a check saw it at every one of its places in the period. A monitored address that never answered is one of them.
 - When a certificate leaves a customer or a team, the report says since when. It says nothing about the time after that.
 - A key reported as leaked and a revoked certificate are named until the certificate is replaced.
+- Certificates of phones, laptops and other clients are counted in a section of their own. Only the CSV file names each, see [Servers and services, clients and devices](#servers-and-services-clients-and-devices).
 - The PDF has Latin, Greek and Cyrillic letters. The console refuses a name or text with other characters and names them.
 - If the records begin within the period or were shortened, the report says so in its first sentence.
 - An address outside the names of the certificate appears as an internal address. System names appear only in the CSV file, and only with **Name the systems in the CSV file** under **Advanced**.
@@ -3499,6 +3500,7 @@ In the API, `GET /api/v1/certificates` takes `category=services` or `category=de
 | --- | --- |
 | **Reports → All certificates** | A table by profile: in order, end soon, ended, waiting, revoked, and renewed in the last 7 days. Every other number, chart and date on the page is about servers and services. |
 | Weekly mail | A section with the numbers, how many got a certificate since the last mail, how many of these were renewals, and a line for each profile. No device is named except the one that ends first in a group that needs you. A webhook has the numbers in `overview.devices`. |
+| Reports for customers | A section with the numbers: in order, ending soon, ended, waiting for you, revoked, how many got a certificate in the period, and what Intune answered to the reports. It says that nobody sees whether a device installed its certificate. All that did not renew are one request to the customer. The headline, the list of all certificates and every other number are about servers and services. No profile is named. The CSV file has a row of the kind **Client or device** for each, with its state, the day of issue and the answer of Intune. |
 | **Certificate compliance**, Print / PDF | A table by profile after the rows of the servers and services |
 | Certificate inventory and compliance as CSV | A row for each certificate as before. The last two columns are new: `category` (`services` or `devices`) and `origin` (`vernimp`, `acme_server`, `csr`, `scep` or `est`). The JSON has `category` beside `source`. |
 | Expiry calendar | One entry for each profile and day. If you imported the calendar before, delete the old entries of single devices there. |

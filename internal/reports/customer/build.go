@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"maps"
 	"net"
 	"slices"
 	"strings"
@@ -45,6 +46,7 @@ type Report struct {
 	// period has nothing in this report that could be missing.
 	limited    bool
 	current    []*Certificate
+	devices    []*Certificate // Not among Certificates. Facts.Devices counts them.
 	Issues     []Issue
 	Deliveries []Delivery
 	Superseded int
@@ -86,6 +88,10 @@ type Certificate struct {
 
 	id       string
 	names    []string
+	device   bool   // It belongs to a client or device, see classify.
+	state    string // of a device, see deviceState
+	intune   string // what Intune said to the last report about it
+	issuedAt *time.Time
 	lifetime time.Duration
 	created  time.Time
 	since    time.Time // When the first known version was issued.
@@ -555,6 +561,16 @@ func (b *builder) certificates(ctx context.Context) error {
 		return err
 	}
 	b.ids = store.JSONString(keys(all))
+	if err := b.classify(ctx, slices.Collect(maps.Values(b.byID)), slices.Collect(maps.Values(later)), b.current); err != nil {
+		return err
+	}
+	// Without its dates a certificate has nothing to count. It keeps its line.
+	b.current = slices.DeleteFunc(b.current, func(c *Certificate) bool {
+		if c.device = c.device && c.NotAfter != nil; c.device {
+			b.devices = append(b.devices, c)
+		}
+		return c.device
+	})
 	if len(departed) > 0 {
 		if err := b.formerHistory(ctx, departed); err != nil {
 			return err
@@ -577,9 +593,14 @@ func (b *builder) certificates(ctx context.Context) error {
 			b.later = append(b.later, c)
 			continue
 		}
+		if c.device {
+			b.devices = append(b.devices, c)
+			continue
+		}
 		b.Certificates = append(b.Certificates, c)
 	}
 	slices.SortStableFunc(b.Certificates, byName)
+	slices.SortStableFunc(b.devices, byName)
 	return nil
 }
 
@@ -590,6 +611,7 @@ func (r *Report) currentState(c *Certificate) string {
 
 func byName(x, y *Certificate) int { return strings.Compare(x.Name, y.Name) }
 
+// inventory has a line each in the document: the servers and services.
 func (r *Report) inventory() []*Certificate {
 	if len(r.current) == 0 {
 		return r.Certificates

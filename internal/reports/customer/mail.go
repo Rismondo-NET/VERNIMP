@@ -50,6 +50,9 @@ func (r *Report) Mail(test bool) (Mail, error) {
 		}
 		v.Lead = append(v.Lead, b.String())
 	}
+	if r.Devices.Total > 0 {
+		v.Lead = append(v.Lead, r.deviceLine())
+	}
 	for _, a := range r.Asks {
 		v.Asks = append(v.Asks, [2]string{up(say.by(a.By)) + ": " + a.What, a.Why})
 	}

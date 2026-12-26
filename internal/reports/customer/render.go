@@ -175,7 +175,7 @@ func (r *Report) ForProvider() (out []Point) {
 	}
 	open := map[[2]string]bool{}
 	for _, i := range r.Incidents {
-		if i.Closed != nil {
+		if i.Closed != nil || i.about != nil && i.about.device {
 			continue
 		}
 		open[[2]string{i.service, i.Kind}] = true
@@ -198,7 +198,7 @@ func (r *Report) ForProvider() (out []Point) {
 			out = append(out, Point{r.Title(c), r.T("do.expired", r.Date(c.NotAfter)), true})
 		}
 	}
-	return out
+	return append(out, r.devicePoints()...)
 }
 
 // ---- CSV ----
@@ -249,6 +249,24 @@ func (r *Report) WriteCSV(w io.Writer) error {
 			values["col.live"], values["col.checked"] = r.Use(c), stamp(c.newestLive())
 		}
 		if err := write("certificate", values); err != nil {
+			return err
+		}
+	}
+	for _, c := range r.devices {
+		words, _ := r.say().deviceState(c.state)
+		values := map[string]string{"col.certificate": r.Title(c), "col.names": names(c), "col.result": up(words), "col.expiry": stamp(c.NotAfter),
+			"col.issuer": strings.TrimSuffix(c.Issuer+", "+c.Authority, ", "), "col.serial": c.Serial}
+		if r.currentOnly[c.id] {
+			values["col.result"] = r.currentState(c)
+		} else {
+			// Issued, reported to Intune and installed are three facts, and only
+			// the first two are known.
+			values["col.date"], values["col.live"] = stamp(c.issuedAt), r.T("device.unseen")
+			if c.intune != "" {
+				values["col.event"] = r.T("intune." + c.intune)
+			}
+		}
+		if err := write("device", values); err != nil {
 			return err
 		}
 	}
