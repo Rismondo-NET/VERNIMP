@@ -120,6 +120,7 @@ func reviewedState(path, name string) bool {
 		"internal/scep/intune.go":                       "reportable",
 		"internal/scep/intune_setup.go":                 "intuneSetup", // embedded script, only read
 		"internal/scep/intune/intune.go":                "Codes",
+		"internal/scep/managed.go":                      "managedKinds",
 		"internal/scep/policy.go":                       "keyTypes curveTypes subjectFields publicOnly",
 		"internal/templates/policy.go":                  "fields keyUsages extended extraExtended",
 		"internal/vault/secret.go":                      "secretType slogValueType",

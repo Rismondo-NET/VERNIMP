@@ -66,6 +66,7 @@ var explanations = map[string]explanation{
 	cause.ADCSIssuedOutOfBand:    {"AD CS issued the certificate by hand", "", nextADCS},
 	cause.ADCSRevoked:            {"AD CS revoked the request", "", nextADCS},
 	cause.ADCSInvalidCertificate: {"AD CS certificate not accepted", "", nextADCS},
+	cause.ADCSProfileChanged:     {"AD CS certificate withheld after profile change", "", nextADCS},
 
 	// Deliveries and the endpoints of a consumer, which the console calls a system.
 	"deploy_failed": {"Delivery failed", "The certificate delivery failed.", nextDelivery},

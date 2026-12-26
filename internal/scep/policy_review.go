@@ -66,6 +66,9 @@ func (p Settings) asks() ([]issuingca.Ask, error) {
 	for _, value := range p.Names.CommonNames {
 		add(value, identity{Subject: []attribute{{"CN", value}}})
 	}
+	if p.manages(managedCommonName) {
+		add("Common names from Intune", identity{Subject: []attribute{{"CN", "device"}}})
+	}
 	return out, failed
 }
 

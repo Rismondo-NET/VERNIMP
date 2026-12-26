@@ -325,7 +325,7 @@ func (s *Server) estRefuse(w http.ResponseWriter, no *refusal) {
 		askSecret(w)
 	case causeAlgorithm, causeSignature, causeCSR, causeKeyType, causeCA, causeSubject, causeSubjectField, causeSAN, causeNoName, causeBinding, causeRenewalName, causeOpenName, causeAccount, causeContent, causeKeyLeaked, OrderRepeated:
 		fail(w, http.StatusBadRequest, causeText(no.cause))
-	case causeOrder, OrderDenied, OrderUnusable, OrderFailed, OrderClosed, OrderNotSent:
+	case causeOrder, OrderDenied, OrderUnusable, OrderProfileChanged, OrderFailed, OrderClosed, OrderNotSent:
 		if no.wait > 0 {
 			w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(no.wait.Seconds()))))
 		}

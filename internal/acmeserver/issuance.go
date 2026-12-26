@@ -32,6 +32,8 @@ type InventorySource struct {
 	ACMEProfileID string `json:"acmeProfileId,omitempty"`
 	ACMEAccountID string `json:"acmeAccountId,omitempty"`
 	SCEPProfileID string `json:"scepProfileId,omitempty"`
+	// ConfirmedByIntune says that Intune confirmed the names in the newest version.
+	ConfirmedByIntune bool `json:"namesConfirmedByIntune,omitempty"`
 }
 
 // CertificateSource names the enrollment a client holds the key of.
@@ -43,8 +45,13 @@ func CertificateSource(ctx context.Context, q store.Querier, id string) (Invento
 // CertificateSources reads several certificates at once. One whose key VERNIMP
 // holds has no entry.
 func CertificateSources(ctx context.Context, q store.Querier, ids []string) (map[string]InventorySource, error) {
-	rows, err := q.QueryContext(ctx, `SELECT certificate_id,source,COALESCE(profile_id,''),COALESCE(account_id,''),'' FROM csr_enrollments WHERE certificate_id IN (SELECT value FROM json_each(?1))
-		UNION ALL SELECT q.certificate_id,COALESCE(json_extract(p.policy,'$.protocol'),'scep'),'','',p.id FROM scep_requests q JOIN scep_profiles p ON p.id=q.profile_id
+	rows, err := q.QueryContext(ctx, `SELECT certificate_id,source,COALESCE(profile_id,''),COALESCE(account_id,''),'',0 FROM csr_enrollments WHERE certificate_id IN (SELECT value FROM json_each(?1))
+		UNION ALL SELECT q.certificate_id,COALESCE(json_extract(p.policy,'$.protocol'),'scep'),'','',p.id,
+			CASE WHEN json_extract(p.policy,'$.authorization')='intune' AND COALESCE(json_extract(p.policy,'$.protocol'),'scep')<>'est'
+				AND json_type(p.policy,'$.names.intune')='array' AND json_array_length(p.policy,'$.names.intune')>0
+			THEN COALESCE((SELECT n.challenge_hash<>'' FROM scep_requests n
+				WHERE n.certificate_id=q.certificate_id AND n.state='issued' ORDER BY n.created_ms DESC,n.rowid DESC LIMIT 1),0) ELSE 0 END
+			FROM scep_requests q JOIN scep_profiles p ON p.id=q.profile_id
 			WHERE q.certificate_id IN (SELECT value FROM json_each(?1))`, store.JSONString(ids))
 	if err != nil {
 		return nil, err
@@ -54,7 +61,7 @@ func CertificateSources(ctx context.Context, q store.Querier, ids []string) (map
 	for rows.Next() {
 		var id string
 		var src InventorySource
-		if err := rows.Scan(&id, &src.Source, &src.ACMEProfileID, &src.ACMEAccountID, &src.SCEPProfileID); err != nil {
+		if err := rows.Scan(&id, &src.Source, &src.ACMEProfileID, &src.ACMEAccountID, &src.SCEPProfileID, &src.ConfirmedByIntune); err != nil {
 			return nil, err
 		}
 		if _, first := out[id]; !first {

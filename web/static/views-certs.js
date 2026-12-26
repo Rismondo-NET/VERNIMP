@@ -477,6 +477,7 @@
     adcs_submit_reply_missing: 'The Windows agent could not confirm the reply from the CA.',
     adcs_receipt_unavailable: 'The Windows agent could not identify the original request from its receipt.',
     adcs_invalid_certificate: 'The issued certificate failed verification.',
+    adcs_profile_changed: 'The enrollment profile changed while the CA worked on this request. Revoke this certificate at the CA.',
     adcs_candidate_denied: 'The CA denied the entered request ID. Check CA history for the original request.',
     adcs_pair_not_allowed: 'The Windows agent refused the CA and template pair.',
     adcs_agent_name_policy: 'The Windows agent refused a name or usage in the request.',
@@ -1415,7 +1416,7 @@
           <div><dt>CA profile</dt><dd>${c.issuingCa ? html`<a href="${V.issuingCA.href(c.issuingCa.id)}">${c.caProfile}</a>` : c.caProfile}</dd></div>
           ${V.templates.certificateTemplateDetail(c)}
           ${c.source === 'acme_server' && html`<div><dt>Source</dt><dd><a href="#settings/acme/${c.acmeProfileId}">ACME server</a><small>Account ${c.acmeAccountId}</small></dd></div>`}
-          ${enrolled(c) && html`<div><dt>Source</dt><dd><a href="#settings/scep/${c.scepProfileId}">${c.source.toUpperCase()} profile</a></dd></div>`}
+          ${enrolled(c) && html`<div><dt>Source</dt><dd><a href="#settings/scep/${c.scepProfileId}">${c.source.toUpperCase()} profile</a>${c.namesConfirmedByIntune && html`<small>Name confirmed by Intune</small>`}</dd></div>`}
           ${c.source === 'csr' && html`<div><dt>Source</dt><dd><a href="#certificates/sign-csr/${c.id}">CSR request and downloads</a></dd></div>`}
           ${!c.issuingCa && !manual && !c.adcsProfile && !c.acmePreauthorizedOnly && html`<div><dt>DNS providers</dt><dd><ul class="plain">${c.dnsProfiles.map((p) => html`<li>${p.name}</li>`)}</ul></dd></div>`}
           <div><dt>Key</dt><dd>${V.ui.keyName(c.keyPolicy)}</dd></div>

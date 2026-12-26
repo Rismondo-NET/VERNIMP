@@ -7,10 +7,13 @@ import (
 	"crypto"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/asn1"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -58,7 +61,7 @@ type Double struct {
 
 	mu         sync.Mutex
 	registered []*x509.Certificate
-	challenges map[string]string // challenge to common name
+	challenges map[string]expected
 	answers    map[string]string // forced code by operation
 	status     map[string]int    // forced HTTP status by operation
 	calls      map[string]int
@@ -72,7 +75,7 @@ type Double struct {
 // test.
 func Start(t testing.TB, clk clock.Clock) *Double {
 	t.Helper()
-	d := &Double{t: t, clk: clk, Address: "https://fef.unit01.manage.microsoft.com" + base, challenges: map[string]string{},
+	d := &Double{t: t, clk: clk, Address: "https://fef.unit01.manage.microsoft.com" + base, challenges: map[string]expected{},
 		answers: map[string]string{}, status: map[string]int{}, calls: map[string]int{}}
 	d.server = httptest.NewTLSServer(http.HandlerFunc(d.serve))
 	t.Cleanup(func() {
@@ -108,11 +111,36 @@ func (d *Double) Register(certificates ...string) {
 	}
 }
 
-// Issue makes a challenge for a device with this common name.
+// Names are what the SCEP profile of Intune resolves to for one device.
+type Names struct {
+	// Subject holds the fields in their order, such as CN=device or OU=Sales.
+	Subject []string
+	// SANs hold DNS:, EMAIL:, UPN: or URI: and the value, in any order.
+	SANs []string
+}
+
+type expected struct {
+	Names
+	commonNameOnly bool
+}
+
+// Issue makes a challenge for a device with this common name. It is for tests
+// that are not about names: nothing else in the request is compared.
 func (d *Double) Issue(challenge, commonName string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.challenges[challenge] = commonName
+	d.challenges[challenge] = expected{Names{Subject: []string{"CN=" + commonName}}, true}
+}
+
+// Expect makes a challenge that holds all names of a device. The request must
+// have the same subject and the same alternative names. Microsoft documents that
+// both are compared, but not how it treats order, case and additional names, so
+// this double is strict there. It does not look at any other extension, because
+// the real service let an added account identifier (SID) pass.
+func (d *Double) Expect(challenge string, names Names) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.challenges[challenge] = expected{Names: names}
 }
 
 // Answer forces the result code of an operation: validateRequest,
@@ -315,12 +343,70 @@ func (d *Double) validate(request string) string {
 	if err != nil || challenge == "" {
 		return "ChallengePasswordMissing"
 	}
-	name, ok := d.challenges[challenge]
+	want, ok := d.challenges[challenge]
+	if !ok {
+		return "ChallengeDecryptionError"
+	}
+	if want.commonNameOnly {
+		if want.Subject[0] != "CN="+csr.Subject.CommonName {
+			return "SubjectNameMismatch"
+		}
+		return "Success"
+	}
+	got, ok := namesOf(csr)
+	slices.Sort(got.SANs)
 	switch {
 	case !ok:
-		return "ChallengeDecryptionError"
-	case name != csr.Subject.CommonName:
+		return "CertificateRequestDecodingFailed"
+	case len(got.Subject) == 0 && len(want.Subject) != 0:
+		return "SubjectNameMissing"
+	case !slices.Equal(got.Subject, want.Subject):
 		return "SubjectNameMismatch"
+	case len(got.SANs) == 0 && len(want.SANs) != 0:
+		return "SubjectAltNameMissing"
+	case !slices.Equal(got.SANs, slices.Sorted(slices.Values(want.SANs))):
+		return "SubjectAltNameMismatch"
 	}
 	return "Success"
+}
+
+// namesOf reads a request on its own, not with the parser under test.
+func namesOf(csr *x509.CertificateRequest) (out Names, ok bool) {
+	fields := map[string]string{"2.5.4.3": "CN", "2.5.4.10": "O", "2.5.4.11": "OU", "2.5.4.6": "C", "2.5.4.8": "ST", "2.5.4.7": "L",
+		"2.5.4.5": "SERIALNUMBER", "1.2.840.113549.1.9.1": "E", "0.9.2342.19200300.100.1.25": "DC"}
+	for _, n := range csr.Subject.Names {
+		field := fields[n.Type.String()]
+		if field == "" {
+			field = n.Type.String()
+		}
+		out.Subject = append(out.Subject, fmt.Sprintf("%s=%v", field, n.Value))
+	}
+	for _, e := range csr.Extensions {
+		if !e.Id.Equal(asn1.ObjectIdentifier{2, 5, 29, 17}) {
+			continue
+		}
+		var names []asn1.RawValue
+		if rest, err := asn1.Unmarshal(e.Value, &names); err != nil || len(rest) != 0 {
+			return out, false
+		}
+		for _, n := range names {
+			kind := map[int]string{1: "EMAIL:", 2: "DNS:", 6: "URI:"}[n.Tag]
+			value := string(n.Bytes)
+			if n.Tag == 0 {
+				var user struct {
+					Type  asn1.ObjectIdentifier
+					Value string `asn1:"explicit,tag:0,utf8"`
+				}
+				if _, err := asn1.UnmarshalWithParams(n.FullBytes, &user, "tag:0"); err != nil {
+					return out, false
+				}
+				kind, value = "UPN:", user.Value
+			}
+			if kind == "" {
+				kind = fmt.Sprintf("%d:", n.Tag)
+			}
+			out.SANs = append(out.SANs, kind+value)
+		}
+	}
+	return out, true
 }

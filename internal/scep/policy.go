@@ -94,7 +94,8 @@ type Settings struct {
 // Names lists what a request may ask for. A kind with an empty list is refused.
 type Names struct {
 	// CommonNames apply to a common name that is not also a requested
-	// alternative name. An asterisk stands for any text.
+	// alternative name, and to every one if Intune manages the common names. An
+	// asterisk stands for any text.
 	CommonNames []string `json:"commonNames"`
 	// DNS holds exact names, or *.example.test for every name one level below.
 	DNS []string `json:"dns"`
@@ -108,6 +109,9 @@ type Names struct {
 	URIPrefixes []string `json:"uriPrefixes"`
 	// Subject lists the values allowed for further subject fields.
 	Subject map[string][]string `json:"subject"`
+	// Intune holds the kinds of names that Intune manages, see managedKinds. It is
+	// left out when empty, so that a review of settings from before stays valid.
+	Intune []string `json:"intune,omitempty"`
 }
 
 // Intune identifies the app registration that validates challenges. A profile
@@ -185,6 +189,12 @@ func (s *Settings) normalize() {
 		}
 	}
 	n.Subject = subject
+	// In one order, so that the same choice is always the same setting.
+	kinds := trim(n.Intune, true)
+	slices.SortFunc(kinds, func(a, b string) int { return slices.Index(managedKinds, a) - slices.Index(managedKinds, b) })
+	if n.Intune = nil; len(kinds) != 0 {
+		n.Intune = kinds
+	}
 	if s.Intune != nil {
 		s.Intune.normalize()
 	}
@@ -225,6 +235,8 @@ func (s *Settings) restrictToPublic(internalNames bool, zones []string) error {
 	switch {
 	case s.Authorization == AuthStatic:
 		return errors.New("a device sends its challenge inside the certificate request, which goes to the public CA. Use one-time challenges, Intune or manual approval instead of a shared challenge")
+	case len(n.Intune) != 0:
+		return errors.New("a public CA checks every DNS name itself, so Intune cannot manage names here. Remove names.intune and list the DNS names, or choose a VERNIMP CA")
 	case len(n.CommonNames)+len(n.IPRanges)+len(n.EmailDomains)+len(n.UPNSuffixes)+len(n.URIPrefixes) != 0:
 		return errors.New("a public CA only issues DNS names here. Remove common names, IP addresses, email addresses, user names and URIs, or choose a VERNIMP CA")
 	case len(n.DNS) == 0:
@@ -292,12 +304,15 @@ func (s Settings) validate() error {
 	if s.MaxPerHour < 1 || s.MaxPerHour > 10000 {
 		return errors.New("maxPerHour must be between 1 and 10000")
 	}
+	if err := s.checkManaged(); err != nil {
+		return err
+	}
 	return s.Names.validate()
 }
 
 func (n Names) validate() error {
 	lists := [][]string{n.CommonNames, n.DNS, n.IPRanges, n.EmailDomains, n.UPNSuffixes, n.URIPrefixes}
-	any := false
+	any := slices.Contains(n.Intune, managedCommonName)
 	for _, l := range lists {
 		any = any || len(l) != 0
 		if len(l) > 200 || slices.ContainsFunc(l, func(v string) bool { return !cleanText(v, 512) }) {
@@ -428,20 +443,14 @@ func (n Names) allowsDNS(name string) bool {
 	return slices.ContainsFunc(n.DNS, func(p string) bool { return namepolicy.MatchesDNSPattern(name, p) })
 }
 
-// allow checks a request against the profile. A DNS common name without any
-// alternative name is added as one, because verifiers ignore the common name.
-func (s Settings) allow(r *request) error {
-	cn := r.identity.commonName()
-	if len(r.identity.SANs) == 0 && namepolicy.ValidDNSName(cn) && s.Names.allowsDNS(cn) {
-		r.identity.SANs = []pki.SAN{{Type: pki.SANDNS, Value: strings.ToLower(cn)}}
-	}
-	return s.allowAsSent(r)
-}
-
-// allowAsSent is allow for a request that goes to the CA unchanged.
-func (s Settings) allowAsSent(r *request) error {
-	if !slices.Contains(s.KeyTypes, r.keyType) {
+// allowAsSent checks a request against the profile. It does not say that Intune
+// has confirmed the names it manages, see checkConfirmed.
+func (p Profile) allowAsSent(r *request) error {
+	if !slices.Contains(p.KeyTypes, r.keyType) {
 		return refuse(wire.BadAlg, causeKeyType)
+	}
+	if err := p.checkMark(r.identity); err != nil {
+		return err
 	}
 	cn := r.identity.commonName()
 	covered := cn == ""
@@ -449,30 +458,38 @@ func (s Settings) allowAsSent(r *request) error {
 		ok := false
 		switch san.Type {
 		case pki.SANDNS:
-			ok = s.Names.allowsDNS(san.Value)
+			ok = p.Names.allowsDNS(san.Value)
 		case pki.SANIP:
-			ok = slices.ContainsFunc(s.Names.IPRanges, func(r string) bool { return inRange(r, san.Value) })
+			ok = slices.ContainsFunc(p.Names.IPRanges, func(r string) bool { return inRange(r, san.Value) })
 		case pki.SANEmail:
-			ok = atDomain(s.Names.EmailDomains, san.Value)
+			ok = atDomain(p.Names.EmailDomains, san.Value)
 		case pki.SANUPN:
-			ok = atDomain(s.Names.UPNSuffixes, san.Value)
+			ok = atDomain(p.Names.UPNSuffixes, san.Value)
 		case pki.SANURI:
-			ok = slices.ContainsFunc(s.Names.URIPrefixes, func(p string) bool { return uriWithin(p, san.Value) })
+			ok = slices.ContainsFunc(p.Names.URIPrefixes, func(prefix string) bool { return uriWithin(prefix, san.Value) })
 		}
 		if !ok {
 			return refuse(wire.BadRequest, causeName)
 		}
 		covered = covered || strings.EqualFold(san.Value, cn)
 	}
-	if !covered && !matches(s.Names.CommonNames, cn) {
+	switch listed := matches(p.Names.CommonNames, cn); {
+	case cn == "":
+	case !p.manages(managedCommonName) && !covered && !listed, p.manages(managedCommonName) && len(p.Names.CommonNames) != 0 && !listed:
 		return refuse(wire.BadRequest, causeName)
+	case p.manages(managedCommonName) && p.forServers() && !covered && !listed && !p.Names.allowsDNS(cn) && !uuid.MatchString(strings.ToLower(cn)):
+		// Old programs read the common name as the name of a server.
+		return refuse(wire.BadRequest, causeServerName)
 	}
 	for _, a := range r.identity.Subject {
-		if a.Type != "CN" && !matches(s.Names.Subject[a.Type], a.Value) {
+		if a.Type == "CN" || p.isMark(a) {
+			continue
+		}
+		if list := p.Names.Subject[a.Type]; !matches(list, a.Value) && (len(list) != 0 || !p.manages(managedSubject)) {
 			return refuse(wire.BadRequest, causeSubject+":"+a.Type)
 		}
 	}
-	return nil
+	return p.checkShape(r)
 }
 
 func (s Settings) usage() templates.Policy {

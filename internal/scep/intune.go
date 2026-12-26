@@ -248,7 +248,7 @@ func (s *Server) askIntune(ctx context.Context, p Profile, ask func(context.Cont
 
 // reportable are refusals of a request that Intune would have accepted. An
 // administrator who looks in Intune has to find them there too.
-var reportable = []string{causeKeyType, causeName, causeSubject, causeLimit, causeGrant, causeIssuer}
+var reportable = []string{causeKeyType, causeName, causeSubject, causeForm, causeMark, causeLimit, causeGrant, causeIssuer}
 
 // withIntune finishes what enroll started. Intune is asked between two
 // transactions, never inside one: the first decides that everything else is in

@@ -161,6 +161,8 @@ func adcsRefusal(ctx context.Context, tx *sql.Tx, job engine.Job) (string, bool,
 		return scep.OrderDenied, false, nil
 	case disposition == causes.ADCSCAError, disposition == causes.ADCSRevoked:
 		return scep.OrderFailed, false, nil
+	case disposition == causes.ADCSProfileChanged:
+		return scep.OrderProfileChanged, false, nil
 	}
 	return scep.OrderUnusable, false, nil
 }

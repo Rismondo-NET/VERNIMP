@@ -21,6 +21,8 @@ const (
 	causeSAN             = "alternative_names"
 	causeNoName          = "no_name"
 	causeName            = "name"
+	causeServerName      = causeName + ":server"
+	causeForm            = "form"
 	causeChallenge       = "challenge"
 	causeChallengeUsed   = "challenge_used"
 	causeChallengeName   = "challenge_name"
@@ -49,6 +51,8 @@ const (
 	causeIntuneSetup     = "intune_setup"
 	causeIntuneConnect   = "intune_connect"
 	causeIntuneReport    = "intune_report"
+	causeUnconfirmed     = "intune_unconfirmed"
+	causeMark            = "profile_mark"
 	causeOrder           = "acme_order"
 	causeAccount         = "account_identifier"
 	causeContent         = "request_content" // or request_content:OID for a part that AD CS would act on
@@ -110,6 +114,14 @@ func causeText(cause string) string {
 		return "The request contains no name."
 	case causeName:
 		return "A requested name is not allowed by this profile."
+	case causeServerName:
+		return "This profile also issues for server authentication. A common name that Intune manages must then be the ID of a device or be on a list of this profile, so that no device gets the name of a server. Add the name to a list, or turn off server authentication."
+	case causeForm:
+		return "The names in the request are written in a way that programs can read differently: a field given twice, an unusual text encoding, an asterisk or an email address without a domain. This profile leaves names to Intune, so VERNIMP refuses that."
+	case causeMark:
+		return "The subject has to contain the ID of this profile exactly once, as the field OU. This one does not, so Intune may have made the request for another profile. Set the subject name format in Intune as the profile page shows it, and synchronize the device."
+	case causeUnconfirmed:
+		return "Intune has not confirmed the names of this request, and this profile leaves names to Intune. Synchronize the device with Intune, so that it creates a new request."
 	case causeChallenge:
 		return "The challenge or enrollment secret is missing or wrong."
 	case causeChallengeUsed:
@@ -169,11 +181,13 @@ func causeText(cause string) string {
 	case causeAccount:
 		return "The request names a Windows account by its identifier (SID). VERNIMP does not pass that on, because the certificate could then sign in as that account. Remove the identifier from the request."
 	case causeContent:
-		return "The request asks the CA for a usage or setting that this profile does not allow. It would go to the CA unchanged, so VERNIMP does not send it. Version 0.1.47 and older also gave this cause for parts that they did not know."
+		return "The request asks the CA for a usage or setting that this profile does not allow. Compare the key usage and the extended key usage on the device with this profile. Version 0.1.47 and older also gave this cause for parts that they did not know."
 	case OrderDenied:
 		return "The AD CS CA denied the request. The device has to create a new request."
 	case OrderUnusable:
 		return "AD CS issued a certificate that this profile does not allow, so the device did not receive it. Revoke it at the CA and correct the template or the profile. The device then has to create a new request."
+	case OrderProfileChanged:
+		return "The profile was changed while the CA worked on this request. Revoke the certificate at the CA. The device can ask again."
 	case OrderFailed:
 		return "AD CS reported an error or a revoked request. Check the request in the history of the CA. The device has to create a new request."
 	case OrderClosed:

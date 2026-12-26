@@ -34,7 +34,9 @@ type Devices interface {
 	// not allow the order any more.
 	DeviceOrder(ctx context.Context, q store.Querier, job engine.Job) (approval.DeviceOrder, error)
 	// CheckDeviceCertificate says why the device must not get the certificate.
-	CheckDeviceCertificate(ctx context.Context, q store.Querier, job engine.Job, leaf *x509.Certificate) (string, error)
+	// profileChanged is true only when the certificate matches the request and
+	// usages, and the stored request itself no longer fits the profile.
+	CheckDeviceCertificate(ctx context.Context, q store.Querier, job engine.Job, leaf *x509.Certificate) (why string, profileChanged bool, err error)
 }
 
 // checkDevice ends an order that the profile does not allow any more. A missing
@@ -114,21 +116,36 @@ func (s *Issuer) verifyDevice(ctx context.Context, job engine.Job, sub subject, 
 	if err != nil {
 		return nil, nil, err
 	}
-	why, err := devices.CheckDeviceCertificate(ctx, s.DB.SQL(), job, leaf)
+	why, profileChanged, err := devices.CheckDeviceCertificate(ctx, s.DB.SQL(), job, leaf)
 	if err != nil {
 		return nil, nil, err
 	}
 	var chain []*x509.Certificate
-	if why == "" { // the usages were checked above
-		chain, why = s.chain(sub, leaf, result, x509.ExtKeyUsageAny)
+	if why == "" || profileChanged { // the usages were checked above; an untrusted chain always stops the profile
+		var chainWhy string
+		chain, chainWhy = s.chain(sub, leaf, result, x509.ExtKeyUsageAny)
+		if chainWhy != "" {
+			why, profileChanged = chainWhy, false
+		}
 	}
 	if why != "" {
+		if profileChanged {
+			return nil, nil, &engine.Parked{Code: cause.ADCSProfileChanged, Reason: why, Evidence: requestEvidence(r.id)}
+		}
 		return nil, nil, unusable(why, r)
 	}
 	return leaf, chain, nil
 }
 
 func deviceFailure(code, reason string, id int32) error {
+	if code == cause.ADCSProfileChanged {
+		if id != 0 {
+			reason = fmt.Sprintf("The profile was changed while the CA worked on this request. Revoke the certificate at the CA (request %d). The device can ask again.", id)
+		} else {
+			reason = "The profile was changed while the CA worked on this request. Revoke the certificate at the CA. The device can ask again."
+		}
+		return cause.With(remote.Errorf(remote.Terminal, "%s", reason), code, requestEvidence(id))
+	}
 	if reason == "" {
 		reason = cause.Sentence(cause.Cause{Code: code}, false)
 	}

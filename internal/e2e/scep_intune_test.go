@@ -111,3 +111,37 @@ func exerciseSCEPIntune(t *testing.T) *world {
 	}
 	return w
 }
+
+// What nobody can change about a profile with names managed by Intune does not
+// keep it on when its CA becomes stricter.
+func TestSCEPManagedNamesProfileIsTurnedOffUnderAStricterCA(t *testing.T) {
+	w := newWorld(t)
+	w.clk.StepBack(time.Hour) // the CMS library signs with the wall clock
+	enableSCEP(w)
+	admin := w.admin()
+	ca := id(w, admin.must(201, "POST", issuingCAsPath, map[string]any{"name": "SCEP Lab CA", "environment": "lab",
+		"issuerUrl": "http://pki.example.test/scep.crt", "crlUrl": "http://pki.example.test/scep.crl"}))
+	body := scepBody(ca, "Managed laptops", "intune")
+	body["names"] = map[string]any{"dns": []string{"*.lab.example.test"}, "intune": []string{"common_name"}}
+	body["intune"] = map[string]any{"tenantId": intunedouble.Tenant, "clientId": intunedouble.Client}
+	created := admin.must(201, "POST", scepProfiles, body)
+	path := scepProfiles + "/" + created["id"].(string)
+	w.changePolicy(admin, ca, map[string]any{"allowedNamePatterns": []string{"*.lab.example.test"}})
+	settings := map[string]any{"enabled": false}
+	for _, key := range []string{"name", "protocol", "caId", "authorization", "names", "keyTypes", "keyUsages", "extendedKeyUsages", "validityDays", "allowRenewal", "renewalDays", "maxPerHour", "allowHttp", "intune"} {
+		settings[key] = created[key]
+	}
+	if off := admin.must(200, "PUT", path, settings); off["enabled"] != false {
+		t.Fatalf("profile = %v", off)
+	}
+	resp, err := w.srv.Client().Get(created["url"].(string) + "?operation=GetCACert")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Fatalf("a profile that is turned off answers %d", resp.StatusCode)
+	}
+	settings["enabled"] = true
+	admin.must(400, "PUT", path, settings)
+}

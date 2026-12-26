@@ -646,7 +646,7 @@
         <div><dt>Environment</dt><dd>${V.ui.ENVIRONMENTS[c.environment] || c.environment}${c.environment === 'production' && html`<small>Each order or delivery needs an approval.</small>`}</dd></div>
         ${V.templates.certificateTemplateDetail(c)}
         ${c.source === 'acme_server' && html`<div><dt>Source</dt><dd>${leads(`#settings/acme/${c.acmeProfileId}`, 'ACME server')}<small>Account ${c.acmeAccountId}</small></dd></div>`}
-        ${['scep', 'est'].includes(c.source) && html`<div><dt>Source</dt><dd>${leads(`#settings/scep/${c.scepProfileId}`, `${c.source.toUpperCase()} profile`)}</dd></div>`}
+        ${['scep', 'est'].includes(c.source) && html`<div><dt>Source</dt><dd>${leads(`#settings/scep/${c.scepProfileId}`, `${c.source.toUpperCase()} profile`)}${c.namesConfirmedByIntune && html`<small>Name confirmed by Intune</small>`}</dd></div>`}
         ${c.source === 'csr' && html`<div><dt>Source</dt><dd>${leads(`#certificates/sign-csr/${c.id}`, 'CSR request and downloads')}</dd></div>`}
         ${dns && !c.acmePreauthorizedOnly && c.dnsProfiles?.length > 0 && html`<div><dt>DNS providers</dt><dd><ul class="plain">${c.dnsProfiles.map((p) => html`<li>${p.name}</li>`)}</ul></dd></div>`}
         ${enrolls(c) && html`<div><dt>Enrollment</dt><dd><ul class="plain">${profilesOf(c).map((line) => html`<li>${line}</li>`)}</ul></dd></div>`}

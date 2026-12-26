@@ -16610,9 +16610,9 @@ components:
         spec: {type: object, additionalProperties: true}
     SCEPNames:
       type: object
-      description: What a request may ask for. A kind with an empty list is refused.
+      description: What a request may ask for. A kind with an empty list is refused, unless intune contains it.
       properties:
-        commonNames: {type: array, items: {type: string}, description: Common names that are not also an alternative name. An asterisk stands for any text.}
+        commonNames: {type: array, items: {type: string}, description: 'Common names that are not also an alternative name. If intune contains common_name, the entries apply to every common name. An asterisk stands for any text.'}
         dns: {type: array, items: {type: string}, description: 'Exact names, or *.example.test for every name one level below.'}
         ipRanges: {type: array, items: {type: string}}
         emailDomains: {type: array, items: {type: string}}
@@ -16622,6 +16622,24 @@ components:
           type: object
           description: Allowed values of O, OU, C, ST, L, SERIALNUMBER, EMAILADDRESS, UID, DC, UNSTRUCTUREDNAME and UNSTRUCTUREDADDRESS. An asterisk stands for any text. A VERNIMP CA puts the fields into the certificate as the device sent them.
           additionalProperties: {type: array, items: {type: string}}
+        intune:
+          type: array
+          description: >-
+            The kinds of names that Intune manages. Only with authorization intune and a VERNIMP or AD CS CA. Any other
+            profile that contains it is refused. A kind in this list needs no entries in its own list. With entries, a name
+            has to match them and Intune. Alternative names always need their lists. Nothing is issued unless Intune
+            confirms this very request, also for a renewal. The subject of each request, and of the certificate that AD CS
+            returns, has to contain the ID of this profile exactly once as the field OU, for example
+            CN={{AAD_Device_ID}},OU=scp_0123456789abcdef01234567. That field needs no entry in subject. Such a profile also
+            refuses requests that programs can read differently, such as two common names, a field other than OU and DC
+            given twice, unusual string types or an asterisk. Unknown extensions and attributes are accepted, and known ones
+            that ask for something else than names are refused. If extendedKeyUsages contains server_auth, a common name has
+            to be the ID of a device or be on a list. This list is chosen when the profile is created and cannot be changed
+            on PUT; a profile with managed names also stays on authorization intune in the same Entra tenant. If the profile
+            changes while AD CS works on a request so that the stored request no longer fits, and the returned certificate
+            still matches the request and passes the profile's usage, mark and chain checks now, only that certificate is
+            withheld with cause adcs_profile_changed and the profile keeps running; otherwise the profile stops. Omitted when empty.
+          items: {type: string, enum: [common_name, subject]}
     SCEPSettings:
       type: object
       required: [authorization, names]
@@ -16643,7 +16661,7 @@ components:
         allow3des: {type: boolean, description: 'Also accept requests encrypted with 3DES, for old devices that have no AES. The certificate in the reply is always encrypted with AES, so the device must be able to read AES. Signatures always need SHA-256 or better. Refused for EST.'}
         intune:
           type: object
-          description: The Entra app registration that validates challenges. Without it, or with both IDs empty, an Intune profile has the status connect_needed and takes no enrollment. A connected profile cannot go back to that. After a profile has issued certificates, or while it has open requests, tenantId cannot change.
+          description: The Entra app registration that validates challenges. Without it, or with both IDs empty, an Intune profile has the status connect_needed and takes no enrollment. A connected profile cannot go back to that. After a profile has issued certificates, or while it has open requests, tenantId cannot change. A profile with managed names stays with its Entra tenant even before any request.
           required: [tenantId, clientId]
           properties:
             tenantId: {type: string, format: uuid}
@@ -16760,6 +16778,7 @@ components:
         adcsRequestId: {type: integer, description: The request ID at the AD CS CA.}
         caMessage: {type: string, description: The reason the AD CS CA gave for a denial.}
         decidedBy: {type: string}
+        namesConfirmedByIntune: {type: boolean, description: 'Intune confirmed the names of this accepted request under a profile with managed names. It does not say which variable of Intune a name comes from. Omitted otherwise.'}
         report: {type: string, enum: [pending, sent, failed], description: Whether the outcome was reported to Intune. The device receives the certificate only after the report unless the profile was switched away from Intune.}
         createdAt: {type: string, format: date-time}
         updatedAt: {type: string, format: date-time}
@@ -18732,6 +18751,7 @@ components:
         acmeProfileId: {type: string}
         acmeAccountId: {type: string}
         scepProfileId: {type: string}
+        namesConfirmedByIntune: {type: boolean, description: 'Intune confirmed the names of the newest version under a profile with managed names. It does not say which variable of Intune a name comes from. Omitted otherwise.'}
         id: {type: string}
         name: {type: string}
         names: {type: array, items: {type: string}}
@@ -23430,6 +23450,7 @@ components:
         acmeProfileId: {type: string}
         acmeAccountId: {type: string}
         scepProfileId: {type: string}
+        namesConfirmedByIntune: {type: boolean, description: 'Intune confirmed the names of the newest version under a profile with managed names. It does not say which variable of Intune a name comes from. Omitted otherwise.'}
         acmePreauthorizedOnly:
           type: boolean
           description: True when the certificate was created as ACME preauthorized-only. Omitted otherwise.
@@ -24005,6 +24026,7 @@ components:
         acmeProfileId: {type: string}
         acmeAccountId: {type: string}
         scepProfileId: {type: string}
+        namesConfirmedByIntune: {type: boolean, description: 'Intune confirmed the names of the newest version under a profile with managed names. It does not say which variable of Intune a name comes from. Omitted otherwise.'}
         id:
           type: string
         name:

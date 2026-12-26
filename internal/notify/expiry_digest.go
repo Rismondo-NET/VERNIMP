@@ -127,11 +127,11 @@ func (s *Service) expiryItems(ctx context.Context, q store.Querier, r Rule, w *E
 	w.RenewalAttention, err = load(`SELECT c.id,c.name,MIN(CASE WHEN a.condition='approval_due' THEN
 		COALESCE(unixepoch(json_extract(a.renewal_evidence,'$.neededBy'))*1000,a.opened_ms) ELSE a.opened_ms END) AS attention_ms
 		FROM scoped c JOIN alerts a ON a.object_id=c.id AND a.object_type='certificate'
-		WHERE a.state='open' AND a.condition IN ('issuance_failed','approval_missing','approval_due','clock_skew','renewal_too_soon','renewal_not_extended','name_validation_unreachable','expiring',?,?,?,?,?,?)
+		WHERE a.state='open' AND a.condition IN ('issuance_failed','approval_missing','approval_due','clock_skew','renewal_too_soon','renewal_not_extended','name_validation_unreachable','expiring',?,?,?,?,?,?,?)
 		AND (a.condition<>'approval_due' OR COALESCE(unixepoch(json_extract(a.renewal_evidence,'$.neededBy'))*1000,a.opened_ms)<=?)
 		GROUP BY c.id,c.name ORDER BY attention_ms,c.id`,
 		"Open renewal alert", cause.IssuingCARetired, cause.ManualCSRReady, cause.ADCSCAError,
-		cause.ADCSIssuedOutOfBand, cause.ADCSRevoked, cause.ADCSInvalidCertificate, store.Ms(w.Through))
+		cause.ADCSIssuedOutOfBand, cause.ADCSRevoked, cause.ADCSInvalidCertificate, cause.ADCSProfileChanged, store.Ms(w.Through))
 	if err != nil {
 		return err
 	}

@@ -60,9 +60,25 @@
     return bad < 0 ? '' : `Line ${bad + 1} needs one of ${SUBJECT.join(', ')}, an equals sign and a value.`;
   }
 
+  // The kinds of names a profile can leave to Intune, in the words of its own SCEP certificate profile.
+  const INTUNE_KINDS = [['common_name', 'Common names'], ['subject', 'Other subject fields']];
+  // The ID in the subject binds a request to its profile. The server refuses any other request.
+  const intuneMark = (p) => 'OU=' + (p ? p.id : '<ID of this profile>');
+  const intuneSubject = (p) => 'CN={{AAD_Device_ID}},' + intuneMark(p);
+  const managedKinds = (p) => (p.authorization === 'intune' && p.names?.intune) || [];
+  // The list that belongs to a kind, and what it does next to Intune.
+  const LIST_OF = {
+    commonNames: ['common_name', 'Intune manages these names. With entries here, every common name also has to match one of them, even if it repeats an alternative name. An asterisk stands for any text, for example Printer-*.'],
+    subject: ['subject', 'Intune manages these fields. With entries for a field, its values also have to match one of them. The OU with the profile ID needs no entry.'],
+  };
+  const lower = (label) => (/^[A-Z]{2,}/.test(label) ? label : label[0].toLowerCase() + label.slice(1));
+  const managedText = (p) => new Intl.ListFormat('en-GB').format(INTUNE_KINDS.filter(([kind]) => managedKinds(p).includes(kind)).map(([, label]) => lower(label)));
+  const filled = (lines) => (lines || []).some((line) => line.trim());
+
   const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+  const authOf = (p, v) => (p && managedKinds(p).length ? 'intune' : v.authorization ?? p?.authorization);
   // The script on the profile page can make the app registration, so its IDs are asked for only if there is one already.
-  const existingApp = (p, v) => v.authorization === 'intune' && (!!p?.intune || v.appRegistration === 'existing');
+  const existingApp = (p, v) => authOf(p, v) === 'intune' && (!!p?.intune || v.appRegistration === 'existing');
   const intuneField = (p, name, label, hint) => ({ name, label, hint, required: true, requiredText: `Enter the ${label}.`, mono: true, value: p?.intune?.[name], showWhen: (v) => existingApp(p, v),
     validate: (value) => UUID.test(value.trim()) ? '' : 'Enter the ID as shown in Entra ID, for example 00000000-0000-4000-8000-000000000001.' });
 
@@ -176,7 +192,7 @@
       help: !p && html`<p class="actions">${button('Add a registration certificate…', { data: { 'registration-add': '' } })}</p>` },
     { name: 'registrationDelivered', label: 'Its key may be on another system', type: 'display', flag: false, showWhen: (v) => options.some((c) => c.id === v.registrationCertificateId && c.delivered),
       value: 'Whoever has the key can read what devices send, including their challenges. A certificate of its own for this profile is safer.' },
-    { name: 'registrationWarning', label: 'Windows devices cannot enroll', type: 'display', flag: false, showWhen: (v) => v.authorization === 'intune' && !v.registrationCertificateId,
+    { name: 'registrationWarning', label: 'Windows devices cannot enroll', type: 'display', flag: false, showWhen: (v) => authOf(p, v) === 'intune' && !v.registrationCertificateId,
       value: 'Windows devices that Intune manages refuse the certificate of this profile without a registration certificate from the same CA.' }];
   }
 
@@ -187,6 +203,7 @@
   const accountNote = (p) => (
     { name: 'agentLimits', label: 'Accounts need a local permission', type: 'display', flag: false, advanced: true,
       showWhen: (v) => {
+        if (authOf(p, v) === 'intune' && (p ? managedKinds(p) : v.nameSource === 'intune' ? v.intuneKinds : [])?.includes('subject')) return true;
         const entries = (kind) => (v[kind] || p?.names[kind] || []).filter((entry) => entry.trim());
         if ((v.subject || subjectLines(p?.names.subject)).some((line) => /^\s*EMAILADDRESS\s*=/i.test(line))) return true;
         return entries('emailDomains').length > 0 || entries('upnSuffixes').length > 0 || entries('uriPrefixes').some((prefix) => ACCOUNT_URI.test(prefix.trim()));
@@ -197,12 +214,42 @@
       showWhen: (v) => (v.extendedKeyUsages || p?.extendedKeyUsages || []).includes('client_auth'),
       value: 'The device chooses the name in the request, and Windows may accept the certificate as the sign-in of the account with that name. Keep the allowed names narrow. VERNIMP refuses requests with the SID extension. To sign in to Active Directory, the account therefore needs a certificate mapping of its own (KB5014754).' });
 
+  /** What the form says when Intune manages names: who checks what, what to enter there, and the kinds one step further. */
+  const managedFields = (p, adcs) => {
+    const chosen = p && managedKinds(p).length ? managedKinds(p) : ['common_name'];
+    const byDevice = (v) => (v.intuneKinds || chosen).includes('common_name') && !filled(v.commonNames);
+    const where = p ? 'The script on the profile page enters it when it creates the Windows profile in Intune.' : 'After you create the profile, its page shows the exact text to copy.';
+    return [
+      { name: 'intuneChecks', label: 'What is checked', type: 'display', flag: false,
+        value: 'Intune confirms every request, renewals included: the names have to be the ones its profile gives this device. The subject also has to contain the ID of this profile. VERNIMP still checks the key, the certificate use and the limits of the CA, and refuses an added account identifier (SID).' },
+      { name: 'intuneSubject', label: 'Subject name format in Intune', type: 'display', mono: true, flag: false, value: intuneSubject(p), hint: `For device certificates. ${where}`, showWhen: byDevice },
+      { name: 'intuneMark', label: 'Required in the subject name format in Intune', type: 'display', mono: true, flag: false, value: intuneMark(p), showWhen: (v) => !byDevice(v),
+        hint: `Add it once to the subject name format that you use. VERNIMP refuses requests without it.${p ? '' : ' After you create the profile, its page shows the exact text to copy.'}` },
+      adcs && { name: 'intuneSignIn', label: 'Windows sign-in', type: 'display', flag: false,
+        value: 'Windows may accept such a certificate as the sign-in of the account with that name, and whoever holds a device can forge names like {{DeviceName}}.' },
+      !p && { name: 'intuneKinds', label: 'Names that Intune manages', type: 'choices', advanced: true, options: choices(INTUNE_KINDS), value: chosen,
+        required: true, requiredText: 'Select at least one, or choose “Only names on this list”.',
+        validate: (kinds, all) => kinds.includes('common_name') || NAMES.some(([key]) => all[key]?.length) ? '' : 'Select common names too, or enter allowed names below. Other subject fields alone are not a name.',
+        hint: 'Every other kind, such as DNS names and user principal names, needs entries below. Without them it is refused.' },
+    ];
+  };
+
   function profileFields(p, { caProfiles, dnsProfiles = [], estAvailable, serverAddressSet, registrations = {}, returned }, values = {}) {
     const ca = caProfiles.find((c) => c.id === (p ? p.caId : values.caId));
     const publicCA = isPublic(ca);
     const adcs = isADCS(ca);
     const est = isEST(p || values);
     const deviceKeys = est ? keyChoices : rsaChoices;
+    // Intune can only stand in for a list where it checks each request and the CA takes the answer.
+    const canManage = !est && !publicCA;
+    const fixedManaged = !!p && managedKinds(p).length > 0;
+    const nameSource = p ? (fixedManaged ? 'intune' : 'list') : (values.nameSource ?? 'intune');
+    const managed = canManage && authOf(p, values) === 'intune' && nameSource === 'intune';
+    const listed = (key) => (key === 'subject' ? values.subject ?? subjectLines(p?.names.subject) : values[key] ?? p?.names[key]);
+    // Next to the kinds that Intune manages, a list says that it is one, and what it does.
+    const intuneFields = managed ? managedFields(p, adcs).filter(Boolean) : [];
+    const kinds = p ? managedKinds(p) : (values.intuneKinds || intuneFields.find((f) => f.name === 'intuneKinds')?.value || []);
+    const beside = (key, label, hint) => (!managed ? { label, hint } : { label: `Allowed ${lower(label)}`, hint: kinds.includes(LIST_OF[key]?.[0]) ? LIST_OF[key][1] : hint });
     const number = (name, label, extra) => ({ name, label, type: 'number', min: 1, value: p?.[name], column: 'right', half: true, ...extra });
     const anyName = (_, all) => NAMES.some(([key]) => all[key]?.length) ? '' : 'Allow at least one kind of name.';
     return [
@@ -220,33 +267,48 @@
         value: 'User names, email addresses, IP addresses, internal names such as printer.local, and certificates only for client authentication. Choose a VERNIMP CA or Microsoft AD CS for these.' }] : []),
       est ? { name: 'authorizationInfo', label: 'Authorization of new devices', type: 'display', value: 'Enrollment secret', flag: false,
         hint: 'Create secrets on the profile page, for one device or for a limited number of devices. A device renews with its certificate.' }
+      : fixedManaged ? { name: 'authorizationInfo', label: 'Authorization of new devices', type: 'display', value: 'Microsoft Intune', flag: false,
+        hint: 'A profile with names managed by Intune stays with Microsoft Intune. Create a new profile to use another method.' }
       : { name: 'authorization', label: 'Authorization of new devices', type: 'radio', required: true, value: p?.authorization || 'one_time',
         ...(isOrdered(ca) && { hint: `A shared challenge is not offered. The device sends it inside the request, and the ${adcs ? 'AD CS' : 'public'} CA would receive it.` }),
         options: Object.entries(AUTHORIZATION).filter(([value]) => !isOrdered(ca) || value !== 'static').map(([value, [label, hint]]) => ({ value, label: html`${label}<small>${hint}</small>` })) },
-      p?.intune && { name: 'leavesIntune', label: 'Saving disconnects this profile from Intune', type: 'display', flag: false, showWhen: (v) => v.authorization !== 'intune',
+      p?.intune && !fixedManaged && { name: 'leavesIntune', label: 'Saving disconnects this profile from Intune', type: 'display', flag: false, showWhen: (v) => v.authorization !== 'intune',
         value: 'VERNIMP drops all reports that Intune has not received yet. Devices with an open request get their certificate without a report, even if you connect the profile again.' },
-      !est && !p?.intune && { name: 'appRegistration', label: 'App registration in Entra ID', type: 'radio', required: true, value: 'script', showWhen: (v) => v.authorization === 'intune',
+      !est && !p?.intune && { name: 'appRegistration', label: 'App registration in Entra ID', type: 'radio', required: true, value: 'script', showWhen: (v) => authOf(p, v) === 'intune',
         options: [{ value: 'script', label: html`Create with a script<small>${p ? 'The' : 'After you create the profile, its'} page gives you a script that connects it to Intune.</small>` },
           { value: 'existing', label: html`Use an existing one<small>You need its two IDs.</small>` }] },
-      !est && intuneField(p, 'tenantId', 'Directory (tenant) ID', p?.intune ? 'A profile that has issued certificates or has open requests stays with its tenant.' : 'Both IDs are on the Overview page of the app registration.'),
+      !est && (fixedManaged && p.intune
+        ? { name: 'tenantIdInfo', label: 'Directory (tenant) ID', type: 'display', mono: true, flag: false, value: p.intune.tenantId,
+          hint: 'A profile with names managed by Intune stays with its Entra tenant. Create a new profile for another tenant.' }
+        : intuneField(p, 'tenantId', 'Directory (tenant) ID', p?.intune ? 'A profile that has issued certificates or has open requests stays with its tenant.' : 'Both IDs are on the Overview page of the app registration.')),
       !est && intuneField(p, 'clientId', 'Application (client) ID', p?.intune ? 'After a change, run the script on the profile page. It sets up the app registration with this ID.' : undefined),
       ...(adcs && !est ? registrationFields(p, registrations[ca.id] || [], values.registrationCertificateId, returned && { note: returned.ca === ca.id && returned.note }) : []),
       ...(publicCA ? [{ name: 'dnsProfileIds', label: 'DNS providers', section: 'Allowed names', type: 'choices', required: true, requiredText: 'Choose at least one DNS provider.',
         options: dnsProfiles.map((d) => ({ value: d.id, label: d.name, hint: `${V.ui.ENVIRONMENTS[d.environment] || d.environment}; ${d.challenge ? d.challenge.toUpperCase() + ', names' : 'zones'}: ${d.zones.join(', ')}` })),
         value: p?.dnsProfileIds || (dnsProfiles.length === 1 ? [dnsProfiles[0].id] : []), hint: 'VERNIMP proves each name to the CA. Every allowed name must be in one of these zones, and a wildcard needs a provider that writes DNS records.' }] : []),
-      ...(publicCA ? NAMES.slice(0, 1) : NAMES).map(([key, label, hint], i) => ({ name: key, label, hint, type: 'list', rows: 2, value: p?.names[key] || [],
-        ...(i === 0 ? { ...(!publicCA && { section: 'Allowed names' }), validate: anyName, validateEmpty: true } : {}), ...(i > 1 && { advanced: true }) })),
+      canManage && authOf(p, values) === 'intune' && (p ? { name: 'nameSourceInfo', label: 'Who decides about names', section: 'Allowed names', type: 'display', flag: false,
+        value: fixedManaged ? `Names managed by Intune (${managedText(p)})` : 'Only names on this list',
+        hint: 'To change this, create a new profile here and in Intune.' }
+        : { name: 'nameSource', label: 'Who decides about names', section: 'Allowed names', type: 'radio', required: true, value: nameSource,
+          hint: 'You cannot change this after you create the profile.',
+          options: [{ value: 'intune', label: html`Names managed by Intune<small>Intune compares every request with the names in its own certificate profile.</small>` },
+            { value: 'list', label: html`Only names on this list<small>A name also has to match what you enter below.</small>` }] }),
+      ...intuneFields,
+      ...(publicCA ? NAMES.slice(0, 1) : NAMES).map(([key, label, hint], i) => ({ name: key, ...beside(key, label, hint), type: 'list', rows: 2, value: p?.names[key] || [],
+        ...(i === 0 ? { ...(!publicCA && authOf(p, values) !== 'intune' && { section: 'Allowed names' }), ...(!managed && { validate: anyName, validateEmpty: true }) } : {}),
+        // A list with entries still counts when Intune manages names, so it stays in sight.
+        ...((managed ? !filled(listed(key)) : i > 1) && { advanced: true }) })),
       adcs && accountNote(p),
-      { name: 'subject', label: 'Other subject fields', type: 'list', rows: 2, advanced: true, value: subjectLines(p?.names.subject), validate: subjectProblem,
-        hint: publicCA ? 'One allowed value per line, for example O=Example. For devices that always send such fields. A public CA usually leaves them out of the certificate.'
-          : `One allowed value per line, for example O=Example or DC=example. An asterisk stands for any text. Possible fields: ${SUBJECT.join(', ')}. ${adcs ? 'The template can leave them out of the certificate.' : 'The certificate contains them as the device sends them.'} A request with any other value is refused.` },
+      { name: 'subject', type: 'list', rows: 2, advanced: !managed || !filled(listed('subject')), value: subjectLines(p?.names.subject), validate: subjectProblem,
+        ...beside('subject', 'Other subject fields', publicCA ? 'One allowed value per line, for example O=Example. For devices that always send such fields. A public CA usually leaves them out of the certificate.'
+          : `One allowed value per line, for example O=Example or DC=example. An asterisk stands for any text. Possible fields: ${SUBJECT.join(', ')}. ${adcs ? 'The template can leave them out of the certificate.' : 'The certificate contains them as the device sends them.'} A request with any other value is refused.`) },
       ...(publicCA ? [] : [{ name: 'extendedKeyUsages', label: 'Certificate use', section: 'Certificate', type: 'choices', column: 'right', options: usageChoices, value: p?.extendedKeyUsages || [],
         hint: adcs ? 'Select all uses that the template gives. A certificate with any other use is not handed out.' : p ? undefined : 'Select nothing to use what the CA issues.', required: !!p || adcs },
       { name: 'keyUsage', label: 'Key usage', type: 'select', column: 'right', required: true, noPlaceholder: true,
         ...(adcs && { hint: 'The most that a request may ask for and the template may give.' }),
         options: choices(adcs ? [KEY_USAGES[1], KEY_USAGES[0]] : [...(p ? [] : [['ca', 'What the CA issues']]), ...KEY_USAGES]),
         value: p ? (p.keyUsages.includes('key_encipherment') ? 'digital_signature,key_encipherment' : 'digital_signature') : adcs ? 'digital_signature,key_encipherment' : 'ca' }]),
-      adcs && clientAuthNote(p),
+      adcs && !managed && clientAuthNote(p),
       { name: est ? 'estKeyTypes' : 'keyTypes', label: 'Device keys', ...(publicCA && { section: 'Certificate' }), type: 'choices', column: 'right', options: deviceKeys, value: p?.keyTypes || deviceKeys.map((k) => k.value), required: true,
         hint: est ? undefined : 'SCEP replies are encrypted to the device key, so only RSA keys work.' },
       !isOrdered(ca) && number('validityDays', 'Validity (days)', { max: 1825, required: !!p, hint: p ? undefined : 'Empty uses the validity of the CA.' }),
@@ -266,7 +328,8 @@
     const ca = caProfiles.find((c) => c.id === (p ? p.caId : v.caId));
     const publicCA = isPublic(ca);
     const est = isEST(p || v);
-    const authorization = est ? 'one_time' : v.authorization;
+    const fixedManaged = !!p && managedKinds(p).length > 0;
+    const authorization = est ? 'one_time' : fixedManaged ? 'intune' : v.authorization;
     const subject = {};
     for (const line of v.subject || []) {
       const [field, ...value] = line.split('=');
@@ -274,12 +337,14 @@
     }
     return {
       name: v.name, protocol: est ? 'est' : 'scep', caId: p ? p.caId : v.caId, authorization,
-      names: { ...Object.fromEntries(NAMES.map(([key]) => [key, !publicCA || key === 'dns' ? v[key] || [] : []])), subject },
+      names: { ...Object.fromEntries(NAMES.map(([key]) => [key, !publicCA || key === 'dns' ? v[key] || [] : []])), subject,
+        ...(fixedManaged ? { intune: managedKinds(p) }
+          : !p && authorization === 'intune' && !publicCA && v.nameSource === 'intune' && { intune: v.intuneKinds?.length ? v.intuneKinds : ['common_name'] }) },
       ...(publicCA ? { dnsProfileIds: v.dnsProfileIds, keyUsages: [], extendedKeyUsages: ['server_auth'], validityDays: 0 }
         : { keyUsages: v.keyUsage === 'ca' ? [] : v.keyUsage.split(','), extendedKeyUsages: v.extendedKeyUsages, validityDays: isADCS(ca) ? 0 : v.validityDays || 0 }),
       ...(isADCS(ca) && { template: v.template.template }),
       ...(isADCS(ca) && !est && { registrationCertificateId: v.registrationCertificateId || '' }),
-      ...(existingApp(p, { ...v, authorization }) && { intune: { tenantId: v.tenantId.trim(), clientId: v.clientId.trim() } }),
+      ...(existingApp(p, { ...v, authorization }) && { intune: { tenantId: (fixedManaged && p.intune ? p.intune.tenantId : v.tenantId).trim(), clientId: v.clientId.trim() } }),
       keyTypes: est ? v.estKeyTypes : v.keyTypes,
       allowRenewal: !!v.allowRenewal, renewalDays: v.renewalDays || (p ? p.renewalDays : 0), maxPerHour: v.maxPerHour || 0, allowHttp: !est && !!v.allowHttp, ...(!est && { allow3des: !!v.allow3des }),
     };
@@ -316,7 +381,7 @@
     bind(root, data, _route, { host, labelledBy, onSaved, onCancel }) {
       const form = V.forms.mount(host, {
         id: 'scep-profile', labelledBy, submit: 'Create profile', onCancel, columns: true,
-        fields: (values) => profileFields(null, data, values), redrawOn: ['caId', 'protocol'],
+        fields: (values) => profileFields(null, data, values), redrawOn: ['caId', 'protocol', 'authorization', 'nameSource', 'intuneKinds'],
         onSubmit: (v, { keyFor }) => { const body = profileBody(v, null, data); return api.call('createSCEPProfile', { body, idempotencyKey: keyFor(body) }); },
         async onSuccess(result) {
           const secret = take(result);
@@ -544,7 +609,7 @@
       <li><h3>Run the script</h3>
         <p>Paste it into PowerShell 7 and sign in as Global Administrator of the Entra tenant that manages the devices. The script shows the tenant and asks before it changes anything.</p>
         ${script.verify && html`<p>${script.verify}</p>`}
-        ${script.missing && html`<p><strong>The script creates no profiles in Intune.</strong> ${script.missing}</p>`}
+        ${script.missing && html`<p>The script sets up only the app registration. Create the certificate profiles by hand, as shown below.</p>`}
         ${profiles.length > 0 && !p.extendedKeyUsages.includes('client_auth') && html`<p class="notice" role="status">These certificates cannot sign a device in to Wi-Fi, VPN or a network, because this profile leaves out client authentication. If you need that, choose <strong>Edit…</strong> and select it under Certificate use before you run the script. The issuing CA has to allow it.</p>`}
         <div class="actions">${button('Copy script', { action: 'copy-scep-intune-script', tone: p.intune ? '' : 'primary' })} ${button('Download script', { action: 'download-scep-intune-script' })}</div>
         <details class="destination"><summary>What the script needs and changes</summary>
@@ -584,12 +649,14 @@
         <div><dt>Application (client) ID</dt><dd><code class="break">${p.intune.clientId}</code></dd></div>
         ${c && html`<div><dt>Certificate for the app</dt><dd>Expires ${dateTime(c.expiresAt)}<small class="break">SHA-256 ${c.sha256}</small></dd></div>`}
       </dl>`}
+      ${managedKinds(p).length > 0 && html`<p>Intune manages these names and confirms them for every request: ${managedText(p)}.</p>`}
       ${!connected && !admin && html`<p>Not connected.</p>`}
       ${connected && c?.replacing && html`<p class="notice" role="status">Run the script below again, or upload the new certificate to the app registration. VERNIMP uses the previous one until Entra ID accepts the new one.</p>`}
       ${connected && script && renewalStart(p, script)}
       ${connected && admin && html`<div class="actions">${c && button('Check connection', { action: 'check-scep-intune' })}
         ${p.status !== 'credential_needed' && button('Create new certificate…', { action: 'replace-scep-intune-certificate' })}</div>`}
       ${script && (connected ? html`<details class="destination"><summary>Set up again with a script</summary>${scriptSteps(p, script)}</details>` : html`${scriptSteps(p, script)}${renewalStart(p, script)}`)}
+      ${script?.missing && html`<h3>Certificate profiles in Intune</h3><p><strong>The script cannot create them for this profile.</strong> ${script.missing}</p>${intuneProfiles(p, ca)}`}
       ${admin && html`<details class="destination"><summary>Set up by hand</summary>
         <p>The script covers Windows only. Create the profiles for macOS, iOS and Android by hand.</p>
         <h3>App registration in Entra ID</h3>
@@ -600,8 +667,21 @@
           <li>Choose <strong>Grant admin consent</strong>.</li>
           <li>${!connected && html`Choose <strong>Edit…</strong> on this page, then <strong>Use an existing one</strong>, and enter the two IDs from the <strong>Overview</strong> page of the app registration. `}Choose <strong>Check connection</strong> here.</li>
         </ol>
-        <h3>Certificate profiles in Intune</h3>${intuneProfiles(p, ca)}</details>`}
+        ${!script?.missing && html`<h3>Certificate profiles in Intune</h3>${intuneProfiles(p, ca)}`}</details>`}
       ${!admin && connected && html`<details class="destination"><summary>Certificate profiles in Intune</summary>${intuneProfiles(p, ca)}</details>`}`);
+  }
+
+  // What to enter in Intune for a profile that leaves names to it.
+  function managedNames(p, adcs) {
+    const { commonNames } = p.names;
+    const alternative = allowedText({ ...p.names, commonNames: [], subject: {} }), mark = intuneMark(p), whole = intuneSubject(p);
+    const byDevice = managedKinds(p).includes('common_name') && !commonNames?.length;
+    return html`<li>${byDevice ? html`For devices, set <strong>Subject name format</strong> to <code class="break">${whole}</code> ${copyButton('subject name format', whole)}`
+        : html`Under <strong>Subject name format</strong>, use a common name that this profile allows${commonNames?.length > 0 && html`: <span class="break">${allowedText({ commonNames })}</span>`}. Add <code class="break">${mark}</code> to it once ${copyButton('profile ID for the subject', mark)}`}
+        <div><small>The OU is the ID of this profile. VERNIMP refuses requests without it.</small></div></li>
+      <li>${alternative ? html`Under <strong>Subject alternative name</strong>, add only names that match: <span class="break">${alternative}</span>.` : html`Leave <strong>Subject alternative name</strong> empty.`}</li>
+      ${adcs && html`<li>If the computer of a Windows agent has <code>adcs-operations.json</code>, add <code class="break">${mark}</code> under <code>subject</code> in its limits for devices.</li>
+      <li>Windows may accept such a certificate as the sign-in of the account with that name, and whoever holds a device can forge names like <code>{{DeviceName}}</code>.</li>`}`;
   }
 
   // Intune renews when this percentage of the lifetime is left. It must lie inside the renewal window.
@@ -610,7 +690,7 @@
     return html`<ol>
         <li>In the <strong>Microsoft Intune admin center</strong>, create a <strong>Trusted certificate</strong> profile for each platform with the root certificate of <a href="${caHref(ca, p.caId)}">${ca?.name || 'the issuing CA'}</a>. Add another one for each CA between the root and the device certificate.</li>
         <li>Create a <strong>SCEP certificate</strong> profile for each platform and assign it to the same groups as the trusted certificate profiles.</li>
-        <li>Choose a subject and alternative names that this profile allows: ${allowedText(p.names)}.</li>
+        ${managedKinds(p).length ? managedNames(p, isADCS(ca)) : html`<li>Choose a subject and alternative names that this profile allows: ${allowedText(p.names)}.</li>`}
         <li>Set <strong>Key usage</strong> to ${p.keyUsages.includes('key_encipherment') ? 'Digital signature and Key encipherment' : 'Digital signature'}, <strong>Key size</strong> to ${p.keyTypes.map((k) => k.slice(4)).filter((size) => size !== '3072').join(' or ') || '2048 or 4096, after you allow one of them in this profile'} and <strong>Extended key usage</strong> to ${labels(usageChoices, p.extendedKeyUsages)}. Use SHA-2.</li>
         <li>Under <strong>Root certificate</strong>, choose the trusted certificate profile with the root certificate.</li>
         ${p.allowRenewal && !isOrdered(ca) && renewalShare(p) > 0 && html`<li>Set <strong>Renewal threshold</strong> to at most ${renewalShare(p)} %. This profile renews from ${plural(p.renewalDays, 'day')} before expiry.</li>`}
@@ -633,6 +713,7 @@
         ${p.registrationCertificate.problem ? html`<small>Cannot be used</small>` : html`<small>Valid until ${date(p.registrationCertificate.expiresAt)}</small>`}` : html`Made by VERNIMP<small>Windows devices cannot use this profile</small>`}</dd></div>`}
       ${isADCS(ca) && ca.adcs?.agents?.length > 0 && html`<div><dt>Windows agents</dt><dd>${ca.adcs.agents.map((a) => a.name).join(', ')}</dd></div>`}
       ${publicCA && html`<div><dt>DNS providers</dt><dd>${p.dnsProfileIds.map((id) => dnsProfiles.find((d) => d.id === id)?.name || id).join(', ')}</dd></div>`}
+      ${managedKinds(p).length > 0 && html`<div><dt>Managed by Intune</dt><dd>${managedText(p).replace(/^./, (c) => c.toUpperCase())}<small>Intune confirms them for every request.</small></dd></div>`}
       ${allowedList(p.names).map(([label, values]) => html`<div><dt>${label}</dt><dd class="break">${values.join(', ')}</dd></div>`)}
       <div><dt>Certificate use</dt><dd>${labels(usageChoices, p.extendedKeyUsages)}${p.keyUsages.includes('key_encipherment') && html`<small>With key encipherment</small>`}</dd></div>
       <div><dt>Device keys</dt><dd>${labels(keyChoices, p.keyTypes)}</dd></div>
@@ -666,9 +747,9 @@
   function history(p, ca, requests, admin) {
     return panel('Enrollments', requests.length ? table(['Requested names', fit('Outcome'), 'Cause', fit('Received'), ''], requests.map((r) => [
       html`<strong class="break">${r.certificateId ? html`<a href="#certificates/${r.certificateId}">${requested(r)}</a>` : requested(r)}</strong>
-        <small>${r.renewal ? 'Renewal' : 'New enrollment'}${r.keyType && ' · ' + labels(keyChoices, [r.keyType])}</small>`,
+        <small>${r.renewal ? 'Renewal' : 'New enrollment'}${r.keyType && ' · ' + labels(keyChoices, [r.keyType])}</small>${r.namesConfirmedByIntune && html`<small>Name confirmed by Intune</small>`}`,
       html`${requestStatus(r, ca)}${r.state === 'issued' && r.notAfter && html`<small>Expires ${dateTime(r.notAfter)}</small>`}`,
-      html`${r.message || (r.renewsRevoked && !r.revoked && 'A certificate that this one was renewed from is revoked. VERNIMP does not hand out this one any more. Revoke it too.') || (r.state !== 'issuing' ? '–' : r.adcsRequestId ? 'A CA manager may have to issue the request at the CA.' : `The ${isADCS(ca) ? 'request' : 'order'} is running. Open the certificate for its steps.`)}${r.adcsRequestId && html`<small class="break">AD CS request ${r.adcsRequestId}${r.caMessage && ': ' + r.caMessage}</small>`}${r.decidedBy && html`<small>${r.state === 'denied' ? 'Denied' : 'Approved'} by ${r.decidedBy}</small>`}`,
+      html`${r.message || (r.renewsRevoked && !r.revoked && 'A certificate that this one was renewed from is revoked. VERNIMP does not hand out this one any more. Revoke it too.') || (r.state !== 'issuing' ? '–' : r.adcsRequestId ? 'A CA manager may have to issue the request at the CA.' : `The ${isADCS(ca) ? 'request' : 'order'} is running. Open the certificate for its steps.`)}${r.adcsRequestId && (r.caMessage || !r.message?.includes(`request ${r.adcsRequestId}`)) && html`<small class="break">AD CS request ${r.adcsRequestId}${r.caMessage && ': ' + r.caMessage}</small>`}${r.decidedBy && html`<small>${r.state === 'denied' ? 'Denied' : 'Approved'} by ${r.decidedBy}</small>`}`,
       dateTime(r.createdAt),
       admin && V.ui.rowActions(`enrollment-actions-${r.id}`, requested(r), r.state === 'pending' && button('Approve…', { action: 'approve-scep-request', data: { id: r.id } }), [
         r.state === 'pending' && button('Deny…', { action: 'deny-scep-request', data: { id: r.id } }),
@@ -744,14 +825,15 @@
     const data = V.current.data;
     const { profile: p } = data;
     const granted = p.grantState === 'active';
+    const adcsNote = isADCS(data.ca) ? ' A request that already waits at the CA can end with a certificate to revoke.' : '';
     const root = V.ui.openEditor('Edit ' + p.name, { wide: true, invoker: el,
-      description: granted ? `Any change other than the name${isADCS(data.ca) && !isEST(p) ? ' or the registration certificate' : ''} ends the production grant. Approve the profile again afterwards.`
-        : p.intune ? 'Issued certificates stay as they are.' : 'Changes apply to the next request. Issued certificates stay as they are.' });
+      description: (granted ? `Any change other than the name${isADCS(data.ca) && !isEST(p) ? ' or the registration certificate' : ''} ends the production grant. Approve the profile again afterwards.`
+        : p.intune && !managedKinds(p).length ? 'Issued certificates stay as they are.' : 'Changes apply to the next request. Issued certificates stay as they are.') + adcsNote });
     const host = $('#form-host', root);
     if (host.querySelector('form')) return V.ui.focusEditor(root);
     V.forms.mount(host, {
       id: 'scep-profile-edit', labelledBy: 'modal-title', submit: 'Save profile', columns: true,
-      fields: profileFields(p, data),
+      fields: (values) => profileFields(p, data, values), redrawOn: ['authorization'],
       onCancel: () => V.ui.requestModalClose(),
       onSubmit: (v) => update(p, profileBody(v, p, data)),
       async onSuccess(result) {
@@ -947,7 +1029,8 @@
           subjects: [{ ...ref, name: p.name, environment: p.environment }, { type: 'ca_profile', id: p.caId, name: ca?.name || p.caId, environment: p.environment }],
           confirmObject: ref, hasKey: false,
           heading: 'Allow enrollment for ' + p.name,
-          body: html`<p>Devices can enroll and renew for ${V.ui.grantDuration.words(body.grantDays)}. You can end the grant here or in Approvals.</p>`,
+          body: html`<p>Devices can enroll and renew for ${V.ui.grantDuration.words(body.grantDays)}. You can end the grant here or in Approvals.</p>
+            ${managedKinds(p).length > 0 && html`<p>Intune decides about these names, and VERNIMP does not limit them unless this profile lists them: <strong>${managedText(p)}</strong>.</p>`}`,
           confirm: 'Allow enrollment',
           request: () => ['grantSCEPProfile', { params: { id: p.id }, body }],
           after() { toast('Enrollment approved.', { tone: 'success' }); return V.app.reload(); },

@@ -468,7 +468,7 @@ func TestADCSLimitsAreThoseOfTheRequest(t *testing.T) {
 		"nothing the profile allows": {identity{Subject: []attribute{{"CN", "other"}, {"L", "Vienna"}}, SANs: []pki.SAN{san(pki.SANDNS, "example.org")}},
 			approval.DeviceLimits{Usages: client}},
 	} {
-		if got := s.limits(&request{identity: tt.who}); !reflect.DeepEqual(got, tt.want) {
+		if got := (Profile{Settings: s}).limits(&request{identity: tt.who}); !reflect.DeepEqual(got, tt.want) {
 			t.Errorf("%s: %+v, want %+v", name, got, tt.want)
 		}
 	}

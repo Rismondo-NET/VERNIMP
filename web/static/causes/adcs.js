@@ -26,6 +26,7 @@
     adcs_request_unknown: plain('alert', 'the AD CS outcome is unknown', 'Check CA history. The AD CS request panel shows the available recovery actions.'),
     adcs_request_denied: plain('alert', 'AD CS denied the request', 'Review the CA disposition on the certificate page.'),
     adcs_invalid_certificate: plain('certificate', 'AD CS returned an invalid certificate', 'Verify the request ID in CA history and revoke its certificate at the CA. Then check the template and profile settings.', '#settings/ca', 'Open certificate authorities'),
+    adcs_profile_changed: plain('certificate', 'the profile changed while AD CS worked on this request', 'Revoke the certificate at the CA using the request ID shown. The device can ask again.', '#settings/scep', 'Open SCEP and EST profiles'),
     adcs_profile_environment: plain('lock', 'the AD CS trust anchors do not match the profile environment', 'Review the trust anchors configured for this installation.'),
     adcs_device_order: plain('lock', 'the SCEP or EST profile no longer allows this request', 'Check the names, usages and template of the enrollment profile. Nothing was sent to the CA.', '#settings/scep', 'Open SCEP and EST profiles'),
     adcs_device_repeated: plain('alert', 'the CA already received this request', 'Let the device create a new request.'),

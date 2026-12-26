@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"os"
 	"os/exec"
@@ -228,6 +229,62 @@ func TestIntuneScriptHoldsTheProfile(t *testing.T) {
 	}
 }
 
+// A profile with lists gets the script of release 0.1.48, byte for byte.
+func TestIntuneScriptOfListsStaysTheSame(t *testing.T) {
+	t.Parallel()
+	const values = `    $v = @{
+        TenantId = ''
+        ClientId = ''
+        ProfileId = 'scp_1'
+        AppName = 'VERNIMP Notebooks'
+        AppUniqueName = 'vernimp-scp_1'
+        Verify = ''
+        Approve = $false
+        Certificate = 'YXBw'
+        Certificates = @(
+            @{ Name = 'VERNIMP Notebooks, root CA'; Root = $true; File = 'vernimp-4813494d.cer'; Marker = '[VERNIMP scp_1 4813494d137e1631bba301d5acab6e7bb7aa74ce1185d456565ef51d737677b2]'
+               Data = 'cm9vdA==' }
+        )
+        Scep = @{
+            Name = 'VERNIMP Notebooks, device certificate'
+            Marker = '[VERNIMP scp_1 SCEP]'
+            Subject = '%s'
+            DnsName = '%s'
+            ValidityDays = 365
+            RenewalThreshold = 20
+            KeySize = 'size2048'
+            KeyUsage = 'digitalSignature'
+            ExtendedKeyUsages = @(
+                @{ name = 'Client Authentication'; objectIdentifier = '1.3.6.1.5.5.7.3.2' }
+            )
+            Url = 'https://scep.example.test/scep/scp_1'
+        }
+    }
+`
+	for _, tc := range []struct {
+		names                      Names
+		subject, vernimpDNS, adDNS string
+	}{
+		{Names{CommonNames: []string{"kiosk", "Device-*"}, DNS: []string{"*.devices.example.test"}}, "CN=Device-{{AAD_Device_ID}}", "", ""},
+		{Names{CommonNames: []string{"*"}, Subject: map[string][]string{"OU": {"Sales"}}}, "CN={{AAD_Device_ID}}", "", ""},
+		{Names{DNS: []string{"vpn.example.test", "*.devices.example.test"}, UPNSuffixes: []string{"example.test"}}, "CN={{AAD_Device_ID}}.devices.example.test", "", "{{AAD_Device_ID}}.devices.example.test"},
+	} {
+		for issuer, dns := range map[string]string{issuerVernimp: tc.vernimpDNS, issuerADCS: tc.adDNS} {
+			p := Profile{ID: "scp_1", Issuer: issuer, URL: "https://scep.example.test/scep/scp_1", IntuneCertificate: &IntuneCertificate{PEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("app")}))}}
+			p.Name, p.Settings = "Notebooks", Settings{Authorization: AuthIntune, Names: tc.names}
+			d := intuneDevices{keySize: "size2048", keyUsage: "digitalSignature", usages: [][2]string{{"Client Authentication", "1.3.6.1.5.5.7.3.2"}}, validity: 365 * 24 * time.Hour, threshold: 20, chain: []*x509.Certificate{{Raw: []byte("root")}}}
+			d.subject, d.dnsName = p.intuneSubject()
+			got, err := intuneScript(p, d, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := strings.Replace(intuneSetup, intuneValues, fmt.Sprintf(values, tc.subject, dns), 1); got.Script != want {
+				t.Errorf("%s %+v: the script changed: %q, %q", issuer, tc.names, d.subject, d.dnsName)
+			}
+		}
+	}
+}
+
 func TestIntuneScriptQuotesEveryValue(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t, store.EnvLab, nil)
@@ -302,9 +359,10 @@ func TestIntuneScriptFitsTheProfile(t *testing.T) {
 	if _, missing := derive(func(in *ProfileInput) { in.KeyTypes = []string{"rsa-3072"} }); !strings.Contains(missing, "2048 or 4096") {
 		t.Errorf("3072 only: %q", missing)
 	}
+	const wantListMissing = "None of the allowed names fits a whole group of devices. Allow a common name with an asterisk, for example Device-*, or a DNS name with at most 28 characters after the asterisk, for example *.devices.example.test."
 	for _, names := range []Names{{DNS: []string{"vpn.example.test"}}, {DNS: []string{"*.a-domain-that-is-too-long.example.test"}}, {EmailDomains: []string{"example.test"}}} {
-		if _, missing := derive(func(in *ProfileInput) { in.Names = names }); !strings.Contains(missing, "Allow a common name") {
-			t.Errorf("%+v: %q", names, missing)
+		if _, missing := derive(func(in *ProfileInput) { in.Names = names }); missing != wantListMissing {
+			t.Errorf("%+v: %q, want %q", names, missing, wantListMissing)
 		}
 	}
 	// AD CS gets the request unchanged, so the device sends the name in both places.
