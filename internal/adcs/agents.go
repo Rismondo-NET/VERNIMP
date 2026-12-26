@@ -49,7 +49,7 @@ func (s *Issuer) approvedAgents(ctx context.Context, q store.Querier, job engine
 func (s *Issuer) blocked(ctx context.Context, q store.Querier, sub subject, host string) (string, error) {
 	code, err := s.Transport.EnrollmentBlock(ctx, q, host, sub.ca.Environment)
 	if err == nil && code == "" && sub.device {
-		code, err = s.Transport.DeviceEnrollmentBlock(ctx, q, host)
+		code, err = s.Transport.DeviceEnrollmentBlock(ctx, q, host, sub.csr)
 	}
 	return code, err
 }

@@ -30,6 +30,16 @@ func TestSCEPADCSThroughIntune(t *testing.T) {
 	service.Register(created["intuneCertificate"].(map[string]any)["pem"].(string))
 	admin.must(200, "PUT", path, body)
 	admin.must(200, "PUT", path+"/intune-connection", map[string]any{"tenantId": intunedouble.Tenant, "clientId": intunedouble.Client})
+	d.release = "1.1.49" // refuses what Windows sends for Intune
+	d.poll()
+	if status := admin.must(200, "GET", path, nil)["status"]; status != "agent_update_needed" {
+		t.Fatalf("status with an old agent = %v", status)
+	}
+	d.release = deviceAgentRelease
+	d.poll()
+	if status := admin.must(200, "GET", path, nil)["status"]; status != "active" {
+		t.Fatalf("status with a current agent = %v", status)
+	}
 	service.Issue("intune-challenge", laptop)
 	device := newSCEPDevice(d.world, created["url"].(string))
 	if reply := device.enroll(laptop, "intune-challenge"); reply.PKIStatus != wire.PENDING {

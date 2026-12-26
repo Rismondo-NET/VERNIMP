@@ -2,11 +2,14 @@ package e2e_test
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"math/big"
@@ -25,7 +28,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
 
-const deviceAgentRelease = "1.1.42"
+const deviceAgentRelease = "1.1.50"
 
 // deviceCA is an AD CS CA behind the agent double, and a profile that devices
 // enroll with there.
@@ -537,7 +540,7 @@ func TestSCEPADCSRefusesTheRequest(t *testing.T) {
 		content x509.CertificateRequest
 	}{
 		"account":      {"account_identifier", x509.CertificateRequest{ExtraExtensions: extension(asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 311, 25, 2}, []int{1})}},
-		"template":     {"request_content", x509.CertificateRequest{ExtraExtensions: extension(asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 311, 20, 2}, "User")}},
+		"template":     {"request_content:1.3.6.1.4.1.311.20.2", x509.CertificateRequest{ExtraExtensions: extension(asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 311, 20, 2}, "User")}},
 		"server usage": {"request_content", x509.CertificateRequest{ExtraExtensions: extension(usage, []asn1.ObjectIdentifier{{1, 3, 6, 1, 5, 5, 7, 3, 1}})}},
 		"foreign name": {"name", x509.CertificateRequest{DNSNames: []string{"dc.example.test"}}},
 		"user name":    {"name", x509.CertificateRequest{EmailAddresses: []string{"admin@example.test"}}},
@@ -838,6 +841,88 @@ func TestSCEPADCSWaitsForACurrentAgent(t *testing.T) {
 		t.Fatalf("after the update: %v %v\n%s", reply.PKIStatus, reply.FailInfo, d.jobs())
 	}
 	d.wantSubmissions(1)
+}
+
+// withValidityPeriod adds what Windows sends for the validity period of an
+// Intune profile, two years here, and signs the request again.
+func withValidityPeriod(t *testing.T, der []byte, key *rsa.PrivateKey) []byte {
+	t.Helper()
+	var request struct {
+		Body struct {
+			Version            int
+			Subject, PublicKey asn1.RawValue
+			Attributes         []asn1.RawValue `asn1:"tag:0"`
+		}
+		Algorithm asn1.RawValue
+		Signature asn1.BitString
+	}
+	if _, err := asn1.Unmarshal(der, &request); err != nil {
+		t.Fatal(err)
+	}
+	period, err := hex.DecodeString("3068060a2b0601040182370d0201315a302a1e1c00560061006c006900640069007400790050006500720069006f00641e0a00590065006100720073" +
+		"302c1e2600560061006c006900640069007400790050006500720069006f00640055006e0069007400731e020032")
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Body.Attributes = append(request.Body.Attributes, asn1.RawValue{FullBytes: period})
+	body, err := asn1.Marshal(request.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(body)
+	signature, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, digest[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Signature = asn1.BitString{Bytes: signature, BitLength: 8 * len(signature)}
+	out, err := asn1.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// Windows sends the validity period of an Intune profile along. An agent before
+// 1.1.50 would refuse that, so only such a request waits for a newer one.
+func TestSCEPADCSRequestOfWindowsForIntune(t *testing.T) {
+	d := newDeviceCA(t, "lab")
+	d.release = "1.1.49"
+	d.poll()
+	path, url := d.profile(d.body("Laptops", "one_time"))
+	if status := d.admin().must(200, "GET", path, nil)["status"]; status != "active" {
+		t.Fatalf("status = %v", status)
+	}
+	windows, other := newSCEPDevice(d.world, url), newSCEPDevice(d.world, url)
+	windows.change = func(der []byte) []byte { return withValidityPeriod(t, der, windows.key) }
+	const name, second = "laptop.lab.example.test", "printer.lab.example.test"
+	secret := d.challenge(path, name)
+	if reply := windows.enroll(name, secret); reply.PKIStatus != wire.PENDING {
+		t.Fatalf("the request of Windows: %v %v %v", reply.PKIStatus, reply.FailInfo, d.history(path))
+	}
+	d.clk.Advance(5 * time.Second)
+	adcsTick(d.world)
+	if l := d.poll(); l.ID != "" {
+		t.Fatalf("the old agent got %s", l.Operation.Kind)
+	}
+	other.enroll(second, d.challenge(path, second))
+	submit := d.lease(workerchan.SubmitCSR)
+	if csr, err := x509.ParseCertificateRequest(submit.Operation.Enrollment.CSR); err != nil || csr.Subject.CommonName != second {
+		t.Fatalf("the old agent got the request of %v, %v", csr, err)
+	}
+	d.report(submit, d.sign(submit.Operation.Enrollment.CSR, nil))
+	d.release = deviceAgentRelease
+	d.poll()
+	d.clk.Advance(10 * time.Minute)
+	submit = d.lease(workerchan.SubmitCSR)
+	if !bytes.Contains(submit.Operation.Enrollment.CSR, []byte{0x2b, 6, 1, 4, 1, 0x82, 0x37, 0x0d, 2, 1}) {
+		t.Fatal("the CA got a changed request")
+	}
+	d.report(submit, d.sign(submit.Operation.Enrollment.CSR, nil))
+	d.drive()
+	if reply := windows.enroll(name, secret); reply.PKIStatus != wire.SUCCESS {
+		t.Fatalf("after the update: %v %v\n%s", reply.PKIStatus, reply.FailInfo, d.jobs())
+	}
+	d.wantSubmissions(2)
 }
 
 // A user certificate for VPN or Wi-Fi: a user principal name, client

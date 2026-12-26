@@ -954,7 +954,7 @@ func (c *Channel) PollBinary(ctx context.Context, p Peer, version, legacyMode st
 		currentHost.AgentUpdateSupported = agentPoll.Supported
 		currentHost.WindowsPayloadVersion = agentPoll.WindowsPayloadVersion
 		if currentHost.checkKnownKinds(o) != nil || (o.Kind == Bind && currentHost.CheckBindingPayload(*o.Binding) != nil) ||
-			(o.Enrollment != nil && o.Enrollment.Device && (!currentHost.SupportsDeviceEnrollment() || agentPoll.ADCSPermission == "")) {
+			(o.Enrollment != nil && o.Enrollment.Device && (!currentHost.supportsDeviceRequest(o.Enrollment.CSR) || agentPoll.ADCSPermission == "")) {
 			return c.invalidate(ctx, tx, `id=?`, r.id)
 		}
 		if initializationKind(o.Kind) && !currentHost.SupportsBindingInitialization() {

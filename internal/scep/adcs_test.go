@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"reflect"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
@@ -94,7 +95,7 @@ func TestADCSRequestHoldsOnlyWhatTheProfileAllows(t *testing.T) {
 		"no usage":                    {users, causeContent, with("Alex Example", user, pkix.Extension{Id: oidExtendedUsage, Value: marshal(t, []asn1.ObjectIdentifier{})})},
 		"client policy":               {users, "", with("Alex Example", user, pkix.Extension{Id: oidApplications, Value: marshal(t, []policy{{client}})})},
 		"smart card policy":           {users, causeContent, with("Alex Example", user, pkix.Extension{Id: oidApplications, Value: marshal(t, []policy{{client}, {smartCard}})})},
-		"template name":               {users, causeContent, with("Alex Example", user, pkix.Extension{Id: asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 311, 20, 2}, Value: marshal(t, "User")})},
+		"template name":               {users, causeContent + ":1.3.6.1.4.1.311.20.2", with("Alex Example", user, pkix.Extension{Id: asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 311, 20, 2}, Value: marshal(t, "User")})},
 		"account":                     {users, causeAccount, with("Alex Example", user, pkix.Extension{Id: oidAccountSID, Value: marshal(t, []int{1})})},
 		"account as a URI":            {devices, causeAccount, x509.CertificateRequest{Subject: pkix.Name{CommonName: "pc.example.test"}, DNSNames: []string{"pc.example.test"}, URIs: []*url.URL{sid}}},
 		"account that Intune names":   {managed, "", x509.CertificateRequest{Subject: pkix.Name{CommonName: "pc.example.test"}, DNSNames: []string{"pc.example.test"}, URIs: []*url.URL{sid}}},
@@ -173,10 +174,10 @@ func TestADCSRequestHasOnlyKnownAttributes(t *testing.T) {
 		"none":                 {"", nil},
 		"usage":                {"", []any{extensions{oidExtensions, [][]extension{usage}}}},
 		"Windows version":      {"", []any{text{asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 311, 13, 2, 3}, []string{"10.0.1.2"}}}},
-		"requester name":       {causeContent, []any{text{asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 311, 13, 2, 1}, []string{"admin"}}}},
-		"second extension set": {causeContent, []any{extensions{oidExtensions, [][]extension{usage, account}}}},
-		"second attribute":     {causeContent, []any{extensions{oidExtensions, [][]extension{usage}}, extensions{oidExtensions, [][]extension{account}}}},
-		"Microsoft extensions": {causeContent, []any{extensions{asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 311, 2, 1, 14}, [][]extension{account}}}},
+		"requester name":       {causeContent + ":1.3.6.1.4.1.311.13.2.1", []any{text{asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 311, 13, 2, 1}, []string{"admin"}}}},
+		"second extension set": {causeContent + ":1.2.840.113549.1.9.14", []any{extensions{oidExtensions, [][]extension{usage, account}}}},
+		"second attribute":     {causeContent + ":1.2.840.113549.1.9.14", []any{extensions{oidExtensions, [][]extension{usage}}, extensions{oidExtensions, [][]extension{account}}}},
+		"Microsoft extensions": {causeContent + ":1.3.6.1.4.1.311.2.1.14", []any{extensions{asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 311, 2, 1, 14}, [][]extension{account}}}},
 	} {
 		got := adcsCause(t, p, signRequest(t, key, tc.attributes...))
 		if got == causeCSR && tc.want != "" {
@@ -184,6 +185,85 @@ func TestADCSRequestHasOnlyKnownAttributes(t *testing.T) {
 		}
 		if got != tc.want {
 			t.Errorf("%s: %q, want %q", what, got, tc.want)
+		}
+	}
+}
+
+// bmp encodes text as Windows does.
+func bmp(s string) asn1.RawValue {
+	v := asn1.RawValue{Tag: asn1.TagBMPString}
+	for _, c := range utf16.Encode([]rune(s)) {
+		v.Bytes = append(v.Bytes, byte(c>>8), byte(c))
+	}
+	return v
+}
+
+// Windows sends the validity period of the Intune profile along (dmcertinst.exe
+// of Windows 11 and Windows Server 2025). The same attribute can carry whatever
+// AD CS takes as an attribute of the request.
+func TestADCSRequestOfWindowsForIntune(t *testing.T) {
+	t.Parallel()
+	key := deviceKey(t, 1)
+	p := Profile{Issuer: issuerADCS, Settings: Settings{Authorization: AuthIntune, KeyTypes: []string{"rsa-2048"}, KeyUsages: []string{"digital_signature", "key_encipherment"},
+		ExtendedUsage: []string{"client_auth"}, Names: Names{DNS: []string{"*.example.test"}}}}
+	type attribute struct {
+		ID     asn1.ObjectIdentifier
+		Values []any `asn1:"set"`
+	}
+	type extensions struct {
+		ID     asn1.ObjectIdentifier
+		Values [][]pkix.Extension `asn1:"set"`
+	}
+	pair := func(parts ...string) []asn1.RawValue {
+		var out []asn1.RawValue
+		for _, part := range parts {
+			out = append(out, bmp(part))
+		}
+		return out
+	}
+	years, two := pair("ValidityPeriod", "Years"), pair("ValidityPeriodUnits", "2")
+	for what, tc := range map[string]struct {
+		allowed bool
+		values  []any
+	}{
+		"two years":               {true, []any{years, two}},
+		"the other order":         {true, []any{two, years}},
+		"365 days":                {true, []any{pair("ValidityPeriod", "Days"), pair("ValidityPeriodUnits", "365")}},
+		"another name":            {false, []any{years, pair("SAN", "upn=admin@example.test")}},
+		"one more name":           {false, []any{years, two, pair("CertificateTemplate", "User")}},
+		"a template":              {false, []any{pair("CertificateTemplate", "User")}},
+		"no units":                {false, []any{years}},
+		"units twice":             {false, []any{two, two}},
+		"an unknown period":       {false, []any{pair("ValidityPeriod", "Years\nSAN:upn=admin"), two}},
+		"units that are no such":  {false, []any{years, pair("ValidityPeriodUnits", "2\nSAN:upn=admin")}},
+		"a NUL behind the units":  {false, []any{years, pair("ValidityPeriodUnits", "2\x00")}},
+		"a NUL behind the period": {false, []any{pair("ValidityPeriod", "Years\x00"), two}},
+		"a name in lower case":    {false, []any{pair("validityperiod", "Years"), two}},
+		"a period in lower case":  {false, []any{pair("ValidityPeriod", "years"), two}},
+		"no time":                 {false, []any{years, pair("ValidityPeriodUnits", "0")}},
+		"a third part":            {false, []any{years, pair("ValidityPeriodUnits", "2", "SAN")}},
+		"another kind of text":    {false, []any{years, []string{"ValidityPeriodUnits", "2"}}},
+	} {
+		san := marshal(t, []asn1.RawValue{{Class: asn1.ClassContextSpecific, Tag: 2, Bytes: []byte("pc.example.test")}})
+		der := signRequest(t, key,
+			attribute{asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 7}, []any{"example"}},
+			attribute{asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 311, 13, 2, 3}, []any{"10.0.26100.2"}},
+			attribute{asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 311, 21, 20}, []any{"example"}},
+			attribute{asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 311, 13, 2, 2}, []any{"example"}},
+			attribute{oidNameValue, tc.values},
+			extensions{oidExtensions, [][]pkix.Extension{{
+				{Id: oidKeyUsage, Critical: true, Value: []byte{3, 2, 5, 0xa0}},
+				{Id: oidExtendedUsage, Value: marshal(t, []asn1.ObjectIdentifier{usageOIDs["client_auth"]})},
+				{Id: oidSAN, Value: san},
+				{Id: oidBasicConstraints, Critical: true, Value: []byte{0x30, 3, 2, 1, 0}},
+				{Id: oidSubjectKeyID, Value: marshal(t, sha1Of(x509.MarshalPKCS1PublicKey(&key.PublicKey)))},
+			}}})
+		want := causeContent + ":1.3.6.1.4.1.311.13.2.1"
+		if tc.allowed {
+			want = ""
+		}
+		if got := adcsCause(t, p, der); got != want {
+			t.Errorf("%s: %q, want %q", what, got, want)
 		}
 	}
 }

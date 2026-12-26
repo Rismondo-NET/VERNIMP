@@ -42,7 +42,7 @@ var confirmedFailureCauses = []string{cause.ADCSCAError, cause.ADCSIssuedOutOfBa
 type Transport interface {
 	Enroll(context.Context, string, workerchan.Operation) (workerchan.EnrollmentResult, error)
 	EnrollmentBlock(ctx context.Context, q store.Querier, hostID, environment string) (string, error)
-	DeviceEnrollmentBlock(ctx context.Context, q store.Querier, hostID string) (string, error)
+	DeviceEnrollmentBlock(ctx context.Context, q store.Querier, hostID string, csr []byte) (string, error)
 	EnrollmentOffer(ctx context.Context, q store.Querier, jobID string, poll int) (workerchan.EnrollmentOffer, error)
 	WithdrawEnrollment(ctx context.Context, tx *sql.Tx, jobID string, poll int) error
 }
@@ -68,7 +68,8 @@ type subject struct {
 	certificate store.Certificate
 	ca          store.CAProfile
 	profile     store.ADCSProfile
-	device      bool // the request of a SCEP or EST device
+	device      bool   // the request of a SCEP or EST device
+	csr         []byte // of a device
 }
 
 func (s *Issuer) subject(ctx context.Context, q store.Querier, job engine.Job) (subject, error) {
@@ -86,6 +87,10 @@ func (s *Issuer) subject(ctx context.Context, q store.Querier, job engine.Job) (
 	sub.profile, err = store.GetADCSProfile(ctx, q, sub.ca.ID)
 	if sub.device = approval.IsDeviceOrder(job); sub.device {
 		sub.profile.Template = job.Params[approval.SCEPTemplateParam]
+		var missing error
+		if sub.csr, missing = store.CertificatePublicCSR(ctx, q, sub.certificate.ID); missing != nil && !errors.Is(missing, store.ErrNotFound) {
+			err = errors.Join(err, missing)
+		}
 	}
 	return sub, err
 }
