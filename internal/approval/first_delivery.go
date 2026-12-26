@@ -38,7 +38,7 @@ func (s *Service) grantFirstDelivery(ctx context.Context, tx *sql.Tx, from Appro
 	if err != nil {
 		return err
 	}
-	return s.insertConfirmed(ctx, tx, a, given)
+	return s.insertConfirmed(ctx, tx, a, noCAPolicy, given)
 }
 
 // PairFirstDelivery turns the first delivery that the approval of a pairing

@@ -143,6 +143,9 @@
     prepareIssuingRoot: ['POST', '/api/v1/issuing-cas/{id}/prepare-activation'],
     retryIssuingCrl: ['POST', '/api/v1/issuing-cas/{id}/retry-crl'],
     uploadIssuingCertificate: ['PUT', '/api/v1/issuing-cas/{id}/signed-certificate'],
+    caPolicy: ['GET', '/api/v1/issuing-cas/{id}/policy'],
+    reviewCAPolicy: ['POST', '/api/v1/issuing-cas/{id}/policy/review'],
+    changeCAPolicy: ['PUT', '/api/v1/issuing-cas/{id}/policy'],
     issuingDraft: ['GET', '/api/v1/issuing-cas/{id}/draft'],
     discardIssuingDraft: ['DELETE', '/api/v1/issuing-cas/{id}/draft'],
     renewIssuingCa: ['POST', '/api/v1/issuing-cas/{id}/renewal'],
@@ -775,7 +778,7 @@ ${JSON.stringify(body)}`);
       );
       if (response.status === 409 && data?.code === 'networks_changed') error.code = data.code;
       if (response.status === 400 && data?.code === 'confirmation_needed') error.code = data.code;
-      if (response.status === 400 && SERVER_CALLS.has(name) && typeof data?.field === 'string') error.field = data.field;
+      if (response.status === 400 && (SERVER_CALLS.has(name) || ['reviewCAPolicy', 'changeCAPolicy'].includes(name)) && typeof data?.field === 'string') error.field = data.field;
       if (response.status === 409 && name === 'startTenantConversion' && Array.isArray(data?.blockers))
         error.conversionBlockers = data.blockers;
       if (response.status === 409 && (name === 'saveSetupGuide' || name === 'finishSetupGuide'))

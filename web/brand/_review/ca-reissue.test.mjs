@@ -22,7 +22,7 @@ function page(reissue, { role = 'admin', items = [], sample = false, name = 'set
   const V = {
     views: {}, current: { token: 1, data: { ca: CAS[0], caProfiles: CAS, reissue, reissues } }, actions: { register: (key, fn) => handlers.set(key, fn) },
     app: { session: { user: { id: 'me', role } }, reload: () => calls.push(['reload']) },
-    api: { isSample: () => sample, call: async (...args) => { calls.push(plain(args)); if (V.fail) throw V.fail; return { items, systems, limits, caProfiles: CAS, reissue: V.current.data.reissue || { id: 'new-one', state: 'running' }, reissues }; } },
+    api: { isSample: () => sample, call: async (...args) => { calls.push(plain(args)); if (V.fail) throw V.fail; return { items: [...items], systems, limits, caProfiles: CAS, reissue: V.current.data.reissue || { id: 'new-one', state: 'running' }, reissues }; } },
     confirm: { dialog: async (spec) => { dialogs.push(spec); } },
     forms: { explain: (error) => error.message },
     certificateParts: { acmeOutcomes: { unknown: 'No clear answer.', rejected: 'The CA refused.', not_sent: 'It was not sent.' } },
@@ -155,9 +155,9 @@ test('a CA that cannot issue leaves the choice of another one, with the reason b
   assert.match(p.node('#reissue-refusal').text, /No answer from the server\.[^]*Try again/);
   p.V.fail = null;
   await p.node('#reissue-retry').onclick();
-  const reviews = () => p.calls.filter(([name]) => name === 'reviewCAReissue').length, before = reviews();
   await p.open({ id: 'old' });
-  assert.equal(reviews(), before, 'the list is still there after a look at another page');
+  assert.equal(p.calls.at(-1)[1].body.targetCaProfileId, 'new', 'the choice is still there after a look at another page');
+  assert.equal(p.node('#reissue-count').textContent, '1 selected');
 });
 
 // As the server counts: internal/lifecycle/ca_reissue_timing.go.
@@ -477,6 +477,22 @@ test('the main button of the confirmation stands last where the caller asks for 
     await V.confirm.dialog({ heading: 'Replace?', body: '', confirm: 'Start', mainLast });
     assert.deepEqual(row.map((b) => b.textContent), want);
   }
+});
+
+test('a same-CA replacement names when later renewals follow an older approval, with a link to approve again', async () => {
+  const items = [
+    item('shop', { production: true, environment: 'production', renewalApproval: 'Later renewals follow its older approval: server authentication, 40 days.' }),
+    item('mail', { production: true, environment: 'production' }),
+  ], p = noReissue(page(null, { items }));
+  await p.open({ id: 'old' });
+  assert.match(p.text(), /Later renewals follow its older approval: server authentication, 40 days\. <a href="#certificates\/shop" aria-label="Approve unattended renewal for shop again">Approve again<\/a>/);
+  assert.doesNotMatch(p.text(), /Approve unattended renewal for mail again/, 'nothing shown when limits do not differ');
+
+  p.node('#ca-reissue-choice-rows').listeners.change({ target: { matches: () => true, checked: false, value: 'mail' } });
+  items[0] = item('shop', { production: true, environment: 'production' });
+  await p.open({ id: 'old' });
+  assert.doesNotMatch(p.text(), /Later renewals follow its older approval/, 'after the approval the list is asked again');
+  assert.equal(p.node('#reissue-count').textContent, '1 selected', 'and the selection stays');
 });
 
 test('a version issued before the reissue is revoked at the CA that issued it', () => {

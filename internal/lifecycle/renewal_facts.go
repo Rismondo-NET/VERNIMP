@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"context"
 	"database/sql"
+	"slices"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/acme"
@@ -290,7 +291,7 @@ func (s *Service) renewalNeeds(ctx context.Context, q store.Querier, due []store
 		if len(missing) == 0 {
 			continue
 		}
-		need := &RenewalApproval{NeededBy: at, Missing: missing, CurrentApproval: len(grants) > 0}
+		need := &RenewalApproval{NeededBy: at, Missing: missing, CurrentApproval: len(grants) > 0, OtherLimits: slices.ContainsFunc(grants, approval.Approval.OtherLimits)}
 		if need.CurrentApproval && !grants[0].Expires.IsZero() {
 			need.CurrentExpiry = &grants[0].Expires
 		}

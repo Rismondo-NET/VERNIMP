@@ -55,7 +55,7 @@ func (s *Server) scepProfiles(c *call) (int, any, error) {
 	if err != nil {
 		return failed(err)
 	}
-	return ok(map[string]any{"profiles": items, "estAvailable": s.SCEP.ESTAddress("") != ""})
+	return ok(map[string]any{"profiles": items, "estAvailable": s.SCEP.ESTAddress("") != "", "serverAddressSet": s.SCEP.HasAddress()})
 }
 
 func (s *Server) scepProfile(c *call) (int, any, error) {

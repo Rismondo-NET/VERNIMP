@@ -84,7 +84,7 @@ func (s *Service) RenameCertificate(ctx context.Context, tx *sql.Tx, actor, id, 
 	old := covered[0]
 	next, err := s.create(ctx, tx, actor, CreateInput{Kind: Standing, CertificateID: id, ScopeHash: hash,
 		BindingIDs: old.BindingIDs, Actions: old.Actions, End: old.Expires, Reason: old.Reason,
-		keepAgents: true, agents: old.EnrollmentAgents()})
+		keepAgents: true, agents: old.EnrollmentAgents()}, asGiven(old.CAPolicy))
 	if err != nil {
 		return out, err
 	}

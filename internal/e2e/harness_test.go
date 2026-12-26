@@ -729,7 +729,11 @@ func (w *world) bindWith(c *client, eps []endpoint) {
 func (w *world) approve(c *client, body map[string]any) map[string]any {
 	w.t.Helper()
 	if body["kind"] == "standing" && body["scopeHash"] == nil {
-		body["scopeHash"] = w.standingScopeHash(c, body["certificateId"].(string))
+		preview := c.must(200, "POST", approvals+"/preview", map[string]any{"action": "standing", "certificateId": body["certificateId"]})
+		body["scopeHash"] = preview["scopeHash"]
+		if version := preview["policyVersion"]; version != nil && body["policyVersion"] == nil {
+			body["policyVersion"] = version
+		}
 	}
 	body["password"] = adminPassword
 	return c.must(201, "POST", "/api/v1/approvals", body)

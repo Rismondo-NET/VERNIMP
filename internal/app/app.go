@@ -589,6 +589,7 @@ func (a *App) wireCell(ctx context.Context, opt Options, envs authz.Environments
 	eng.RegisterObserver(monitor.Kind, svc.Monitor)
 	svc.IssuingCA = &issuingca.Authority{DB: db, Clock: clk, Keys: keys, Audit: aud, Approvals: approvals,
 		PublicationOrigin: pkiOrigin(cfg, publicURL), Environments: envs}
+	approvals.PolicyAllows = svc.IssuingCA.ApprovalAllows
 
 	notifications, err := notify.New(db, clk, aud, keys, guard, publicURL)
 	if err != nil {

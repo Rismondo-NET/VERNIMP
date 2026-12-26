@@ -20,8 +20,10 @@ const (
 )
 
 func CreateIssuingCAProfile(ctx context.Context, q Querier, id, kind, policy string) error {
-	_, err := q.ExecContext(ctx, `INSERT INTO issuing_ca_profiles(ca_profile_id,kind,policy) VALUES(?,?,?)`, id, kind, policy)
-	return mapUnique(err)
+	if _, err := q.ExecContext(ctx, `INSERT INTO issuing_ca_profiles(ca_profile_id,kind,policy) VALUES(?,?,?)`, id, kind, policy); err != nil {
+		return mapUnique(err)
+	}
+	return addIssuingCAPolicy(ctx, q, id, policy, "", T(0))
 }
 
 func IssuingCAKind(ctx context.Context, q Querier, id string) (string, error) {

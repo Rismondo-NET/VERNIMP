@@ -122,6 +122,8 @@ func (s *Service) approvalChange(ctx context.Context, changes *approvalChanges, 
 		} else {
 			changes.singles = append(changes.singles, grant)
 		}
+	case "issuing_ca.policy_changed":
+		changes.objects[approval.Ref{Type: "ca_profile", ID: row.ObjectID}] = true
 	case "approval.superseded":
 		changes.objects[approval.Ref{Type: "certificate", ID: row.ObjectID}] = true
 	default:

@@ -69,5 +69,5 @@ func (s *Service) GrantFirstDelivery(ctx context.Context, tx *sql.Tx, actor, rea
 		return err
 	}
 	return s.insert(ctx, tx, Approval{ID: store.NewID("apv"), Kind: SingleUse, State: StateActive, Action: ActionFirstDelivery, CertificateID: first.Certificate,
-		BindingIDs: first.Bindings, Objects: first.Named(), Reason: reason, CreatedBy: actor, Created: s.Clock.Now()})
+		BindingIDs: first.Bindings, Objects: first.Named(), Reason: reason, CreatedBy: actor, Created: s.Clock.Now()}, noCAPolicy)
 }

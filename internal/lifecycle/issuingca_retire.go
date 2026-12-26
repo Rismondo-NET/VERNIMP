@@ -103,11 +103,11 @@ func (s *Service) issuingCARetirement(ctx context.Context, tx *sql.Tx, ca store.
 }
 
 // retirementIgnores are the approvals that do not hold a CA: the one for the
-// retirement itself, those for its root on computers, which stays possible, and
+// retirement itself, one to change what it issues, those for its root on computers, which stays possible, and
 // the grants that are named with their enrollment profile. An approval that
 // names only a certificate does not hold it either. If VERNIMP renews that
 // certificate, the certificate itself holds the CA.
-var retirementIgnores = []string{approval.ActionCARetire, approval.ActionTrustRoot, approval.ActionUntrustRoot, approval.ActionACMEEnroll, approval.ActionSCEPEnroll}
+var retirementIgnores = []string{approval.ActionCARetire, approval.ActionCAPolicyChange, approval.ActionTrustRoot, approval.ActionUntrustRoot, approval.ActionACMEEnroll, approval.ActionSCEPEnroll}
 
 // issuingRetirementScope names the CA. Like a revocation it needs an approval
 // also when the trust anchors of a lab CA now belong to production.

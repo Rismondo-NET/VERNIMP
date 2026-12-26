@@ -94,7 +94,7 @@ func (f *directoryApprovals) seedApprovals(t *testing.T, tx *sql.Tx) error {
 			t.Fatal("synthetic approval draft refused")
 		}
 		a.standing.ConfirmedBy = confirmer
-		if err := f.s.insert(ctx, tx, a); err != nil {
+		if err := f.s.insert(ctx, tx, a, noCAPolicy); err != nil {
 			t.Fatal("synthetic approval insert refused")
 		}
 		return a.ID

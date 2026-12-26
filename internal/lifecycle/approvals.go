@@ -42,6 +42,7 @@ type ApprovalQuestion struct {
 	CAFingerprint             string
 	TemplateAssignment        TemplateAssignment
 	SignedCA                  *issuingca.SignedCertificate
+	CAPolicy                  *CAPolicyInput // the change of what a CA may issue
 	// BindingKind and BindingParams are the place a pairing would create.
 	BindingKind   string
 	BindingParams map[string]string
@@ -170,6 +171,9 @@ func (s *Service) actionScope(ctx context.Context, q ApprovalQuestion) (approval
 			return sc, invalid("retire a CA in the console")
 		}
 		return s.retirementPreview(ctx, s.DB.SQL(), q.CAProfileID)
+	}
+	if q.Action == approval.ActionCAPolicyChange {
+		return s.caPolicyPreview(ctx, q)
 	}
 	if q.Action == approval.ActionCATemplateLogon {
 		return templateLogonScope(ctx, s.DB.SQL(), q.CAProfileID)

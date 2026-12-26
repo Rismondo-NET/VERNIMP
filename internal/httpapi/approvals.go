@@ -317,6 +317,7 @@ type needView struct {
 	CoveredBy         string         `json:"coveredBy"`
 	CoveredByKind     string         `json:"coveredByKind"`
 	Named             []approval.Ref `json:"named"`
+	PolicyVersion     string         `json:"policyVersion,omitempty"`
 	// Places are what a rollback restores: every place the delivery changed.
 	Places  []approval.Place      `json:"places"`
 	Message string                `json:"message"`
@@ -349,6 +350,7 @@ func (s *Server) previewApproval(c *call) (int, any, error) {
 		ReasonCode    *int                         `json:"reasonCode"`
 		CAFingerprint string                       `json:"caFingerprint"`
 		SignedCA      *issuingca.SignedCertificate `json:"signedCa"`
+		CAPolicy      *lifecycle.CAPolicyInput     `json:"caPolicy"`
 		VersionID     string                       `json:"versionId"`
 		CertificateID string                       `json:"certificateId"`
 		ConsumerID    string                       `json:"consumerId"`
@@ -385,7 +387,7 @@ func (s *Server) previewApproval(c *call) (int, any, error) {
 	question := lifecycle.ApprovalQuestion{Action: in.Action, CertificateID: in.CertificateID, ConsumerID: in.ConsumerID,
 		BindingID: in.BindingID, DeploymentID: in.DeploymentID, ConnectionID: in.ConnectionID, DNSID: in.DNSProfileID, JobID: in.JobID, WorkerHostID: in.WorkerHostID,
 		AdoptionEnvironment: in.AdoptionEnvironment, WindowsRoles: in.WindowsRoles, AgentVersion: in.AgentVersion, AgentSHA256: in.AgentSHA256,
-		CAProfileID: in.CAProfileID, ACMEProfileID: in.ACMEProfileID, ACMEAccountID: in.ACMEAccountID, SCEPProfileID: in.SCEPProfileID, GrantDays: in.GrantDays, CAFingerprint: in.CAFingerprint, SignedCA: in.SignedCA,
+		CAProfileID: in.CAProfileID, ACMEProfileID: in.ACMEProfileID, ACMEAccountID: in.ACMEAccountID, SCEPProfileID: in.SCEPProfileID, GrantDays: in.GrantDays, CAFingerprint: in.CAFingerprint, SignedCA: in.SignedCA, CAPolicy: in.CAPolicy,
 		RevocationReason: in.ReasonCode, VersionID: in.VersionID, BindingKind: in.BindingKind, BindingParams: in.BindingParams, FirstDelivery: in.FirstDelivery, MCPPreview: in.MCPPreview,
 		TemplateAssignment: in.TemplateAssignment, Device: in.Device, DeviceKey: in.DeviceKey, DeviceRoots: in.DeviceRoots, TrustRoot: in.TrustRoot, WorkerHostIDs: in.WorkerHostIDs}
 	if err := s.checkTeamApprovalQuestion(c, question); err != nil {
@@ -420,6 +422,9 @@ func (s *Server) previewApproval(c *call) (int, any, error) {
 		}
 		v := viewNeed(approval.Scope{Action: in.Action}, approval.Need{Production: plan.Production, Named: plan.Objects, Required: required})
 		v.Reissue = &plan
+		if v.PolicyVersion, err = s.Service.Approvals.PolicyVersion(c.r.Context(), s.db(), in.Action, plan.Objects); err != nil {
+			return failed(err)
+		}
 		return ok(v)
 	}
 	sc, n, err := s.Service.WhatApproval(c.r.Context(), question)
@@ -427,6 +432,9 @@ func (s *Server) previewApproval(c *call) (int, any, error) {
 		return failed(err)
 	}
 	v := viewNeed(sc, n)
+	if v.PolicyVersion, err = s.Service.Approvals.PolicyVersion(c.r.Context(), s.db(), sc.Action, n.Named); err != nil {
+		return failed(err)
+	}
 	if !authz.VisibleOwner(c.r.Context(), "") {
 		v.ProductionObjects = []string{}
 		v.Named = []approval.Ref{}

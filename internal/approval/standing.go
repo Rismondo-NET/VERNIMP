@@ -403,9 +403,20 @@ func (s *Service) StandingForAll(ctx context.Context, q store.Querier, certifica
 	if err != nil {
 		return nil, err
 	}
+	other := map[string]bool{}
+	if s.PolicyAllows != nil {
+		if other, err = store.ApprovalsUnderFormerPolicy(ctx, q, certificateIDs); err != nil {
+			return nil, err
+		}
+	}
 	grants := map[string][]Approval{}
 	for i, a := range list {
 		if matches[i] {
+			if other[a.ID] {
+				if _, err := s.allowsOrder(ctx, q, a, Scope{Action: ActionRenew, Certificate: a.CertificateID}, "", &a.otherLimits); err != nil {
+					return nil, err
+				}
+			}
 			grants[a.CertificateID] = append(grants[a.CertificateID], a)
 		}
 	}

@@ -82,7 +82,8 @@ func (s *Server) newOrder(r signedRequest) (response, error) {
 	if err := s.checkEnvironment(r.ctx, r.tx, r.profile); err != nil {
 		return response{}, err
 	}
-	if _, err := s.enrollmentGrant(r.ctx, r.tx, r.profile, r.account.EABID); err != nil {
+	grant, err := s.enrollmentGrant(r.ctx, r.tx, r.profile, r.account.EABID)
+	if err != nil {
 		return response{}, err
 	}
 	now := s.now()
@@ -101,7 +102,7 @@ func (s *Server) newOrder(r signedRequest) (response, error) {
 		return response{}, problem(400, "rejectedIdentifier", "an identifier is outside this profile's policy")
 	}
 	names := leafRequest(parsedCSR{IDs: ids}, p.ValidityDays, nil, nil, r.account.ID)
-	if err := s.ca.CheckEnrollmentNames(r.ctx, r.tx, p.CAID, names.DNSNames, names.IPAddresses); err != nil {
+	if err := s.ca.CheckEnrollmentNames(r.ctx, r.tx, p.CAID, grant, names.DNSNames, names.IPAddresses); err != nil {
 		if errors.Is(err, issuingca.ErrCSRPolicy) {
 			return response{}, problem(400, "rejectedIdentifier", "an identifier is outside the issuing CA's policy")
 		}

@@ -14,11 +14,13 @@ func Elapsed(validity time.Duration) time.Duration {
 
 // Headroom is the time left at the ordinary renewal date for a certificate
 // with the configured full lifetime. A shortened leaf must leave this much
-// time, or the administrator's requested lead time, for renewal to work.
+// time, or the administrator's requested lead time, for renewal to work. Lead
+// time that such a certificate has no room for does not count: it renews at the
+// ordinary date then (see lifecycle.overrideRange).
 func Headroom(validity time.Duration, beforeDays int) time.Duration {
 	const day = 24 * time.Hour
-	if beforeDays > 0 {
-		return time.Duration(beforeDays) * day
+	if lead := time.Duration(beforeDays) * day; lead > 0 && lead < validity-max(validity/10, day) {
+		return lead
 	}
 	return min(validity-validity/3, max(validity-Elapsed(validity), 3*day))
 }

@@ -279,12 +279,18 @@ func (a Acting) setupReview(ctx context.Context, n *setupNow) (*SetupReview, err
 	} else if n.gone == "" {
 		r.Problems = []store.SetupProblem{} // the steps say it
 	}
+	policy, err := store.CurrentIssuingCAPolicy(ctx, s.DB.SQL(), n.setup.Plan.CAProfileID)
+	if err != nil {
+		return r, err
+	}
+	n.policy = policy.ID
 	facts := struct {
 		SetupFacts
+		Policy          string `json:",omitempty"`
 		Certificate, CA string
 		DNS             []string
 		Replaced        []string
-	}{r.SetupFacts, n.setup.Plan.CertificateID, n.setup.Plan.CAProfileID, n.setup.Plan.DNSProfileIDs, setupReplaced(n.setup.Plan)}
+	}{r.SetupFacts, n.policy, n.setup.Plan.CertificateID, n.setup.Plan.CAProfileID, n.setup.Plan.DNSProfileIDs, setupReplaced(n.setup.Plan)}
 	r.Revision = digest(facts) + "." + digest(r.Approvals)
 	if !authz.Allow(a.teamScope().Global, authz.Read) {
 		r.Agents = []EnrollmentAgent{} // hosts are not the business of a team
@@ -593,7 +599,7 @@ func (a Acting) SetupApprovalInput(ctx context.Context, id, revision string) (in
 	} else if in, _, err = a.s.setupStandingInput(ctx, n); err != nil {
 		return in, err
 	}
-	in.Reason = "Secure " + n.conn.Name
+	in.Reason, in.PolicyVersion = "Secure "+n.conn.Name, n.policy
 	return in, nil
 }
 

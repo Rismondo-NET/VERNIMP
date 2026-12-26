@@ -613,7 +613,7 @@ func (s *Service) CreateInitializeBindingTx(ctx context.Context, tx *sql.Tx, act
 	if err != nil {
 		return a, err
 	}
-	return a, s.insert(ctx, tx, a)
+	return a, s.insert(ctx, tx, a, noCAPolicy)
 }
 
 func (s *Service) draftInitializeBinding(ctx context.Context, q store.Querier, actor, reason string, ttl time.Duration, sc Scope) (Approval, error) {

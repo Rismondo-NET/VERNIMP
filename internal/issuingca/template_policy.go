@@ -42,13 +42,7 @@ func applyTemplateUsageBounds(leaf *x509.Certificate, p Policy, chain []*x509.Ce
 	keys, usage, extra := t.Usages()
 	allowedKeys, allowedUsage, allowedExtra := limit.Usages()
 	for _, issuer := range chain {
-		if len(issuer.ExtKeyUsage)+len(issuer.UnknownExtKeyUsage) == 0 || slices.Contains(issuer.ExtKeyUsage, x509.ExtKeyUsageAny) {
-			continue
-		}
-		if slices.ContainsFunc(usage, func(u x509.ExtKeyUsage) bool { return !slices.Contains(issuer.ExtKeyUsage, u) }) ||
-			slices.ContainsFunc(extra, func(oid asn1.ObjectIdentifier) bool {
-				return !slices.ContainsFunc(issuer.UnknownExtKeyUsage, oid.Equal)
-			}) {
+		if !issuerAllows(issuer, usage, extra) {
 			return fmt.Errorf("the template exceeds an issuing chain certificate's extended key usages")
 		}
 	}
@@ -88,8 +82,13 @@ func (a *Authority) ValidateTemplatePolicy(ctx context.Context, q store.Querier,
 	return applyTemplateUsageBounds(&x509.Certificate{}, p, chain, t)
 }
 
-func (a *Authority) EnableTemplateLogon(ctx context.Context, q store.Querier, id string) error {
-	if _, err := q.ExecContext(ctx, `UPDATE issuing_ca_profiles SET policy=json_set(policy,'$.allowKerberosLogon',json('true')) WHERE ca_profile_id=?`, id); err != nil {
+func (a *Authority) EnableTemplateLogon(ctx context.Context, q store.Querier, id, actor string) error {
+	p, err := loadPolicy(ctx, q, id)
+	if err != nil {
+		return err
+	}
+	p.AllowKerberosLogon = true
+	if err := store.SetIssuingCAPolicy(ctx, q, id, store.JSONString(p), actor, a.Clock.Now()); err != nil {
 		return err
 	}
 	return store.SeedCertificateTemplates(ctx, q, id, "domain-controller")

@@ -542,7 +542,8 @@
   }
 
   function focusEditor(root) {
-    const first = [...root.querySelectorAll('input, select, textarea')].find((item) => !item.disabled && item.getClientRects().length);
+    const first = [...root.querySelectorAll('input, select, textarea')].find((item) => !item.disabled && item.getClientRects().length
+      && (item.type !== 'radio' || item.checked || !root.querySelector(`input[name="${CSS.escape(item.name)}"]:checked`)));
     (first || $('#modal-title', root)).focus();
   }
   // A toast belongs to the page it was said on. It names its tone (a confirmation never wears the

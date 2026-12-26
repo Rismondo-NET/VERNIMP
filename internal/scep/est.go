@@ -53,7 +53,11 @@ func SplitESTPath(u *url.URL) (id, operation string, ok bool) {
 	return id, operation, ok && id != "" && len(id) <= 64
 }
 
-// ESTAddress is the address of a profile, or empty while the listener is off.
+// HasAddress says whether the server address is set. Every new profile needs it.
+func (s *Server) HasAddress() bool { return s.opts.Origin != "" }
+
+// ESTAddress is the address of a profile. It is empty without a listener or
+// without the server address, and it does not say that devices reach it.
 func (s *Server) ESTAddress(id string) string {
 	if s.opts.ESTOrigin == "" {
 		return ""

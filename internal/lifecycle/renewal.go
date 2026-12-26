@@ -768,6 +768,9 @@ type RenewalApproval struct {
 	CurrentApproval bool                 `json:"currentApproval,omitempty"`
 	CurrentExpiry   *time.Time           `json:"currentApprovalExpiresAt"`
 	Missing         []RenewalApprovalGap `json:"missing"`
+	// OtherLimits says that the CA issues more than when the current approval
+	// was given.
+	OtherLimits bool `json:"-"`
 }
 
 // ActionGap distinguishes an uncovered order from an uncovered destination.
@@ -838,6 +841,7 @@ type StandingPreview struct {
 	CertificateNames  []string         `json:"certificateNames"`
 	Environment       string           `json:"environment"`
 	ScopeHash         string           `json:"scopeHash"`
+	PolicyVersion     string           `json:"policyVersion,omitempty"` // of its VERNIMP CA
 	TemplateName      string           `json:"templateName,omitempty"`
 	TemplateVersion   int              `json:"templateVersion,omitempty"`
 	CAProfileID       string           `json:"caProfileId"`
@@ -881,7 +885,11 @@ func (s *Service) PreviewStanding(ctx context.Context, id string) (StandingPrevi
 	if err != nil {
 		return out, err
 	}
-	out = StandingPreview{CertificateID: c.ID, CertificateName: c.Name, CertificateNames: c.Names, Environment: c.Environment, ScopeHash: digest, Previous: previous,
+	policy, err := store.CurrentIssuingCAPolicy(ctx, tx, ca.ID)
+	if err != nil {
+		return out, err
+	}
+	out = StandingPreview{PolicyVersion: policy.ID, CertificateID: c.ID, CertificateName: c.Name, CertificateNames: c.Names, Environment: c.Environment, ScopeHash: digest, Previous: previous,
 		CAProfileID: ca.ID, CAProfileName: ca.Name, Bindings: bindings, Actions: append([]string{}, approval.StandingActions...)}
 	if c.TemplateVersionID != "" {
 		out.TemplateName, out.TemplateVersion, err = store.CertificateTemplatePinLabel(ctx, tx, c)
@@ -1019,7 +1027,9 @@ func renewalApprovalAlert(c store.Certificate, need *RenewalApproval) approvalAl
 		action = approval.ActionDeliver
 	}
 	evidence := map[string]any{"certificate": c.ID, "renewal_starts_at": due, "due_at": due, "approval_kind": "standing", "action": action}
-	if need.CurrentExpiry != nil {
+	if need.OtherLimits {
+		ends = "the CA issues more than when the current approval was given"
+	} else if need.CurrentExpiry != nil {
 		expires := need.CurrentExpiry.UTC().Format(time.RFC3339)
 		ends = "the current approval ends " + expires
 		evidence["expires_at"] = expires

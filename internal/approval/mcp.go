@@ -97,7 +97,11 @@ func (s *Service) mcpCovering(ctx context.Context, tx *sql.Tx, req *mcpRequest, 
 		return nil, err
 	}
 	a.Auto, a.Via = true, "mcp"
-	if err := s.insert(ctx, tx, a); err != nil {
+	reviewed, known, err := lastReviewed(ctx, tx, a, n.Production)
+	if err != nil || !known {
+		return nil, err
+	}
+	if err := s.insert(ctx, tx, a, asGiven(reviewed)); err != nil {
 		return nil, err
 	}
 	return &a, nil

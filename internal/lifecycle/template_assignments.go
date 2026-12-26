@@ -165,7 +165,7 @@ func (a Acting) EnableCATemplateLogon(ctx context.Context, caID string) error {
 		if _, err := s.Approvals.Admit(ctx, tx, sc, a.who.ID, "ca_template_logon:"+caID); err != nil {
 			return err
 		}
-		if err := s.IssuingCA.EnableTemplateLogon(ctx, tx, caID); err != nil {
+		if err := s.IssuingCA.EnableTemplateLogon(ctx, tx, caID, a.who.ID); err != nil {
 			return err
 		}
 		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: a.who.ID, Action: "ca_profile.template_logon_enabled", ObjectType: "ca_profile", ObjectID: caID})

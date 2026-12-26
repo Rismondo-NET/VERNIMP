@@ -567,6 +567,8 @@ func (s *Server) controlHandler() http.Handler {
 			err = s.seedHost(r.Context(), "production")
 		case "legacy-production-consumer":
 			err = s.seedLegacyProductionConsumer(r.Context(), r.URL.Query().Get("consumer"))
+		case "ca-signed":
+			result, err = s.signAsParent(r.Context(), r.URL.Query().Get("ca"), r.URL.Query().Get("serversOnly") == "true")
 		case "restore-quarantine":
 			var restored string
 			restored, err = s.startRestored(r.Context())

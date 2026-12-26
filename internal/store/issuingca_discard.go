@@ -97,6 +97,7 @@ func DiscardIssuingCADraft(ctx context.Context, tx *sql.Tx, id string, draft Iss
 		// profile that refers to the CA stops these deletions.
 		statements = append(statements,
 			`DELETE FROM certificate_templates WHERE ca_profile_id=?`,
+			`DELETE FROM issuing_ca_policy_versions WHERE ca_profile_id=?`,
 			`DELETE FROM issuing_ca_profiles WHERE ca_profile_id=?`,
 			`DELETE FROM ca_profiles WHERE id=?`)
 	}
