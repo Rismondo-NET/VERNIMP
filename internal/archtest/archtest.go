@@ -107,9 +107,15 @@ var handlerReads = map[string][]string{
 // storeWrite is how a store function that changes something is named.
 var storeWrite = regexp.MustCompile(`^(Create|Set|Update|Delete|Raise|Close|Put|Record|Insert|Remove|Append|Replace|Mark|Abandon)`)
 
-const testSeam = "LoopbackForTests"
+var testSeams = []string{"LoopbackForTests", "IntuneNamesForTests"}
 
-// seamHomes are the only packages whose product code may name the seam.
+// intuneNamesFiles carry IntuneNamesForTests from the application to the SCEP server.
+var intuneNamesFiles = []string{
+	"internal/app/app.go", "internal/lifecycle/objects.go", "internal/lifecycle/scep.go",
+	"internal/scep/server.go", "internal/scep/est.go",
+}
+
+// seamHomes are the only packages whose product code may name a seam.
 var seamHomes = []string{"internal/netguard/", "internal/authz/", "internal/app/", "internal/archtest/"}
 
 var fixedSeamNames = []string{"FixedTestNetwork", "FixedTests"}
@@ -531,10 +537,13 @@ func checkGo(path string, src []byte) []Violation {
 				add(RuleWrites, x.Pos(), "adapter writes belong in write*.go")
 			}
 		case *ast.Ident:
-			if x.Name == testSeam && !testSupport && !slices.ContainsFunc(seamHomes, func(h string) bool { return strings.HasPrefix(path, h) }) {
-				add(RuleTestSeam, x.Pos(), testSeam+" is for tests and the code that wires them")
+			if slices.Contains(testSeams, x.Name) && !testSupport && !slices.ContainsFunc(seamHomes, func(h string) bool { return strings.HasPrefix(path, h) }) {
+				add(RuleTestSeam, x.Pos(), x.Name+" is for tests and the code that wires them")
 			}
 			if slices.Contains(fixedSeamNames, x.Name) && !testSupport && !slices.Contains(fixedSeamFiles, path) {
+				add(RuleTestSeam, x.Pos(), x.Name+" is for tests and the code that wires them")
+			}
+			if x.Name == "IntuneNames" && !testSupport && !slices.Contains(intuneNamesFiles, path) {
 				add(RuleTestSeam, x.Pos(), x.Name+" is for tests and the code that wires them")
 			}
 			if x.Name == "InsecureSkipVerify" && !strings.HasPrefix(path, "internal/netguard/") &&
@@ -553,7 +562,7 @@ func checkGo(path string, src []byte) []Violation {
 			}
 			if !testSupport && !strings.HasPrefix(path, "internal/archtest/") {
 				literal := strings.ToLower(v)
-				if strings.Contains(literal, "loopback_for_tests") || strings.Contains(literal, "fixed_test_network") ||
+				if strings.Contains(literal, "loopback_for_tests") || strings.Contains(literal, "intune_names_for_tests") || strings.Contains(literal, "fixed_test_network") ||
 					strings.Contains(literal, "fixed_tests") || strings.Contains(literal, "fixedtestnetwork") || strings.Contains(literal, "fixedtests") {
 					add(RuleTestSeam, x.Pos(), "the test seam is not a configuration key")
 				}
@@ -570,7 +579,7 @@ func checkGo(path string, src []byte) []Violation {
 			if st, ok := x.Type.(*ast.StructType); ok && !testSupport && strings.HasPrefix(path, "internal/app/") && x.Name.Name != "Options" {
 				for _, f := range st.Fields.List {
 					for _, n := range f.Names {
-						if n.Name == testSeam || slices.Contains(fixedSeamNames, n.Name) {
+						if slices.Contains(testSeams, n.Name) || slices.Contains(fixedSeamNames, n.Name) {
 							add(RuleTestSeam, n.Pos(), n.Name+" is a member of "+x.Name.Name+", which is configuration")
 						}
 					}

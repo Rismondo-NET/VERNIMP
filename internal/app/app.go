@@ -229,7 +229,11 @@ type Options struct {
 	// configuration and exists only for tests: the repository rules fail the
 	// build of any other use.
 	LoopbackForTests bool
-	FixedTestNetwork *deploy.FixedTestNetwork // optional test origins; never loaded from config
+	// IntuneNamesForTests lets new SCEP profiles leave names to Intune. No release
+	// offers that until it was shown against the real service, see
+	// internal/scep/managed.go. Like LoopbackForTests it exists only for tests.
+	IntuneNamesForTests bool
+	FixedTestNetwork    *deploy.FixedTestNetwork // optional test origins; never loaded from config
 	// HostResolvers returns the resolvers (host:port) of the host, which are used
 	// for CNAME and name server questions when dns_resolvers is unset. Nil means
 	// the system's own (/etc/resolv.conf on Linux); tests pass a function
@@ -625,7 +629,7 @@ func (a *App) wireCell(ctx context.Context, opt Options, envs authz.Environments
 	notifications.Overview = a.API
 	a.API.RecoverAdmin = a.recoverer(keys.Vault, clk, platform.Auth).recover
 	svc.ConsoleDefaultURL, svc.ConsolePublicURL, svc.AgentConsoleOptions = defaultURL, publicURL, a.agentConsoleOptions
-	svc.ESTOrigin = estOrigin(cfg, publicURL)
+	svc.ESTOrigin, svc.IntuneNames = estOrigin(cfg, publicURL), opt.IntuneNamesForTests
 	svc.HostSettings = &lifecycle.HostSettings{
 		ConsoleListen: cfg.Listen, AgentListen: cfg.WorkerListen, AllowedHosts: append([]string{}, cfg.AllowedHosts...),
 		PublicAllowed: cfg.AllowPublicListen, FileTLS: cfg.TLSCert != "", TickSeconds: int(cfg.tickInterval() / time.Second),

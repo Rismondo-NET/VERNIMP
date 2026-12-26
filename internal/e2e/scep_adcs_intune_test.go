@@ -802,7 +802,7 @@ func TestSCEPADCSManagedNamesPutMatrix(t *testing.T) {
 
 func TestSCEPADCSManagedNamesTenantPutMatrix(t *testing.T) {
 	w, opt := cellWorld(t)
-	w.cfg.PublicURL = "https://127.0.0.1:8443"
+	w.cfg.PublicURL, opt.IntuneNamesForTests = "https://127.0.0.1:8443", true
 	a, err := app.New(w.ctx, w.cfg, opt)
 	cellOK(t, err)
 	t.Cleanup(func() { cellOK(t, a.Close()) })

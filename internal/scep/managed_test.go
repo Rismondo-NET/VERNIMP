@@ -1031,3 +1031,56 @@ func TestRequestsInTheShapeOfPhones(t *testing.T) {
 	old.wantRefusal(get(old, old.message(wire.PKCSReq, nil, wrapping{content: tripleDES(t, old.csr(), old.ra[0])})), wire.BadAlg, causeTripleDES)
 	old.wantRefusal(old.send(old.message(wire.PKCSReq, old.csr(), wrapping{digest: pkcs7.OIDDigestAlgorithmSHA1})), wire.BadAlg, causeAlgorithm)
 }
+
+// A release has the option off: no new profile leaves names to Intune, and one
+// that lists its names is created as before.
+func TestAReleaseLeavesNoNamesToIntune(t *testing.T) {
+	w := newWorld(t, store.EnvLab, nil)
+	w.s.opts.IntuneNames = false
+	for _, kinds := range [][]string{{managedCommonName}, {managedSubject}, managedKinds} {
+		in := ProfileInput{Settings: Settings{Authorization: AuthIntune, Names: Names{Intune: slices.Clone(kinds), CommonNames: []string{"Device-*"}}}}
+		if _, _, err := w.s.CreateProfile(w.ctx, "admin", in); !errors.Is(err, ErrInput) || !strings.Contains(err.Error(), "this release cannot leave names to Intune") {
+			t.Errorf("%v: %v", kinds, err)
+		}
+	}
+	if w.s.OffersIntuneNames() {
+		t.Error("the server offers it")
+	}
+}
+
+// A database of a build between two releases can hold such a profile.
+func TestAReleaseKeepsAStoredProfileWithNamesOfIntuneOff(t *testing.T) {
+	t.Parallel()
+	w, service, p := managing(t, 0, store.EnvLab, nil, nil)
+	service.Expect("good", intunedouble.Names{Subject: []string{"CN=" + entraID, "OU=" + p.ID}})
+	d := w.device(p, 1, "good", entraID)
+	d.id = "txn-closed"
+	d.template = x509.CertificateRequest{RawSubject: subjectOf(t, []field{utf8Field(oidCN, entraID)}, []field{utf8Field(oidOU, p.ID)})}
+	raw := d.message(wire.PKCSReq, d.csr(), wrapping{})
+	w.s.opts.IntuneNames = false
+	ask := func() int {
+		status, _ := w.post(p.URL, raw)
+		return status
+	}
+	if got := ask(); got != http.StatusNotFound {
+		t.Errorf("the closed profile answers with %d", got)
+	}
+	if w.count("SELECT count(*) FROM scep_requests WHERE state='issued'") != 0 {
+		t.Error("a certificate was issued")
+	}
+	stored, err := w.s.Profile(w.ctx, p.ID)
+	w.ok(err)
+	if stored.Enabled || stored.Status != "disabled" {
+		t.Errorf("the stored profile is on: %v %s", stored.Enabled, stored.Status)
+	}
+	on := true
+	_, _, err = w.s.UpdateProfile(w.ctx, "admin", p.ID, ProfileInput{Name: p.Name, CAID: p.CAID, Settings: p.Settings, Enabled: &on})
+	if !errors.Is(err, ErrInput) || !strings.Contains(err.Error(), "stays off") {
+		t.Errorf("turned on again: %v", err)
+	}
+	// The request itself was good.
+	w.s.opts.IntuneNames = true
+	if got := ask(); got != http.StatusOK || w.count("SELECT count(*) FROM scep_requests WHERE state='issued'") != 1 {
+		t.Errorf("with the mode on: %d", got)
+	}
+}

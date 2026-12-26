@@ -33,6 +33,8 @@ export function liveRoutes({ production }) {
     ['settings-acme', 'settings/acme'],
     ['settings-acme-new', 'settings/acme/new'],
     ['settings-dns', 'settings/dns'],
+    ['settings-blackouts', 'settings/blackouts'],
+    ['settings-secret-stores', 'settings/secret-stores'],
     ['settings-dns-new', 'settings/dns/new'],
     ['settings-scep', 'settings/scep'],
     ['settings-reports', 'settings/reports'],

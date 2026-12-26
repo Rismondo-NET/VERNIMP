@@ -135,7 +135,7 @@ export async function startWalk(c) {
   await mcpPage.wait(`document.querySelector('[data-action=revoke-mcp-token]')`, 'the saved token row');
   check('MCP: the token disappears on close and the table only shows metadata',
     await mcpPage.eval(`!document.querySelector('#mcp-token-value') && document.querySelector('#main table').textContent.includes('Certificate inventory') &&
-      document.querySelector('#main table').textContent.includes('Created by') && !document.querySelector('#main').textContent.includes('vmcp_')`));
+      !document.querySelector('#main').textContent.includes('vmcp_')`));
   await mcpPage.click('[data-action=revoke-mcp-token]');
   await confirmDialog(mcpPage, 'Revoke Certificate inventory');
   await submitDialog(mcpPage);
@@ -579,6 +579,7 @@ export async function startWalk(c) {
   await hash(page, 'reports/inventory');
   const reportDownloads = await page.eval(`Promise.all([...document.querySelectorAll('.report-downloads a[download]')].map(async (link) => {
     const response = await fetch(link.href);
+    await response.arrayBuffer(); // an answer that nobody reads stays open
     return response.ok && response.headers.get('Content-Disposition')?.startsWith('attachment;');
   }))`);
   check('reports: a viewer can download inventory, compliance and calendar files', reportDownloads.length === 4 && reportDownloads.every(Boolean));

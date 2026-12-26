@@ -76,7 +76,7 @@ export function checkServiceApplyOptions() {
       html, button: (label, { data }) => `<button data-decision="${data.decision}">${label}</button>`,
       may: () => true, roleReason: () => '', when: () => '', facts: () => '', chip: () => '',
       title: (label, _, action) => label + (action || ''), panel: (_, body) => body, empty: () => '',
-      durationWords: (text) => text,
+      durationWords: (text) => text, localTimes: (text) => text,
       clock: { now: () => Date.parse('2026-01-02T03:04:05Z') },
       $: (selector, root) => root.querySelector(selector),
     },

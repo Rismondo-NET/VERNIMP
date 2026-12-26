@@ -36,6 +36,11 @@ import (
 //
 // Therefore Intune only ever replaces the list of the common name or of the other
 // subject fields. Everything else about a request is checked here.
+//
+// No release creates such a profile yet, see Options.IntuneNames. Microsoft
+// documents that Intune compares the subject and the alternative names. It does
+// not document that Intune refuses a subject with an added or changed field, and
+// the mark depends on that. It has to be shown against the real service first.
 const (
 	managedCommonName = "common_name"
 	managedSubject    = "subject"

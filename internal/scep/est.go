@@ -56,6 +56,9 @@ func SplitESTPath(u *url.URL) (id, operation string, ok bool) {
 // HasAddress says whether the server address is set. Every new profile needs it.
 func (s *Server) HasAddress() bool { return s.opts.Origin != "" }
 
+// OffersIntuneNames says whether a new profile can leave names to Intune.
+func (s *Server) OffersIntuneNames() bool { return s.opts.IntuneNames }
+
 // ESTAddress is the address of a profile. It is empty without a listener or
 // without the server address, and it does not say that devices reach it.
 func (s *Server) ESTAddress(id string) string {

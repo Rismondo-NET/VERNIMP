@@ -1,5 +1,6 @@
 // Names managed by Intune in a browser: a new profile for devices, by keyboard, then the page of the
-// profile and the same form for a profile that exists.
+// profile and the same form for a profile that exists. Without intuneNames, as in every release so far, the
+// form asks for the list.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { runConsoleWalk } from './console-walk.mjs';
@@ -23,7 +24,7 @@ test('a new Intune profile leaves the common name to Intune, and a list stays on
   const answers = {
     health: { status: 'ok', bootstrapRequired: false }, session: { user: { id: 'u', name: 'Administrator', role: 'admin', source: 'local' }, version: 'test', serverTime: at },
     'console/names': { names: [] }, 'setup-guide': { finished: true }, updates: { hold: { active: false }, installedVersion: 'test' }, 'team-access': { teams: [] }, alerts: { alerts: [] }, jobs: { jobs: [] },
-    'dns-profiles': { dnsProfiles: [] }, 'scep-profiles': { profiles: [], estAvailable: true, serverAddressSet: true }, 'ca-profiles': { caProfiles: [{ id: 'own', name: 'Own CA', source: 'vernimp', environment: 'lab' }] },
+    'dns-profiles': { dnsProfiles: [] }, 'scep-profiles': { profiles: [], estAvailable: true, serverAddressSet: true, intuneNames: true }, 'ca-profiles': { caProfiles: [{ id: 'own', name: 'Own CA', source: 'vernimp', environment: 'lab' }] },
     [`scep-profiles/${ID}`]: stored, [`scep-profiles/${ID}/requests`]: { requests: [request] }, 'scep-profiles/scp2': listed, 'scep-profiles/scp2/requests': { requests: [] },
     [`scep-profiles/${ID}/intune-script`]: { script: 'x', subject: SUBJECT, certificateProfiles: ['Root'], scepProfile: 'Laptops' },
     'scep-profiles/scp3': kiosk, 'scep-profiles/scp3/requests': { requests: [] },
@@ -118,15 +119,14 @@ test('a new Intune profile leaves the common name to Intune, and a list stays on
   assert.equal(await page.eval(`(() => { const b = document.querySelector('#main [data-value="OU=scp3"]'); return !!b && b.checkVisibility(); })()`), true, 'the ID of the profile can be copied');
   await looks('by-hand', '#main li:has(> [data-value="OU=scp3"])');
 
-  // An existing list-only profile shows its fixed choice as plain text (no disabled radio).
+  // An existing list-only profile has only its lists.
   await page.eval(`location.hash = 'settings/scep/scp2'`);
   await page.wait(`document.querySelector('#main').textContent.includes('Older laptops') && !!document.querySelector('[data-action=edit-scep-profile]')`, 'the older profile', 8000);
   await page.click('[data-action=edit-scep-profile]');
-  await page.wait(`!!document.querySelector('#scep-profile-edit [data-field=nameSourceInfo]')`, 'the list-only editor', 8000);
+  await page.wait(`!!document.querySelector('#scep-profile-edit [data-field=commonNames]')`, 'the list-only editor', 8000);
   assert.equal(await page.eval(`!!document.querySelector('#scep-profile-edit [name=nameSource]')`), false, 'no radio on edit');
-  assert.match(await inside('#scep-profile-edit').text('nameSourceInfo'), /Only names on this list.*create a new profile here and in Intune/s);
-  assert.equal(await inside('#scep-profile-edit').shown('intuneChecks'), false);
-  await looks('edit-listed', '#scep-profile-edit [data-field=nameSourceInfo]');
+  for (const [name, shown] of [['nameSourceInfo', false], ['intuneChecks', false], ['commonNames', true]]) assert.equal(await inside('#scep-profile-edit').shown(name), shown, name);
+  await looks('edit-listed', '#scep-profile-edit [data-field=commonNames]');
   // Leaving Intune says what is lost before it is saved, and choosing Intune again takes it back.
   assert.equal(await inside('#scep-profile-edit').shown('leavesIntune'), false);
   await page.click('#scep-profile-edit [name=authorization][value=one_time]');

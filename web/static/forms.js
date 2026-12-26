@@ -618,7 +618,8 @@
         const name = wrap?.dataset.field;
         const follows = fieldsNow().find((f) => f.hintFor && f.name === name);
         if (follows) document.getElementById(`${formId}-${name}-hint`).textContent = follows.hintFor(read()[name]);
-        const live = fieldsNow().filter((f) => f.live && (f.name === name || f.validateWith === name));
+        const solved = (f) => f.validateWith?.includes?.(name) && Array.isArray(f.validateWith) && field(f.name)?.classList.contains('has-error');
+        const live = fieldsNow().filter((f) => (f.live && (f.name === name || f.validateWith === name)) || solved(f));
         if (live.length) {
           const all = read();
           for (const f of live) {

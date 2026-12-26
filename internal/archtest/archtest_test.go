@@ -180,6 +180,15 @@ var _ = Options{LoopbackForTests: true}
 	add("internal/lifecycle/seam.go", `package lifecycle
 var _ = g.LoopbackForTests
 `)
+	add("cmd/vernimpd/names_seam.go", `package main
+var _ = Options{IntuneNamesForTests: true}
+`)
+	add("internal/devserver/names_seam.go", `package devserver
+func f() { svc.IntuneNames = true }
+`)
+	add("internal/app/names_key.go", `package app
+var names = "intune_names_for_tests"
+`)
 	add("internal/app/config.go", `package app
 type Config struct{ LoopbackForTests bool }
 `)
@@ -217,8 +226,8 @@ var _ = d.FixedTests
 		RuleWrites: {"internal/adapters/y/y.go"},
 		RuleTLS:    {"internal/x/tls.go"},
 		RuleExec:   {"internal/installer/other.go", "internal/x/exec.go"},
-		RuleTestSeam: {"cmd/vernimpd/seam.go", "internal/app/config.go", "internal/app/fixed_config.go", "internal/app/fixed_key.go",
-			"internal/app/key.go", "internal/deploy/seam.go", "internal/lifecycle/fixed_seam.go", "internal/lifecycle/seam.go"},
+		RuleTestSeam: {"cmd/vernimpd/names_seam.go", "cmd/vernimpd/seam.go", "internal/app/config.go", "internal/app/fixed_config.go", "internal/app/fixed_key.go",
+			"internal/app/key.go", "internal/app/names_key.go", "internal/deploy/seam.go", "internal/devserver/names_seam.go", "internal/lifecycle/fixed_seam.go", "internal/lifecycle/seam.go"},
 		RuleEntry:    {"internal/httpapi/approvals.go", "internal/httpapi/deployer.go", "internal/httpapi/direct.go", "internal/httpapi/engine.go", "internal/httpapi/write.go"},
 		RuleUnparsed: nil,
 	} {

@@ -112,6 +112,29 @@ func exerciseSCEPIntune(t *testing.T) *world {
 	return w
 }
 
+// A server wired like a release says that it leaves no names to Intune and
+// refuses such a profile. One with a list works.
+func TestSCEPAReleaseLeavesNoNamesToIntune(t *testing.T) {
+	w := newWorldWith(t, worldOptions{asReleased: true})
+	enableSCEP(w)
+	admin := w.admin()
+	ca := id(w, admin.must(201, "POST", issuingCAsPath, map[string]any{"name": "SCEP Lab CA", "environment": "lab",
+		"issuerUrl": "http://pki.example.test/scep.crt", "crlUrl": "http://pki.example.test/scep.crl"}))
+	if out := admin.must(200, "GET", scepProfiles, nil); out["intuneNames"] != false {
+		t.Fatalf("answer = %v", out)
+	}
+	body := scepBody(ca, "Laptops", "intune")
+	body["names"] = map[string]any{"commonNames": []string{"Device-*"}, "intune": []string{"common_name"}}
+	if out := admin.must(400, "POST", scepProfiles, body); !strings.Contains(fmt.Sprint(out), "this release cannot leave names to Intune") {
+		t.Fatalf("answer = %v", out)
+	}
+	if out := admin.must(200, "GET", scepProfiles, nil); len(out["profiles"].([]any)) != 0 {
+		t.Fatalf("answer = %v", out)
+	}
+	body["names"] = map[string]any{"commonNames": []string{"Device-*"}}
+	admin.must(201, "POST", scepProfiles, body)
+}
+
 // What nobody can change about a profile with names managed by Intune does not
 // keep it on when its CA becomes stricter.
 func TestSCEPManagedNamesProfileIsTurnedOffUnderAStricterCA(t *testing.T) {
