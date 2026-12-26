@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -57,6 +58,7 @@ type httpRedirector struct {
 	// enroll answers a SCEP request of a profile that allows plain HTTP. Only
 	// these requests are parsed beyond maxPlainHead.
 	enroll func(*http.Request) *http.Response
+	log    *slog.Logger
 }
 
 // Accept implements net.Listener.
@@ -115,6 +117,7 @@ func (c *sniffConn) linger() {
 
 // answer reads the rest of the request head, within its bound, and replies.
 func (c *sniffConn) answer(head []byte) {
+	defer logPanic(c.l.log, "console_plain_http")
 	if g := c.l.requests; g != nil {
 		if !g.enter() {
 			return
@@ -253,7 +256,7 @@ func (c *sniffConn) refuse(headOnly bool) {
 
 // redirectListener wraps the console's listener.
 func (a *App) redirectListener(l net.Listener, requests *runtimeRequests) net.Listener {
-	return &httpRedirector{Listener: l, requests: requests, match: a.API.MatchHost, refusal: httpapi.RefusalPage(a.API.PublicURL), pki: a.plainPKI, enroll: a.plainEnrollment,
+	return &httpRedirector{Listener: l, requests: requests, match: a.API.MatchHost, refusal: httpapi.RefusalPage(a.API.PublicURL), pki: a.plainPKI, enroll: a.plainEnrollment, log: a.Log,
 		denied: func(remote, method, path string) {
 			if len(path) > 200 {
 				path = path[:200]

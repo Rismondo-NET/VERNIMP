@@ -44,7 +44,7 @@ test('secure grants', () => runConsoleWalk('secure grants', async ({ page, dev, 
     const root = { uid: 0, gid: 0, mode: '0644' };
     window.use = (n, dir, key, blockers, more) => ({ config: '/etc/nginx/nginx.conf', line: 7, layout: 'separate', state: 'read', kind: 'nginx', certificate: dir + '/site' + n + '.pem', key: key + '/site' + n + '.key',
       fingerprint: print(String(n)), certificate_file: root, key_file: { ...root, mode: '0600' }, names: ['app.example.test'], port: 8440 + n, blockers, ...more });
-    window.computer = (linux, uses) => { Object.assign(window, { asked: 0, inspected: 0, answer: null, sent: [], problems: [] });
+    window.computer = (linux, uses) => { Object.assign(window, { asked: 0, inspected: 0, kept: null, inspecting: null, answer: null, sent: [], problems: [] });
       window.host = { id: 'hst', hostname: 'app.example.test', state: 'active', connection_profile_id: 'linux', agent_version: '1.1.42', address: '10.0.0.9', linux: { arch: 'amd64', ...linux } };
       window.uses = uses; };
     const inspection = () => ({ observed_at: new Date().toISOString(), result: { certificates: window.uses.map((u) => ({ fingerprint: u.fingerprint, not_after: soon, details: { dns_names: u.names } })),
@@ -53,14 +53,16 @@ test('secure grants', () => runConsoleWalk('secure grants', async ({ page, dev, 
       connectionProfiles: () => ({ connectionProfiles: [{ id: 'linux', adapter: 'hostagent', name: 'app.example.test', environment: 'lab', host: '', port: 0, status: 'ok', config: {} }] }),
       // The page keeps the answer until the test lets it go.
       host: async () => { window.asked++; if (window.answer) { const reply = await window.answer; if (reply instanceof Error) throw reply; } return structuredClone(window.host); },
-      hosts: () => ({ hosts: [structuredClone(window.host)] }), hostCertificateReview: () => ({ ...structuredClone(window.host), observations: { inventory: structuredClone(inspection()) } }),
-      inspectHost: () => { window.inspected++; return { jobId: 'job' }; }, job: () => ({ id: 'job', state: 'succeeded' }), consumers: () => ({ consumers: [] }),
+      hosts: () => ({ hosts: [structuredClone(window.host)] }), hostCertificateReview: () => ({ ...structuredClone(window.host), observations: { inventory: structuredClone(window.kept || inspection()) } }),
+      inspectHost: () => { window.inspected++; window.kept = null; window.inspecting?.(); return { jobId: 'job' }; }, job: () => ({ id: 'job', state: 'succeeded' }), consumers: () => ({ consumers: [] }),
       checkSystemSetup: () => ({ names: [], cas: [{ id: 'ca', name: 'Lab CA', environment: 'lab' }], caProfileId: 'ca', dnsProfileIds: [], problems: window.problems,
         existing: [{ id: 'crt', name: 'Wildcard', names: ['*.example.test'], issuer: 'Lab CA', issuerEnvironment: 'lab', environment: 'lab', notAfter: soon, lacks: [] }], certificateId: 'crt' }),
       checkDeviceAddress: () => ({ answers: [{ address: '10.0.0.9', status: 'available' }], environments: { lab: { installed: [], allowed: [], uses: [] } } }),
       createSystemSetup: async () => { window.sent.push('createSystemSetup'); await window.saving; throw new V.api.ApiError('Stopped by the test.'); },
     };
     V.api.call = async (name, options) => answers[name] ? answers[name](options) : call(name, options);
+    /** The server keeps what the computer reported until now, until it is asked again. */
+    window.keep = () => { window.kept = structuredClone(inspection()); };
     /** The answer to the next question waits, and is given with this. */
     window.hold = () => { let give; window.answer = new Promise((done) => { give = done; }); window.give = (reply) => { window.answer = null; give(reply); }; window.asked = 0; };
   })()`);
@@ -209,6 +211,96 @@ test('secure grants', () => runConsoleWalk('secure grants', async ({ page, dev, 
   await seen(opened, 'the place that is allowed now');
   assert.deepEqual(await commands(), []);
   phase('return');
+
+  // ---- only the permission changed: the computer is asked once, and nobody has to choose "Read again" ----
+  const leave = async () => { await page.eval(`location.hash = '#secure'`); await seen(`!document.querySelector('#secure-form')`, 'the list of systems'); };
+  const back = () => page.eval(`location.hash = '#secure/host/hst?visit=${visit}'`);
+  await open(one, `[${FREE}, ${MISSING}]`);
+  await leave();
+  await page.eval(`keep(); ${both}`);
+  await back();
+  await seen(opened, 'the place that is allowed now, without a click');
+  assert.deepEqual([await page.eval('inspected'), await commands()], [1, []], 'one question to the computer, and no command');
+  phase('only the permission');
+
+  // ---- the permission is taken back while the computer is read, and given again while another page is open ----
+  await open(one, `[${FREE}, ${MISSING}]`);
+  await page.eval(`(() => { const before = structuredClone(host.linux), blocked = uses; window.inspecting = () => { hold(); host.linux = before; uses = blocked; }; })()`);
+  await page.eval(both);
+  await seen('inspected > 0 && asked > 0', 'the computer read, and the next question on its way');
+  assert.deepEqual(await commands(), ['sudo vernimp-agent allow --path /etc/new'], 'not allowed again');
+  await leave();
+  await page.eval(`(() => { inspecting = null; ${both}; give(); })()`);
+  await back();
+  await seen(opened, 'the place that is allowed again');
+  assert.deepEqual(await commands(), [], 'no command from before');
+  phase('twice');
+
+  // ---- a place that the person cleared stays cleared, whatever else changed ----
+  const ticked = () => page.eval(`[...document.querySelectorAll('[data-place]')].map((i) => i.checked)`);
+  const other = (path) => page.eval(`host.linux = { ...host.linux, paths: [...host.linux.paths, '${path}'] }`);
+  await open(one, `[${FREE}, ${MISSING}]`);
+  assert.deepEqual(await ticked(), [true], 'the only place is offered');
+  await leave();
+  await other('/srv/one');
+  await back();
+  await seen(`document.querySelector('[data-place]')`, 'the place after another change');
+  assert.deepEqual(await ticked(), [true], 'what was offered stays');
+  await page.click('[data-place]');
+  assert.deepEqual(await ticked(), [false]);
+  await leave();
+  await other('/srv/two');
+  await back();
+  await seen(`document.querySelector('[data-place]')`, 'the place after another change');
+  assert.deepEqual(await ticked(), [false], 'the choice of the person stays');
+  await look('small-50-cleared');
+  await page.click('#secure-places [data-action=secure-read]');
+  await seen(`inspected === 3 && document.querySelector('[data-place]')`, 'the place after reading again');
+  assert.deepEqual(await ticked(), [false], 'also after reading again');
+  await page.clickText('Review', 'main');
+  await seen(`/Tick at least one place/.test(document.querySelector('#secure-error').textContent)`, 'what is missing');
+  await page.click('[data-place]');
+  await leave();
+  // A tick that the computer took away was not cleared by the person, so the place is offered again.
+  await page.eval(`uses = [use(1, '/etc/tls', '/etc/tls', ['path_not_allowed'])]; host.linux = { ...host.linux, paths: ['/srv'], direct_paths: [] }`);
+  await back();
+  await seen(`document.querySelector('.secure-grant')`, 'the place that is not allowed any more');
+  await page.eval(`uses = [${FREE}]; host.linux = { ...host.linux, paths: ['/etc/tls'] }`);
+  await seen(`document.querySelector('[data-place]')`, 'the place that is allowed again');
+  assert.deepEqual(await ticked(), [true]);
+  // The same with two places: the one that was cleared does not come back when the computer blocks the other one.
+  const second = `use(3, '/etc/tls', '/etc/tls', [])`;
+  await open(one, `[${FREE}, ${second}, ${MISSING}]`);
+  const tick = async (n, on) => { const box = `[...document.querySelectorAll('[data-place]')].find((i) => i.dataset.place.includes('site${n}.pem'))`; if (await page.eval(`${box}.checked`) !== on) await page.eval(`${box}.click()`); assert.equal(await page.eval(`${box}.checked`), on); };
+  await tick(1, true);
+  await tick(3, true);
+  await tick(3, false);
+  await page.eval(`document.activeElement.blur(); uses = [use(1, '/etc/old', '/etc/old', ['path_not_allowed']), ${second}, ${MISSING}].map((u, i) => i ? u : { ...u, certificate: '/etc/tls/site1.pem', key: '/etc/tls/site1.key' }); host.linux = { ...host.linux, paths: ['/etc/tls/3'] }`);
+  await seen(`document.querySelectorAll('[data-place]').length === 1`, 'the place that is still allowed');
+  assert.deepEqual(await ticked(), [false], 'the cleared place stays cleared');
+  // Places that are ticked together, like the addresses of one website: ticking one does not bring back the other.
+  await page.eval(`window.alike = Vernimp.secureModel.renewedTogether; Vernimp.secureModel.renewedTogether = (places, place) => place ? places.filter((p) => p.kind && !p.reason) : []; true`);
+  await open(one, `[${FREE}, ${second}, ${MISSING}]`);
+  assert.deepEqual(await ticked(), [true, true]);
+  await tick(3, false);
+  await tick(1, false);
+  await tick(1, true);
+  assert.deepEqual((await ticked()).filter(Boolean).length, 1);
+  await page.eval(`Vernimp.secureModel.renewedTogether = alike; true`);
+  phase('cleared');
+
+  // ---- the computer could not be read after a change: it is asked again when the person comes back ----
+  await open(one, `[${FREE}, ${MISSING}]`);
+  await leave();
+  await page.eval(`(() => { keep(); window.old = kept; ${both}; window._call = Vernimp.api.call; Vernimp.api.call = async (name, options) => name === 'job' ? { id: 'job', state: 'failed', error: 'Agent offline.' } : _call(name, options); })()`);
+  await back();
+  await seen(`/Agent offline/.test(document.querySelector('#secure-places')?.textContent)`, 'the reason');
+  await leave();
+  await page.eval(`Vernimp.api.call = _call; kept = old; true`);
+  await back();
+  await seen(opened, 'the place that is allowed now, not the list from before');
+  assert.equal(await page.eval('inspected'), 2);
+  phase('asked again');
 
   // ---- following ends: after three failures, at once without the right, and after its time ----
   const FAIL = (status) => `Object.assign(new Vernimp.api.ApiError('The server does not answer.'), { status: ${status} })`;

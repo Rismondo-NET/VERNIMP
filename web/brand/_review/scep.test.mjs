@@ -378,6 +378,32 @@ test('a profile without IDs offers the script first and names everything it chan
   assert.doesNotMatch(viewer, /scep-intune|undefined/);
 });
 
+test('the page says when Windows starts to renew, and that the grant has to be valid then', () => {
+  const { V } = load();
+  const now = V.ui.clock.now();
+  const inDays = (n) => new Date(now + n * 864e5).toISOString();
+  const text = (profile, more) => page(V, { profile: { ...intuneProfile, ...profile }, script: { ...script, renewalThreshold: 12, validitySeconds: 730 * 86400, validityReadAt: '2026-07-10T08:00:00Z', ...more } });
+  const starts = /With the Intune profile from the script, Windows starts to renew about 88 days before a certificate expires \(AD CS template read on [^)]*2026\)/;
+  const covers = /production grant has to be valid then/;
+  assert.match(text({}), starts);
+  assert.doesNotMatch(text({}), covers, 'the lab needs no grant');
+  const production = { environment: 'production', grantId: 'apr_1', grantState: 'active', grantExpiresAt: inDays(90) };
+  assert.match(text(production), /2026\), and the production grant has to be valid then: it ends on [^,<]+, and a certificate issued today is renewed after about 642 days\./);
+  // A certificate of 90 days with 20 percent starts after 72 days.
+  assert.doesNotMatch(text(production, { renewalThreshold: 20, validitySeconds: 90 * 86400 }), covers, 'the grant ends after that');
+  assert.match(text({ ...production, grantExpiresAt: inDays(71) }, { renewalThreshold: 20, validitySeconds: 90 * 86400 }), covers);
+  // Only what is shown is rounded: 730 days start after 642.4 days, and one day after 19.2 hours.
+  assert.doesNotMatch(text({ ...production, grantExpiresAt: inDays(642.45) }), covers);
+  assert.match(text({ ...production, grantExpiresAt: inDays(642.35) }), covers);
+  const oneDay = { renewalThreshold: 20, validitySeconds: 86400, validityReadAt: undefined };
+  assert.match(text({ ...production, grantExpiresAt: inDays(0.5) }, oneDay), /about 5 hours before a certificate expires, and the production grant has to be valid then: it ends on [^<]+ is renewed after about 19 hours\./);
+  assert.doesNotMatch(text({ ...production, grantExpiresAt: inDays(0.81) }, oneDay), covers);
+  assert.match(text({ ...production, grantId: '', grantState: '', grantExpiresAt: undefined, status: 'grant_needed' }), /2026\), and the production grant has to be valid then\./);
+  assert.match(text(production, { validitySeconds: undefined, validityReadAt: undefined }), /renew when about 12 % of the validity is left, and the production grant has to be valid then\./);
+  for (const none of [text({ allowRenewal: false }), text({}, { renewalThreshold: undefined, validitySeconds: undefined })]) assert.doesNotMatch(none, /starts to renew/);
+  assert.doesNotMatch(text(production, { validitySeconds: undefined, validityReadAt: undefined }), /undefined|NaN|Invalid/);
+});
+
 test('the result of the script fills both IDs and checks the connection, and a wrong line changes nothing', async () => {
   const calls = [];
   let answer = { ok: true, message: 'Fine.' };

@@ -64,7 +64,7 @@ func (a *App) estServer() *http.Server {
 	if a.updateGate != nil {
 		handler = a.updateGate.handler(handler, false)
 	}
-	return &http.Server{Handler: handler, TLSConfig: &tls.Config{
+	return &http.Server{Handler: a.logPanics("est", handler), TLSConfig: &tls.Config{
 		// A request can name the connection it was made for (RFC 7030, section 3.5).
 		// The value is only defined up to TLS 1.2. Devices with OpenSSL, for example
 		// Aruba access points, send it over TLS 1.3 too, where nobody can check it.
