@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/acme"
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
@@ -37,6 +38,8 @@ const (
 	storeCheckEvery = 5 * time.Minute
 	storeCheckPass  = 15 * time.Second
 	storeCheckLimit = 10 * time.Second
+	// How many stopped orders one pass looks at. The next one goes on after them.
+	continuedOrders = 20
 )
 
 // Credential is a credential as an administrator gives it: typed, or in a secret
@@ -521,20 +524,19 @@ func (s *Service) checkStoredCredentials(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	uses = slices.DeleteFunc(uses, func(u store.StoreCredentialUse) bool {
-		return u.Status != store.StatusCredentialRejected || u.RefusedVersion == ""
-	})
-	asked := make(map[string]time.Time, len(uses))
-	for _, u := range uses {
+	uses = slices.DeleteFunc(uses, func(u store.StoreCredentialUse) bool { return u.RefusedVersion == "" })
+	refused := slices.DeleteFunc(slices.Clone(uses), func(u store.StoreCredentialUse) bool { return u.Status != store.StatusCredentialRejected })
+	asked := make(map[string]time.Time, len(refused))
+	for _, u := range refused {
 		asked[u.ID] = s.storeAsked[u.ID]
 	}
 	s.storeAsked = asked
-	slices.SortFunc(uses, func(a, b store.StoreCredentialUse) int {
+	slices.SortFunc(refused, func(a, b store.StoreCredentialUse) int {
 		return cmp.Or(asked[a.ID].Compare(asked[b.ID]), strings.Compare(a.ID, b.ID))
 	})
 	unusable := map[string]bool{}
 	var errs []error
-	for _, u := range uses {
+	for _, u := range refused {
 		if unusable[u.StoreID] {
 			continue
 		}
@@ -555,7 +557,106 @@ func (s *Service) checkStoredCredentials(ctx context.Context) error {
 			errs = append(errs, s.useChangedCredential(ctx, u, version))
 		}
 	}
+	if slices.ContainsFunc(uses, func(u store.StoreCredentialUse) bool { return u.Kind == "dns_profile" }) {
+		errs = append(errs, s.DB.Tx(ctx, func(tx *sql.Tx) error {
+			last, err := s.continueOrders(ctx, tx, "", s.ordersSeen)
+			if err == nil {
+				s.ordersSeen = last
+			}
+			return err
+		}))
+	}
 	return errors.Join(errs...)
+}
+
+// continuedParam keeps which refused version of a DNS credential an order was
+// continued after. It goes on by itself once for each.
+const continuedParam = "continued_after_refusal"
+
+// continueOrders retries the orders that stopped because their DNS provider
+// refused a credential from a secret store, once the store has another one. It
+// is the retry of the console. What it is about is read in the transaction that
+// starts it: a certificate that was paused, archived or ordered again meanwhile,
+// and an order with an unknown outcome, stay as they are. A scheduled renewal goes
+// on through the scheduler, which looks at the clock, the dates and the number of
+// attempts first (renewalCredentialRejected). With a certificate it looks only at
+// that one. It returns where the next pass goes on.
+func (s *Service) continueOrders(ctx context.Context, tx *sql.Tx, certificateID string, after int64) (last int64, err error) {
+	rows, err := tx.QueryContext(ctx, `SELECT j.rowid,j.id,p.id,c.refused_version FROM jobs j
+		JOIN certificates cert ON cert.id=j.subject_id
+		JOIN dns_profiles p ON p.id=json_extract(j.cause_evidence,'$.dnsProfileId')
+		JOIN secret_store_credentials c ON c.secret_id=p.credential_secret_id
+		WHERE j.kind=? AND j.subject_type='certificate' AND j.state IN ('failed','needs_attention') AND j.cause_code IN (?,?,?)
+		AND c.refused_version<>'' AND COALESCE(json_extract(j.params,'$.`+continuedParam+`'),'')<>c.refused_version
+		AND p.status=? AND COALESCE(json_extract(j.params,'$.action'),'')<>?
+		AND cert.paused=0 AND cert.archived=0
+		AND NOT EXISTS (SELECT 1 FROM jobs n WHERE n.kind=j.kind AND n.subject_id=j.subject_id AND n.rowid>j.rowid)
+		AND NOT EXISTS (SELECT 1 FROM versions v WHERE v.certificate_id=cert.id AND v.created_ms>=j.created_ms)`+outcomeKnown+`
+		AND j.rowid>? AND ? IN ('',cert.id) ORDER BY j.rowid LIMIT ?`,
+		acme.Kind, causes.CredentialRejected, causes.DNSProviderAuth, causes.DNSKeyRejected, store.StatusOK, approval.ActionRenew, after, certificateID, continuedOrders)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	type stopped struct{ job, profile, version string }
+	var found []stopped
+	for rows.Next() {
+		var o stopped
+		if err := rows.Scan(&last, &o.job, &o.profile, &o.version); err != nil {
+			return 0, err
+		}
+		found = append(found, o)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return 0, err
+	}
+	if len(found) < continuedOrders {
+		last = 0
+	}
+	for _, o := range found {
+		// One that may not start now, for example without an approval, waits for
+		// a person, as before.
+		if _, err := startOne(ctx, tx, func() error { return s.continueOrder(ctx, tx, o.job, o.profile, o.version) }); err != nil {
+			return 0, err
+		}
+	}
+	return last, nil
+}
+
+func (s *Service) continueOrder(ctx context.Context, tx *sql.Tx, jobID, profileID, version string) error {
+	j, err := engine.JobIn(ctx, tx, jobID)
+	if err != nil {
+		return err
+	}
+	// The order can bring a change of the certificate, with other providers.
+	c, err := s.certificateForJob(ctx, tx, j.SubjectID, j.ID)
+	if errors.Is(err, authz.ErrEnvironment) {
+		return conflictf("%v", err) // the CA of this order, not of the others
+	} else if err != nil {
+		return err
+	}
+	if !slices.Contains(c.DNSProfileIDs, profileID) {
+		return conflictf("this order does not use DNS provider %s any more", profileID)
+	}
+	for _, id := range c.DNSProfileIDs {
+		if p, err := store.GetDNSProfile(ctx, tx, id); err != nil {
+			return err
+		} else if p.Status != store.StatusOK || !p.Retired.IsZero() {
+			return conflictf("DNS provider %s of this order cannot be used now", id)
+		}
+	}
+	step := &repairStep{order: tx}
+	if _, err := s.retryExplained(ctx, "system", j, RetryOptions{repair: step}); err != nil {
+		return err
+	}
+	if _, err := step.start(tx); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET params=json_set(params,'$.`+continuedParam+`',?) WHERE id=?`, version, jobID); err != nil {
+		return err
+	}
+	return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: "system", Action: "certificate.order_continued", ObjectType: "certificate", ObjectID: j.SubjectID,
+		Detail: map[string]any{"job": jobID, "dnsProfile": profileID, "reason": "the credential of the DNS provider changed in its secret store"}})
 }
 
 // useChangedCredential takes back the refusal and, in the same transaction,
@@ -613,8 +714,8 @@ const outcomeKnown = ` AND NOT EXISTS (SELECT 1 FROM steps WHERE job_id=j.id AND
 // stoppedByCredential prepares the retry of the deliveries that stopped because
 // this credential was refused. It is the retry of the console, which checks
 // everything again when it starts. Work with an unknown outcome is left to a
-// person: its credential can be refused at the read-back as well. An order that
-// stopped at its DNS provider also waits for a person.
+// person: its credential can be refused at the read-back as well. The orders of a
+// DNS provider go on in continueOrders.
 func (s *Service) stoppedByCredential(ctx context.Context, u store.StoreCredentialUse) ([]*repairStep, error) {
 	if u.Kind == "dns_profile" {
 		return nil, nil

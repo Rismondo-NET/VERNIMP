@@ -13,6 +13,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/baodouble"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/cloudflaredouble"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/entradouble"
@@ -340,8 +341,8 @@ func TestOnlyWhatTheRefusalStoppedGoesOn(t *testing.T) {
 }
 
 // A look at the store in between, here for a change of the zones that is refused,
-// does not hide the new version. The order that stopped at its DNS provider waits
-// for a person.
+// does not hide the new version. The order that stopped at its DNS provider goes on
+// with it, and the history says why.
 func TestAReadInBetweenDoesNotHideANewVersion(t *testing.T) {
 	w, b, _ := storeWorld(t)
 	b.Set(dnsPlace, map[string]any{"api_token": "CANARY-wrong-token-0123456789"})
@@ -359,14 +360,267 @@ func TestAReadInBetweenDoesNotHideANewVersion(t *testing.T) {
 		t.Fatal("the new version was taken for the refused one")
 	}
 	w.drive()
-	if n := w.count(`SELECT count(*) FROM versions`); n != 0 {
-		t.Fatalf("the order went on without a person\n%s", w.jobs())
+	w.servesVersion(1)
+	if n := w.count(`SELECT count(*) FROM audit_log WHERE actor='system' AND action='certificate.order_continued' AND object_id=?`, w.certID); n != 1 {
+		t.Fatalf("the history names the continued order %d times", n)
 	}
-	var order string
-	backupOK(t, w.app.DB.SQL().QueryRowContext(w.ctx, `SELECT id FROM jobs WHERE kind='issue'`).Scan(&order))
-	w.admin().must(202, "POST", "/api/v1/jobs/"+order+"/retry", nil)
+}
+
+// stoppedOrder has an order that stopped because its DNS provider refused the
+// credential in the store.
+func stoppedOrder(t *testing.T) (*world, *baodouble.Server) {
+	t.Helper()
+	w, b, _ := storeWorld(t)
+	b.Set(dnsPlace, map[string]any{"api_token": "CANARY-wrong-token-0123456789"})
+	w.issue()
+	w.drive()
+	if n := w.count(`SELECT count(*) FROM jobs WHERE kind='issue' AND state IN ('failed','needs_attention') AND attempt=0`); n != 1 || w.statusOf("dns-profiles", w.dnsID) != "credential_rejected" {
+		t.Fatalf("the order did not stop at its DNS provider\n%s", w.jobs())
+	}
+	return w, b
+}
+
+func TestAnOrderThatMayNotGoOnWaits(t *testing.T) {
+	for name, change := range map[string]string{
+		"unknown outcome": `UPDATE steps SET state='unknown' WHERE state='failed_terminal'`,
+		"another cause":   `UPDATE jobs SET cause_code='device_unreachable' WHERE kind='issue'`,
+		"paused":          `UPDATE certificates SET paused=1`,
+		"archived":        `UPDATE certificates SET archived=1,paused=1`,
+		"ordered again": `INSERT INTO jobs(id,kind,idempotency_key,subject_type,subject_id,state,next_run_ms,created_ms,updated_ms)
+			SELECT 'later',kind,'later',subject_type,subject_id,'cancelled',0,created_ms,updated_ms FROM jobs WHERE kind='issue'`,
+		"continued already": `UPDATE jobs SET params=json_set(params,'$.continued_after_refusal',(SELECT refused_version FROM secret_store_credentials WHERE refused_version<>'')) WHERE kind='issue'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, b := stoppedOrder(t)
+			w.exec(change)
+			b.Set(dnsPlace, map[string]any{"api_token": cloudflaredouble.Token})
+			w.storeCheck()
+			w.storeCheck()
+			if n := w.count(`SELECT count(*) FROM jobs WHERE kind='issue' AND state IN ('failed','needs_attention') AND attempt=0`); n != 1 || w.statusOf("dns-profiles", w.dnsID) != "ok" {
+				t.Fatalf("the order did not stay as it was\n%s", w.jobs())
+			}
+		})
+	}
+}
+
+// The credential changes while the certificate is paused. Resume continues the
+// order at once, and only once for this change.
+func TestResumeContinuesTheOrderAfterARotation(t *testing.T) {
+	w, b := stoppedOrder(t)
+	pause := func(paused bool) {
+		w.admin().must(204, "PUT", "/api/v1/certificates/"+w.certID+"/paused", map[string]any{"paused": paused})
+	}
+	pause(true)
+	b.Set(dnsPlace, map[string]any{"api_token": cloudflaredouble.Token})
+	w.storeCheck()
+	if n := w.count(`SELECT count(*) FROM jobs WHERE kind='issue' AND attempt=0`); n != 1 || w.statusOf("dns-profiles", w.dnsID) != "ok" {
+		t.Fatalf("the order of a paused certificate went on\n%s", w.jobs())
+	}
+	pause(false)
+	if n := w.count(`SELECT count(*) FROM jobs WHERE kind='issue' AND state='queued' AND attempt=1`); n != 1 {
+		t.Fatalf("Resume did not continue the order\n%s", w.jobs())
+	}
+	pause(true)
+	pause(false)
 	w.drive()
 	w.servesVersion(1)
+	if n := w.count(`SELECT count(*) FROM audit_log WHERE action='certificate.order_continued'`); n != 1 {
+		t.Fatalf("the order was continued %d times", n)
+	}
+}
+
+// More orders than one pass takes: the ones that may not start do not keep the
+// others from their turn.
+func TestAPassContinuesABoundedNumberOfOrders(t *testing.T) {
+	w, b := stoppedOrder(t)
+	w.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<24)
+		INSERT INTO certificates(id,name,names,ca_profile_id,dns_profile_ids,key_policy,environment,created_ms)
+		SELECT 'copy'||i,'copy'||i,'["copy'||i||'.example.test"]',c.ca_profile_id,c.dns_profile_ids,c.key_policy,c.environment,c.created_ms FROM n,certificates c WHERE c.id='` + w.certID + `'`)
+	w.exec(`INSERT INTO jobs(id,kind,idempotency_key,subject_type,subject_id,lock_key,state,params,next_run_ms,created_ms,updated_ms,cause_code,cause_evidence)
+		SELECT 'job-'||c.id,j.kind,'key-'||c.id,'certificate',c.id,'certificate:'||c.id,j.state,j.params,0,j.created_ms,j.updated_ms,j.cause_code,j.cause_evidence
+		FROM certificates c,jobs j WHERE c.id LIKE 'copy%' AND j.kind='issue'`)
+	b.Set(dnsPlace, map[string]any{"api_token": cloudflaredouble.Token})
+	for pass, want := range []int{20, 25, 25} {
+		w.storeCheck()
+		if n := w.count(`SELECT count(*) FROM jobs WHERE kind='issue' AND attempt=1`); n != want {
+			t.Fatalf("pass %d: %d orders went on, want %d", pass, n, want)
+		}
+	}
+}
+
+// refusedCA has an order that stopped at its DNS provider, whose CA has a staging
+// directory that is no longer allowed. The store has a good credential again.
+func refusedCA(t *testing.T) *world {
+	t.Helper()
+	w, b := stoppedOrder(t)
+	w.exec(`INSERT INTO ca_profiles(id,name,directory_url,environment,created_ms) VALUES('ca_refused','refused','https://staging.example.test/directory','staging',0)`)
+	w.exec(`INSERT INTO certificates(id,name,names,ca_profile_id,dns_profile_ids,key_policy,environment,created_ms)
+		SELECT 'copy','copy','["copy.example.test"]',ca_profile_id,dns_profile_ids,key_policy,environment,created_ms FROM certificates WHERE id=?`, w.certID)
+	w.exec(`UPDATE certificates SET ca_profile_id='ca_refused' WHERE id=?`, w.certID)
+	b.Set(dnsPlace, map[string]any{"api_token": cloudflaredouble.Token})
+	return w
+}
+
+func (w *world) attempts(certificate string, want int) {
+	w.t.Helper()
+	if n := w.count(`SELECT count(*) FROM jobs WHERE kind='issue' AND subject_id=? AND attempt=?`, certificate, want); n != 1 {
+		w.t.Fatalf("the order of %s is not at attempt %d\n%s", certificate, want, w.jobs())
+	}
+}
+
+func TestARefusedCADoesNotStopTheOtherOrders(t *testing.T) {
+	w := refusedCA(t)
+	w.exec(`INSERT INTO jobs(id,kind,idempotency_key,subject_type,subject_id,lock_key,state,params,next_run_ms,created_ms,updated_ms,cause_code,cause_evidence)
+		SELECT 'job-copy',kind,'key-copy','certificate','copy','certificate:copy',state,params,0,created_ms,updated_ms,cause_code,cause_evidence FROM jobs WHERE kind='issue'`)
+	w.storeCheck()
+	w.attempts(w.certID, 0)
+	w.attempts("copy", 1)
+}
+
+func TestARefusedCADoesNotStopResume(t *testing.T) {
+	w := refusedCA(t)
+	resume := func(status int) {
+		t.Helper()
+		w.admin().must(status, "PUT", "/api/v1/certificates/"+w.certID+"/paused", map[string]any{"paused": false})
+	}
+	w.exec(`UPDATE certificates SET paused=1 WHERE id=?`, w.certID)
+	w.storeCheck()
+	resume(204)
+	if n := w.count(`SELECT paused FROM certificates WHERE id=?`, w.certID); n != 0 {
+		t.Fatal("Resume was undone")
+	}
+	w.attempts(w.certID, 0)
+
+	// An error of the database is no answer about one order.
+	w.exec(`UPDATE certificates SET paused=1 WHERE id=?`, w.certID)
+	w.exec(`UPDATE ca_profiles SET created_ms='broken' WHERE id='ca_refused'`)
+	resume(500)
+	if n := w.count(`SELECT paused FROM certificates WHERE id=?`, w.certID); n != 1 {
+		t.Fatal("Resume went on after an error of the database")
+	}
+}
+
+// stoppedRenewal has a scheduled renewal that stopped because its DNS provider
+// refused the credential in the store, which has a good one again.
+func stoppedRenewal(t *testing.T) *clockSim {
+	t.Helper()
+	w, b, _ := storeWorld(t)
+	w.ca.DisableARI()
+	w.exec(`UPDATE consumers SET paused=1`)
+	s := &clockSim{world: w, validity: 30 * renewalDay, backdate: time.Hour, dated: map[string]bool{}}
+	s.issueFirst()
+	first, err := store.LatestVersion(w.ctx, w.app.DB.SQL(), w.certID)
+	backupOK(t, err)
+	w.ca.ExpireAuthorizations(t, first.Serial)
+	b.Set(dnsPlace, map[string]any{"api_token": "CANARY-wrong-token-0123456789"})
+	for range 24 * 25 {
+		if s.renewals(0) != 0 {
+			break
+		}
+		s.run(time.Hour, time.Hour)
+	}
+	if n := s.renewals(0); n != 1 || w.statusOf("dns-profiles", w.dnsID) != "credential_rejected" {
+		t.Fatalf("no renewal stopped at the DNS provider\n%s", w.jobs())
+	}
+	b.Set(dnsPlace, map[string]any{"api_token": cloudflaredouble.Token})
+	return s
+}
+
+// renewals counts the scheduled renewals that wait after so many retries.
+func (s *clockSim) renewals(attempt int) int {
+	return s.count(`SELECT count(*) FROM jobs WHERE kind='issue' AND json_extract(params,'$.action')='renew' AND state IN ('failed','needs_attention') AND attempt=?`, attempt)
+}
+
+// resume pauses the certificate and resumes it.
+func (s *clockSim) resume() {
+	for _, paused := range []bool{true, false} {
+		s.admin().must(204, "PUT", "/api/v1/certificates/"+s.certID+"/paused", map[string]any{"paused": paused})
+	}
+}
+
+// A scheduled renewal is no order of a person. A changed credential or Resume does
+// not start it past the scheduler, which tries it again by itself when its turn
+// comes.
+func TestAStoppedRenewalGoesOnWithTheScheduler(t *testing.T) {
+	s := stoppedRenewal(t)
+	s.storeCheck()
+	s.resume()
+	if s.statusOf("dns-profiles", s.dnsID) != "ok" || s.renewals(0) != 1 {
+		t.Fatalf("the renewal did not wait for its turn\n%s", s.jobs())
+	}
+	s.run(2*renewalDay, 6*time.Hour)
+	if s.versionCount() != 2 || s.count(`SELECT count(*) FROM audit_log WHERE action='certificate.order_continued'`) != 0 {
+		t.Fatalf("%d versions, want the renewal by the scheduler\n%s", s.versionCount(), s.jobs())
+	}
+}
+
+func TestAStoppedRenewalKeepsTheLimitsOfTheScheduler(t *testing.T) {
+	for name, stop := range map[string]func(s *clockSim){
+		"implausible clock": func(s *clockSim) {
+			s.ca.SetDate(func() time.Time { return time.Date(9999, 12, 31, 12, 0, 0, 0, time.UTC) })
+			ca, err := store.GetCAProfile(s.ctx, s.app.DB.SQL(), s.caID)
+			backupOK(s.t, err)
+			s.clk.Advance(2 * time.Hour)
+			if asked, err := s.app.Service.Issuer.ProbeClock(s.ctx, ca); err != nil || !asked {
+				s.t.Fatalf("the CA was not asked for its time: %v", err)
+			}
+		},
+		"orders for the same names": func(s *clockSim) {
+			// They belong to another certificate, so nothing else keeps this order back.
+			s.exec(`INSERT INTO certificates(id,name,names,ca_profile_id,dns_profile_ids,key_policy,environment,paused,created_ms)
+				SELECT 'twin','twin',names,ca_profile_id,dns_profile_ids,key_policy,environment,1,created_ms FROM certificates WHERE id=?`, s.certID)
+			s.exec(`INSERT INTO acme_orders(id,certificate_id,job_id,ca_profile_id,state,key_secret_id,finalize_sent_ms,created_ms,updated_ms)
+				SELECT 'sent'||n.value,'twin','none',?1,'valid','none',?2,?2,?2 FROM json_each('[1,2,3,4]') n`, s.caID, s.clk.Now().UnixMilli())
+		},
+		"attempts used up and expired": func(s *clockSim) {
+			s.exec(`UPDATE policy SET renewal_attempts=1`)
+			s.clk.Advance(20 * renewalDay)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := stoppedRenewal(t)
+			stop(s)
+			s.storeCheck()
+			s.resume()
+			s.run(2*renewalDay, 6*time.Hour)
+			if s.statusOf("dns-profiles", s.dnsID) != "ok" || s.renewals(0) != 1 || s.versionCount() != 1 {
+				t.Fatalf("the renewal went on past the limits\n%s", s.jobs())
+			}
+		})
+	}
+}
+
+// An order that changes the certificate is judged by the providers it will use,
+// not by the ones the certificate still has.
+func TestAnOrderThatChangesTheProvidersIsJudgedByTheNewOnes(t *testing.T) {
+	for name, tc := range map[string]struct {
+		both   bool   // from A to A and B, else from A to B
+		status string // of the other provider that the order names or no longer names
+		goesOn bool
+	}{
+		"to another, the old one refused":        {status: "credential_rejected", goesOn: true},
+		"to both, the other one refused as well": {both: true, status: "credential_rejected"},
+		"to both, the other one works":           {both: true, status: "ok", goesOn: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, b := stoppedOrder(t)
+			// The provider that refused is the one in the store. Here the other one is A or B.
+			other := id(w, w.admin().must(201, "POST", "/api/v1/dns-profiles", map[string]any{"name": "other dns", "provider": "cloudflare", "zones": []string{"example.test"},
+				"allowLoopback": true, "credential": map[string]string{"api_token": cloudflaredouble.Token}}))
+			w.exec(`UPDATE dns_profiles SET status=? WHERE id=?`, tc.status, other)
+			before, wants := other, []string{w.dnsID}
+			if tc.both {
+				before, wants = w.dnsID, []string{w.dnsID, other}
+			}
+			w.exec(`UPDATE certificates SET dns_profile_ids=json_array(?) WHERE id=?`, before, w.certID)
+			w.exec(`UPDATE jobs SET params=json_set(params,'$.change',?) WHERE kind='issue'`, store.JSONString(map[string]any{"dnsProfileIds": wants}))
+			b.Set(dnsPlace, map[string]any{"api_token": cloudflaredouble.Token})
+			w.storeCheck()
+			if n := w.count(`SELECT count(*) FROM jobs WHERE kind='issue' AND attempt=1`); (n == 1) != tc.goesOn {
+				t.Fatalf("goes on: %v, want %v\n%s", n == 1, tc.goesOn, w.jobs())
+			}
+		})
+	}
 }
 
 func (w *world) secretOf(table, objectID string) (secretID string) {

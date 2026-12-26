@@ -501,7 +501,7 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 	rolledBack := false
 	var services, host string
 	switch code {
-	case cause.ManualCSRReady, "chain_problem", "name_mismatch", "expiring", cause.UnmanagedExpiring, cause.FoundExpiring, "live_stale", "live_expiring", "delivery_window_expiry", "delivery_window_invalid", "renewal_not_extended", cause.ApprovalMissing, ApprovalDue, cause.HostIdentityExpiring, cause.HostIdentityCopied, cause.HostIdentityReturned, cause.NameUnreachable:
+	case cause.ManualCSRReady, "chain_problem", "name_mismatch", "expiring", cause.UnmanagedExpiring, cause.RenewalUnseen, cause.FoundExpiring, "live_stale", "live_expiring", "delivery_window_expiry", "delivery_window_invalid", "renewal_not_extended", cause.ApprovalMissing, ApprovalDue, cause.HostIdentityExpiring, cause.HostIdentityCopied, cause.HostIdentityReturned, cause.NameUnreachable:
 		sev = "warning"
 	case cause.SetupWaits:
 		sev = "warning"

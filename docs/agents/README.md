@@ -211,7 +211,7 @@ If the window doesn't open, the page **Certificates** names the reason. In every
 | Windows didn’t open the certificates | Choose **Try again**. If it keeps failing, give an administrator the Windows error number from the message. Error 1260 means that a Windows policy blocked the start. |
 | The agent was updated | This tray is still the previous version. It closes and starts again as the installed version within a few seconds. Then choose **Show certificates…** again. |
 | The updated tray didn’t start | Choose **Try again**, or exit the tray and start the installed one as described below. Otherwise it starts at the next Windows sign-in. |
-| This isn’t the installed tray | Exit this copy. Only the tray in the agent's program directory can show the certificates. To start that one without signing in again, press **Windows+R** and enter `"%ProgramFiles%\VERNIMP Agent\tray\vernimp-agent.exe" tray`. |
+| This isn’t the installed tray | Exit this copy. Only the installed tray can show the certificates and your requests. To start that one without signing in again, press **Windows+R** and enter `"%ProgramFiles%\VERNIMP Agent\tray\vernimp-agent.exe" tray`. |
 | The installed tray can’t be checked | The agent may be updating. Wait a minute, then choose **Try again**. If this stays, exit the tray and start it again as described above. |
 
 To view the last report in the console, open **Agents**, choose the computer and select **Inspect now** for a fresh read. A partial inspection can omit bindings. Neither action starts delivery.
@@ -481,7 +481,8 @@ Signing out of Windows, restarting the computer or uninstalling the agent ends t
 | Waiting for approval | Wait for administrator review. |
 | Approved | Ask an administrator about delivery. Approval alone never issues or installs a certificate. |
 | Declined | Ask why before sending another request. |
-| Unknown | Wait for the next check-in. If the result stays unknown, ask an administrator to check before resending. |
+| Sent | VERNIMP received the request. Its state is not known here yet. If it stays, ask an administrator to check before resending. |
+| Decision unknown | It is not known whether VERNIMP received the request. Wait for the next check-in. If the result stays unknown, ask an administrator to check before resending. |
 
 A lost reply, an older server or a stale connection can leave the decision unknown. **Latest request**, shown while your list is empty, can include browser requests or other users’ requests. It never confirms your send. With an older service, the tray shows only whether the request was sent. Treat **The result is unknown** like **Unknown**. Only administrators can list or decide requests in the console.
 

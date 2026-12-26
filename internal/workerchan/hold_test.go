@@ -2,6 +2,7 @@ package workerchan
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -88,5 +89,29 @@ func TestAPollIsHeldForTheNextStepOfARunningJob(t *testing.T) {
 	from := f.clk.Now()
 	if l := poll(); l.ID != "" || f.clk.Now().Sub(from) != AgentHold {
 		t.Fatalf("held for %s", f.clk.Now().Sub(from))
+	}
+}
+
+// The question is asked four times a second for every agent that waits, so it
+// must not read the due jobs of all other connections.
+func TestTheWaitForAJobReadsOnlyTheJobsOfItsConnection(t *testing.T) {
+	t.Parallel()
+	c, _, _ := newTestChannel(t)
+	rows, err := c.DB.SQL().QueryContext(t.Context(), `EXPLAIN QUERY PLAN SELECT EXISTS(SELECT 1 FROM jobs WHERE lock_key='connection:'||(SELECT connection_id FROM worker_hosts WHERE id=?1) AND state IN ('queued','running') AND next_run_ms<=?2)`, "wrk_test", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan strings.Builder
+	for rows.Next() {
+		var id, parent, unused int
+		var step string
+		if err := rows.Scan(&id, &parent, &unused, &step); err != nil {
+			t.Fatal(err)
+		}
+		plan.WriteString(step + "\n")
+	}
+	if err := rows.Err(); err != nil || !strings.Contains(plan.String(), "jobs_by_lock (lock_key=? AND state=? AND next_run_ms<?)") {
+		t.Fatalf("plan (%v):\n%s", err, plan.String())
 	}
 }

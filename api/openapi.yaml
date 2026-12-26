@@ -12238,6 +12238,7 @@ paths:
         Local expiring alerts continue during restore quarantine and update holds. This request is refused during an update hold; GET /api/v1/updates/expiry-warnings lists the stored expiry warnings until the hold ends.
         Consumer warnings include delivery_window_invalid and the binding-specific conditions delivery_window_expiry, live_expiring and live_stale, each of the latter suffixed with a colon and the binding ID.
         Host warnings include unmanaged_expiring, suffixed with a colon and the fingerprint: a service uses a certificate that expires and that nothing in VERNIMP renews or monitors. A certificate that its service renews by itself opens it only when an inspection shows that this did not happen.
+        renewal_unseen opens at most once for a host: the agent cannot tell which certificate the Microsoft Entra private network connector uses now, and the last one it saw ends soon or has ended. It closes when an inspection sees the certificate in use, or none.
         A certificate that places on the network served at their last check raises found_expiring once, with the object type found_certificate and the fingerprint as the object. Nothing in VERNIMP renews it, and no monitored endpoint or host warning covers it. A check older than 31 days does not count. While 20 are open for certificates that expire soon, no other one opens for those, and the same counts for those that have expired. Open ones stay, so more can be open after certificates expire. The message counts the others. One that expired more than 31 days ago opens none.
         Consumer warnings report a window opening at or after expiry, the last observed leaf nearing expiry, or missing or outdated endpoint evidence. Stored observations never verify a new delivery.
       operationId: get_alerts
@@ -18059,7 +18060,14 @@ components:
         state: {type: string, enum: [queued, leased, downloaded, succeeded, rolled_back, cancelled, unknown]}
         automatic: {type: boolean, description: True for an update offered under automatic policy.}
         updated_at: {type: string, format: date-time}
-        cause: {$ref: '#/components/schemas/AgentUpdateCause'}
+        cause:
+          allOf: [{$ref: '#/components/schemas/AgentUpdateCause'}]
+          description: >-
+            Why the update ended, or what it waits for. A queued update has one unless policy_cause says it:
+            agent_update_waiting, agent_update_not_supported, agent_update_setup_open or agent_update_change_held. The last
+            one names the services that the last inspection could not read, where an unfinished certificate change can hold
+            the update back, and how to see and release it. After agent_update_lease_expired the sentence names such services
+            as something to check before another offer. It is worked out when the status is read.
     AgentUpdateCause:
       type: object
       required: [code, sentence]

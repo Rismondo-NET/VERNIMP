@@ -3,7 +3,7 @@
 # must never become PowerShell strings.
 $script:WorkerUtf8 = [Text.UTF8Encoding]::new($false, $true)
 $script:WorkerV1 = @{
-    Version = '1'; Agent = '1.1.46'; Lease = 120; Claim = 15; Idle = 30; IdleJitter = 5
+    Version = '1'; Agent = '1.1.47'; Lease = 120; Claim = 15; Idle = 30; IdleJitter = 5
     RenewDays = 20; RenewSpacing = 3600; Suspended = 300; AuthFailures = 3
 }
 
@@ -347,13 +347,14 @@ function Assert-WorkerRequestTags($Tags, [string] $Route) {
         $seen[$tag] = $true
     }
 }
+# Checks the shape only. The agent knows the words (internal/requesttrack).
 function Get-WorkerRequestDecisions([string[]] $Values, [string] $Tags) {
     if (!$Tags -or $null -eq $Values -or $Values.Count -ne 1 -or !$Values[0] -or $Values[0].Length -gt 335) { return '' }
     $keys = $Tags.Split(',')
     $pairs = $Values[0].Split(',')
     if ($keys.Count -ne $pairs.Count) { return '' }
     for ($i = 0; $i -lt $keys.Count; $i++) {
-        if ($pairs[$i] -cnotmatch '\A([0-9a-f]{32})=(?:pending|approved|declined|unknown)\z' -or
+        if ($pairs[$i] -cnotmatch '\A([0-9a-f]{32})=[a-z]{1,8}\z' -or
             $Matches[1] -cne $keys[$i]) { return '' }
     }
     return $Values[0]

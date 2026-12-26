@@ -547,6 +547,21 @@ test('a paused certificate that a person orders by hand does not promise to rene
   assert.doesNotMatch(p.words, /renews and delivers it again/);
 });
 
+test('a system that serves the version delivered last is not said to be changed by somebody while another order runs', () => {
+  const versions = [version(3, 0, 90), version(2, -30, 60)];
+  const c = (more, deliveriesHeld) => certificate({ currentVersion: 3, versions, trouble: { kind: 'old_served', code: 'old_served', title: 'x' }, status: { level: 'amber', code: 'not_right' },
+    next: { kind: 'running', about: 'order', at: null }, issueJob: { id: 'j1', kind: 'issue', state: 'running', createdAt: at(0) }, places: [place({ seen: 'old', currentVersion: 3, ...more })],
+    rows: [row({ binding: { versions }, consumer: { deliveriesHeld } })] });
+  assert.match(pageOf(c({ installedVersion: 3 })).next, /Somebody changed it on the system/);
+  for (const held of [undefined, { until: at(5), blackout: { name: 'Year end' } }]) {
+    for (const installedVersion of [2, 0]) {
+      const waits = pageOf(c({ installedVersion }, held));
+      assert.doesNotMatch(waits.words, /Somebody changed it|Deliver the right one/);
+      assert.match(waits.next, /The order is being processed/);
+    }
+  }
+});
+
 test('several places open in their own rows, and one button looks at all of them', () => {
   const both = certificate({ status: { level: 'amber', code: 'not_right' }, trouble: { kind: 'wrong_served', code: 'wrong_served', title: 'x' }, next: { kind: 'repair', about: 'delivery', at: null }, places: [place({ seen: 'other', servedVersion: 0 }), second()], rows: [row(), row({ binding: { id: 'b2', deployment: { ...row().binding.deployment, bindings: [{ bindingId: 'b2' }] } }, consumer: { id: 's2', name: 'Branch firewall' } })] });
   const p = pageOf(both);

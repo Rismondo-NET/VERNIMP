@@ -3425,7 +3425,7 @@ func TestInventoryRequestTrayReviewAndHistory(t *testing.T) {
 		return sendAccepted
 	}
 	submit(sendAccepted)
-	if w.history.entries[0].draft != review.draft || w.history.entries[1] != previous.entries[0] || trayText(p.state) != "Decision unknown" {
+	if w.history.entries[0].draft != review.draft || w.history.entries[1] != previous.entries[0] || trayText(p.state) != "Sent" {
 		t.Fatal("accepted request lost local context or inherited an old decision")
 	}
 }
@@ -6337,11 +6337,18 @@ func TestTrayRequestList(t *testing.T) {
 	if trayText(p.state) != "Declined" {
 		t.Fatalf("a click shows %q", trayText(p.state))
 	}
-	// Another sign-in or server has its own list.
+	// Until the agent told what this sign-in requested, the window does not
+	// claim that it was nothing.
 	w.history = trayHistory{}
 	w.outcome = sendReady
 	w.updateStatus()
-	if len(p.requests) != 0 || trayStyle(p.list, 0x10000000) || !strings.Contains(trayText(p.summary), "not requested") {
+	if len(p.requests) != 0 || !strings.Contains(trayText(p.summary), "does not know") {
+		t.Fatal("an unread list looks like an empty one: ", trayText(p.summary))
+	}
+	// Another sign-in or server has its own list.
+	w.historyLoaded = true
+	w.updateStatus()
+	if len(p.requests) != 0 || trayStyle(p.list, 0x10000000) || !strings.Contains(trayText(p.summary), "No requests are saved") {
 		t.Fatal("an empty list has to say so")
 	}
 }

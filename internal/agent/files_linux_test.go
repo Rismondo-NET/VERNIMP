@@ -7283,6 +7283,30 @@ func TestLinuxSetupLeavesTheAgentOfAnotherServer(t *testing.T) {
 			}
 			works(action)
 
+			// A damaged file is no reason to take the agent of another server, not
+			// even after a yes. Without the root, nobody can tell whose agent it is.
+			for _, damaged := range []string{h.paths.config, filepath.Join(h.paths.state, "identity.json"), h.paths.root} {
+				whole, err := os.ReadFile(damaged)
+				check(err)
+				check(os.WriteFile(damaged, []byte("{"), 0600))
+				before = files()
+				says := []string{damaged, "Nothing was changed", "trusts another root certificate than this setup", linuxReleaseStep(false)}
+				if damaged == h.paths.root {
+					says[2] = "cannot tell which server the agent belongs to"
+				}
+				said, err = setup(b, foreign, "yes\nyes\n")
+				if err == nil || len(systemd.calls) != 0 || !maps.Equal(before, files()) {
+					t.Fatalf("%s: %s %v", damaged, said, systemd.calls)
+				}
+				for _, want := range says {
+					if !strings.Contains(said, want) {
+						t.Errorf("%s: says no %q in\n%s", damaged, want, said)
+					}
+				}
+				check(os.WriteFile(damaged, whole, 0600))
+			}
+			works(action)
+
 			// Missing units prove no uninstall.
 			for _, unit := range h.paths.units() {
 				check(os.Remove(unit))

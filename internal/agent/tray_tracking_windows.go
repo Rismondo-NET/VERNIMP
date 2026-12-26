@@ -122,7 +122,7 @@ func (a trayAttempt) guidance() (string, string) {
 		return "Declined", "An administrator declined this request. Ask why before you send another."
 	default:
 		if a.receipt == sendAccepted {
-			return "Decision unknown", "The request was sent for approval. Wait for the next contact or ask an administrator for the decision."
+			return "Sent", "VERNIMP received the request. This window checks its state at each contact. If none appears, ask an administrator before you send it again."
 		}
 		return "Decision unknown", "Wait for the next contact. If the state stays unknown, ask an administrator before you send it again."
 	}

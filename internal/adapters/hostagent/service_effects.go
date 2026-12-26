@@ -59,19 +59,8 @@ func nameNewIssuer(ctx context.Context, c any, p *adapters.Plan, h workerchan.Ho
 
 // serviceName is how a sentence names the service behind a binding.
 func serviceName(b adapters.Binding) string {
-	switch b.Kind {
-	case workerchan.SQLServerBinding:
-		return "SQL Server instance " + b.Params["instance"]
-	case workerchan.ReportingServicesBinding:
-		return "Report server " + b.Params["instance"]
-	case workerchan.FederationBinding:
-		return "The AD FS farm"
-	case workerchan.FederationProxyBinding:
-		return "Web Application Proxy"
-	case workerchan.ManagementServiceBinding:
-		return "The IIS Management Service"
-	case workerchan.NPSBinding:
-		return "Network policy " + b.Params[workerchan.NPSPolicyParam]
+	if workerchan.ServiceTarget(b.Kind) {
+		return workerchan.ServiceName(b.Kind, b.Params)
 	}
 	name := adapters.KindName((&Adapter{}).Manifest(), b.Kind)
 	if site := b.Params["site"]; site != "" {

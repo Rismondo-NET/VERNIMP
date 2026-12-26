@@ -483,7 +483,10 @@
     const doubt = refusedOf(c);
     if (doubt && !failure && !textOf(markup('primary'))) return row(doubt.helps, acceptButton(c, doubt));
     if (looks(c)) return row('Connect to it now to see what it serves.', checkAll('primary'));
-    const wrong = !failure && !primary.row?.next.waits && !textOf(markup('primary')) && ['old_served', 'wrong_served'].includes(c.trouble?.kind) && c.places?.find((p) => ['old', 'other'].includes(p.seen));
+    // A system that serves what VERNIMP delivered last was not changed by anybody. It only lacks the newest version.
+    const deliveredTo = (p) => { const d = c.rows.find(({ binding }) => binding.id === p.bindingId)?.binding.deployment; return d?.state === 'succeeded' && d.versionNumber; };
+    const changed = (p) => p.seen === 'other' || (p.seen === 'old' && (p.installed === 'other' || p.servedVersion !== (p.installedVersion || deliveredTo(p))));
+    const wrong = !failure && !primary.row?.next.waits && !textOf(markup('primary')) && ['old_served', 'wrong_served'].includes(c.trouble?.kind) && c.places?.find(changed);
     const right = wrong && c.rows.find(({ binding }) => binding.id === wrong.bindingId), again = right && redeliverButton(right, 'Deliver the right one…', 'primary');
     if (again) return row('Somebody changed it on the system, or another system answers at this address.', again);
     if (textOf(markup('primary')) || failure || primary.kind === 'wait' || (primary.kind === 'review' && (primary.row || job?.state === 'needs_attention')))
