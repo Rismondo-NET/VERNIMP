@@ -26,6 +26,7 @@ const answers = {
   hosts: { hosts: items((i) => ({ id: `host_${i}`, hostname: `item${i}`, address: `192.0.2.${i}`, state: 'revoked', environment: 'lab', last_seen: at(i) })) },
   issuingRevocations: { revocations: items((i) => ({ id: `rev_${i}`, certificateId: `crt_${i}`, certificateName: `item${i}`, serial: `0a${i}`, generation: i, reasonCode: 1, revokedAt: at(i), crlStatus: 'published', crlNumber: i, publishedAt: at(i) })) },
   issuingCa: { id: 'ca_1', name: 'Issuing CA', environment: 'lab', status: 'active', activeGeneration: 1, notAfter: '2036-01-01T00:00:00Z', generations: [], policy: { subject: 'CN=Issuing CA', leafValidityDays: 90, ekuTemplate: 'tls_server', keyUsages: ['digital_signature'] } },
+  caPolicy: { history: [] },
   users: { users: people },
   teams: { teams: items((i) => ({ id: `team_${i}`, name: `item${i}`, memberSources: Array(i).fill({}), caProfileIds: ['ca_1'], dnsProfileIds: [], allowedNamePatterns: [] })) },
   connectionProfiles: { connectionProfiles: items((i) => ({ id: `con_${i}`, name: `item${i}`, availableTeamIds: [`team_${i}`], environment: 'lab', host: 'gateway.example.test' })) },
