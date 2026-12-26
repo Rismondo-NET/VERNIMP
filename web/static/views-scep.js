@@ -249,6 +249,13 @@
     { name: 'clientAuthNote', label: 'Client authentication', type: 'display', flag: false, column: 'right',
       showWhen: (v) => (v.extendedKeyUsages || p?.extendedKeyUsages || []).includes('client_auth'),
       value: 'The device chooses the name in the request, and Windows may accept the certificate as the sign-in of the account with that name. Keep the allowed names narrow. VERNIMP refuses requests with the SID extension. To sign in to Active Directory, the account therefore needs a certificate mapping of its own (KB5014754).' });
+  // An EST device certificate is usually what the device presents to a network.
+  // Warn only when a use is chosen that leaves client authentication out, not
+  // when the field is empty, which keeps whatever the CA issues.
+  const estClientAuthWarning = (p) => (
+    { name: 'estClientAuthWarning', label: 'Devices cannot sign in to a network', type: 'display', flag: false, column: 'right',
+      showWhen: (v) => { const uses = v.extendedKeyUsages || p?.extendedKeyUsages || []; return uses.length > 0 && !uses.includes('client_auth'); },
+      value: 'These certificates cannot sign a device in to Wi-Fi, VPN or a network, because this profile leaves out client authentication. Add it under Certificate use if a device needs that. The issuing CA has to allow it.' });
 
   /** What the form says when Intune manages names: who checks what, what to enter there, and the kinds one step further. */
   const managedFields = (p, adcs) => {
@@ -351,6 +358,7 @@
         options: choices(adcs ? [KEY_USAGES[1], KEY_USAGES[0]] : [...(p ? [] : [['ca', 'What the CA issues']]), ...KEY_USAGES]),
         value: p ? (p.keyUsages.includes('key_encipherment') ? 'digital_signature,key_encipherment' : 'digital_signature') : adcs ? 'digital_signature,key_encipherment' : 'ca' }]),
       adcs && !managed && clientAuthNote(p),
+      est && estClientAuthWarning(p),
       { name: est ? 'estKeyTypes' : 'keyTypes', label: 'Device keys', ...(publicCA && { section: 'Certificate' }), type: 'choices', column: 'right', options: deviceKeys, value: p?.keyTypes || deviceKeys.map((k) => k.value), required: true,
         hint: est ? undefined : 'SCEP replies are encrypted to the device key, so only RSA keys work.' },
       !isOrdered(ca) && number('validityDays', 'Validity (days)', { max: 1825, required: !!p, hint: p ? undefined : 'Empty uses the validity of the CA.' }),
