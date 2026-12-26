@@ -1,6 +1,8 @@
 package lifecycle
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -8,6 +10,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"strings"
 	"testing"
@@ -15,6 +18,7 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/backup"
+	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/windowscrl"
 )
@@ -370,5 +374,197 @@ func TestADCSListUploadNeedsCertificate(t *testing.T) {
 	}
 	if _, err := w.upload(ADCSListUpload{Full: w.signedList(6, time.Hour, nil)}); !errors.Is(err, ErrConflict) {
 		t.Fatal(err)
+	}
+}
+
+// second adds another issued version with its own key and addresses.
+func (w *listWorld) second(id string, serial int64, points []string, days int) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	w.must(err)
+	l := &x509.Certificate{SerialNumber: big.NewInt(serial), DNSNames: []string{"one.example.test"}, NotBefore: w.clk.Now().Add(-time.Hour), NotAfter: w.clk.Now().Add(time.Duration(days) * 24 * time.Hour), CRLDistributionPoints: points}
+	der, err := x509.CreateCertificate(rand.Reader, l, w.ca, &key.PublicKey, w.key)
+	w.must(err)
+	c, err := x509.ParseCertificate(der)
+	w.must(err)
+	w.exec(`INSERT INTO jobs(id,kind,idempotency_key,subject_type,subject_id,state,next_run_ms,created_ms,updated_ms) VALUES(?1,'issue',?1,'certificate','cert','succeeded',0,0,0)`, "o"+id)
+	w.exec(`INSERT INTO adcs_requests(job_id,ca_profile_id,key_secret_id,csr_der,state,deadline_ms,submitted_ms) SELECT ?,'ca','',csr_der,'issued',0,0 FROM adcs_requests WHERE job_id='order_ver_new'`, "o"+id)
+	w.exec(`INSERT INTO versions(id,certificate_id,order_id,leaf_pem,chain_pem,key_secret_id,fingerprint,not_before_ms,not_after_ms,serial,created_ms)
+ VALUES(?,'cert',?,?,'','',?,?,?,?,?)`, id, "o"+id, string(pki.EncodeCertificatesPEM(c)), "fp"+id, store.Ms(l.NotBefore), store.Ms(l.NotAfter), fmt.Sprintf("%x", serial), store.Ms(w.clk.Now()))
+}
+
+// A list worked, then fails for good. The certificate is renewed meanwhile and
+// the first one, the only one ever matched to the list, expires.
+func TestProofAlertSurvivesRenewal(t *testing.T) {
+	w := newListWorld(t)
+	w.exec(`UPDATE versions SET not_after_ms=? WHERE id='ver_new'`, store.Ms(w.clk.Now().Add(10*24*time.Hour)))
+	w.publish(5, false)
+	w.drive(1)
+	w.body.Store([]byte("broken"))
+	w.clk.Advance(70 * time.Minute)
+	w.drive(2)
+	w.expectReadAlert(true)
+	w.second("v2", 172, []string{w.url}, 40)
+	w.drive(2)
+	w.expectReadAlert(true)
+	w.clk.Advance(10 * 24 * time.Hour)
+	w.must(w.s.scheduleADCSLists(t.Context()))
+	w.must(w.s.Engine.RunDue(t.Context()))
+	w.must(w.s.scheduleADCSLists(t.Context()))
+	w.expectReadAlert(true)
+	if v := w.view(); v.State != windowscrl.StateExpired || v.Problem == "" {
+		t.Fatal(v)
+	}
+	w.expectSummary(windowscrl.StateExpired)
+	// A working list ends both, and covers the new certificate.
+	w.publish(6, false)
+	w.change(ADCSListChange{Key: w.view().Key, ReadNow: true})
+	w.drive(w.calls.Load() + 1)
+	w.expectReadAlert(false)
+	w.expectSummary(windowscrl.StateCurrent)
+	// Once that one has expired too, a list that worked last says nothing.
+	w.exec(`UPDATE versions SET not_after_ms=?`, store.Ms(w.clk.Now()))
+	w.clk.Advance(time.Minute)
+	w.must(w.s.scheduleADCSLists(t.Context()))
+	w.expectReadAlert(false)
+	w.expectSummary(windowscrl.StateNoCertificate)
+}
+
+// The full list works by default, the delta on the same server never did.
+func TestProofFirstDefaultPassWithBrokenDelta(t *testing.T) {
+	w := newListWorld(t)
+	w.body.Store(w.signedList(5, 8*24*time.Hour, []pkix.Extension{w.freshest(strings.TrimSuffix(w.url, "list.crl") + "changes.crl")}))
+	w.delta.Store([]byte("404"))
+	w.drive(2)
+	w.expectReadAlert(false)
+	// The valid full list counts, and the missing delta shows at once.
+	w.expect(windowscrl.NotListed)
+	w.expectSummary(windowscrl.StateFailing)
+	first := w.view()
+	if !first.DeltaMissing || !strings.HasPrefix(first.Problem, "Delta list: ") || first.UnknownSince != nil || first.FailedSince == nil || first.Number != "5" {
+		t.Fatal(first)
+	}
+	if wait := first.NextRead.Sub(w.clk.Now()); wait < 10*time.Minute || wait > 13*time.Minute {
+		t.Fatal("retry after", wait)
+	}
+	// The retries stay quiet for an hour, then one alert opens.
+	calls := int32(2)
+	for range 4 {
+		w.clk.Advance(13 * time.Minute)
+		calls += 2
+		w.drive(calls)
+		w.expectReadAlert(false)
+	}
+	for range 3 {
+		w.clk.Advance(13 * time.Minute)
+		calls += 2
+		w.drive(calls)
+		w.expectReadAlert(true)
+	}
+	if v := w.view(); !v.FailedSince.Equal(*first.FailedSince) {
+		t.Fatal("failure time moved", v)
+	}
+	var n int
+	w.must(w.db.SQL().QueryRowContext(t.Context(), `SELECT sum(occurrences) FROM alerts WHERE condition=?`, listUnknown).Scan(&n))
+	if n != 1 {
+		t.Fatal("alerts", n)
+	}
+	// A delta that worked once is expected to go on working.
+	w.delta.Store(w.signedList(6, 4*time.Hour, []pkix.Extension{deltaOf(5)}))
+	w.clk.Advance(13 * time.Minute)
+	w.drive(calls + 2)
+	w.expectReadAlert(false)
+	w.expectSummary(windowscrl.StateCurrent)
+	w.delta.Store([]byte("404"))
+	w.clk.Advance(70 * time.Minute)
+	w.drive(calls + 4)
+	w.expectReadAlert(true)
+}
+
+// The patience with a delta does not cover the full list, which did work.
+func TestADCSListFullFailureDuringDeltaRetries(t *testing.T) {
+	w := newListWorld(t)
+	w.body.Store(w.signedList(5, 8*24*time.Hour, []pkix.Extension{w.freshest(strings.TrimSuffix(w.url, "list.crl") + "changes.crl")}))
+	w.delta.Store([]byte("404"))
+	w.drive(2)
+	w.expectReadAlert(false)
+	w.body.Store([]byte("broken"))
+	w.clk.Advance(13 * time.Minute)
+	w.drive(3)
+	w.expectReadAlert(true)
+	if v := w.view(); !strings.HasPrefix(v.Problem, "Full list: ") && !strings.HasPrefix(v.Problem, "Invalid DER") {
+		t.Fatal(v)
+	}
+}
+
+func (w *listWorld) expectSummary(want string) {
+	w.t.Helper()
+	got, err := windowscrl.Summarize(w.t.Context(), w.db.SQL(), "ca", w.clk.Now())
+	w.must(err)
+	if got.State != want {
+		w.t.Fatalf("the CA list shows %s, want %s", got.State, want)
+	}
+}
+
+// At an own address a list may name the certificate's address as its scope,
+// never the typed one.
+func TestProofOwnAddressScope(t *testing.T) {
+	w := newListWorld(t)
+	idp := func(a string) pkix.Extension {
+		var points []asn1.RawValue
+		_, err := asn1.Unmarshal(w.freshest(a).Value, &points)
+		w.must(err)
+		return pkix.Extension{Id: asn1.ObjectIdentifier{2, 5, 29, 28}, Critical: true, Value: points[0].FullBytes}
+	}
+	w.publish(3, false)
+	w.drive(1)
+	k := w.view().Key
+	w.body.Store(w.signedList(4, 8*time.Hour, []pkix.Extension{idp(w.other)}))
+	w.change(ADCSListChange{Key: k, Address: &w.other})
+	w.drive(2)
+	if v := w.view(); v.Number != "3" || !strings.Contains(v.Problem, "Scoped") {
+		t.Fatal(v)
+	}
+	w.body.Store(w.signedList(4, 8*time.Hour, []pkix.Extension{idp(w.url)}))
+	w.change(ADCSListChange{Key: k, ReadNow: true})
+	w.drive(3)
+	if v := w.view(); v.Number != "4" || v.Problem != "" {
+		t.Fatal(v)
+	}
+}
+
+// The state that 0169 leaves for a CA that was switched off, then everything
+// that could wake it.
+func TestProofOptOutStaysOff(t *testing.T) {
+	w := newListWorld(t)
+	ctx := t.Context()
+	w.publish(4, true)
+	w.drive(1)
+	w.exec(`UPDATE adcs_profiles SET crl_checks=0,crl_seen=''`)
+	w.exec(`UPDATE adcs_revocation_lists SET enabled=0,chosen=1,read_ms=NULL,published_ms=NULL,expires_ms=NULL,delta_ms=NULL,delta_expires_ms=NULL,failed_ms=NULL`)
+	w.expect(windowscrl.Unknown)
+	p, err := store.GetADCSProfile(ctx, w.db.SQL(), "ca")
+	w.must(err)
+	p.Template = "Other"
+	w.must(store.PutADCSProfile(ctx, w.db.SQL(), "ca", p, true))
+	w.second("v2", 172, []string{w.other}, 40)
+	w.exec(`UPDATE ca_profiles SET issuer_roots_pem=issuer_roots_pem||char(10) WHERE id='ca'`)
+	for range 5 {
+		w.clk.Advance(3 * time.Hour)
+		w.drive(1)
+	}
+	v := w.view()
+	w.change(ADCSListChange{Key: v.Key, Address: &w.other})
+	w.drive(1)
+	if _, err := w.upload(ADCSListUpload{Full: w.signedList(6, 4*time.Hour, nil)}); err != nil {
+		t.Fatal(err)
+	}
+	w.clk.Advance(2 * time.Hour)
+	w.drive(1)
+	if v := w.view(); v.Automatic || v.Enabled || !v.KeyOff {
+		t.Fatal(v)
+	}
+	w.expectReadAlert(false)
+	if v := w.view(); v.Listed != 0 || v.Unknown != 0 || v.Total != 2 {
+		t.Fatal(v)
 	}
 }

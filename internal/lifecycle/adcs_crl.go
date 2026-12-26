@@ -544,7 +544,7 @@ func (s *Service) RegisterADCSListReader() {
 // lookForADCSLists starts the checks for the keys of new certificates. The mark
 // keeps an idle pass from verifying certificates again.
 func (s *Service) lookForADCSLists(ctx context.Context) error {
-	// The warning of a CA also ends when its last checked certificate expires.
+	// The warning of a CA also ends when a key has nothing left to check.
 	rows, err := s.DB.SQL().QueryContext(ctx, `SELECT p.ca_profile_id,EXISTS(SELECT 1 FROM alerts a WHERE a.object_type='ca_profile' AND a.object_id=c.id AND a.condition=? AND a.state='open')
  FROM adcs_profiles p JOIN ca_profiles c ON c.id=p.ca_profile_id WHERE p.crl_checks=1 AND c.retired_ms IS NULL AND c.source=? ORDER BY p.ca_profile_id`, listUnknown, store.CASourceADCS)
 	if err != nil {
@@ -797,7 +797,9 @@ func (h adcsListReader) record(ctx context.Context, j engine.Job, from *windowsc
 					problem += " Verify the file on the CA and copy it to the address shown here."
 				}
 			}
-			if state.Failed.IsZero() {
+			// After a delta that failed alone, a failure of the full list is
+			// a new one. The patience with the delta does not cover it.
+			if state.Failed.IsZero() || snap == nil && state.DeltaOnly(now) {
 				state.Failed = now
 			}
 		} else {

@@ -98,10 +98,33 @@ func (s Status) Quiet(now time.Time) bool {
 	return !s.Chosen && s.Read.IsZero() || s.Uploaded && s.Current(now)
 }
 
-// Alerts reports a failure that needs somebody. A key whose certificates have
-// all expired has nothing left to check.
+// deltaGrace is how long the retries of a delta that never worked may go on
+// before somebody has to look: the usual time between two reads.
+const deltaGrace = time.Hour
+
+// DeltaOnly reports that the last read got a current full list and failed only
+// at its delta. A failure of the full list itself starts after the last read.
+func (s Status) DeltaOnly(now time.Time) bool {
+	return s.Problem != "" && s.BaseReview != "" && len(s.Freshest) > 0 && s.Current(now) && !s.Failed.IsZero() && !s.Read.Before(s.Failed)
+}
+
+// retryingDelta reports a delta that nobody asked for and that never worked,
+// while its first retries go on. The console shows it from the first failure.
+func (s Status) retryingDelta(now time.Time) bool {
+	return !s.Chosen && s.Checkpoint.Delta == (Publication{}) && s.DeltaOnly(now) && now.Before(s.Failed.Add(deltaGrace))
+}
+
+// Ended reports a key with nothing left to check: all certificates matched to
+// it have expired. While its reads fail nothing new can be matched, so a key
+// that still has an address goes on until a read works again.
+func (s Status) Ended() bool {
+	failing := s.Enabled && s.Problem != "" && s.BaseReview != ""
+	return !s.Read.IsZero() && !s.Live && !failing
+}
+
+// Alerts reports a failure that needs somebody.
 func (s Status) Alerts(now time.Time) bool {
-	return s.Enabled && s.Problem != "" && !s.Quiet(now) && (s.Read.IsZero() || s.Live)
+	return s.Enabled && s.Problem != "" && !s.Quiet(now) && !s.retryingDelta(now) && !s.Ended()
 }
 
 // What a person sees first about a list. The order is that of a CA with
@@ -145,8 +168,8 @@ type Summary struct {
 	Since *time.Time `json:"since,omitempty"`
 }
 
-// Summarize reads only saved results. Keys without an unexpired certificate
-// say nothing about the CA any more.
+// Summarize reads only saved results. A key that has ended says nothing about
+// the CA any more.
 func Summarize(ctx context.Context, q store.Querier, id string, now time.Time) (*Summary, error) {
 	on, _, err := Checks(ctx, q, id)
 	if err != nil {
@@ -162,7 +185,7 @@ func Summarize(ctx context.Context, q store.Querier, id string, now time.Time) (
 	}
 	at := len(stateOrder)
 	for _, st := range states {
-		if !st.Read.IsZero() && !st.Live {
+		if st.Ended() {
 			continue
 		}
 		state := st.State(now)

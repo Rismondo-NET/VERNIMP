@@ -776,7 +776,7 @@ An administrator sees the state in the CA's row under **Settings → Certificate
 
 **Lower numbers.** The server remembers the numbers of the full and delta list for each CA key. If a number goes backwards, first look for an old copy. Only after a confirmed restore of the CA choose **Accept the lower number…**, or **Use the older list** in an upload, and compare the digest. This applies only to that exact list. Other contents under a known number need a new publication.
 
-**Alerts.** One alert for each CA opens when a list that worked, or that you set up yourself, can no longer be read. A list that never worked by itself raises none. Another alert names a CA with a listed certificate that is still in use: replace the certificate.
+**Alerts.** One alert for each CA opens when a list that worked, or that you set up yourself, can no longer be read. A list that never worked by itself raises none. If the full list works and only a delta that never worked fails, the dialog shows it at once and the server tries again about every ten minutes. The alert opens if that lasts longer than an hour. Another alert names a CA with a listed certificate that is still in use: replace the certificate.
 
 **Results.** **On the list** includes temporary holds. **Not on the list of** gives the publication time and says nothing about the validity of the certificate. **Unknown** means there is no current list for it. A permanent revocation stays with the certificate, also after the checks are turned off. **Turn off checks** only stops reading, and the last list counts until it expires. For a revoked device certificate, use **Mark as revoked…**.
 
