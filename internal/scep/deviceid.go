@@ -11,10 +11,10 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	wire "github.com/smallstep/scep"
 
-	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -24,7 +24,10 @@ import (
 // stays. The server enforces the shape when the profile is saved, before it
 // signs and on the certificate it signed, so that no setting can widen it.
 //
-// Which IDs a request may carry is decided by allowsDeviceID alone.
+// The name of a request is the mark of the profile, a hyphen and the device ID,
+// so that only the Intune profile with that mark can ask here. The certificate
+// has the ID alone. Which IDs a request may carry is decided by allowsDeviceID
+// alone.
 const KindDeviceIdentity = "device_identity"
 
 // causeDeviceID is followed by the reason, see deviceIDText.
@@ -46,11 +49,19 @@ func (s Settings) deviceIdentity() bool { return s.Kind == KindDeviceIdentity }
 // isDeviceID is an Entra device ID as Entra writes it: lower case, with hyphens.
 func isDeviceID(v string) bool { return uuid.MatchString(v) && v != zeroID }
 
-// allowsDeviceID decides whether this request may carry this device ID. Until
-// VERNIMP can check the SCEP profiles of the tenant, only an ID that the
-// profile lists exactly is allowed.
-func (p Profile) allowsDeviceID(id string) bool {
-	return slices.Contains(p.Names.CommonNames, id)
+// allowsDeviceID decides whether a certificate with this device ID may be
+// signed now. A profile with a list allows exactly the IDs on it. One without
+// allows the ID that Intune confirmed together with the mark, while the last
+// reading of the Intune profiles proves that no other profile can ask for such
+// a name. It returns the reason why not, or an empty text.
+func (p Profile) allowsDeviceID(id string, now time.Time) string {
+	if p.WithoutList {
+		return p.proven.refuses(p.Intune, now)
+	}
+	if !slices.Contains(p.Names.CommonNames, id) {
+		return "not_listed"
+	}
+	return ""
 }
 
 // fillDeviceIdentity sets what the kind fixes, where the input left it empty.
@@ -70,6 +81,8 @@ func (s *Settings) fillDeviceIdentity() {
 func (s Settings) checkKind() error {
 	n := s.Names
 	switch {
+	case s.Kind == "" && s.WithoutList:
+		return errors.New("withoutList is only for a device identity profile. List the names that this profile allows")
 	case s.Kind == "":
 		return nil
 	case s.Kind != KindDeviceIdentity:
@@ -84,8 +97,10 @@ func (s Settings) checkKind() error {
 		return errors.New("a device identity certificate only signs. Set keyUsages to digital_signature alone")
 	case len(n.DNS)+len(n.IPRanges)+len(n.EmailDomains)+len(n.UPNSuffixes)+len(n.URIPrefixes)+len(n.Subject)+len(n.Intune) != 0:
 		return errors.New("a device identity certificate carries only the Entra device ID. Remove every other kind of name")
-	case len(n.CommonNames) == 0:
-		return errors.New("list the Entra device IDs that may enroll, one per line")
+	case s.WithoutList && len(n.CommonNames) != 0:
+		return errors.New("choose one: a list of device IDs, or withoutList for every device that the Intune profile is assigned to")
+	case !s.WithoutList && len(n.CommonNames) == 0:
+		return errors.New("list the Entra device IDs that may enroll, one per line, or set withoutList")
 	}
 	for _, id := range n.CommonNames {
 		if !isDeviceID(id) {
@@ -136,6 +151,9 @@ func (p Profile) allowDeviceID(r *request) error {
 	if !slices.Contains(p.KeyTypes, r.keyType) {
 		return refuse(wire.BadAlg, causeKeyType)
 	}
+	if r.hidden {
+		return no("mark_place")
+	}
 	subject := r.identity.Subject
 	if len(subject) != 1 || subject[0].Type != "CN" {
 		return no("subject")
@@ -143,6 +161,12 @@ func (p Profile) allowDeviceID(r *request) error {
 	id := subject[0].Value
 	if !isDeviceID(id) {
 		return no("not_id")
+	}
+	if r.mark == "" {
+		return no("no_mark")
+	}
+	if p.proven == nil || r.mark != p.proven.mark {
+		return no("mark")
 	}
 	if len(r.identity.SANs) != 0 || r.csr != nil && slices.ContainsFunc(r.csr.Extensions, func(e pkix.Extension) bool { return e.Id.Equal(oidSAN) }) {
 		if slices.ContainsFunc(r.identity.SANs, namesAccount) {
@@ -214,8 +238,8 @@ func (s *Server) checkDeviceIssue(ctx context.Context, q store.Querier, p Profil
 	if stored.SAN != nil || len(row.identity.SANs) != 0 {
 		return no("alternative_name")
 	}
-	if !p.allowsDeviceID(subject[0].Value) {
-		return no("not_listed")
+	if reason := p.allowsDeviceID(subject[0].Value, s.now()); reason != "" {
+		return nil, proofRefusal(reason)
 	}
 	return deviceSubject(subject[0].Value)
 }
@@ -265,14 +289,26 @@ func checkDeviceLeaf(leaf *x509.Certificate, key string, subject []byte) string 
 	return ""
 }
 
+const correctFormat = "Compare the subject name format of the SCEP profile in Intune with the one that the profile page shows to an administrator."
+
 // deviceIDText is the sentence an operator reads for a refusal of a device
 // identity profile.
 func deviceIDText(reason string) string {
 	switch reason {
 	case "subject":
-		return "The subject of the request has to be the Entra device ID alone, as CN={{AAD_Device_ID}}. This one has further fields or names. Set the subject name format of the SCEP profile in Intune to CN={{AAD_Device_ID}}."
+		return "The subject of the request has to be the Entra device ID alone, after the mark of this profile. This one has further fields or names. " + correctFormat
 	case "not_id":
-		return "The common name of the request is not an Entra device ID. Set the subject name format of the SCEP profile in Intune to CN={{AAD_Device_ID}}."
+		return "The common name of the request has no Entra device ID in the form that Intune writes. " + correctFormat
+	case "no_mark":
+		return "The common name of the request does not start with the mark of this profile, so it does not come from the Intune profile that belongs here. " + correctFormat
+	case "mark":
+		return "The common name of the request starts with a mark that does not count, or no longer. " + correctFormat
+	case "mark_place":
+		return "The request has the mark of this profile in a place where it does not belong. " + correctFormat
+	case "lost":
+		return "The mark of this profile no longer counts, so the profile issues nothing until it has a new one. The profile page says why. The device asks again after the Intune profile has the new mark."
+	case "unproven", "stale":
+		return "VERNIMP could not prove at that moment that only the right Intune profile can ask for certificates here. The profile page says what is missing. The device asks again by itself."
 	case "alternative_name":
 		return "The request contains an alternative name. A device identity certificate names only the device ID, so remove the subject alternative names from the SCEP profile in Intune."
 	case "sid":
@@ -291,51 +327,31 @@ func deviceIDText(reason string) string {
 		return "The issuing CA was changed, and it would now add a name or a use, or it limits names, so it cannot issue a certificate that names only the device ID. Edit and save the profile to see the reason, or create the profile again with another CA."
 	}
 	if part, ok := strings.CutPrefix(reason, "certificate:"); ok {
-		return "The CA signed a certificate that carries more than the device ID or another use (" + part + "). VERNIMP revoked it, kept it from the device and stopped the profile. Check the settings of the issuing CA, then let the profile go on."
+		return "The CA signed a certificate that carries more than the device ID or another use (" + part + "). VERNIMP kept it from the device and stopped the profile. Revoke the certificate on its page, check the settings of the issuing CA, then let the profile go on. The device needs a new Intune challenge after that."
 	}
 	return "The request does not fit a device identity profile."
 }
 
 // withholdDeviceLeaf keeps a signed certificate that is not what the profile
-// allows from the device. It stays stored and is revoked at once, the request
-// is refused with the reason, Intune hears of the failure, and the profile
-// issues nothing more until an administrator lets it go on. A repeated request
-// or a poll gets this same refusal, never a new certificate.
-func (s *Server) withholdDeviceLeaf(ctx context.Context, tx *sql.Tx, p Profile, row *record, c store.Certificate, v store.Version, csr []byte, reason string) error {
-	target, err := store.GetIssuingRevocationTarget(ctx, tx, v.ID)
-	if err != nil {
-		return err
-	}
-	now := s.now()
-	if err := store.RecordIssuingRevocation(ctx, tx, store.IssuingRevocation{IssuingRevocationTarget: target, Revoked: now}); err != nil {
-		return err
-	}
-	// A refused request names no version. The certificate entry keeps the revoked one.
+// allows from the device. It stays stored like any other certificate until an
+// administrator revokes it, because a revocation at a production CA needs an
+// approval. The request is refused with the reason, Intune hears of the
+// failure, and the profile issues nothing more until an administrator lets it
+// go on. A repeated request or a poll gets this same refusal, never a new
+// certificate.
+func (s *Server) withholdDeviceLeaf(ctx context.Context, tx *sql.Tx, p Profile, row *record, c store.Certificate, csr []byte, reason string) error {
+	now := store.Ms(s.now())
+	// A refused request names no version. Nothing hands out the certificate.
 	row.state, row.info, row.cause, row.certificate = stateRefused, string(wire.BadRequest), withheldDevice+reason, c.ID
 	var stored []byte
 	if row.report == reportPending {
 		stored = []byte(store.JSONString(material{CSR: csr}))
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE scep_requests SET state='refused',fail_info=?,cause=?,certificate_id=?,report_state=?,material=?,updated_ms=? WHERE id=?`,
-		row.info, row.cause, c.ID, row.report, stored, store.Ms(now), row.id); err != nil {
+		row.info, row.cause, c.ID, row.report, stored, now, row.id); err != nil {
 		return err
 	}
-	if err := s.ca.Audit.AppendTx(ctx, tx, audit.Event{Actor: "system", Action: "version.revocation_recorded", ObjectType: "certificate", ObjectID: c.ID,
-		Detail: map[string]any{"version": v.ID, "ca_profile": p.CAID, "generation": target.Generation, "reason_code": 0, "withheld": reason}}); err != nil {
-		return err
-	}
-	result, err := tx.ExecContext(ctx, "UPDATE scep_profiles SET stopped_ms=? WHERE id=? AND stopped_ms IS NULL", store.Ms(now), p.ID)
-	if err != nil {
-		return err
-	}
-	if n, err := result.RowsAffected(); err != nil || n == 0 {
-		return err
-	}
-	if err := s.event(ctx, tx, "system", p.Protocol+".profile_stopped", p.ID, map[string]any{"request": row.id, "certificate": c.ID, "reason": reason}); err != nil {
-		return err
-	}
-	return s.ca.Audit.RaiseAlert(ctx, tx, "scep_profile", p.ID, stopCondition, fmt.Sprintf(
-		"%s issues no more certificates, because its CA signed a certificate with more than the device ID or another use (%s). VERNIMP revoked it and kept it from the device. Check the issuing CA, then let the profile go on.", p.Name, reason))
+	return s.stop(ctx, tx, p, *row, now)
 }
 
 // unchangedSince says whether the profile that Intune validated a request for

@@ -507,6 +507,9 @@ func markRestore(ctx context.Context, opt RestoreOptions, path string, m Manifes
 		if err != nil {
 			return err
 		}
+		if err := store.LoseDeviceProofs(ctx, tx); err != nil {
+			return err
+		}
 		addressesHeld, err := store.ResetRestoredDeviceAddresses(ctx, tx)
 		if err != nil {
 			return err

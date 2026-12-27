@@ -49,4 +49,41 @@ func TestTenantDeviceIdentityProfiles(t *testing.T) {
 	if got := customer.must(t, 200, "GET", path, nil); got["kind"] != "device_identity" {
 		t.Fatalf("the kind after a refused change: %v", got["kind"])
 	}
+	// Without a list. Only administrators of the tenant change the mark or say
+	// yes to other groups, and only they see what Intune calls its profiles.
+	open := body(ca)
+	open["name"], open["names"] = "All laptops", map[string]any{}
+	open["intune"] = map[string]any{"tenantId": "00000000-0000-4000-8000-0000000000aa", "clientId": "00000000-0000-4000-8000-0000000000bb"}
+	s.want(operator, 403, "POST", scepProfiles, open)
+	s.want(viewer, 403, "POST", scepProfiles, open)
+	all := customer.must(t, 201, "POST", scepProfiles, open)
+	if all["withoutList"] != true || all["status"] != "proof_needed" || all["deviceEnrollment"].(map[string]any)["state"] != "unread" {
+		t.Fatalf("the new profile without a list: %v, status %v, %v", all["withoutList"], all["status"], all["deviceEnrollment"])
+	}
+	path = scepProfiles + "/" + all["id"].(string)
+	for _, route := range []string{"/intune-mark", "/intune-assignments"} {
+		s.want(operator, 403, "POST", path+route, map[string]any{})
+		s.want(viewer, 403, "POST", path+route, map[string]any{})
+		s.want(other, 404, "POST", path+route, map[string]any{})
+	}
+	s.want(operator, 403, "GET", path+"/intune-script", nil)
+	s.want(viewer, 403, "GET", path+"/intune-script", nil)
+	s.want(other, 404, "GET", path+"/intune-script", nil)
+	_, err = s.cell("alpha").ExecContext(w.ctx, "UPDATE scep_device_proofs SET problem='open',about='Private name',detail='Private reason' WHERE profile_id=?", all["id"])
+	cellOK(t, err)
+	for _, who := range []struct {
+		s     cellClient
+		names bool
+	}{{customer, true}, {operator, false}, {viewer, false}} {
+		one := who.s.must(t, 200, "GET", path, nil)["deviceEnrollment"].(map[string]any)
+		rows := who.s.must(t, 200, "GET", scepProfiles, nil)["profiles"].([]any)
+		for _, row := range rows {
+			if row := row.(map[string]any); row["id"] == all["id"] {
+				listed := row["deviceEnrollment"].(map[string]any)
+				if one["state"] != "open" || listed["state"] != "open" || (one["intuneProfile"] != nil) != who.names || (one["detail"] != nil) != who.names || (listed["intuneProfile"] != nil) != who.names || (listed["detail"] != nil) != who.names {
+					t.Errorf("names for administrators %v: %v and %v", who.names, one, listed)
+				}
+			}
+		}
+	}
 }

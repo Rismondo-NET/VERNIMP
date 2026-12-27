@@ -99,6 +99,8 @@ type Server struct {
 
 	mu     sync.Mutex
 	intune map[string]*intuneLane // by profile
+	// readings has one place for each Entra tenant, see oneReading.
+	readings map[string]chan struct{}
 
 	leafCheck func(*x509.Certificate, string, []byte) string // tests only, see deviceLeafCheck
 }
@@ -114,7 +116,7 @@ func New(ca *issuingca.Authority, opt Options) (*Server, error) {
 	return &Server{ca: ca, opts: opt,
 		sources:  &ratelimit.Limiter{Clock: ca.Clock, Burst: 60, Every: 500 * time.Millisecond, MaxKeys: 4096},
 		profiles: &ratelimit.Limiter{Clock: ca.Clock, Burst: 600, Every: 100 * time.Millisecond, MaxKeys: 4096},
-		busy:     make(chan struct{}, 8), intune: map[string]*intuneLane{}}, nil
+		busy:     make(chan struct{}, 8), intune: map[string]*intuneLane{}, readings: map[string]chan struct{}{}}, nil
 }
 
 func origin(raw, scheme string) string {
@@ -161,7 +163,7 @@ const profileColumns = `p.id,p.name,p.ca_id,p.environment,p.policy,p.enabled,ca.
 	COALESCE((SELECT not_after_ms FROM scep_credentials WHERE profile_id=p.id AND kind='ra' AND retired_ms IS NULL),0),
 	EXISTS(SELECT 1 FROM scep_credentials WHERE profile_id=p.id AND kind='challenge' AND retired_ms IS NULL),
 	COALESCE((SELECT not_after_ms FROM scep_credentials WHERE profile_id=p.id AND kind='intune' AND retired_ms IS NULL),0),
-	(SELECT count(*) FROM scep_requests WHERE profile_id=p.id AND state='pending'),COALESCE(p.stopped_ms,` + withheldNow + `,0)`
+	(SELECT count(*) FROM scep_requests WHERE profile_id=p.id AND state='pending'),COALESCE(p.stopped_ms,` + withheldNow + `,0),p.updated_ms`
 
 const profileFrom = ` FROM scep_profiles p JOIN ca_profiles ca ON ca.id=p.ca_id LEFT JOIN approvals g ON g.id=p.grant_id`
 
@@ -177,7 +179,7 @@ func (s *Server) scanProfile(row interface{ Scan(...any) error }) (Profile, erro
 	var grant approval.Approval
 	var expires, ra int64
 	err := row.Scan(&p.ID, &p.Name, &p.CAID, &p.Environment, &policy, &p.Enabled, &source,
-		&grant.ID, &grant.State, &expires, &grant.SupersededBy, &ra, &p.ChallengeSet, &p.intuneEnd, &p.Pending, &p.stopped)
+		&grant.ID, &grant.State, &expires, &grant.SupersededBy, &ra, &p.ChallengeSet, &p.intuneEnd, &p.Pending, &p.stopped, &p.changed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, store.ErrNotFound
 	}
@@ -248,8 +250,7 @@ func (s *Server) profile(ctx context.Context, q store.Querier, id string) (Profi
 	if err != nil {
 		return p, err
 	}
-	err = s.complete(ctx, q, &p)
-	return p, err
+	return p, errors.Join(s.complete(ctx, q, &p), s.proof(ctx, q, &p))
 }
 
 // Profile returns one profile with the fingerprint a device operator compares.
@@ -319,7 +320,7 @@ func (s *Server) Profiles(ctx context.Context) ([]Profile, error) {
 		return nil, err
 	}
 	for i := range out {
-		if err := errors.Join(s.complete(ctx, s.db(), &out[i]), s.fingerprint(ctx, &out[i])); err != nil {
+		if err := errors.Join(s.complete(ctx, s.db(), &out[i]), s.proof(ctx, s.db(), &out[i]), s.fingerprint(ctx, &out[i])); err != nil {
 			return nil, err
 		}
 	}
@@ -510,6 +511,11 @@ func (s *Server) CreateProfile(ctx context.Context, actor string, in ProfileInpu
 	if len(in.Names.Intune) != 0 && !s.opts.IntuneNames {
 		return Profile{}, none, input(namesClosed)
 	}
+	// Without IDs a new device identity profile has no list. That is the choice
+	// of the owner of this product, and it is stored as such.
+	if in.deviceIdentity() && len(in.Names.CommonNames) == 0 {
+		in.WithoutList = true
+	}
 	key, err := s.prepareRA(in.Settings)
 	if err != nil {
 		return Profile{}, none, err
@@ -552,6 +558,11 @@ func (s *Server) CreateProfile(ctx context.Context, actor string, in ProfileInpu
 		}
 		if in.Authorization == AuthStatic {
 			if challenge, err = s.newStaticChallenge(ctx, tx, id); err != nil {
+				return err
+			}
+		}
+		if in.deviceIdentity() {
+			if _, err := freshMark(ctx, tx, id); err != nil {
 				return err
 			}
 		}
@@ -634,6 +645,8 @@ func (s *Server) UpdateProfile(ctx context.Context, actor, id string, in Profile
 		if in.onlyTurnsOff(p) {
 			return s.turnOff(ctx, tx, actor, p)
 		}
+		// An empty list stays what it was. It never opens a profile that had one.
+		in.WithoutList = in.WithoutList || p.WithoutList && len(in.Names.CommonNames) == 0
 		if s.closedNames(p.Settings) {
 			return input("this release cannot leave names to Intune, so this profile stays off. Create a new profile with a list of names")
 		}
@@ -697,6 +710,18 @@ func (s *Server) UpdateProfile(ctx context.Context, actor, id string, in Profile
 		}
 		if err := s.goOn(ctx, tx, actor, p, "saved"); err != nil {
 			return err
+		}
+		if in.WithoutList != p.WithoutList {
+			// The mark of a time with a list was used without a reading of the
+			// Intune profiles. With a list nothing depends on them.
+			if in.WithoutList {
+				if _, err := freshMark(ctx, tx, id); err != nil {
+					return err
+				}
+			}
+			if err := s.ca.Audit.CloseAlert(ctx, tx, "scep_profile", id, proofCondition); err != nil {
+				return err
+			}
 		}
 		if changed && p.openGrant() {
 			if err := s.ca.Approvals.RevokeSCEPEnrollment(ctx, tx, actor, p.GrantID); err != nil {
@@ -849,7 +874,7 @@ func (s *Server) DeleteProfile(ctx context.Context, actor, id string) error {
 				return err
 			}
 		}
-		for _, table := range []string{"scep_requests", "scep_challenges"} {
+		for _, table := range []string{"scep_requests", "scep_challenges", "scep_device_proofs"} {
 			if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE profile_id=?", id); err != nil {
 				return err
 			}
@@ -857,7 +882,7 @@ func (s *Server) DeleteProfile(ctx context.Context, actor, id string) error {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM scep_profiles WHERE id=?", id); err != nil {
 			return err
 		}
-		for _, condition := range []string{grantCondition, intuneCondition, stopCondition, registrationCondition} {
+		for _, condition := range []string{grantCondition, intuneCondition, stopCondition, registrationCondition, proofCondition} {
 			if err := s.ca.Audit.CloseAlert(ctx, tx, "scep_profile", id, condition); err != nil {
 				return err
 			}

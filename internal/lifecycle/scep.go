@@ -195,14 +195,31 @@ func (a Acting) SCEPProfiles(ctx context.Context) ([]scep.Profile, error) {
 	if err := a.scepAccess(ctx, authz.Read, false); err != nil {
 		return nil, err
 	}
-	return a.s.SCEP.Profiles(ctx)
+	items, err := a.s.SCEP.Profiles(ctx)
+	for i := range items {
+		a.hideIntuneNames(&items[i])
+	}
+	return items, err
+}
+
+// hideIntuneNames leaves out what Intune calls its profiles for people who may
+// not change enrollment. They still see whether devices can enroll.
+func (a Acting) hideIntuneNames(p *scep.Profile) {
+	if p.DeviceEnrollment == nil || a.allow(authz.ManageEnrollment) == nil {
+		return
+	}
+	seen := *p.DeviceEnrollment
+	seen.IntuneProfile, seen.Detail = "", ""
+	p.DeviceEnrollment = &seen
 }
 
 func (a Acting) SCEPProfile(ctx context.Context, id string) (scep.Profile, error) {
 	if err := a.scepAccess(ctx, authz.Read, false); err != nil {
 		return scep.Profile{}, err
 	}
-	return a.s.SCEP.Profile(ctx, id)
+	p, err := a.s.SCEP.Profile(ctx, id)
+	a.hideIntuneNames(&p)
+	return p, err
 }
 
 // SCEPRegistrationCertificates lists what a profile of the AD CS CA can answer
@@ -310,6 +327,25 @@ func (a Acting) ReadSCEPIntuneProfiles(ctx context.Context, id string) (scep.Int
 	}
 	result, err := a.s.SCEP.ReadIntuneProfiles(ctx, a.who.ID, id)
 	return result, scepError(err)
+}
+
+// NewSCEPIntuneMark ends the mark that Intune puts before the device ID and
+// makes another one.
+func (a Acting) NewSCEPIntuneMark(ctx context.Context, id string) (scep.Profile, error) {
+	if err := a.scepAccess(ctx, authz.ManageEnrollment, true); err != nil {
+		return scep.Profile{}, err
+	}
+	p, err := a.s.SCEP.NewDeviceMark(ctx, a.who.ID, id)
+	return p, scepError(err)
+}
+
+// ConfirmSCEPIntuneAssignments accepts the groups that the Intune profile has now.
+func (a Acting) ConfirmSCEPIntuneAssignments(ctx context.Context, id string) (scep.Profile, error) {
+	if err := a.scepAccess(ctx, authz.ManageEnrollment, true); err != nil {
+		return scep.Profile{}, err
+	}
+	p, err := a.s.SCEP.ConfirmDeviceAssignments(ctx, a.who.ID, id)
+	return p, scepError(err)
 }
 
 // SCEPIntuneReadScript returns the script that adds the permission for that.

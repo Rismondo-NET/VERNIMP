@@ -303,6 +303,11 @@ func (s *Server) withIntune(ctx context.Context, p Profile, m *message, req *req
 			default:
 				return errBusy
 			}
+			if !refused {
+				if err := s.deviceProven(ctx, p); err != nil {
+					return err
+				}
+			}
 			return s.askIntune(ctx, p, func(ctx context.Context, app intune.App) error {
 				return s.opts.Intune.Validate(ctx, app, m.transaction, req.csr.Raw)
 			})
@@ -497,6 +502,11 @@ func (s *Server) CheckIntune(ctx context.Context, actor, id string) (IntuneCheck
 	var down *intune.Unavailable
 	if err != nil && !errors.As(err, &down) {
 		return IntuneCheck{}, err
+	}
+	if err == nil {
+		if err := s.proveDevices(ctx, id, 0, 0, intuneTimeout); err != nil {
+			return IntuneCheck{}, err
+		}
 	}
 	out := IntuneCheck{OK: err == nil, Message: "Entra ID accepts the certificate, and Microsoft Graph names the validation service of this tenant. Whether Intune accepts the permission shows with the first device."}
 	if err != nil {

@@ -145,6 +145,7 @@ func combinedTables() []projectionTable {
 		{"request_links", "request_id:t certificate_id:t consumer_id:t connection_id:t binding_id:t issue_job_id:t version_id:t deployment_id:t", `s."request_id" COLLATE BINARY`, -1},
 		{"scep_challenges", "id:t profile_id:t digest:b names:t created_by:t created_ms:i expires_ms:i used_ms:i? revoked_ms:i? max_uses:i", `s."id" COLLATE BINARY`, -1},
 		{"scep_credentials", "id:t profile_id:t kind:t secret_id:t cert_der:b? not_after_ms:i? created_ms:i retired_ms:i?", `s."id" COLLATE BINARY`, -1},
+		{"scep_device_proofs", "profile_id:t mark:t covered:i exposed:i gap:i pinned:t others:t read_ms:i tried_ms:i problem:t about:t detail:t lost:t", `s."profile_id" COLLATE BINARY`, -1},
 		{"scep_profiles", "id:t name:t ca_id:t environment:t policy:t enabled:i grant_id:t? created_by:t created_ms:i updated_ms:i stopped_ms:i?", `s."id" COLLATE BINARY`, -1},
 		{"scep_requests", "id:t profile_id:t transaction_id:t message_type:t request_hash:t key_hash:t replaces:t identity:t key_type:t material:b? state:t fail_info:t cause:t challenge_id:t? certificate_id:t? version_id:t? job_id:t decided_by:t report_state:t created_ms:i updated_ms:i challenge_hash:t signer_hash:t", `s."id" COLLATE BINARY`, -1},
 		{"schema_migrations", "version:i name:t applied_ms:i", `s."version"`, -1},

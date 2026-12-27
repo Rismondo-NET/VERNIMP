@@ -50,6 +50,7 @@ type world struct {
 	s    *Server
 	http *httptest.Server
 	ca   string
+	kek  []byte
 }
 
 func newWorld(t *testing.T, environment string, change func(*issuingca.Policy)) *world {
@@ -82,7 +83,7 @@ func newWorldAt(t *testing.T, days int, environment string, change func(*issuing
 	aud := audit.New(db, clk)
 	ca := &issuingca.Authority{DB: db, Keys: &keystore.Keystore{Vault: v, Clock: clk}, Clock: clk, Audit: aud,
 		Approvals: &approval.Service{DB: db, Clock: clk, Audit: aud}, PublicationOrigin: "http://pki.test.invalid"}
-	w := &world{t: t, ctx: ctx, clk: clk}
+	w := &world{t: t, ctx: ctx, clk: clk, kek: bytes.Clone(kek)}
 	ts := httptest.NewUnstartedServer(nil)
 	t.Cleanup(ts.Close)
 	s, err := New(ca, Options{Origin: "https://" + ts.Listener.Addr().String(), HTTPOrigin: "http://console.example.test:8443", IntuneNames: true, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})

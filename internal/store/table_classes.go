@@ -163,6 +163,7 @@ var tableClasses = map[string]tableClass{
 	"scep_credentials":                tenantOnly,
 	"scep_challenges":                 tenantOnly,
 	"scep_requests":                   tenantOnly,
+	"scep_device_proofs":              tenantOnly,
 	"discovery_claims":                tenantOnly,
 	"discovery_ct_calls":              tenantOnly,
 	"discovery_ct_cursors":            tenantOnly,

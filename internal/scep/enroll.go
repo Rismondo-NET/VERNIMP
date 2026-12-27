@@ -153,6 +153,9 @@ func (s *Server) dispatch(ctx context.Context, p Profile, m *message, credential
 	if err != nil {
 		return reply{}, nil, err
 	}
+	if p.deviceIdentity() {
+		p.unmark(req)
+	}
 	if p.unconnected() { // like a refused sign-in, the device repeats the request later
 		return reply{}, req, &refusal{info: wire.BadRequest, cause: causeIntuneConnect, retry: true}
 	}
@@ -864,7 +867,7 @@ func (s *Server) issue(ctx context.Context, tx *sql.Tx, p Profile, row *record, 
 			return errors.Join(errors.New("the signed certificate cannot be read"), err)
 		}
 		if reason := s.deviceLeafCheck(signed[0], row.key, built); reason != "" {
-			if err := s.withholdDeviceLeaf(ctx, tx, p, row, c, v, stored.CSR, reason); err != nil {
+			if err := s.withholdDeviceLeaf(ctx, tx, p, row, c, stored.CSR, reason); err != nil {
 				return err
 			}
 			return &refusal{info: wire.BadRequest, cause: row.cause, kept: true, recorded: true}

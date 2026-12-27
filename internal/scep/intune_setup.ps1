@@ -15,6 +15,9 @@
         @{ Api = $intuneService; Role = '39d724e8-6a34-4930-9a36-364082c35716'; Name = 'scep_challenge_provider' }
         @{ Api = $graphService; Role = '9a5d68dd-52b0-4cc2-bd40-abcf44ac3a30'; Name = 'Application.Read.All' }
     )
+    # A VERNIMP profile without a list of device IDs checks the profiles of Intune itself.
+    $reading = @{ Api = $graphService; Role = 'dc377aa6-52d8-4e23-b271-2a7ae04cedf3'; Name = 'DeviceManagementConfiguration.Read.All' }
+    if ($v.ReadsProfiles) { $permissions += $reading }
     $profiles = 'beta/deviceManagement/deviceConfigurations'
 
     # Entra ID needs some seconds before it knows an object that was just
@@ -128,10 +131,31 @@
         $made
     }
 
+    # An existing SCEP profile is never changed. One whose names or uses differ
+    # from this VERNIMP profile stops the run. Order, spaces, and an empty value
+    # that is missing, make no difference.
+    function SameProfile($found) {
+        $sorted = { param($list) (@($list | Where-Object { $_ }) | Sort-Object) -join ', ' }
+        $flags = { param($u) & $sorted ((@($u) -join ',') -split ',' | ForEach-Object { $_.Trim() }) }
+        $oids = { param($list) & $sorted ($list | ForEach-Object { $_.objectIdentifier }) }
+        $sans = & $sorted ($found.customSubjectAlternativeNames | Where-Object { $_ } | ForEach-Object { "$($_.sanType)=$($_.name)" })
+        $want = ''; $modes = @('none')
+        if ($v.Scep.DnsName) { $want = "domainNameService=$($v.Scep.DnsName)"; $modes += 'domainNameService' }
+        $differ = @()
+        if ($found.subjectNameFormat -and $found.subjectNameFormat -ne 'custom') { $differ += "subject name format of the kind '$($found.subjectNameFormat)' instead of 'custom'" }
+        if ("$($found.subjectNameFormatString)" -cne $v.Scep.Subject) { $differ += "subject name format '$($found.subjectNameFormatString)' instead of '$($v.Scep.Subject)'" }
+        if ((@($found.subjectAlternativeNameType) -join ',') -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notin $modes }) { $differ += "subject alternative names of the kind '$($found.subjectAlternativeNameType)' instead of 'none'" }
+        if ($sans -ne $want) { $differ += "subject alternative names '$sans' instead of '$want'" }
+        if ($found.certificateStore -and $found.certificateStore -ne 'machine') { $differ += "certificate type '$($found.certificateStore)' instead of 'machine'" }
+        if ((& $flags $found.keyUsage) -ne (& $flags $v.Scep.KeyUsage)) { $differ += "key usage '$($found.keyUsage)' instead of '$($v.Scep.KeyUsage)'" }
+        if ((& $oids $found.extendedKeyUsages) -ne (& $oids $v.Scep.ExtendedKeyUsages)) { $differ += "extended key usages '$(& $oids $found.extendedKeyUsages)' instead of '$(& $oids $v.Scep.ExtendedKeyUsages)'" }
+        if ($differ) { throw "The Intune profile '$($found.displayName)' already exists with other values: $($differ -join '; '). The script changed nothing in it. Correct it in Intune, or delete it and run the script again." }
+    }
+
     # The script for reading the profiles of Intune ends here. It gives the
     # connected app one permission, if that is missing, and writes nothing else.
     if ($v.ReadProfiles) {
-        $role = 'dc377aa6-52d8-4e23-b271-2a7ae04cedf3'
+        $role = $reading.Role
         Write-Host 'Sign in with an administrator of the tenant that manages the devices.'
         Write-Host 'Microsoft can ask you to let the Graph command line tools read apps and grant permissions in your name. The app of VERNIMP gets no additional rights to read apps and none to grant permissions.'
         $null = Connect-MgGraph -Scopes 'Application.Read.All', 'AppRoleAssignment.ReadWrite.All', 'User.Read' -ContextScope Process -NoWelcome -TenantId $v.TenantId
@@ -156,7 +180,7 @@
             }
             Write-Host 'The script gives this app one permission of Microsoft Graph and changes nothing else: DeviceManagementConfiguration.Read.All'
             Write-Host 'With it the app can read all device configuration and compliance policies of Intune with their assignments, at any time and without a signed-in user. It cannot change them.'
-            Write-Host 'VERNIMP uses it only to read the device configurations when somebody asks for the list, and keeps only the SCEP profiles.'
+            Write-Host 'VERNIMP uses it only to read the device configurations and the assignments of its own SCEP profile there. It keeps only what it needs of the SCEP profiles.'
             Write-Host ''
             if ("$(Read-Host 'Give this app the permission? Enter yes or no')".Trim() -notin 'yes', 'y') { Write-Host 'Nothing was changed.'; return }
             try { $null = Once { Graph POST "v1.0/servicePrincipals/$($principal.id)/appRoleAssignments" @{ principalId = $principal.id; resourceId = $graph; appRoleId = $role } } }
@@ -165,7 +189,7 @@
                 throw 'Entra ID did not answer whether it granted the permission. Nothing more was sent. Run the script again in a few minutes: it looks first and grants the permission only if it is missing.'
             }
             Write-Host 'Granted DeviceManagementConfiguration.Read.All.'
-            Write-Host 'Wait a few minutes, then read the profiles on the profile page in VERNIMP, under Names in the Intune profiles.'
+            Write-Host 'Wait a few minutes, then go back to the profile page in VERNIMP.'
         }
         finally { $null = Disconnect-MgGraph }
         return
@@ -191,14 +215,18 @@
         }
         $app = FindApp
         if ($v.ClientId -and !$app) { throw "The tenant $($tenant.displayName) has no app registration with the client ID $($v.ClientId). If it was deleted, restore it in Entra ID under Deleted applications. Nothing was changed." }
-        if ($v.Scep) { $null = @(GraphList $profiles) }
+        if ($v.Scep) {
+            $scep = FindProfile $v.Scep.Marker
+            if ($scep) { SameProfile $scep }
+        }
 
         Write-Host ''
         Write-Host "Tenant: $($tenant.displayName) ($($tenant.id))"
         Write-Host 'The script makes sure that this tenant has:'
         if ($app) { Write-Host "  - the existing app registration '$($app.displayName)', with the certificate of VERNIMP" }
         else { Write-Host "  - a new app registration '$($v.AppName)', with the certificate of VERNIMP and without a password" }
-        Write-Host "  - admin consent for this app to use $($permissions[0].Name) and $($permissions[1].Name)"
+        Write-Host "  - admin consent for this app to use $(@($permissions.Name[0..($permissions.Count - 2)]) -join ', ') and $($permissions[-1].Name)"
+        if ($v.ReadsProfiles) { Write-Host "    With $($reading.Name) the app can read all device configuration and compliance policies of Intune with their assignments, at any time. It cannot change them. VERNIMP uses it to check that no other SCEP profile can ask for the certificates of this one." }
         if ($v.Scep) {
             foreach ($c in $v.Certificates) { Write-Host "  - the Intune profile '$($c.Name)'" }
             Write-Host "  - the Intune profile '$($v.Scep.Name)'"
@@ -268,17 +296,7 @@
             }
             $scep = FindProfile $v.Scep.Marker
             if ($scep) {
-                # An existing profile is never changed. One whose names or uses differ from this VERNIMP profile stops the run.
-                $flags = { param($u) (@("$u" -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) | Sort-Object) -join ',' }
-                $oids = { param($list) (@($list | ForEach-Object { $_.objectIdentifier }) | Sort-Object) -join ', ' }
-                $sans = (@($scep.customSubjectAlternativeNames | Where-Object { $_ } | ForEach-Object { "$($_.sanType)=$($_.name)" }) | Sort-Object) -join ', '
-                $want = ''; if ($v.Scep.DnsName) { $want = "domainNameService=$($v.Scep.DnsName)" }
-                $differ = @()
-                if ("$($scep.subjectNameFormatString)" -cne $v.Scep.Subject) { $differ += "subject name format '$($scep.subjectNameFormatString)' instead of '$($v.Scep.Subject)'" }
-                if ($sans -ne $want) { $differ += "subject alternative names '$sans' instead of '$want'" }
-                if ((& $flags $scep.keyUsage) -ne (& $flags $v.Scep.KeyUsage)) { $differ += "key usage '$($scep.keyUsage)' instead of '$($v.Scep.KeyUsage)'" }
-                if ((& $oids $scep.extendedKeyUsages) -ne (& $oids $v.Scep.ExtendedKeyUsages)) { $differ += "extended key usages '$(& $oids $scep.extendedKeyUsages)' instead of '$(& $oids $v.Scep.ExtendedKeyUsages)'" }
-                if ($differ) { throw "The Intune profile '$($scep.displayName)' already exists with other values: $($differ -join '; '). The script changed nothing in it. Correct it in Intune, or delete it and run the script again." }
+                SameProfile $scep
                 Write-Host "The Intune profile '$($scep.displayName)' already exists and was not changed. To get one with the current values, delete it and run the script again."
             }
             else {
@@ -303,7 +321,8 @@
         $next = @('Copy the last line into VERNIMP, field Result of the script.')
         if ($v.ClientId) { $next = @('Choose Check connection on the profile page in VERNIMP.') }
         if ($v.Approve) { $next += 'Approve the enrollment on the same page. Devices get no certificate before that.' }
-        if ($v.Scep) { $next += 'In Intune, assign these profiles to the same group of Windows devices. Start with one device.' }
+        if ($v.Scep -and $v.ReadsProfiles) { $next += 'Wait until the profile page in VERNIMP asks for it. Then assign these profiles in Intune to the same group of Windows devices. Start with one device.' }
+        elseif ($v.Scep) { $next += 'In Intune, assign these profiles to the same group of Windows devices. Start with one device.' }
         for ($i = 0; $i -lt $next.Count; $i++) { Write-Host "  $($i + 1). $($next[$i])" }
         if ($v.Scep) {
             foreach ($name in $names) { Write-Host "     - $name" }

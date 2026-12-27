@@ -18,20 +18,31 @@ test('a device identity profile asks only for what an administrator decides', ()
     keyTypes: ['rsa-2048'], keyUsages: ['digital_signature'], extendedKeyUsages: ['client_auth'], validityDays: 90, allowRenewal: true, renewalDays: 18, maxPerHour: 60, allowHttp: false,
     url: 'https://pki.example.test/scep/' + ID, caFingerprint: 'AB:CD', createdAt: at };
   const stopped = { ...stored, id: 'scp2', status: 'stopped', stopped: { at, certificates: [{ certificateId: 'crt9', names: [DEVICE] }] } };
+  // Without a list, and before the first connection.
+  const open = { ...stored, id: 'scp3', name: 'All laptops', withoutList: true, names: { ...stored.names, commonNames: [] } };
+  const bare = { ...open, id: 'scp4', status: 'connect_needed', intune: undefined };
+  const subject = `CN=${'A2'.repeat(13)}-{{AAD_Device_ID}}`;
+  const script = { script: 'x', subject, appName: 'VERNIMP All laptops', certificateProfiles: ['Root'], scepProfile: 'All laptops' };
+  let enrollment = { state: 'on', markLost: false, readAt: at };
+  const shownOpen = () => ({ ...open, status: enrollment.state === 'on' ? 'active' : 'proof_needed', deviceEnrollment: enrollment });
   const answers = {
     health: { status: 'ok', bootstrapRequired: false }, session: { user: { id: 'u', name: 'Administrator', role: 'admin', source: 'local' }, version: 'test', serverTime: at },
     'console/names': { names: [] }, 'setup-guide': { finished: true }, updates: { hold: { active: false }, installedVersion: 'test' }, 'team-access': { teams: [] }, alerts: { alerts: [] }, jobs: { jobs: [] },
     'dns-profiles': { dnsProfiles: [] }, 'scep-profiles': { profiles: [], estAvailable: true, serverAddressSet: true },
     'ca-profiles': { caProfiles: [{ id: 'own', name: 'Own CA', source: 'vernimp', environment: 'lab' }, { id: 'ad', name: 'Company AD CS', source: 'adcs-agent', environment: 'lab' }] },
     [`scep-profiles/${ID}`]: stored, [`scep-profiles/${ID}/requests`]: { requests: [] },
-    [`scep-profiles/${ID}/intune-script`]: { script: 'x', subject: 'CN={{AAD_Device_ID}}', certificateProfiles: ['Root'], scepProfile: 'Wi-Fi laptops' },
+    [`scep-profiles/${ID}/intune-script`]: { ...script, scepProfile: 'Wi-Fi laptops' },
     'scep-profiles/scp2': stopped, 'scep-profiles/scp2/requests': { requests: [] },
+    'scep-profiles/scp3/requests': { requests: [] }, 'scep-profiles/scp3/intune-script': script,
+    'scep-profiles/scp4': bare, 'scep-profiles/scp4/requests': { requests: [] }, 'scep-profiles/scp4/intune-script': script,
   };
   const path = (url) => new URL(url).pathname.replace('/api/v1/', '');
   await page.size(1280, 900);
   await page.rules([
     { match: (url, m) => m === 'POST' && path(url) === 'scep-profiles', fulfill: { code: 201, body: stored } },
     { match: (url, m) => m === 'PUT' && path(url) === `scep-profiles/${ID}`, fulfill: { body: stored } },
+    { match: (url, m) => m !== 'GET' && /^scep-profiles\/scp[34]/.test(path(url)), fulfill: { body: open } },
+    { match: (url, m) => m === 'GET' && path(url) === 'scep-profiles/scp3', get fulfill() { return { body: shownOpen() }; } },
     ...Object.entries(answers).map(([name, body]) => ({ match: (url, m) => m === 'GET' && path(url) === name, fulfill: { body } })),
     { match: (url, m) => m === 'GET' && new URL(url).pathname.startsWith('/api/v1/'), fulfill: { body: {} } },
   ]);
@@ -65,20 +76,35 @@ test('a device identity profile asks only for what an administrator decides', ()
   await page.click('a[href$="purpose=device-id"]');
   await page.wait(`!!document.querySelector('#scep-profile [name=caId]')`, 'the form', 8000);
   const form = inside('#scep-profile');
-  assert.match(await page.text('#modal'), /Choose which Intune devices get a certificate/);
+  assert.match(await page.text('#modal'), /Intune devices get a certificate with their Entra device ID/);
   assert.deepEqual(await page.eval(`[...document.querySelectorAll('#scep-profile [name=caId] option')].map((o) => o.value).filter(Boolean)`), ['own'], 'VERNIMP CAs only');
   for (const name of ['dns', 'ipRanges', 'subject', 'extendedKeyUsages', 'keyUsage', 'allowHttp', 'allow3des', 'authorization', 'nameSource', 'intuneKinds', 'protocol'])
     assert.equal(await form.exists(name), false, `${name} is fixed`);
-  for (const name of ['commonNames', 'deviceCertificate', 'deviceNoSID', 'authorizationInfo', 'appRegistration']) assert.equal(await form.shown(name), true, name);
+  assert.equal(await form.shown('commonNames'), false, 'no list is the default');
+  assert.match(await form.text('devices'), /Anyone who can edit or assign SCEP profiles in this Intune tenant can then cause certificates/);
+  for (const name of ['devices', 'deviceCertificate', 'deviceNoSID', 'authorizationInfo', 'appRegistration']) assert.equal(await form.shown(name), true, name);
   assert.equal(await form.shown('tenantId'), false, 'the script makes the app registration');
-  assert.match(await form.text('deviceCertificate'), /CN=\{\{AAD_Device_ID\}\}/);
+  assert.match(await form.text('deviceCertificate'), /CN=<Entra device ID>/);
   assert.match(await form.text('deviceNoSID'), /no SID-based Kerberos mapping/);
   await page.fill('#scep-profile [name=name]', 'Wi-Fi laptops');
   await page.fill('#scep-profile [name=caId]', 'own');
+  await looks('form', '#scep-profile [data-field=devices]');
+  await form.submit();
+  await page.wait(`location.hash.includes('${ID}')`, 'the profile without a list', 8000);
+  const all = sent('POST');
+  assert.deepEqual([all.withoutList, all.names.commonNames], [true, []]);
+
+  // The optional list.
+  await page.goto(dev.info.url + '/?fixture=names#settings/scep/new?purpose=device-id');
+  await page.wait(`!!document.querySelector('#scep-profile [name=caId]')`, 'the form', 8000);
+  await page.fill('#scep-profile [name=name]', 'Wi-Fi laptops');
+  await page.fill('#scep-profile [name=caId]', 'own');
+  await page.click('#scep-profile [name=devices][value=list]');
+  await page.wait(`document.querySelector('#scep-profile [data-field=commonNames]')?.checkVisibility()`, 'the list', 8000);
   await page.fill('#scep-profile [name=commonNames]', `${DEVICE}\nlaptop-01`);
   await form.submit();
   assert.match(await form.text('commonNames'), /“laptop-01” is not an Entra device ID/);
-  await looks('form', '#scep-profile [data-field=commonNames]');
+  await looks('form-list', '#scep-profile [data-field=devices]');
   // An existing app registration asks for its two IDs.
   await page.click('#scep-profile [name=appRegistration][value=existing]');
   await page.wait(`document.querySelector('#scep-profile [data-field=tenantId]')?.checkVisibility()`, 'the IDs', 8000);
@@ -87,12 +113,13 @@ test('a device identity profile asks only for what an administrator decides', ()
   await form.submit();
   await page.wait(`document.querySelector('#main').textContent.includes('Entra device ID')`, 'the profile page', 8000);
   const body = sent('POST');
+  assert.equal(body.withoutList, undefined);
   assert.deepEqual([body.kind, body.protocol, body.authorization, body.names.commonNames, body.keyUsages, body.extendedKeyUsages, body.allowHttp, body.intune],
     ['device_identity', 'scep', 'intune', [DEVICE, OTHER], ['digital_signature'], ['client_auth'], false, undefined]);
   assert.match(await page.text('#main'), /Allowed device IDs/);
   await looks('page');
   await page.eval(`document.querySelectorAll('#main details').forEach((d) => { d.open = true; })`);
-  assert.match(await page.text('#main'), /Subject name format to CN=\{\{AAD_Device_ID\}\}\s/);
+  assert.match(await page.text('#main'), /Subject name format to CN=(A2){13}-\{\{AAD_Device_ID\}\}\./);
   assert.doesNotMatch(await page.text('#main'), /OU=scp_/, 'no profile mark in the subject');
 
   // The edit form keeps the kind, the tenant and the CA.
@@ -112,6 +139,55 @@ test('a device identity profile asks only for what an administrator decides', ()
   await page.eval(`location.hash = 'settings/scep/scp2'`);
   await page.wait(`document.querySelector('#main').textContent.includes('issues no certificates')`, 'the stopped notice', 8000);
   assert.doesNotMatch(await page.text('#main .notice'), /AD CS/);
-  assert.match(await page.text('#main .notice'), /Revoked certificate: /);
+  assert.match(await page.text('#main .notice'), /still valid until you revoke it/);
+  assert.doesNotMatch(await page.text('#main .notice'), /VERNIMP revoked/);
   await looks('stopped', '#main .notice');
+  await page.click('[data-action=resume-scep-profile]');
+  await page.wait(`document.querySelector('#modal').open`, 'the question', 8000);
+  assert.match(await page.text('#modal'), /new Intune challenge/);
+  assert.doesNotMatch(await page.text('#modal'), /template/);
+  await page.click('#scep-decision-confirm');
+  await page.wait(`!document.querySelector('#modal').open`, 'the profile to go on', 8000);
+
+  // A new profile can be connected by hand: its edit form asks for the two IDs and sends them.
+  await page.goto(dev.info.url + '/?fixture=names&by=hand#settings/scep/scp4');
+  await page.wait(`!!document.querySelector('[data-action=edit-scep-profile]') && document.querySelector('#main h1')?.textContent.includes('All laptops') && !!document.querySelector('#scep-intune-connect')`, 'the unconnected profile', 8000);
+  await page.click('[data-action=edit-scep-profile]');
+  await page.wait(`!!document.querySelector('#scep-profile-edit [name=appRegistration]')`, 'the choice on edit', 8000);
+  assert.equal(await edit.shown('tenantId'), false);
+  await page.click('#scep-profile-edit [name=appRegistration][value=existing]');
+  await page.wait(`document.querySelector('#scep-profile-edit [data-field=tenantId]')?.checkVisibility()`, 'the IDs on edit', 8000);
+  await page.fill('#scep-profile-edit [name=tenantId]', stored.intune.tenantId);
+  await page.fill('#scep-profile-edit [name=clientId]', stored.intune.clientId);
+  await edit.submit();
+  await page.wait(`!document.querySelector('#modal').open`, 'the connection to be saved', 8000);
+  assert.deepEqual([sent('PUT').intune, sent('PUT').withoutList], [stored.intune, true]);
+
+  // Each state names one thing, and offers the button that settles it.
+  const states = [
+    ['refused', {}, /adds the permission that is missing/, 'check-scep-intune'], ['missing', {}, /(A2){13}/, 'check-scep-intune', 'copy-scep-value'], ['assign', { intuneProfile: 'All laptops' }, /assign the profile All laptops/, 'check-scep-intune'],
+    ['confirm', { intuneProfile: 'All laptops' }, /accept them/, 'confirm-scep-intune-assignments'],
+    ['open', { intuneProfile: 'Old Wi-Fi', detail: 'The common name has a variable.', markLost: true, cause: 'open' }, /Old Wi-Fi could request the ID of any device\. .*new mark after that/, 'check-scep-intune'],
+    ['new_mark', { markLost: true, cause: 'restored' }, /restored from a backup/, 'new-scep-intune-mark'],
+  ];
+  for (const [state, more, says, ...actions] of states) {
+    enrollment = { state, markLost: false, readAt: at, ...more };
+    await page.goto(dev.info.url + '/?fixture=names&state=' + state + '#settings/scep/scp3');
+    await page.wait(`!!document.querySelector('#main .notice')`, state, 8000);
+    assert.match(await page.text('#main .notice'), says, state);
+    assert.deepEqual(await page.eval(`[...document.querySelectorAll('#main .notice .actions button')].map((b) => b.dataset.action)`), actions, state);
+    if (['missing', 'open'].includes(state)) await looks('state-' + state);
+  }
+  await page.click('#main .notice [data-action=new-scep-intune-mark]');
+  await page.wait(`document.querySelector('#modal').open`, 'the question', 8000);
+  assert.match(await page.text('#modal'), /never counts again/);
+  await looks('new-mark');
+  enrollment = { state: 'on', markLost: false, readAt: at };
+  await page.click('#scep-decision-confirm');
+  await page.wait(`!document.querySelector('#main .notice') && document.querySelector('#main').textContent.includes('Enrollment is on')`, 'enrollment to be on', 8000);
+  assert.ok(page.requests.some((r) => r.method === 'POST' && path(r.url) === 'scep-profiles/scp3/intune-mark'));
+  await page.eval(`document.querySelectorAll('#main details').forEach((d) => { d.open = true; })`);
+  assert.match(await page.text('#main'), /What it cannot see: certificate requests in custom profiles and in other lists of Intune/);
+  assert.match(await page.text('#main'), /three application permissions/);
+  await looks('on', '#main details');
 }));

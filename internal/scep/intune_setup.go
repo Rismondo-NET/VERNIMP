@@ -222,8 +222,10 @@ func (p Profile) intuneSubject() (subject, dnsName string) {
 }
 
 func (p Profile) intuneName() (subject, dnsName string) {
-	// Each listed ID is what {{AAD_Device_ID}} gives one device.
-	if p.deviceIdentity() || p.manages(managedCommonName) && len(p.Names.CommonNames) == 0 {
+	if p.deviceIdentity() {
+		return "CN=" + p.proven.mark + markSeparator + intuneDevice, ""
+	}
+	if p.manages(managedCommonName) && len(p.Names.CommonNames) == 0 {
 		return "CN=" + intuneDevice, ""
 	}
 	for _, pattern := range p.Names.CommonNames {
@@ -303,6 +305,9 @@ func intuneScript(p Profile, d intuneDevices, missing string) (IntuneScript, err
 	line(2, "AppUniqueName = %s", "vernimp-"+p.ID)
 	line(2, "Verify = %s", out.Verify)
 	line(2, "Approve = $%t", p.Environment == store.EnvProduction && p.GrantState != approval.StateActive)
+	if p.WithoutList {
+		line(2, "ReadsProfiles = $%t", true)
+	}
 	line(2, "Certificate = %s", base64.StdEncoding.EncodeToString(block.Bytes))
 	if missing == "" {
 		line(2, "Certificates = @(")

@@ -58,6 +58,9 @@ func devices(t *testing.T, daysAgo int, environment string, policy func(*issuing
 // subject as given.
 func (w *world) asking(p Profile, service *intunedouble.Double, slot int, challenge string, content x509.CertificateRequest) *client {
 	w.t.Helper()
+	mark := w.mark(p)
+	content.Subject.CommonName = strings.ReplaceAll(content.Subject.CommonName, markHere, mark)
+	content.RawSubject = bytes.ReplaceAll(content.RawSubject, []byte(markHere), []byte(mark))
 	d := w.device(p, slot, challenge, "device")
 	d.id, d.template = "txn-"+challenge, content
 	subject := []string{}
@@ -70,7 +73,17 @@ func (w *world) asking(p Profile, service *intunedouble.Double, slot int, challe
 	return d
 }
 
-func identityRequest(id string) x509.CertificateRequest { return only(id) }
+// markHere stands for the mark of the profile until asking puts it there.
+const markHere = "MARKMARKMARKMARKMARKMARKMA"
+
+func identityRequest(id string) x509.CertificateRequest { return only(markHere + "-" + id) }
+
+func (w *world) mark(p Profile) string {
+	w.t.Helper()
+	var mark string
+	w.ok(w.s.db().QueryRowContext(w.ctx, "SELECT mark FROM scep_device_proofs WHERE profile_id=?", p.ID).Scan(&mark))
+	return mark
+}
 
 func extension(t *testing.T, oid asn1.ObjectIdentifier, value any) pkix.Extension {
 	t.Helper()
@@ -108,7 +121,7 @@ func TestADeviceIdentityCertificateNamesTheDeviceAlone(t *testing.T) {
 	// The subject is built new from the ID: another encoding of the same CN by
 	// the device does not reach the certificate.
 	cn := asn1.ObjectIdentifier{2, 5, 4, 3}
-	own := marshal(t, pkix.RDNSequence{{{Type: cn, Value: asn1.RawValue{Tag: asn1.TagUTF8String, Bytes: []byte(deviceThree)}}}})
+	own := marshal(t, pkix.RDNSequence{{{Type: cn, Value: asn1.RawValue{Tag: asn1.TagUTF8String, Bytes: []byte(markHere + "-" + deviceThree)}}}})
 	built, err := deviceSubject(deviceThree)
 	w.ok(err)
 	if string(own) == string(built) {
@@ -119,7 +132,7 @@ func TestADeviceIdentityCertificateNamesTheDeviceAlone(t *testing.T) {
 	_, _, err = w.s.UpdateProfile(w.ctx, "admin", p.ID, listed)
 	w.ok(err)
 	e := w.asking(p, service, 2, "own encoding", x509.CertificateRequest{RawSubject: own})
-	service.Expect("own encoding", intunedouble.Names{Subject: []string{"CN=" + deviceThree}})
+	service.Expect("own encoding", intunedouble.Names{Subject: []string{"CN=" + w.mark(p) + "-" + deviceThree}})
 	if got := e.enroll(); got.status != wire.SUCCESS || string(got.cert.RawSubject) != string(built) || got.cert.Subject.CommonName != deviceThree {
 		t.Fatalf("with the device's encoding: %+v", got)
 	}
@@ -153,11 +166,16 @@ func TestARequestOfADeviceIdentityProfileIsRefusedWithItsReason(t *testing.T) {
 		content x509.CertificateRequest
 		cause   string
 	}{
-		{"a further subject field", x509.CertificateRequest{Subject: pkix.Name{CommonName: deviceOne, Organization: []string{"Example"}}}, causeDeviceID + ":subject"},
-		{"the common name twice", withSubject([]field{utf8Field(oidCN, deviceOne)}, []field{utf8Field(oidCN, deviceTwo)}), causeSubject},
-		{"another name in the same relative name", withSubject([]field{utf8Field(oidCN, deviceOne), utf8Field(oidO, "Example")}), causeDeviceID + ":subject"},
+		{"a further subject field", x509.CertificateRequest{Subject: pkix.Name{CommonName: markHere + "-" + deviceOne, Organization: []string{"Example"}}}, causeDeviceID + ":subject"},
+		{"the common name twice", withSubject([]field{utf8Field(oidCN, markHere+"-"+deviceOne)}, []field{utf8Field(oidCN, deviceTwo)}), causeSubject},
+		{"another name in the same relative name", withSubject([]field{utf8Field(oidCN, markHere+"-"+deviceOne), utf8Field(oidO, "Example")}), causeDeviceID + ":subject"},
 		{"no common name", withSubject([]field{utf8Field(oidO, "Example")}), causeNoName},
 		{"a name that is no device ID", identityRequest("laptop01"), causeDeviceID + ":not_id"},
+		{"no mark", only(deviceOne), causeDeviceID + ":no_mark"},
+		{"another mark", only("AAAAAAAAAAAAAAAAAAAAAAAAAA-" + deviceOne), causeDeviceID + ":mark"},
+		{"the mark twice", only(markHere + "-" + markHere + "-" + deviceOne), causeSubject}, // too long,
+		{"a name after the ID", only(markHere + "-" + deviceOne + "0"), causeDeviceID + ":not_id"},
+		{"text before the mark", only("x" + markHere + "-" + deviceOne), causeDeviceID + ":mark_place"},
 		{"a device ID in upper case", identityRequest(strings.ToUpper(deviceOne)), causeDeviceID + ":not_id"},
 		{"the zero ID", identityRequest(zeroID), causeDeviceID + ":not_id"},
 		{"a DNS name", dns, causeDeviceID + ":alternative_name"},
@@ -221,7 +239,7 @@ func TestADeviceIdentityProfileIsRefusedWhenSaved(t *testing.T) {
 		{"a DNS name", func(in *ProfileInput) { in.Names.DNS = []string{"*.example.test"} }, "only the Entra device ID"},
 		{"names from Intune", func(in *ProfileInput) { in.Names.Intune = []string{managedCommonName} }, "only the Entra device ID"},
 		{"a subject field", func(in *ProfileInput) { in.Names.Subject = map[string][]string{"O": {"Example"}} }, "only the Entra device ID"},
-		{"no device ID", func(in *ProfileInput) { in.Names.CommonNames = nil }, "list the Entra device IDs"},
+		{"a list and no list", func(in *ProfileInput) { in.WithoutList = true }, "choose one"},
 		{"a pattern", func(in *ProfileInput) { in.Names.CommonNames = []string{"0dc7b83d-*"} }, "is not an Entra device ID"},
 		{"the zero ID", func(in *ProfileInput) { in.Names.CommonNames = []string{zeroID} }, "is not an Entra device ID"},
 		{"another kind", func(in *ProfileInput) { in.Kind = "device" }, "kind must be device_identity"},
@@ -289,7 +307,7 @@ func TestADeviceIdentityProfileRenewsOnlyListedIDs(t *testing.T) {
 	w.clk.Advance(25 * 24 * time.Hour)
 	d.renewal(first.cert, 2)
 	d.id, d.challenge = "renewal", "second"
-	service.Issue("second", deviceOne)
+	service.Issue("second", w.mark(p)+"-"+deviceOne)
 	send := func() answer { return d.send(d.message(wire.RenewalReq, d.csr(), wrapping{})) }
 	second := send()
 	if second.status != wire.SUCCESS || second.cert.Equal(first.cert) || len(second.cert.DNSNames) != 0 || second.cert.Subject.CommonName != deviceOne {
@@ -302,7 +320,7 @@ func TestADeviceIdentityProfileRenewsOnlyListedIDs(t *testing.T) {
 	w.ok(err)
 	d.renewal(second.cert, 3)
 	d.id, d.challenge = "renewal-2", "third"
-	service.Issue("third", deviceOne)
+	service.Issue("third", w.mark(p)+"-"+deviceOne)
 	d.wantRefusal(send(), wire.BadRequest, causeDeviceID+":not_listed")
 }
 
@@ -393,9 +411,9 @@ func TestASignedCertificateWithMoreIsWithheld(t *testing.T) {
 	d := w.asking(p, service, 1, "withheld", identityRequest(deviceOne))
 	cause := causeDeviceID + ":certificate:usage"
 	d.wantRefusal(d.enroll(), wire.BadRequest, cause)
-	if w.count("SELECT count(*) FROM versions") != 1 || w.count("SELECT count(*) FROM issuing_ca_revocations") != 1 ||
+	if w.count("SELECT count(*) FROM versions") != 1 || w.count("SELECT count(*) FROM issuing_ca_revocations") != 0 ||
 		w.count("SELECT count(*) FROM scep_requests WHERE state='refused' AND cause=? AND certificate_id IS NOT NULL AND report_state='pending'", cause) != 1 {
-		t.Fatal("the certificate is not stored, revoked and waiting for its report")
+		t.Fatal("the certificate is not stored and waiting for its report, or VERNIMP revoked it by itself")
 	}
 	if w.count("SELECT count(*) FROM alerts WHERE object_id=? AND condition=? AND state='open'", p.ID, stopCondition) != 1 {
 		t.Fatal("no alert")
@@ -427,6 +445,14 @@ func TestASignedCertificateWithMoreIsWithheld(t *testing.T) {
 	f := w.asking(p, service, 3, "after", identityRequest(deviceTwo))
 	if got := f.enroll(); got.status != wire.SUCCESS {
 		t.Fatalf("after going on: %+v", got)
+	}
+	// The device whose certificate was withheld gets one with a new challenge.
+	g := w.asking(p, service, 1, "once more", identityRequest(deviceOne))
+	if got := g.enroll(); got.status != wire.SUCCESS || got.cert.Subject.CommonName != deviceOne {
+		t.Fatalf("the withheld device after going on: %+v", got)
+	}
+	if w.count("SELECT count(*) FROM alerts WHERE object_id=? AND condition=? AND state='open'", p.ID, stopCondition) != 0 {
+		t.Fatal("the alert stays open")
 	}
 }
 
@@ -561,7 +587,8 @@ func TestTheIntuneScriptOfADeviceIdentityProfile(t *testing.T) {
 	})
 	got, err := w.s.IntuneScript(w.ctx, p.ID)
 	w.ok(err)
-	for _, want := range []string{"Subject = 'CN={{AAD_Device_ID}}'", "KeyUsage = 'digitalSignature'", "objectIdentifier = '1.3.6.1.5.5.7.3.2'"} {
+	subject := "CN=" + w.mark(p) + "-{{AAD_Device_ID}}"
+	for _, want := range []string{"Subject = '" + subject + "'", "KeyUsage = 'digitalSignature'", "objectIdentifier = '1.3.6.1.5.5.7.3.2'"} {
 		if !strings.Contains(got.Script, want) {
 			t.Fatalf("the script lacks %s:\n%s", want, got.Script)
 		}
@@ -580,18 +607,18 @@ func TestTheIntuneScriptOfADeviceIdentityProfile(t *testing.T) {
 	}
 	var results []graphResult
 	pwsh(t, map[string]any{"scenarios": []graphScenario{
-		existing("CN={{AAD_Device_ID}}", "digitalSignature", nil),
+		existing(subject, "digitalSignature", nil),
 		existing("CN={{DeviceName}}", "digitalSignature", nil),
-		existing("CN={{AAD_Device_ID}}", "keyEncipherment,digitalSignature", nil),
-		existing("CN={{AAD_Device_ID}}", "digitalSignature", []any{map[string]any{"sanType": "domainNameService", "name": "{{DeviceName}}.example.test"}}),
-		existing("CN={{AAD_Device_ID}}", "digitalSignature", nil, client, map[string]any{"name": "Server Authentication", "objectIdentifier": "1.3.6.1.5.5.7.3.1"}),
+		existing(subject, "keyEncipherment,digitalSignature", nil),
+		existing(subject, "digitalSignature", []any{map[string]any{"sanType": "domainNameService", "name": "{{DeviceName}}.example.test"}}),
+		existing(subject, "digitalSignature", nil, client, map[string]any{"name": "Server Authentication", "objectIdentifier": "1.3.6.1.5.5.7.3.1"}),
 	}}, &results)
 	if r := results[0].Runs[0]; r.Problem != "" || !strings.Contains(strings.Join(r.Output, "\n"), "already exists and was not changed") {
 		t.Fatalf("same values: %+v", r)
 	}
 	for i, says := range []string{"subject name format 'CN={{DeviceName}}'", "key usage 'keyEncipherment,digitalSignature'", "subject alternative names 'domainNameService={{DeviceName}}.example.test'", "extended key usages '1.3.6.1.5.5.7.3.1, 1.3.6.1.5.5.7.3.2'"} {
 		r := results[i+1]
-		if !strings.Contains(r.Runs[0].Problem, "already exists with other values") || !strings.Contains(r.Runs[0].Problem, says) {
+		if !strings.Contains(r.Runs[0].Problem, "already exists with other values") || !strings.Contains(r.Runs[0].Problem, says) || r.Runs[0].Writes != 0 || r.Asked != 0 {
 			t.Errorf("%s: %+v", says, r.Runs[0])
 		}
 	}

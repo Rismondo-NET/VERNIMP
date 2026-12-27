@@ -150,3 +150,25 @@ func TestClassifyKnowsWhatIsSupported(t *testing.T) {
 		}
 	}
 }
+
+// Only a name that can never be fixed text with a device ID behind it leaves
+// the issuing of a profile without a list alone.
+func TestWhatKeepsOutOfADeviceName(t *testing.T) {
+	for format, want := range map[string]bool{
+		"CN={{AAD_Device_ID}}": true, "CN={{DeviceId}}": true, "CN={{UserName}}@users.example.test": true,
+		"CN={{DeviceName}}": false, "CN={{SerialNumber}}": false, "CN={{UserPrincipalName}}": false, "CN=fixed": false, "": false,
+		"CN=x-{{AAD_Device_ID}}": false, "CN={{AAD_Device_ID}},O={{OnPrem_Distinguished_Name}}": false, "CN={{NewVariable}}": false,
+		"CN={{DeviceId}}{{AAD_Device_ID}}": false,
+	} {
+		store := "machine"
+		if strings.Contains(format, "User") {
+			store = "user"
+		}
+		if got := Classify(windowsProfile, store, "custom", format); got.KeepsOut() != want {
+			t.Errorf("%q = %v (%+v)", format, got.KeepsOut(), got)
+		}
+	}
+	if Classify("#microsoft.graph.newScepCertificateProfile", "machine", "custom", "CN={{AAD_Device_ID}}").KeepsOut() {
+		t.Error("an unknown kind keeps out")
+	}
+}

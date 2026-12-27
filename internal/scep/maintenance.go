@@ -20,7 +20,7 @@ const (
 )
 
 // Sweep renews registration authorities, ends requests nobody decided, warns
-// about grants and trims refused requests.
+// about grants, trims refused requests and reads the profiles of Intune.
 func (s *Server) Sweep(ctx context.Context) error {
 	profiles, err := s.Profiles(ctx)
 	if err != nil {
@@ -62,6 +62,7 @@ func (s *Server) Sweep(ctx context.Context) error {
 		}
 		return nil
 	}))
+	errs = append(errs, s.sweepProofs(ctx, profiles))
 	for _, p := range profiles {
 		if p.Authorization == AuthIntune {
 			s.report(ctx, p, "")

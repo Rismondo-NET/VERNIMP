@@ -91,8 +91,12 @@ func (s *Server) stop(ctx context.Context, tx *sql.Tx, p Profile, row record, no
 	if id != 0 {
 		which = fmt.Sprintf("CA request %d", id)
 	}
-	return s.ca.Audit.RaiseAlert(ctx, tx, "scep_profile", p.ID, stopCondition, fmt.Sprintf(
-		"%s sends no more requests to AD CS, because the CA issued a certificate that the profile does not allow. Revoke %s, correct the template or the profile, and let the profile go on.", p.Label(), which))
+	text := fmt.Sprintf(
+		"%s sends no more requests to AD CS, because the CA issued a certificate that the profile does not allow. Revoke %s, correct the template or the profile, and let the profile go on.", p.Label(), which)
+	if p.Issuer == issuerVernimp {
+		text = p.Label() + " issues no more certificates, because its CA signed one that the profile does not allow. Revoke the certificate, correct the CA or the profile, and let the profile go on."
+	}
+	return s.ca.Audit.RaiseAlert(ctx, tx, "scep_profile", p.ID, stopCondition, text)
 }
 
 // goOn ends the stop.

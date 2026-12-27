@@ -1310,7 +1310,8 @@ paths:
       operationId: checkSCEPIntune
       description: >-
         Signs in to Entra ID and looks up the validation service through Microsoft Graph. It changes nothing there and
-        sends no request of a device.
+        sends no request of a device. For a device identity profile without a list it also reads the SCEP profiles of
+        Intune and stores what they prove, see deviceEnrollment.
       parameters:
       - $ref: '#/components/parameters/CSRF'
       responses:
@@ -1325,6 +1326,43 @@ paths:
                   ok: {type: boolean}
                   message: {type: string}
         default: {$ref: '#/components/responses/Error'}
+  /api/v1/scep-profiles/{id}/intune-mark:
+    parameters:
+    - $ref: '#/components/parameters/SCEPProfileID'
+    post:
+      summary: Replace the mark of a device identity profile
+      operationId: newSCEPIntuneMark
+      description: >-
+        Intune puts the mark before the device ID in every request, so that VERNIMP knows the Intune profile it comes
+        from. The previous mark is refused at once, also for requests under way, and never comes back. For a profile
+        without a list, VERNIMP reads the SCEP profiles of Intune first. The Intune profile then needs the new subject
+        name format, which GET intune-script returns. Only for administrators, in a console session.
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      responses:
+        '200':
+          description: The profile. The mark itself is not part of it.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/SCEPProfile'}}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/scep-profiles/{id}/intune-assignments:
+    parameters:
+    - $ref: '#/components/parameters/SCEPProfileID'
+    post:
+      summary: Accept the changed assignments of the Intune profile
+      operationId: confirmSCEPIntuneAssignments
+      description: >-
+        For a device identity profile without a list whose deviceEnrollment state is confirm. VERNIMP reads the profile in
+        Intune again and accepts the groups that it is assigned to now. Any other finding stays. A profile with a list,
+        or without a connection, answers 409. Only for administrators, in a console session.
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      responses:
+        '200':
+          description: The profile after the reading.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/SCEPProfile'}}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/scep-profiles/{id}/intune-profiles:
     parameters:
     - $ref: '#/components/parameters/SCEPProfileID'
@@ -1336,9 +1374,10 @@ paths:
         deviceConfigurations and judges whether the common name can be the device ID of Entra ID. Certificate requests in
         custom profiles and in other lists of Intune are not part of any result, so neither an empty list nor one with
         only settled profiles shows that a tenant has no others.
-        The answer is information. It is not stored, and nothing that decides about a certificate uses it. It changes
+        This answer is information. It is not stored, and nothing that decides about a certificate uses it. A device
+        identity profile without a list reads the same profiles by itself, see deviceEnrollment. It changes
         nothing at Microsoft and no credential in VERNIMP. The app registration needs the application permission
-        DeviceManagementConfiguration.Read.All, which nothing else needs. It lets the app read all device configuration
+        DeviceManagementConfiguration.Read.All, which only this list and a device identity profile without a list need. It lets the app read all device configuration
         and compliance policies with their assignments, without a signed-in user. If the connection of the profile
         changes or ends meanwhile, or the profile is deleted, the answer is 409. Only for administrators.
       parameters:
@@ -1573,12 +1612,13 @@ paths:
     parameters:
     - $ref: '#/components/parameters/SCEPProfileID'
     post:
-      summary: Let a profile send requests to the AD CS CA again
+      summary: Let a stopped profile send requests to its CA again
       operationId: resumeSCEPProfile
       description: >-
-        A profile stops after AD CS issued a certificate that it does not allow. Its status is then stopped, and
+        A profile stops after AD CS, or for a device identity profile the VERNIMP CA, issued a certificate that it does
+        not allow. VERNIMP does not revoke that certificate by itself. Its status is then stopped, and
         it refuses every new request without using up the challenge or secret. An administrator ends the stop
-        after the template was corrected. Saving the profile ends it too. A console session is required.
+        after the certificate was revoked and the template or CA corrected. Saving the profile ends it too. A console session is required.
       parameters:
       - $ref: '#/components/parameters/CSRF'
       responses:
@@ -16999,7 +17039,8 @@ components:
       required: [authorization, names]
       properties:
         protocol: {type: string, enum: [scep, est], default: scep, description: Cannot change after the profile was created.}
-        kind: {type: string, enum: [device_identity], description: 'Absent for every other profile. device_identity issues certificates that name exactly one Entra device ID and serve client authentication alone. It is chosen when the profile is created and cannot change later; omitted from a change, the kind stays. It needs protocol scep, authorization intune and a VERNIMP CA whose policy has no name patterns, allows client certificates (tls_client or tls_both) and whose chain has no permitted name constraints. extendedKeyUsages must be [client_auth] and keyUsages [digital_signature] (both are filled in when empty). names may only hold commonNames, a nonempty list of lower-case, nonzero device IDs; names.intune is refused. The tenant of intune cannot change. A request needs a subject with exactly one CN that is a listed device ID, no alternative names and no SID extension, so the certificate gives no SID-based Kerberos mapping. VERNIMP checks the CA and the list again before it signs, and the signed certificate after; one with more is revoked, kept from the device, and the profile stops.'}
+        kind: {type: string, enum: [device_identity], description: 'Absent for every other profile. device_identity issues certificates that name exactly one Entra device ID and serve client authentication alone. It is chosen when the profile is created and cannot change later; omitted from a change, the kind stays. It needs protocol scep, authorization intune and a VERNIMP CA whose policy has no name patterns, allows client certificates (tls_client or tls_both) and whose chain has no permitted name constraints. extendedKeyUsages must be [client_auth] and keyUsages [digital_signature] (both are filled in when empty). names may only hold commonNames, a list of lower-case, nonzero device IDs; names.intune is refused. An empty list on POST creates a profile without a list, see withoutList. The tenant of intune cannot change. A request needs a subject with exactly one CN, made of the mark of the profile, a hyphen and the device ID, no alternative names and no SID extension, so the certificate gives no SID-based Kerberos mapping. The certificate has the device ID alone as its CN. VERNIMP checks the CA and the ID again before it signs, and the signed certificate after; one with more is kept from the device, and the profile stops. VERNIMP does not revoke it by itself.'}
+        withoutList: {type: boolean, description: 'Only for kind device_identity, and omitted when false. Every device that Intune confirms can enroll, instead of the IDs in names.commonNames. This holds only while a reading of the SCEP profiles in Intune, at most 5 minutes old, shows that exactly one profile has the mark and no other one can ask for a device ID. Otherwise nothing is issued, and deviceEnrollment says what is missing. Whoever can edit or assign SCEP profiles in Intune can then cause certificates. POST with an empty list sets it. PUT with an emptied list needs it explicitly. Together with a list it is refused. A change from a list to none makes a new mark and ends the enrollment grant.'}
         template: {type: string, description: 'The AD CS template, by its template name. Required for an AD CS CA and ignored for every other CA. It can differ from the template of the CA profile. The Windows agent must allow the pair for devices.'}
         registrationCertificateId: {type: string, description: 'A certificate of the same AD CS CA that VERNIMP holds with its RSA key and renews. SCEP devices then get their replies from it. The SCEP client of Windows, and with it Intune, needs one, because it accepts only a certificate from the CA that also signed the registration authority. Its key usage must allow digital signature and key encipherment. Only for SCEP with an AD CS CA. Empty uses a self-signed registration authority, which other clients accept. A change does not end the enrollment grant of a production profile.'}
         authorization: {type: string, enum: [static, one_time, manual, intune], description: 'An AD CS CA refuses static, because the challenge would reach the CA. EST only accepts one_time, whose challenges are its enrollment secrets.'}
@@ -17080,16 +17121,27 @@ components:
               sha256: {type: string}
               expiresAt: {type: string, format: date-time}
               replacing: {type: boolean, description: The previous certificate stays in use until Entra ID accepts this one.}
-          status: {type: string, enum: [active, disabled, grant_needed, challenge_needed, connect_needed, credential_needed, listener_needed, agent_update_needed, registration_needed, stopped, unavailable], description: 'connect_needed means that the profile has no Entra app registration yet. Devices get no certificate and Intune is not asked until the two IDs are saved. stopped means that AD CS issued a certificate that the profile does not allow, which stopped explains. registration_needed means that the registration certificate cannot be used, which registrationCertificate explains. Devices get no answer until it is renewed or replaced. listener_needed means that est_listen is no longer set. agent_update_needed means no eligible Windows agent meets the profile requirement (1.1.51 for Intune or 1.1.42 otherwise). Only a top-level validity period attribute requires 1.1.51. Requests without one can proceed with 1.1.42 or later.'}
+          status: {type: string, enum: [active, disabled, grant_needed, challenge_needed, connect_needed, credential_needed, listener_needed, agent_update_needed, registration_needed, proof_needed, stopped, unavailable], description: 'proof_needed means that a device identity profile without a list issues nothing now, which deviceEnrollment explains. connect_needed means that the profile has no Entra app registration yet. Devices get no certificate and Intune is not asked until the two IDs are saved. stopped means that the CA issued a certificate that the profile does not allow, which stopped explains. registration_needed means that the registration certificate cannot be used, which registrationCertificate explains. Devices get no answer until it is renewed or replaced. listener_needed means that est_listen is no longer set. agent_update_needed means no eligible Windows agent meets the profile requirement (1.1.51 for Intune or 1.1.42 otherwise). Only a top-level validity period attribute requires 1.1.51. Requests without one can proceed with 1.1.42 or later.'}
+          deviceEnrollment:
+            type: object
+            description: Present for a connected device identity profile without a list. It says whether devices can enroll now.
+            required: [state, markLost]
+            properties:
+              state: {type: string, enum: ['on', unread, refused, failed, missing, assign, confirm, other, new_mark, open, format, copy, changed], description: 'The one thing to do next. on: devices can enroll. unread: Intune was not read yet, or not lately. refused: the app registration may not read the profiles. failed: the reading failed. missing: no Intune profile has the mark. assign: the Intune profile has no group. confirm: its groups changed. other: the Intune profile of another VERNIMP profile is in the same Entra tenant. open: an Intune profile can ask for the same names. format, copy, changed: the Intune profile with the mark does not have the expected settings, exists twice, or was changed. new_mark: the mark no longer counts.'}
+              markLost: {type: boolean, description: 'The profile needs a new mark, once the state is settled.'}
+              cause: {type: string, enum: [open, format, copy, changed, early, gap, restored], description: Why the mark no longer counts.}
+              intuneProfile: {type: string, description: 'The Intune profile that the state is about. Only for administrators.'}
+              detail: {type: string, description: What Intune or Entra ID said. Only for administrators.}
+              readAt: {type: string, format: date-time, description: Start of the last complete reading.}
           stopped:
             type: object
-            description: Present when a single profile is read that sends nothing to the AD CS CA any more.
+            description: Present when a single profile is read that sends nothing to its CA any more.
             required: [at, certificates]
             properties:
               at: {type: string, format: date-time}
               certificates:
                 type: array
-                description: All certificates, the newest first, that the CA issued since then and no device received. Revoke them at the CA.
+                description: All certificates, the newest first, that the CA issued since then and no device received. Revoke them at an AD CS CA, or in VERNIMP for a VERNIMP CA.
                 items:
                   type: object
                   required: [names, certificateId]

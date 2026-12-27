@@ -131,7 +131,48 @@ func exerciseSCEPIntune(t *testing.T) *world {
 	if replaced["replacing"] != true || replaced["sha256"] == certificate["sha256"] {
 		t.Fatalf("replaced certificate = %v", replaced)
 	}
+	exerciseSCEPWithoutList(w, admin, viewer, service)
 	return w
+}
+
+// A device identity profile without a list says step by step what is missing.
+func exerciseSCEPWithoutList(w *world, admin, viewer *client, service *intunedouble.Double) {
+	w.t.Helper()
+	ca := id(w, admin.must(201, "POST", issuingCAsPath, map[string]any{"name": "Device CA", "environment": "lab", "ekuTemplate": "tls_client"}))
+	made := admin.must(201, "POST", scepProfiles, map[string]any{"name": "Device sign-in", "kind": "device_identity", "caId": ca, "authorization": "intune", "names": map[string]any{},
+		"intune": map[string]any{"tenantId": intunedouble.Tenant, "clientId": intunedouble.Client}})
+	path := scepProfiles + "/" + made["id"].(string)
+	state := func(out map[string]any, want string) {
+		w.t.Helper()
+		if got := out["deviceEnrollment"].(map[string]any); got["state"] != want {
+			w.t.Fatalf("enrollment = %v, want %s", got, want)
+		}
+	}
+	state(made, "unread")
+	service.Register(made["intuneCertificate"].(map[string]any)["pem"].(string))
+	service.Configurations("")
+	subject := func() string { return admin.must(200, "GET", path+"/intune-script", nil)["subject"].(string) }
+	old := subject()
+	state(admin.must(200, "POST", path+"/intune-mark", nil), "missing")
+	if subject() == old || !strings.HasSuffix(old, "-{{AAD_Device_ID}}") {
+		w.t.Fatal("the mark stayed")
+	}
+	marked := map[string]any{"@odata.type": "#microsoft.graph.windows81SCEPCertificateProfile", "id": "own", "displayName": "Private laptops", "version": 1, "lastModifiedDateTime": "2026-12-01T08:00:00Z",
+		"certificateStore": "machine", "subjectNameFormat": "custom", "subjectNameFormatString": subject(), "subjectAlternativeNameType": "none", "customSubjectAlternativeNames": []any{}}
+	service.Configurations("", []any{marked})
+	service.Assign("own", "00000000-0000-4000-8000-0000000000f1")
+	admin.must(200, "POST", path+"/intune-check", nil)
+	state(admin.must(200, "GET", path, nil), "on")
+	service.Assign("own", "00000000-0000-4000-8000-0000000000f2")
+	admin.must(200, "POST", path+"/intune-check", nil)
+	state(admin.must(200, "GET", path, nil), "confirm")
+	if seen := viewer.must(200, "GET", path, nil); strings.Contains(fmt.Sprint(seen), "Private laptops") {
+		w.t.Fatal("a viewer reads what Intune calls its profiles")
+	}
+	state(admin.must(200, "POST", path+"/intune-assignments", nil), "on")
+	if strings.Contains(fmt.Sprint(admin.must(200, "GET", path, nil)), strings.TrimSuffix(strings.TrimPrefix(subject(), "CN="), "-{{AAD_Device_ID}}")) {
+		w.t.Fatal("the profile has the mark")
+	}
 }
 
 // A server wired like a release says that it leaves no names to Intune and

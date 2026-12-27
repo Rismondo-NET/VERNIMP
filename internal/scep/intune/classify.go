@@ -8,9 +8,10 @@ import (
 )
 
 // Class says what a certificate profile of Intune can put into the common name
-// of a request. It is information for an administrator. No decision about a
-// certificate may rest on it: it describes a profile as it was when it was
-// read, not the one that a challenge came from.
+// of a request. It describes a profile as it was when it was read, not the one
+// that a challenge came from. So it never allows a certificate: for a device
+// identity profile without a list of IDs, one profile that is not settled
+// stops the issuing, see KeepsOut.
 type Class string
 
 const (
@@ -31,6 +32,15 @@ type Verdict struct {
 	Class  Class
 	Reason string
 	Remedy string
+	// intuneID is an open common name that is always the ID that Intune gives
+	// the device, and nothing else.
+	intuneID bool
+}
+
+// KeepsOut says that the common name can never be fixed text followed by a
+// device ID: it is one ID and nothing else, or it always holds an @.
+func (v Verdict) KeepsOut() bool {
+	return v.Class == ClassDeviceID || v.Class == ClassNotDeviceID || v.intuneID
 }
 
 // kind is a documented type of a SCEP certificate profile.
@@ -49,7 +59,7 @@ var (
 		"commonNameAsIMEI": "Common name as IMEI", "commonNameAsSerialNumber": "Common name as serial number", formatCustom: "Custom",
 		"commonNameAsAadDeviceId": "Common name as Entra device ID", "commonNameAsIntuneDeviceId": "Common name as Intune device ID", "commonNameAsDurableDeviceId": "Common name as durable device ID"}
 	kinds = map[string]kind{
-		"#microsoft.graph.windows81SCEPCertificateProfile":          {platform: platformWindows, formats: otherFormats},
+		typeWindows: {platform: platformWindows, formats: otherFormats},
 		"#microsoft.graph.windowsPhone81SCEPCertificateProfile":     {platform: "Windows Phone 8.1", formats: otherFormats},
 		"#microsoft.graph.androidScepCertificateProfile":            {platform: "Android device administrator", formats: otherFormats},
 		"#microsoft.graph.androidForWorkScepCertificateProfile":     {platform: "Android for Work", formats: otherFormats, workProfile: true},
@@ -62,6 +72,8 @@ var (
 )
 
 const (
+	typeWindows = "#microsoft.graph.windows81SCEPCertificateProfile"
+
 	platformWindows = "Windows"
 	platformAOSP    = "Android (AOSP)"
 
@@ -134,15 +146,15 @@ func unsupported(k kind, store, name string) string {
 func Classify(odataType, store, format, custom string) Verdict {
 	k, ok := kinds[odataType]
 	if !ok {
-		return Verdict{ClassUnknown, "VERNIMP does not know this kind of profile.", remedyUnknown}
+		return Verdict{Class: ClassUnknown, Reason: "VERNIMP does not know this kind of profile.", Remedy: remedyUnknown}
 	}
 	if _, ok := k.formats[format]; !ok {
-		return Verdict{ClassUnknown, "VERNIMP does not know the subject name format of this profile.", remedyUnknown}
+		return Verdict{Class: ClassUnknown, Reason: "VERNIMP does not know the subject name format of this profile.", Remedy: remedyUnknown}
 	}
 	if format == formatCustom {
 		for _, name := range variablesOf(custom) {
 			if reason := unsupported(k, store, name); reason != "" {
-				return Verdict{ClassUnknown, reason, remedyStore}
+				return Verdict{Class: ClassUnknown, Reason: reason, Remedy: remedyStore}
 			}
 		}
 		return classifyCustom(custom)
@@ -158,9 +170,13 @@ func Classify(odataType, store, format, custom string) Verdict {
 	return open("The name comes from the user or the directory. Microsoft does not document that it can never look like a device ID.")
 }
 
-func open(reason string) Verdict { return Verdict{ClassOpen, reason, remedyDeviceID} }
+func open(reason string) Verdict {
+	return Verdict{Class: ClassOpen, Reason: reason, Remedy: remedyDeviceID}
+}
 
-func unclear(reason string) Verdict { return Verdict{ClassUnknown, reason, remedyUnclear} }
+func unclear(reason string) Verdict {
+	return Verdict{Class: ClassUnknown, Reason: reason, Remedy: remedyUnclear}
+}
 
 func classifyCustom(custom string) Verdict {
 	if strings.TrimSpace(custom) == "" {
@@ -197,8 +213,8 @@ func classifyCustom(custom string) Verdict {
 	}
 	for _, v := range others {
 		if v != varEntraID && v != varEntraIDToo && v != varIntuneID {
-			return Verdict{ClassOpen, "Another field holds {{" + v + "}}. Microsoft does not document that its value can never affect the common name.",
-				"Remove that variable or put fixed text in its place."}
+			return Verdict{Class: ClassOpen, Reason: "Another field holds {{" + v + "}}. Microsoft does not document that its value can never affect the common name.",
+				Remedy: "Remove that variable or put fixed text in its place."}
 		}
 	}
 	if name == "{{"+varEntraID+"}}" || name == "{{"+varEntraIDToo+"}}" {
@@ -231,7 +247,9 @@ func classifyCustom(custom string) Verdict {
 	case len(inName) == 0:
 		return open("The common name is the same fixed text for every device.")
 	case len(inName) == 1 && name == "{{"+varIntuneID+"}}":
-		return open("{{" + varIntuneID + "}} is the ID that Intune gives the device. It looks like the ID of Entra ID, but it is another one.")
+		v := open("{{" + varIntuneID + "}} is the ID that Intune gives the device. It looks like the ID of Entra ID, but it is another one.")
+		v.intuneID = true
+		return v
 	}
 	return open("The common name has more than the ID of the device in it.")
 }
