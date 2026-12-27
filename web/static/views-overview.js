@@ -161,16 +161,21 @@
     return step?.want === 'link' && step.href && canOpen(step.href.slice(1)) ? step : null;
   };
   const approvalHelp = 'Ask an administrator to review the approval on the certificate.';
-  function handoff(a, approval, certificates) {
+  function handoff(a, approval, retry) {
     if (may('manage')) return '';
     if (approval) return approvalHelp;
-    if (a.page === 'settings/secret-stores') return 'Ask an administrator to test access in Settings, Secret stores.';
     if (a.condition === 'notification_failed') return 'Ask an administrator to check the channel and send a test message.';
-    if (a.condition === 'issuance_failed' && a.cause?.code === 'issuance_failed' && !a.cause.nextStep?.startsWith('Ask an administrator') &&
-        !certificates.find((c) => c.id === a.objectId)?.actions?.retryOrder?.allowed)
+    if (a.condition === 'issuance_failed' && a.cause?.code === 'issuance_failed' && !a.cause.nextStep?.startsWith('Ask an administrator') && retry?.allowed === false)
       return 'Ask an administrator to review the order if it still needs attention.';
     if (a.condition.startsWith('deploy_failed:') && V.ui.role() === 'viewer') return 'Ask an operator or administrator to review the delivery before retrying it.';
     return '';
+  }
+  function attemptText(a) {
+    if (a.held) return 'Order processing is paused. Ask an administrator to check the server.';
+    if (a.state === 'running') return 'An order is in progress.';
+    if (!a.nextRunAt) return 'An order is queued.';
+    return past(a.nextRunAt, clock.now()) ? html`The queued attempt is overdue. It was due ${when(a.nextRunAt)}.`
+      : html`Next attempt: ${when(a.nextRunAt)}.`;
   }
   const samePage = (a, b) => !!a && !!b && a.split('?')[0] === b.split('?')[0];
   /** An alert of a consumer about one certificate names both, like a stopped delivery does. */
@@ -186,6 +191,8 @@
     const nameOf = namerOf(extras);
     const canManage = may('manage');
     const orders = latestOrders(extras.jobs);
+    const byJob = new Map((extras.jobs || []).map((j) => [j.id, j]));
+    const retry = new Map(certificates.map((c) => [c.id, c.actions?.retryOrder]));
     const uncovered = new Set(certificates.filter(approvalNeeded).map((c) => c.id));
     // What another alert in this list explains and repairs only points there.
     const waiting = waitingWork(alerts.filter((a) => a.state === 'open'), certificates, extras.deployments || []);
@@ -199,29 +206,25 @@
           const i = a.together, act = repairOf(i);
           return row(a, { level: i.level, title: i.title, text: i.summary, action: act && html`<a class="next" href="${act.href}">${act.label}</a>`, more: causeDetails(i, act, clock.now()), key: i.id });
         }
-        if (waiting.has(a.id)) {
+        if (waiting.has(a.id) && !a.orderAttempt) {
           const of = waiting.cause(a.id);
           return row(a, { level: 'waiting', title: alertTitle(a, subjectOf(a, certificates, extras.deployments)), text: `Waits for “${alertTitle(of)}”.`,
             action: objectHref(a) && html`<a class="next" href="${objectHref(a)}">${openWords(a)}</a>` });
         }
         const approval = approvalTarget(a, certificates);
         const target = standingTarget(approval, uncovered, orders);
-        const order = a.objectType === 'certificate' && orders.get(a.objectId);
-        if (open && a.condition === 'issuance_failed' && ['queued', 'running'].includes(order?.state)) {
-          const queued = order.state === 'queued';
-          return row(a, { level: 'waiting', title: `Order ${queued ? 'queued' : 'in progress'}: ${alertObject(a)}`,
-            text: queued && order.nextRunAt ? html`Next attempt: ${when(order.nextRunAt)}.` : 'Follow the order for its result.',
-            action: html`<a class="next" href="#jobs/${order.id}">Open order</a>` });
-        }
-        const recovery = open && order && (approval || a.condition === 'issuance_failed') && model.issueRecovery(order);
-        const help = open && handoff(a, approval, certificates);
-        const extra = open && html`${alertExtra(a, extras)}${help && html`<p class="cause-next">${help}</p>`}`;
-        const href = a.place ? '#deployments/' + a.place.deliveryId : objectHref(a);
-        const hrefLabel = a.place ? 'Open delivery' : openWords(a);
+        const order = a.condition === 'issuance_failed' ? byJob.get(a.orderJob) : a.objectType === 'certificate' && orders.get(a.objectId);
+        const attempt = open && a.orderAttempt;
+        const automatic = attempt || a.cause?.evidence?.redelivery?.state === 'scheduled';
+        const recovery = open && !automatic && order && order.subjectId === a.objectId && (approval || a.condition === 'issuance_failed') && model.issueRecovery(order);
+        const help = open && !automatic && handoff(a, approval, retry.get(a.objectId));
+        const extra = open && html`${alertExtra(a, extras)}${attempt && html`<p>${attemptText(attempt)}</p>`}${help && html`<p class="cause-next">${help}</p>`}`;
+        const href = attempt ? '#jobs/' + encodeURIComponent(attempt.id) : a.place ? '#deployments/' + a.place.deliveryId : objectHref(a);
+        const hrefLabel = attempt ? 'Open order' : a.place ? 'Open delivery' : openWords(a);
         const problem = a.cause;
         const cause = { text: problem?.evidence?.detail === a.message ? '' : a.message, line: true, tone: a.severity === 'error' ? 'error' : 'warning',
           href, hrefLabel, nameOf, ...(a.place && V.pieces.serviceOf(a.place.kind, a.place.params, { id: a.place.hostId, hostname: a.place.hostname })),
-          step: open && !approval && (!help || (a.condition === 'issuance_failed' && a.page !== 'settings/secret-stores')) &&
+          step: open && !automatic && !approval && !help &&
             !V.hostCertificates?.evidenceOf(a) && (!recovery || !!V.causes.profileStep(problem)), extra, key: a.id };
         const repair = !a.installation && cause.step && repairLink(problem, cause);
         if (a.installation) return row(a, { title: html`${alertTitle(a)} ${installationMark()}`, text: a.cause?.summary, body: open && installationText(a), action: open && href && html`<a class="next" href="${href}">${hrefLabel}</a>` });
@@ -698,7 +701,7 @@
     if (renewsItself(c)) return event(on ? at : '', 'own', on ? `Renews ${on}` : 'Renews now', ends && `would end ${ends}`);
     // The list above has it, or its client renews it.
     if (kind === 'repair' || kind === 'by_client') return null;
-    if (kind === 'approve' && !on) return event('', 'wait', at ? `Approval is overdue since ${date(at)}` : 'Needs an approval', end && `${ends ? 'ends' : 'ended'} ${date(end)}`);
+    if (kind === 'approve' && !on) return event(at, 'wait', at ? `Approval is overdue since ${date(at)}` : 'Needs an approval', end && `${ends ? 'ends' : 'ended'} ${date(end)}`);
     if (kind === 'approve') return event(at, 'wait', 'Needs an approval', `for its ${delivery ? 'delivery' : 'renewal'}, by ${on}`);
     if (!ends) return null; // It is over.
     if (kind === 'by_hand' && on) return event(at, 'wait', 'Renew it by hand', `from ${on}`);
@@ -709,12 +712,15 @@
   /** The next events of the certificates, on one axis from today on. */
   function comingUp({ certificates, counts, incidents }, now) {
     const time = (e) => e.at ? Date.parse(e.at) : now;
+    const overdue = (e) => e.kind === 'wait' && !!e.at && past(e.at, now);
     // An overdue approval with a row above does not stand here again.
     const asked = new Set(incidents.filter((i) => !i.hidden && forApproval(i)).map((i) => i.object.id)), above = (c) => c.next.kind === 'approve' && (!c.next.at || past(c.next.at, now)) && asked.has(c.id);
     const events = certificates.filter((c) => !above(c)).map((c) => { const e = eventOf(c, now); return e && { ...e, name: c.name, href: certificateLink(c.id), place: !c.systems.length ? (c.registrationFor?.length ? `${c.registrationFor[0].protocol.toUpperCase()} profile${c.registrationFor[0].name && ` ${c.registrationFor[0].name}`}` : c.registrationOnly ? 'SCEP registration' : 'No system yet') : c.systems.length === 1 ? c.systems[0].name : `${c.systems.length} systems` }; }).filter(Boolean)
-      .sort((a, b) => time(a) - time(b) || a.name.localeCompare(b.name)), rows = events.slice(0, COMING), itself = renewalCounts(certificates);
+      .sort((a, b) => time(a) - time(b) || Number(overdue(b)) - Number(overdue(a)) || a.name.localeCompare(b.name)), rows = events.slice(0, COMING), itself = renewalCounts(certificates);
     if (!rows.length && !itself) return '';
-    const more = events.slice(COMING).filter((e) => time(e) <= now + 30 * DAY).length;
+    const later = events.slice(COMING);
+    const missed = later.filter(overdue).length;
+    const more = later.filter((e) => !overdue(e) && time(e) <= now + 30 * DAY).length;
 
     // Up to the last event. The ends that the renewals prevent are shown too, as long as they do not squeeze the events.
     const last = Math.max(now + 60 * DAY, ...rows.map(time)), to = Math.max(last, Math.min(now + (last - now) * 1.6, Math.max(...rows.map((e) => Date.parse(e.end) || 0)))) + 3 * DAY, x = (t) => Math.max(0, Math.min(100, (t - now) / (to - now) * 100)), pct = (t) => `${x(t).toFixed(2)}%`;
@@ -734,7 +740,8 @@
     return panel('Coming up', html`${itself}
       ${rows.length > 0 ? html`<div class="coming"><div class="coming-axis" aria-hidden="true"><span></span><svg height="18"><text x="0" y="13">Today</text>${ticks.map(([p, words]) => words && html`<text x="${p}" dx="6" y="13">${words}</text>`)}</svg><span></span></div>
         <ol>${rows.map((e) => html`<li><div class="coming-name"><a href="${e.href}" title="${e.name}">${e.name}</a><small>${e.place}</small></div>${track(e)}<div class="coming-when">${e.at ? html`<time datetime="${e.at}">${e.says}</time>` : e.says}<small>${e.note}</small></div></li>`)}</ol></div>
-        ${(more > 0 || events.length > rows.length) && html`<p class="feed-lead coming-more">${more > 0 ? `${more} more in the next 30 days.` : 'Nothing else in the next 30 days.'}</p>`}
+        ${missed > 0 && html`<p class="feed-lead coming-more"><a href="#certificates?state=approve">${missed} more overdue ${missed === 1 ? 'approval' : 'approvals'}</a></p>`}
+        ${later.length > missed && html`<p class="feed-lead coming-more">${more > 0 ? `${more} more in the next 30 days.` : 'Nothing else in the next 30 days.'}</p>`}
         <p class="coming-key" aria-hidden="true">${key.map(([kind, words]) => html`<span class="is-${kind}">${words}</span>`)}</p>` : html`<p class="feed-lead">${certificates.some(above) ? 'What waits for an approval is in the list above.' : 'No date is known yet for the next one.'}</p>`}`,
     { id: 'panel-renews', flush: true, actions: html`<a href="#certificates">${counts?.devices ? LISTS.services : 'All certificates'}</a>` });
   }

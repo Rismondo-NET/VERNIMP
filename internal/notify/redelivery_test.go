@@ -1,9 +1,8 @@
 package notify
 
 import (
+	"strings"
 	"testing"
-
-	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 )
 
 func TestAFailedDeliverySaysWhatHappensNext(t *testing.T) {
@@ -18,7 +17,8 @@ func TestAFailedDeliverySaysWhatHappensNext(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if m.NextAction == "" || m.NextAction != cause.RedeliveryNote(tt.state, tt.reason) || m.Cause.Severity != tt.severity || tt.event != "" && m.Event != tt.event {
+		want := map[string]string{"scheduled": "scheduled another attempt", "exhausted": "Deliver again", "held": "review delivery"}
+		if !strings.Contains(m.NextAction, want[tt.state]) || m.Cause.Severity != tt.severity || tt.event != "" && m.Event != tt.event {
 			t.Errorf("%s: %+v %+v", tt.state, m, m.Cause)
 		}
 		if m.Cause.Evidence["next_attempt_at"] != "2026-12-14T10:00:00Z" || m.Cause.Evidence["served_until"] != "2026-12-20T10:00:00Z" {

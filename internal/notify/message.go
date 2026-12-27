@@ -179,10 +179,13 @@ func writeCause(b *strings.Builder, c *MessageCause) {
 // Mail keeps the names and dates. The webhook also carries the identifiers
 // and structured codes. A group shares its headline, never an item's deadline.
 func writeEvidence(b *strings.Builder, c *MessageCause, grouped bool) {
+	if kind := map[string]string{"single_use": "Single-use", "standing": "Standing", "standing_or_single_use": "Standing or single-use"}[c.Evidence["approvalKind"]]; kind != "" {
+		fmt.Fprintf(b, "  Approval: %s\n", kind)
+	}
 	for _, field := range []struct{ key, label string }{
 		{"certificateName", "Certificate"}, {"due_at", "Approval needed by"}, {"expires_at", "Expires"},
 		{"previous_expires_at", "Previous expiry"}, {"renewal_starts_at", "Renewal starts"},
-		{"issued_at", "Issued"}, {"next_attempt_at", "Next attempt"}, {"served_until", "Served until"},
+		{"issued_at", "Issued"}, {"next_attempt_at", "Attempt planned for"}, {"served_until", "Served until"},
 		{"dnsProfile", "DNS provider"}, {"host", "Computer"}, {"service", "Service"}, {"endpoint", "Endpoint"},
 		{"expectedFingerprint", "Expected fingerprint"}, {"servedFingerprint", "Served fingerprint"},
 	} {

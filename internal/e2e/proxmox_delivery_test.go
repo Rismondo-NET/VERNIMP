@@ -165,6 +165,12 @@ func TestProxmoxFactoryFallbackAfterProbeMismatch(t *testing.T) {
 	}) {
 		t.Fatal("factory rollback was not verified on the wire")
 	}
+	// Urgency also depends on whether another delivery is possible.
+	var title string
+	if err := w.app.DB.SQL().QueryRowContext(w.ctx, `SELECT json_extract(payload,'$.title') FROM notification_alert_state
+		WHERE object_type='consumer' AND object_id=? AND condition=?`, w.consumerID, "deploy_failed:"+w.certID).Scan(&title); err != nil || !strings.Contains(title, "was rolled back") {
+		t.Fatalf("factory restoration notification: %q, %v", title, err)
+	}
 }
 
 func TestProxmoxRetainedVersionRestoresAfterProbeMismatch(t *testing.T) {

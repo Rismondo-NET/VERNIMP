@@ -1,6 +1,8 @@
 package notify
 
 import (
+	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -14,7 +16,7 @@ func TestOrderFailureTellsTheNextStep(t *testing.T) {
 	for _, tc := range []struct{ code, step, why, next string }{
 		{cause.CAAForbidden, "order", "CAA", "CAA record"},
 		{cause.DeviceRefused, "validate", "validation", "DNS"},
-		{cause.DeviceRateLimited, "order", "rate limit", "Wait"},
+		{cause.DeviceRateLimited, "order", "rate limit", "before retrying"},
 		{cause.SecretStoreUnreachable, "authorize", "secret store", "Secret stores"},
 		{cause.DNSProviderAuth, "authorize", "Example zone", "Replace credential"},
 		{cause.CredentialRejected, "authorize", "DNS provider Example zone", "Replace credential"},
@@ -22,19 +24,15 @@ func TestOrderFailureTellsTheNextStep(t *testing.T) {
 		t.Run(tc.code, func(t *testing.T) {
 			s := alertFixture(t)
 			ctx := t.Context()
-			_, err := s.db.SQL().ExecContext(ctx, `UPDATE jobs SET cause_code=?,cause_evidence='{"name":"untrusted","record":"untrusted","detail":"untrusted","storePath":"untrusted"}' WHERE id='issue-a'`, tc.code)
-			checkRouting(t, err)
-			_, err = s.db.SQL().ExecContext(ctx, `INSERT INTO steps(job_id,seq,name,state,idempotency_key) VALUES('issue-a',0,?,'failed_terminal','issue-step')`, tc.step)
-			checkRouting(t, err)
-			facts := map[string]any{}
+			facts := map[string]any{"orderJob": "issue-a", "orderCause": tc.code, "orderStep": tc.step}
 			if tc.code == cause.DNSProviderAuth || tc.code == cause.CredentialRejected {
-				facts = map[string]any{"profileCause": tc.code, "profileEvidence": map[string]any{"dnsProfileId": "dns", "dnsProfile": "Example zone"}}
+				facts["profileCause"], facts["profileEvidence"] = tc.code, map[string]any{"dnsProfileId": "dns", "dnsProfile": "Example zone"}
 			}
 			m, err := s.alert(ctx, s.db.SQL(), "certificate", "a", "issuance_failed", facts)
 			checkRouting(t, err)
 			words, err := s.Explain(ctx, s.db.SQL(), store.Alert{ObjectType: "certificate", ObjectID: "a", Condition: "issuance_failed", State: "open", RenewalEvidence: facts})
 			checkRouting(t, err)
-			if words.NextStep != m.NextAction || !strings.HasSuffix(m.URL, "#"+words.Page) || (len(facts) == 0 && words.Summary != m.Cause.Summary) {
+			if words.NextStep != m.NextAction || !strings.HasSuffix(m.URL, "#"+words.Page) || (facts["profileCause"] == nil && words.Summary != m.Cause.Summary) {
 				t.Errorf("console contradicts order alert: %+v", words)
 			}
 			if !strings.Contains(m.Cause.Summary, tc.why) || !strings.Contains(m.NextAction, tc.next) ||
@@ -85,10 +83,14 @@ func TestAlertMailDatesAndLinks(t *testing.T) {
 }
 
 func TestAlertUsesOnlyTheLatestLiveCheck(t *testing.T) {
+	runbook, err := os.ReadFile("../../docs/RUNBOOK.md")
+	checkRouting(t, err)
+	_, mapping, _ := strings.Cut(string(runbook), "### Webhook v1")
+	mapping, _, _ = strings.Cut(mapping, "\n##")
 	s := alertFixture(t)
 	s.Adapters = adapters.NewRegistry()
 	ctx := t.Context()
-	_, err := s.db.SQL().ExecContext(ctx, `
+	_, err = s.db.SQL().ExecContext(ctx, `
 	UPDATE worker_hosts SET connection_id='p' WHERE id='host-1';
 	INSERT INTO versions(id,certificate_id,order_id,leaf_pem,chain_pem,key_secret_id,fingerprint,not_before_ms,not_after_ms,serial,created_ms) VALUES('v','b','v','','','','',0,9,'',0);
 	INSERT INTO deployments(id,consumer_id,certificate_id,version_id,object_name,mode,state,created_ms,updated_ms) VALUES('d','target','b','v','x','deploy','needs_attention',5,5);
@@ -99,9 +101,38 @@ func TestAlertUsesOnlyTheLatestLiveCheck(t *testing.T) {
 		checkRouting(t, err)
 		return m
 	}
+	// Match the receiver's JSON keys, including the absence of fingerprints
+	// when there was no comparison.
+	checkV1 := func(m Message, code, suffix, certificate, served, expected string) {
+		t.Helper()
+		body, err := json.Marshal(m)
+		checkRouting(t, err)
+		var wire struct {
+			Version int    `json:"version"`
+			URL     string `json:"url"`
+			Cause   struct {
+				Code     string            `json:"code"`
+				Evidence map[string]string `json:"evidence"`
+			} `json:"cause"`
+		}
+		checkRouting(t, json.Unmarshal(body, &wire))
+		if !strings.Contains(mapping, "`"+wire.Cause.Code+"`") {
+			t.Errorf("RUNBOOK webhook v1 mapping omits %q", wire.Cause.Code)
+		}
+		if wire.Version != 1 || wire.Cause.Code != code || !strings.HasSuffix(wire.URL, "#consumers/target"+suffix) {
+			t.Errorf("webhook classification or link: %s", body)
+		}
+		for key, want := range map[string]string{"certificateName": certificate, "servedFingerprint": served, "expectedFingerprint": expected} {
+			if got, present := wire.Cause.Evidence[key]; got != want || present != (want != "") {
+				t.Errorf("%s in %s", key, body)
+			}
+		}
+	}
+	checkV1(read(), "not_serving", "", "", "", "")
 	o := store.Observation{ID: "first", DeploymentID: "d", BindingID: "bind", Checked: s.clk.Now(), Host: "web.example.test", Port: 443, Expected: strings.Repeat("a", 64), ServedLeafFP: strings.Repeat("b", 64)}
 	checkRouting(t, store.CreateObservation(ctx, s.db.SQL(), o))
 	m := read()
+	checkV1(m, "served_other_certificate", "?binding=bind", "", o.ServedLeafFP, o.Expected)
 	if m.Cause.Code != cause.ServedOtherCertificate || m.Cause.Evidence["servedFingerprint"] != o.ServedLeafFP ||
 		m.Cause.Evidence["host"] != "web-01.example.test" || !strings.HasSuffix(m.URL, "?binding=bind") {
 		t.Errorf("mismatch: %s", m.plainText())
@@ -109,6 +140,7 @@ func TestAlertUsesOnlyTheLatestLiveCheck(t *testing.T) {
 	o.ID, o.ServedLeafFP, o.Error = "second", "", "timeout"
 	checkRouting(t, store.CreateObservation(ctx, s.db.SQL(), o))
 	m = read()
+	checkV1(m, "endpoint_not_observable", "?binding=bind", "", "", "")
 	if m.Cause.Code != cause.EndpointNotObservable || m.Cause.Evidence["servedFingerprint"] != "" || strings.Contains(m.Title, "does not serve") || !strings.Contains(m.NextAction, "Check live") {
 		t.Errorf("no comparison possible: %s", m.plainText())
 	}
@@ -117,11 +149,13 @@ func TestAlertUsesOnlyTheLatestLiveCheck(t *testing.T) {
 	if m = read(); m.Cause.Code == cause.ServedOtherCertificate || strings.Contains(m.Title, "does not serve") {
 		t.Errorf("old result reused: %s", m.plainText())
 	}
+	checkV1(m, "not_serving", "", "", "", "")
 	for _, state := range []string{"rolled_back", "rolling_back", "needs_attention"} {
 		_, err = s.db.SQL().ExecContext(ctx, `UPDATE deployments SET state=?,failure_code=? WHERE id='d'`, state, cause.ServedOtherCertificate)
 		checkRouting(t, err)
 		m, err = s.alert(ctx, s.db.SQL(), "consumer", "target", "deploy_failed:b", nil)
 		checkRouting(t, err)
+		checkV1(m, "served_other_certificate", "", "Bravo", "", "")
 		if m.Cause.Evidence["certificateName"] != "Bravo" || !strings.Contains(m.plainText(), "Bravo") || strings.Contains(m.Title, "Bravo") ||
 			(state == "rolled_back") != strings.Contains(m.Title, "rolled back") || (state != "needs_attention" && strings.Contains(m.NextAction, "retry the delivery")) {
 			t.Errorf("%s: %s", state, m.plainText())

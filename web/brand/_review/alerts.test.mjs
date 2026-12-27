@@ -77,6 +77,45 @@ test('the alerts view builds one name lookup per list and refreshes it with the 
   assert.match(render(), /Renamed/);
 });
 
+test('only an explicit refusal calls for an order handoff, automatic delivery needs none', () => {
+  const alert = { id: 'a', title: 'Order failed', condition: 'issuance_failed', state: 'open', objectType: 'certificate', objectId: 'c',
+    page: 'certificates/c', pageName: 'certificate', cause: { code: 'issuance_failed', summary: 'Order refused.', evidence: {} } };
+  const V = alertsConsole('scoped');
+  for (const allowed of [undefined, true, false]) {
+    const certificates = [{ id: 'c', actions: allowed === undefined ? undefined : { retryOrder: { allowed } } }];
+    const row = V.alertList([alert], certificates).text;
+    assert.match(row, /href="#certificates\/c"/);
+    assert.equal(row.includes('Ask an administrator'), allowed === false);
+  }
+  const delivery = { ...alert, condition: 'deploy_failed:c', objectType: 'consumer', page: 'consumers/w',
+    cause: { code: 'device_refused', summary: 'Delivery failed.', evidence: { redelivery: { state: 'scheduled', nextAttemptAt: '2029-01-01T00:00:00Z', attempts: 1, limit: 3 } } } };
+  const out = alertsConsole('viewer').alertList([delivery]).text;
+  assert.match(out, /Next automatic attempt/);
+  assert.doesNotMatch(out, /Ask an operator/);
+});
+
+test('the original failure and details stay beside queued, overdue, held and running orders', () => {
+  const V = alertsConsole();
+  V.ui.clock.now = () => Date.parse('2027-01-01T00:00:00Z');
+  const alert = { id: 'a', title: 'Order failed', condition: 'issuance_failed', state: 'open', objectType: 'certificate', objectId: 'c',
+    message: 'Original step error', page: 'certificates/c', cause: { code: 'issuance_failed', summary: 'Validation failed.', nextStep: 'Retry the order.', evidence: {} } };
+  const jobs = [{ id: 'later', kind: 'issue', subjectType: 'certificate', subjectId: 'c', state: 'needs_attention', issueRecovery: 'collect' }];
+  for (const orderJob of ['first', undefined])
+    assert.doesNotMatch(V.alertList([{ ...alert, orderJob }], [], { jobs }).text, /#jobs\/later/);
+  assert.match(V.alertList([{ ...alert, orderJob: 'later' }], [], { jobs }).text, /#jobs\/later/);
+  for (const [attempt, want] of [[{}, /Next attempt/], [{ nextRunAt: '2026-01-01T00:00:00Z' }, /overdue/],
+    [{ held: true }, /paused/], [{ state: 'running' }, /in progress/]]) {
+    const orderAttempt = { id: 'retry', state: 'queued', nextRunAt: '2027-02-01T00:00:00Z', ...attempt };
+    const out = V.alertList([{ ...alert, orderAttempt }]).text;
+    assert.match(out, want);
+    assert.match(out, /Validation failed\./);
+    assert.match(out, /Details[\s\S]*Original step error/);
+    assert.match(out, /href="#jobs\/retry"/);
+    assert.doesNotMatch(out, /Retry the order|href="#certificates/);
+    if (attempt.held || attempt.nextRunAt) assert.doesNotMatch(out, /Next attempt|in progress/);
+  }
+});
+
 test('each alert prepares its explanation and fallback approval target once', () => {
   const V = alertsConsole();
   let explanations = 0;

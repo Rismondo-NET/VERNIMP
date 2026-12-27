@@ -33,13 +33,21 @@ func addressRefusal(e *remote.Error, key, id string) error {
 }
 
 // Keep the alert tied to this failure even after another job starts. Persist
-// only profile routing facts, replacing them on every change of cause.
+// only known steps, causes and profile routing facts. The engine has not yet
+// committed the terminal state when the alert observer builds its message.
 func (s *Issuer) raiseIssuanceAlert(ctx context.Context, certID string, job engine.Job, step string, failure error) error {
 	message := fmt.Sprintf("step %s: %v", step, failure)
-	var facts map[string]any
+	facts := map[string]any{"orderJob": job.ID}
+	switch step {
+	case stepAccount, stepOrder, stepAuthorize, stepValidate, stepFinalize, stepDownload, stepCleanup:
+		facts["orderStep"] = step
+	}
 	switch job.CauseCode {
+	case cause.CAAForbidden, cause.DeviceRefused, cause.DeviceRateLimited, cause.SecretStoreUnreachable:
+		facts["orderCause"] = job.CauseCode
 	case cause.IssuanceAddressRefused, cause.CredentialRejected, cause.DNSProviderAuth, cause.DNSKeyRejected,
 		cause.DNSProviderUnreachable, cause.DNSProviderUnavailable:
+		facts["orderCause"] = job.CauseCode
 		ev := map[string]any{}
 		for _, key := range []string{"dnsProfileId", "caProfileId"} {
 			if id, _ := job.CauseEvidence[key].(string); id != "" {
@@ -62,7 +70,7 @@ func (s *Issuer) raiseIssuanceAlert(ctx context.Context, certID string, job engi
 				}
 			}
 			message = cause.Sentence(cause.Cause{Code: job.CauseCode, Evidence: ev}, false)
-			facts = map[string]any{"profileCause": job.CauseCode, "profileEvidence": ev}
+			facts["profileCause"], facts["profileEvidence"] = job.CauseCode, ev
 		}
 	}
 	return s.DB.Tx(ctx, func(tx *sql.Tx) error {

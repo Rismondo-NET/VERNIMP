@@ -45,6 +45,18 @@ const under = (page) => text(answer(page)[2]);
 const card = (page, id) => page.match(new RegExp(`<section [^>]*aria-labelledby="${id}"[^]*?</section>`))?.[0] || '';
 const primaries = (page) => page.match(/<(?:a|button)[^>]*class="[^"]*\bprimary\b[^"]*"[^>]*>[^<]*/g) || [];
 
+test('overdue approvals lead Coming up and the overflow opens the affected inventory', () => {
+  const work = [...'ABCDEFGHIJ'].map(id => certificate(id, { next: { kind: 'running' } }));
+  const overdue = (id, days) => certificate(id, { renewal: 'approve', next: { kind: 'approve', at: iso(NOW - days * DAY) } });
+  const panel = list => card(draw({ certificates: [...work, ...list] }), 'panel-renews');
+  const one = panel([overdue('Z', 1)]);
+  assert.match(one, /Z\.example\.test[\s\S]*Approval is overdue[\s\S]*A\.example\.test/);
+  assert.ok(panel([overdue('Z', 0)]).includes('Z.example.test'), 'a deadline exactly at the console clock is already due');
+  const many = panel(Array.from({ length: 12 }, (_, i) => overdue('Z' + i, i + 1)));
+  assert.match(many, /Z11\.example\.test[\s\S]*Z10\.example\.test/);
+  assert.match(many, /href="#certificates\?state=approve">2 more overdue approvals/);
+});
+
 test('the number in the heading is that of the server, and the rows are all there', () => {
   for (const n of [0, 1, 2, 9, 19]) {
     const incidents = Array.from({ length: n }, (_, i) => incident('i' + i));

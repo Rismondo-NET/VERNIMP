@@ -350,10 +350,7 @@ func (s *Service) Explain(ctx context.Context, q store.Querier, a store.Alert) (
 		out.Page += "?binding=" + url.QueryEscape(suffix)
 	}
 	if code == cause.IssuanceFailed && a.ObjectType == "certificate" && a.State == "open" {
-		problem, err := orderProblem(ctx, q, a.ObjectID, a.RenewalEvidence)
-		if err != nil {
-			return out, err
-		}
+		problem := orderProblem(a.RenewalEvidence)
 		if problem.Summary != "" {
 			out.Summary, out.NextStep = problem.Summary, problem.Next
 		}

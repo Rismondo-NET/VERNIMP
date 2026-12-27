@@ -13563,6 +13563,7 @@ paths:
       description: Without a search the newest messages up to limit. With q, state, channel, since, sort or after, the answer covers every recorded message, one page of at most 200 at a time. Message bodies are not searched.
       x-role: viewer
       parameters:
+        - {name: activity, in: query, description: 'Instead of history, return the latest outcome, latest pending or sending message and earliest scheduled retry per channel, newest update first. Other filters and limits do not apply.', schema: {type: boolean, default: false}}
         - name: limit
           in: query
           schema: {type: integer, minimum: 1, maximum: 500, default: 100}
@@ -26417,6 +26418,17 @@ components:
       type: object
       additionalProperties: false
       properties:
+        orderJob: {type: string, description: 'The issue job that raised this failure, when recorded.'}
+        orderAttempt:
+          type: object
+          description: The first running or queued issue job for a certificate with an open order failure. Held means the server cannot dispatch work.
+          additionalProperties: false
+          required: [id, state]
+          properties:
+            id: {type: string}
+            state: {type: string, enum: [queued, running]}
+            nextRunAt: {type: string, format: date-time}
+            held: {type: boolean}
         id:
           type: string
         severity:

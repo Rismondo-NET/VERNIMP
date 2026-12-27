@@ -125,9 +125,14 @@ func (r Rule) covers(ctx context.Context, q store.Querier, m Message) (bool, err
 // without the certificates on it, because some belong to others.
 func (r Rule) limit(ctx context.Context, q store.Querier, m Message) (Message, bool, error) {
 	ok, err := r.covers(ctx, q, m)
-	if ok && r.TeamID != "" && m.Object != nil && m.Object.Type == "certificate" && m.Cause != nil && m.Cause.Code == "expiring" {
-		// Team members can open the certificate, but not enrollment settings.
-		if base, profile, found := strings.Cut(m.URL, "#settings/scep/"); found {
+	if ok && r.TeamID != "" && m.Object != nil && m.Object.Type == "certificate" && m.Cause != nil {
+		// A team rule cannot send readers to installation settings.
+		if base, suffix, found := strings.Cut(m.URL, "#settings/secret-stores"); found {
+			m.URL = base + "#certificates/" + url.PathEscape(m.Object.ID) + suffix
+			if m.Event != Resolved {
+				m.NextAction = StoreHandoff
+			}
+		} else if base, profile, found := strings.Cut(m.URL, "#settings/scep/"); found && m.Cause.Code == "expiring" {
 			m.URL = base + "#certificates/" + url.PathEscape(m.Object.ID)
 			if _, hint, hasHint := strings.Cut(profile, "?"); hasHint {
 				m.URL += "?" + hint

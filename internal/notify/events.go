@@ -17,6 +17,7 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
+	"github.com/Rismondo-NET/VERNIMP/internal/deploy"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -177,6 +178,11 @@ func (s *Service) observeAlert(ctx context.Context, tx *sql.Tx, a audit.Event, a
 	err := tx.QueryRowContext(ctx, `SELECT code,severity,payload FROM notification_alert_state WHERE object_type=? AND object_id=? AND condition=?`, args...).Scan(&beforeCode, &beforeSeverity, &old)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
+	}
+	// A renewal episode can update just the attempt count. A new failure
+	// from the issuer always supplies its job, even without a known cause.
+	if condition == cause.IssuanceFailed && a.Action == "alert.updated" && beforeCode != "" && beforeCode != condition && len(a.Detail) == 1 {
+		return nil
 	}
 	m, err := s.alert(ctx, tx, a.ObjectType, a.ObjectID, condition, a.Detail)
 	if err != nil {
@@ -533,6 +539,9 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 	switch code {
 	case cause.ManualCSRReady, "chain_problem", "name_mismatch", "expiring", cause.UnmanagedExpiring, cause.RenewalUnseen, cause.FoundExpiring, "live_stale", "live_expiring", "delivery_window_expiry", "delivery_window_invalid", "renewal_not_extended", cause.ApprovalMissing, ApprovalDue, cause.HostIdentityExpiring, cause.HostIdentityCopied, cause.HostIdentityReturned, cause.NameUnreachable:
 		sev = "warning"
+		if (code == cause.ApprovalMissing || code == ApprovalDue) && cert != "" && cert == stringField(detail, "certificate") {
+			certificateName = stringField(detail, "certificateName")
+		}
 	case cause.ADCSListUnknown:
 		sev = "warning"
 	case cause.SetupWaits:
@@ -568,10 +577,7 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 			m.NextAction = "Ask a global administrator to re-confirm, replace or revoke the renewal approval."
 		}
 	case "issuance_failed":
-		problem, err := orderProblem(ctx, q, id, detail)
-		if err != nil {
-			return m, err
-		}
+		problem := orderProblem(detail)
 		if problem.Code != "" {
 			code, summary = problem.Code, problem.Summary
 			maps.Copy(ev, problem.Evidence)
@@ -605,11 +611,12 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 			m.URL = s.consoleLink(page + "?binding=" + url.QueryEscape(binding))
 		}
 	case "deploy_failed":
-		var deployment, state, typed string
-		err := q.QueryRowContext(ctx, `SELECT d.id,d.state,d.failure_code,d.failure_evidence,c.name FROM deployments d
+		var deployment, state, typed, adapter string
+		err := q.QueryRowContext(ctx, `SELECT d.id,d.state,d.failure_code,d.failure_evidence,c.name,u.adapter FROM deployments d
+			JOIN consumers u ON u.id=d.consumer_id
 			JOIN certificates c ON c.id=d.certificate_id WHERE d.consumer_id=? AND d.certificate_id=?
 			AND NOT EXISTS (SELECT 1 FROM retired_deliveries r WHERE r.id=d.id)
-			ORDER BY d.created_ms DESC,(d.failure_code<>'') DESC,d.rowid DESC LIMIT 1`, id, cert).Scan(&deployment, &state, &typed, newEvidence{&ev}, &certificateName)
+			ORDER BY d.created_ms DESC,(d.failure_code<>'') DESC,d.rowid DESC LIMIT 1`, id, cert).Scan(&deployment, &state, &typed, newEvidence{&ev}, &certificateName, &adapter)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return m, err
 		}
@@ -629,30 +636,43 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 			}
 		}
 		if state == "rolled_back" {
-			var unproved int
-			if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM deployment_bindings p JOIN consumers c ON c.id=?
-    WHERE p.deployment_id=? AND p.state='restored' AND (p.replaces_fp='' OR json_array_length(p.endpoints)=0 OR json_array(c.adapter,p.kind) IN (SELECT value FROM json_each(?)))`, id, deployment, s.Adapters.ReadBackOnlyKinds()).Scan(&unproved); err != nil {
+			places, err := store.ListDeploymentBindings(ctx, q, deployment)
+			if err != nil {
 				return m, err
 			}
+			deploy.ApplyProbePolicy(s.Adapters, adapter, places)
 			m.Title = "Delivery failed and rollback could not be verified"
 			m.NextAction = "Open the system and check the previous selection before attempting another delivery."
-			if unproved == 0 {
+			if !slices.ContainsFunc(places, store.DeploymentBinding.RestoredUnverified) {
 				rolledBack = true
 				sev = "warning"
 				m.Title = "Delivery failed and was rolled back"
 				m.NextAction = "Open the system and choose Check live to confirm what the service now serves."
 			}
-		} else if state == "rolling_back" {
-			m.Title = "Delivery failed and rollback is in progress"
-			m.NextAction = "Follow the delivery on the system. Wait for the rollback result before taking further action."
 		}
-		if note := cause.RedeliveryNote(stringField(detail, "redelivery"), stringField(detail, "redeliveryReason")); note != "" {
-			m.NextAction = note
+		retry, reason := stringField(detail, "redelivery"), stringField(detail, "redeliveryReason")
+		switch {
+		case state == "rolling_back":
+			m.NextAction = "VERNIMP requested restoration of the previous certificate. Open the system to check whether it succeeded."
+		case retry == "scheduled":
+			m.NextAction = "VERNIMP scheduled another attempt. Open the system to check the result."
+		case retry == "held" && reason == "approval":
+			m.NextAction = "An automatic attempt needed approval. Ask an administrator to review delivery on the system."
+		default:
+			if note := cause.RedeliveryNote(retry, reason); note != "" {
+				m.NextAction = note
+			}
 		}
 	case ConditionFailed:
 		if reason := stringField(detail, "delivery_cause"); knownDeliveryCode.MatchString(reason) {
 			ev["deliveryCause"] = reason
-			if reason == "notification_rejected" {
+			switch reason {
+			case "notification_auth_failed":
+				summary = "The receiver refused authentication. The notification could not be delivered."
+			case "notification_outcome_unknown":
+				summary = "The receiver may have accepted the notification."
+				m.NextAction = "Check the destination before sending again to avoid a duplicate."
+			case "notification_rejected":
 				summary = "The receiver rejected the notification. Messages on this channel may not reach you."
 			}
 		}

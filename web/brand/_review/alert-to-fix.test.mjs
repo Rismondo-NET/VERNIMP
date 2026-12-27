@@ -82,25 +82,40 @@ before(async () => {
     const silent = alerts.find(a => a.id === 'agent');
     Object.assign(silent.cause, { pageName: 'agent', nextStep: 'Check the computer and its agent service.', evidence: { hostId: 'agent' } });
     const limited = alerts.find(a => a.id === 'ca');
-    limited.cause.nextStep = 'Wait for the rate limit to end before retrying.';
+    limited.cause.nextStep = 'Open the certificate and check when the authority allows another attempt before retrying.';
+    window.retry = { id: 'inflight', state: 'queued', nextRunAt: due };
+    Object.assign(alerts.find(a => a.id === 'again'), { message: 'Previous attempt failed during authorization.', orderAttempt: window.retry });
     const channels = [{ id: 'ops', name: 'Day shift', kind: 'smtp' }, { id: 'relay', name: 'Night shift', kind: 'smtp' }];
     const latest = { id: 'msg', channel_id: 'relay', channel_name: 'Night shift', state: 'retrying', event: 'warning',
       created_at: ago, updated_at: ago, next_at: due, attempts: 2, result: { cause: { code: 'notification_rejected', summary: 'The mail server refused this message.' } } };
     window.acceptedTests = 0;
     V.api.call = async (name, args) => {
       switch (name) {
-        case 'alerts': return { alerts };
+        case 'alerts': return { alerts: alerts.map(a => {
+          if (a.id !== 'store' || V.ui.may('manage')) return a;
+          const route = { page: 'certificates/store', pageName: 'certificate', nextStep: 'Ask an administrator to test the secret store. Open the certificate to check the order.' };
+          return { ...a, ...route, cause: { ...a.cause, ...route } };
+        }).sort((a,b) => Number(!!b.orderAttempt) - Number(!!a.orderAttempt)) };
         case 'certificates': return { certificates: [{ id: 'vpn', name: 'vpn.example.test', approvalNeededBy: due, renewalStartsAt: due }] };
-        case 'certificatesOf': return { certificates: [{ id: 'vpn', name: 'vpn.example.test', systems: [{ id: 'edge', name: 'Gateway' }], state: 'valid', seen: 'right', servedNotAfter: due, status: { level: 'amber', code: 'act' }, renewal: 'approve', next: { kind: 'approve', at: ago }, notAfter: due }], counts: { total: 1 } };
+        case 'certificatesOf': {
+          const vpn = { id: 'vpn', name: 'vpn.example.test', systems: [{ id: 'edge', name: 'Gateway' }], state: 'valid', seen: 'right', servedNotAfter: due, status: { level: 'amber', code: 'act' }, renewal: 'approve', next: { kind: 'approve', at: ago }, notAfter: due };
+          const running = [...'abcdefghij'].map(id => ({ ...vpn, id, name: id + '.example.test', renewal: 'renew', next: { kind: 'running' } }));
+          return { certificates: [...running, vpn], counts: { total: running.length + 1 } };
+        }
         case 'hosts': return { hosts: [{ id: 'agent', hostname: 'agent.example.test', last_seen: ago }] };
-        case 'jobs': return { jobs: [{ id: 'inflight', subjectId: 'again', subjectType: 'certificate', kind: 'issue', state: 'queued', nextRunAt: due }] };
+        case 'jobs': return { jobs: [] };
         case 'notificationChannels': return { channels };
         case 'notificationRules': return { rules: [] };
-        case 'notificationOutbox': return { messages: args?.query?.channel === 'relay' ? [latest] : [], total: 0, all: 0 };
+        case 'notificationOutbox': {
+          if (!args?.query?.activity) return { messages: [], total: 0, all: 0 };
+          if (window.noActivity) throw Error('timeout');
+          return { messages: [{ id: 'new', channel_id: 'relay', state: 'pending', event: 'warning' }, latest] };
+        }
         case 'testNotificationChannel': {
           if (args.params.id !== 'relay') throw Error('Wrong channel');
           window.acceptedTests++;
           latest.state = 'sent';
+          delete latest.next_at;
           latest.result = { state: 'sent', steps: [{ name: 'accepted', state: 'ok' }] };
           alerts[0].state = 'closed';
           alerts[0].closedAt = due;
@@ -129,10 +144,24 @@ test('a stopped order offers one repair, a queued one opens its progress', async
   assert.ok((await links('vpn')).includes('standing-approval'));
   assert.deepEqual(await links('again'), ['#jobs/inflight']);
   assert.match(await page.text(row('again')), /Next attempt/);
+  assert.match(await page.text(row('again')), /Example zone refused access/);
+  await page.click(row('again') + ' summary');
+  assert.match(await page.text(row('again')), /Previous attempt failed/);
+  assert.deepEqual(await links('store'), ['#settings/secret-stores']);
   assert.equal((await page.text(row('agent'))).match(/last (seen|contact)/gi)?.length, 1);
   assert.deepEqual(await links('agent'), ['#hosts/agent']);
   assert.deepEqual(await links('edge'), ['#consumers/edge?binding=web']);
   assert.match(await page.text(row('edge')), /Check live/);
+});
+
+test('a held or overdue order keeps its cause and one link', async () => {
+  for (const [held, label] of [[true, 'paused'], [false, 'overdue']]) {
+    await page.eval(`Object.assign(window.retry, { held: ${held}, nextRunAt: '2021-01-01T00:00:00Z' }); Vernimp.app.reload()`);
+    await page.wait(`document.querySelector('${row('again')}')?.innerText.includes('${label}')`, label);
+    assert.match(await page.text(row('again')), /Example zone refused access/);
+    assert.doesNotMatch(await page.text(row('again')), /Next attempt|in progress/);
+    assert.deepEqual(await links('again'), ['#jobs/inflight']);
+  }
 });
 
 test('team and viewer can see who can approve or test the store', async () => {
@@ -142,9 +171,10 @@ test('team and viewer can see who can approve or test the store', async () => {
       await wait(row('vpn'));
       assert.match(await page.text(row('vpn')), /Ask an administrator/);
       assert.match(await page.text(row('store')), /Ask an administrator/);
-      assert.match(await page.text(row('ca')), /administrator/);
-      assert.match(await page.text(row('ca')), /Wait for the rate limit/);
-      assert.ok(!(await links('store')).includes('#settings/secret-stores'));
+      assert.doesNotMatch(await page.text(row('ca')), /administrator/);
+      assert.match(await page.text(row('ca')), /before retrying/);
+      assert.deepEqual(await links('ca'), ['#certificates/ca']);
+      assert.deepEqual(await links('store'), ['#certificates/store']);
       assert.ok(!(await links('vpn')).includes('standing-approval'));
       assert.match(await page.text(row('dns')), /administrator/);
       assert.ok(!(await links('dns')).includes('open-repair'));
@@ -163,9 +193,14 @@ test('the notification opens its own channel even outside the last page of messa
   await wait('#channel-relay');
   await look('notifications');
   assert.match(await page.text('#channel-relay'), /Will retry/);
+  assert.match(await page.text('#channel-relay'), /Queued/);
   assert.match(await page.text('#channel-relay'), /Next attempt/);
   assert.match(await page.text('#channel-relay'), /mail server refused/);
   assert.equal(await page.eval("document.querySelector('#main .primary')?.dataset.id"), 'relay');
+  await page.eval("window.noActivity = true; Vernimp.app.reload()");
+  await page.wait("document.querySelector('#channel-relay')?.innerText.includes('Result unavailable')", 'activity unavailable');
+  assert.match(await page.text('#main'), /Recent messages/);
+  await page.eval("window.noActivity = false");
   await page.click('#channel-relay [data-action=test-notification]');
   await wait('#modal[open] .primary');
   await page.click('#modal[open] .primary');
@@ -184,6 +219,7 @@ test('Overview keeps the missed deadline with the expiry', async () => {
   await look('overview');
   assert.doesNotMatch(await page.text('#main'), /Nothing needs you/);
   assert.match(await page.text('#main'), /Approval is overdue since/);
+  assert.equal(await page.eval("document.querySelector('.coming-name a')?.getAttribute('href')"), '#certificates/vpn');
 });
 
 test('both computer lists open the fingerprint comparison in one click', async () => {

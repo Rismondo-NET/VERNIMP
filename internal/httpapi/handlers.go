@@ -2943,6 +2943,13 @@ type alertPlace struct {
 	Params     map[string]string `json:"params"`
 }
 
+type orderAttempt struct {
+	ID        string  `json:"id"`
+	State     string  `json:"state"`
+	NextRunAt *string `json:"nextRunAt,omitempty"`
+	Held      bool    `json:"held,omitempty"`
+}
+
 type alertView struct {
 	ClearToken      string `json:"clearToken,omitempty"`
 	Cleared         bool   `json:"cleared,omitempty"`
@@ -2954,7 +2961,9 @@ type alertView struct {
 	CertificateID   string `json:"certificateId,omitempty"`
 	CertificateName string `json:"certificateName,omitempty"`
 	// Place is the one service on a host that a failed delivery is about.
-	Place *alertPlace `json:"place,omitempty"`
+	Place        *alertPlace   `json:"place,omitempty"`
+	OrderJob     string        `json:"orderJob,omitempty"`
+	OrderAttempt *orderAttempt `json:"orderAttempt,omitempty"`
 	// ObjectRemoved: the object has no page any more.
 	ObjectRemoved bool   `json:"objectRemoved,omitempty"`
 	Title         string `json:"title"`
@@ -3045,6 +3054,55 @@ func (s *Server) listAlerts(c *call) (int, any, error) {
 	return ok(map[string]any{"alerts": out})
 }
 
+// A retry can be older than every job on the first page. Read just the
+// dispatch facts of visible orders, in the same order as Engine.Active.
+func (s *Server) alertAttempts(ctx context.Context, alerts []store.Alert) (map[string]*orderAttempt, error) {
+	var ids []string
+	for _, a := range alerts {
+		if a.ObjectType == "certificate" && a.State == "open" && a.Condition == cause.IssuanceFailed {
+			ids = append(ids, a.ObjectID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := s.db().QueryContext(ctx, `SELECT subject_id,id,state,next_run_ms FROM jobs
+		WHERE kind='issue' AND subject_type='certificate' AND state IN ('queued','running')
+		AND subject_id IN (SELECT value FROM json_each(?))
+		ORDER BY (state='running') DESC,priority DESC,rowid`, store.JSONString(ids))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	attempts := map[string]*orderAttempt{}
+	for rows.Next() {
+		var id string
+		var a orderAttempt
+		var next int64
+		if err := rows.Scan(&id, &a.ID, &a.State, &next); err != nil {
+			return nil, err
+		}
+		if a.State == "queued" {
+			a.NextRunAt = stamp(store.T(next))
+		}
+		if attempts[id] == nil {
+			attempts[id] = &a
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if e := s.Service.Engine; len(attempts) > 0 && e != nil && e.CanRun != nil {
+		allowed, err := e.CanRun(ctx)
+		if err != nil || !allowed {
+			for _, a := range attempts {
+				a.Held = true
+			}
+		}
+	}
+	return attempts, nil
+}
+
 // alertViews describes those of the alerts that the caller may see.
 func (s *Server) alertViews(c *call, alerts []store.Alert) ([]alertView, error) {
 	ids := make([]string, 0, len(alerts))
@@ -3078,9 +3136,14 @@ func (s *Server) alertViews(c *call, alerts []store.Alert) ([]alertView, error) 
 	if err != nil {
 		return nil, err
 	}
+	attempts, err := s.alertAttempts(c.r.Context(), alerts)
+	if err != nil {
+		return nil, err
+	}
 	out := []alertView{}
+	manage := authz.Allow(authz.Role(c.user.Role), authz.Manage)
 	for i, a := range alerts {
-		cv, severity, words, err := s.describeAlertWith(c.r.Context(), deliveries[i], a)
+		cv, severity, words, err := s.describeAlertWith(c.r.Context(), deliveries[i], a, manage)
 		if err != nil {
 			return nil, err
 		}
@@ -3092,6 +3155,10 @@ func (s *Server) alertViews(c *call, alerts []store.Alert) ([]alertView, error) 
 			Title: words.Title, NextStep: words.NextStep, Page: words.Page, PageName: words.PageName, Condition: a.Condition, State: a.State, Message: a.Message, Occurrences: a.Occurrences,
 			OpenedAt: stamp(a.Opened), UpdatedAt: stamp(a.Updated), ClosedAt: stamp(a.Closed)}
 		if a.State == "open" {
+			if a.Condition == cause.IssuanceFailed && a.ObjectType == "certificate" {
+				v.OrderJob, _ = a.RenewalEvidence["orderJob"].(string)
+				v.OrderAttempt = attempts[a.ObjectID]
+			}
 			v.ClearToken = store.AlertRevision(c.user.ID, a)
 			v.Cleared = cleared[a.ID] == v.ClearToken
 		}

@@ -49,7 +49,7 @@ var explanations = map[string]explanation{
 	"approval_due":     {"Renewal needs approval soon", "The next renewal needs an approval before it can proceed.", "Open the certificate and give the required approval before the renewal is due."},
 	"approval_due deliver": {"Automatic delivery needs approval", "Renewal can proceed. Automatic delivery to some of the places needs an approval.",
 		"Open the certificate and approve the automatic delivery to its places before the renewal is due."},
-	"approval_missing":   {"Waiting for an approval", "", "An administrator gives the approval. The work then carries on where it stopped and nothing is done twice."},
+	"approval_missing":   {"Approval required", "", "Ask an administrator to review the approval for this action."},
 	cause.CAReissueWaits: {"CA reissue waits for an administrator", "", "Open the reissue. If it is paused, resume it. Otherwise approve the certificates whose approval ended, or correct what the page says about a certificate. It then goes on by itself."},
 	cause.SetupWaits:     {"Setup waits for an approval", "", "Open the setup, read what it does and choose {Approve}. It then goes on by itself."},
 	"renewal_not_extended": {"Renewal did not extend certificate validity", "The last automatic renewal did not extend the certificate’s expiry date.",
