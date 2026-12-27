@@ -1216,6 +1216,14 @@ func (s *Issuer) presentRecord(ctx context.Context, orderID string, target dnspl
 	})
 }
 
+func validationChallenge(a legoacme.Authorization, methods map[string]string) (legoacme.Challenge, bool) {
+	method := ""
+	if !a.Wildcard {
+		method = methods[strings.ToLower(a.Identifier.Value)]
+	}
+	return offered(a, method)
+}
+
 // validate asks the CA to check the records and waits for the result.
 func (s *Issuer) validate(ctx context.Context, job engine.Job) error {
 	sub, err := s.job(ctx, job)
@@ -1236,7 +1244,7 @@ func (s *Issuer) validate(ctx context.Context, job engine.Job) error {
 	}
 	switch so.Status {
 	case legoacme.StatusInvalid:
-		return cl.refusedOrder(so, o.AuthzURLs)
+		return s.refusedOrder(ctx, cl, o, so)
 	case legoacme.StatusReady, legoacme.StatusProcessing, legoacme.StatusValid:
 		return nil
 	}
@@ -1253,10 +1261,7 @@ func (s *Issuer) validate(ctx context.Context, job engine.Job) error {
 		if err != nil {
 			return err
 		}
-		method := ""
-		if !a.Wildcard {
-			method = methods[strings.ToLower(a.Identifier.Value)]
-		}
+		ch, ok := validationChallenge(a, methods)
 		switch a.Status {
 		case legoacme.StatusValid:
 		case legoacme.StatusPending:
@@ -1264,15 +1269,14 @@ func (s *Issuer) validate(ctx context.Context, job engine.Job) error {
 				return authorizationRequired(sub)
 			}
 			pending = true
-			if ch, ok := offered(a, method); ok && ch.Status == legoacme.StatusPending {
+			if ok && ch.Status == legoacme.StatusPending {
 				if err := cl.accept(ch.URL); err != nil {
 					return err
 				}
 			}
 		default:
-			ch, _ := offered(a, method)
 			err := remote.Errorf(remote.Terminal, "validation of %s failed: %s", a.Identifier.Value, problemText(ch.Error))
-			return refusedChallenge(cl.withIssuanceProblem(err, ch.Error), ch)
+			return cl.refusedChallenge(err, ch)
 		}
 	}
 	if pending {
@@ -1286,7 +1290,7 @@ func (s *Issuer) validate(ctx context.Context, job engine.Job) error {
 	case legoacme.StatusPending:
 		return &engine.Wait{Reason: "the order is not ready yet"}
 	case legoacme.StatusInvalid:
-		return cl.refusedOrder(so, o.AuthzURLs)
+		return s.refusedOrder(ctx, cl, o, so)
 	}
 	return nil
 }

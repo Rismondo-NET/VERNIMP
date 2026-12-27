@@ -350,6 +350,18 @@ func TestOverviewMailLeadsATeamToItsCertificate(t *testing.T) {
 			if m := mail(); !strings.Contains(m, "was solved") || strings.Contains(m, "#settings/dns") == tc.want {
 				t.Errorf("solved: %s", m[strings.Index(m, "app.example.test"):])
 			}
+			// While open, failures are grouped by the DNS profile that blocks them.
+			n.SetMessageHint("north east")
+			run(t, s, `UPDATE alerts SET state='open',closed_ms=NULL`)
+			if m := mail(); strings.Contains(m, "#settings/dns") == tc.want || strings.Contains(m, "#certificates/0?linkHint=north+east") != tc.want {
+				t.Errorf("one certificate, team %q: DNS settings %v, certificate %v", tc.team, strings.Contains(m, "#settings/dns"), strings.Contains(m, "#certificates/0"))
+			}
+			run(t, s, `UPDATE certificates SET owner_team_id='red' WHERE id='1'`)
+			raise(t, s, "certificate", "1", "issuance_failed", map[string]any{"orderJob": "second", "profileCause": "dns_provider_authentication_failed",
+				"profileEvidence": map[string]any{"dnsProfileId": "dns", "dnsProfile": "Example zone"}})
+			if m := mail(); strings.Contains(m, "#settings/dns") == tc.want || tc.want && !strings.Contains(m, "#alerts?linkHint=north+east") {
+				t.Errorf("group, team %q: DNS settings %v, alerts %v", tc.team, strings.Contains(m, "#settings/dns"), strings.Contains(m, "#alerts"))
+			}
 		})
 	}
 }

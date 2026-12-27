@@ -154,17 +154,31 @@ func forReaders(ctx context.Context, q store.Querier, rs []Rule, channel string,
 	if team.URL == m.URL {
 		return m, nil
 	}
+	ok, err := teamReads(ctx, q, rs, channel, []string{m.Object.ID})
+	if ok {
+		return team, nil
+	}
+	return m, err
+}
+
+// teamReads chooses a link only. A team's narrower delivery filters do not
+// change who can read the other messages on the same channel.
+func teamReads(ctx context.Context, q store.Querier, rs []Rule, channel string, certificates []string) (bool, error) {
+	var teams []string
 	for _, r := range rs {
 		if r.TeamID == "" || !slices.Contains(r.ChannelIDs, channel) {
 			continue
 		}
-		if ok, err := r.covers(ctx, q, m); err != nil {
-			return m, err
-		} else if ok {
-			return team, nil
-		}
+		teams = append(teams, r.TeamID)
 	}
-	return m, nil
+	if len(teams) == 0 || len(certificates) == 0 {
+		return len(teams) > 0, nil // a profile with no known certificate leads teams to Alerts
+	}
+	var ok bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM certificates
+		WHERE id IN (SELECT value FROM json_each(?)) AND owner_team_id IN (SELECT value FROM json_each(?)))`,
+		store.JSONString(certificates), store.JSONString(teams)).Scan(&ok)
+	return ok, err
 }
 
 // limit returns the message as this rule may send it. A connection can serve

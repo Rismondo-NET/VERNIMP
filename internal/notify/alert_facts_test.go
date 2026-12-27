@@ -225,6 +225,70 @@ func TestTeamOnAChannelGetsTheCertificateLink(t *testing.T) {
 	}
 }
 
+func TestTeamSubsetAffectsLinkOnly(t *testing.T) {
+	s, _, rec := routingFixture(t)
+	ctx := t.Context()
+	s.SetMessageHint("north east")
+	team := routingInput()
+	team.Events, team.Environment, team.CertificateIDs = []string{Warning}, "staging", []string{"c"}
+	everyone := RuleInput{Name: "Failures", ChannelIDs: []string{"relay"}, Events: []string{Failure}, Delivery: Immediately}
+	twoRules(t, s, everyone, team)
+	// Red's staging rule must not send a warning for its lab certificate.
+	checkRouting(t, s.aud.RaiseAlert(ctx, s.db.SQL(), "certificate", "a", cause.Expiring, "warning"))
+	checkRouting(t, s.aud.RaiseIssuanceFailure(ctx, s.db.SQL(), "a", "job", "failure", map[string]any{"orderCause": cause.SecretStoreUnreachable}))
+	checkRouting(t, s.Tick(ctx))
+	if len(rec.messages) != 1 || rec.messages[0].Event != Failure {
+		t.Fatalf("delivery filters changed: %v", rec.messages)
+	}
+	if m := rec.messages[0]; m.URL != s.consoleLink("certificates/a") || m.NextAction != StoreHandoff {
+		t.Errorf("team received %s, %s", m.URL, m.NextAction)
+	}
+}
+
+func TestUnavailableStoreOrderSummary(t *testing.T) {
+	s := alertFixture(t)
+	ctx := t.Context()
+	h := &acme.Issuer{DB: s.db, Clock: s.clk, Audit: s.aud}
+	job := engine.Job{ID: "issue-a", State: engine.JobNeedsAttention, Params: map[string]string{acme.ParamCertificate: "a"},
+		CauseCode: cause.SecretStoreUnreachable, CauseEvidence: map[string]any{"status": "503"}}
+	checkRouting(t, h.Finished(ctx, job, "authorize", errors.New("unavailable")))
+	alerts, err := store.ListAlerts(ctx, s.db.SQL())
+	checkRouting(t, err)
+	if len(alerts) != 1 {
+		t.Fatalf("alerts: %d", len(alerts))
+	}
+	words, err := s.Explain(ctx, s.db.SQL(), alerts[0])
+	checkRouting(t, err)
+	const want = "The secret store was unavailable. The order could not continue."
+	if got := storedMessage(t, s, "a").Cause.Summary; words.Summary != want || got != want {
+		t.Errorf("console %q, message %q", words.Summary, got)
+	}
+}
+
+func TestExpiryWithoutDelivery(t *testing.T) {
+	s := alertFixture(t)
+	ctx := t.Context()
+	q := s.db.SQL()
+	for ended, want := range map[bool]string{false: "The newest certificate version was close to expiry.", true: "The newest certificate version had expired."} {
+		end := s.clk.Now().Add(time.Hour)
+		if ended {
+			end = s.clk.Now().Add(-time.Hour)
+		}
+		_, err := q.ExecContext(ctx, `INSERT INTO versions(id,certificate_id,order_id,leaf_pem,chain_pem,key_secret_id,fingerprint,not_before_ms,not_after_ms,serial,created_ms)
+			VALUES('v','a','v','','','','',0,?,'',0) ON CONFLICT(id) DO UPDATE SET not_after_ms=excluded.not_after_ms`, store.Ms(end))
+		checkRouting(t, err)
+		a := store.Alert{ObjectType: "certificate", ObjectID: "a", Condition: cause.Expiring, State: "open", RenewalEvidence: map[string]any{"ended": ended}}
+		words, err := s.Explain(ctx, q, a)
+		checkRouting(t, err)
+		m, err := s.alert(ctx, q, a.ObjectType, a.ObjectID, a.Condition, a.RenewalEvidence)
+		checkRouting(t, err)
+		fallback := cause.Sentence(cause.Cause{Code: cause.Expiring, Evidence: a.RenewalEvidence}, false)
+		if words.Summary != want || m.Cause.Summary != want || fallback != want {
+			t.Errorf("ended %v: console %q, message %q, fallback %q", ended, words.Summary, m.Cause.Summary, fallback)
+		}
+	}
+}
+
 // The summary of everybody goes to the same channel as the failures of a team.
 func TestTeamOnAChannelGetsTheCertificateLinkInASummary(t *testing.T) {
 	s, clk, rec := routingFixture(t)

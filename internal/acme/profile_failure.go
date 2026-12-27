@@ -38,29 +38,37 @@ func addressRefusal(e *remote.Error, key, id string) error {
 // and rejected. The step alone proves nothing: a gate can stop it before it runs.
 const challengeRefused = "challengeRefused"
 
-// refusedChallenge attaches that fact. A cause that is already known says more,
-// and a CAA record is not corrected at the challenge.
-func refusedChallenge(err error, ch legoacme.Challenge) error {
+// A typed problem (for example CAA) is more specific than a failed check.
+func (c *client) refusedChallenge(err error, ch legoacme.Challenge) error {
+	err = c.withIssuanceProblem(err, ch.Error)
 	var known cause.Causer
-	if ch.Status != legoacme.StatusInvalid || errors.As(err, &known) || (ch.Error != nil && ch.Error.Type == errNS+"caa") {
+	if ch.Status != legoacme.StatusInvalid || errors.As(err, &known) {
 		return err
 	}
 	return cause.With(err, cause.DeviceRefused, map[string]any{challengeRefused: true})
 }
 
-// refusedOrder is the problem of an order that turned invalid while the CA
-// validated it. The order does not say why, only its authorizations do.
-func (c *client) refusedOrder(so legoacme.ExtendedOrder, authorizations []string) error {
+// Only diagnose an invalid order if the CA gave no reason. Diagnosis can
+// improve the advice, but cannot make the order retryable.
+func (s *Issuer) refusedOrder(ctx context.Context, c *client, o orderRow, so legoacme.ExtendedOrder) error {
 	err := c.orderProblem(so)
-	for _, u := range authorizations {
+	if so.Error != nil {
+		return err
+	}
+	methods, lookupErr := s.answeredBy(ctx, o.ID)
+	if lookupErr != nil {
+		return err
+	}
+	for _, u := range o.AuthzURLs {
 		a, readErr := c.authorization(u)
 		if readErr != nil {
+			if limit, ok := remote.As(readErr); ok && limit.Kind == remote.RateLimited {
+				return &engine.DiagnosticLimit{Failure: err, Limit: limit}
+			}
 			return err // without the answer nothing is claimed
 		}
-		for _, ch := range a.Challenges {
-			if ch.Status == legoacme.StatusInvalid {
-				return refusedChallenge(err, ch)
-			}
+		if ch, ok := validationChallenge(a, methods); ok && ch.Status == legoacme.StatusInvalid {
+			return c.refusedChallenge(err, ch)
 		}
 	}
 	return err

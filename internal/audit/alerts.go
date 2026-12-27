@@ -56,9 +56,8 @@ func (w *Writer) RaiseIssuanceFailure(ctx context.Context, q store.Querier, cert
 	})
 }
 
-// RefreshIssuanceFailure renews the text of an alert that is still open. What
-// it was raised for stays as the failure left it. A closed alert opens again
-// and then knows only the job.
+// RefreshIssuanceFailure updates only the text of this job's alert. A closed
+// alert opens again and then knows only the job.
 func (w *Writer) RefreshIssuanceFailure(ctx context.Context, q store.Querier, certificateID, jobID, message string) error {
 	return w.inTx(ctx, q, func(tx *sql.Tx) error {
 		facts, open, err := store.OpenAlertEvidence(ctx, tx, "certificate", certificateID, cause.IssuanceFailed)
@@ -67,6 +66,9 @@ func (w *Writer) RefreshIssuanceFailure(ctx context.Context, q store.Querier, ce
 		}
 		if !open {
 			return w.RaiseIssuanceFailure(ctx, tx, certificateID, jobID, message, nil)
+		}
+		if owner, _ := facts["orderJob"].(string); owner != "" && owner != jobID {
+			return nil
 		}
 		detail := map[string]any{}
 		maps.Copy(detail, facts)

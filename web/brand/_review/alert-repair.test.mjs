@@ -40,6 +40,17 @@ const base = { caProfiles: [], dnsProfiles: [], connectionProfiles: [], consumer
   certificates: [certificate('crt_1', 'Branch portal'), certificate('crt_2', 'Branch sign-in')], alerts: [connectionAlert, deliveryAlert('crt_1'), deliveryAlert('crt_2')] };
 const count = (text, pattern) => (text.match(pattern) || []).length;
 
+test('expiry uses the reported version summary and date even before delivery', () => {
+  const V = consoleFor();
+  const summary = 'The newest certificate version was close to expiry.';
+  const detail = 'The newest manual certificate version is due to expire.';
+  const alert = { ...connectionAlert, condition: 'expiring', objectType: 'certificate', objectId: 'crt_1', message: detail,
+    title: 'Certificate expires soon', cause: { code: 'expiring', summary, evidence: { detail, expiresAt: at } } };
+  const row = V.alertList([alert]).text;
+  assert.ok(row.includes(summary));
+  assert.ok(row.includes(V.ui.dateTime(at)));
+});
+
 test('one rejected credential is one item on the overview, with its repair and the certificates that wait', () => {
   const certificates = [['crt_1', 'Branch portal'], ['crt_2', 'Branch sign-in']].map(([id, name]) => ({ id, name, endsAt: '2027-03-01T00:00:00Z', failed: true }));
   const row = { id: 'connection_profile:con_1:credential', level: 'red', failed: true, title: 'Credential rejected', summary: connectionAlert.cause.summary, cause: connectionAlert.cause, nextStep: connectionAlert.nextStep, page: connectionAlert.page, pageName: 'connection',

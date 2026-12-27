@@ -356,8 +356,14 @@ func (s *Server) alertCause(ctx context.Context, delivery *alertDelivery, a stor
 	// The sentence is the one of the messages. The alert's own message, with
 	// what was found this time, follows as a fact.
 	ev := map[string]any{"detail": a.Message}
-	if kind == cause.Expiring && a.RenewalEvidence["deviceRenewal"] != nil {
-		ev["expiresAt"] = a.RenewalEvidence["expires_at"]
+	if kind == cause.Expiring {
+		if end, _ := a.RenewalEvidence["expires_at"].(string); end != "" {
+			ev["expiresAt"] = end
+		} else {
+			// Older alerts may have a date only in the original message.
+			// Keep it available under Details, separate from the summary.
+			delete(ev, "detail")
+		}
 	}
 	if endpoint, _ := a.RenewalEvidence["endpoint"].(string); endpoint != "" && a.ObjectType == monitor.ObjectType {
 		ev["endpoint"] = endpoint

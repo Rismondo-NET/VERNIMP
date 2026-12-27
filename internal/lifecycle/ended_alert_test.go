@@ -13,6 +13,9 @@ import (
 func (f *initFixture) alertWords(condition, title string) {
 	f.t.Helper()
 	a := expiryAlert(f, condition, true)
+	if condition == ConditionExpiring && a.RenewalEvidence["expires_at"] == nil {
+		f.t.Error("the expiry summary has no date")
+	}
 	got, summary := notify.Words(a)
 	if got != title || strings.Contains(title, "ended") && (strings.Contains(a.Message, "expires") || strings.Contains(summary, "soon") || strings.Contains(summary, "close to")) {
 		f.t.Fatalf("%s: title %q, summary %q, message %q, want the title %q", condition, got, summary, a.Message, title)

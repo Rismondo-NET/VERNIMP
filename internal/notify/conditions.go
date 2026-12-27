@@ -42,8 +42,8 @@ const (
 var explanations = map[string]explanation{
 	// Certificates.
 	"issuance_failed":  {"Issuance failed", "The certificate could not be issued.", "Open the certificate and check the latest order. Correct the cause before retrying an order that still needs attention."},
-	"expiring":         {"Certificate expires soon", "The certificate version in use when this was reported is close to expiry.", "Open the certificate and check why it has not been renewed. Renew it or upload a replacement before it expires."},
-	"expiring ended":   {"Certificate has ended", "The certificate version in use when this was reported has ended.", "Open the certificate and check why it was not renewed. Renew it or upload a replacement."},
+	"expiring":         {"Certificate expires soon", "The newest certificate version was close to expiry.", "Open the certificate and check why it has not been renewed. Renew it or upload a replacement before it expires."},
+	"expiring ended":   {"Certificate has ended", "The newest certificate version had expired.", "Open the certificate and check why it was not renewed. Renew it or upload a replacement."},
 	cause.RevokedInUse: {"Revoked certificate still in use", "A revoked certificate is still in use.", "Open the certificate and choose {Renew now}. The alert closes when a check shows the new version."},
 	cause.LeakedKey:    {"Leaked key still valid", "A leaked private key is still valid.", "Open the certificate and follow the steps under Replace the leaked key. The alert closes when every version with this key is revoked or expired."},
 	"approval_due":     {"Renewal needs approval soon", "The next renewal needs an approval before it can proceed.", "Open the certificate and give the required approval before the renewal is due."},

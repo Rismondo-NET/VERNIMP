@@ -254,7 +254,10 @@ func Sentence(c Cause, rolledBack bool) string {
 	case IssuanceFailed:
 		return "The certificate could not be issued."
 	case Expiring:
-		return "The certificate version in use when this was reported is close to expiry."
+		if ev["ended"] == true {
+			return "The newest certificate version had expired."
+		}
+		return "The newest certificate version was close to expiry."
 	case ChainProblem:
 		return "The endpoint serves the intended certificate, but its chain could not be verified."
 	case NameMismatch:

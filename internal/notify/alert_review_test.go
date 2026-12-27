@@ -81,9 +81,15 @@ func TestOrderFailureFromEngineToOutbox(t *testing.T) {
 			if words.Page != tc.page || words.NextStep != m.NextAction {
 				t.Errorf("wrong job supplied the advice: %+v", words)
 			}
-			// The renewal scheduler later adds its attempt count to the same
-			// episode, without a new failure. Reminders must keep the cause.
-			checkRouting(t, s.aud.RefreshIssuanceFailure(ctx, s.db.SQL(), "a", "later", "renewal attempt limit"))
+			// A count for another job cannot replace this failure's Details.
+			checkRouting(t, s.aud.RefreshIssuanceFailure(ctx, s.db.SQL(), "a", "later", "unrelated failure"))
+			alerts, err = store.ListAlerts(ctx, s.db.SQL())
+			checkRouting(t, err)
+			if len(alerts) != 1 || alerts[0].Message != a.Message || store.JSONString(alerts[0].RenewalEvidence) != store.JSONString(a.RenewalEvidence) {
+				t.Errorf("another job changed the open alert: %+v", alerts)
+			}
+			// The same job can still add its attempt count.
+			checkRouting(t, s.aud.RefreshIssuanceFailure(ctx, s.db.SQL(), "a", job.ID, "renewal attempt limit"))
 			var code string
 			checkRouting(t, s.db.SQL().QueryRowContext(ctx, "SELECT code FROM notification_alert_state WHERE object_id='a'").Scan(&code))
 			if code != tc.code {

@@ -28,7 +28,10 @@ async function look(name) {
       const result = await page.eval(audit), found = result.bad ?? result.over;
       if (found.length) problems.push(`${name} ${scheme} ${width} ${what}: ${JSON.stringify(found).slice(0, 400)}`);
     }
-    if (shots) await page.shot(`incident-${name}-${width}-${scheme}`, { viewport: true });
+    if (shots) {
+      if (name === 'alerts') await page.eval(`document.querySelector('[data-alert-id="store"]').scrollIntoView({ block: 'center' })`);
+      await page.shot(`incident-${name}-${width}-${scheme}`, { viewport: true });
+    }
   }
   await page.scheme('light');
   await page.size(1280, 900);
@@ -63,7 +66,9 @@ before(async () => {
       { ...alert('relay', 'notification_failed', 'Notification delivery failed', 'The receiver refused the message.', 'settings/notifications/relay'),
         objectType: 'notification_channel', objectName: 'Night shift', pageName: 'notification channel' },
       alert('vpn', 'approval_due', 'Renewal needs approval', 'The next renewal needs approval.', 'certificates/vpn', { neededBy: due }),
-      alert('store', 'issuance_failed', 'Issuance failed', 'The secret store did not answer.', 'settings/secret-stores'),
+      alert('store', 'issuance_failed', 'Issuance failed', 'The secret store was unavailable. The order could not continue.', 'settings/secret-stores'),
+      { ...alert('manual', 'expiring', 'Certificate expires soon', 'The newest certificate version was close to expiry.', 'certificates/manual',
+        { detail: 'The newest manual certificate version is due to expire.', expiresAt: due }), severity: 'warning' },
       ...['dns', 'again'].map(id => ({
         ...alert(id, 'issuance_failed', 'Issuance failed', 'DNS provider Example zone refused access.', 'settings/dns?profile=zone'),
         pageName: 'DNS providers', cause: { code: 'dns_provider_authentication_failed', summary: 'DNS provider Example zone refused access.',
@@ -79,6 +84,7 @@ before(async () => {
     alerts[0].cause.pageName = 'notification channel';
     alerts[2].cause.nextStep = 'Open Settings, Secret stores and choose Test.';
     alerts[2].cause.pageName = alerts[2].pageName = 'Secret stores';
+    alerts[3].cause.nextStep = 'Open the certificate and check why it has not been renewed. Renew it or upload a replacement before it expires.';
     const silent = alerts.find(a => a.id === 'agent');
     Object.assign(silent.cause, { pageName: 'agent', nextStep: 'Check the computer and its agent service.', evidence: { hostId: 'agent' } });
     const limited = alerts.find(a => a.id === 'ca');
@@ -148,6 +154,8 @@ test('a stopped order offers one repair, a queued one opens its progress', async
   await page.click(row('again') + ' summary');
   assert.match(await page.text(row('again')), /Previous attempt failed/);
   assert.deepEqual(await links('store'), ['#settings/secret-stores']);
+  assert.match(await page.text(row('store')), /The secret store was unavailable\. The order could not continue\./);
+  assert.match(await page.text(row('manual')), /The newest certificate version was close to expiry\. Expiry date/);
   assert.equal((await page.text(row('agent'))).match(/last (seen|contact)/gi)?.length, 1);
   assert.deepEqual(await links('agent'), ['#hosts/agent']);
   assert.deepEqual(await links('edge'), ['#consumers/edge?binding=web']);

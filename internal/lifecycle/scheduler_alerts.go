@@ -162,6 +162,7 @@ func deviceWindowNotice(ctx context.Context, tx *sql.Tx, id string, facts map[st
 func expiryWarning(ctx context.Context, q store.Querier, id, version string, end time.Time, left time.Duration, report string) (string, map[string]any, error) {
 	ended := left <= 0
 	facts := expiryEvidence(ended)
+	facts["expires_at"] = end.UTC().Format(time.RFC3339)
 	var profile, protocol, auth, fingerprint string
 	var enabled, renew, missingCA bool
 	var days int
@@ -195,7 +196,7 @@ func expiryWarning(ctx context.Context, q store.Querier, id, version string, end
 	case left > time.Duration(days)*24*time.Hour:
 		reason = "early"
 	}
-	facts["deviceRenewal"], facts["scepProfileId"], facts["expires_at"] = reason, profile, end.UTC().Format(time.RFC3339)
+	facts["deviceRenewal"], facts["scepProfileId"] = reason, profile
 	if reason == "est" {
 		facts["deviceFingerprint"] = fingerprint // our issued leaf, never data from the listener
 	}

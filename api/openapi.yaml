@@ -19347,7 +19347,7 @@ components:
         name: {type: string, minLength: 1, maxLength: 64}
         events: {type: array, minItems: 1, maxItems: 8, uniqueItems: true, items: {$ref: '#/components/schemas/NotificationEvent'}, description: Up to seven immediate events or eight summary events. An expiry digest must be the only event.}
         certificate_ids: {type: array, maxItems: 100, uniqueItems: true, items: {type: string}, description: Optional additional filter. All certificates named by the message must be selected.}
-        team_id: {type: string, description: Existing owner team ID. Empty or omitted matches all teams. Team and environment filters intersect. Hosts and connections match when this team owns every consumer on them.}
+        team_id: {type: string, description: Existing owner team ID. Empty or omitted matches all teams. Team and environment filters intersect for delivery. Hosts and connections match when this team owns every consumer on them. On this channel a Settings link for a certificate owned by this team leads to the certificate even when a different rule delivers the message.}
         environment: {type: string, enum: ['', lab, staging, production], description: 'Empty or omitted matches all environments. Hosts, connections, CA, DNS and ACME profiles match by their own environment.'}
         installation_wide: {type: boolean, default: false, description: 'Also send alerts about objects that have no owner team or no environment, such as backups, sign-in, updates and shared systems. An alert about a connection that also serves certificates outside the rule omits certificate_ids. With certificate_ids but no team or environment, hosts, connections and CA, DNS and ACME profiles stay excluded. Ignored without a team, environment or certificate filter. Not allowed for an expiry digest.'}
         reminder_hours: {type: integer, minimum: 0, maximum: 168, default: 0, description: Hours after acceptance before reminding about an open error. Zero disables reminders. Positive values require immediate failure notifications.}
@@ -26395,6 +26395,7 @@ components:
             issuance_address_refused means VERNIMP blocked this outbound request locally.
             Its reason is loopback, lab_networks, private_only, public_only, private_directory, private_configuration, blocked or destination.
             No resolved addresses or configured address lists are included. Check issueRecovery separately before retrying.
+            An expiring alert can include expiresAt, the expiry time recorded with the warning. It does not confirm that a service presented this certificate.
             For a known retryable remote failure during renewal or delivery, stepRetry records the last step failure count and its limit. Check the current job state and nextRunAt before displaying a scheduled attempt. A cancelled or manually requeued job can retain its previous cause.
           properties:
             stepRetry:
@@ -26418,7 +26419,7 @@ components:
       type: object
       additionalProperties: false
       properties:
-        orderJob: {type: string, description: 'The issue job that raised this failure, for every kind of certificate authority. A later note by the scheduler about the same failure does not change it. Absent for alerts of earlier versions.'}
+        orderJob: {type: string, description: 'The issue job that raised this open failure, for every kind of certificate authority. A scheduler refresh for another job leaves both the message and the recorded cause unchanged. Absent for alerts of earlier versions.'}
         orderAttempt:
           type: object
           description: The first running or queued issue job for a certificate with an open order failure. Held means the server cannot dispatch work.

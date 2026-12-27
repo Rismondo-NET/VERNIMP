@@ -163,6 +163,8 @@ func (c *client) withIssuanceProblem(err error, p *legoacme.ProblemDetails) erro
 		code = cause.CANameRefused
 	case errNS + "badCSR":
 		code = cause.CACSRRefused
+	case errNS + "caa":
+		code = cause.CAAForbidden
 	default:
 		return err
 	}

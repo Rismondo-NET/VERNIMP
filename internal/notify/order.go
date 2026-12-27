@@ -33,7 +33,7 @@ func orderProblem(detail map[string]any) orderAdvice {
 	switch code := stringField(detail, "orderCause"); code {
 	case cause.CAAForbidden:
 		problem.Code = code
-		problem.Summary = "A DNS CAA record prevented this certificate authority from issuing the certificate."
+		problem.Summary = cause.Sentence(problem.Cause, false)
 		problem.Next = "Open the certificate and check the CAA record for the affected name before retrying the order."
 	case cause.DeviceRefused:
 		if detail["challengeRefused"] == true {
@@ -48,7 +48,7 @@ func orderProblem(detail map[string]any) orderAdvice {
 		problem.Next = "Open the certificate and check when another attempt is allowed before retrying."
 	case cause.SecretStoreUnreachable:
 		problem.Code = code
-		problem.Summary = "The secret store did not answer. The order could not continue."
+		problem.Summary = "The secret store was unavailable. The order could not continue."
 		problem.Next = "Open Settings, Secret stores and choose Test. Check the order again when access is restored."
 		problem.Page = "settings/secret-stores"
 	}
