@@ -180,7 +180,7 @@
       const replace = !retirable && restriction === 'replace';
       const affected = replace && d.setupConsumer?.bindings?.filter((b) => model.nameBlockedBinding(d, b));
       const pairing = affected?.length === 1 && affected[0];
-      const held = model.heldText(d.setupConsumer);
+      const held = model.heldText(model.ruleOf(d.setupConsumer, d.setupConsumer?.bindings?.find((b) => b.certificateId === d.certificateId)));
       // A delivery that waits for its time can start now, if it has not. There is no plan yet, so any place of the certificate leads there.
       const waits = held && model.waitsForTime(d);
       const waitsHere = !readOnly && waits === 'before' && d.setupConsumer.bindings.find((b) => b.certificateId === d.certificateId);

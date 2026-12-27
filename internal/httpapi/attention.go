@@ -387,7 +387,7 @@ func (s *Server) serverMatters(c *call, f *fleet) (rows []*incidentView, err err
 // job of the setup says it already, and the setup says why its certificate is
 // not issued.
 func (s *Server) addSetups(c *call, f *fleet, rows []*incidentView) ([]*incidentView, error) {
-	setups, err := s.as(c).SystemSetups(c.r.Context())
+	setups, err := s.as(c).SystemSetups(c.r.Context(), f.scheduleOf)
 	if err != nil {
 		return nil, err
 	}

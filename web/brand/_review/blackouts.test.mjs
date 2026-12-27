@@ -44,7 +44,7 @@ step('what goes by itself says until when it waits, and the button is there only
   // Delivered or without a rule nothing is different.
   assert.equal(next(place('2027-03-01T00:00:00Z', { deployment: { state: 'succeeded', mode: 'deploy', versionNumber: 2, bindings: [{ bindingId: 'b1' }], endpoints: [] } })).kind, next(place('x', { deployment: { state: 'succeeded', mode: 'deploy', versionNumber: 2, bindings: [{ bindingId: 'b1' }], endpoints: [] } }), {}).kind);
   assert.equal(next(place('2027-03-01T00:00:00Z'), {}).label, 'Deliver');
-  assert.match(next(place('2027-03-01T00:00:00Z'), { deliveriesHeld: { until: null } }).note, /window is closed until the maintenance window is corrected/);
+  assert.match(next(place('2027-03-01T00:00:00Z'), { deliveriesHeld: { until: null } }).note, /The maintenance window has to be corrected first\. The one in use ends at [^,]*\.$/);
 });
 
 step('while a rule holds the system, the delivery dialogs say so and stay what they are otherwise', () => {

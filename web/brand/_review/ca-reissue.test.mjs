@@ -337,14 +337,16 @@ test('the list of another person is not shown', async () => {
 });
 
 test('before the start the page says when each system takes it and what the limits of the new CA mean', async () => {
-  const at = new Date(Date.now() + 864e5).toISOString(), to = (id) => [{ consumerId: id, consumerName: id, bindingIds: ['a', 'b'] }];
+  // Another certificate on the same system may wait longer or at all. Only what is chosen counts.
+  const at = '2041-03-04T10:00:00Z', later = '2041-05-06T10:00:00Z', to = (id) => [{ consumerId: id, consumerName: id, bindingIds: ['a', 'b'] }];
   const moved = (id, more) => item(id, { targetCaProfileId: 'new', names: [id + '.example.test'], limit: counts(), production: true, ...more });
   const p = choice({ items: [moved('a', { targets: to('open') }), moved('b', { targets: to('window') }), moved('c', { targets: to('paused') }), moved('d', { targets: [] })],
-    systems: { open: { paused: false, opensAt: null }, window: { paused: false, opensAt: at }, paused: { paused: true, opensAt: null } }, limits: { new: LIMITS } });
+    systems: { open: { paused: false, opensAt: at, certificateOpensAt: { other: at } }, window: { paused: false, opensAt: later, certificateOpensAt: { b: at, other: later } }, paused: { paused: true, opensAt: null, certificateOpensAt: {} } }, limits: { new: LIMITS } });
   p.V.caReissue.choose(['a', 'b', 'c', 'd']);
   await p.open();
   const said = () => p.node('#reissue-summary').text.replace(/\s+/g, ' ');
-  assert.match(said(), /1 at once, 1 in their maintenance window, the last on [^]*1 paused/);
+  assert.match(said(), /1 at once, 1 in their maintenance window, the last on [^]*4 Mar 2041[^]*1 paused/);
+  assert.doesNotMatch(said(), /May 2041/);
   assert.match(said(), /At least 2 days[^]*New CA publishes a limit for new certificates for example\.test, and 4 are for it/, 'two at once, then one a day');
   assert.match(said(), /4 certificates[^]*One decision for all of them/);
   p.node('#reissue-start').onclick();
@@ -354,6 +356,23 @@ test('before the start the page says when each system takes it and what the limi
   const change = p.node('#ca-reissue-choice-rows').listeners.change;
   for (const value of ['c', 'd']) change({ target: { matches: () => true, checked: false, value } });
   assert.match(said(), /Can take longer/, 'it follows the selection');
+});
+
+test('a system whose window never opens is not counted as at once', async () => {
+  const to = (id) => [{ consumerId: id, consumerName: id, bindingIds: ['a'] }], open = { paused: false, opensAt: null, certificateOpensAt: {} };
+  const moved = (id, target) => item(id, { targetCaProfileId: 'new', targets: to(target) });
+  const p = choice({ items: [moved('a', 'free'), moved('b', 'broken'), moved('c', 'broken'), moved('d', 'stopped')],
+    systems: { free: { ...open, certificatesBlocked: [] }, broken: { ...open, certificatesBlocked: ['b'] }, stopped: { ...open, paused: true, certificatesBlocked: ['d'] } }, limits: { new: LIMITS } });
+  p.V.caReissue.choose(['a', 'b', 'c', 'd']);
+  await p.open();
+  const said = () => p.node('#reissue-summary').text.replace(/\s+/g, ' ');
+  assert.match(said(), /1 at once, 1 only after the maintenance window is corrected, 1 paused/);
+  const list = p.text();
+  assert.equal(list.match(/Correct the maintenance window/g)?.length, 1, 'only the certificate that it blocks');
+  assert.match(list, /broken<small><a href="#consumers\/broken">Correct the maintenance window/);
+  // Another certificate gets there at once.
+  p.node('#ca-reissue-choice-rows').listeners.change({ target: { matches: () => true, checked: false, value: 'b' } });
+  assert.match(said(), /2 at once, 1 paused/);
 });
 
 const counts = (domains = ['example.test'], again = false) => ({ counts: 'yes', domains, again });

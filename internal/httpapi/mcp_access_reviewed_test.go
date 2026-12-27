@@ -389,6 +389,7 @@ POST /api/v1/settings/device-addresses/reauth
 POST /api/v1/settings/device-addresses/review
 PUT /api/v1/certificates/{id}/name
 PUT /api/v1/cleanup
+PUT /api/v1/scep-profiles/{id}/without-label
 PUT /api/v1/settings/confirm-again
 PUT /api/v1/settings/device-addresses
 `},

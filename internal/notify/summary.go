@@ -339,7 +339,7 @@ func (s *Service) openDigestAlerts(ctx context.Context, q store.Querier, r Rule,
 	for _, e := range list {
 		var m Message
 		if e.payload != "" {
-			m, err = s.storedAlert(ctx, q, e.payload, e.condition)
+			m, err = s.openAlert(ctx, q, e.payload, e.condition)
 		} else {
 			m, err = s.alert(ctx, q, e.kind, e.id, e.condition, nil)
 		}

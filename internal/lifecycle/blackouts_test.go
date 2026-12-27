@@ -56,7 +56,7 @@ func TestNextDeliveryWithPeriods(t *testing.T) {
 		{"one after the other", `{}`, "2027-01-06 12:00", []*store.Blackout{xmas, period(t, "Audit", "2027-01-07 06:00", "2027-01-12 00:00")}, "2027-01-12 00:00", "Christmas"},
 	} {
 		c := store.Consumer{Config: []byte(tc.config), Blackouts: tc.periods}
-		opens, held, short, closed := nextDelivery(c, civil(t, tc.at))
+		opens, held, short, closed := nextDelivery(SystemSchedule(c), civil(t, tc.at))
 		name := ""
 		if held != nil {
 			name = held.Name
@@ -70,7 +70,7 @@ func TestNextDeliveryWithPeriods(t *testing.T) {
 		}
 	}
 	broken := store.Consumer{Config: []byte(`{"deliveryWindow":null}`), Blackouts: []*store.Blackout{xmas}}
-	if opens, _, closed := OutsideDeliveryWindow(broken, civil(t, "2026-12-24 12:00")); !closed || !opens.IsZero() {
+	if opens, _, closed := OutsideDeliveryWindow(SystemSchedule(broken), civil(t, "2026-12-24 12:00")); !closed || !opens.IsZero() {
 		t.Errorf("a period hides a broken window: %v %v", opens, closed)
 	}
 }
@@ -656,7 +656,7 @@ func TestAnEndThatOnlyThisClockHasPassed(t *testing.T) {
 				opens := now.Add(time.Duration(days) * day)
 				f.exec(`UPDATE consumers SET config=json_object('deliveryWindow',json_object('days',?,'startUtc','00:00','endUtc','01:00'))`, opens.Weekday().String())
 				f.minute()
-				if opens, _, closed := OutsideDeliveryWindow(f.consumer(), f.clk.Now()); !closed || opens.Before(now.Add(3*day)) {
+				if opens, _, closed := OutsideDeliveryWindow(SystemSchedule(f.consumer()), f.clk.Now()); !closed || opens.Before(now.Add(3*day)) {
 					t.Fatalf("the fixture opens at %v", opens)
 				}
 				expiryAlert(f.initFixture, windowExpiry+"bind", late)

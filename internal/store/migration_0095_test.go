@@ -152,8 +152,8 @@ func checkPlatformUpgrade94(t *testing.T, interrupt bool) {
 		if table == "approvals" { // migration 0159; none of these is about a VERNIMP CA
 			before.columns, added = append(before.columns, "ca_policy"), []any{""}
 		}
-		if table == "scep_profiles" { // migration 0123
-			before.columns, added = append(before.columns, "stopped_ms"), []any{nil}
+		if table == "scep_profiles" { // migrations 0123 and 0171
+			before.columns, added = append(before.columns, "stopped_ms", "without_label"), []any{nil, int64(0)}
 		}
 		if table == "bindings" { // migration 0139
 			before.columns, added = append(before.columns, "replaced"), []any{""}

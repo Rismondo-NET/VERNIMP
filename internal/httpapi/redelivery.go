@@ -66,7 +66,7 @@ func (s *Server) redeliveryViews(ctx context.Context, sn *snapshot, consumer sto
 	if len(versions) == 0 {
 		return nil, nil
 	}
-	all, err := s.Service.RedeliveryStatus(ctx, consumer, versions[0])
+	all, err := s.Service.RedeliveryStatus(ctx, consumer, versions[0], sn.scheduleOf)
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +108,7 @@ func describeRedelivery(r *lifecycle.Redelivery, places ...string) *redeliveryVi
 // alertDeliveries reads the delivery evidence of alerts the caller may see, by
 // position. What follows the failed deliveries is read for all at once, and only
 // for those whose certificate and consumer the caller may see as well.
-func (s *Server) alertDeliveries(ctx context.Context, alerts []store.Alert) ([]*alertDelivery, error) {
+func (s *Server) alertDeliveries(ctx context.Context, alerts []store.Alert, scheduleOf lifecycle.ScheduleReader) ([]*alertDelivery, error) {
 	out := make([]*alertDelivery, len(alerts))
 	var failed []*alertDelivery
 	var pairs []lifecycle.DeliveryPair
@@ -127,7 +127,7 @@ func (s *Server) alertDeliveries(ctx context.Context, alerts []store.Alert) ([]*
 		return nil, err
 	}
 	for _, d := range failed {
-		if d.redelivery, d.urgency, err = s.alertRedelivery(ctx, facts, d); err != nil {
+		if d.redelivery, d.urgency, err = s.alertRedelivery(ctx, facts, d, scheduleOf); err != nil {
 			return nil, err
 		}
 	}
@@ -139,10 +139,14 @@ func (s *Server) visibleAlerts(c *call, alerts []store.Alert) ([]store.Alert, er
 	var out []store.Alert
 	for _, a := range alerts {
 		visible, err := s.visibleTeamResource(c, a.ObjectType, a.ObjectID)
+		if visible && err == nil {
+			visible, err = lifecycle.AlertCertificateReadable(c.r.Context(), s.db(), a)
+		}
 		if err != nil {
 			return nil, err
 		}
 		if visible {
+			a.Message = lifecycle.AlertMessage(a)
 			// Match only the public leaf on this alert and only for the
 			// reader of listener attempts. Never persist an unassigned
 			// attempt in a tenant, a notification or a clearance token.
@@ -164,8 +168,8 @@ func (s *Server) visibleAlerts(c *call, alerts []store.Alert) ([]store.Alert, er
 // alertRedelivery is the same for the alert of a failed delivery, and how urgent
 // it is. It is read now: the certificate page and the alert must not disagree
 // until the next scheduler pass.
-func (s *Server) alertRedelivery(ctx context.Context, facts lifecycle.RedeliveryFacts, delivery *alertDelivery) (*redeliveryView, string, error) {
-	all, err := s.Service.RedeliveryStatusFrom(ctx, facts, delivery.consumer, delivery.deployment.CertificateID)
+func (s *Server) alertRedelivery(ctx context.Context, facts lifecycle.RedeliveryFacts, delivery *alertDelivery, scheduleOf lifecycle.ScheduleReader) (*redeliveryView, string, error) {
+	all, err := s.Service.RedeliveryStatusFrom(ctx, facts, delivery.consumer, delivery.deployment.CertificateID, scheduleOf)
 	if err != nil {
 		return nil, "", err
 	}

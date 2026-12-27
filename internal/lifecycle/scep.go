@@ -386,6 +386,18 @@ func (a Acting) ResumeSCEPProfile(ctx context.Context, id string) error {
 	return scepError(a.s.SCEP.Resume(ctx, a.who.ID, id))
 }
 
+// SetSCEPWithoutLabel lets one EST profile answer at the address without a
+// label as well, or no longer.
+func (a Acting) SetSCEPWithoutLabel(ctx context.Context, id string, on bool, current string) error {
+	if err := a.scepAccess(ctx, authz.ManageEnrollment, on); err != nil {
+		return err
+	}
+	if approval.IsMCP(ctx) {
+		return authz.ErrRole
+	}
+	return scepError(a.s.SCEP.SetWithoutLabel(ctx, a.who.ID, id, on, current))
+}
+
 func (a Acting) DecideSCEPRequest(ctx context.Context, id, request string, approve bool) error {
 	if err := a.scepAccess(ctx, authz.ManageEnrollment, approve); err != nil {
 		return err

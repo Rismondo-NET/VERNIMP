@@ -44,7 +44,10 @@ func newWindowFixture(t *testing.T, window func(store.Consumer, time.Time) (time
 	t.Cleanup(func() { db.Close() })
 	clk := clock.NewFake(time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC))
 	f := windowFixture{t: t, db: db, clk: clk, jobs: engine.New(db, clk, audit.New(db, clk), nil)}
-	f.d = &Deployer{DB: db, Clock: clk, Jobs: f.jobs, DeliveryWindow: window}
+	f.d = &Deployer{DB: db, Clock: clk, Jobs: f.jobs}
+	if window != nil {
+		f.d.DeliveryWindow = func(c store.Consumer, _ string, at time.Time) (time.Time, bool, bool) { return window(c, at) }
+	}
 	q, now := db.SQL(), clk.Now()
 	f.must(store.CreateCAProfile(ctx, q, store.CAProfile{ID: "ca", Name: "CA", Environment: store.EnvLab, Created: now}))
 	f.must(store.CreateCertificate(ctx, q, store.Certificate{ID: "cert", Name: "web", Names: []string{"web.example.test"}, CAProfileID: "ca", Environment: store.EnvLab, KeyPolicy: "ecdsa-p256", Created: now}))
@@ -222,5 +225,30 @@ func TestTheFirstOperationOfAnAgentIsTheStart(t *testing.T) {
 				t.Fatalf("the delivery then has the mark %q", mark)
 			}
 		})
+	}
+}
+
+// The deployer asks the rule with the own window of its certificate on the
+// system, so that it decides when the delivery starts.
+func TestTheRuleGetsTheWindowOfTheCertificate(t *testing.T) {
+	f := newWindowFixture(t, nil)
+	ctx, q, now := t.Context(), f.db.SQL(), f.clk.Now()
+	f.must(store.CreateCertificate(ctx, q, store.Certificate{ID: "other", Name: "mail", Names: []string{"mail.example.test"}, CAProfileID: "ca", Environment: store.EnvLab, KeyPolicy: "ecdsa-p256", Created: now}))
+	mine, other := store.DeliveryPair{ConsumerID: "cons", CertificateID: "cert"}, store.DeliveryPair{ConsumerID: "cons", CertificateID: "other"}
+	f.must(store.SetPairWindow(ctx, q, mine, `{"days":"off"}`))
+	f.must(store.SetPairWindow(ctx, q, other, `{"days":"daily"}`))
+	f.read()
+	asked := ""
+	f.d.DeliveryWindow = func(_ store.Consumer, own string, at time.Time) (time.Time, bool, bool) {
+		asked = own
+		return at.Add(time.Hour), false, own == "" // the system is closed
+	}
+	job := f.submit("scheduled", map[string]string{ParamScheduled: ForScheduler}).ID
+	if err := f.starts(job); err != nil || asked != `{"days":"off"}` {
+		t.Fatalf("the own window: %q, %v", asked, err)
+	}
+	f.must(store.SetPairWindow(ctx, q, mine, ""))
+	if err := f.starts(job); err == nil {
+		t.Fatal("started although it follows its closed system again")
 	}
 }

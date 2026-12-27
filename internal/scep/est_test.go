@@ -11,6 +11,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -522,5 +523,119 @@ func TestCSRAttributes(t *testing.T) {
 		if err != nil || hex.EncodeToString(got) != test.want {
 			t.Errorf("%v = %x, %v, want %s", test.types, got, err, test.want)
 		}
+	}
+}
+
+// One profile can answer at the address without a label (RFC 7030 3.2.2). Only
+// the way to it changes: secrets, names and refusals are those of its own
+// address. Unknown, switched off or never chosen, the address answers as before.
+func TestESTWithoutLabel(t *testing.T) {
+	t.Parallel()
+	w := estWorld(t, 0, store.EnvLab)
+	p := w.estProfile("Switches", nil)
+	other := w.estProfile("Phones", nil)
+	scep, _ := w.profile("SCEP", AuthOneTime, nil)
+	bare := p
+	bare.URL = w.s.ESTWithoutLabel()
+	if bare.URL != w.s.opts.ESTOrigin+"/.well-known/est" {
+		t.Fatalf("address without a label: %q", bare.URL)
+	}
+	if status, _, _ := w.estGet(bare, "cacerts"); status != http.StatusNotFound {
+		t.Fatalf("before it is chosen: %d", status)
+	}
+	if err := w.s.SetWithoutLabel(w.ctx, "admin", scep.ID, true, ""); !errors.Is(err, ErrInput) {
+		t.Fatalf("a SCEP profile: %v", err)
+	}
+	w.ok(w.s.SetWithoutLabel(w.ctx, "admin", p.ID, true, ""))
+	if err := w.s.SetWithoutLabel(w.ctx, "admin", other.ID, true, ""); !errors.Is(err, ErrConflict) {
+		t.Fatalf("a stale choice: %v", err)
+	}
+	status, header, body := w.estGet(bare, "cacerts")
+	if status != http.StatusOK || pki.Fingerprint(w.pkcs7(header.Get("Content-Type"), body)[0]) != p.Fingerprint {
+		t.Fatalf("cacerts without a label = %d", status)
+	}
+	for operation, want := range map[string]int{"fullcmc": 404, "serverkeygen": 404, "": 404, "simpleenroll": 405, "csrattrs": 204} {
+		if status, _, _ := w.estGet(bare, operation); status != want {
+			t.Errorf("GET %s without a label = %d, want %d", operation, status, want)
+		}
+	}
+	secret, _ := w.secret(p, 2, "switch1.example.test")
+	d := w.estDevice(bare, "switch1.example.test")
+	d.want(d.enroll(strings.Repeat("A", 32)), http.StatusUnauthorized, causeChallenge)
+	if a := d.enroll(secret); a.cert == nil || !slices.Equal(a.cert.DNSNames, []string{"switch1.example.test"}) {
+		t.Fatalf("simpleenroll without a label = %d %s", a.status, a.text)
+	}
+	// Another profile takes it over; then none has it.
+	w.ok(w.s.SetWithoutLabel(w.ctx, "admin", other.ID, true, p.ID))
+	if n := w.count("SELECT count(*) FROM scep_profiles WHERE without_label=1"); n != 1 {
+		t.Fatalf("%d profiles answer without a label", n)
+	}
+	if got, err := w.s.Profile(w.ctx, other.ID); err != nil || !got.WithoutLabel {
+		t.Fatalf("the profile says so: %+v %v", got.WithoutLabel, err)
+	}
+	w.ok(w.s.SetWithoutLabel(w.ctx, "admin", other.ID, false, other.ID))
+	if status, _, _ := w.estGet(bare, "cacerts"); status != http.StatusNotFound {
+		t.Fatalf("after it was turned off: %d", status)
+	}
+	// A profile that is off answers there as at its own address: like none.
+	w.ok(w.s.SetWithoutLabel(w.ctx, "admin", p.ID, true, ""))
+	if _, err := w.s.db().ExecContext(w.ctx, `UPDATE scep_profiles SET enabled=0 WHERE id=?`, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if status, _, _ := w.estGet(bare, "cacerts"); status != http.StatusNotFound {
+		t.Fatalf("a profile that is off: %d", status)
+	}
+	if n := w.count("SELECT count(*) FROM audit_log WHERE action='scep_profile.without_label_changed'"); n != 4 {
+		t.Fatalf("%d audit events", n)
+	}
+}
+
+// A profile that is off cannot take the address: the one that answers there
+// would stop for nothing. Giving the address up is always possible.
+func TestESTWithoutLabelNeedsAnActiveProfile(t *testing.T) {
+	t.Parallel()
+	w := estWorld(t, 0, store.EnvLab)
+	p, off := w.estProfile("Switches", nil), w.estProfile("Phones", nil)
+	bare := p
+	bare.URL = w.s.ESTWithoutLabel()
+	w.ok(w.s.SetWithoutLabel(w.ctx, "admin", p.ID, true, ""))
+	enabled := func(id string, on int) {
+		t.Helper()
+		if _, err := w.s.db().ExecContext(w.ctx, `UPDATE scep_profiles SET enabled=? WHERE id=?`, on, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	enabled(off.ID, 0)
+	if err := w.s.SetWithoutLabel(w.ctx, "admin", off.ID, true, p.ID); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "Turn on") {
+		t.Fatalf("a profile that is off took the address: %v", err)
+	}
+	if status, _, _ := w.estGet(bare, "cacerts"); status != http.StatusOK {
+		t.Fatalf("the profile that has the address stopped answering: %d", status)
+	}
+	holder := func(want WithoutLabelProfile) {
+		t.Helper()
+		got, err := w.s.Profile(w.ctx, off.ID)
+		w.ok(err)
+		now, err := got.WithoutLabelNow()
+		if err != nil || now == nil || *now != want {
+			t.Fatalf("who has the address: %+v %v, want %+v", now, err, want)
+		}
+	}
+	holder(WithoutLabelProfile{p.ID, "Switches", true})
+	// The holder is switched off: it keeps the address, and the console can say
+	// that nobody gets an answer there.
+	enabled(p.ID, 0)
+	holder(WithoutLabelProfile{p.ID, "Switches", false})
+	// Another profile that cannot be read does not take the page of this one.
+	if _, err := w.s.db().ExecContext(w.ctx, `UPDATE scep_profiles SET policy='[]' WHERE id=?`, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	holder(WithoutLabelProfile{p.ID, "Switches", false})
+	enabled(off.ID, 1)
+	w.ok(w.s.SetWithoutLabel(w.ctx, "admin", off.ID, true, p.ID))
+	enabled(off.ID, 0)
+	w.ok(w.s.SetWithoutLabel(w.ctx, "admin", off.ID, false, off.ID))
+	if n := w.count("SELECT count(*) FROM scep_profiles WHERE without_label=1"); n != 0 {
+		t.Fatalf("%d profiles have the address after it was given up", n)
 	}
 }

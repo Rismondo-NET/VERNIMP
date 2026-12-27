@@ -31,6 +31,9 @@ type SetupPlace struct {
 	// Before is the certificate that an option of the place names, for a kind
 	// whose binding covers several services. Only the server writes it.
 	Before *SetupBefore `json:"before,omitempty"`
+	// Window is the maintenance window that the last confirmed review showed for
+	// the place, as BindingInput.Window. Only the server writes it.
+	Window string `json:"window,omitempty"`
 }
 
 // SetupBefore is a certificate that services of a computer use and that a

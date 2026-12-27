@@ -192,8 +192,8 @@ func untouched(bindings []store.Binding, key string) []string {
 // FirstDeliveryStep says what a requested first delivery waits for, as a step of
 // a setup does: for something that ends by itself, or for a person, with the
 // cause and the one thing to do about it. It never waits without an end. It is
-// nil if none is requested.
-func (s *Service) FirstDeliveryStep(ctx context.Context, b store.Binding) (*SetupStep, error) {
+// nil if none is requested. scheduleOf is what the reader has from Schedules.
+func (s *Service) FirstDeliveryStep(ctx context.Context, b store.Binding, scheduleOf ScheduleReader) (*SetupStep, error) {
 	if b.FirstDelivery != store.FirstDeliveryAutomatic {
 		return nil, nil
 	}
@@ -229,17 +229,21 @@ func (s *Service) FirstDeliveryStep(ctx context.Context, b store.Binding) (*Setu
 		setupJob(st, job)
 		return st, nil
 	}
-	return st, s.firstDeliveryStep(ctx, cert, consumer, b, version, b.Created, st)
+	rule, err := scheduleOf(consumer, cert.ID)
+	if err != nil {
+		return nil, err
+	}
+	return st, s.firstDeliveryStep(ctx, cert, consumer, b, version, b.Created, rule, st)
 }
 
 // firstDeliveryStep looks at a certificate that can be delivered. since is when
 // the wait began, if nothing else is later. What holds it is decided where it is
 // for a repeated delivery.
-func (s *Service) firstDeliveryStep(ctx context.Context, cert store.Certificate, consumer store.Consumer, b store.Binding, version store.Version, since time.Time, st *SetupStep) error {
+func (s *Service) firstDeliveryStep(ctx context.Context, cert store.Certificate, consumer store.Consumer, b store.Binding, version store.Version, since time.Time, rule Schedule, st *SetupStep) error {
 	q, now := s.DB.SQL(), s.Clock.Now()
 	at := map[string]any{"consumerId": consumer.ID, "certificateId": cert.ID, "connectionProfileId": consumer.ConnectionProfileID}
 	r := &Redelivery{State: RedeliveryScheduled, Places: []string{b.ID}}
-	if err := s.planRedelivery(ctx, q, consumer, version, r, now); err != nil {
+	if err := s.planRedelivery(ctx, q, consumer, version, rule, r, now); err != nil {
 		return err
 	}
 	switch r.Reason {

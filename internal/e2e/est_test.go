@@ -93,7 +93,7 @@ func (d *estDevice) call(method, operation, secret string, body io.Reader) (int,
 	if err != nil {
 		d.w.t.Fatal(err)
 	}
-	if resp.StatusCode < 300 {
+	if resp.StatusCode < 300 && d.url != d.srv.URL+"/.well-known/est" {
 		d.w.markExercised(method + " /.well-known/est/{profile}/" + operation)
 	}
 	return resp.StatusCode, resp.Header, data
@@ -195,6 +195,23 @@ func exerciseEST(t *testing.T) *world {
 	status, _, data := d.call(http.MethodGet, "cacerts", "", nil)
 	if status != http.StatusOK || !d.certificates(data)[0].IsCA {
 		t.Fatalf("cacerts = %d", status)
+	}
+	// The address without a label serves the same CA only while assigned.
+	bare := *d
+	bare.url = srv.URL + "/.well-known/est"
+	assign := map[string]any{"on": true, "current": ""}
+	viewer.must(403, "PUT", path+"/without-label", assign)
+	admin.must(204, "PUT", path+"/without-label", assign)
+	admin.must(409, "PUT", path+"/without-label", map[string]any{"on": false, "current": ""})
+	if out := viewer.must(200, "GET", path, nil); out["withoutLabel"] != true || out["withoutLabelUrl"] != bare.url {
+		t.Fatal("the profile does not show its address without a label")
+	}
+	if code, _, chain := bare.call(http.MethodGet, "cacerts", "", nil); code != http.StatusOK || !bare.certificates(chain)[0].Equal(d.certificates(data)[0]) {
+		t.Fatalf("cacerts without a label did not return the same CA (status %d)", code)
+	}
+	admin.must(204, "PUT", path+"/without-label", map[string]any{"on": false, "current": profile})
+	if code, _, _ := bare.call(http.MethodGet, "cacerts", "", nil); code != http.StatusNotFound {
+		t.Fatalf("cacerts without a label after unassigning the profile = %d", code)
 	}
 	if status, header, _ := d.call(http.MethodGet, "csrattrs", "", nil); status != http.StatusOK || header.Get("Content-Type") != "application/csrattrs" {
 		t.Fatalf("csrattrs = %d", status)

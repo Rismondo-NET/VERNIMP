@@ -227,3 +227,102 @@ func (a Acting) SetDeliveryWindow(ctx context.Context, id, current string, w Del
 		})
 	})
 }
+
+// SystemWindow is the own window of a system as one that could be proposed:
+// Days "off" when it has none.
+func SystemWindow(c store.Consumer) DeliveryWindow {
+	var cfg map[string]json.RawMessage
+	if json.Unmarshal(c.Config, &cfg) != nil || cfg == nil {
+		return DeliveryWindow{} // invalid, as the rule reads it
+	}
+	raw, ok := cfg["deliveryWindow"]
+	if !ok {
+		return DeliveryWindow{Days: "off"}
+	}
+	var w DeliveryWindow
+	if json.Unmarshal(raw, &w) != nil {
+		return DeliveryWindow{}
+	}
+	return w
+}
+
+// SetPlaceWindow gives a place its own maintenance window, which then applies
+// instead of the one of its system, or lets it follow its system again with Days
+// "system". Days "off" lets deliveries there start at any time. The places of the
+// same certificate on that system are delivered in one change, so they have one
+// window together. Blackout periods apply as before. review is PlaceWindowReview
+// of what the person saw.
+func (a Acting) SetPlaceWindow(ctx context.Context, consumerID, placeID, review string, w DeliveryWindow) error {
+	if err := a.allowWork(ctx, authz.Manage); err != nil {
+		return err
+	}
+	if approval.IsMCP(ctx) {
+		return authz.ErrRole
+	}
+	if w.TimeZone == "UTC" {
+		w.TimeZone = ""
+	}
+	s := a.s
+	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		if err := requireGlobalAdministrator(ctx, tx, a.who.ID); err != nil {
+			return err
+		}
+		if err := s.checkRestoreIn(ctx, tx); err != nil {
+			return err
+		}
+		c, err := store.GetConsumer(ctx, tx, consumerID)
+		if err != nil {
+			return err
+		}
+		b, err := store.GetBinding(ctx, tx, placeID)
+		if err != nil {
+			return err
+		}
+		if b.ConsumerID != c.ID {
+			return store.ErrNotFound
+		}
+		adapter, err := s.Adapters.Get(c.Adapter)
+		if err != nil {
+			return err
+		}
+		if adapter.Manifest().Capabilities.InProcess {
+			return conflictf("the console manages scheduling for this consumer")
+		}
+		places, err := store.ListBindings(ctx, tx, c.ID, b.CertificateID)
+		if err != nil {
+			return err
+		}
+		rule, err := ScheduleIn(ctx, tx, c, b.CertificateID)
+		if err != nil {
+			return err
+		}
+		if review != PlaceWindowReview(rule, b.CertificateID, places) {
+			return conflictf("the maintenance window or the places of this certificate changed. Review them again")
+		}
+		at, stored := s.Clock.Now(), ""
+		switch {
+		case w == (DeliveryWindow{Days: FollowSystem}):
+		case w.anyTime():
+			stored = store.JSONString(w)
+		default:
+			if _, err := w.toSave(at); err != nil {
+				return err
+			}
+			stored = store.JSONString(w)
+		}
+		if stored == rule.own {
+			return nil
+		}
+		if err := store.SetPairWindow(ctx, tx, DeliveryPair{ConsumerID: c.ID, CertificateID: b.CertificateID}, stored); err != nil {
+			return err
+		}
+		ids := []string{}
+		for _, p := range places {
+			ids = append(ids, p.ID)
+		}
+		return s.Audit.AppendTx(ctx, tx, audit.Event{
+			Actor: a.who.ID, Action: "binding.delivery_window_changed", ObjectType: "binding", ObjectID: b.ID,
+			Detail: map[string]any{"consumer": c.ID, "certificate": b.CertificateID, "places": ids, "previous": rule.Revision(at), "schedule": ScheduleOf(c, stored).Revision(at), "ownerTeamId": c.OwnerTeamID},
+		})
+	})
+}

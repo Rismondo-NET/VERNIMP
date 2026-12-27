@@ -31,10 +31,13 @@ type windowPreview struct {
 
 // previewDeliveryWindow reads current bindings and the same newest version as
 // the certificate list. The delivery picker may omit an expired current version.
+// With place it previews the window of that place, which concerns its
+// certificate only; without, that of the system, which concerns the
+// certificates whose places follow it.
 func (s *Server) previewDeliveryWindow(c *call) (int, any, error) {
 	q, err := url.ParseQuery(c.r.URL.RawQuery)
-	known := 3 + len(q["timeZone"])
-	if err != nil || known > 4 || len(q) != known || len(q["days"]) != 1 || len(q["startUtc"]) != 1 || len(q["endUtc"]) != 1 {
+	known := 3 + len(q["timeZone"]) + len(q["place"])
+	if err != nil || known > 5 || len(q) != known || len(q["days"]) != 1 || len(q["startUtc"]) != 1 || len(q["endUtc"]) != 1 || len(q["place"]) > 1 {
 		return failed(errBadRequest)
 	}
 	ctx := c.r.Context()
@@ -54,27 +57,48 @@ func (s *Server) previewDeliveryWindow(c *call) (int, any, error) {
 		return failed(fmt.Errorf("%w: the console manages scheduling for this consumer", lifecycle.ErrConflict))
 	}
 	w := lifecycle.DeliveryWindow{Days: q.Get("days"), StartUTC: q.Get("startUtc"), EndUTC: q.Get("endUtc"), TimeZone: q.Get("timeZone")}
-	out := windowPreview{CheckedAt: s.Service.Clock.Now().UTC(), Paused: consumer.Paused, Review: []windowReview{}}
-	out.EarliestAt, out.ClosesAt, err = w.AdmissionInterval(out.CheckedAt)
-	if err != nil {
-		return failed(err)
-	}
-	if opens, period := lifecycle.WindowWithBlackouts(consumer, w, out.CheckedAt); period != nil {
-		out.EarliestAt, out.Blackout = opens, period.Name
-		if _, out.ClosesAt, err = w.AdmissionInterval(opens); err != nil {
-			return failed(err)
-		}
-	}
 	bindings, err := store.ListConsumerBindings(ctx, db, consumer.ID)
 	if err != nil {
 		return failed(err)
 	}
+	place := store.Binding{}
+	if id := q.Get("place"); id != "" {
+		i := slices.IndexFunc(bindings, func(b store.Binding) bool { return b.ID == id })
+		if i < 0 {
+			return failed(store.ErrNotFound)
+		}
+		place = bindings[i]
+	}
+	out := windowPreview{CheckedAt: s.Service.Clock.Now().UTC(), Paused: consumer.Paused, Review: []windowReview{}}
+	var period *store.Blackout
+	if place.ID != "" && w.Days == lifecycle.FollowSystem {
+		out.EarliestAt, out.ClosesAt, period, err = lifecycle.SavedDelivery(consumer, out.CheckedAt)
+	} else {
+		out.EarliestAt, out.ClosesAt, period, err = lifecycle.ProposedDelivery(consumer, w, out.CheckedAt)
+	}
+	if err != nil {
+		return failed(err)
+	}
+	if period != nil {
+		out.Blackout = period.Name
+	}
+	scheduleOf := s.schedules(c)
 	seen := map[string]bool{}
 	for _, b := range bindings {
 		if seen[b.CertificateID] {
 			continue
 		}
 		seen[b.CertificateID] = true
+		// Only the certificates that keep to the window asked about.
+		if place.ID == "" {
+			if rule, err := scheduleOf(consumer, b.CertificateID); err != nil {
+				return failed(err)
+			} else if rule.Own() {
+				continue
+			}
+		} else if b.CertificateID != place.CertificateID {
+			continue
+		}
 		cert, err := store.GetCertificate(ctx, db, b.CertificateID)
 		if err != nil {
 			return failed(err)

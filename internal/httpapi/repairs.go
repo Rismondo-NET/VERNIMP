@@ -263,7 +263,7 @@ func (x *repairs) readPlans(q store.Querier, jobs []engine.Job) error {
 
 func (x *repairs) item(j engine.Job, v jobView) (item repairItem, belongs bool, err error) {
 	ctx := x.c.r.Context()
-	w, err := lifecycle.ReadStoppedWork(ctx, x.s.db(), j.ID)
+	w, err := lifecycle.StoppedWorkFrom(ctx, x.s.db(), j.ID, x.f.scheduleOf)
 	if err != nil {
 		return item, false, err
 	}
@@ -360,7 +360,7 @@ func (x *repairs) continuable(ctx context.Context, item *repairItem, w lifecycle
 	}
 	if !waits && w.Job.Kind == deploy.Kind {
 		reason := ""
-		switch opens, short, closed := lifecycle.OutsideDeliveryWindow(w.Consumer, x.f.now); {
+		switch opens, short, closed := lifecycle.OutsideDeliveryWindow(w.Schedule, x.f.now); {
 		case w.Consumer.Paused || x.f.certificates[w.Deployment.CertificateID].Paused:
 			reason = "paused"
 		case w.Missing || len(w.Destinations) == 0:
@@ -561,7 +561,11 @@ func (x *repairs) notStarted(consumer store.Consumer, certificate store.Certific
 	if consumer.Paused || certificate.Paused {
 		return workOutcome{State: workWaiting, Reason: "paused"}, nil
 	}
-	if opens, short, closed := lifecycle.OutsideDeliveryWindow(consumer, x.f.now); closed {
+	rule, err := x.f.scheduleOf(consumer, certificate.ID)
+	if err != nil {
+		return workOutcome{}, err
+	}
+	if opens, short, closed := lifecycle.OutsideDeliveryWindow(rule, x.f.now); closed {
 		if short || opens.IsZero() {
 			return workOutcome{State: workStopped, Reason: "window_invalid"}, nil
 		}
@@ -623,7 +627,7 @@ func (x *repairs) delivery(d store.Deployment, j engine.Job, v jobView) (result 
 		return workOutcome{State: workWaiting, Reason: "paused"}, nil
 	case open && out.State == workStopped && slices.Contains(cause.HeldServices(), j.CauseCode):
 		// The host holds the service, and VERNIMP asks it again by itself.
-		held, err := x.s.Service.HeldDeliveries(ctx)
+		held, err := x.s.Service.HeldDeliveries(ctx, x.f.scheduleOf)
 		if i := slices.IndexFunc(held, func(h lifecycle.HeldDelivery) bool { return h.JobID == j.ID && !h.Next.IsZero() }); i >= 0 {
 			out.State, out.Reason, out.At = workWaiting, "held", stamp(held[i].Next)
 		}

@@ -115,7 +115,11 @@ func (s *Service) deliveredNow(ctx context.Context, tx *sql.Tx, actor, jobID str
 	if err != nil {
 		return false, err
 	}
-	hold := ConsumerDeliveryHold(c, s.Clock.Now())
+	rule, err := ScheduleIn(ctx, tx, c, certificate)
+	if err != nil {
+		return false, err
+	}
+	hold := ConsumerDeliveryHold(rule, s.Clock.Now())
 	if !hold.Closed || mode == deploy.ModeImport {
 		return false, nil
 	}

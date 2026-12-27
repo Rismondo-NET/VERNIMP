@@ -376,6 +376,8 @@ test('a change that was ordered is told until it is there', () => {
 const FACTS = {
   'names, key, CA, ID': [certificate({ names: ['shop.example.test', 'kasse.example.test'] }), [/kasse\.example\.test/, /ECDSA P-256/, /Public CA/, /Certificate ID c1/]],
   'fingerprints and versions': [certificate(), [/2222/, /1111/]],
+  // The certificate has its own window there: the one of the system says nothing about it.
+  'own delivery window': [certificate({ rows: [row({ consumer: { deliveryWindow: { state: 'outside_window', opensAt: at(2) } }, binding: { deliveryWindow: { days: 'daily', startUtc: '01:00', endUtc: '02:00', state: 'open', closesAt: '2041-03-04T10:00:00Z' } } })] }), [/Window open until 2041-03-04 10:00 UTC/]],
   'delivery window and pause': [certificate({ rows: [row({ consumer: { paused: true, deliveryWindow: { state: 'outside_window', opensAt: at(2) } } })] }), [/Deliveries are paused/, /Outside maintenance window/]],
   'delivery on hold': [certificate({ reissueDelivery: 'scope_changed', currentVersion: 3, versions: [version(3, 0, 90), version(2, -30, 60)] }), [/places changed after the renewal was approved/]],
   'console of all tenants': [certificate({ platformAdminNeeded: true }), [/console of all tenants uses this certificate/]],
