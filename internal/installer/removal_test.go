@@ -832,3 +832,69 @@ func testLinuxRecordedRelease(t *testing.T) {
 		t.Fatal("target changed", err)
 	}
 }
+
+// F209 a: the current installer cannot be verified, and an older removal tool is
+// saved. The removal keeps that one and says so.
+func TestUninstallSaysWhenItKeepsAnOlderRemovalTool(t *testing.T) {
+	h := fresh(t)
+	dir, _ := testRelease(t, "amd64")
+	installHost(t, h, dir)
+	older := []byte("installer of an earlier version")
+	require(t, h.write(removalRecord, []byte(digest(older)+"\n"), 0o600, rootOwner))
+	require(t, h.write(removalTool, older, 0o755, rootOwner))
+	require(t, h.write(path.Join(releases, testVersion, "vernimp-installer"), []byte("replaced installer"), 0o755, rootOwner))
+	out, err := runHost(h, "", "uninstall")
+	require(t, err)
+	if !bytes.Equal(h.files[removalTool].data, older) || !strings.Contains(out, "keeps the removal tool of an earlier installation") {
+		t.Fatalf("an unverified installer and a saved older tool: %q", out)
+	}
+}
+
+// F209 b: a repeated removal leaves an identical saved tool as it is.
+func TestUninstallKeepsAnIdenticalRemovalTool(t *testing.T) {
+	h := fresh(t)
+	dir, _ := testRelease(t, "amd64")
+	installHost(t, h, dir)
+	current := h.files[path.Join(releases, testVersion, "vernimp-installer")].data
+	require(t, h.write(removalRecord, []byte(digest(current)+"\n"), 0o600, rootOwner))
+	require(t, h.write(removalTool, current, 0o755, rootOwner))
+	h.writes = nil
+	_, err := runHost(h, "", "uninstall")
+	require(t, err)
+	for _, w := range h.writes {
+		if strings.HasSuffix(w, " "+removalTool) || strings.HasSuffix(w, " "+removalRecord) {
+			t.Fatalf("the identical removal tool was changed: %q", h.writes)
+		}
+	}
+	if !bytes.Equal(h.files[removalTool].data, current) {
+		t.Fatal("the removal tool is gone")
+	}
+}
+
+// A saved tool with the same content but another owner or mode is not the tool
+// the removal relies on: it is written anew, root-owned and executable.
+func TestUninstallRewritesAnIdenticalRemovalToolWithAnotherOwnerOrMode(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		mode  fs.FileMode
+		owner owner
+	}{{"mode", 0o644, rootOwner}, {"owner", 0o755, serviceOwner}} {
+		t.Run(c.name, func(t *testing.T) {
+			h := fresh(t)
+			dir, _ := testRelease(t, "amd64")
+			installHost(t, h, dir)
+			current := h.files[path.Join(releases, testVersion, "vernimp-installer")].data
+			require(t, h.write(removalRecord, []byte(digest(current)+"\n"), 0o600, rootOwner))
+			require(t, h.write(removalTool, current, c.mode, c.owner))
+			h.writes = nil
+			_, err := runHost(h, "", "uninstall")
+			require(t, err)
+			if !slices.Contains(h.writes, "write "+removalTool) {
+				t.Fatalf("the removal tool was not written anew: %q", h.writes)
+			}
+			if f := h.files[removalTool]; !bytes.Equal(f.data, current) || f.owner != rootOwner || f.mode.Perm() != 0o755 {
+				t.Fatalf("removal tool = owner %v mode %v", f.owner, f.mode)
+			}
+		})
+	}
+}

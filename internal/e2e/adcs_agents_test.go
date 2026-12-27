@@ -513,6 +513,44 @@ func TestADCSRefusalDoesNotWaitForARemovedAgent(t *testing.T) {
 	}
 }
 
+// The other agent is removed only after the first one refused. The request then
+// ends with the reason of the refusal. An agent that is only paused can still
+// come back, so the request waits for it.
+func TestADCSRefusalCountsAfterTheOtherAgentIsRemoved(t *testing.T) {
+	refused := workerchan.EnrollmentResult{State: "refused", Disposition: "adcs_pair_not_allowed"}
+	for name, offered := range map[string]bool{"before it was asked": false, "after it was asked": true} {
+		t.Run(name, func(t *testing.T) {
+			a := newADCSAgents(t, "lab")
+			path, job := a.issue("later.svc.lab.test")
+			adcsTick(a.world)
+			adcsReport(a.world, a.first.peer, a.first.poll(a.world, workerchan.SubmitCSR), refused)
+			adcsTick(a.world)
+			if offered {
+				a.clk.Advance(30 * time.Second)
+				adcsTick(a.world)
+			}
+			a.c.must(204, "POST", "/api/v1/hosts/"+a.next.id+"/revoke", typedName(a.next.name))
+			a.settle(a.first)
+			a.settle(a.first) // an offer that the removed agent did not take first has to run out
+			assertADCSTerminal(a.world, job, "adcs_pair_not_allowed")
+			if state := a.c.must(200, "GET", path, nil)["adcsRequest"].(map[string]any)["state"]; state != "refused" {
+				t.Fatalf("state %v", state)
+			}
+		})
+	}
+	t.Run("only paused", func(t *testing.T) {
+		a := newADCSAgents(t, "lab")
+		_, job := a.issue("paused.svc.lab.test")
+		adcsTick(a.world)
+		adcsReport(a.world, a.first.peer, a.first.poll(a.world, workerchan.SubmitCSR), refused)
+		adcsExec(a.world, `UPDATE worker_hosts SET suspension_reason=? WHERE id=?`, cause.HostSuspended, a.next.id)
+		a.settle(a.first)
+		if j, err := a.app.Engine.Job(a.ctx, job); err != nil || j.State == engine.JobFailed {
+			t.Fatalf("the request ended although the other computer can come back: %+v, %v", j, err)
+		}
+	})
+}
+
 // Agents that could not reach the CA get another turn, a refusing one does not.
 func TestADCSAgentsTakeTurns(t *testing.T) {
 	a := newADCSAgents(t, "lab")

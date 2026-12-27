@@ -145,6 +145,13 @@ func TestDevicesHaveTheirOwnSection(t *testing.T) {
 	if page, _ := render(t, r); r.Devices.Leaked != 1 || !strings.Contains(page, "The private key was reported as leaked, and the certificate is still valid.") {
 		t.Errorf("a leaked key of a device: %+v, open %+v", r.Devices, r.Open)
 	}
+	// Once it is over, the report still speaks of devices only, and says what was.
+	r.Marks, r.Open, r.Asks = []Mark{{Kind: "leaked", Name: "d-none.harbor.example.test", At: day(11, 25, 8)}}, nil, nil
+	head, _ := r.Headline()
+	if page, _ := render(t, r); head != "All certificates in this report belong to clients and devices." || !strings.Contains(page, "The private key of the certificate for <strong>d-none.harbor.example.test</strong> was reported as leaked") &&
+		!strings.Contains(page, "The private key of the certificate for d-none.harbor.example.test was reported as leaked") || strings.Contains(page, "server certificate") {
+		t.Errorf("a leaked key that is over: %q\n%s", head, page)
+	}
 }
 
 // What a certificate did at a service stays in the report after the service is

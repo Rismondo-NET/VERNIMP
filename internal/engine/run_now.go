@@ -9,6 +9,7 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	causes "github.com/Rismondo-NET/VERNIMP/internal/cause"
+	"github.com/Rismondo-NET/VERNIMP/internal/remote"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -121,7 +122,7 @@ func (e *Engine) pausedByHost(ctx context.Context, h Handler, j Job) error {
 				return err
 			}
 			if !until.IsZero() {
-				return &HostPausedError{Host: host, Until: until}
+				return &HostPausedError{Host: remote.PausedName(host), Until: until}
 			}
 		}
 		return nil

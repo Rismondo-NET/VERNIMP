@@ -8123,3 +8123,23 @@ func TestTrayPromisesChecksOnlyWithTracking(t *testing.T) {
 		}
 	}
 }
+
+// F93, the rest: with tracking offered but no contact, or a service that is not
+// ready, the tray polls nothing, so a sent request must not promise checks.
+func TestTrayPromisesChecksOnlyWhileItPolls(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	ready := Status{Hostname: "win.lab.example", Server: "server", LastContact: now, Condition: "connected", DirectRequests: true, RequestTracking: true}
+	sent := trayAttempt{tag: newTrayTag(), receipt: sendAccepted}
+	if !requestChecks(ready, now) {
+		t.Fatal("a ready service with tracking does not check")
+	}
+	silent, refused := ready, ready
+	silent.LastContact = now.Add(-time.Hour)
+	refused.Condition = "authentication_refused"
+	for name, s := range map[string]Status{"no contact": silent, "refused": refused} {
+		if _, text := sent.guidance(requestChecks(s, now)); strings.Contains(text, "checks its state at each contact") {
+			t.Errorf("%s: %q", name, text)
+		}
+	}
+}

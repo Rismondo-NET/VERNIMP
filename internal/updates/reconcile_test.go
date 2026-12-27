@@ -153,6 +153,56 @@ func TestUnansweredPrepareRequiresAnEmptyInboxAndCanBeDismissed(t *testing.T) {
 	}
 }
 
+// The backup of an update holds its open request. After a way back with it,
+// nobody works on that request, and the next update can start at once.
+func TestARestoredRequestIsOver(t *testing.T) {
+	t.Parallel()
+	s, _, dir := holdService(t)
+	s.Version = "0.1.16"
+	inbox := filepath.Join(dir, Inbox)
+	if err := os.Mkdir(inbox, 0700); err != nil {
+		t.Fatal(err)
+	}
+	restored := func() {
+		t.Helper()
+		if err := s.Audit.Append(t.Context(), audit.Event{Actor: "system:restore", Action: "backup.restored", ObjectType: "instance", ObjectID: "i"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	restored() // one before the request says nothing
+	legacyPrepare(t, s, "0.1.17")
+	v, err := s.View(t.Context())
+	if err != nil || v.State != Preparing || v.RequestID == "" {
+		t.Fatalf("a new request: %+v %v", v, err)
+	}
+	restored()
+	// One that waits for the updater, or that it works on, is not over.
+	if err := Queue(inbox, "", Request{ID: "update_old", Action: "prepare", Version: "0.1.17", ReleaseID: 17}); err != nil {
+		t.Fatal(err)
+	}
+	if v, err = s.View(t.Context()); err != nil || v.State != Preparing {
+		t.Fatalf("a queued request: %+v %v", v, err)
+	}
+	if err := os.Remove(filepath.Join(inbox, RequestFile)); err != nil {
+		t.Fatal(err)
+	}
+	writeOutcome(t, dir, Status{RequestID: v.RequestID, State: Installing, Installed: "0.1.16", ChangedAt: s.Clock.Now()})
+	if v, err = s.View(t.Context()); err != nil || v.State != Installing {
+		t.Fatalf("a running update: %+v %v", v, err)
+	}
+	if err := os.Remove(filepath.Join(dir, StatusFile)); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if v, err = s.View(t.Context()); err != nil || v.RequestID != "" || v.State != Ready || v.Cause != "" {
+			t.Fatalf("a request from before the restore: %+v %v", v, err)
+		}
+	}
+	if got := countEvent(t, s, "cleared_after_restore", "system:update"); got != 1 {
+		t.Fatalf("recorded %d times", got)
+	}
+}
+
 func TestCheckingAgainClearsUnconfirmedRequest(t *testing.T) {
 	t.Parallel()
 	s, clk, _ := holdService(t)

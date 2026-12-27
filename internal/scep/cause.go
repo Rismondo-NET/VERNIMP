@@ -2,6 +2,7 @@ package scep
 
 import (
 	"strings"
+	"time"
 
 	causes "github.com/Rismondo-NET/VERNIMP/internal/cause"
 )
@@ -39,7 +40,7 @@ const (
 	causeExpired         = "expired"
 	causeReplaced        = "replaced"
 	causeRenewalOff      = "renewal_off"
-	causeTooEarly        = "renewal_early"
+	causeTooEarly        = "renewal_early" // renewal_early:RFC 3339 time when the renewal window opens
 	causeRenewalName     = "renewal_name"
 	causeOpenName        = "open_name"
 	causeLimit           = "limit"
@@ -76,7 +77,39 @@ func causeCode(cause string) string {
 	if strings.HasPrefix(cause, names+":") {
 		return names
 	}
+	if causeKind(cause) == causeTooEarly {
+		return causeTooEarly
+	}
 	return cause
+}
+
+// earlyText names the day the renewal window opens, if the cause has it. A SCEP
+// device shows such a refusal as badTime, like a wrong clock. EST answers 403.
+func earlyText(cause string, scep bool) string {
+	text := "The device asked to renew before the renewal window of this profile"
+	at, dated := strings.CutPrefix(cause, causeTooEarly+":")
+	opens, err := time.Parse(time.RFC3339, at)
+	if dated = dated && err == nil; dated {
+		text += ", which opens on " + opens.UTC().Format("2 January 2006 at 15:04 UTC")
+	}
+	text += ". Nothing was issued."
+	if scep {
+		text += " The device shows this as badTime, like a wrong clock, but its clock is not the cause."
+	} else {
+		text += " The device was told only that it was refused."
+	}
+	if dated {
+		text += " It can renew from that day on."
+	}
+	return text
+}
+
+// requestText is the sentence an operator reads about a request of profile p.
+func requestText(p Profile, cause string) string {
+	if p.Protocol == ProtocolEST && causeKind(cause) == causeTooEarly {
+		return earlyText(cause, false)
+	}
+	return causeText(cause)
 }
 
 // causeText is the sentence an operator reads.
@@ -86,6 +119,9 @@ func causeText(cause string) string {
 	}
 	if code, ok := strings.CutPrefix(cause, causeIntune+":"); ok {
 		return intuneText(code)
+	}
+	if causeKind(cause) == causeTooEarly {
+		return earlyText(cause, true)
 	}
 	if field, ok := strings.CutPrefix(cause, causeSubject+":"); ok {
 		return "The profile does not allow the value of the subject field " + field + " in the request. Remove the field on the device, or allow the value: edit the profile and add it under Advanced, Other subject fields."
@@ -106,7 +142,7 @@ func causeText(cause string) string {
 	case causeSignature:
 		return "A signature in the request could not be verified."
 	case causeClock:
-		return "The signing time in the request lies outside the validity of the certificate that signed it. Check the clock of the device."
+		return "The signing time in the request lies outside the validity of the certificate that signed it. The device shows this as badTime. Check the clock of the device."
 	case causeSignerKey:
 		return "The device signed with a key other than RSA 2048 to 4096."
 	case causeSignerMismatch:
@@ -163,8 +199,6 @@ func causeText(cause string) string {
 		return "The device renewed with a certificate that was already renewed. It has to use the newer one. If the device lost that one, enroll it again like a new device."
 	case causeRenewalOff:
 		return "This profile does not allow renewal with an existing certificate."
-	case causeTooEarly:
-		return "The certificate is not yet in its renewal window."
 	case causeRenewalName:
 		return "The renewal asks for other names than the existing certificate has."
 	case causeOpenName:

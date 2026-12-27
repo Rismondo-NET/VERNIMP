@@ -2,7 +2,6 @@ package reports
 
 import (
 	"bufio"
-	"cmp"
 	"fmt"
 	"io"
 	"maps"
@@ -46,7 +45,11 @@ func WriteCalendar(w io.Writer, certs []Certificate, now time.Time) error {
 	for _, c := range certs {
 		if c.Category == store.Devices {
 			if c.NotAfter != nil && !c.NotAfter.Before(now) && c.NotAfter.Before(until) {
-				key := fmt.Sprintf("devices-%s-%s", cmp.Or(c.SCEPProfileID, c.Source), c.NotAfter.UTC().Format("20060102"))
+				of := c.Source
+				if c.profile != "" { // a reader who may not see profiles gets one event for each protocol
+					of = c.SCEPProfileID
+				}
+				key := fmt.Sprintf("devices-%s-%s", of, c.NotAfter.UTC().Format("20060102"))
 				devices[key] = append(devices[key], c)
 			}
 			continue

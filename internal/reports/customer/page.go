@@ -254,7 +254,7 @@ func (r *Report) due() int {
 // lead are the paragraphs under the headline.
 func (r *Report) lead() [][]words {
 	say := r.say()
-	if r.nothing() || r.onlyDevices() {
+	if r.nothing() || r.onlyDevices() && len(r.Marks) == 0 {
 		return nil
 	}
 	var first, second []string

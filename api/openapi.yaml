@@ -265,7 +265,7 @@ paths:
       - {name: id, in: path, required: true, schema: {type: string}}
     post:
       summary: Approve a submitted request
-      description: A team manager may approve lab and staging requests for that team. An administrator may review production. The submitter cannot approve the request. While requests are paused, approval is forbidden and a pending request can still be rejected.
+      description: A team manager may approve lab and staging requests for that team. An administrator may review production. The submitter cannot approve the request. While requests are paused, approval is forbidden and a pending request can still be rejected. A renewal whose names the CA no longer allows is refused with 400 and the cause `ca_names_not_allowed`, which names them; no approval is spent and the request stays submitted.
       operationId: approve_certificate_request
       x-role: requester
       parameters:

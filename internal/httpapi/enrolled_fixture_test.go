@@ -57,5 +57,12 @@ func deviceServer(t testing.TB, servers, devices int) *Server {
 		SELECT 'a'||id,'certificate',id,'expiring','open','Synthetic',?2,?2,json_object('ended',json(CASE WHEN ends<0 THEN 'true' ELSE 'false' END),'deviceRenewal',CASE profile WHEN 'phones' THEN 'intune' WHEN 'laptops' THEN 'scep' ELSE 'est' END,'scepProfileId',profile) FROM d WHERE ends<6`, devices, store.Ms(now))
 	run(t, s, count+`INSERT INTO alerts(id,object_type,object_id,condition,state,message,opened_ms,updated_ms,renewal_evidence)
 		SELECT 'w'||id,'certificate',id,'scep_acme_withheld','open','Synthetic',?2,?2,'{}' FROM d WHERE i%100>=97`, devices, store.Ms(now))
+	// The renewal exists, and the device did not get it.
+	run(t, s, count+`INSERT INTO acme_orders(id,job_id,certificate_id,ca_profile_id,state,key_secret_id,created_ms,updated_ms)
+		SELECT 'uo'||id,'uj'||id,id,'ca','valid','',?2,?2 FROM d WHERE i%100>=97`, devices, store.Ms(now))
+	run(t, s, count+`INSERT INTO versions(id,certificate_id,order_id,leaf_pem,chain_pem,key_secret_id,fingerprint,not_before_ms,not_after_ms,serial,created_ms)
+		SELECT 'u'||id,id,'uo'||id,?2,'','','uf'||id,?3,?3+365*86400000,'6'||i,?3 FROM d WHERE i%100>=97`, devices, leafFor(t, nil, x509.ExtKeyUsageClientAuth), store.Ms(now))
+	run(t, s, count+`INSERT INTO scep_requests(id,profile_id,transaction_id,message_type,request_hash,key_hash,identity,key_type,state,certificate_id,job_id,created_ms,updated_ms)
+		SELECT 'ur'||id,profile,'u'||id,'17','u'||id,'u'||id,'{}','ecdsa-p256','refused',id,'uj'||id,1,1 FROM d WHERE i%100>=97`, devices)
 	return s
 }

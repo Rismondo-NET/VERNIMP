@@ -28,9 +28,11 @@ const errNS = "urn:ietf:params:acme:error:"
 
 // client is a thin, context-aware, classified wrapper around lego's Core.
 type client struct {
-	core           *api.Core
-	caProfileID    string
-	host           string
+	core        *api.Core
+	caProfileID string
+	host        string
+	// pause is the key of a rate limit of this directory (DirectoryPauseKey).
+	pause          string
 	now            func() time.Time
 	seen           retryAfterBox
 	directoryRetry string
@@ -90,7 +92,7 @@ func dial(ctx context.Context, hc *http.Client, caProfileID, directoryURL, accou
 	if err != nil || u.Scheme != "https" {
 		return nil, remote.New(remote.Terminal, "CA directory URL must be https", err)
 	}
-	c := &client{caProfileID: caProfileID, host: u.Host, now: now}
+	c := &client{caProfileID: caProfileID, host: u.Host, pause: DirectoryPauseKey(directoryURL), now: now}
 	cp := *hc
 	cp.Transport = ctxTransport{ctx: ctx, base: hc.Transport, seen: &c.seen, now: now, observe: observe}
 	core, err := api.New(&cp, userAgent, directoryURL, accountURL, key)
@@ -118,7 +120,7 @@ func (c *client) classify(what string, err error, write bool) error {
 	}
 	var rl *legoacme.RateLimitedError
 	if errors.As(err, &rl) {
-		return &remote.Error{Kind: remote.RateLimited, Host: c.host, Msg: what + ": rate limited by the CA", RetryAfter: remote.ParseRetryAfter(rl.RetryAfter, c.now())}
+		return &remote.Error{Kind: remote.RateLimited, Host: c.host, Pause: c.pause, Msg: what + ": rate limited by the CA", RetryAfter: remote.ParseRetryAfter(rl.RetryAfter, c.now())}
 	}
 	var p *legoacme.ProblemDetails
 	if !errors.As(err, &p) {
@@ -127,7 +129,7 @@ func (c *client) classify(what string, err error, write bool) error {
 	e := &remote.Error{Host: c.host, Msg: what, Err: p}
 	switch {
 	case p.Type == errNS+"rateLimited": // whatever status it came with
-		e.Kind = remote.RateLimited
+		e.Kind, e.Pause = remote.RateLimited, c.pause
 		e.RetryAfter = remote.ParseRetryAfter(c.seen.take(), c.now())
 	case p.Type == errNS+"unauthorized" || p.Type == errNS+"accountDoesNotExist" ||
 		p.Type == errNS+"externalAccountRequired" || p.HTTPStatus == http.StatusUnauthorized:
@@ -138,7 +140,7 @@ func (c *client) classify(what string, err error, write bool) error {
 	case p.Type == errNS+"orderNotReady" || p.Type == errNS+"badNonce":
 		e.Kind = remote.Retryable
 	case p.HTTPStatus == http.StatusTooManyRequests:
-		e.Kind = remote.RateLimited
+		e.Kind, e.Pause = remote.RateLimited, c.pause
 		e.RetryAfter = remote.ParseRetryAfter(c.seen.take(), c.now())
 	case p.HTTPStatus >= 500:
 		e.Kind = lost

@@ -309,7 +309,7 @@ func (d *client) wantRefusal(a answer, info wire.FailInfo, cause string) {
 		d.w.t.Fatalf("answer = %v, want a refusal with %s", a, string(info))
 	}
 	var stored string
-	if err := d.w.s.db().QueryRowContext(d.w.ctx, "SELECT cause FROM scep_requests WHERE profile_id=? AND state IN ('refused','denied') ORDER BY rowid DESC LIMIT 1", d.profile.ID).Scan(&stored); err != nil || stored != cause {
+	if err := d.w.s.db().QueryRowContext(d.w.ctx, "SELECT cause FROM scep_requests WHERE profile_id=? AND state IN ('refused','denied') ORDER BY rowid DESC LIMIT 1", d.profile.ID).Scan(&stored); err != nil || earlyCode(stored) != cause {
 		d.w.t.Fatalf("recorded cause = %q, %v, want %q", stored, err, cause)
 	}
 }
@@ -808,4 +808,12 @@ func TestLimitsStopFurtherIssuance(t *testing.T) {
 	if limited == 0 {
 		t.Fatal("one source was never slowed down")
 	}
+}
+
+// earlyCode drops the day from an early renewal. TestEarlyRenewalIsToldApartFromAWrongClock checks it.
+func earlyCode(cause string) string {
+	if causeKind(cause) == causeTooEarly {
+		return causeTooEarly
+	}
+	return cause
 }

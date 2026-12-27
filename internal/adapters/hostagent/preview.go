@@ -104,7 +104,7 @@ func (a *Adapter) PreviewFromInspection(ctx context.Context, t adapters.Target, 
 		// What else runs on the computer is not the business of a team.
 		services := authz.VisibleOwner(ctx, "")
 		for _, b := range shown {
-			if note := a.DeliveryNotice(b.Kind, names, seen, now, services); note != "" && slices.Contains(plan.Changes, b.Key()) {
+			if note := a.DeliveryNotice(b.Kind, names, req.Supersedes, req.AlsoHere, seen, now, services); note != "" && slices.Contains(plan.Changes, b.Key()) {
 				plan.Changes = append(plan.Changes, note)
 				break // one import for the whole delivery
 			}
