@@ -214,6 +214,7 @@ type certificateView struct {
 	NotAfter                  *string            `json:"notAfter"`
 	RenewAfter                *string            `json:"renewAfter"`
 	RenewalStartsAt           *string            `json:"renewalStartsAt"`
+	RenewalAfterRestore       string             `json:"renewalAfterRestore,omitempty"`
 	RenewalSource             string             `json:"renewalSource"`
 	Renewal                   string             `json:"renewal"` // see renewalRule
 	RenewalSharePercent       int                `json:"renewalSharePercent,omitempty"`
@@ -688,6 +689,7 @@ func (s *Server) certificateView(ctx context.Context, sn *snapshot, c store.Cert
 			renewal = &start
 		}
 		v.RenewalStartsAt, v.RenewalSource, v.RenewalSharePercent = stamp(start), plan.Source, plan.Share
+		v.RenewalAfterRestore = plan.RestoreNote
 		v.RenewAfter = v.RenewalStartsAt // compatibility with older console builds
 		v.RenewalOverrideDoesNotFit, v.RenewalProblem = plan.OverrideDoesNotFit, plan.ARI.Problem
 		if plan.Source == "ari" {

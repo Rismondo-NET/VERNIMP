@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -19,7 +20,7 @@ const (
 	// seconds to a minute or two; a manual or hypervisor correction of a clock
 	// that really was wrong is minutes at least. It is also the usual bound for
 	// Kerberos and TLS clock error.
-	ClockStepTolerance = 5 * time.Minute
+	ClockStepTolerance = clock.StepTolerance
 	// ClockEvidenceAge is how long a reading of the CA's time is trusted. After
 	// that a clock that read ahead is not planned on until the CA has been heard
 	// again.

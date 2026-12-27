@@ -165,6 +165,8 @@ type RenewalPlan struct {
 	// previousExpiry is set only when ordinary orders are on hold because
 	// the last unattended renewal gained no validity.
 	previousExpiry time.Time
+	// RestoreNote explains which restored systems are still paused.
+	RestoreNote string
 }
 
 const (

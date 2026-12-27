@@ -16,14 +16,15 @@ import (
 // read for all of them at once: more certificates need no more statements, more
 // CAs do.
 type renewalFacts struct {
-	cas     map[string]store.CAProfile
-	periods map[string]time.Duration    // by CA, where the template asks for one
-	ordered map[string]time.Time        // by version, see orderedAt
-	info    map[string]acme.RenewalInfo // by version
-	early   map[string][]time.Time      // early replacements by certificate
-	clocks  map[string]acme.ClockCheck  // by certificate
-	gains   map[string]renewalGain      // by version
-	leaked  map[string]bool             // by certificate
+	cas      map[string]store.CAProfile
+	periods  map[string]time.Duration    // by CA, where the template asks for one
+	ordered  map[string]time.Time        // by version, see orderedAt
+	info     map[string]acme.RenewalInfo // by version
+	early    map[string][]time.Time      // early replacements by certificate
+	clocks   map[string]acme.ClockCheck  // by certificate
+	gains    map[string]renewalGain      // by version
+	leaked   map[string]bool             // by certificate
+	restored map[string]restoredTiming
 }
 
 // readRenewalFacts reads the facts for the certificates that have an entry in
@@ -70,6 +71,11 @@ func (s *Service) readRenewalFacts(ctx context.Context, f renewalFacts, certs []
 	}
 	if len(managed) == 0 {
 		return f, nil
+	}
+	if f.restored == nil {
+		if f.restored, err = restoredTimings(ctx, q, ids); err != nil {
+			return f, err
+		}
 	}
 	if f.ordered == nil {
 		if f.ordered, err = orderTimes(ctx, q, issued); err != nil {
@@ -134,7 +140,8 @@ func (f renewalFacts) plan(c store.Certificate, v store.Version, share int, e cl
 	if f.cas[c.CAProfileID].Source == store.CASourceManual {
 		return manualRenewalPlan(c, v)
 	}
-	return f.correctClock(c, v, f.dated(c, v, share, e), now)
+	p := f.correctClock(c, v, f.dated(c, v, share, e), now)
+	return f.afterRestore(c, v, p, now)
 }
 
 // RenewalPlansForReport calculates the plan of every certificate that has a

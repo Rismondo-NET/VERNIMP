@@ -42,8 +42,9 @@ type Request struct {
 
 // Result is what was observed.
 type Result struct {
-	SubjectCN             string `json:"-"`
-	IssuerCN              string `json:"-"`
+	Leaf                  *x509.Certificate `json:"-"` // for in-process comparisons only
+	SubjectCN             string            `json:"-"`
+	IssuerCN              string            `json:"-"`
 	ServedLeafFingerprint string
 	ServedNames           *leafnames.Names `json:"-"`
 	ServedNotAfter        time.Time
@@ -124,6 +125,7 @@ func (p *Prober) Probe(ctx context.Context, d *netguard.Dialer, r Request) Resul
 	}
 	leaf := certs[0]
 	res := Result{
+		Leaf:                  leaf,
 		SubjectCN:             leaf.Subject.CommonName,
 		IssuerCN:              leaf.Issuer.CommonName,
 		ServedLeafFingerprint: pki.Fingerprint(leaf),

@@ -1611,6 +1611,9 @@ func (d *Deployer) bind(ctx context.Context, job engine.Job, control bool) (err 
 		} else if err := d.writtenOnce(ctx, s, job, step, p, s.dep.ObjectName); err != nil {
 			return err
 		}
+		if err := d.protectSelection(ctx, s, p, st, req.Bundle.Leaf); err != nil {
+			return err
+		}
 		change := adapters.Change{From: p.Replaces, To: s.dep.ObjectName, FromFingerprint: p.ReplacesFingerprint, ToFingerprint: s.ver.Fingerprint}
 		err := checkWrite(ctx, s.adapter, t, p, change)
 		if err == nil {
@@ -1930,8 +1933,9 @@ func (d *Deployer) Finished(ctx context.Context, job engine.Job, step string, ca
 	// Worker interruptions and service apply decisions have their own recovery
 	// path. Other failures can compensate when the write journal and policy allow.
 	var configured *configuredMismatchParked
+	var held *selectionHeld
 	workerUnavailable := slices.Contains([]string{causes.HostIdentityExpired, causes.HostSuspended, causes.HostRevoked, causes.HostInspectOnly, causes.WorkerBindingShared, causes.FederationNodeRestricted, causes.FederationNodeShortName}, why.Code)
-	if !workerUnavailable && job.Params[recoveredForVerify] != "true" && why.Code != causes.ServiceApplyBlocked && !errors.As(cause, &configured) &&
+	if !workerUnavailable && job.Params[recoveredForVerify] != "true" && why.Code != causes.ServiceApplyBlocked && !errors.As(cause, &configured) && !errors.As(cause, &held) &&
 		slices.Contains([]string{stepBind, stepVerify, stepBindControl, stepVerifyControl}, step) {
 		decision, err := d.compensates(ctx, job.ID, dep)
 		if err != nil {

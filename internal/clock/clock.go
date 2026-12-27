@@ -10,6 +10,14 @@ import (
 	"time"
 )
 
+// StepTolerance excludes small synchronisation steps and clock resolution
+// from evidence that a stored wait belongs to a different wall clock.
+const StepTolerance = 5 * time.Minute
+
+// Base changes only when the wall clock moves relative to elapsed time.
+// UTC strips the real clock's monotonic reading before comparisons.
+func Base(c Clock) time.Time { return c.Now().UTC().Add(-c.Elapsed()) }
+
 // Clock is the single source of time.
 type Clock interface {
 	Now() time.Time

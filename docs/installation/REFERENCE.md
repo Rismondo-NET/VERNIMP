@@ -212,7 +212,7 @@ Use this path for hosts without outbound access. It has no automatic rollback.
   /opt/vernimp/vernimp-updater recover status
   ```
 
-- **Manual upgrade.** The installer refuses to install an older version over newer data, and an older server refuses a database a newer one has migrated. Never start the older server on the migrated data. To go back, restore the backup taken just before the upgrade with the older release, as described under Restore. Keep that backup and its key until you are sure you will not go back.
+- **Manual upgrade.** The installer refuses to install an older version over newer data, and an older server refuses a database a newer one has migrated. Never start the older server on migrated data. Only [0.1.50 can go back to 0.1.49](../RUNBOOK.md#go-back-from-0150-to-0149) without a backup. In every other case restore the backup taken just before the upgrade with the older release, as described under Restore. Keep that backup and its key until you are sure you will not go back.
 
 Any restore loses what happened after the backup, including orders placed at a CA and changes written to targets. Check the CA's records and the targets before relying on the restored state.
 
