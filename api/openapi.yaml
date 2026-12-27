@@ -1325,6 +1325,58 @@ paths:
                   ok: {type: boolean}
                   message: {type: string}
         default: {$ref: '#/components/responses/Error'}
+  /api/v1/scep-profiles/{id}/intune-profiles:
+    parameters:
+    - $ref: '#/components/parameters/SCEPProfileID'
+    post:
+      summary: Read which names the SCEP certificate profiles of Intune can request
+      operationId: readSCEPIntuneProfiles
+      description: >-
+        Reads the SCEP certificate profiles that Microsoft Graph returns for the app registration in the list
+        deviceConfigurations and judges whether the common name can be the device ID of Entra ID. Certificate requests in
+        custom profiles and in other lists of Intune are not part of any result, so neither an empty list nor one with
+        only settled profiles shows that a tenant has no others.
+        The answer is information. It is not stored, and nothing that decides about a certificate uses it. It changes
+        nothing at Microsoft and no credential in VERNIMP. The app registration needs the application permission
+        DeviceManagementConfiguration.Read.All, which nothing else needs. It lets the app read all device configuration
+        and compliance policies with their assignments, without a signed-in user. If the connection of the profile
+        changes or ends meanwhile, or the profile is deleted, the answer is 409. Only for administrators.
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      responses:
+        '200':
+          description: The result. Refused access or a failed reading is no error of this API.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [connection, state, readAt, profiles]
+                properties:
+                  connection: {$ref: '#/components/schemas/SCEPIntuneConnection'}
+                  state: {type: string, enum: [read, refused, failed], description: "refused: Microsoft Graph answered 403. The permission can be missing, or the license or a policy is the cause."}
+                  message: {type: string, description: "The cause and the next step, unless the state is read."}
+                  readAt: {type: string, format: date-time}
+                  profiles:
+                    type: array
+                    description: The SCEP certificate profiles that Microsoft Graph returned for this app in deviceConfigurations. Certificate requests in custom profiles and other lists are missing from it. The list is empty unless the state is read.
+                    items:
+                      type: object
+                      required: [name, here, class, reason]
+                      properties:
+                        name: {type: string}
+                        platform: {type: string}
+                        certificateType: {type: string, enum: [user, machine]}
+                        format: {type: string, description: "The custom subject name format, or the chosen preset in words."}
+                        here: {type: boolean, description: The devices of this profile send their requests to this SCEP profile.}
+                        class:
+                          type: string
+                          enum: [device_id, not_device_id, open, unknown]
+                          description: >-
+                            device_id: the common name is always the device ID of Entra ID. not_device_id: it never is one.
+                            open: it could be the ID of another device. unknown: VERNIMP cannot judge the profile.
+                        reason: {type: string}
+                        remedy: {type: string, description: What would settle an open or unknown profile.}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/scep-profiles/{id}/intune-connection:
     parameters:
     - $ref: '#/components/parameters/SCEPProfileID'
@@ -1366,6 +1418,13 @@ paths:
         consent and creates the profiles for Windows devices in Intune without assigning them. For a
         profile without an app registration its last line is VERNIMP-INTUNE, the profile ID, the tenant ID and the client ID, separated by colons. Save the two IDs with
         connectSCEPIntune. VERNIMP itself changes nothing at Microsoft. Only for administrators.
+      parameters:
+      - name: for
+        in: query
+        description: >-
+          reading gives a script for readSCEPIntuneProfiles. It assigns DeviceManagementConfiguration.Read.All to the
+          app registration of the profile if that is missing, and writes nothing else.
+        schema: {type: string, enum: [reading]}
       responses:
         '200':
           description: The script and what it creates.
@@ -1376,6 +1435,7 @@ paths:
                 required: [script]
                 properties:
                   script: {type: string}
+                  connection: {$ref: '#/components/schemas/SCEPIntuneConnection'}
                   appName: {type: string, description: The name of the app registration that the script creates. A connected profile has one already and gets no name here.}
                   certificateProfiles: {type: array, items: {type: string}, description: The names of the trusted certificate profiles in Intune.}
                   scepProfile: {type: string, description: The name of the SCEP certificate profile in Intune.}
@@ -16980,6 +17040,15 @@ components:
           name: {type: string, maxLength: 120}
           caId: {type: string}
           enabled: {type: boolean, description: On when omitted from a new profile. Unchanged when omitted from a change.}
+    SCEPIntuneConnection:
+      type: object
+      description: The connection that a list of Intune profiles or the script for reading them belongs to. With any other value in the profile it no longer counts.
+      required: [profileId, tenantId, clientId, certificateSha256]
+      properties:
+        profileId: {type: string}
+        tenantId: {type: string}
+        clientId: {type: string}
+        certificateSha256: {type: string, description: The current certificate for the app registration.}
     SCEPProfile:
       allOf:
       - $ref: '#/components/schemas/SCEPSettings'

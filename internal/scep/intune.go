@@ -187,18 +187,61 @@ func (s *Server) ReplaceIntuneCertificate(ctx context.Context, actor, id string)
 }
 
 // askIntune calls ask with the current credential and, while Entra ID does not
-// accept that one yet, with the one it replaces.
+// accept that one yet, with the one it replaces. Once the current one is
+// accepted, the other one is done. The next call removes it if the time of this
+// one is over.
 func (s *Server) askIntune(ctx context.Context, p Profile, ask func(context.Context, intune.App) error) error {
+	ctx, cancel := clock.WithTimeout(ctx, intuneTimeout)
+	defer cancel()
+	accepted, err := s.withIntuneCredential(ctx, p, ask)
+	if accepted != "" {
+		if e := s.ca.DB.Tx(ctx, func(tx *sql.Tx) error { return s.retireIntune(ctx, tx, p, accepted) }); e != nil {
+			s.opts.Log.Warn("a replaced Intune certificate was not removed", "error", e.Error())
+		}
+	}
+	return err
+}
+
+// retireIntune removes what the accepted credential replaced. If another one is
+// current by now, or p was connected to another app registration, the replaced
+// one can be the only one that Entra ID knows, and it stays.
+func (s *Server) retireIntune(ctx context.Context, tx *sql.Tx, p Profile, accepted string) error {
+	now, err := s.profile(ctx, tx, p.ID)
+	if errors.Is(err, store.ErrNotFound) || err == nil && (now.Intune == nil || *now.Intune != *p.Intune) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var current bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM scep_credentials WHERE id=? AND profile_id=? AND kind='intune' AND retired_ms IS NULL)", accepted, p.ID).Scan(&current); err != nil || !current {
+		return err
+	}
+	return s.dropIntune(ctx, tx, p.ID, "retired_ms IS NOT NULL")
+}
+
+// signedIn says whether the end of a call proves that Entra ID accepted the
+// certificate: the steps after the sign-in need its token.
+func signedIn(err error) bool {
+	var no *intune.Rejected
+	var down *intune.Unavailable
+	return err == nil || errors.As(err, &no) || errors.As(err, &down) && down.Step != intune.StepSignIn
+}
+
+// withIntuneCredential chooses the credential for askIntune and changes nothing.
+// It names the current one if Entra ID accepted it while a replaced one is still
+// there. The caller limits the time.
+func (s *Server) withIntuneCredential(ctx context.Context, p Profile, ask func(context.Context, intune.App) error) (accepted string, err error) {
 	if s.opts.Intune == nil {
-		return &intune.Unavailable{Step: intune.StepSignIn}
+		return "", &intune.Unavailable{Step: intune.StepSignIn}
 	}
 	if p.Intune == nil {
-		return &intune.Unavailable{Step: intune.StepSignIn, Setup: true}
+		return "", &intune.Unavailable{Step: intune.StepSignIn, Setup: true}
 	}
 	rows, err := s.db().QueryContext(ctx, `SELECT id,secret_id,cert_der,retired_ms IS NOT NULL FROM scep_credentials
 		WHERE profile_id=? AND kind='intune' AND not_after_ms>? ORDER BY retired_ms IS NOT NULL,created_ms DESC`, p.ID, store.Ms(s.now()))
 	if err != nil {
-		return err
+		return "", err
 	}
 	type row struct {
 		id, secret string
@@ -210,40 +253,34 @@ func (s *Server) askIntune(ctx context.Context, p Profile, ask func(context.Cont
 		var r row
 		if err := rows.Scan(&r.id, &r.secret, &r.der, &r.retired); err != nil {
 			rows.Close()
-			return err
+			return "", err
 		}
 		held = append(held, r)
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-		return err
+		return "", err
 	}
 	if len(held) == 0 {
-		return &intune.Unavailable{Step: intune.StepSignIn, Setup: true}
+		return "", &intune.Unavailable{Step: intune.StepSignIn, Setup: true}
 	}
-	ctx, cancel := clock.WithTimeout(ctx, intuneTimeout)
-	defer cancel()
 	for i, r := range held {
 		key, err := s.ca.Keys.Get(ctx, s.db(), r.secret, r.id, purposeIntune)
 		if err != nil {
-			return err
+			return "", err
 		}
 		err = ask(ctx, intune.App{Tenant: p.Intune.TenantID, ClientID: p.Intune.ClientID, Key: key,
 			CertificatePEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: r.der}))})
 		key.Zero()
 		var down *intune.Unavailable
-		signedIn := !errors.As(err, &down) || down.Step != intune.StepSignIn
-		if !signedIn && down.Setup && i+1 < len(held) {
+		if errors.As(err, &down) && down.Step == intune.StepSignIn && down.Setup && i+1 < len(held) {
 			continue
 		}
-		if signedIn && !r.retired && len(held) > 1 {
-			// Entra ID accepts the current certificate, so the old one is done.
-			if e := s.ca.DB.Tx(ctx, func(tx *sql.Tx) error { return s.dropIntune(ctx, tx, p.ID, "retired_ms IS NOT NULL") }); e != nil {
-				s.opts.Log.Warn("a replaced Intune certificate was not removed", "error", e.Error())
-			}
+		if signedIn(err) && !r.retired && len(held) > 1 {
+			accepted = r.id
 		}
-		return err
+		return accepted, err
 	}
-	return nil
+	return "", nil
 }
 
 // reportable are refusals of a request that Intune would have accepted. An

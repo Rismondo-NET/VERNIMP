@@ -301,10 +301,31 @@ func (c *Client) token(ctx context.Context, app App, scope string) (vault.Secret
 	if ok && now.Before(held.refresh) {
 		return held.value, nil
 	}
+	held, err := c.signIn(ctx, app, scope)
+	if err != nil {
+		return vault.Secret{}, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.tokens == nil {
+		c.tokens = map[string]token{}
+	}
+	for id, old := range c.tokens {
+		if !now.Before(old.refresh) {
+			delete(c.tokens, id)
+		}
+	}
+	c.tokens[key] = held
+	return held.value, nil
+}
+
+// signIn gets a new token and keeps it nowhere.
+func (c *Client) signIn(ctx context.Context, app App, scope string) (token, error) {
+	now := c.Clock.Now()
 	address := &url.URL{Scheme: "https", Host: loginHost, Path: "/" + app.Tenant + "/oauth2/v2.0/token"}
 	assertion, err := clientassert.Mint(app.CertificatePEM, app.Key, app.ClientID, address.String(), now)
 	if err != nil {
-		return vault.Secret{}, &Unavailable{Step: StepSignIn, Setup: errors.Is(err, clientassert.ErrUnusable), err: err}
+		return token{}, &Unavailable{Step: StepSignIn, Setup: errors.Is(err, clientassert.ErrUnusable), err: err}
 	}
 	form := url.Values{"client_id": {app.ClientID}, "grant_type": {"client_credentials"}, "scope": {scope},
 		"client_assertion_type": {clientassert.Type}, "client_assertion": {assertion}}
@@ -320,7 +341,7 @@ func (c *Client) token(ctx context.Context, app App, scope string) (vault.Secret
 		if m := aadsts.FindStringSubmatch(refusal.Description); m != nil {
 			out.Code = m[1]
 		}
-		return vault.Secret{}, out
+		return token{}, out
 	}
 	var answer struct {
 		Type    string `json:"token_type"`
@@ -329,22 +350,10 @@ func (c *Client) token(ctx context.Context, app App, scope string) (vault.Secret
 	}
 	if json.Unmarshal(data, &answer) != nil || !strings.EqualFold(answer.Type, "Bearer") || answer.Access == "" || answer.Expires < 1 || answer.Expires > 86400 ||
 		strings.ContainsFunc(answer.Access, func(r rune) bool { return r < 33 || r > 126 }) {
-		return vault.Secret{}, &Unavailable{Step: StepSignIn, Status: status}
+		return token{}, &Unavailable{Step: StepSignIn, Status: status}
 	}
 	life := time.Duration(answer.Expires) * time.Second
-	held = token{vault.SecretString(answer.Access), now.Add(life - min(5*time.Minute, life/5))}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.tokens == nil {
-		c.tokens = map[string]token{}
-	}
-	for id, old := range c.tokens {
-		if !now.Before(old.refresh) {
-			delete(c.tokens, id)
-		}
-	}
-	c.tokens[key] = held
-	return held.value, nil
+	return token{vault.SecretString(answer.Access), now.Add(life - min(5*time.Minute, life/5))}, nil
 }
 
 // requestID lets Microsoft support find a call. It has the form of a UUID.
@@ -357,6 +366,10 @@ func requestID() string {
 
 // do sends one request without following redirects and returns the bounded body.
 func (c *Client) do(ctx context.Context, method string, to *url.URL, bearer vault.Secret, kind string, body []byte) (int, []byte, error) {
+	return c.fetch(ctx, method, to, bearer, kind, body, maxDocument)
+}
+
+func (c *Client) fetch(ctx context.Context, method string, to *url.URL, bearer vault.Secret, kind string, body []byte, limit int) (int, []byte, error) {
 	policy := netguard.Policy{Hosts: []string{to.Hostname()}, PublicOnly: true}
 	cfg := &tls.Config{MinVersion: tls.VersionTLS12, Time: c.Clock.Now}
 	if c.Test != nil {
@@ -401,9 +414,12 @@ func (c *Client) do(ctx context.Context, method string, to *url.URL, bearer vaul
 		return 0, nil, err
 	}
 	defer res.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(res.Body, maxDocument+1))
-	if err != nil || len(data) > maxDocument {
-		return 0, nil, errors.New("intune: the answer was interrupted or too large")
+	data, err := io.ReadAll(io.LimitReader(res.Body, int64(limit)+1))
+	if err != nil {
+		return 0, nil, fmt.Errorf("intune: the answer was interrupted: %w", err)
+	}
+	if len(data) > limit {
+		return 0, nil, ErrTooLarge
 	}
 	return res.StatusCode, data, nil
 }

@@ -213,6 +213,7 @@ POST /api/v1/acme-profiles
 POST /api/v1/acme-profiles/{id}/accounts/{account}/deactivate
 POST /api/v1/scep-profiles/{id}/intune-certificate
 POST /api/v1/scep-profiles/{id}/intune-check
+POST /api/v1/scep-profiles/{id}/intune-profiles
 PUT /api/v1/scep-profiles/{id}/intune-connection
 `},
 	{area: "approvals", kind: mcpRead, routes: `
