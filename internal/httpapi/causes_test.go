@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
+	"github.com/Rismondo-NET/VERNIMP/internal/notify"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -33,20 +34,20 @@ func TestServingCauseUsesLatestNamedLeaf(t *testing.T) {
 	ignored := wrong
 	ignored.Purpose = "rollback"
 	obs := []store.Observation{wrong, missing, ignored, otherWrong}
-	got := servingCause(places, obs)
+	got := notify.ServingCause(places, obs)
 	if got.Code != cause.ServedOtherCertificate || got.Evidence["bindingId"] != "two" || got.Evidence["servedFingerprint"] != "old" {
 		t.Fatalf("prefer an actual mismatch in a mixed failure: %+v", got)
 	}
 	if all := got.Evidence["endpoints"].([]map[string]any); len(all) != 2 || all[1]["servedFingerprint"] != nil || all[0]["bindingId"] != "two" {
 		t.Fatalf("older leaf reused for unavailable endpoint: %+v", all)
 	}
-	got = servingCause(places[:1], obs)
+	got = notify.ServingCause(places[:1], obs)
 	if got.Code != cause.EndpointNotObservable || got.Evidence["bindingId"] != "one" {
 		t.Fatalf("removed endpoint influenced cause: %+v", got)
 	}
 	recovered := wrong
 	recovered.FingerprintMatch, recovered.ServedLeafFP = true, wrong.Expected
-	if got := servingCause(places[:1], append(obs, recovered)); got.Code != "" {
+	if got := notify.ServingCause(places[:1], append(obs, recovered)); got.Code != "" {
 		t.Fatalf("still reporting a problem after recovery: %+v", got)
 	}
 }

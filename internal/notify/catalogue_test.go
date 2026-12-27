@@ -104,7 +104,7 @@ func TestAlertTextsMatchTheConsole(t *testing.T) {
 	if start < 0 || end < start {
 		t.Fatal("the settings menu was not found")
 	}
-	for _, m := range regexp.MustCompile(`\['([a-z]+)', '([^']+)', '`).FindAllStringSubmatch(source[start:end], -1) {
+	for _, m := range regexp.MustCompile(`\['([a-z-]+)', '([^']+)', '`).FindAllStringSubmatch(source[start:end], -1) {
 		menu["settings/"+m[1]] = "Settings, " + m[2]
 	}
 	index := consoleSource(t, "index.html")

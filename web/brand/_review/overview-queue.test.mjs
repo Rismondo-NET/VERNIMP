@@ -190,6 +190,7 @@ test('there is one main button: the first repair, else the first page, else secu
   for (const role of ['viewer', 'operator']) {
     page = draw({ incidents: [approval] }, { role });
     assert.doesNotMatch(page, /data-action|href="#secure"/, role);
+    assert.match(page, /Ask an administrator to review the approval/, role);
     assert.match(page, /href="#certificates\/shop">Open certificate/, role);
   }
   assert.doesNotMatch(draw({ incidents: [approval] }, { sample: true }), /data-action=/);
@@ -338,6 +339,7 @@ test('an overdue approval stands once: in the row above, or under Coming up', ()
   const row = (fields) => incident('a', { id: 'certificate:late:approval', object: { type: 'certificate', id: 'late', name: 'late' }, ...fields });
   const coming = (...incidents) => text(card(draw({ certificates: [late], incidents }), 'panel-renews'));
   assert.match(coming(), /Approval is overdue/);
+  assert.equal(heading(draw({ certificates: [late], incidents: [] })), 'An approval is overdue');
   assert.match(coming(row({ hidden: true })), /Approval is overdue/);
   assert.match(coming(row({ object: { type: 'certificate', id: 'other', name: 'other' } })), /Approval is overdue/);
   assert.match(coming(row()), /What waits for an approval is in the list above/);
@@ -381,12 +383,12 @@ test('what comes next is one list by date, in the words of the server, and only 
 });
 
 test('an approval whose date has passed stays in the list, with the end of the certificate', () => {
-  for (const [date, says] of [[at(-1), 'Approval is overdue'], [null, 'Needs an approval']]) {
+  for (const [date, says] of [[at(-1), 'Approval is overdue since 12 Dec 2026'], [null, 'Needs an approval']]) {
     const page = draw({ certificates: [certificate('ask', { renewal: 'approve', next: { kind: 'approve', at: date, about: 'order' } })] });
     assert.deepEqual(events(page).map((e) => [e.kind, e.words]), [['wait', `ask.example.test System ask ${says} ends 1 Mar 2027`]]);
   }
   // The certificate has ended meanwhile, or its end is not known. The approval is overdue all the same.
-  for (const [end, says] of [[at(-2), 'Approval is overdue ended 11 Dec 2026'], [null, 'Approval is overdue']]) {
+  for (const [end, says] of [[at(-2), 'Approval is overdue since 4 Dec 2026 ended 11 Dec 2026'], [null, 'Approval is overdue since 4 Dec 2026']]) {
     const page = draw({ certificates: [certificate('ask', { renewal: 'approve', notAfter: end, servedNotAfter: end, next: { kind: 'approve', at: at(-9), about: 'order' } })] });
     assert.deepEqual(events(page).map((e) => [e.kind, e.words]), [['wait', `ask.example.test System ask ${says}`]]);
     assert.doesNotMatch(page, /No date is known yet/);

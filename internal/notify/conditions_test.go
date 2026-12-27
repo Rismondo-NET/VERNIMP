@@ -219,7 +219,7 @@ func alertFixture(t *testing.T) *Service {
  INSERT INTO system_setups(id,author_id,connection_profile_id,plan,state,created_ms,updated_ms) VALUES('setup','requester','p','{}','open',0,0);
  INSERT INTO worker_hosts(id,hostname,display_name,address,environment,fingerprint,state,created_ms,csr) VALUES('host-1','web-01.example.test','Web 01','192.0.2.10','lab','f1','active',0,'');
  INSERT INTO dns_profiles(id,name,provider,credential_secret_id,environment,created_ms) VALUES('dns','Example zone','test','','lab',0);
- INSERT INTO jobs(id,kind,idempotency_key,subject_type,subject_id,state,next_run_ms,created_ms,updated_ms) VALUES('issue-a','issue_certificate','issue-a','certificate','a','needs_attention',0,0,0);
+ INSERT INTO jobs(id,kind,idempotency_key,subject_type,subject_id,state,next_run_ms,created_ms,updated_ms) VALUES('issue-a','issue','issue-a','certificate','a','needs_attention',0,0,0);
  INSERT INTO acme_orders(id,certificate_id,job_id,ca_profile_id,state,key_secret_id,created_ms,updated_ms) VALUES('order','a','issue-a','ca','failed','',0,0);
  INSERT INTO dns_records(id,order_id,dns_profile_id,name,value,state,created_ms,updated_ms) VALUES('record','order','dns','_acme-challenge.example.test','v','created',0,0);
  INSERT INTO approvals(id,kind,certificate_id,state,created_by,created_ms,expires_ms) VALUES('grant','standing','a','active','requester',0,1);

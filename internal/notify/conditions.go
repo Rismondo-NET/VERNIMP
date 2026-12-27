@@ -41,7 +41,7 @@ const (
 // the source raises is missing here.
 var explanations = map[string]explanation{
 	// Certificates.
-	"issuance_failed":  {"Issuance failed", "The certificate could not be issued.", "Open the certificate, read the cause of the failed order and correct it. An automatic renewal is tried again while the certificate is valid. Retry the order if you do not want to wait."},
+	"issuance_failed":  {"Issuance failed", "The certificate could not be issued.", "Open the certificate and check the latest order. Correct the cause before retrying an order that still needs attention."},
 	"expiring":         {"Certificate expires soon", "The current certificate version is close to expiry.", "Open the certificate and check why it has not been renewed. Renew it or upload a replacement before it expires."},
 	"expiring ended":   {"Certificate has ended", "The current certificate version has ended.", "Open the certificate and check why it was not renewed. Renew it or upload a replacement."},
 	cause.RevokedInUse: {"Revoked certificate still in use", "A revoked certificate is still in use.", "Open the certificate and choose {Renew now}. The alert closes when a check shows the new version."},
@@ -70,7 +70,7 @@ var explanations = map[string]explanation{
 
 	// Deliveries and the endpoints of a consumer, which the console calls a system.
 	"deploy_failed": {"Delivery failed", "The certificate delivery failed.", nextDelivery},
-	"not_serving":   {"Endpoint does not serve the certificate", "", nextEndpoint},
+	"not_serving":   {"Live verification needs review", "There is no current comparison for this endpoint.", nextEndpoint},
 	"chain_problem": {"Chain problem", "The address serves the intended certificate, but its chain could not be verified.", nextEndpoint},
 	"name_mismatch": {"Certificate does not cover the name", "The address serves the intended certificate, but the certificate does not cover its name.",
 		"Open the system. Correct the name of the address or issue a certificate that covers it."},
@@ -220,7 +220,7 @@ var explanations = map[string]explanation{
 	"sign_in_certificate_expiry": {"Sign-in certificate needs renewal", "The certificate for sign-in with Microsoft expires soon or cannot be read. Sign-in stops when it expires.",
 		"Open [settings/signin] and choose {Prepare a replacement}. Register the new certificate in Entra, test it and activate it."},
 	ConditionFailed: {"Notification delivery failed", "The notification channel could not confirm delivery.",
-		"Open [settings/notifications]. Check the channel and send a test message before relying on it again."},
+		"Open [settings/notifications]. Check the channel settings and choose {Send a test message} before relying on it again."},
 	"report_held": {"Report waits for an explanation", "The report names an interruption, but not its cause. It is sent as soon as somebody enters the cause.",
 		"Open the report and choose {Explain the cause}."},
 	"report_not_sent": {"Report was not sent", "VERNIMP could not send this report, or does not know whether the mail server took it.", "Open the report. It says what went wrong. Correct that, then choose {Send again}."},

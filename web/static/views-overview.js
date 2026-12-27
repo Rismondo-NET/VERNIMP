@@ -61,11 +61,12 @@
 
   // The server names the page where an alert is solved and what its button is called, in the words of the messages.
   // An object that was removed has no page any more, and the alert list itself needs no button.
+  const canOpen = (page) => page && page !== 'alerts' && V.ui.hrefOpen('#' + page) &&
+    !(page.startsWith('settings/') && (V.ui.role() === 'scoped' || (page === 'settings/secret-stores' && !may('manage'))));
   const objectHref = (a) => {
-    if (a.objectRemoved || !a.page) return '';
+    if (a.objectRemoved || !canOpen(a.page)) return '';
     const binding = a.objectType === 'consumer' && !a.page.includes('?') && a.cause?.evidence?.bindingId;
-    const href = '#' + a.page + (binding ? '?binding=' + encodeURIComponent(binding) : '');
-    return href !== '#alerts' && V.ui.hrefOpen(href) ? href : '';
+    return '#' + a.page + (binding ? '?binding=' + encodeURIComponent(binding) : '');
   };
   const openWords = (a) => `Open ${a.pageName || 'it'}`;
   /** What an alert is about. The name of a removed object says so, because it leads nowhere. */
@@ -126,6 +127,7 @@
   function alertExtra(a, { connectionProfiles = [], deployments = [], hosts = [], backup = null }) {
     if (V.hostCertificates?.evidenceOf(a)) return V.hostCertificates.alertExtra(a);
     if (a.condition === 'host_silent') {
+      if (a.message?.includes('Last seen:') || a.cause?.summary?.includes('Last seen:')) return '';
       const h = hosts.find((h) => h.id === a.objectId);
       return h && html`<p>${h.hostname}: ${h.last_seen ? html`last contact ${when(h.last_seen)}.` : 'no contact yet.'}</p>`;
     }
@@ -156,8 +158,20 @@
   /** The page where the cause of an alert is solved. The row shows it as its button. */
   const repairLink = (cause, ctx) => {
     const step = cause && V.causes.nextOf(cause, ctx);
-    return step?.want === 'link' && step.href ? step : null;
+    return step?.want === 'link' && step.href && canOpen(step.href.slice(1)) ? step : null;
   };
+  const approvalHelp = 'Ask an administrator to review the approval on the certificate.';
+  function handoff(a, approval, certificates) {
+    if (may('manage')) return '';
+    if (approval) return approvalHelp;
+    if (a.page === 'settings/secret-stores') return 'Ask an administrator to test access in Settings, Secret stores.';
+    if (a.condition === 'notification_failed') return 'Ask an administrator to check the channel and send a test message.';
+    if (a.condition === 'issuance_failed' && a.cause?.code === 'issuance_failed' && !a.cause.nextStep?.startsWith('Ask an administrator') &&
+        !certificates.find((c) => c.id === a.objectId)?.actions?.retryOrder?.allowed)
+      return 'Ask an administrator to review the order if it still needs attention.';
+    if (a.condition.startsWith('deploy_failed:') && V.ui.role() === 'viewer') return 'Ask an operator or administrator to review the delivery before retrying it.';
+    return '';
+  }
   const samePage = (a, b) => !!a && !!b && a.split('?')[0] === b.split('?')[0];
   /** An alert of a consumer about one certificate names both, like a stopped delivery does. */
   function subjectOf(a, certificates, deployments) {
@@ -193,23 +207,32 @@
         const approval = approvalTarget(a, certificates);
         const target = standingTarget(approval, uncovered, orders);
         const order = a.objectType === 'certificate' && orders.get(a.objectId);
+        if (open && a.condition === 'issuance_failed' && ['queued', 'running'].includes(order?.state)) {
+          const queued = order.state === 'queued';
+          return row(a, { level: 'waiting', title: `Order ${queued ? 'queued' : 'in progress'}: ${alertObject(a)}`,
+            text: queued && order.nextRunAt ? html`Next attempt: ${when(order.nextRunAt)}.` : 'Follow the order for its result.',
+            action: html`<a class="next" href="#jobs/${order.id}">Open order</a>` });
+        }
         const recovery = open && order && (approval || a.condition === 'issuance_failed') && model.issueRecovery(order);
-        const extra = open ? alertExtra(a, extras) : '';
+        const help = open && handoff(a, approval, certificates);
+        const extra = open && html`${alertExtra(a, extras)}${help && html`<p class="cause-next">${help}</p>`}`;
         const href = a.place ? '#deployments/' + a.place.deliveryId : objectHref(a);
         const hrefLabel = a.place ? 'Open delivery' : openWords(a);
-        const cause = { text: a.cause?.evidence?.detail === a.message ? '' : a.message, line: true, tone: a.severity === 'error' ? 'error' : 'warning',
+        const problem = a.cause;
+        const cause = { text: problem?.evidence?.detail === a.message ? '' : a.message, line: true, tone: a.severity === 'error' ? 'error' : 'warning',
           href, hrefLabel, nameOf, ...(a.place && V.pieces.serviceOf(a.place.kind, a.place.params, { id: a.place.hostId, hostname: a.place.hostname })),
-          step: open && !approval && !V.hostCertificates?.evidenceOf(a) && (!recovery || !!V.causes.profileStep(a.cause)), extra, key: a.id };
-        const repair = !a.installation && cause.step && repairLink(a.cause, cause);
+          step: open && !approval && (!help || (a.condition === 'issuance_failed' && a.page !== 'settings/secret-stores')) &&
+            !V.hostCertificates?.evidenceOf(a) && (!recovery || !!V.causes.profileStep(problem)), extra, key: a.id };
+        const repair = !a.installation && cause.step && repairLink(problem, cause);
         if (a.installation) return row(a, { title: html`${alertTitle(a)} ${installationMark()}`, text: a.cause?.summary, body: open && installationText(a), action: open && href && html`<a class="next" href="${href}">${hrefLabel}</a>` });
-        return row(a, { title: alertTitle(a, subjectOf(a, certificates)), body: html`${V.causes.block(a.cause, cause)}
+        return row(a, { title: alertTitle(a, subjectOf(a, certificates)), body: html`${V.causes.block(problem, cause)}
               ${recovery && html`<p>${model.issueGuidance[recovery]} <a href="#jobs/${order.id}">Open order</a></p>`}`,
           action: html`${canManage && retryJobForAlert(a, extras, orders)
                 ? html`<button type="button" class="primary" data-action="approve-alert-job" data-id="${a.id}">Approve and retry…</button>`
                 : canManage && target && approvalButton(target, certificates, orders, a.objectType === 'certificate' && a.objectId === target)}
               ${V.hostCertificates?.alertButtons(a)}
               ${repair && V.causes.stepButton(repair)}
-              ${href && (repair?.action || !samePage(repair?.href, href)) && html`<a class="next" href="${href}">${hrefLabel}</a>`}
+              ${href && !samePage(repair?.href, href) && html`<a class="next" href="${href}">${hrefLabel}</a>`}
               ${canResumeDevice(a) && html`<button type="button" data-action="resume-device-enrollment" data-id="${a.id}" data-revision="${a.clearToken}">Resume enrollment…</button>`}` });
       })}
     </ul>`;
@@ -465,7 +488,7 @@
   }
 
   const alertHref = (i) => i.alerts.length > 0 && '#alerts?alert=' + encodeURIComponent(i.alerts[0].id);
-  const pageHref = (i) => i.page && i.page !== 'alerts' && V.ui.hrefOpen('#' + i.page) ? '#' + i.page : '';
+  const pageHref = (i) => canOpen(i.page) ? '#' + i.page : '';
   /** A connection, a delivery target and a host are pages of one system. */
   const target = (i, href) => i.systems.length === 1 && i.systems[0].id && /^#(consumers|hosts|systems)\//.test(href) ? '#systems/' + encodeURIComponent(i.systems[0].id) : href;
 
@@ -540,18 +563,19 @@
     const act = repairOf(i);
     return { key: i.id, level: i.level, failed: i.failed, end: i.firstEnd, hidden: i.hidden, restored: i.cause.code === 'restored',
       title: i.installation ? html`${title} ${installationMark()}` : title,
-      text: [!said && own, silentTogether(i) && i.since && `No contact since ${dateTime(i.since)}.`, !pageHref(i) && i.nextStep, atStake(i, title, now), i.nextAttemptAt && !past(i.nextAttemptAt, now) && `VERNIMP tries again on ${dateTime(i.nextAttemptAt)}.`].filter(Boolean).join(' '),
+      text: [!said && own, forApproval(i) && !may('manage') && approvalHelp, silentTogether(i) && i.since && `No contact since ${dateTime(i.since)}.`, !pageHref(i) && i.nextStep, atStake(i, title, now), i.nextAttemptAt && !past(i.nextAttemptAt, now) && `VERNIMP tries again on ${dateTime(i.nextAttemptAt)}.`].filter(Boolean).join(' '),
       act, more: causeDetails(i, act, now) };
   });
 
   /** The first panel answers the question of the page: the number of the server, and the sources that gave no answer. */
-  function answerOf(open, { count: waiting, certificates, counts, silent }, now) {
+  function answerOf(open, { count: waiting, certificates, counts, silent }, now, overdue) {
     if (waiting || silent.length) {
       const first = open.map((r) => r.end).filter(Boolean).sort((a, b) => Date.parse(a) - Date.parse(b))[0];
       return [[waiting > 0 && `${count(waiting, 'thing')} ${waiting === 1 ? 'needs' : 'need'} ${may('manage') ? 'you' : 'attention'}`, silent.length > 0 && `${count(silent.length, 'check')} did not answer`].filter(Boolean).join(', '),
         [first ? `The first certificate ${endWords(first, now)}, ${inDays(first)}.` : waiting > 0 && !open.some((r) => r.failed) && 'No renewal or delivery has failed.',
           silent.length > 0 && `Not read: ${silent.join(', ')}.`, !waiting && 'What did answer needs nobody.'].filter(Boolean).join(' ')];
     }
+    if (overdue) return ['An approval is overdue', may('manage') ? 'Check the deadline under Coming up.' : approvalHelp];
     const total = certificates.length, right = certificates.filter((c) => c.seen === 'right');
     const seen = right.map((c) => c.lastCheckedAt).filter(Boolean).sort().at(-1), of = counts?.devices ? ' of servers and services' : '';
     return [may('manage') ? 'Nothing needs you' : 'Nothing needs attention', !total ? 'No certificate of a device waits for somebody.' : !right.length ? 'No renewal or delivery has failed. No certificate is confirmed live right now.'
@@ -674,7 +698,7 @@
     if (renewsItself(c)) return event(on ? at : '', 'own', on ? `Renews ${on}` : 'Renews now', ends && `would end ${ends}`);
     // The list above has it, or its client renews it.
     if (kind === 'repair' || kind === 'by_client') return null;
-    if (kind === 'approve' && !on) return event('', 'wait', at ? 'Approval is overdue' : 'Needs an approval', end && `${ends ? 'ends' : 'ended'} ${date(end)}`);
+    if (kind === 'approve' && !on) return event('', 'wait', at ? `Approval is overdue since ${date(at)}` : 'Needs an approval', end && `${ends ? 'ends' : 'ended'} ${date(end)}`);
     if (kind === 'approve') return event(at, 'wait', 'Needs an approval', `for its ${delivery ? 'delivery' : 'renewal'}, by ${on}`);
     if (!ends) return null; // It is over.
     if (kind === 'by_hand' && on) return event(at, 'wait', 'Renew it by hand', `from ${on}`);
@@ -796,11 +820,14 @@
       const { certificates, counts, silent } = data, some = certificates.length > 0 || counts?.devices > 0;
       const rows = causeRows(data, now), open = rows.filter((r) => !r.hidden);
       const fresh = !rows.length && !some && !silent.length && !data.count;
+      // The certificate and incident lists are separate reads. A missed deadline
+      // can already be visible in Coming up before its incident appears.
+      const overdue = !data.count && certificates.some((c) => c.next.kind === 'approve' && c.next.at && past(c.next.at, now));
       const main = mainOf(open);
       return html`<div class="overview">
         ${title('Overview', counts?.devices > 0 ? html`<a href="#certificates?list=all">${count(counts.total, 'certificate')} in all</a>` : fresh && 'No certificate is managed yet. Start with one system, and VERNIMP renews its certificate from then on.', may('manage') && some && linkButton('Add a certificate…', '#secure', main ? '' : 'primary'))}
         ${some && standing(data, now)}
-        ${!fresh && needs(rows, now, main, answerOf(open, data, now), !data.count && !silent.length)}${!some && begin(data.guide)}
+        ${!fresh && needs(rows, now, main, answerOf(open, data, now, overdue), !data.count && !silent.length && !overdue)}${!some && begin(data.guide)}
         <div class="overview-low">${comingUp(data, now)}${some && doneLately(data.jobs, counts)}</div>
         ${footLine(data)}
       </div>`;

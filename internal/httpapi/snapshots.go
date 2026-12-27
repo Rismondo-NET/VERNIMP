@@ -270,6 +270,12 @@ func (s *Server) describeAlertWith(ctx context.Context, evidence *alertDelivery,
 		words.NextStep = cause.HeldNext(policy.ContinueHeld)
 	}
 	kind, _, _ := strings.Cut(a.Condition, ":")
+	if kind == cause.IssuanceFailed && cv.Code == kind && a.State == "open" && cv.Summary != words.Summary {
+		// Keep the original step error on the alert. The console shows it
+		// under Details instead of using it as the headline.
+		cv.Summary = words.Summary
+		delete(cv.Evidence, "detail")
+	}
 	if key := profileKeys[a.ObjectType]; key != "" && words.ObjectName != "" &&
 		(cv.Code == cause.CredentialRejected || cv.Code == cause.DeviceIdentityChanged) {
 		cv.Evidence[key] = words.ObjectName
