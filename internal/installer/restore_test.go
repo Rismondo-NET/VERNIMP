@@ -24,6 +24,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/backup"
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/erasure"
+	"github.com/Rismondo-NET/VERNIMP/internal/updates"
 )
 
 const (
@@ -235,6 +236,7 @@ func TestANameTheRestoredCACannotSignIsNotOffered(t *testing.T) {
 		h.own = []localAddress{{ip: netip.MustParseAddr(serverAddress)}}
 		h.dns = map[string]nameAnswer{serverName: {asked: true, dns: []netip.Addr{netip.MustParseAddr(serverAddress)}}}
 		s.Answers.Listen, s.Answers.AllowedHosts = serverAddress+":8443", []string{serverAddress, serverName}
+		require(t, h.write(configPath, jsonFile(s.Answers.config()), 0640, owner{0, serviceOwner.gid}))
 		c := command{host: h}
 		require(t, c.save(&s))
 		if !covered {
@@ -305,6 +307,115 @@ func TestAnArchiveInTheDataFolderIsKept(t *testing.T) {
 	}
 }
 
+func TestRestoreRefusesChangedConsoleNamesBeforeExchange(t *testing.T) {
+	h, _ := replacement(t)
+	editConfig(t, h, installedHosts, `"allowed_hosts": ["127.0.0.1", "other.example.test"]`)
+	before := snapshot(h)
+	_, err := runHost(h, restoreYes, "restore", "--archive", lostFile)
+	if err == nil || !strings.Contains(err.Error(), "allowed_hosts") {
+		t.Fatalf("restore ignored a hand edit to console names: %v", err)
+	}
+	sameSnapshot(t, before, snapshot(h))
+}
+
+func TestRestoreServiceStartFailureNamesTheRecoveryPoint(t *testing.T) {
+	h, b := replacement(t)
+	h.refuses = func(action string) bool { return action == "start "+units[0] }
+	old := h.files[keyPath].data
+	_, err := runHost(h, restoreYes, "restore", "--archive", lostFile)
+	if !errors.Is(err, errInterrupt) || !strings.Contains(err.Error(), formerKept(t, h, old)) || !strings.Contains(err.Error(), "systemctl status") {
+		t.Fatalf("start failure gives no way to inspect the service and find the former data: %v", err)
+	}
+	h.refuses = nil
+	_, err = runHost(h, "y\n", "restore", "--archive", lostFile)
+	require(t, err)
+	restoredCompletely(t, h, b)
+}
+
+func TestRestoreRefusesChangedDatabaseBeforeExchange(t *testing.T) {
+	for _, resume := range []bool{false, true} {
+		t.Run(fmt.Sprint(resume), func(t *testing.T) {
+			h, b := replacement(t)
+			answer := restoreYes
+			if resume {
+				interruptAfter(t, h, answer, func(w string) bool { return w == "stop "+units[0] })
+				answer = "y\n"
+			}
+			original := h.files[configPath]
+			editConfig(t, h, defaultData+"/"+dbName, "/srv/other/server.db")
+			before := snapshot(h)
+			_, err := runHost(h, answer, "restore", "--archive", lostFile)
+			if err == nil || !strings.Contains(err.Error(), defaultData+"/"+dbName) {
+				t.Fatalf("restore used a different database than the service: %v", err)
+			}
+			sameSnapshot(t, before, snapshot(h))
+			h.files[configPath] = original
+			_, err = runHost(h, answer, "restore", "--archive", lostFile)
+			require(t, err)
+			restoredCompletely(t, h, b)
+		})
+	}
+}
+
+func TestRestoreLeavesUpdateProtectionAlone(t *testing.T) {
+	for _, file := range []string{updates.HoldFile, "stopped"} {
+		t.Run(file, func(t *testing.T) {
+			h, _ := replacement(t)
+			marker := path.Join(updates.Directory, file)
+			require(t, h.write(marker, nil, 0o644, rootOwner))
+			before := snapshot(h)
+			_, err := runHost(h, restoreYes, "restore", "--archive", lostFile)
+			if err == nil || !strings.Contains(err.Error(), marker) || !strings.Contains(err.Error(), "recover status") {
+				t.Fatalf("restore ignored update protection: %v", err)
+			}
+			sameSnapshot(t, before, snapshot(h))
+		})
+	}
+}
+
+func TestRestoreDoesNotOfferAnotherInstancesPreparedUpdate(t *testing.T) {
+	h, b := replacement(t)
+	status := path.Join(updates.Directory, updates.StatusFile)
+	require(t, h.write(status, jsonFile(updates.Status{State: updates.Prepared}), 0o640, owner{0, serviceOwner.gid}))
+	require(t, h.write(UpdaterJournal, []byte(`{"phase":"","instance":"inst_previous"}`), 0o600, rootOwner))
+	h.refuses = func(action string) bool { return action == "remove "+status }
+	_, err := runHost(h, restoreYes, "restore", "--archive", lostFile)
+	if !errors.Is(err, errInterrupt) || !strings.Contains(err.Error(), status) || h.states[units[0]].active == "active" {
+		t.Fatalf("the replacement started with a stale status or no diagnosis: %v", err)
+	}
+	h.refuses = nil
+	_, err = runHost(h, "y\n", "restore", "--archive", lostFile)
+	require(t, err)
+	restoredCompletely(t, h, b)
+	for _, file := range []string{status, UpdaterJournal} {
+		if _, ok := h.files[file]; ok {
+			t.Errorf("the old instance's update survived in %s", file)
+		}
+	}
+}
+
+func TestRestoreDoesNotCarryAQueuedUpdateAcrossInstances(t *testing.T) {
+	h, b := replacement(t)
+	request := path.Join(updates.Directory, updates.Inbox, updates.RequestFile)
+	b.entered = func() {
+		h.files[request] = fakeEntry{fileState: fileState{mode: 0600, owner: serviceOwner, links: 1}}
+	}
+	before := snapshot(h)
+	_, err := runHost(h, restoreYes, "restore", "--archive", lostFile)
+	if err == nil || !strings.Contains(err.Error(), "update request") || !strings.Contains(err.Error(), "Platform updates") {
+		t.Fatalf("previous server's request survived the exchange: %v", err)
+	}
+	if _, ok := h.files[request]; !ok {
+		t.Fatal("the queued request was lost")
+	}
+	delete(h.files, request)
+	sameSnapshot(t, before, snapshot(h))
+	b.entered = nil
+	_, err = runHost(h, restoreYes, "restore", "--archive", lostFile)
+	require(t, err)
+	restoredCompletely(t, h, b)
+}
+
 func TestARestoreIsRefusedBeforeAnythingChanges(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -319,9 +430,12 @@ func TestARestoreIsRefusedBeforeAnythingChanges(t *testing.T) {
 		"newer data": {with: func(_ *fakeHost, b *fakeBackup) {
 			b.err = cause.With(errors.New("schema"), "backup_schema_unsupported", nil)
 		}, want: "Update this server to"},
-		"wrong key":      {with: func(_ *fakeHost, b *fakeBackup) { b.key = bytes.Repeat([]byte{8}, 32) }, want: "the key does not belong to this backup"},
-		"cut archive":    {with: func(_ *fakeHost, b *fakeBackup) { b.err = errors.New("the backup archive is incomplete") }, want: "incomplete"},
-		"damaged ledger": {with: func(h *fakeHost, b *fakeBackup) { b.err = erasure.ErrLedger; h.files["/root/l"] = h.files[lostKey] }, in: lostKey + "\n/root/l\n", want: "or run the command again without one"},
+		"wrong key":   {with: func(_ *fakeHost, b *fakeBackup) { b.key = bytes.Repeat([]byte{8}, 32) }, want: "the key does not belong to this backup"},
+		"cut archive": {with: func(_ *fakeHost, b *fakeBackup) { b.err = errors.New("the backup archive is incomplete") }, want: "incomplete"},
+		"legacy archive": {with: func(_ *fakeHost, b *fakeBackup) {
+			b.err = cause.With(errors.New("use -unauthenticated-archive"), "backup_archive_unauthenticated", nil)
+		}, want: "an authenticated backup"},
+		"damaged ledger": {with: func(h *fakeHost, b *fakeBackup) { b.err = erasure.ErrLedger; h.files["/root/l"] = h.files[lostKey] }, in: lostKey + "\n/root/l\n", want: "keys deleted after the backup can return"},
 		"answered no":    {in: lostKey + "\n\nn\n", want: "stopped"},
 		"no key":         {in: "\n/missing\n/etc\n" + configPath + "\n", want: "could not read input"},
 		"no name the CA signs for": {with: func(_ *fakeHost, b *fakeBackup) {

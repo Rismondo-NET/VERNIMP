@@ -212,17 +212,17 @@ func createArchive(ctx context.Context, opt CreateOptions, live *store.DB, v *va
 	if err := proveKey(ctx, snapshot, v, nil); err != nil {
 		return out, err
 	}
+	// Both ordinary restore and automatic rollback require this proof. Do it
+	// before publishing or pruning the last usable recovery point.
+	if err := proveIssuingCAKeys(ctx, snapshot, v); err != nil {
+		return out, err
+	}
 	opt.Progress.say("Archive authentication, checksums, snapshot and audit chain verified.")
 	st, err := os.Stat(archive)
 	if err != nil {
 		return out, fileError(err)
 	}
 	verified := Record{CreatedAt: m.CreatedAt, Name: name, SizeBytes: st.Size(), ChainHead: m.ChainHead, Authenticated: true}
-	if member != nil || opt.migration != nil {
-		if err := proveIssuingCAKeys(ctx, snapshot, v); err != nil {
-			return out, err
-		}
-	}
 	if member != nil {
 		if err := member.prepare(ctx, archive, verified); err != nil {
 			return out, err
@@ -295,7 +295,7 @@ func createArchive(ctx context.Context, opt CreateOptions, live *store.DB, v *va
 	}
 	opt.Progress.say("Backup recorded in the live audit log.")
 	if opt.Keep > 0 {
-		n, err := prune(opt.Out, m.InstanceID, opt.Keep)
+		n, err := prune(opt.Out, m.InstanceID, opt.Keep, out)
 		if err != nil {
 			return out, wrap("backup_retention_failed", "the backup succeeded, but the retention pass did not finish", err)
 		}
@@ -402,6 +402,10 @@ func verify(ctx context.Context, clk clock.Clock, from, dst string, v *vault.Vau
 		if errors.As(err, &coded) {
 			return m, nil, err
 		}
+		var file *os.PathError
+		if errors.As(err, &file) {
+			return m, nil, fileError(err)
+		}
 		return m, nil, wrap("backup_archive_invalid", errArchive.Error(), err)
 	}
 	latest, err := store.LatestSchemaVersion()
@@ -428,7 +432,7 @@ func schemaError(version, latest int) error {
 	return wrap("backup_schema_unsupported", fmt.Sprintf("database schema %d is not supported by this binary (supports through %d)", version, latest), nil)
 }
 
-func prune(dir, instance string, keep int) (int, error) {
+func prune(dir, instance string, keep int, published Record) (int, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return 0, err
@@ -441,7 +445,9 @@ func prune(dir, instance string, keep int) (int, error) {
 	var all []archive
 	for _, e := range entries {
 		path := filepath.Join(dir, e.Name())
-		if m, st, ok := candidate(path, instance); ok {
+		// A later snapshot can be from a concurrent run or from before a
+		// clock correction. Leave those files outside this run's quota.
+		if m, st, ok := candidate(path, instance); ok && !m.CreatedAt.After(published.CreatedAt) {
 			all = append(all, archive{path, m, st})
 		}
 	}
@@ -456,6 +462,9 @@ func prune(dir, instance string, keep int) (int, error) {
 	var n int
 	var errs []error
 	for _, a := range all[min(keep, len(all)):] {
+		if filepath.Base(a.path) == published.Name {
+			continue // this publication lost the tie break. The next pass can prune it.
+		}
 		if st, err := os.Lstat(a.path); err != nil || !os.SameFile(a.info, st) {
 			continue
 		}

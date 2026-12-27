@@ -756,6 +756,7 @@ func (c *command) uninstall(ctx context.Context, purge bool) error {
 	}
 
 	var quarantineExists, dataExists bool
+	early := s.Instance == "" && s.DataIdentity == ""
 	if purge {
 		_, qerr := c.host.inspect(quarantine)
 		quarantineExists = qerr == nil
@@ -765,7 +766,6 @@ func (c *command) uninstall(ctx context.Context, purge bool) error {
 			return errors.New("cannot establish the purge directory state")
 		}
 		// An installation that stopped early may not have made its data yet.
-		early := s.Instance == "" && s.DataIdentity == ""
 		if quarantineExists && (dataExists || s.Phase != purging) || !dataExists && s.Phase != purging && !early || dataExists && s.DataCleared {
 			return errors.New("unexpected directories in the purge layout; inspect them before continuing")
 		}
@@ -783,6 +783,16 @@ func (c *command) uninstall(ctx context.Context, purge bool) error {
 				return err
 			}
 		}
+	}
+	// Reserve the recovery program before taking a working service offline.
+	// A full disk can otherwise strand it without units or an updater.
+	if err := c.host.checkMounts(optDir); err != nil {
+		return err
+	}
+	if err := c.keepRemovalTool(s); err != nil {
+		return fmt.Errorf("could not save %s. Check free space and permissions in %s, then run the same command again: %w", removalTool, optDir, err)
+	}
+	if purge {
 		stopped, err := c.stopForPurge(ctx)
 		if err != nil {
 			return purgeHalted(stopped, err)
@@ -929,7 +939,7 @@ func (c *command) uninstall(ctx context.Context, purge bool) error {
 	// A partial release still needs the two records and the saved installer.
 	// By now even a busy release has not prevented the confirmed data purge.
 	if releaseErr != nil {
-		if own, _, _ := c.ownRemovalTool(); own {
+		if c.usableRemovalTool() != "" {
 			return fmt.Errorf("%w. Managed data and the key were purged. Run sudo %s uninstall --purge again to finish removing the program", releaseErr, removalTool)
 		}
 		return fmt.Errorf("%w. Managed data and the key were purged. From the original verified archive, run sudo ./vernimp-installer uninstall --purge again", releaseErr)
@@ -1120,9 +1130,6 @@ func (c *command) removeRelease(s *installState) error {
 	if err != nil {
 		c.say("The release history could not be read. Older releases and signatures will stay. Check %s.\n", historyPath)
 	}
-	if err := c.keepRemovalTool(s); err != nil {
-		return err
-	}
 	if err := c.unlinkCurrent(s.Version); err != nil {
 		return err
 	}
@@ -1280,7 +1287,9 @@ func (c *command) kept(s *installState) {
 	c.say("The console no longer runs on this server. These parts were kept:\n\n   Settings   %s\n   Data       %s\n   Key        %s\n   Account    %s\n\n", configPath, s.Answers.DataDir, keyPath, account)
 	c.say("Installing the same or a newer version again continues with this data.\n")
 	c.sayAside(s.Answers.DataDir)
-	if _, err := c.host.inspect(removalTool); err == nil {
+	if c.usableRemovalTool() != "" {
 		c.say("To remove what was kept as well: sudo %s uninstall --purge\n", removalTool)
+	} else {
+		c.say("To remove what was kept as well, run sudo ./vernimp-installer uninstall --purge from the original verified archive.\n")
 	}
 }

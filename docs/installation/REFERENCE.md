@@ -159,22 +159,25 @@ Never put a production address in the lab or staging list.
 
 ## Back up the data and the key
 
-A daily timer writes a verified archive and keeps the newest 14. For a fresh backup between scheduled runs, sign in as a global administrator.
+For an ordinary installation a daily timer writes a verified archive and normally keeps the newest 14. After a clock correction, future-dated backups can stay longer. For a fresh backup between scheduled runs, sign in as a global administrator.
 
 1. Open **Settings → Backup → Manual backup**. With separate tenants, a platform administrator uses **Backup of the installation** for [all tenants together](../RUNBOOK.md#backup-with-separate-tenants).
 2. Choose **Back up now**. Wait for confirmation that the backup was verified.
 3. Match the filename with the [recorded archive and audit position](../RUNBOOK.md#create-and-check-a-backup). If the result is unconfirmed, check the server folder and audit history before starting another backup. The next scheduled retention pass includes this archive.
 
-To check the scheduled backup service itself, run these commands on the server as root.
+With separate tenants the service makes its own backups and the timer stays off. Copy the whole `backups` folder, keep the installation key separately and follow [Backup with separate tenants](../RUNBOOK.md#backup-with-separate-tenants).
+
+For an ordinary installation, check the scheduled backup service on the server as root.
 
 ```bash
 systemctl start vernimpd-backup.service
 journalctl -u vernimpd-backup.service -b -n 20 --no-pager
 ```
 
-Require a successful run and a new `Verified archive published` entry. Then protect three things, each in its own place.
+Require a successful run and a new `Verified archive published` entry. Protect the following material off this server.
 
 - **Archives.** Copy the `.vbackup` files from `backups/` in the data directory to versioned or immutable off-host storage. For the standard data directory, run `/bin/sh /opt/vernimp/current/deploy/backup-hook.sh` as root before each external job and treat a nonzero exit as failure. The supplied hook writes to `/var/lib/vernimp/backups`. With a custom data directory, verify which folder the external job captures and check for the new archive there.
+- **Deleted keys.** Copy the newest intact `vernimp.db.erasures` beside the database if present. Refresh the copy after every permanent deletion. Without it, [deleted keys can return](../RUNBOOK.md#restore-and-keys-deleted-after-the-backup).
 - **Key-encryption key.** `/etc/vernimp/kek` unlocks every stored private key and credential, and the archives are useless without it. Record it once, with its version (`kek_version` in the configuration), in a secret store or on offline media. Keep it apart from the archives and never include it in the backup job.
 - **Host configuration.** Keep `/etc/vernimp/vernimpd.json` and, if you configured them, the release key files `/etc/vernimp/release-keys.json` and `/etc/vernimp/release-rotation.json`.
 
@@ -200,21 +203,21 @@ Use this path for hosts without outbound access. It has no automatic rollback.
 
 ## Roll back
 
-- **Console upgrade.** If the new version does not become ready, the updater restores the previous release and its database by itself. The console shows **Update failed** with the cause. Inspect the journal before retrying.
+- **Console upgrade.** If the startup check fails, the updater tries to restore the previous release and its database. After commit it finishes the switch on retry. Inspect the installed version, service and journal [before retrying](../RUNBOOK.md#a-platform-update-stopped).
 
   ```bash
   journalctl -u vernimp-updater.service -u vernimp-update-backup.service -u vernimp-update-restore.service
   ```
 
-- **Recovery required.** The updater stopped and cannot tell which side is safe. Leave the hold and markers in place and start with the read-only command below, which explains the available actions.
+- **Recovery required.** Keep both releases, the backup, hold and markers in place. Start with the command below. It can start the offline inspection helper and explains the choices without applying one.
 
   ```bash
   /opt/vernimp/vernimp-updater recover status
   ```
 
-- **Manual upgrade.** The installer refuses to install an older version over newer data, and an older server refuses a database a newer one has migrated. Never start the older server on migrated data. Only [0.1.50 can go back to 0.1.49](../RUNBOOK.md#go-back-from-0150-to-0149) without a backup. For 0.1.51 follow [Go back from 0.1.51](../RUNBOOK.md#go-back-from-0151). In every other case restore the backup taken just before the upgrade with the older release, as described under Restore. Keep that backup and its key until you are sure you will not go back.
+- **Manual upgrade.** The installer refuses to install an older version over newer data, and an older server refuses a database a newer one has migrated. Never start the older server on migrated data. Only [0.1.50 can go back to 0.1.49](../RUNBOOK.md#go-back-from-0150-to-0149) without a backup. For 0.1.52 follow [Go back from 0.1.52](../RUNBOOK.md#go-back-from-0152). For 0.1.51 follow [Go back from 0.1.51](../RUNBOOK.md#go-back-from-0151). In every other case restore the backup taken just before the upgrade with the older release, as described under Restore. Keep that backup and its key until you are sure you will not go back.
 
-Any restore loses what happened after the backup, including orders placed at a CA and changes written to targets. Check the CA's records and the targets before relying on the restored state.
+The restored database lacks changes after the backup. Orders already placed at a CA and changes written to systems still stand. Check both before resuming automation.
 
 ## Health and monitoring
 
@@ -251,14 +254,14 @@ Run the same command again. The installer records each step and continues with t
 
 **Separate tenants** use a supervisor and additional storage. Both commands refuse that layout. Follow [Take a tenant server offline](../RUNBOOK.md#take-a-tenant-server-offline). Keep the supervisor settings in place.
 
-**Before a purge**, copy a verified backup and its key to another system. The installer asks for the instance ID shown on the terminal. Press Enter without typing it to cancel.
+**Before a purge**, keep the verified backup, configuration and latest list of deleted keys off this computer. Store the key and its version separately. The installer asks for the instance ID shown on the terminal. Press Enter without typing it to cancel.
 
 | Command, as root | What it does |
 | --- | --- |
-| `/opt/vernimp/current/vernimp-installer uninstall` | Stops the server and removes the current program and its services. Keeps earlier releases, settings, data, key, system account and `/opt/vernimp/vernimp-installer`. Installing the same or a newer release continues with the kept data. |
+| `/opt/vernimp/current/vernimp-installer uninstall` | Stops the server and removes the current program and its services. Keeps earlier releases, settings, data, key, system account and, when available, a verified removal tool at `/opt/vernimp/vernimp-installer`. Installing the same or a newer release continues with the kept data. |
 | `/opt/vernimp/current/vernimp-installer uninstall --purge` | Stops the server and removes the services, recorded releases, settings, key and data folder **with its local backups**. It lists what remains, including the system account and the command to remove it. System journal entries expire as usual. |
 | `/opt/vernimp/vernimp-installer uninstall --purge` | Deletes what an earlier ordinary removal kept. |
 
-**After an interruption**, repeat the command. If the current program is already gone, run `sudo /opt/vernimp/vernimp-installer uninstall --purge` to finish a purge. The installer asks for the ID again while it still has the installation record. If the firewall refuses to remove a rule the installer added, removal continues and shows the command for that rule.
+**After an interruption**, repeat the same command with the same options. If saving the removal tool failed before shutdown, check space and permissions under `/opt/vernimp` first. If the current program is gone, use the saved installer named by the command. A warning about an earlier installation means the retained tool can be older. If it cannot read this version, or no usable tool was kept, run `sudo ./vernimp-installer uninstall` from the matching verified release. Add `--purge` only to finish a purge. It asks for the ID again while it still has the installation record. If the firewall refuses to remove a rule the installer added, removal continues and shows the command for that rule.
 
 **If release files remain**, run `sudo ls -la -- /opt/vernimp/releases`. Later updates also keep older releases from before this version when the installation has no record of them. The installer leaves changed or busy releases and signatures it cannot match. It names each remaining path and continues removing the confirmed data. Compare those paths with your original release archives and installation records. Move anything you need to keep outside `/opt/vernimp` before installing again. A fresh installation needs that folder absent or empty.

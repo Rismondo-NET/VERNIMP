@@ -151,6 +151,14 @@ func (c *command) restoreBackup(ctx context.Context, archive string) error {
 	if err := c.noUpdatePhase(); err != nil {
 		return err
 	}
+	for _, file := range []string{updates.HoldFile, "stopped"} {
+		marker := path.Join(updates.Directory, file)
+		if present, err := c.present(marker); err != nil {
+			return err
+		} else if present {
+			return fmt.Errorf("update protection is still in place at %s. Leave it there and check sudo %s/vernimp-updater recover status before restoring", marker, optDir)
+		}
+	}
 	if err := c.managedUnits(ctx); err != nil {
 		return err
 	}
@@ -159,6 +167,13 @@ func (c *command) restoreBackup(ctx context.Context, archive string) error {
 	}
 	if r := s.Restore; r != nil {
 		c.changed = true
+		cfg, err := c.retainedConfig()
+		if err != nil {
+			return err
+		}
+		if err := checkRestoreConfig(cfg.Config, s.Answers); err != nil {
+			return err
+		}
 		c.say("The restore of the backup of %s, instance %s, is not finished.\nFinishing it needs no archive. The one you named is not used for it.\n", shownTime(r.Created), r.Instance)
 		yes, err := c.yesNo("Finish that restore now? [y/N]: ", false)
 		switch {
@@ -213,6 +228,18 @@ func (c *command) recoveryFile(question, own string, same, optional bool, limit 
 	return data, err
 }
 
+// The exchange follows the recorded paths, but systemd starts the service
+// with the configuration on disk. Check both on a retry as well.
+func checkRestoreConfig(cfg app.Config, a Answers) error {
+	if err := checkIdentity(cfg, a); err != nil {
+		return err
+	}
+	if !slices.Equal(cfg.AllowedHosts, a.AllowedHosts) {
+		return fmt.Errorf("the console names in %s have changed. Put back the recorded allowed_hosts %s before restoring", configPath, strings.Join(a.AllowedHosts, ", "))
+	}
+	return nil
+}
+
 // prepareRestore builds the restored data and asks. Until the yes it writes
 // only into its own folder, whose name is on record before the folder is made.
 func (c *command) prepareRestore(ctx context.Context, s *installState, archive string) (err error) {
@@ -232,6 +259,9 @@ func (c *command) prepareRestore(ctx context.Context, s *installState, archive s
 		if err := c.tenantTarget(s, m, cfg.Config); err != nil {
 			return err
 		}
+	}
+	if err := checkRestoreConfig(cfg.Config, s.Answers); err != nil {
+		return err
 	}
 	service, found, err := c.host.account(ctx)
 	if err != nil || !found {
@@ -278,10 +308,14 @@ func (c *command) prepareRestore(ctx context.Context, s *installState, archive s
 	switch code := cause.Of(err).Code; {
 	case code == "backup_schema_unsupported":
 		return newerBackup(m, s)
+	case code == "backup_archive_unauthenticated":
+		return errors.New("the installer cannot verify the origin of this legacy archive. Use an authenticated backup from the same server. If this is the only copy, see “Restore an archive” in the runbook")
+	case code == "restore_key_unavailable":
+		return fmt.Errorf("could not load the key. Get the original key file from %s on the server that made the backup, check its kek_version in %s and run this command again", keyPath, configPath)
 	case slices.Contains([]string{"backup_archive_authentication_failed", "restore_wrong_key", "backup_key_unavailable"}, code):
 		return fmt.Errorf("the key does not belong to this backup, or the backup file was damaged or changed. If the configuration of its server set kek_version, set the same number in %s and run this command again", configPath)
 	case ledger != nil && errors.Is(err, erasure.ErrLedger):
-		return errors.New("the copy of " + ledgerName + " is damaged or does not belong to this backup. Get an intact copy, or run the command again without one")
+		return errors.New("the copy of " + ledgerName + " is damaged or does not belong to this backup. Get the newest intact copy from the original server and retry. Without it, keys deleted after the backup can return")
 	case err != nil:
 		return err
 	case m.Set && restored.ServerVersion != s.Version:
@@ -523,6 +557,25 @@ func (c *command) exchange(ctx context.Context, s *installState, typed bool) err
 	if err := c.placeTenants(ctx, path.Join(next, "records"), service); err != nil {
 		return err
 	}
+	// At this point the exchange can only roll forward. Retire the idle
+	// updater's files before the new instance can see the old one's offer.
+	// On a retry the original instance is on record until both are gone.
+	if s.Instance != r.Instance {
+		if err := c.retireJournal(); err != nil {
+			return err
+		}
+		status := path.Join(updates.Directory, updates.StatusFile)
+		if present, err := c.present(status); err != nil {
+			return err
+		} else if present {
+			if err := c.host.trustedParent(status); err != nil {
+				return err
+			}
+			if err := c.host.remove(status, false); err != nil {
+				return fmt.Errorf("could not remove the former server's update status at %s: %w", status, err)
+			}
+		}
+	}
 	if err := c.host.remove(next, true); err != nil {
 		return err
 	}
@@ -542,6 +595,13 @@ func (c *command) exchange(ctx context.Context, s *installState, typed bool) err
 // server ran, perhaps in an earlier run.
 func (c *command) setDataAside(ctx context.Context, s *installState, typed bool) error {
 	data, folder := s.Answers.DataDir, s.Restore.Folder
+	// A console request may have arrived during archive verification. The
+	// daemon is now stopped and we hold the lock shared with the updater.
+	if queued, err := c.present(path.Join(updates.Directory, updates.Inbox, updates.RequestFile)); err != nil {
+		return err
+	} else if queued {
+		return errors.New("an update request is waiting on this server. Check Platform updates and let the updater finish before restoring")
+	}
 	if err := errors.Join(c.copyPrivate(keyPath, path.Join(folder, path.Base(keyPath)), 0o600), c.copyPrivate(caPath, path.Join(folder, path.Base(caPath)), 0o600)); err != nil {
 		return err
 	}
@@ -772,7 +832,8 @@ func (c *command) finishRestore(ctx context.Context, s *installState) error {
 	}
 	c.say("Starting the service and waiting until the console answers.\n")
 	if err := c.enableStart(ctx, units[0]); err != nil {
-		return err
+		c.logTail(ctx)
+		return fmt.Errorf("the restored data are in place, but the service could not be started. Check sudo systemctl status %s. The former data and key are in %s: %w", units[0], r.Folder, err)
 	}
 	tenants := c.requireCombinedService() != nil
 	limit := readyLimit

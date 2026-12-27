@@ -214,6 +214,8 @@ func (a Acting) CreateBackup(ctx context.Context, revision string) (backup.Recor
 		message = err.Error()
 	case "backup_key_unavailable", "backup_key_unverified":
 		message = "the server could not verify its installation key. Ask the host administrator to check the service credential"
+	case "restore_issuing_ca_key_unavailable":
+		message = "the stored key of an internal CA does not open or does not match its certificate, so this backup could not be restored. It was not saved. Keep the earlier backups and check the internal CAs"
 	case "backup_anchor_invalid", "backup_audit_invalid":
 		message = "the audit log or its anchor could not be verified. Review the audit log on the server before continuing"
 	}

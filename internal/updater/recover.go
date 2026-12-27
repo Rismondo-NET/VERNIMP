@@ -318,6 +318,9 @@ func recoverWith(ctx context.Context, h managedHost, in io.Reader, out io.Writer
 		fmt.Fprintln(out, "The update journal is not in Recovery required. Nothing to recover; an update in progress resumes by itself.")
 		return errors.New("nothing to recover")
 	}
+	if state.Instance != "" && state.Instance != h.inst.Instance() {
+		return errors.New("the update journal belongs to another instance. Keep the hold in place and check the installation and its backup before recovery")
+	}
 	o := h.observe(ctx, state)
 	describe(out, o)
 	if choice == "status" {

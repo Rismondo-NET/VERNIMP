@@ -446,12 +446,66 @@ func TestRetentionOnlyPrunesReadableNamedArchivesForThisInstance(t *testing.T) {
 	}
 }
 
+func TestVerifyDistinguishesAStorageFailureFromADamagedBackup(t *testing.T) {
+	limitBackup(t)
+	f := newFixture(t, "")
+	_, archive := f.pack(t)
+	dst := filepath.Join(t.TempDir(), "missing", "db")
+	_, _, err := verify(f.ctx, f.clk, archive, dst, f.vault, false)
+	if cause.Of(err).Code != "backup_file_failed" || !errors.Is(err, os.ErrNotExist) || strings.Contains(err.Error(), dst) {
+		t.Fatalf("wrong diagnosis for a missing extraction directory: %v", err)
+	}
+}
+
+func TestRetentionAfterClockCorrection(t *testing.T) {
+	limitBackup(t)
+	f := newFixture(t, "")
+	_, future := f.pack(t)
+	f.clk.StepBack(48 * time.Hour)
+	_, first, _ := f.make(t, 1)
+	if _, err := os.Stat(first); err != nil {
+		t.Fatal("retention discarded the just-verified archive after a clock correction", err)
+	}
+	f.clk.Advance(time.Hour)
+	_, latest, _ := f.make(t, 1)
+	for _, file := range []string{future, latest} {
+		_, err := os.Stat(file)
+		must(t, err)
+	}
+	if _, err := os.Stat(first); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("normal retention on the corrected clock did not resume")
+	}
+}
+
+func TestBackupRefusesAnIssuingKeyThatWouldPreventRollback(t *testing.T) {
+	limitBackup(t)
+	f := newFixture(t, "")
+	_, good := f.pack(t)
+	f.clk.Advance(time.Hour)
+	// A damaged pending request does not prevent opening the installation key.
+	// But neither restore path can use a snapshot containing it.
+	_, err := f.db.SQL().ExecContext(f.ctx, `INSERT INTO ca_profiles(id,name,directory_url,environment,created_ms) VALUES('ca_broken','broken','','lab',0);
+		INSERT INTO issuing_ca_profiles(ca_profile_id,kind,policy) VALUES('ca_broken','subordinate','{}');
+		INSERT INTO issuing_ca_requests(ca_profile_id,generation,csr_der,key_secret_id,issuer_url,crl_url)
+		SELECT 'ca_broken',1,X'00',id,'','' FROM secrets WHERE object_id='generated-test-key'`)
+	must(t, err)
+	rec, err := Create(f.ctx, CreateOptions{Database: f.dbPath, Out: f.out, Keep: 1, Clock: f.clk, ServerVersion: "test", KEKFile: f.keyPath})
+	if cause.Of(err).Code != "restore_issuing_ca_key_unavailable" || rec.Name != "" {
+		t.Fatalf("unrestorable backup reported as verified: %q, %v", rec.Name, err)
+	}
+	files, err := os.ReadDir(f.out)
+	must(t, err)
+	if len(files) != 1 || files[0].Name() != filepath.Base(good) {
+		t.Fatal("last good backup displaced")
+	}
+}
+
 func TestRetentionUsesOneTieBreakAtTheSameClockReading(t *testing.T) {
 	limitBackup(t)
 	f := newFixture(t, "")
 	_, first, _ := f.make(t, 0)
 	_, second, _ := f.make(t, 0)
-	n, err := prune(f.out, f.id, 1)
+	n, err := prune(f.out, f.id, 1, Record{CreatedAt: f.clk.Now(), Name: filepath.Base(max(first, second))})
 	must(t, err)
 	if n != 1 {
 		t.Fatalf("retention deleted %d archives, want 1", n)
