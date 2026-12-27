@@ -2,6 +2,7 @@
 // administrator decides, the page of the profile, its edit form and the notice after a withheld certificate.
 // All IDs are invented.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runConsoleWalk } from './console-walk.mjs';
 import { SPACING } from './geometry-walk.mjs';
@@ -10,6 +11,15 @@ const at = '2026-12-11T09:00:00Z';
 const ID = 'scp_0123456789abcdef01234567';
 const DEVICE = '0dc7b83d-1f2e-4a5b-9c8d-7e6f5a4b3c2d';
 const OTHER = '6f1e2d3c-4b5a-4c6d-8e7f-0a1b2c3d4e5f';
+
+test('the API description and the runbook name both limits of the check', () => {
+  const read = (file) => readFileSync(new URL('../../../' + file, import.meta.url), 'utf8');
+  const field = read('api/openapi.yaml').split('\n').find((line) => line.trim().startsWith('withoutList:'));
+  for (const text of [field, read('docs/RUNBOOK.md').split('\n').find((line) => line.startsWith('**What VERNIMP does not see.**'))]) {
+    assert.match(text, /settings catalog/);
+    assert.match(text, /does not notice what somebody changes and takes back between two readings/);
+  }
+});
 
 test('a device identity profile asks only for what an administrator decides', () => runConsoleWalk('scep-device-identity', async ({ page, dev, capture }) => {
   const stored = { id: ID, kind: 'device_identity', name: 'Wi-Fi laptops', caId: 'own', issuer: 'vernimp', environment: 'lab', enabled: true, status: 'active', protocol: 'scep', authorization: 'intune', pending: 0, challengeSet: false,

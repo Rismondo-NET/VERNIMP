@@ -996,7 +996,7 @@
     const unsettled = profiles.some((i) => i.remedy);
     return html`<p>${old && 'This is the earlier result. '}Read ${dateTime(readAt)}. Later changes in Intune show when you read again.</p>
       ${scope}
-      ${unsettled && html`<p><strong>Before you change a profile in Intune:</strong> Intune then requests new certificates for all its devices. The SCEP server of that profile has to allow the new names first.</p>`}
+      ${unsettled && html`<p><strong>Before you change a profile in Intune:</strong> Intune can then request new certificates for its devices. The SCEP server of that profile has to allow the new names first. Try it with one device.</p>`}
       ${table(['Intune profile', 'Subject name format', 'Common name'], profiles.map((i, n) => [
         html`<strong class="break">${i.name || 'Without a name'}</strong><small>${[i.platform, CERTIFICATE_TYPE[i.certificateType]].filter(Boolean).join(' · ') || 'Unknown kind'}</small>${i.here && html`<small>Uses this SCEP profile</small>`}`,
         i.format ? html`<code class="break">${i.format}</code>` : 'Not readable',
