@@ -72,14 +72,31 @@ Describe 'Worker test shard planner and result aggregator' {
         $oneShell | Should -Not -Contain (Join-Path $PSScriptRoot 'Binary-Journal.Tests.ps1')
         (Get-WorkerTestShardWeights 'pwsh.exe')['Binary-Journal.Tests.ps1'] | Should -BeGreaterThan 0
         foreach ($parts in 1, 2, 3) {
-            $shards = @(foreach ($number in 1..$parts) { Get-WorkerTestPlan $testFiles "$number/$parts" })
-            @($shards.ShardId | Sort-Object -Unique).Count | Should -Be $shards.Count
+            $shards = @(foreach ($number in 1..$parts) {
+                $own = @(Get-WorkerTestPlan $testFiles "$number/$parts")
+                @($own.ShardId | Sort-Object -Unique).Count | Should -Be $own.Count
+                # On one machine, what changes the computer runs one after another in each shell.
+                @($own | Where-Object Kind -CEQ 'host-state-serial' | ForEach-Object Shell | Sort-Object) | Should -Be @('powershell.exe', 'pwsh.exe')
+                $own
+            })
             @($shards | Where-Object Shell -CEQ 'powershell.exe' | ForEach-Object Files | Sort-Object) | Should -Be @($testFiles | Sort-Object)
             @($shards | Where-Object Shell -CEQ 'pwsh.exe' | ForEach-Object Files | Sort-Object) | Should -Be @($testFiles | Where-Object { $oneShell -notcontains $_ } | Sort-Object)
         }
         $first = @(Get-WorkerTestPlan $testFiles)
         @($first.Weight) | Should -Be @($first.Weight | Sort-Object -Descending)
         { Get-WorkerTestPlan $testFiles '3/2' } | Should -Throw 'There is no part 3/2.'
+    }
+
+    It 'gives two machines about the same work, also in the group that runs one after another' {
+        $testFiles = @(Get-ChildItem -LiteralPath $PSScriptRoot -File -Filter '*.Tests.ps1' | ForEach-Object FullName)
+        $whole = @(Get-WorkerTestPlan $testFiles)
+        $half = @(foreach ($number in 1, 2) { , @(Get-WorkerTestPlan $testFiles "$number/2") })
+        $all = ($whole | Measure-Object Weight -Sum).Sum
+        foreach ($shell in 'powershell.exe', 'pwsh.exe') {
+            $serial = ($whole | Where-Object { $_.Shell -ceq $shell -and $_.Kind -ceq 'host-state-serial' }).Weight
+            foreach ($part in $half) { ($part | Where-Object { $_.Shell -ceq $shell -and $_.Kind -ceq 'host-state-serial' }).Weight | Should -BeLessThan (0.6 * $serial) }
+        }
+        foreach ($part in $half) { ($part | Measure-Object Weight -Sum).Sum | Should -BeLessThan (0.55 * $all) }
     }
 
     It 'names the file that a stopped shard was in' {

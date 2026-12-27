@@ -138,14 +138,18 @@ jobs:
           node-version: '24.14.0'
           package-manager-cache: false
       - run: ./tools/check-console.ps1
-      # Here, because the worker tests alone fill the other Windows job.
+      # Here, because the worker tests alone fill the other Windows jobs.
       - name: Test the agent
         run: go test ./internal/agent ./cmd/vernimp-agent -count=1
 
   worker:
-    name: Windows agent and worker
+    name: Windows agent and worker / ${{ matrix.part }}
     runs-on: windows-2025
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -165,7 +169,9 @@ jobs:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
           VERNIMP_WORKER_FIXTURE: ${{ runner.temp }}/workerfixture.exe
-        run: ./worker/windows/Test-Worker.ps1
+        run: |
+          if (${{ matrix.part }} -ne (1 + ${{ strategy.job-index }})) { throw 'Unexpected worker part' }
+          ./worker/windows/Test-Worker.ps1 -Part '${{ matrix.part }}/${{ strategy.job-total }}'
 
   verify:
     name: Verify all checks
