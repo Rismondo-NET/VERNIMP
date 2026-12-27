@@ -57,7 +57,7 @@ func (s *Service) releaseReminders(ctx context.Context, tx *sql.Tx, now time.Tim
 		return err
 	}
 	for _, c := range due {
-		m, err := s.storedAlert(ctx, tx, c.payload, c.condition)
+		m, err := s.openAlert(ctx, tx, c.payload, c.condition)
 		if err != nil {
 			return err
 		}

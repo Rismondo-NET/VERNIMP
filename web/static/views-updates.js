@@ -51,8 +51,9 @@
   V.heldWarnings = ({ evaluatedAt, warnings }) => {
     const old = !evaluatedAt || ui.clock.now() - Date.parse(evaluatedAt) > OUT_OF_DATE_MS;
     const row = (w) => {
-      const name = w.kind === 'windowInvalid' ? w.consumerName : w.certificateName;
-      const place = w.kind !== 'windowInvalid' && [w.consumerName, w.endpoint].filter(Boolean).join(' · ');
+      // A window belongs to a system, or to one certificate on it.
+      const name = w.certificateName || (w.kind === 'windowInvalid' && w.consumerName);
+      const place = name !== w.consumerName && [w.consumerName, w.endpoint].filter(Boolean).join(' · ');
       const expired = w.expiresAt && Date.parse(w.expiresAt) <= ui.clock.now();
       return html`<li><div class="alert-item">
         <svg class="nav-icon alert-warning" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2 20h20ZM12 10v4m0 3h.01" /></svg>

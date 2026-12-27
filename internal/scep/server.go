@@ -159,7 +159,8 @@ const profileColumns = `p.id,p.name,p.ca_id,p.environment,p.policy,p.enabled,ca.
 	COALESCE((SELECT not_after_ms FROM scep_credentials WHERE profile_id=p.id AND kind='ra' AND retired_ms IS NULL),0),
 	EXISTS(SELECT 1 FROM scep_credentials WHERE profile_id=p.id AND kind='challenge' AND retired_ms IS NULL),
 	COALESCE((SELECT not_after_ms FROM scep_credentials WHERE profile_id=p.id AND kind='intune' AND retired_ms IS NULL),0),
-	(SELECT count(*) FROM scep_requests WHERE profile_id=p.id AND state='pending'),COALESCE(p.stopped_ms,` + withheldNow + `,0)`
+	(SELECT count(*) FROM scep_requests WHERE profile_id=p.id AND state='pending'),COALESCE(p.stopped_ms,` + withheldNow + `,0),p.without_label,
+	COALESCE((SELECT json_object('id',w.id,'name',w.name,'enabled',json(iif(w.enabled,'true','false'))) FROM scep_profiles w WHERE w.without_label=1),'')`
 
 const profileFrom = ` FROM scep_profiles p JOIN ca_profiles ca ON ca.id=p.ca_id LEFT JOIN approvals g ON g.id=p.grant_id`
 
@@ -175,7 +176,7 @@ func (s *Server) scanProfile(row interface{ Scan(...any) error }) (Profile, erro
 	var grant approval.Approval
 	var expires, ra int64
 	err := row.Scan(&p.ID, &p.Name, &p.CAID, &p.Environment, &policy, &p.Enabled, &source,
-		&grant.ID, &grant.State, &expires, &grant.SupersededBy, &ra, &p.ChallengeSet, &p.intuneEnd, &p.Pending, &p.stopped)
+		&grant.ID, &grant.State, &expires, &grant.SupersededBy, &ra, &p.ChallengeSet, &p.intuneEnd, &p.Pending, &p.stopped, &p.WithoutLabel, &p.withoutLabelNow)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, store.ErrNotFound
 	}

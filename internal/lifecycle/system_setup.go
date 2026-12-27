@@ -60,7 +60,8 @@ func (a Acting) setupScope(ctx context.Context, action authz.Action, setup store
 }
 
 // SystemSetups lists the setups that are not finished, without their reviews.
-func (a Acting) SystemSetups(ctx context.Context) ([]SetupStatus, error) {
+// scheduleOf is the one of the answer that shows them.
+func (a Acting) SystemSetups(ctx context.Context, scheduleOf ScheduleReader) ([]SetupStatus, error) {
 	if err := a.maySetup(authz.Read); err != nil {
 		return nil, err
 	}
@@ -73,7 +74,7 @@ func (a Acting) SystemSetups(ctx context.Context) ([]SetupStatus, error) {
 		if a.setupScope(ctx, authz.Read, setup) != nil {
 			continue
 		}
-		status, _, err := a.s.setupStatus(ctx, setup)
+		status, _, err := a.s.setupStatus(ctx, setup, scheduleOf)
 		if err != nil {
 			return nil, err
 		}
@@ -89,7 +90,7 @@ func (a Acting) SystemSetup(ctx context.Context, id string) (SetupStatus, error)
 	if err != nil {
 		return SetupStatus{}, err
 	}
-	status, now, err := a.s.setupStatus(ctx, setup)
+	status, now, err := a.s.setupStatus(ctx, setup, Schedules(ctx, a.s.DB.SQL()))
 	if err != nil {
 		return status, err
 	}
@@ -306,7 +307,7 @@ func (a Acting) checkSetupPlan(ctx context.Context, setup *store.SystemSetup) er
 	for i := range p.Places {
 		place := &p.Places[i]
 		// ConsumerID stays as a wish: which consumer of the connection takes the place.
-		place.BindingID, place.Replaced, place.KeepsKey, place.Before = "", nil, "", nil
+		place.BindingID, place.Replaced, place.KeepsKey, place.Before, place.Window = "", nil, "", nil, ""
 		if place.Params == nil {
 			place.Params = map[string]string{}
 		}
@@ -407,7 +408,7 @@ func (a Acting) ContinueSystemSetup(ctx context.Context, id, revision string) (S
 	if setup, err = a.readSetup(ctx, authz.Manage, id); err != nil {
 		return SetupStatus{}, err
 	}
-	status, now, err := a.s.setupStatus(ctx, setup)
+	status, now, err := a.s.setupStatus(ctx, setup, Schedules(ctx, a.s.DB.SQL()))
 	if err == nil {
 		status.Review, err = a.setupReview(ctx, now)
 	}
@@ -449,6 +450,10 @@ func (a Acting) ContinueSystemSetup(ctx context.Context, id, revision string) (S
 			return SetupStatus{}, errSetupChanged // the review shows what is there now
 		}
 	}
+	// The pairing compares it again, perhaps much later: it can wait for an approval.
+	for i, p := range now.places {
+		now.setup.Plan.Places[i].Window = cmp.Or(p.window, FollowSystem)
+	}
 	switch {
 	case setup.State == store.SetupFinished || len(status.Review.Problems) != 0:
 		return status, nil // nothing is made for a plan that cannot be carried out in full
@@ -468,6 +473,11 @@ func (a Acting) ContinueSystemSetup(ctx context.Context, id, revision string) (S
 			return a.s.auditSetup(ctx, tx, a.who.ID, setup, what)
 		})
 		if err != nil {
+			return SetupStatus{}, err
+		}
+	case !slices.EqualFunc(now.setup.Plan.Places, setup.Plan.Places, func(a, b store.SetupPlace) bool { return a.Window == b.Window }):
+		setup.Plan = now.setup.Plan
+		if err := save(setup, func(*sql.Tx) error { return nil }); err != nil {
 			return SetupStatus{}, err
 		}
 	}
@@ -650,7 +660,7 @@ func (a Acting) pairSetupPlace(ctx context.Context, now *setupNow, i int) error 
 	}
 	place := &setup.Plan.Places[i]
 	b, err := a.CreateBinding(ctx, BindingInput{FirstDelivery: store.FirstDeliveryAutomatic, ConsumerID: p.consumer, CertificateID: now.cert.ID,
-		Kind: place.Kind, Params: place.Params, Endpoints: p.want.Endpoints, Names: setup.Plan.Names, Replaced: place.Replaced})
+		Kind: place.Kind, Params: place.Params, Endpoints: p.want.Endpoints, Names: setup.Plan.Names, Replaced: place.Replaced, Window: cmp.Or(place.Window, FollowSystem)})
 	if err != nil {
 		return err
 	}

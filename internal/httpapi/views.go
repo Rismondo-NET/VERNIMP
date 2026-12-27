@@ -317,10 +317,18 @@ type consumerView struct {
 }
 
 type bindingView struct {
-	KeyRefusals    map[string]string `json:"keyRefusals,omitempty"`
-	SwitchPending  bool              `json:"switchPending,omitempty"`
-	FirstDelivery  string            `json:"firstDelivery,omitempty"`
-	NotOnNewDevice bool              `json:"notOnNewDevice,omitempty"`
+	// DeliveryWindow is the own window of the place, absent when it follows its
+	// system. DeliveriesHeld is then what holds deliveries there now, in place
+	// of the system's.
+	DeliveryWindow *lifecycle.DeliveryWindowStatus `json:"deliveryWindow,omitempty"`
+	DeliveriesHeld *deliveryHoldView               `json:"deliveriesHeld,omitempty"`
+	// DeliveryWindowReview identifies the window, the certificate and its places
+	// here for a change of the window.
+	DeliveryWindowReview string            `json:"deliveryWindowReview"`
+	KeyRefusals          map[string]string `json:"keyRefusals,omitempty"`
+	SwitchPending        bool              `json:"switchPending,omitempty"`
+	FirstDelivery        string            `json:"firstDelivery,omitempty"`
+	NotOnNewDevice       bool              `json:"notOnNewDevice,omitempty"`
 	// Waiting says what a requested first delivery waits for.
 	Waiting           *lifecycle.SetupStep `json:"waiting,omitempty"`
 	ReviewToken       string               `json:"reviewToken"`
@@ -391,8 +399,9 @@ type snapshot struct {
 	// Unplanned attempts share the configured endpoints of their pairing.
 	configured map[deliveryPair][]store.Binding
 	// separate is read once, when the first delivery is shown.
-	separate []store.SeparateDelivery
-	asked    bool
+	separate   []store.SeparateDelivery
+	asked      bool
+	scheduleOf lifecycle.ScheduleReader
 }
 
 func (sn *snapshot) separated(ctx context.Context, q store.Querier, v *deploymentView) error {
@@ -741,7 +750,7 @@ func (s *Server) consumerView(ctx context.Context, sn *snapshot, c store.Consume
 	v := consumerView{DeliveryWindow: lifecycle.ConsumerDeliveryWindow(c, sn.now), ID: c.ID, OwnerTeamID: c.OwnerTeamID, Name: c.Name, AdapterType: c.Adapter, Adapter: c.Adapter, Environment: c.Environment, Paused: c.Paused,
 		Capabilities:     []string{},
 		VerificationNote: "Only the check made by this server sets Verified. It proves which certificate the listener serves, not that a sign-in over it works."}
-	v.Blackouts, v.DeliveriesHeld = deliveryRules(c, sn.now)
+	v.Blackouts, v.DeliveriesHeld = deliveryRules(lifecycle.SystemSchedule(c), sn.now)
 	conn, err := store.GetConnectionProfile(ctx, s.Service.DB.SQL(), c.ConnectionProfileID)
 	if err != nil {
 		return v, err
@@ -789,7 +798,7 @@ func (s *Server) consumerView(ctx context.Context, sn *snapshot, c store.Consume
 	}
 	if a, ok := sn.alerts[c.ID]; ok && v.Attention == nil {
 		v.Attention = &a.Message
-		v.AttentionCause, _, _, err = s.describeAlert(ctx, a)
+		v.AttentionCause, _, _, err = s.describeAlert(ctx, a, sn.scheduleOf)
 		if err != nil {
 			return v, err
 		}

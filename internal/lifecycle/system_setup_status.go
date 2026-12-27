@@ -96,6 +96,8 @@ type setupNow struct {
 	todo    []setupTodo
 	gone    string // connection or certificate, if it is not there any more
 	policy  string // version of the policy of a VERNIMP CA that the review shows
+	// scheduleOf is one reading for all places, and for all setups of a list.
+	scheduleOf ScheduleReader
 }
 
 type setupPlace struct {
@@ -109,6 +111,7 @@ type setupPlace struct {
 	keeps    pki.KeyPolicy    // likewise
 	stopped  engine.Job       // the delivery, if it needs a person to agree to what it replaces
 	err      error
+	window   string // Schedule.Revision of the certificate there, as the review shows it
 }
 
 // waits says that there is nothing the setup itself can do now.
@@ -193,7 +196,7 @@ func (s *Service) setupNow(ctx context.Context, setup store.SystemSetup) (*setup
 	db := s.DB.SQL()
 	ctx = ownerView(ctx, setup.OwnerTeamID)
 	setup.Plan.Places = slices.Clone(setup.Plan.Places)
-	n := &setupNow{setup: setup}
+	n := &setupNow{setup: setup, scheduleOf: Schedules(ctx, db)}
 	var err error
 	if n.conn, err = store.GetConnectionProfile(ctx, db, setup.ConnectionProfileID); errors.Is(err, store.ErrNotFound) {
 		n.gone = "connection"
@@ -586,8 +589,9 @@ func (s *Service) setupTodo(ctx context.Context, n *setupNow) ([]setupTodo, erro
 }
 
 // setupStatus draws the steps from the objects.
-func (s *Service) setupStatus(ctx context.Context, setup store.SystemSetup) (SetupStatus, *setupNow, error) {
+func (s *Service) setupStatus(ctx context.Context, setup store.SystemSetup, scheduleOf ScheduleReader) (SetupStatus, *setupNow, error) {
 	n, err := s.setupNow(ctx, setup)
+	n.scheduleOf = scheduleOf
 	if err != nil {
 		return SetupStatus{}, n, err
 	}
@@ -757,10 +761,14 @@ func (s *Service) setupPlaceStep(ctx context.Context, n *setupNow, p setupPlace,
 	if err != nil {
 		return err
 	}
+	rule, err := n.scheduleOf(consumer, p.binding.CertificateID)
+	if err != nil {
+		return err
+	}
 	if p.delivery.ID != "" {
 		policy, err := s.Policy(ctx)
 		if err == nil && policy.ContinueHeld {
-			st.Problem.Evidence = WindowEvidence(consumer, st.Problem.Evidence, s.Clock.Now())
+			st.Problem.Evidence = WindowEvidence(rule, st.Problem.Evidence, s.Clock.Now())
 		}
 		return err
 	}
@@ -768,5 +776,5 @@ func (s *Service) setupPlaceStep(ctx context.Context, n *setupNow, p setupPlace,
 		st.person("confirm", causes.FirstDeliveryApproval, map[string]any{"consumerId": consumer.ID, "certificateId": n.cert.ID})
 		return nil
 	}
-	return s.firstDeliveryStep(ctx, n.cert, consumer, p.binding, n.version, n.setup.Updated, st)
+	return s.firstDeliveryStep(ctx, n.cert, consumer, p.binding, n.version, n.setup.Updated, rule, st)
 }

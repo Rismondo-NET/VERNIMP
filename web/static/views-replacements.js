@@ -327,7 +327,7 @@
       const binding = c.rows?.find((r) => r.binding.id === p.bindingId)?.binding;
       return binding ? V.certificateActions.bindingIdentity(binding).title : p.kind;
     };
-    const system = (p) => c.rows?.find((r) => r.consumer.id === p.consumerId)?.consumer;
+    const system = (p) => { const r = c.rows?.find((x) => x.consumer.id === p.consumerId); return r && V.model.ruleOf(r.consumer, r.binding); };
     const and = (parts) => parts.filter(Boolean).join(', ').replace(/, ([^,]*)$/, ' and $1');
     // The approval that goes on: what it allows, where and until when.
     const grant = plan.approval;

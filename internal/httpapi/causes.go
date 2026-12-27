@@ -140,8 +140,9 @@ func (s *Server) windowGuidance(ctx context.Context, sn *snapshot, d store.Deplo
 	if err != nil || !policy.ContinueHeld {
 		return err
 	}
-	c.Evidence = lifecycle.WindowEvidence(sn.consumers[d.ConsumerID], c.Evidence, sn.now)
-	return nil
+	rule, err := sn.scheduleOf(sn.consumers[d.ConsumerID], d.CertificateID)
+	c.Evidence = lifecycle.WindowEvidence(rule, c.Evidence, sn.now)
+	return err
 }
 
 // jobCause is the cause of a job that failed or waits, nil when it does not.
@@ -247,10 +248,14 @@ func (s *Server) alertCause(ctx context.Context, delivery *alertDelivery, a stor
 		return &causeView{Code: kind, Summary: a.Message, Severity: "warning", Evidence: map[string]any{"fingerprint": a.ObjectID}}, "warning", title
 	case "live_expiring":
 		return &causeView{Code: kind, Summary: a.Message, Severity: "warning", Evidence: map[string]any{"bindingId": rest}}, "warning", title
-	case "live_stale", "delivery_window_expiry", "delivery_window_invalid":
+	case "live_stale", "delivery_window_expiry", windowInvalid:
 		ev := map[string]any{"consumerId": a.ObjectID}
 		if rest != "" {
 			ev["bindingId"] = rest
+			if kind == windowInvalid { // the own window of a certificate there
+				delete(ev, "bindingId")
+				ev["certificateId"] = rest
+			}
 		}
 		for _, key := range []string{"blackout", "startsAt", "opensAt", "endsAt"} {
 			if v, ok := a.RenewalEvidence[key]; ok {

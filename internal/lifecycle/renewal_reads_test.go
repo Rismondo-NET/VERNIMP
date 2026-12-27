@@ -151,7 +151,7 @@ func TestReadsInOneTransactionDoNotGrow(t *testing.T) {
 	for _, id := range []string{"covered", "delivered", "half-covered"} {
 		f.exec(`INSERT INTO jobs(id,kind,idempotency_key,subject_type,subject_id,state,next_run_ms,created_ms,updated_ms) VALUES('d-'||?1,'deploy','d-'||?1,'deployment','d-'||?1,'failed',0,1,1)`, id)
 		f.exec(`INSERT INTO deployments(id,version_id,consumer_id,certificate_id,job_id,state,created_ms,updated_ms) VALUES('d-'||?1,'v-'||?1,'cons',?1,'d-'||?1,'failed',1,1)`, id)
-		pairs = append(pairs, DeliveryPair{"cons", id})
+		pairs = append(pairs, DeliveryPair{ConsumerID: "cons", CertificateID: id})
 	}
 	plans, err := f.s.RenewalPlansForReport(ctx, certs, heads, f.clk.Now())
 	f.must(err)

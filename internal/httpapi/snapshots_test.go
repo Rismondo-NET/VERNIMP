@@ -11,6 +11,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
+	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -129,12 +130,12 @@ func TestSnapshotAlertsApplyCurrentProbePolicy(t *testing.T) {
 	}
 	team := authz.WithReadScope(ctx, authz.Scope{Global: authz.Scoped, Teams: []store.TeamGrant{{TeamID: "a", Access: authz.TeamRead}}})
 	for _, reader := range []context.Context{ctx, team} {
-		cv, severity, _, err := s.describeAlert(reader, store.Alert{ObjectType: "consumer", ObjectID: "0", Condition: "deploy_failed:0", State: "open"})
+		cv, severity, _, err := s.describeAlert(reader, store.Alert{ObjectType: "consumer", ObjectID: "0", Condition: "deploy_failed:0", State: "open"}, lifecycle.Schedules(ctx, s.db()))
 		must(err)
 		if severity != "error" || cv.Severity != "error" {
 			t.Errorf("unconfirmed restoration was downgraded: %+v", cv)
 		}
-		cv, _, _, err = s.describeAlert(reader, store.Alert{ObjectType: "consumer", ObjectID: "0", Condition: "not_serving:0", State: "closed"})
+		cv, _, _, err = s.describeAlert(reader, store.Alert{ObjectType: "consumer", ObjectID: "0", Condition: "not_serving:0", State: "closed"}, lifecycle.Schedules(ctx, s.db()))
 		must(err)
 		if cv.Evidence["endpoint"] != "listener.invalid:443" || len(cv.Evidence["endpoints"].([]map[string]any)) != 1 {
 			t.Errorf("obsolete listener entered the alert: %+v", cv)
@@ -153,11 +154,11 @@ func TestAlertOfATeamLeadsToAPageItCanOpen(t *testing.T) {
 			"profileCause": cause.DNSProviderUnreachable, "profileEvidence": map[string]any{"dnsProfileId": "dns", "dnsProfile": "Example zone"}}},
 		{ObjectType: "certificate", ObjectID: "0", Condition: cause.NameUnreachable, State: "open"},
 	} {
-		_, _, all, err := s.describeAlert(ctx, a)
+		_, _, all, err := s.describeAlert(ctx, a, lifecycle.Schedules(ctx, s.db()))
 		if err != nil || !strings.HasPrefix(all.Page, "settings/dns") {
 			t.Fatalf("%s: %+v, %v", a.Condition, all, err)
 		}
-		cv, _, own, err := s.describeAlert(team, a)
+		cv, _, own, err := s.describeAlert(team, a, lifecycle.Schedules(ctx, s.db()))
 		if err != nil || own.Page != "certificates/0" || own.PageName != "certificate" || !strings.HasPrefix(own.NextStep, "Ask an administrator") {
 			t.Errorf("%s: %+v, %v", a.Condition, own, err)
 		}
@@ -184,7 +185,7 @@ func TestAlertHostFollowsTheConnection(t *testing.T) {
 	want := func(reader context.Context, id, name string) {
 		t.Helper()
 		a := store.Alert{ObjectType: "consumer", ObjectID: "0", Condition: "deploy_failed:0", State: "open"}
-		deliveries, err := s.alertDeliveries(reader, []store.Alert{a})
+		deliveries, err := s.alertDeliveries(reader, []store.Alert{a}, lifecycle.Schedules(ctx, s.db()))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -370,7 +371,7 @@ func TestOpenAlertRetainsEarlierServiceAfterPartialDelivery(t *testing.T) {
 	}
 	team := authz.WithReadScope(ctx, authz.Scope{Global: authz.Scoped, Teams: []store.TeamGrant{{TeamID: "a", Access: authz.TeamRead}}})
 	for _, reader := range []context.Context{ctx, team} {
-		cv, _, _, err := s.describeAlert(reader, store.Alert{ObjectType: "consumer", ObjectID: "0", Condition: "not_serving:0", State: "open"})
+		cv, _, _, err := s.describeAlert(reader, store.Alert{ObjectType: "consumer", ObjectID: "0", Condition: "not_serving:0", State: "open"}, lifecycle.Schedules(ctx, s.db()))
 		must(err)
 		if cv == nil || cv.Evidence["endpoint"] != "0.invalid:443" || len(cv.Evidence["endpoints"].([]map[string]any)) != 1 {
 			t.Fatalf("expected only the first service mismatch, got %+v", cv)

@@ -55,7 +55,7 @@ func (s *Server) viewSetup(c *call, setup lifecycle.SetupStatus) setupView {
 	// The review says what a place loses. The plan keeps it for the server.
 	v.Plan.Places = slices.Clone(v.Plan.Places)
 	for i := range v.Plan.Places {
-		v.Plan.Places[i].Replaced, v.Plan.Places[i].KeepsKey, v.Plan.Places[i].Before = nil, "", nil
+		v.Plan.Places[i].Replaced, v.Plan.Places[i].KeepsKey, v.Plan.Places[i].Before, v.Plan.Places[i].Window = nil, "", nil, ""
 	}
 	if u, err := store.GetUser(c.r.Context(), s.db(), setup.AuthorID); err == nil {
 		v.Author = u.Name()
@@ -64,7 +64,7 @@ func (s *Server) viewSetup(c *call, setup lifecycle.SetupStatus) setupView {
 }
 
 func (s *Server) systemSetups(c *call) (int, any, error) {
-	all, err := s.as(c).SystemSetups(c.r.Context())
+	all, err := s.as(c).SystemSetups(c.r.Context(), s.schedules(c))
 	if err != nil {
 		return failed(err)
 	}

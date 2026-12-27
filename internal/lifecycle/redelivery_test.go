@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -113,7 +114,7 @@ func (f series) window(from, to time.Duration) {
 
 func (f series) status(binding string) *Redelivery {
 	f.t.Helper()
-	all, err := f.s.RedeliveryStatus(f.t.Context(), f.consumer(), f.version())
+	all, err := f.s.RedeliveryStatus(f.t.Context(), f.consumer(), f.version(), f.schedules())
 	f.must(err)
 	for _, r := range all {
 		for _, p := range r.Places {
@@ -123,6 +124,32 @@ func (f series) status(binding string) *Redelivery {
 		}
 	}
 	return nil
+}
+
+// The judgement of one pair runs also in the transaction that starts the
+// attempt. It reads the window of this pair, not those of the installation.
+func TestAnAttemptReadsOnlyItsOwnWindow(t *testing.T) {
+	f := newSeries(t)
+	f.pass()
+	f.unanswered(f.newest())
+	f.placeWindow("bind", "cert", DeliveryWindow{"daily", "02:00", "03:00", ""})
+	var reads []string
+	all, err := f.s.redeliveries(t.Context(), watchedQuerier{f.db.SQL(), func(query string) {
+		if strings.Contains(query, "delivery_windows") {
+			reads = append(reads, query)
+		}
+	}}, f.consumer(), f.version())
+	if err != nil || len(all) != 1 || all[0].Next.Hour() != 2 {
+		t.Fatalf("judged %+v, %v", all, err)
+	}
+	if len(reads) != 1 || !strings.Contains(reads[0], "WHERE consumer_id=? AND certificate_id=?") {
+		t.Fatalf("read %q", reads)
+	}
+	var plan, rest string
+	f.must(f.db.SQL().QueryRowContext(t.Context(), "EXPLAIN QUERY PLAN "+reads[0], "cons", "cert").Scan(&rest, &rest, &rest, &plan))
+	if !strings.HasPrefix(plan, "SEARCH delivery_windows") {
+		t.Fatalf("the plan is %q", plan)
+	}
 }
 
 // What the scheduler chose may be over by the time it starts. Whatever happens
@@ -383,7 +410,7 @@ func TestARepeatedDeliveryKeepsToTheWindow(t *testing.T) {
 	f.ended(f.newest(), deploy.StateRolledBack, cause.DeviceUnreachable, "bind", "bind2")
 	f.clk.Advance(3 * time.Hour)
 	f.window(-time.Hour, time.Minute)
-	opens, _, _ := OutsideDeliveryWindow(f.consumer(), f.clk.Now())
+	opens, _, _ := OutsideDeliveryWindow(SystemSchedule(f.consumer()), f.clk.Now())
 	if r := f.status("bind"); r.State != RedeliveryScheduled || !r.Next.Equal(opens) || opens.Before(f.clk.Now().Add(20*time.Hour)) {
 		t.Fatalf("a window that closes in a minute: %+v, opens %v", r, opens)
 	}
@@ -436,7 +463,7 @@ func TestAHeldServiceAndTheSeriesOfTheOthers(t *testing.T) {
 	f.exec(`UPDATE jobs SET state='needs_attention',cause_code='binding_service_down',updated_ms=? WHERE id=?`, f.clk.Now().UnixMilli(), held.ID)
 	next := func() time.Time {
 		t.Helper()
-		all, err := f.s.HeldDeliveries(t.Context())
+		all, err := f.s.HeldDeliveries(t.Context(), f.schedules())
 		if err != nil || len(all) != 1 || all[0].JobID != held.ID || all[0].ConsumerID != "cons" || all[0].CertificateID != "cert" {
 			t.Fatalf("held: %+v, %v", all, err)
 		}
@@ -446,7 +473,7 @@ func TestAHeldServiceAndTheSeriesOfTheOthers(t *testing.T) {
 		t.Fatalf("asks again at %v", at)
 	}
 	f.window(-time.Hour, 10*time.Minute) // closed when it would ask again
-	if opens, _, _ := OutsideDeliveryWindow(f.consumer(), f.clk.Now().Add(heldWait)); !next().Equal(opens) {
+	if opens, _, _ := OutsideDeliveryWindow(SystemSchedule(f.consumer()), f.clk.Now().Add(heldWait)); !next().Equal(opens) {
 		t.Fatalf("asks again at %v, the window opens %v", next(), opens)
 	}
 	f.window(-time.Minute, time.Minute)
@@ -454,7 +481,7 @@ func TestAHeldServiceAndTheSeriesOfTheOthers(t *testing.T) {
 		t.Fatalf("asks again at %v in a window that is too short", at)
 	}
 	f.exec(`UPDATE policy SET continue_held=0`)
-	if all, err := f.s.HeldDeliveries(t.Context()); err != nil || len(all) != 0 {
+	if all, err := f.s.HeldDeliveries(t.Context(), f.schedules()); err != nil || len(all) != 0 {
 		t.Fatalf("turned off: %+v, %v", all, err)
 	}
 }

@@ -169,6 +169,9 @@ func explain(code, kind string, detail map[string]any) (explanation, bool) {
 	if stringField(detail, "blackout") != "" {
 		kind = "blackout"
 	}
+	if code == "delivery_window_invalid" && stringField(detail, "certificateId") != "" {
+		kind = "place"
+	}
 	if e, ok := explanations[code+" "+kind]; ok {
 		return e, true
 	}

@@ -43,7 +43,8 @@ func (s *Server) SCEPFor(r *http.Request) *scep.Server {
 	if !ok {
 		profile, _, ok = scep.SplitESTPath(r.URL)
 	}
-	if !ok {
+	// Without a label nothing says which tenant a device means.
+	if !ok || profile == "" {
 		return nil
 	}
 	cell := s.entryCell(r.Context(), "scep_profile", sha256.Sum256([]byte(profile)))

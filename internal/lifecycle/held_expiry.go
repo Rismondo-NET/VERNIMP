@@ -69,16 +69,17 @@ func (s *Service) HeldExpiryWarnings(ctx context.Context) (HeldExpiry, error) {
 		return out, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT a.condition,COALESCE(own.name,paired.name,''),COALESCE(c.removed_name,c.name,''),
+	rows, err := tx.QueryContext(ctx, `SELECT a.condition,COALESCE(own.name,windowed.name,paired.name,''),COALESCE(c.removed_name,c.name,''),
 		COALESCE(unixepoch(json_extract(a.renewal_evidence,'$.expires_at'))*1000,v.not_after_ms) -- a device may still have the version before
 		FROM alerts a
 		LEFT JOIN certificates own ON a.object_type='certificate' AND own.id=a.object_id
-		LEFT JOIN versions v ON v.id=(SELECT id FROM versions WHERE certificate_id=own.id ORDER BY created_ms DESC,rowid DESC LIMIT 1)
+		LEFT JOIN certificates windowed ON a.object_type='consumer' AND windowed.id=CASE WHEN a.condition GLOB '`+windowInvalid+`:*' THEN substr(a.condition,instr(a.condition,':')+1) END
+		LEFT JOIN versions v ON v.id=(SELECT id FROM versions WHERE certificate_id=COALESCE(own.id,windowed.id) ORDER BY created_ms DESC,rowid DESC LIMIT 1)
 		LEFT JOIN consumers c ON a.object_type='consumer' AND c.id=a.object_id
 		LEFT JOIN bindings b ON b.consumer_id=c.id AND b.id=substr(a.condition,instr(a.condition,':')+1)
 		LEFT JOIN certificates paired ON paired.id=b.certificate_id
 		WHERE a.state='open' AND ((a.object_type='certificate' AND a.condition=?)
-			OR (a.object_type='consumer' AND (a.condition GLOB ? OR a.condition GLOB ? OR a.condition GLOB ? OR a.condition=?)))`, localWarningConditions()...)
+			OR (a.object_type='consumer' AND (a.condition GLOB ? OR a.condition GLOB ? OR a.condition GLOB ? OR a.condition GLOB ?)))`, localWarningConditions()...)
 	if err != nil {
 		return out, err
 	}
@@ -101,8 +102,8 @@ func (s *Service) HeldExpiryWarnings(ctx context.Context) (HeldExpiry, error) {
 			w.Kind = heldWindowExpiry
 		default:
 			w.Kind = heldExpiring
-			if condition == windowInvalid {
-				w.Kind = heldWindowInvalid
+			if prefix == windowInvalid {
+				w.Kind, binding = heldWindowInvalid, ""
 			}
 			w.ExpiresAt = known(store.FromNullMs(newest))
 		}

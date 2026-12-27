@@ -1,0 +1,66 @@
+{
+  "inside": {
+    "system": {
+      "deliveryWindow": {
+        "days": "daily",
+        "startUtc": "12:00",
+        "endUtc": "12:01",
+        "revision": "daily 12:00-12:01",
+        "state": "open",
+        "checkedAt": "2026-01-01T12:00:00Z",
+        "opensAt": "2026-01-01T12:00:00Z",
+        "closesAt": "2026-01-01T12:01:00Z"
+      },
+      "deliveriesHeld": {
+        "until": null
+      }
+    },
+    "place": {
+      "deliveryWindow": {
+        "days": "daily",
+        "startUtc": "12:00",
+        "endUtc": "12:01",
+        "revision": "daily 12:00-12:01",
+        "state": "open",
+        "checkedAt": "2026-01-01T12:00:00Z",
+        "opensAt": "2026-01-01T12:00:00Z",
+        "closesAt": "2026-01-01T12:01:00Z"
+      },
+      "deliveriesHeld": {
+        "until": null
+      }
+    }
+  },
+  "outside": {
+    "system": {
+      "deliveryWindow": {
+        "days": "daily",
+        "startUtc": "22:00",
+        "endUtc": "22:01",
+        "revision": "daily 22:00-22:01",
+        "state": "outside_window",
+        "checkedAt": "2026-01-01T12:00:00Z",
+        "opensAt": "2026-01-01T22:00:00Z",
+        "closesAt": "2026-01-01T22:01:00Z"
+      },
+      "deliveriesHeld": {
+        "until": null
+      }
+    },
+    "place": {
+      "deliveryWindow": {
+        "days": "daily",
+        "startUtc": "22:00",
+        "endUtc": "22:01",
+        "revision": "daily 22:00-22:01",
+        "state": "outside_window",
+        "checkedAt": "2026-01-01T12:00:00Z",
+        "opensAt": "2026-01-01T22:00:00Z",
+        "closesAt": "2026-01-01T22:01:00Z"
+      },
+      "deliveriesHeld": {
+        "until": null
+      }
+    }
+  }
+}

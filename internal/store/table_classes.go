@@ -131,6 +131,7 @@ var tableClasses = map[string]tableClass{
 	"delivery_blackout_consumers":     tenantOnly,
 	"bindings":                        tenantOnly,
 	"binding_switches":                tenantOnly,
+	"delivery_windows":                tenantOnly,
 	"deployments":                     tenantOnly,
 	"deployment_bindings":             tenantOnly,
 	"deployment_binding_evidence":     tenantOnly,
