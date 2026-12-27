@@ -17,9 +17,12 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
 
-const pfxLimit = 1 << 20
+const (
+	pfxLimit    = 1 << 20
+	deployments = "/deployments" // below the path of the product
+)
 
-// deployment is FLYTIMP's record of one delivery.
+// deployment is the console's record of one delivery.
 type deployment struct {
 	ID          string `json:"deploymentId"`
 	State       string `json:"state"`
@@ -42,14 +45,14 @@ func (a *Adapter) Upload(ctx context.Context, t adapters.Target, b adapters.Bind
 		return err
 	}
 	if change.To != name || change.From == "" || !validUUID(change.OperationID) {
-		return remote.Errorf(remote.Terminal, "the FLYTIMP change does not match the delivery plan")
+		return remote.Errorf(remote.Terminal, "the %s change does not match the delivery plan", a.p.name)
 	}
-	c, p, err := console(ctx, t, []adapters.Binding{b})
+	c, p, err := a.console(ctx, t, []adapters.Binding{b})
 	if err != nil {
 		return err
 	}
 	if req.Endpoint == nil || *req.Endpoint != c.endpoint {
-		return remote.Errorf(remote.Conflict, "the FLYTIMP address changed after planning")
+		return remote.Errorf(remote.Conflict, "the %s address changed after planning", c.p.name)
 	}
 	if p.fingerprint == name {
 		return nil
@@ -65,12 +68,12 @@ func (a *Adapter) Upload(ctx context.Context, t adapters.Target, b adapters.Bind
 		return err
 	}
 	defer password.Zero()
-	body, err := deliveryBody(change, req, password)
+	body, err := c.deliveryBody(change, req, password)
 	if err != nil {
 		return err
 	}
 	var d deployment
-	refused, err := c.call(ctx, http.MethodPost, deploymentsPath, body, &d)
+	refused, err := c.call(ctx, http.MethodPost, c.p.path+deployments, body, &d)
 	if err != nil {
 		return err
 	}
@@ -84,14 +87,14 @@ func (a *Adapter) Upload(ctx context.Context, t adapters.Target, b adapters.Bind
 	switch {
 	case remote.KindOf(err) == remote.Retryable:
 		// Accepted, not finished: only the outcome may be asked for now.
-		return cause.With(remote.Errorf(remote.Unknown, "FLYTIMP is still installing the certificate"), cause.FLYTIMPInstalling, map[string]any{"endpoint": c.host})
+		return cause.With(remote.Errorf(remote.Unknown, "%s is still installing the certificate", c.p.name), c.p.cause(cause.FLYTIMPInstalling), map[string]any{"endpoint": c.host})
 	case err != nil:
-		return remote.New(remote.Unknown, "FLYTIMP did not confirm the delivery", err)
+		return remote.New(remote.Unknown, c.p.name+" did not confirm the delivery", err)
 	case outcome.Failure == nil || outcome.Undone:
 		return outcome.Failure
 	}
 	// Nothing says which certificate FLYTIMP uses now, so this is no refusal.
-	return remote.New(remote.Unknown, "FLYTIMP could not finish the delivery", outcome.Failure)
+	return remote.New(remote.Unknown, c.p.name+" could not finish the delivery", outcome.Failure)
 }
 
 // UploadOutcome implements adapters.UploadOutcomeAdapter.
@@ -101,14 +104,14 @@ func (a *Adapter) UploadOutcome(ctx context.Context, t adapters.Target, b adapte
 		return none, err
 	}
 	if !validUUID(change.OperationID) {
-		return none, remote.Errorf(remote.Terminal, "the FLYTIMP deployment ID is missing")
+		return none, remote.Errorf(remote.Terminal, "the %s deployment ID is missing", a.p.name)
 	}
-	c, err := connect(t)
+	c, err := a.connect(t)
 	if err != nil {
 		return none, err
 	}
 	var d deployment
-	refused, err := c.call(ctx, http.MethodGet, deploymentsPath+"/"+change.OperationID, nil, &d)
+	refused, err := c.call(ctx, http.MethodGet, c.p.path+deployments+"/"+change.OperationID, nil, &d)
 	if err != nil {
 		return none, err
 	}
@@ -126,7 +129,7 @@ func (a *Adapter) UploadOutcome(ctx context.Context, t adapters.Target, b adapte
 func (c *client) outcome(d deployment, change adapters.Change) (adapters.UploadOutcome, error) {
 	var none adapters.UploadOutcome
 	if d.ID != change.OperationID {
-		return none, remote.Errorf(remote.Retryable, "FLYTIMP answered with another deployment")
+		return none, remote.Errorf(remote.Retryable, "%s answered with another deployment", c.p.name)
 	}
 	if d.Fingerprint != change.To {
 		return none, c.conflict()
@@ -140,25 +143,25 @@ func (c *client) outcome(d deployment, change adapters.Change) (adapters.UploadO
 		return adapters.UploadOutcome{Ended: true}, nil
 	case stateRestored:
 		return adapters.UploadOutcome{Ended: true, Undone: true, Failure: cause.With(
-			remote.Errorf(remote.Terminal, "FLYTIMP put the previous certificate back"), cause.FLYTIMPCertificateRestored, evidence)}, nil
+			remote.Errorf(remote.Terminal, "%s put the previous certificate back", c.p.name), c.p.cause(cause.FLYTIMPCertificateRestored), evidence)}, nil
 	case stateFailed:
 		return adapters.UploadOutcome{Ended: true, Failure: cause.With(
-			remote.Errorf(remote.Terminal, "FLYTIMP could not say which certificate it uses"), cause.FLYTIMPCertificateUncertain, evidence)}, nil
+			remote.Errorf(remote.Terminal, "%s could not say which certificate it uses", c.p.name), c.p.cause(cause.FLYTIMPCertificateUncertain), evidence)}, nil
 	case stateInstalling:
-		return none, cause.With(&remote.Error{Kind: remote.Retryable, Host: c.host, Msg: "FLYTIMP is still installing the certificate"},
-			cause.FLYTIMPInstalling, evidence)
+		return none, cause.With(&remote.Error{Kind: remote.Retryable, Host: c.host, Msg: c.p.name + " is still installing the certificate"},
+			c.p.cause(cause.FLYTIMPInstalling), evidence)
 	}
-	return none, remote.Errorf(remote.Retryable, "FLYTIMP reported an unknown deployment state")
+	return none, remote.Errorf(remote.Retryable, "%s reported an unknown deployment state", c.p.name)
 }
 
 func (c *client) changed(served string) error {
-	return cause.With(remote.Errorf(remote.Conflict, "the FLYTIMP certificate changed after planning"),
-		cause.FLYTIMPCertificateChanged, map[string]any{"endpoint": c.host, "servedFingerprint": served})
+	return cause.With(remote.Errorf(remote.Conflict, "the %s certificate changed after planning", c.p.name),
+		c.p.cause(cause.FLYTIMPCertificateChanged), map[string]any{"endpoint": c.host, "servedFingerprint": served})
 }
 
 func (c *client) conflict() error {
-	return cause.With(remote.Errorf(remote.Conflict, "the FLYTIMP deployment ID belongs to another certificate"),
-		cause.FLYTIMPDeploymentConflict, map[string]any{"endpoint": c.host})
+	return cause.With(remote.Errorf(remote.Conflict, "the %s deployment ID belongs to another certificate", c.p.name),
+		c.p.cause(cause.FLYTIMPDeploymentConflict), map[string]any{"endpoint": c.host})
 }
 
 // refusedWrite tells the refusals of a delivery apart. FLYTIMP sends every
@@ -172,24 +175,24 @@ func (c *client) refusedWrite(r *refusal, p platform) error {
 			RetryAfter: remote.ParseRetryAfter(r.retryAfter, c.target.Now())}, code, at)
 	}
 	refusedCertificate := func() error {
-		if r.reason != "" && !strings.Contains(r.reason, "PRIVATE KEY") && !strings.Contains(r.reason, "pfa_") {
+		if r.reason != "" && !strings.Contains(r.reason, "PRIVATE KEY") && !strings.Contains(r.reason, c.p.token) {
 			at["reason"] = r.reason
 		}
-		return cause.With(remote.Errorf(remote.Terminal, "FLYTIMP refused the certificate"), cause.FLYTIMPCertificateRefused, at)
+		return cause.With(remote.Errorf(remote.Terminal, "%s refused the certificate", c.p.name), c.p.cause(cause.FLYTIMPCertificateRefused), at)
 	}
 	switch r.code {
 	case "PLATFORM_BUSY":
-		return wait(cause.FLYTIMPBusy, "FLYTIMP is busy with an update, a restore or a storage operation")
+		return wait(c.p.cause(cause.FLYTIMPBusy), c.p.name+" is busy with an update, a restore or a storage operation")
 	case "DEPLOYMENT_RUNNING":
-		return wait(cause.FLYTIMPDeploymentRunning, "FLYTIMP is installing another certificate")
+		return wait(c.p.cause(cause.FLYTIMPDeploymentRunning), c.p.name+" is installing another certificate")
 	case "CERTIFICATE_CHANGED":
 		return c.changed("")
 	case "DEPLOYMENT_CONFLICT":
 		return c.conflict()
 	case "HOSTNAME_NOT_SET":
-		return hostnameNotSet(c.host)
+		return c.hostnameNotSet()
 	case "HOSTNAME_MISMATCH":
-		return hostnameMismatch(c.host, p.hostname)
+		return c.hostnameMismatch(p.names())
 	case "CERTIFICATE_INVALID", "FINGERPRINT_MISMATCH":
 		return refusedCertificate()
 	}
@@ -209,15 +212,15 @@ func randomPassword() (vault.Secret, error) {
 }
 
 // deliveryBody is the request with key, leaf and chain as a PFX file.
-func deliveryBody(change adapters.Change, req adapters.Request, password vault.Secret) ([]byte, error) {
+func (c *client) deliveryBody(change adapters.Change, req adapters.Request, password vault.Secret) ([]byte, error) {
 	key, err := pki.ParsePKCS8(req.Key)
 	if err != nil || pki.KeyMatchesCertificate(key, req.Bundle.Leaf) != nil {
-		return nil, remote.Errorf(remote.Terminal, "the private key does not match the certificate for FLYTIMP")
+		return nil, remote.Errorf(remote.Terminal, "the private key does not match the certificate for %s", c.p.name)
 	}
 	pfx, err := pki.EncodePFX(key, withRoot(req.Bundle, req.Roots), password)
 	if err != nil || len(pfx) > pfxLimit {
 		clear(pfx)
-		return nil, remote.Errorf(remote.Terminal, "could not build the PFX file for FLYTIMP")
+		return nil, remote.Errorf(remote.Terminal, "could not build the PFX file for %s", c.p.name)
 	}
 	defer clear(pfx)
 	body, err := json.Marshal(struct {
@@ -228,7 +231,7 @@ func deliveryBody(change adapters.Change, req adapters.Request, password vault.S
 		Password            string `json:"password"`
 	}{change.OperationID, change.From, change.To, pfx, string(password.Reveal())})
 	if err != nil {
-		return nil, remote.Errorf(remote.Terminal, "could not encode the FLYTIMP delivery")
+		return nil, remote.Errorf(remote.Terminal, "could not encode the %s delivery", c.p.name)
 	}
 	return body, nil
 }

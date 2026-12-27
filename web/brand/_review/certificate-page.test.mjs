@@ -122,7 +122,7 @@ test('a healthy certificate says what is served and has no loud button', () => {
 // What names a connection or a DNS provider has the repair dialog instead.
 const CAN_PASS = `parked acm_unavailable adcs_lease_not_used adcs_rpc_not_dispatched application_graph_unavailable application_read_unavailable application_token_unavailable
   binding_chain_unconfirmed binding_upload_read_back_pending delivery_outcome_unknown device_rate_limited dns_provider_throttled dns_provider_write_unknown
-  dns_record_set_changed flytimp_busy flytimp_deployment_running flytimp_installing keyvault_unavailable lease_expired panos_commit_busy transport_not_connected transport_timeout verification_propagation_pending`.split(/\s+/);
+  dns_record_set_changed flytimp_busy flytimp_deployment_running flytimp_installing keyvault_unavailable lease_expired panos_commit_busy styrimp_busy styrimp_deployment_running styrimp_installing transport_not_connected transport_timeout verification_propagation_pending`.split(/\s+/);
 for (const [what, retry, more, page] of [
   ['order', 'retry-job', ['', 'device_unreachable', 'dns_provider_unavailable'], (code, evidence) => certificate({ ...failed, trouble: { kind: 'renewal', code }, issueJob: order({ cause: code ? cause(code, evidence) : null }) })],
   ['delivery', 'retry-delivery', [''], (code, evidence) => certificate({ ...failed, trouble: { kind: 'delivery', code }, rows: [row({ delivery: { state: 'needs_attention', stage: 'staged', error: 'It stopped.', failure: code ? cause(code, evidence) : null } })] })],

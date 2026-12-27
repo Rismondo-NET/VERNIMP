@@ -8143,7 +8143,7 @@ paths:
                   type: string
                 adapter:
                   type: string
-                  description: Registered adapter type from /api/v1/adapters, including proxmox-ve, proxmox-backup, proxmox-mail, truenas (JSON-RPC), truenas-core (REST v2), flytimp (automation API, FLYTIMP 0.57.0 or later) and routeros (MikroTik RouterOS 7.19 or later). The TrueNAS web_ui, FLYTIMP console-https and routeros www-ssl bindings use the connection's HTTPS endpoint.
+                  description: Registered adapter type from /api/v1/adapters, including proxmox-ve, proxmox-backup, proxmox-mail, truenas (JSON-RPC), truenas-core (REST v2), flytimp (automation API, FLYTIMP 0.57.0 or later), styrimp (certificate API, STYRIMP 0.2.0 or later) and routeros (MikroTik RouterOS 7.19 or later). The TrueNAS web_ui, FLYTIMP and STYRIMP console-https and routeros www-ssl bindings use the connection's HTTPS endpoint.
                 host:
                   type: string
                 port:

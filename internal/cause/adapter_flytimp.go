@@ -1,5 +1,7 @@
 package cause
 
+import "strings"
+
 const (
 	FLYTIMPVersionUnsupported   = "flytimp_version_unsupported"
 	FLYTIMPActionMissing        = "flytimp_action_missing"
@@ -17,52 +19,78 @@ const (
 	FLYTIMPCertificateUncertain = "flytimp_certificate_uncertain"
 )
 
+// certificateConsole is the wording of a product that takes its console
+// certificate through the API of FLYTIMP. The codes are its own.
+type certificateConsole struct {
+	name        string
+	unsupported string // what to update
+	notManaged  string
+	noHostname  string // where the host name is set
+	actions     string // how to create the credential
+	names       string // what else corrects a missing name
+	log         string
+}
+
 func init() {
+	registerCertificateConsole("flytimp", certificateConsole{
+		name:        "FLYTIMP",
+		unsupported: "Update FLYTIMP to version 0.57.0 or later, then try again.",
+		notManaged:  "This FLYTIMP has no HTTPS listener of its own, so it cannot take a certificate. Install the certificate on the system in front of it that serves HTTPS.",
+		noHostname:  "FLYTIMP has no Console HTTPS address. Set it in the FLYTIMP settings, then deliver again. Nothing was changed.",
+		actions:     "Create a credential with platform-certificate:read and platform-certificate:write in FLYTIMP and replace the one stored here.",
+		names:       "Add the name to the certificate or correct the Console HTTPS address in FLYTIMP.",
+		log:         "Check the FLYTIMP log, then retry.",
+	})
+}
+
+// registerCertificateConsole registers every code under the prefix of the product.
+func registerCertificateConsole(prefix string, p certificateConsole) {
+	code := func(flytimp string) string { return prefix + strings.TrimPrefix(flytimp, "flytimp") }
 	registerFixedSentences(map[string]string{
-		FLYTIMPVersionUnsupported:   "This FLYTIMP cannot take its console certificate through the API. Update FLYTIMP to version 0.57.0 or later, then try again.",
-		FLYTIMPHTTPSNotManaged:      "This FLYTIMP has no HTTPS listener of its own, so it cannot take a certificate. Install the certificate on the system in front of it that serves HTTPS.",
-		FLYTIMPNotDirect:            "The certificate at this address is not the one FLYTIMP reports, so another system answers in front of it. Use the address of the FLYTIMP listener itself.",
-		FLYTIMPHostnameNotSet:       "FLYTIMP has no Console HTTPS address. Set it in the FLYTIMP settings, then deliver again. Nothing was changed.",
-		FLYTIMPCertificateChanged:   "FLYTIMP served a different certificate than the one this delivery was planned to replace. It was not overwritten. Check who changed it, then deliver again.",
-		FLYTIMPBusy:                 "FLYTIMP is running an update, a restore or a storage operation. Nothing was changed. The delivery waits and tries again.",
-		FLYTIMPDeploymentRunning:    "FLYTIMP is installing another certificate. Nothing was changed by this delivery. It waits and tries again.",
-		FLYTIMPInstalling:           "FLYTIMP has accepted the certificate and is still installing it. VERNIMP asks for the result and does not send it again.",
-		FLYTIMPDeploymentConflict:   "FLYTIMP already used the ID of this delivery for another certificate. Nothing was changed. Retry to deliver under a new ID.",
-		FLYTIMPCertificateUncertain: "FLYTIMP could neither finish the change nor confirm that the previous certificate is back. Check the certificate on the FLYTIMP server, then retry.",
+		code(FLYTIMPVersionUnsupported):   "This " + p.name + " cannot take its console certificate through the API. " + p.unsupported,
+		code(FLYTIMPHTTPSNotManaged):      p.notManaged,
+		code(FLYTIMPNotDirect):            "The certificate at this address is not the one " + p.name + " reports, so another system answers in front of it. Use the address of the " + p.name + " listener itself.",
+		code(FLYTIMPHostnameNotSet):       p.noHostname,
+		code(FLYTIMPCertificateChanged):   p.name + " served a different certificate than the one this delivery was planned to replace. It was not overwritten. Check who changed it, then deliver again.",
+		code(FLYTIMPBusy):                 p.name + " is running an update, a restore or a storage operation. Nothing was changed. The delivery waits and tries again.",
+		code(FLYTIMPDeploymentRunning):    p.name + " is installing another certificate. Nothing was changed by this delivery. It waits and tries again.",
+		code(FLYTIMPInstalling):           p.name + " has accepted the certificate and is still installing it. VERNIMP asks for the result and does not send it again.",
+		code(FLYTIMPDeploymentConflict):   p.name + " already used the ID of this delivery for another certificate. Nothing was changed. Retry to deliver under a new ID.",
+		code(FLYTIMPCertificateUncertain): p.name + " could neither finish the change nor confirm that the previous certificate is back. Check the certificate on the " + p.name + " server, then retry.",
 	})
 	registerSentences(map[string]func(Cause, bool) string{
-		FLYTIMPActionMissing: func(c Cause, _ bool) string {
-			s := "The FLYTIMP credential does not allow an action this target needs"
+		code(FLYTIMPActionMissing): func(c Cause, _ bool) string {
+			s := "The " + p.name + " credential does not allow an action this target needs"
 			if a := text(c.Evidence, "action"); a != "" {
-				s = "The FLYTIMP credential does not allow the action " + a
+				s = "The " + p.name + " credential does not allow the action " + a
 			}
-			return s + ". Create a credential with platform-certificate:read and platform-certificate:write in FLYTIMP and replace the one stored here."
+			return s + ". " + p.actions
 		},
-		FLYTIMPHostnameMismatch: func(c Cause, _ bool) string {
-			s := "The certificate does not cover the host name of the FLYTIMP console"
+		code(FLYTIMPHostnameMismatch): func(c Cause, _ bool) string {
+			s := "The certificate does not cover the host name of the " + p.name + " console"
 			if h := text(c.Evidence, "hostname"); h != "" {
 				s += " (" + h + ")"
 			}
-			return s + ". Add the name to the certificate or correct the Console HTTPS address in FLYTIMP. Nothing was changed."
+			return s + ". " + p.names + " Nothing was changed."
 		},
-		FLYTIMPCertificateRefused: func(c Cause, _ bool) string {
-			s := "FLYTIMP refused the certificate and changed nothing."
+		code(FLYTIMPCertificateRefused): func(c Cause, _ bool) string {
+			s := p.name + " refused the certificate and changed nothing."
 			if r := text(c.Evidence, "reason"); r != "" {
-				s += " FLYTIMP says: " + r
+				s += " " + p.name + " says: " + r
 			}
 			return s
 		},
-		FLYTIMPCertificateRestored: func(c Cause, _ bool) string {
-			why := "FLYTIMP could not install the certificate"
+		code(FLYTIMPCertificateRestored): func(c Cause, _ bool) string {
+			why := p.name + " could not install the certificate"
 			switch text(c.Evidence, "code") {
 			case "WRITE_FAILED":
-				why = "FLYTIMP could not store the certificate"
+				why = p.name + " could not store the certificate"
 			case "LISTENER_CHECK_FAILED":
-				why = "The FLYTIMP listener did not serve the certificate after the change"
+				why = "The " + p.name + " listener did not serve the certificate after the change"
 			case "INTERRUPTED":
-				why = "FLYTIMP stopped while it was installing the certificate"
+				why = p.name + " stopped while it was installing the certificate"
 			}
-			return why + ". It put the previous certificate back and checked that it is served. Check the FLYTIMP log, then retry."
+			return why + ". It put the previous certificate back and checked that it is served. " + p.log
 		},
 	})
 }
