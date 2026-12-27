@@ -387,7 +387,25 @@ func checkOrphanMarker(t *testing.T, err error, marker string) {
 	if err == nil || strings.Contains(err.Error(), "recover status") {
 		t.Fatalf("restore needs a way out with no active journal: %v", err)
 	}
-	wantAll(t, err.Error(), marker, UpdaterJournal, "no active", "offline", "inventory", "verified backup", "clean replacement")
+	wantAll(t, err.Error(), marker, UpdaterJournal, "no active", "offline", "inventory", "verified backup", "clean replacement", "cannot resume", "even if you know")
+}
+
+func TestRestoreChecksUpdateProtectionBeforeReturningUnits(t *testing.T) {
+	for _, file := range []string{updates.HoldFile, "stopped"} {
+		t.Run(file, func(t *testing.T) {
+			h, _, _ := givenUp(t, "start "+units[0])
+			h.refuses = nil
+			marker := path.Join(updates.Directory, file)
+			require(t, h.write(marker, nil, 0o644, rootOwner))
+			before := snapshot(h)
+			h.writes = nil
+			_, err := runHost(h, restoreYes, "restore", "--archive", lostFile)
+			if err == nil || !strings.Contains(err.Error(), marker) || len(h.writes) != 0 {
+				t.Fatalf("restore wrote %v before refusing: %v", h.writes, err)
+			}
+			sameSnapshot(t, before, snapshot(h))
+		})
+	}
 }
 
 func TestRestoreDoesNotOfferAnotherInstancesPreparedUpdate(t *testing.T) {

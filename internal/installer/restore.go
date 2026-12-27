@@ -126,7 +126,7 @@ func (c *command) restore(ctx context.Context, archive string) error {
 	case strings.Contains(strings.ToLower(err.Error()), "nothing was changed"):
 		return err
 	}
-	return fmt.Errorf("%w\n\nNothing was changed", err)
+	return fmt.Errorf("%w\n\nNothing was changed in the data of this server", err)
 }
 
 func (c *command) restoreBackup(ctx context.Context, archive string) error {
@@ -148,26 +148,25 @@ func (c *command) restoreBackup(ctx context.Context, archive string) error {
 	if s == nil || s.Phase != installed && s.Phase != restoring {
 		return errors.New("VERNIMP is not completely installed on this server. Install it first, or finish the installation. Then run this command again")
 	}
-	if err := c.noUpdatePhase(); err != nil {
+	if err := c.restoreProtection(s); err != nil {
 		return err
-	}
-	for _, file := range []string{updates.HoldFile, "stopped"} {
-		marker := path.Join(updates.Directory, file)
-		if present, err := c.present(marker); err != nil {
-			return err
-		} else if present {
-			inspect := ""
-			if s.Restore != nil {
-				inspect = fmt.Sprintf(" The restore was interrupted. Inspect both %s and %s before choosing a copy.", s.Answers.DataDir, s.Restore.Folder)
-			}
-			return fmt.Errorf("update marker %s exists but %s has no active update. Keep this computer offline. Preserve the marker, update records, inventory, data and key.%s If you cannot match the marker to the update, restore a verified backup on a clean replacement. Nothing was changed by this attempt", marker, UpdaterJournal, inspect)
-		}
 	}
 	if err := c.managedUnits(ctx); err != nil {
 		return err
 	}
 	if !c.host.runsFrom(path.Join(releases, s.Version)) {
 		return fmt.Errorf("use the installed program: sudo %s restore --archive FILE", installerCommand)
+	}
+	if len(s.Units) != 0 {
+		c.returnRecordedUnits(ctx, s)
+		// A failed save can leave the in-memory list ahead of the inventory.
+		s, err = c.state()
+		if err != nil {
+			return err
+		}
+		if s == nil {
+			return errors.New("the installation inventory is missing after retrying service changes. Keep this computer offline and inspect the installation records")
+		}
 	}
 	if r := s.Restore; r != nil {
 		c.changed = true
@@ -196,6 +195,26 @@ func (c *command) restoreBackup(ctx context.Context, archive string) error {
 		return errors.New("this server runs VERNIMP with separate tenants, and a restore cannot replace those. Install VERNIMP on a new server and restore there. See “Restore an archive” in the runbook")
 	}
 	return c.prepareRestore(ctx, s, archive)
+}
+
+// Check under the installer lock before any retry can start a service.
+func (c *command) restoreProtection(s *installState) error {
+	if err := c.noUpdatePhase(); err != nil {
+		return err
+	}
+	for _, file := range []string{updates.HoldFile, "stopped"} {
+		marker := path.Join(updates.Directory, file)
+		if present, err := c.present(marker); err != nil {
+			return err
+		} else if present {
+			inspect := ""
+			if s.Restore != nil {
+				inspect = fmt.Sprintf(" The restore was interrupted. Inspect both %s and %s before choosing a copy.", s.Answers.DataDir, s.Restore.Folder)
+			}
+			return fmt.Errorf("update marker %s exists but %s has no active update. Keep this computer offline. Preserve the marker, update records, inventory, data and key.%s If you cannot resume or recover the update safely, restore a verified backup on a clean replacement, even if you know which update left the marker. Nothing was changed by this attempt", marker, UpdaterJournal, inspect)
+		}
+	}
+	return nil
 }
 
 func newerBackup(m backup.Manifest, s *installState) error {
@@ -788,9 +807,13 @@ func (c *command) returnUnits(ctx context.Context) {
 	}
 	defer lock.Close()
 	s, err := c.state()
-	if err != nil || s == nil || len(s.Units) == 0 {
+	if err != nil || s == nil || len(s.Units) == 0 || c.restoreProtection(s) != nil {
 		return
 	}
+	c.returnRecordedUnits(ctx, s)
+}
+
+func (c *command) returnRecordedUnits(ctx context.Context, s *installState) {
 	if err := c.settleUnits(ctx, s); err != nil {
 		c.say("An earlier restore was given up: %v.\n\n", err)
 		return

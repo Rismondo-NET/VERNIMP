@@ -525,7 +525,14 @@ func TestRetentionAtTheSameClockReading(t *testing.T) {
 		}
 		existing, err := os.ReadDir(f.out)
 		must(t, err)
-		n, err := prune(f.out, f.id, 1, Record{CreatedAt: f.clk.Now(), Name: published}, existing)
+		path := filepath.Join(f.out, published)
+		info, err := os.Stat(path)
+		must(t, err)
+		sum, err := fileDigest(f.ctx, path)
+		must(t, err)
+		pass := retention{dir: f.out, instance: f.id, existing: existing, published: Record{CreatedAt: f.clk.Now(), Name: published},
+			verified: &sidecars{archiveInfo: info, archiveSHA256: sum}}
+		n, err := pass.prune(f.ctx, 1)
 		must(t, err)
 		files, err := os.ReadDir(f.out)
 		must(t, err)
@@ -558,23 +565,91 @@ func TestRetentionKeepsNewestWithinEachGroup(t *testing.T) {
 	}
 }
 
+func TestRetentionRequiresTheVerifiedPublication(t *testing.T) {
+	limitBackup(t)
+	for _, fault := range []string{"truncated", "missing", "same size", "identical replacement", "unrecorded successor", "damaged successor"} {
+		t.Run(fault, func(t *testing.T) {
+			f := newFixture(t, "")
+			_, good, _ := f.make(t, 0)
+			before, err := fileDigest(f.ctx, good)
+			must(t, err)
+			f.clk.Advance(time.Hour)
+			var published string
+			opt := CreateOptions{Database: f.dbPath, Out: f.out, KEKFile: f.keyPath, Keep: 1, Clock: f.clk, ServerVersion: "test"}
+			opt.Progress = func(line string) {
+				if name, ok := strings.CutPrefix(line, "Verified archive published: "); ok {
+					published = filepath.Join(f.out, name)
+				}
+				if line != "Backup recorded in the live audit log." {
+					return
+				}
+				switch fault {
+				case "truncated":
+					must(t, os.Truncate(published, 0))
+				case "missing":
+					must(t, os.Remove(published))
+				case "unrecorded successor":
+					must(t, os.Remove(published))
+					f.clk.Advance(time.Hour)
+					f.pack(t)
+				case "damaged successor":
+					must(t, os.Remove(published))
+					f.clk.Advance(time.Hour)
+					_, next, _ := f.make(t, 0)
+					data, err := os.ReadFile(next)
+					must(t, err)
+					data[len(data)/2] ^= 1
+					must(t, os.WriteFile(next, data, 0o600))
+				default:
+					data, err := os.ReadFile(published)
+					must(t, err)
+					if fault == "same size" {
+						data[len(data)/2] ^= 1
+					} else {
+						must(t, os.Remove(published))
+					}
+					must(t, os.WriteFile(published, data, 0o600))
+				}
+			}
+			rec, err := Create(f.ctx, opt)
+			if cause.Of(err).Code != "backup_retention_failed" || rec.Name != filepath.Base(published) || !strings.Contains(err.Error(), "could no longer be verified") {
+				t.Errorf("missing retention warning for %q: %v", rec.Name, err)
+			}
+			if after, err := fileDigest(f.ctx, good); err != nil || after != before {
+				t.Fatalf("last intact backup lost: %v", err)
+			}
+		})
+	}
+}
+
 func TestRetentionOverlappingPublications(t *testing.T) {
 	limitBackup(t)
-	f := newFixture(t, "")
-	// Both runs publish before the first can prune. Finish the second run
-	// first so a delayed pass cannot remove its replacement.
-	var second string
-	_, err := Create(f.ctx, CreateOptions{Database: f.dbPath, Out: f.out, KEKFile: f.keyPath,
-		Keep: 1, Clock: f.clk, ServerVersion: "test", Progress: func(line string) {
-			if line == "Backup recorded in the live audit log." {
-				_, second, _ = f.make(t, 1)
-			}
-		}})
-	must(t, err)
-	files, err := os.ReadDir(f.out)
-	must(t, err)
-	if len(files) != 1 || files[0].Name() != filepath.Base(second) {
-		t.Fatalf("overlapping publications left %v, want only %s", files, second)
+	for _, tc := range []struct {
+		beforeAudit, backwards bool
+	}{{}, {beforeAudit: true}, {backwards: true}} {
+		f := newFixture(t, "")
+		// Finish the second run before the first can prune. Distinct times
+		// make the expected result independent of random archive names.
+		var second string
+		first, err := Create(f.ctx, CreateOptions{Database: f.dbPath, Out: f.out, KEKFile: f.keyPath,
+			Keep: 1, Clock: f.clk, ServerVersion: "test", Progress: func(line string) {
+				if tc.beforeAudit && strings.HasPrefix(line, "Verified archive published: ") ||
+					!tc.beforeAudit && line == "Backup recorded in the live audit log." {
+					if tc.backwards {
+						f.clk.StepBack(time.Hour)
+					} else {
+						f.clk.Advance(time.Hour)
+					}
+					_, second, _ = f.make(t, 1)
+				}
+			}})
+		must(t, err)
+		_, err = os.Stat(second)
+		must(t, err)
+		_, err = os.Stat(filepath.Join(f.out, first.Name))
+		if tc.backwards && err != nil || !tc.backwards && !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("first publication after overlapping pass (%+v): %v", tc, err)
+		}
 	}
 }
 

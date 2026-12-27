@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -306,7 +307,15 @@ func createArchive(ctx context.Context, opt CreateOptions, live *store.DB, v *va
 		if listErr != nil {
 			return out, wrap("backup_retention_failed", "the backup succeeded, but the backups folder could not be listed", listErr)
 		}
-		n, err := prune(opt.Out, m.InstanceID, opt.Keep, out, existing)
+		pass := retention{dir: opt.Out, instance: m.InstanceID, existing: existing, published: out, verified: checked}
+		n, err := pass.prune(ctx, opt.Keep)
+		if errors.Is(err, errPublicationLost) {
+			if err == errPublicationLost && pass.superseded(ctx, live.SQL(), v, snapshot) {
+				opt.Progress.say("A later verified backup replaced this archive. Retention stopped.")
+				return out, nil
+			}
+			return out, wrap("backup_retention_failed", "retention stopped because "+name+" could no longer be verified. Keep earlier backups and check the backups folder", err)
+		}
 		if err != nil {
 			return out, wrap("backup_retention_failed", "the backup succeeded, but the retention pass did not finish", err)
 		}
@@ -443,19 +452,71 @@ func schemaError(version, latest int) error {
 	return wrap("backup_schema_unsupported", fmt.Sprintf("database schema %d is not supported by this binary (supports through %d)", version, latest), nil)
 }
 
-func prune(dir, instance string, keep int, published Record, existing []os.DirEntry) (int, error) {
+var errPublicationLost = errors.New("the published backup could no longer be verified")
+
+type retention struct {
+	dir, instance string
+	existing      []os.DirEntry
+	published     Record
+	verified      *sidecars
+}
+
+// A later pass may already have retired our name. Only accept a new,
+// authenticated archive in this folder with a matching live success record.
+// Audit order alone is insufficient: the first publisher may log last.
+func (r retention) superseded(ctx context.Context, q store.Querier, v *vault.Vault, scratchDB string) bool {
+	if _, err := os.Lstat(filepath.Join(r.dir, r.published.Name)); !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	rows, err := q.QueryContext(ctx, `SELECT json_extract(detail,'$.name'), json_extract(detail,'$.size_bytes'), json_extract(detail,'$.head_hash')
+		FROM audit_log WHERE action='backup.created' AND object_type='instance' AND object_id=? AND seq>?
+		AND outcome='ok' AND json_extract(detail,'$.authenticated')=1 ORDER BY seq DESC`, r.instance, r.published.ChainHead.Seq)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name, head string
+		var size int64
+		if rows.Scan(&name, &size, &head) != nil {
+			return false
+		}
+		if name == r.published.Name || ArchiveBasename(name, r.instance) == "" || slices.ContainsFunc(r.existing, func(e os.DirEntry) bool { return e.Name() == name }) {
+			continue
+		}
+		path := filepath.Join(r.dir, name)
+		m, st, ok := candidate(path, r.instance)
+		if !ok || st.Size() != size || m.ChainHead.Hash != head {
+			continue
+		}
+		// Release the read transaction and reuse our private extraction
+		// space rather than requiring room for another database.
+		if rows.Close() != nil || os.Remove(scratchDB) != nil {
+			return false
+		}
+		manifest, files, err := unpack(ctx, path, scratchDB, v, false)
+		if err != nil || !os.SameFile(st, files.archiveInfo) || manifest.InstanceID != r.instance || manifest.ChainHead.Hash != head {
+			return false
+		}
+		after, err := os.Lstat(path)
+		return err == nil && os.SameFile(st, after) && after.Size() == size && after.ModTime().Equal(st.ModTime())
+	}
+	return false
+}
+
+func (r retention) prune(ctx context.Context, keep int) (int, error) {
 	type archive struct {
 		path string
 		m    Manifest
 		info os.FileInfo
 	}
 	var all []archive
-	for _, e := range existing {
-		if e.Name() == published.Name {
+	for _, e := range r.existing {
+		if e.Name() == r.published.Name {
 			continue
 		}
-		path := filepath.Join(dir, e.Name())
-		if m, st, ok := candidate(path, instance); ok {
+		path := filepath.Join(r.dir, e.Name())
+		if m, st, ok := candidate(path, r.instance); ok {
 			all = append(all, archive{path, m, st})
 		}
 	}
@@ -467,11 +528,17 @@ func prune(dir, instance string, keep int, published Record, existing []os.DirEn
 	})
 	// Reserve a current slot for this publication, even on a timestamp tie.
 	// Repeated clock corrections share one bounded later-dated history.
+	survivor := filepath.Join(r.dir, r.published.Name)
+	verified := r.verified.archiveInfo
+	if checkCombinedFile(ctx, survivor, verified, r.verified.archiveSHA256) != nil {
+		return 0, errPublicationLost
+	}
 	current, future := keep-1, keep
 	var n int
 	var errs []error
+	var lost bool
 	for _, a := range all {
-		if a.m.CreatedAt.After(published.CreatedAt) {
+		if a.m.CreatedAt.After(r.published.CreatedAt) {
 			if future > 0 {
 				future--
 				continue
@@ -483,6 +550,10 @@ func prune(dir, instance string, keep int, published Record, existing []os.DirEn
 		if st, err := os.Lstat(a.path); err != nil || !os.SameFile(a.info, st) {
 			continue
 		}
+		if st, err := os.Lstat(survivor); err != nil || !os.SameFile(st, verified) || st.Size() != verified.Size() || !st.ModTime().Equal(verified.ModTime()) {
+			lost = true
+			break
+		}
 		if err := os.Remove(a.path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			errs = append(errs, err)
 		} else if err == nil {
@@ -490,9 +561,16 @@ func prune(dir, instance string, keep int, published Record, existing []os.DirEn
 		}
 	}
 	if n > 0 {
-		errs = append(errs, syncDir(dir))
+		errs = append(errs, syncDir(r.dir))
 	}
-	return n, errors.Join(errs...)
+	err := errors.Join(errs...)
+	if lost {
+		if err != nil {
+			return n, errors.Join(errPublicationLost, err)
+		}
+		return n, errPublicationLost
+	}
+	return n, err
 }
 
 func syncDir(path string) error {

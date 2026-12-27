@@ -269,7 +269,9 @@ func (c *command) run(ctx context.Context, args []string) (err error) {
 		if err := c.unfinishedRestore(name); err != nil {
 			return err
 		}
-		if !slices.Contains([]string{"preflight", "status", "uninstall"}, name) {
+		// Restore settles outstanding units under its own lock, after
+		// checking update protection and before inspecting the backup.
+		if !slices.Contains([]string{"preflight", "status", "uninstall", "restore"}, name) {
 			// The command may be what cures a unit, so it runs in any case.
 			c.returnUnits(ctx)
 			defer func() {

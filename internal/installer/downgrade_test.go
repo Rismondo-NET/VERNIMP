@@ -46,6 +46,7 @@ func TestDowngradeCarriesOnlyVerifiedPublisherTrust(t *testing.T) {
 		{name: "missing rotation", pins: keys, stopAt: rotation},
 		{name: "unexpected rotation", pins: keys, record: rotation, noRotation: true, stopAt: rotation},
 		{name: "changed source", pins: keys, record: rotation, stopAt: keys},
+		{name: "lost source", pins: keys, noRotation: true, stopAt: keys},
 		{name: "changed copy", pins: keys, record: rotation, stopAt: keys},
 		{name: "pins only", pins: keys, noRotation: true},
 		{name: "explicitly unpinned", noPins: true, noRotation: true},
@@ -84,23 +85,36 @@ func TestDowngradeCarriesOnlyVerifiedPublisherTrust(t *testing.T) {
 				require(t, os.Link(filepath.Join(dir, "etc/vernimp", keys), filepath.Join(dir, "other-name")))
 			case "changed source":
 				uninstall += "; echo changed > ./etc/vernimp/" + keys
+			case "lost source":
+				uninstall += "; mv ./etc/vernimp/" + keys + " ./lost"
 			case "changed copy":
 				prefix += "cp() { command cp \"$@\"; echo changed > ./etc/vernimp/" + keys + "; }\n"
 			}
 			adapt := strings.NewReplacer("/opt/vernimp/current/vernimp-installer uninstall", uninstall,
 				"/etc/vernimp", "./etc/vernimp", "/opt/vernimp", "./opt/vernimp", "/var/lib/vernimp", "./var/lib/vernimp",
 				"suffix=.0.1.51", "suffix="+suffix, "keys=REPLACE_WITH_SHA256", "keys="+keyHash, "rotation=none", "rotation="+rotHash)
-			cmd := exec.Command(shell, "-eu", "-c", prefix+adapt.Replace(strings.ReplaceAll(blocks[0][1], "\r", "")))
-			cmd.Dir = dir
-			out, err := cmd.CombinedOutput()
+			run := func(checkOnly string) (string, error) {
+				body := strings.ReplaceAll(blocks[0][1], "\r", "")
+				if checkOnly != "" {
+					body = strings.Replace(body, "check_only=", "check_only="+checkOnly, 1)
+				}
+				cmd := exec.Command(shell, "-eu", "-c", prefix+adapt.Replace(body))
+				cmd.Dir = dir
+				out, err := cmd.CombinedOutput()
+				return string(out), err
+			}
+			out, err := run("")
 			if tc.stopAt != "" {
-				if err == nil || !strings.Contains(string(out), tc.stopAt) {
+				if err == nil || !strings.Contains(out, tc.stopAt) {
 					t.Fatalf("want stop at %s, got %v: %s", tc.stopAt, err, out)
 				}
 				if tc.name == "wrong suffix" {
 					if _, err := os.Stat(filepath.Join(dir, "removed")); !os.IsNotExist(err) {
 						t.Fatal("wrong version reached uninstall")
 					}
+				}
+				if tc.name == "changed source" || tc.name == "lost source" {
+					checkDowngradeRecovery(t, dir, suffix, tc.record, run)
 				}
 				return
 			}
@@ -118,4 +132,37 @@ func TestDowngradeCarriesOnlyVerifiedPublisherTrust(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Step 4 leaves the rejected configuration aside. Check the independent
+// copy both before and after the move, without running uninstall again.
+func checkDowngradeRecovery(t *testing.T, dir, suffix, rotation string, run func(string) (string, error)) {
+	t.Helper()
+	config := filepath.Join(dir, "etc/vernimp")
+	require(t, os.Rename(config, filepath.Join(dir, "partial")))
+	if out, err := run("$src"); err == nil || !strings.Contains(out, "release-keys.json") {
+		t.Fatalf("rejected source was not checked before return: %v: %s", err, out)
+	}
+	writeTestFile(t, dir, "recovered/release-keys.json", []byte("release-keys.json"))
+	if rotation != "" {
+		writeTestFile(t, dir, "recovered/release-rotation.json", []byte(rotation))
+	}
+	check := func(folder string) {
+		t.Helper()
+		if out, err := run(folder); err != nil || !strings.Contains(out, "Publisher settings checked") {
+			t.Fatalf("could not check %s: %v: %s", folder, err, out)
+		}
+	}
+	check("./recovered")
+	require(t, os.Rename(filepath.Join(dir, "recovered"), config))
+	for _, path := range []string{"opt/vernimp", "var/lib/vernimp"} {
+		require(t, os.Rename(filepath.Join(dir, path+suffix), filepath.Join(dir, path)))
+	}
+	check("/etc/vernimp")
+	writeTestFile(t, dir, "etc/vernimp/release-keys.json", []byte("changed again"))
+	if out, err := run("/etc/vernimp"); err == nil || !strings.Contains(out, "release-keys.json") {
+		t.Fatalf("resumed with changed pins: %v: %s", err, out)
+	}
+	_, err := os.Stat(config + suffix)
+	require(t, err)
 }
