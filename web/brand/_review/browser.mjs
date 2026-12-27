@@ -220,8 +220,9 @@ export async function launch({ spki, shots, profileRoot = tmpdir(), flags = [] }
   const edge = [
     'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
     'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
+    '/opt/google/chrome/chrome', // Linux
   ].find(existsSync);
-  if (!edge) throw new Error('Microsoft Edge not found');
+  if (!edge) throw new Error('Neither Microsoft Edge nor Google Chrome found');
   mkdirSync(shots, { recursive: true });
   mkdirSync(profileRoot, { recursive: true });
   const profile = mkdtempSync(join(profileRoot, 'vernimp-check-'));
