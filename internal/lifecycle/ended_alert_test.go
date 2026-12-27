@@ -73,6 +73,29 @@ func TestAlertsSayThatACertificateHasEnded(t *testing.T) {
 	f.exec(`UPDATE versions SET not_after_ms=? WHERE id='ver_new'`, store.Ms(f.clk.Now().Add(3*24*time.Hour)))
 	check(false)
 	f.alertWords(ConditionExpiring, "Certificate expires soon")
+	// An uploaded certificate has the same sentence for every version, but its
+	// date is the one of the newest.
+	check(true)
+	next := f.clk.Now().Add(4 * 24 * time.Hour)
+	f.exec(`UPDATE versions SET not_after_ms=? WHERE id='ver_new'`, store.Ms(next))
+	count := func() (n int) {
+		f.must(f.db.SQL().QueryRowContext(t.Context(), `SELECT count(*) FROM notification_outbox`).Scan(&n))
+		return n
+	}
+	messages := count()
+	check(true)
+	if got := expiryAlert(f, ConditionExpiring, true); got.RenewalEvidence["expires_at"] != next.UTC().Format(time.RFC3339) {
+		t.Errorf("the date of the former version stays: %v", got.RenewalEvidence)
+	}
+	if n := count(); n != messages {
+		t.Errorf("a new date sent %d more messages", n-messages)
+	}
+	updated := expiryAlert(f, ConditionExpiring, true).Updated
+	f.clk.Advance(time.Minute)
+	check(true)
+	if again := expiryAlert(f, ConditionExpiring, true).Updated; !again.Equal(updated) {
+		t.Error("the alert is written again although nothing changed")
+	}
 }
 
 // An older version said "expired" in the alert, but kept the title "expires soon"

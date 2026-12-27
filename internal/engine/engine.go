@@ -1285,6 +1285,7 @@ func (e *Engine) finishObserved(ctx context.Context, h Handler, job Job, rec Ste
 
 // DiagnosticLimit keeps the terminal outcome of a step when a subsequent
 // read to explain that outcome hit a rate limit. Only the read sets a pause.
+// It is for Do, not for Reconcile: an exhausted read-back does not look at it.
 type DiagnosticLimit struct {
 	Failure error
 	Limit   *remote.Error
