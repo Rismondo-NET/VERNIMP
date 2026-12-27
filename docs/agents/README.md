@@ -1232,7 +1232,7 @@ If only `removal.json.new` was written, move that unfinished file to a protected
 
 Uninstall the service first. Download **Agent and scripts (.zip)** under **Systems → Agents → Install an agent… → Other ways**, extract it to a folder only administrators can change and run `powershell -ExecutionPolicy Bypass -File .\Uninstall-Worker.ps1` there as administrator. Starting a removal this way needs a readable identity. The script also removes shared secrets left by an interrupted Network Policy Server delivery.
 
-If `operation.lock` cannot be opened, check permissions and which program holds it. A delivery may still be running. Wait for it to finish. If the **VERNIMP Worker** task appears stuck, check the affected services and delivery first. Arrange a controlled restart only when it is safe, then check the journal again with `Status-Worker.ps1`. Use `-Force` only after you have checked the services yourself and accept the loss of unfinished or unreadable records. Repeating it cannot clear a lock or correct permissions.
+If `operation.lock` cannot be opened, check permissions and which program holds it. A delivery may still be running. Wait for it to finish. If the **VERNIMP Worker** task appears stuck, check the affected services and delivery first. Arrange a controlled restart only when it is safe, then check the journal again in an elevated console with `powershell -ExecutionPolicy Bypass -File "C:\ProgramData\VERNIMP-Worker\Status-Worker.ps1"`. Use `-Force` only after you have checked the services yourself and accept the loss of unfinished or unreadable records. Repeating it cannot clear a lock or correct permissions.
 
 ### Windows: the former agent after Connect again
 
