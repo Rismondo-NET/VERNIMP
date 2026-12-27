@@ -317,16 +317,23 @@ func (r *Report) lead() [][]words {
 		if x.Tried != nil {
 			retried[c] = true
 		}
+		place := func(name string) string {
+			if c.unnamedFormer() {
+				return r.T("former.at")
+			}
+			return name
+		}
 		for _, name := range x.SeenAt {
-			confirmed[name] = true
+			confirmed[place(name)] = true
 		}
 		names := x.Missing
 		if !x.Seen && len(names) == 0 {
 			names = []string{x.Name}
 		} else if x.Seen {
-			confirmed[x.Name] = true
+			confirmed[place(x.Name)] = true
 		}
 		for _, name := range names {
+			name = place(name)
 			if !slices.Contains(missing, name) {
 				missing = append(missing, name)
 			}

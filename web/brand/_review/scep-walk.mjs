@@ -59,7 +59,11 @@ try {
   await page.eval("location.hash = 'settings/scep'");
   await page.wait("/No profiles/.test(document.querySelector('#main').textContent)", 'the empty list');
   await both('scep-empty');
+  check('list: nothing about failures before there is a profile', !/early failures/.test(await page.text('#main')));
   await page.clickText('New profile', '#main');
+  await page.wait("document.querySelector('#modal a[href=\"#settings/scep/new\"]')", 'the choice of the device');
+  await both('scep-choose');
+  await page.click('#modal a[href="#settings/scep/new"]');
   await page.wait("document.querySelector('#scep-profile')", 'the profile form');
   await both('scep-new');
   const namesError = () => page.eval("[document.querySelector('#scep-profile-dns').getAttribute('aria-invalid'), document.querySelector('[data-field=dns]').classList.contains('has-error')].join()");

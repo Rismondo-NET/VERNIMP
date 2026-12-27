@@ -7,6 +7,14 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
+func TestADCSListWarning(t *testing.T) {
+	s := new(Server)
+	v, severity, title := s.alertCause(t.Context(), nil, store.Alert{ObjectType: "ca_profile", Condition: cause.ADCSListUnknown})
+	if severity != "warning" || v.Severity != "warning" || title == "" {
+		t.Fatalf("status unknown must be a named warning: %+v, %s, %q", v, severity, title)
+	}
+}
+
 func TestServingCauseUsesLatestNamedLeaf(t *testing.T) {
 	t.Parallel()
 	first := store.Endpoint{Host: "host.test", Port: 443, SNI: "one.test"}

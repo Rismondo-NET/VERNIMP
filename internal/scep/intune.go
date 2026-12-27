@@ -341,7 +341,7 @@ func (s *Server) report(ctx context.Context, p Profile, transaction string) bool
 			return err
 		}
 		rows, err := tx.QueryContext(ctx, "SELECT "+recordColumns+`,created_ms FROM scep_requests
-			WHERE profile_id=?1 AND report_state='pending' AND state IN ('issued','refused') AND (?2='' OR transaction_id=?2) ORDER BY created_ms LIMIT 1000`, p.ID, transaction)
+			WHERE profile_id=?1 AND report_state='pending' AND decided_by='' AND state IN ('issued','refused') AND (?2='' OR transaction_id=?2) ORDER BY created_ms LIMIT 1000`, p.ID, transaction)
 		if err != nil {
 			return err
 		}
@@ -416,7 +416,7 @@ func (s *Server) reportOne(ctx context.Context, p Profile, row record) error {
 	}
 	if row.state == stateRefused {
 		code := intune.RefusedByPolicy
-		if row.cause == causeOrder || row.cause == causeIssuer {
+		if row.cause == causeOrder || row.cause == causeIssuer || causeKind(row.cause) == causeCertificate {
 			code = intune.IssuanceFailed
 		}
 		return s.askIntune(ctx, p, func(ctx context.Context, app intune.App) error {

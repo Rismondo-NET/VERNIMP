@@ -19,6 +19,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/namepolicy"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
 
 // SetupFacts is what a person agrees to. Everything in it is read or worked out
@@ -476,7 +477,7 @@ func (a Acting) checkSetupDraft(ctx context.Context, n *setupNow, r *SetupReview
 		}
 	}
 	if n.cert.ID != "" {
-		if err := refused(SetupStepCertificate, -1, checkKeyReaches(ownerView(ctx, n.setup.OwnerTeamID), db, n.cert.ID, n.conn.ID)); err != nil {
+		if err := refused(SetupStepCertificate, -1, checkKeyReaches(ownerView(ctx, n.setup.OwnerTeamID), db, n.cert.ID, n.conn.ID, "")); err != nil {
 			return err
 		}
 	}
@@ -538,6 +539,9 @@ func coversPlace(n *setupNow, p setupPlace, other store.SystemSetup, theirs stor
 
 // checkSetupPlace applies the checks of a pairing to a place that has none.
 func (s *Service) checkSetupPlace(ctx context.Context, n *setupNow, p setupPlace) error {
+	if why := workerchan.LocalKeyRefusal(p.want.Kind); n.keyHere && why != "" {
+		return conflictf("%s", why)
+	}
 	place := adapters.Binding{Kind: p.want.Kind, Params: p.want.Params}
 	if err := n.adapter.CheckBinding(place); err != nil {
 		return invalid("%v", err)

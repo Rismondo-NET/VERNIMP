@@ -17,7 +17,6 @@
   const adminOnly = (heading, action = 'manage') => html`${title(heading)}${panel('Administrator access required', html`<p>${roleReason(action)}</p>`)}`;
   const choices = (values) => values.map(([value, label]) => ({ value, label }));
   const challengeChoices = choices([['dns-01', 'DNS-01'], ['http-01', 'HTTP-01'], ['tls-alpn-01', 'TLS-ALPN-01']]);
-  const keyChoices = choices([['ecdsa-p256', 'ECDSA P-256'], ['ecdsa-p384', 'ECDSA P-384'], ['rsa-3072', 'RSA 3072'], ['rsa-4096', 'RSA 4096']]);
   const issuingChoices = (profiles) => profiles
     .filter((p) => p.source === 'vernimp')
     .map((p) => ({ value: p.id, label: p.name + ' (' + p.environment + ')' }));
@@ -107,7 +106,7 @@
           { name: 'identifiers', label: 'Allowed identifiers', type: 'list', rows: 2, required: true, hint: 'Enter one exact name, wildcard pattern, or enabled IP address per line. A wildcard covers one label.' },
           { name: 'allowIp', label: 'Allow IP address identifiers', type: 'checkbox' },
           number('validityDays', 'Maximum certificate validity (days)', 30, { max: 10950 }),
-          { name: 'keyTypes', label: 'Certificate keys', type: 'choices', options: keyChoices, value: ['ecdsa-p256', 'rsa-3072'], required: true },
+          { name: 'keyTypes', label: 'Certificate keys', type: 'choices', options: V.ui.keyChoices(), value: ['ecdsa-p256', 'rsa-3072'], required: true },
           { name: 'challenges', label: 'Validation methods', section: 'Proof of control', column: 'right', type: 'choices', options: challengeChoices, value: ['dns-01'], required: true },
           { name: 'validationNetworks', label: 'Validation networks', column: 'right', type: 'list', rows: 2, hint: 'For HTTP-01 and TLS-ALPN-01, enter the allowed private IP addresses or CIDRs, one per line.' },
           rate('accountOrdersPerHour', 'Orders per account', 20, 'Hourly limits'),
@@ -175,7 +174,7 @@
               { id: 'actions', label: '', locked: true, cell: (k) => !k.revoked && button('Revoke…', { action: 'revoke-acme-eab', data: { id: k.id } }) },
             ],
           }) : empty('No EAB credentials', 'Create an EAB credential to enroll the first client.')}`, { count: keys.length })}
-        ${admin && V.certManager?.panel(p, ca, keys, keyChoices)}
+        ${admin && V.certManager?.panel(p, ca, keys, V.ui.keyChoices())}
         ${panel('Accounts', accountSpec(data).remote.all > 0 ? V.tables.list('acme-account', accounts, accountTable(data))
           : empty('No accounts', 'Accounts appear after clients register with an EAB credential.'), { count: accountSpec(data).remote.all })}
         ${panel('Orders', orderSpec(data).remote.all > 0 ? V.tables.list('acme-order', orders, orderTable(data))
@@ -189,7 +188,7 @@
   }
 
   V.actions.register('copy-acme-directory', () => copy($('#acme-directory').textContent, 'Directory URL'));
-  V.actions.register('preview-cert-manager', () => V.certManager.open(V.current.data, keyChoices));
+  V.actions.register('preview-cert-manager', () => V.certManager.open(V.current.data, V.ui.keyChoices()));
 
   function profileApproval(profile, ca, action) {
     const ref = { type: 'acme_profile', id: profile.id };

@@ -206,6 +206,7 @@ try {
   assert.equal(await mobile.eval('document.activeElement.id'), 'main');
   await open(mobile, '#reports/inventory');
   await mobile.click('#main [data-jump="report-agenda"]');
+  assert.equal(await mobile.eval('document.activeElement.id'), 'report-agenda');
   await fits(mobile);
   await mobile.shot('report-mobile-light', { viewport: true });
   await mobile.size(320, 740);

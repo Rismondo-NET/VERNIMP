@@ -37,17 +37,28 @@ If a firewall on the server blocks the console port, the installer offers to ope
 
 ## 3. Open the link
 
-At the end the installer prints a link. Open it in your browser within two hours. It works once.
-
-The browser warns, because it does not know this server yet. Open the certificate in the warning and compare its SHA-256 fingerprint with the one the installer printed. If they match, continue. The page explains how to make the warning go away.
-
-Choose a user name and a password. You are signed in, and the setup guide opens.
+1. Open the link the installer prints. It works once, for two hours.
+2. In the browser warning, compare the certificate’s SHA-256 fingerprint with the one the installer printed. Stop if they differ. Check the address and the certificate on the server before continuing.
+3. Enter a **User name** for the first administrator.
+4. Choose a **Password** of at least 12 characters. Repeat it in **Password again**.
+5. Choose **Create and sign in**. The setup guide opens at **Backup**.
 
 ## 4. Continue in the console
 
-The setup guide leads to the first delivered certificate in seven short steps: backup, certificate source, domain proof, first delivery, alerts, sign-in and automation. Each step says when it is done. **Try it with a test certificate** makes and issues one with a CA for tests in one go. The line below follows the order by itself and says why if it fails. You can skip a step, or leave the guide and return at **Settings → Setup guide**. Stay with test certificates and test systems until the step **First delivery** says that VERNIMP has seen a certificate in use. Production always needs a named approval.
+For a first test, use a staging CA, a test name you control and a service that can safely serve an untrusted certificate. Production needs a named approval. Choose **Continue** after each completed step. **Finish later** saves your place for **Settings → Setup guide**.
 
-One thing belongs outside the console: **keep a copy of the backups and of the key on another system.** Without the key the backups are useless. See [Back up the data and the key](REFERENCE.md#back-up-the-data-and-the-key).
+1. In **Backup**, choose **Back up now**. Wait for confirmation. If the result is uncertain, check **Settings → Backup** before starting another backup.
+2. [Store the archive and the key separately off the server](REFERENCE.md#back-up-the-data-and-the-key). You need both to restore.
+3. In **Certificate source**, choose [a source that can sign](../issuers/README.md#choose-a-source). For ACME, choose **A public CA** and start with a staging directory. An internal CA can already offer a test certificate here.
+4. For ACME with DNS, list your dedicated test zone under **Settings → Server settings → DNS → Staging zones** before [adding the DNS provider](../issuers/README.md#2-add-the-dns-provider) in **Domain proof**.
+5. Under **Try it with a test certificate**, open **Make a test certificate** if it is collapsed. Enter a **Display name** and the test name under **DNS SANs**. Check **Optional details** for preselected values. The test form excludes production CAs and DNS providers.
+6. Choose **Create and issue**. Wait for **Issued** and the expiry date. If the order stops, choose **Open certificate** to check the cause. The certificate stays in VERNIMP until you deliver it.
+7. In **First delivery**, [choose a system and review the delivery](../consumers/README.md#add-a-certificate-in-one-go). Check the fingerprint on the live service. A place without a network check can finish this step with installation alone.
+8. In **Alerts**, test a notification channel and check that the message arrives.
+9. In **Sign-in**, keep local accounts or connect your directory.
+10. In **Automation**, review the renewal and cleanup rules before choosing **Finish & open Overview**.
+
+**Skip this step** lets you move on with work still open. Check the status of each step when you return.
 
 ## If something goes wrong
 
@@ -59,6 +70,6 @@ Every message says what is wrong, what was changed and which command comes next.
 | `curl` or `wget` shows an error and no question appears | The script did not arrive, or not completely, and nothing ran. Check the connection to `raw.githubusercontent.com` and run the command again. |
 | The link expired or got lost | `sudo /opt/vernimp/current/vernimp-installer setup-link` |
 | The console does not open | `sudo /opt/vernimp/current/vernimp-installer status`, then `sudo journalctl -u vernimpd -b` |
-| You want to start over | `sudo /opt/vernimp/current/vernimp-installer uninstall --purge` deletes VERNIMP with all its data. See [Remove VERNIMP](REFERENCE.md#remove-vernimp). |
+| You want to start over | On a server without separate tenants, `sudo /opt/vernimp/current/vernimp-installer uninstall --purge` deletes the data and local backups after confirmation. Read [Remove VERNIMP](REFERENCE.md#remove-vernimp) first. |
 
 [The reference](REFERENCE.md) covers unattended installation, servers without internet access, updates, roll back and monitoring.

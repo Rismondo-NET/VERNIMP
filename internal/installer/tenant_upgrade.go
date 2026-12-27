@@ -421,7 +421,7 @@ func (c *command) stageTenantUpgrade(ctx context.Context, h tenantUpgradeHost, a
 			return errTenantUpgradeWrite
 		}
 	}
-	if c.recordReleaseSignature(b.Version, media.proof) != nil || c.placeRelease(b) != nil {
+	if c.placeRelease(b) != nil || c.recordReleaseSignature(b.Version, media.proof) != nil {
 		return errTenantUpgradeWrite
 	}
 	if err := c.prepareUpgradeCopy(ctx, h, tenantUpgradeCopy(j.From, j.Target, j.Archive)); err != nil {
@@ -461,6 +461,7 @@ func (c *command) switchTenantUpgrade(ctx context.Context, h tenantUpgradeHost, 
 	if err = c.moveInstallation(h, s, j.Target, j.Manifest, files); err != nil {
 		return err
 	}
+	c.rememberSwitch(j.From, j.FromManifest, j.Target, j.Manifest)
 	j.Phase = upgradeCommit
 	return c.writeTenantUpgrade(j)
 }

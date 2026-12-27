@@ -188,7 +188,7 @@
   }
 
   /** The markup. The first heading level of the notes becomes h`top`, and no level is skipped below it. */
-  function render(source, top = 4) {
+  function render(source, top = 4, linkPrefix = '') {
     const { html } = V.ui;
     let links = 0; // the number tells links to the same address apart when the page is drawn again
     // The text of a link is a claim of its author. Unless it is the address itself, the server follows it.
@@ -202,7 +202,7 @@
       const inner = words(part.children);
       if (part.type === 'em') return html`<em>${inner}</em>`;
       if (part.type === 'strong') return html`<strong>${inner}</strong>`;
-      return html`<a href="${part.href}" data-id="${++links}" target="_blank" rel="noopener noreferrer">${inner}${server(part)}</a>`;
+      return html`<a href="${part.href}" data-id="${linkPrefix}${++links}" target="_blank" rel="noopener noreferrer">${inner}${server(part)}</a>`;
     });
     const blocks = parse(source);
     const first = Math.min(...blocks.filter(({ type }) => type === 'heading').map(({ level }) => level));

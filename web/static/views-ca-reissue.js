@@ -5,7 +5,6 @@
   const V = window.Vernimp;
   const { html, title, panel, chip, button, linkButton, facts, date, may, toast, openModal, closeModal, put, $ } = V.ui;
   const api = V.api;
-  const KEYS = ['ecdsa-p256', 'ecdsa-p384', 'rsa-3072', 'rsa-4096'];
   const keyName = (key) => key ? V.ui.keyName(key) : 'as before';
   const count = (n, what = 'certificate') => `${n} ${what}${n === 1 ? '' : 's'}`;
   const href = (id) => '#settings/ca/reissue/' + encodeURIComponent(id);
@@ -221,7 +220,7 @@
         columns: [
           { id: 'name', label: 'Certificate', locked: true, value: (i) => i.name, cell: (i) => {
             const others = i.names.filter((name) => name !== i.name);
-            const names = html` ${V.parts.tag(i.environment)}${others.length > 0 && html`<small class="break">${others.slice(0, 3).join(', ')}${others.length > 3 && ` and ${others.length - 3} more`}</small>`}`;
+            const names = html` ${V.parts.tag(i.environment)}${!r.keyPolicy && i.keyPolicy && html`<small>${keyName(i.keyPolicy)}</small>`}${others.length > 0 && html`<small class="break">${others.slice(0, 3).join(', ')}${others.length > 3 && ` and ${others.length - 3} more`}</small>`}`;
             return i.blocker ? html`<span class="break">${i.name}</span>${names}`
               : html`<label class="check reissue-pick"><input type="checkbox" data-reissue value="${i.certificateId}" autocomplete="off" ${r.chosen.has(i.certificateId) && html`checked`}><span class="break">${i.name}${names}</span></label>`;
           } },
@@ -353,8 +352,14 @@
 
   /** One of the two choices that the list follows. */
   const pick = (name, label, value, options, hint) => html`<div class="field"><label for="reissue-${name}">${label}</label>
-    <select id="reissue-${name}" autocomplete="off" aria-describedby="reissue-${name}-hint">${options.map(([id, text]) => html`<option value="${id}" ${id === value && html`selected`}>${text}</option>`)}</select>
+    <select id="reissue-${name}" autocomplete="off" aria-describedby="reissue-${name}-hint">${options.map(([id, text]) => html`<option value="${id}"${id === value && html` selected`}>${text}</option>`)}</select>
     <p class="hint" id="reissue-${name}-hint">${hint}</p></div>`;
+  function replacementHint(profiles, id, key) {
+    const hint = profiles.find((p) => p.id === id)?.keyHint;
+    const explain = key ? 'VERNIMP creates a new key of this type for every certificate.'
+      : 'Each certificate gets a new key of its current type. The list shows each type.';
+    return hint && !hint.keyPolicies.includes(key) ? explain + ' ' + V.ui.templateKeyHint(hint) : explain;
+  }
   /** What issues the new certificates, and the list that belongs to it, for the certificates of one CA or for a selection. */
   function choice(ca, caProfiles) {
     const r = reviewed(ca);
@@ -363,7 +368,7 @@
     return html`${panel('New certificates', html`<div class="form">
         ${pick('target', 'Issued by', r.target, [[ca?.id || '', ca ? `${ca.name} (same CA)` : 'The CA each certificate has now'], ...usable.map((p) => [p.id, `${p.name} (${V.ui.ENVIRONMENTS[p.environment]})`])],
           'With another CA, each certificate changes its CA together with its order. Later renewals use the new CA.')}
-        ${pick('key', 'Key type', r.keyPolicy, [['', 'Keep the key type of each certificate'], ...KEYS.map((value) => [value, keyName(value)])], 'VERNIMP creates a new key for every certificate in either case.')}
+        ${pick('key', 'Key type', r.keyPolicy, [['', 'Keep the key type of each certificate'], ...V.ui.keyChoices().map((o) => [o.value, o.label])], replacementHint(caProfiles, r.target, r.keyPolicy))}
       </div><p class="form-error" id="reissue-refusal" role="alert">${refusal(r)}</p><p class="muted" id="reissue-status" role="status"></p>`)}
       <div id="reissue-list">${r.refusal ? '' : choose(ca, r)}</div>`;
   }
@@ -421,7 +426,10 @@
       $('#reissue-start', root).onclick = () => start(ca, r, follow);
       update();
     }
-    target.onchange = key.onchange = () => follow();
+    target.onchange = key.onchange = () => {
+      $('#reissue-key-hint', root).textContent = replacementHint(caProfiles, target.value, key.value);
+      return follow();
+    };
     bindList();
   }
   /** The choices as they were left. What they mean is asked again: a refusal can be over by now, or an approval given. */

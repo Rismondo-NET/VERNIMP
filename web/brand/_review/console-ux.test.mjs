@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { runConsoleWalk } from './console-walk.mjs';
+import { leafKeys } from './leaf-keys.mjs';
 import { deviceRequestWalk } from './device-request-walk.mjs';
 import { settingsWalk } from './settings-walk.mjs';
 import { consoleTLSWalk } from './console-tls-walk.mjs';
@@ -66,7 +67,7 @@ test('console-ux', () => runConsoleWalk('console-ux', async ({ page, dev, captur
     const name = role === 'admin' ? 'Administrator with a particularly long display name' : 'Example ' + role;
     const answers = {
       health: { status: 'ok', bootstrapRequired: false },
-      session: { user: { id: role, name, role, source }, version: 'test', serverTime: '2026-12-11T09:00:00Z' },
+      session: { user: { id: role, name, role, source }, leafKeys, version: 'test', serverTime: '2026-12-11T09:00:00Z' },
       'console/names': { names: [] }, 'setup-guide': { finished: false }, certificates: { certificates: [] }, incidents: { incidents: [] }, jobs: { jobs: [] }, 'device-requests': { items: [] }, consumers: { consumers: [] },
       'ca-profiles': { caProfiles: [] }, 'dns-profiles': { dnsProfiles: [] }, 'connection-profiles': { connectionProfiles: [] },
       alerts: { alerts: [] }, deployments: { deployments: [] }, 'backup-status': { lastBackup: null },
@@ -332,8 +333,7 @@ test('console-ux', () => runConsoleWalk('console-ux', async ({ page, dev, captur
       assert.equal(await page.eval("document.activeElement?.id === 'nav-toggle' && !document.querySelector('aside').classList.contains('nav-open')"), true);
     }
     if (role === 'admin') {
-      const both = ['ecdsa-p256', 'rsa-3072'];
-      const expanded = [...both, 'ecdsa-p384', 'rsa-4096'];
+      const expanded = leafKeys.map((k) => k.value);
       const defaults = { id: 'default', name: 'CA defaults', keyPolicies: expanded, sanTypes: ['dns'] };
       const issuing = (source) => ({ id: source, name: source, source, environment: 'lab' });
       const acme = { ...issuing('acme'), status: 'ok', directoryUrl: 'https://acme.example.test/directory' };
@@ -383,8 +383,8 @@ test('console-ux', () => runConsoleWalk('console-ux', async ({ page, dev, captur
       await page.check(existing);
       assert.equal(await page.eval("document.querySelector('[data-field=dnsProfileIds]').hidden"), true);
       await page.fill('#certificate-form-caProfileId', 'vernimp');
-      await page.wait("document.querySelector('#certificate-form-keyPolicy').options.length === 2", 'internal CA constraints', 3500);
-      assert.deepEqual(await keys(), both);
+      await page.wait("document.querySelector('#certificate-form-keyPolicy').options.length === 4", 'internal CA constraints', 3500);
+      assert.deepEqual(await keys(), expanded);
       assert.equal(await page.eval("document.querySelector('[data-field=acmePreauthorizedOnly]').hidden"), true);
       await page.fill('#certificate-form-caProfileId', 'acme');
       assert.equal(await page.eval(`document.querySelector('${existing}').checked`), false, 'CA change resets the authorization choice');

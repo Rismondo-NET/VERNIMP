@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
+import { leafKeys } from './leaf-keys.mjs';
 
 const staticFile = (name) => new URL('../../static/' + name, import.meta.url);
 const compose = (parts, ...values) => parts.map((part, i) => part + (values[i] ?? '')).join('');
@@ -167,7 +168,8 @@ const certificateFiles = ['tables.js', 'views-monitor.js', 'views-templates.js',
 const certificate = { id: 'cert_1', name: 'Web', names: ['web.example.test'], caProfile: 'Lab CA', environment: 'lab', totalBindings: 0, rows: [], versions: [] };
 
 test('an RSA 2048 key is kept for a certificate that has it and never offered to another', () => {
-  const { app } = views(certificateFiles, ['manage']);
+  const { app } = views(['ui.js', 'views-templates.js'], ['manage']);
+  app.app.session.leafKeys = leafKeys;
   const all = ['rsa-3072', 'ecdsa-p256', 'rsa-4096', 'ecdsa-p384', 'rsa-2048'];
   const template = { id: 'default', keyPolicies: all, sanTypes: ['dns'], allowWildcard: true };
   const keys = (source, current) => app.templates.renderCertificateNameFields([{ id: 'ca', source }], {}, new Map([['ca', [template]]]))
@@ -175,6 +177,42 @@ test('an RSA 2048 key is kept for a certificate that has it and never offered to
   assert.ok(keys('acme', 'rsa-2048').includes('rsa-2048'));
   assert.ok(!keys('acme', 'rsa-3072').includes('rsa-2048'));
   assert.ok(!keys('vernimp', 'rsa-2048').includes('rsa-2048'));
+  for (const source of ['vernimp', 'acme', 'adcs-agent']) {
+    assert.deepEqual([...keys(source)], leafKeys.map((o) => o.value));
+    const form = app.templates.renderCertificateNameFields([{ id: 'ca', source }], {});
+    assert.equal(form.key({}).value, 'ecdsa-p256');
+    assert.match(form.key({}).hint, /Check support on the CA and every receiving service/);
+    const restricted = form.key({}, 'rsa-4096', { 'ecdsa-p256': 'Requires RSA', 'ecdsa-p384': 'Requires RSA' });
+    assert.equal(restricted.value, 'rsa-4096');
+    assert.equal(restricted.hint, 'Requires RSA');
+    assert.deepEqual([...restricted.options.map((o) => !!o.disabled)], [false, false, true, true]);
+    const changed = form.key({ keyPolicy: 'ecdsa-p256' }, undefined, { 'ecdsa-p256': 'Requires RSA' });
+    assert.ok(changed.derivedValue);
+    assert.equal(changed.value, 'rsa-3072');
+  }
+});
+
+test('Windows directory advice keeps the draft selectable and shows when to check again', () => {
+  const { app } = views(['ui.js', 'views-templates.js'], ['manage']);
+  app.app.session.leafKeys = leafKeys;
+  const keyHint = { readAt: '2026-06-01T10:00:00Z', keyPolicies: ['rsa-4096'] };
+  const form = app.templates.renderCertificateNameFields([{ id: 'win', source: 'adcs-agent', keyHint }], {});
+  const field = form.key({ keyPolicy: 'ecdsa-p256' });
+  assert.equal(field.value, 'ecdsa-p256');
+  assert.equal(field.derivedValue, false);
+  assert.equal(field.validate('ecdsa-p256'), '');
+  assert.equal(field.options.some((o) => o.disabled), false);
+  assert.match(field.options.find((o) => o.value === 'ecdsa-p256').label, /check template/);
+  assert.equal(field.options.find((o) => o.value === 'rsa-4096').label, 'RSA 4096');
+  assert.ok(field.hint.includes(app.ui.dateTime(keyHint.readAt)));
+  assert.match(field.hint, /suggests RSA 4096.*Read the directory again/);
+  keyHint.keyPolicies = [];
+  assert.match(form.key({}).hint, /no matching key type/);
+  const change = form.key({}, 'ecdsa-p384', { 'ecdsa-p384': 'Requires RSA', 'ecdsa-p256': 'Requires RSA' });
+  assert.equal(change.value, 'ecdsa-p384');
+  assert.equal(change.validate('ecdsa-p384'), '');
+  assert.equal(change.validate('ecdsa-p256'), 'Requires RSA');
+  assert.equal(change.validate('rsa-3072'), '');
 });
 
 test('Remove stays in the list and the review explains the archive and a paused restore', () => {

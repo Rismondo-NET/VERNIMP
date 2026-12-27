@@ -57,7 +57,7 @@ With `token=-` the value is read from the standard input, so it does not get int
 
 1. Create the new credential on the system or at the DNS provider while the old one still works.
 2. Write it to the same path as a new version.
-3. Remove the old one after the next successful use. **Test** on the DNS provider or **Test connection** on the system in VERNIMP uses it at once.
+3. Remove the old one after the next successful use. **Test…** on the DNS provider or **How VERNIMP reaches it → Test connection…** on the system in VERNIMP uses it at once.
 
 VERNIMP reads the newest version at every use. If the old credential stops first, the system refuses it once and VERNIMP stops using it. It looks every five minutes whether the store has a newer version, and then goes on with that one by itself. Deliveries that stopped because of the refusal continue too. For an order that stopped at its DNS provider, open the certificate and choose **Retry issuing**.
 

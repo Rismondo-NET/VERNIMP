@@ -70,6 +70,9 @@ func (w *trayWindow) refreshHistory(ctx context.Context, s Status, name *uint16,
 			w.outcome = sendReady
 		}
 	}
+	if len(w.reread) > 0 {
+		s.ADCSConsent = "" // The consent page closed during this read.
+	}
 	w.status = s
 	w.stateMu.Unlock()
 	w.restoreHistory(ctx, s, name, ownerSID)

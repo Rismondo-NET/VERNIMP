@@ -111,7 +111,7 @@ function listOf(role, certificate, sample = false) {
 }
 function renewalConsole(role = 'admin') {
   const V = consoleFor(role, ['model', 'pieces', 'causes', 'causes/generic', 'causes/renewal', 'approvals',
-    'views-teams', 'views-monitor', 'views-certs', 'views-ops', 'views-overview']);
+    'views-teams', 'views-monitor', 'views-certs', 'views-ops', 'views-overview', 'order-close']);
   V.ui.clock.now = () => Date.parse('2026-03-02T10:15:00Z');
   V.templates = { certificateTemplateDetail: () => '' };
   const answers = { users: { users: [] }, approvals: { approvals: [] }, adapters: { adapters: [] },
@@ -127,7 +127,7 @@ function renewalConsole(role = 'admin') {
     V.current.data = await V.views.certificate.load({ id: 'cert' });
     return V.views.certificate.render(V.current.data).text;
   };
-  // What the Renewal options button of the page last rendered shows.
+  // What the Edit automatic renewal button of the page last rendered shows.
   const renewalOptions = () => {
     V.modal = '';
     V.actions.run('show-renewal', { dataset: { id: 'cert' }, focus() {} });
@@ -179,15 +179,15 @@ test('certificate follows its own order beyond the 500 newest jobs, including qu
   assert.match(queued, /In progress\./);
   assert.match(queued, /href="#jobs\/order"/);
   assert.match(queued, /Next attempt[\s\S]*datetime="2026-03-03T08:30:00Z"/);
-  assert.doesNotMatch(queued, /data-action="force-renew"/, 'Renew now is in the Renewal options dialog');
+  assert.doesNotMatch(queued, /data-action="force-renew"/, 'Renew now is in the Edit automatic renewal dialog');
   assert.match(renewalOptions(), /disabled[^>]*data-action="force-renew"[\s\S]*An order is already in progress\./);
-  assert.doesNotMatch(queued, /data-action="retry-job"|Choose a destination/);
+  assert.doesNotMatch(queued, /data-action="retry-job"|Choose a system for/);
   assert.ok(!calls.includes('jobs'), 'certificate detail already identified the order');
   answers.jobs.jobs = [renewalJob];
   assert.match(await detail(), /data-action="retry-job" data-job="order"/, 'legacy certificate response');
   const success = await detail({ latestIssueJob: { ...renewalJob, state: 'succeeded', error: '' } });
   assert.doesNotMatch(success, /data-action="retry-job"|Order stopped/);
-  assert.match(success, /Choose a destination/);
+  assert.match(success, /Choose a system for/);
 });
 
 test('a refused ACME name points directly to the affected certificate and keeps the account usable', async () => {
@@ -255,9 +255,52 @@ test('getting a request that waits at the CA says that nothing new is sent', asy
   V.actions.run('retry-job', { dataset: { job: 'order', kind: 'issue' } });
   assert.match(dialog.body.text, /about request 4711 again.*No new request is sent/);
   assert.doesNotMatch(dialog.body.text, /new order|rate limits/);
+  for (const state of ['parked', 'unknown', 'refused']) {
+    await detail({ latestIssueJob: job, adcsRequest: { jobId: 'order', state } });
+    V.actions.run('retry-job', { dataset: { job: 'order', kind: 'issue' } });
+    assert.match(dialog.body.text, state === 'refused' ? /refused to send.*same request to an approved agent/ : /about the request again.*No new request is sent/);
+  }
   await detail({ latestIssueJob: job, adcsRequest: { jobId: 'older', state: 'pending', requestId: 4711 } });
   V.actions.run('retry-job', { dataset: { job: 'order', kind: 'issue' } });
   assert.match(dialog.body.text, /a new order may be created/, 'the request of another order says nothing about this one');
+});
+
+test('retrying a refused request first explains what needs fixing on the agent', async () => {
+  const { V, detail } = renewalConsole();
+  let dialog;
+  V.pieces.confirmAction = (spec) => { dialog = spec; };
+  const retry = async (disposition, cause) => {
+    await detail({ latestIssueJob: { ...renewalJob, cause }, adcsRequest: { jobId: 'order', state: 'refused', disposition } });
+    V.actions.run('retry-job', { dataset: { job: 'order', kind: 'issue' } });
+    return dialog.body.text;
+  };
+  const cause = { code: 'adcs_permission_off', summary: 'Certificate requests are not enabled on the Windows agent.' };
+  assert.match(await retry(cause.code, cause), /Fix the cause before retrying.*Certificate requests are not enabled.*same request to an approved agent/);
+  const pair = await retry('adcs_pair_not_allowed', cause);
+  assert.match(pair, /Fix the cause before retrying.*CA and template pair.*same request to an approved agent/);
+  assert.doesNotMatch(pair, /are not enabled/);
+});
+
+test('an older CA request keeps its retry and close controls when a newer order is closed', async () => {
+  const { V, answers } = renewalConsole();
+  const older = { ...renewalJob, id: 'older', steps: [], canClose: true };
+  const newer = { ...renewalJob, id: 'newer', steps: [], issueRecovery: 'closed' };
+  Object.assign(answers, { hosts: { hosts: [] }, certificates: { certificates: [renewalCertificate] }, consumers: { consumers: [] }, deployments: { deployments: [] },
+    certificate: { ...renewalCertificate, latestIssueJob: older, adcsRequest: { jobId: older.id, state: 'pending', requestId: 93 } } });
+  for (const job of [newer, older]) {
+    answers.job = job;
+    V.current.data = await V.views.job.load({ id: job.id });
+    const text = V.views.job.render(V.current.data).text;
+    if (job === newer) {
+      assert.doesNotMatch(text, /data-action="retry-job"/);
+    } else {
+      for (const action of ['retry-job', 'close-order']) assert.match(text, new RegExp('<button (?![^>]*disabled)[^>]*data-action="' + action + '" data-job="older"'));
+      let dialog;
+      V.pieces.confirmAction = (spec) => { dialog = spec; };
+      V.actions.run('retry-job', { dataset: { job: job.id, kind: job.kind } });
+      assert.match(dialog.body.text, /request 93.*No new request is sent/);
+    }
+  }
 });
 
 test('a parked order uses its named approval, preserves role limits, and keeps recovery separate from reissue', async () => {
@@ -310,6 +353,23 @@ test('a parked order uses its named approval, preserves role limits, and keeps r
   }
 });
 
+test('a closed device order tells the device to ask again', async () => {
+  const { V, answers } = renewalConsole();
+  const job = { ...renewalJob, steps: [], issueRecovery: 'closed' };
+  Object.assign(answers, { hosts: { hosts: [] }, consumers: { consumers: [] }, deployments: { deployments: [] }, job });
+  for (const source of ['scep', 'est']) {
+    const certificate = { ...renewalCertificate, source, latestIssueJob: job, adcsRequest: { jobId: job.id, state: 'denied', device: true } };
+    answers.certificates = { certificates: [certificate] };
+    answers.certificate = certificate;
+    for (const state of ['failed', 'needs_attention']) {
+      answers.job = { ...job, state };
+      const out = V.views.job.render(await V.views.job.load({ id: job.id })).text;
+      assert.ok(out.includes('The device must send a new request'));
+      assert.doesNotMatch(out, /order the certificate again|data-action="retry-job"/i);
+    }
+  }
+});
+
 test('job retry follows the certificate permission across all destinations and refuses clock holds and terminal AD CS requests', async () => {
   const { V, answers, detail, renewalOptions } = renewalConsole('scoped');
   Object.assign(answers, { certificates: { certificates: [renewalCertificate] }, consumers: { consumers: [] },
@@ -335,6 +395,14 @@ test('job retry follows the certificate permission across all destinations and r
   for (const state of ['denied', 'refused', 'failed']) {
     const adcsRequest = { state, jobId: 'order' };
     answers.certificate = { ...renewalCertificate, adcsRequest };
+    if (state === 'refused') { // the agent sent nothing, so it can go again until the server closes it
+      assert.match(await jobPage(), retry);
+      answers.job.issueRecovery = 'closed';
+      assert.doesNotMatch(await jobPage(), /data-action="retry-job"/);
+      assert.doesNotMatch(await detail({ adcsRequest, latestIssueJob: { ...renewalJob, issueRecovery: 'closed' } }), /data-action="retry-job"/);
+      delete answers.job.issueRecovery;
+      continue;
+    }
     assert.doesNotMatch(await jobPage(), /data-action="retry-job"/);
     assert.doesNotMatch(await detail({ adcsRequest, latestIssueJob: renewalJob }), /data-action="retry-job"/);
     adcsRequest.jobId = 'older';
@@ -403,8 +471,8 @@ test('renewal options and Rename follow the rights to the certificate, and gener
   assert.match(page, /page-title-actions[\s\S]*data-action="rename-certificate" data-id="cert">Rename…/);
   assert.doesNotMatch(page, /force-renew|pause-certificate|admin-zone/, 'the old section is gone');
   const options = admin.renewalOptions();
-  assert.match(options, /id="modal-title"[^>]*>Renewal options<[\s\S]*Site[\s\S]*Admin only[\s\S]*Renewal starts[\s\S]*datetime="2026-03-01T10:15:00Z"/);
-  assert.match(options, /counts against the CA’s rate limits[\s\S]*data-action="force-renew"[^>]*>Renew now…[\s\S]*data-action="renewal-timing"[^>]*>Change timing…[\s\S]*data-paused="true">Pause renewal/);
+  assert.match(options, /id="modal-title"[^>]*>Edit automatic renewal<[\s\S]*Site[\s\S]*Admin only[\s\S]*Renewal starts[\s\S]*datetime="2026-03-01T10:15:00Z"/);
+  assert.match(options, /counts against the CA’s rate limits[\s\S]*data-action="force-renew"[^>]*>Renew now[\s\S]*data-action="renewal-timing"[^>]*>Change timing…[\s\S]*data-paused="true">Pause renewal/);
   assert.doesNotMatch(options, /disabled/);
 
   await admin.detail({ versions: [], currentVersion: 0 });
@@ -447,11 +515,11 @@ test('manual renewal gives the current CSR priority and never offers automatic i
   answers.caProfiles.caProfiles = [{ id: 'ca', name: 'CA', source: 'manual' }];
   answers.manualCertificate = { pending: { id: 'request', createdAt: renewalAt } };
   const page = await detail(manual);
-  assert.ok(page.indexOf('Awaiting signature') < page.indexOf('Where it is delivered'));
+  assert.ok(page.indexOf('Awaiting signature') < page.indexOf('Where it is used'));
   assert.match(page, /data-action="manual-csr-upload"/);
   assert.doesNotMatch(page, /data-action="force-renew"|A fresh CSR is prepared/);
   const options = renewalOptions();
-  assert.match(options, /CSR preparation[\s\S]*The CSR is ready for signing\.[\s\S]*data-action="pause-certificate"/);
+  assert.match(options, /Edit CSR preparation[\s\S]*The CSR is ready for signing\.[\s\S]*data-action="pause-certificate"/);
   assert.doesNotMatch(options, /Reissue|force-renew/);
   answers.manualCertificate = { renewalCSRCancelled: true };
   const cancelled = await detail(manual);

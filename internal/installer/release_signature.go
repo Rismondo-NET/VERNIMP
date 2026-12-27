@@ -3,6 +3,7 @@ package installer
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"path"
 
@@ -19,8 +20,9 @@ func releaseSignaturePath(version string) string {
 	return path.Join(releases, agentrelease.SignatureFile(version))
 }
 
-// recordReleaseSignature keeps the signature that root verified for this
-// release. Call it only after the publisher policy accepted proof.
+// Call only after verifying the publisher signature and placing the tree.
+// The signed manifest proves the tree even if the update is cancelled before
+// the switch. The separate signature file needs its own successful write.
 func (c *command) recordReleaseSignature(version string, proof *updates.Signature) error {
 	if proof == nil {
 		return nil
@@ -34,24 +36,38 @@ func (c *command) recordReleaseSignature(version string, proof *updates.Signatur
 	}
 	// A release signed again, for example after a publisher rotation,
 	// replaces the earlier record; an identical record is left in place.
-	return c.ensureFile(releaseSignaturePath(version), raw, 0o644, rootOwner, true)
+	pin := releasePin{Manifest: proof.Manifest}
+	err = c.ensureFile(releaseSignaturePath(version), raw, 0o644, rootOwner, true)
+	if err == nil {
+		pin.Signature = digest(raw)
+	}
+	c.rememberReleases(releaseHistory{version: pin}, false)
+	return err
 }
 
-// removeReleaseSignature deletes only a root-owned, single-link regular file.
-func (c *command) removeReleaseSignature(version string) error {
+// The file is ours and could not be deleted now. A retry can.
+var errNotRemoved = errors.New("could not remove")
+
+// A signature is outside the manifest. Its name and ownership alone do
+// not prove that the installer wrote the bytes now at that path.
+func (c *command) removeReleaseSignature(version, pin string) error {
 	name := releaseSignaturePath(version)
-	st, err := c.host.inspect(name)
+	raw, err := c.host.readTrusted(name, maxManifest, func(st fileState) error {
+		if !st.mode.IsRegular() || st.owner != rootOwner || st.links != 1 || chmodBits(st.mode) != 0644 {
+			return errors.New("unexpected release signature file")
+		}
+		return nil
+	})
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	if err != nil {
-		return err
+	if err != nil || pin == "" || digest(raw) != pin {
+		return fmt.Errorf("cannot match %q to a recorded signature", name)
 	}
-	if !st.mode.IsRegular() || st.owner != rootOwner || st.links != 1 {
-		c.say("Left %q: not a root-controlled release signature.\n", name)
-		return nil
+	if err := c.host.remove(name, false); err != nil {
+		return fmt.Errorf("%w %q: %w", errNotRemoved, name, err)
 	}
-	return c.host.remove(name, false)
+	return nil
 }
 
 // ArchiveManifest returns the exact release-manifest.json bytes of the

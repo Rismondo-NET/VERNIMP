@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
+import { leafKeys } from './leaf-keys.mjs';
 
 const plain = (value) => JSON.parse(JSON.stringify(value));
 const found = { id: 's1', host: 'shop.example.test', port: 8443, protocol: 'tls', sni: 'www.example.test', notAfter: '2027-01-02T00:00:00Z',
@@ -17,7 +18,7 @@ const lists = { caProfiles: [acme], dnsProfiles: [main], consumers: [], adapters
 function setup(answers = lists, { role = 'admin' } = {}) {
   const handlers = {}, calls = [], nodes = {};
   const V = {
-    app: { session: { user: { role } }, reloads: 0, reload() { this.reloads++; } }, views: {}, current: { data: {} },
+    app: { session: { user: { role }, leafKeys }, reloads: 0, reload() { this.reloads++; } }, views: {}, current: { data: {} },
     api: { isSample: () => false, keyed() {}, ApiError: class extends Error {},
       async call(name, options) {
         calls.push([name, options]);
@@ -42,6 +43,14 @@ function setup(answers = lists, { role = 'admin' } = {}) {
   return { V, handlers, calls, editor };
 }
 const field = (spec, values, name) => spec.fields(values).find((f) => f.name === name);
+
+test('a manual request offers the server keys and keeps the RSA 3072 default', () => {
+  const { V } = setup();
+  V.views['manual-certificate-new'].bind({}, {});
+  const key = V.form.fields.find((f) => f.name === 'keyPolicy');
+  assert.deepEqual(plain(key.options), leafKeys);
+  assert.equal(key.value, 'rsa-3072');
+});
 
 test('only the names the chosen provider covers are ticked, and a hand-made choice stays', () => {
   const { V } = setup();
@@ -81,6 +90,19 @@ test('an internal CA needs no DNS provider, and the environment follows what is 
   assert.deepEqual(plain(body), { name: 'Shop', names: ['shop.example.test', 'new.example.test'], caProfileId: 'own', environment: 'lab', keyPolicy: 'rsa-3072' });
 });
 
+test('a Windows template suggestion keeps the chosen take-over key available', () => {
+  const { V } = setup();
+  const ca = { ...internal, source: 'adcs-agent', keyHint: { readAt: '2026-06-01T10:00:00Z', keyPolicies: ['rsa-4096'] } };
+  const spec = V.takeover.spec(found, { ...lists, caProfiles: [ca] });
+  const key = field(spec, { keyPolicy: 'rsa-3072' }, 'keyPolicy');
+  assert.equal(key.advanced, false);
+  assert.equal(key.derivedValue, false);
+  assert.equal(key.value, 'rsa-3072');
+  assert.equal(key.validate('rsa-3072'), '');
+  assert.match(key.hint, /suggests RSA 4096/);
+  assert.ok(key.options.every((o) => !o.disabled));
+});
+
 test('a system at the same address is offered and planned; one at another address is not', () => {
   const { V } = setup();
   const adapters = [{ type: 'gate', capabilities: {}, binding_kinds: [{ kind: 'admin_gui', description: 'Administration page', params: [] }] }];
@@ -88,6 +110,15 @@ test('a system at the same address is offered and planned; one at another addres
     { id: 'gw2', name: 'Gateway two', adapterType: 'gate', connectionProfileId: 'c2', environment: 'lab', bindings: [] }];
   const connectionProfiles = [{ id: 'c1', host: found.host, port: found.port }, { id: 'c2', host: 'elsewhere.example.test', port: 8443 }];
   const spec = V.takeover.spec(found, { ...lists, adapters, consumers, connectionProfiles });
+  assert.deepEqual(plain(field(spec, {}, 'keyPolicy').options), leafKeys);
+  const reason = 'PacketFence requires an RSA key.';
+  adapters[0].binding_kinds[0].keyRefusals = { 'ecdsa-p256': reason, 'ecdsa-p384': reason };
+  const key = field(spec, {}, 'keyPolicy');
+  assert.equal(key.value, 'rsa-3072');
+  assert.equal(key.hint, reason);
+  assert.equal(key.validate('ecdsa-p384'), reason);
+  assert.deepEqual(plain(key.options.map((o) => !!o.disabled)), [false, false, true, true]);
+  assert.deepEqual(plain(field(spec, { systemId: '' }, 'keyPolicy').options), leafKeys);
   assert.deepEqual(plain(field(spec, {}, 'systemId').options.map((o) => o.value)), ['gw1']);
   const body = spec.body({ name: 'Shop', names: ['shop.example.test'], caProfileId: 'acme', dnsProfileIds: ['dns_a'], systemId: 'gw1', kind: 'admin_gui' });
   assert.deepEqual(plain(body.draft), { consumerId: 'gw1', kind: 'admin_gui', params: {} });

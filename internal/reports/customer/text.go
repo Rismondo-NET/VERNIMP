@@ -4,6 +4,7 @@ package customer
 // Wording rule: "confirmed live" appears only where a live check was recorded.
 var texts = map[string]map[string]string{
 	"en": {
+		"former": "Former certificate", "former.service": "a service", "former.at": "a service",
 		"cert.valid": "Valid", "cert.attention": "Needs attention", "cert.expired": "Expired or revoked", "cert.missing": "Not issued yet",
 
 		"do.manual":  "A new certificate must be signed by the certification authority before %s.",
@@ -40,6 +41,7 @@ var texts = map[string]map[string]string{
 		"csv.kind.certificate": "Certificate", "csv.kind.issue": "Issue", "csv.kind.delivery": "Installation", "csv.kind.service": "Service", "csv.kind.incident": "Incident",
 	},
 	"de": {
+		"former": "Früheres Zertifikat", "former.service": "ein Dienst", "former.at": "einem Dienst",
 		"cert.valid": "Gültig", "cert.attention": "Klärungsbedarf", "cert.expired": "Abgelaufen oder widerrufen", "cert.missing": "Noch nicht ausgestellt",
 
 		"do.manual":  "Die Zertifizierungsstelle muss vor dem %s ein neues Zertifikat signieren.",

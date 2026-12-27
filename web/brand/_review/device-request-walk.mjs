@@ -144,5 +144,6 @@ export async function deviceRequestWalk(page, url, setAnswers, base) {
   await page.wait("document.querySelector('#confirm-form-ownPassword')", 'confirm host suggestion setting', 5000);
   assert.match(await page.text('#modal'), /Local Windows administrator can suggest/);
   await page.clickText('Cancel', '#confirm-form');
+  await page.wait("!document.querySelector('#modal').open && document.querySelector('#host-request-policy')", 'back at the computer after cancelling');
   assert.equal(page.requests.slice(first).filter(r => r.method === 'PUT').length, 0);
 }

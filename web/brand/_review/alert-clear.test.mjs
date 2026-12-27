@@ -46,6 +46,9 @@ test('an approval alert that the reader cleared keeps its approval action', () =
   const certificates = [{ id: 'crt_abc', environment: 'production', renewalStartsAt: '2027-01-03T08:30:00Z', approvalNeededBy: '2027-01-03T08:30:00Z' }];
   const due = alert('due', { objectType: 'consumer', objectId: 'web', condition: 'approval_due', message: 'Review crt_abc', cleared: true });
   assert.match(V.views.alerts.render({ alerts: [due], certificates }).text, /data-action="standing-approval" data-id="crt_abc"/);
+  certificates.push({ ...certificates[0], id: 'racrt_abc' });
+  due.message = 'Review racrt_abc';
+  assert.match(V.views.alerts.render({ alerts: [due], certificates }).text, /data-action="standing-approval" data-id="racrt_abc"/);
 });
 
 // The overview draws the rows of the server (GET /incidents). Clearing is personal and takes nothing off that list, except

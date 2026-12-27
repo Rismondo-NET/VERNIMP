@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -22,11 +23,101 @@ import (
 	"unsafe"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/requesttrack"
+	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 	"golang.org/x/sys/windows/svc"
 )
+
+// Exercise the actual Windows wire reader and CNG provider. Between processes
+// the only shared state is the protected job record and the user's test key.
+func TestWindowsLocalKeyRequests(t *testing.T) {
+	const script = `
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 3
+. ./Wire.ps1
+. ./Clock.ps1
+. ./State.ps1
+. ./Windows.ps1
+Initialize-WorkerTls
+$raw = [IO.MemoryStream]::new()
+[Console]::OpenStandardInput().CopyTo($raw)
+$inputData = ConvertFrom-WorkerJson $raw.ToArray()
+$journal = Open-WorkerJournal $inputData.dir
+foreach ($lease in $inputData.leases) {
+    Assert-WorkerLease $lease
+    $request = $lease.operation.request
+    $name = Get-WorkerLocalKeyName $request.job
+    if ($inputData.cleanup) {
+        if (Test-WorkerLocalKeyExists $name $false) {
+            $key = Open-WorkerKey $name $false
+            try { $key.Delete() } finally { $key.Dispose() }
+            if (Test-WorkerLocalKeyExists $name $false) { throw 'test key cleanup' }
+        }
+        continue
+    }
+    $answer = New-WorkerLocalRequest $journal $request (& (New-WorkerClock).Utc) {} $false
+    $key = Open-WorkerKey $name $false
+    try {
+        if ($key.IsMachineKey -or $key.ExportPolicy -ne [Security.Cryptography.CngExportPolicies]::None) { throw 'key policy' }
+    } finally { $key.Dispose() }
+    [Console]::WriteLine((ConvertTo-Json -Compress -InputObject $answer))
+}
+`
+	dir := t.TempDir()
+	var randomID [16]byte
+	if _, err := rand.Read(randomID[:]); err != nil {
+		t.Fatal(err)
+	}
+	var leases []map[string]any
+	var wants []pki.LocalRequest
+	for i, policy := range []pki.KeyPolicy{pki.RSA2048, pki.RSA3072, pki.RSA4096, pki.ECDSAP256, pki.ECDSAP384} {
+		want, err := pki.NewLocalRequest(nil, []string{"app.example.test", "web.example.test"}, policy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want.Extensions[0].Critical = i%2 == 0
+		wants = append(wants, want)
+		request := workerchan.KeyRequest{Job: fmt.Sprintf("job_test_%x_%d", randomID, i), LocalRequest: want}
+		leases = append(leases, map[string]any{"id": "test", "lease": "lease_test", "lease_seconds": 120,
+			"operation": workerchan.Operation{Kind: workerchan.CreateRequest, Request: &request}})
+	}
+	run := func(shell string, cleanup bool) []byte {
+		input, err := json.Marshal(map[string]any{"dir": dir, "leases": leases, "cleanup": cleanup})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(t.Context(), shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script)
+		cmd.Dir = "../../worker/windows"
+		cmd.Stdin = bytes.NewReader(input)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("%s: %v: %s", shell, err, &stderr)
+		}
+		return out
+	}
+	defer run("powershell.exe", true)
+	first := run("powershell.exe", false)
+	second := run("pwsh.exe", false)
+	if !bytes.Equal(first, second) {
+		t.Fatal("a new process returned different requests")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(first))
+	decoder.DisallowUnknownFields()
+	for _, want := range wants {
+		var result workerchan.RequestResult
+		if err := decoder.Decode(&result); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := want.Check(result.CSR); err != nil {
+			t.Fatalf("%s: %v", want.Key, err)
+		}
+	}
+}
 
 func TestStatusPipeDescriptorAllowsInteractiveReadOnly(t *testing.T) {
 	sd, err := windows.SecurityDescriptorFromString(statusPipeSDDL)
@@ -92,7 +183,7 @@ func TestStatusPipeTransmitsOneSnapshotAndRefusesWrites(t *testing.T) {
 	}
 	ctx, cancel := clock.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	want := Status{Hostname: "labhost", Version: "0.1.6", Condition: "connected"}
+	want := Status{Hostname: "labhost", Version: "0.1.6", Condition: "connected", ADCSConsent: "off"}
 	sent := make(chan error, 1)
 	go func() {
 		if err := connectStatus(ctx, p); err != nil {
@@ -6474,12 +6565,15 @@ func TestTrayMenu(t *testing.T) {
 		s := trayScreenStatus(now)
 		s.Condition = state
 		v := describeTray(s, "0.1.35", now)
-		items := trayMenu(v)
+		items := trayMenu(v, s.ADCSConsent, true, false)
 		if items[0].label != v.state || items[0].second != s.Hostname || items[0].id != 0 || items[0].tone != v.tone {
 			t.Fatalf("the state has to be first: %+v", items[0])
 		}
 		var labels []string
 		for _, item := range items[1:] {
+			if item.id == 0 && item.label == consentLabel+": unknown" {
+				continue
+			}
 			if (item.id == 0) != (item.label == "") {
 				t.Fatalf("%+v can’t be used", item)
 			}
@@ -6487,7 +6581,7 @@ func TestTrayMenu(t *testing.T) {
 				labels = append(labels, item.label)
 			}
 		}
-		if got := strings.Join(labels, ", "); got != "Status, Certificates, Requests, Open VERNIMP, Exit" {
+		if got := strings.Join(labels, ", "); got != "Status, Certificates, Requests, Open VERNIMP, Review…, Exit" {
 			t.Fatalf("menu: %s", got)
 		}
 		console := consoleOrigin(s.ConsoleURL) != ""
@@ -6534,7 +6628,7 @@ func TestTrayMenuTextsLiveAsLongAsTheMenu(t *testing.T) {
 	w := &trayWindow{}
 	openTestTray(t, w)
 	now := time.Date(2026, 12, 15, 9, 42, 0, 0, time.UTC)
-	items := trayMenu(describeTray(trayScreenStatus(now), "0.1.35", now))
+	items := trayMenu(describeTray(trayScreenStatus(now), "0.1.35", now), "off", true, false)
 	if !w.openMenu(items, true, trayLook{themeLight, 100}, 96) {
 		t.Fatal("no menu")
 	}
@@ -6575,6 +6669,9 @@ func TestTrayMenuTextsLiveAsLongAsTheMenu(t *testing.T) {
 		address := data(i)
 		record := **(**trayMenuName)(unsafe.Pointer(&address)) // as a screen reader does
 		want := item.label
+		if item.id == trayConsent {
+			want += " " + consentLabel
+		}
 		if item.second != "" {
 			want += ", " + item.second
 		}

@@ -26,6 +26,9 @@ func entraDeliveryFixture(t *testing.T, o graphdouble.Options, apps ...int) (*wo
 	w.configure(options{noBinding: true})
 	w.issue()
 	w.drive()
+	if len(w.versions()) == 0 {
+		t.Fatalf("no certificate was issued:\n%s", w.jobs())
+	}
 	c := w.admin()
 	d, conn := configureEntra(w, c, o)
 	consumer := id(w, c.must(201, "POST", "/api/v1/consumers", map[string]any{"name": "App Proxy fixture", "adapter": entra.New().Manifest().Type, "connectionProfileId": conn}))

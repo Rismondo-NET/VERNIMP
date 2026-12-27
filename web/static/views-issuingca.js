@@ -239,12 +239,80 @@
     return chip(...(statuses[ca.status] || ['neutral', ca.status]));
   }
 
+  const addressStates = {
+    current: ['success', 'Current file'],
+    older: ['warning', 'Older file'],
+    different: ['warning', 'Something else'],
+    unanswered: ['error', 'No answer'],
+    blocked: ['neutral', 'Not tested'],
+    unconfirmed: ['neutral', 'Not confirmed'],
+  };
+  // Keep the last observation when returning to the same publication in this session.
+  const observations = new WeakMap();
+  const observationKey = (id, generation) => [V.app.session.activeTenantId, id, generation].join('/');
+
+  function addressResults(report, showURLs, draft = false) {
+    const advice = (message) => {
+      // Following a settings link would abandon the activation review.
+      const label = 'Settings → Device addresses';
+      if (draft || !message.includes(label)) return message;
+      const [before, after] = message.split(label);
+      return html`${before}${V.ui.settingLink('#settings/devices', label)}${after}`;
+    };
+    const shared = report.issuer.message === report.crl.message && report.issuer.state !== 'current';
+    const file = (label, result) => html`<div class="ca-address">
+      <strong>${label}</strong> ${chip(...addressStates[result.state])}
+      ${showURLs && html`<small class="break"><code>${result.url}</code></small>`}
+      ${!shared && result.state !== 'current' && html`<small>${advice(result.message)}</small>`}
+    </div>`;
+    return html`<p>Checked from this server on ${V.ui.when(report.testedAt)}. Another network can give different results.</p>
+      ${shared && html`<p>${advice(report.issuer.message)}</p>`}
+      ${file('CA certificate', report.issuer)}
+      ${file('Revocation list', report.crl)}`;
+  }
+
+  function addressTest(id, g) {
+    if (!may('manage') || api.isSample()) return '';
+    const previous = !g.fingerprint && observations.get(V.app.session)?.get(observationKey(id, g.generation));
+    const same = previous && previous.crlNumber === g.crlNumber && previous.issuer.url === g.issuerUrl && previous.crl.url === g.crlUrl;
+    return html`<div data-ca-test>
+      ${g.fingerprint && html`<p>You can continue even if a file is missing. Activation creates the first list for this generation. Test again afterwards.</p>`}
+      <div class="actions"><button type="button" class="button" data-action="test-issuing-addresses" data-id="${id}" data-generation="${g.generation}"
+        data-fingerprint="${g.fingerprint || ''}" ${!g.issuerUrl && html`data-show-urls`} aria-label="Test the addresses for generation ${g.generation}">Test the addresses</button></div>
+      <div role="status" aria-atomic="true">${same && addressResults(previous, false)}</div>
+    </div>`;
+  }
+
+  V.actions.register('test-issuing-addresses', async (el) => {
+    if (el.getAttribute('aria-disabled') === 'true') return;
+    const { id, fingerprint } = el.dataset;
+    const generation = Number(el.dataset.generation);
+    const session = V.app.session;
+    const key = observationKey(id, generation);
+    const status = $('[role=status]', el.closest('[data-ca-test]'));
+    el.setAttribute('aria-disabled', 'true');
+    status.textContent = 'Checking both HTTP addresses from this server. Each can take up to 5 seconds…';
+    try {
+      const report = await api.call('testIssuingAddresses', { params: { id }, body: { generation, draftFingerprint: fingerprint || undefined } });
+      if (!el.isConnected || session !== V.app.session) return;
+      if (!fingerprint) {
+        if (!observations.has(session)) observations.set(session, new Map());
+        observations.get(session).set(key, report);
+      }
+      put(status, addressResults(report, el.hasAttribute('data-show-urls'), !!fingerprint));
+    } catch (error) {
+      if (el.isConnected) put(status, html`<p class="error-text">${V.forms.explain(error, { write: false })}${error.status !== 429 && ' Check the CA and try again.'}</p>`);
+    } finally {
+      el.removeAttribute('aria-disabled');
+    }
+  });
+
   function publicationPanel(ca) {
-    return ca.generations.length > 0 && panel('Addresses', html`<p>Every certificate of this CA names these two addresses. Other computers must reach them over HTTP, which VERNIMP doesn’t test. ${ca.retiredAt ? 'Keep them reachable until the CA ends.' : html`Before you issue production certificates, open both from another computer, for example with <code>curl</code>.`}</p>
+    return ca.generations.length > 0 && panel('Addresses', html`<p>Computers need both files over HTTP. ${ca.retiredAt ? 'Keep them reachable until the CA ends.' : html`Before issuing production certificates, check both from the computers that will use them.`}</p>
           <p>If these are addresses of your own, copy the files there yourself, and the revocation list again after every refresh.</p>
           ${ca.crlPublicationParked && html`<p class="notice">CRL publication is parked. Check the publication failure in <a href="#alerts">Alerts</a>, then retry.</p>
             <div class="actions">${button('Retry CRL publication', { action: 'retry-issuing-crl', data: { id: ca.id }, allowed: may('manage'), reason: roleReason('manage') })}</div>`}
-          ${table([fit('Generation'), 'Address', fit('Revocation list'), fit('Published until')],
+          ${table([fit('Generation'), 'Address', fit('List on this server'), fit('Published until')],
             [...ca.generations].reverse().map((g) => {
               const download = (extension) => apiPath(ca.id) + '/publications/' + g.generation + '.' + extension;
               return [
@@ -254,7 +322,8 @@
                     <small class="break"><code>${g.issuerUrl}</code></small></div>
                   <div class="ca-address"><strong>Revocation list</strong>
                     ${V.app?.session?.activeTenantId ? V.fileButton('caCRL', 'Download CRL', { id: ca.id, generation: g.generation, description: `Download revocation list for generation ${g.generation}` }) : html`<a href="${download('crl')}" download aria-label="Download revocation list for generation ${g.generation}">Download CRL</a>`}
-                    <small class="break"><code>${g.crlUrl}</code></small></div>`,
+                    <small class="break"><code>${g.crlUrl}</code></small></div>
+                  ${addressTest(ca.id, g)}`,
                 html`${Date.parse(g.crlNextUpdate) <= clock.now() ? chip('error', 'Past next update') : chip('success', 'Up to date')}
                   <small>Number ${g.crlNumber} · signed ${dateTime(g.crlThisUpdate)}</small><small>Next update ${dateTime(g.crlNextUpdate)}</small>`,
                 html`${g.serveUntil ? dateTime(g.serveUntil) : 'While current'}
@@ -487,6 +556,10 @@
   function activation(ca, spec, review = {}) {
     return V.approvals.perform({
       ...spec,
+      details: (_map, need) => {
+        const certificate = need.named?.find((item) => item.type === 'ca_certificate');
+        return certificate && addressTest(ca.id, JSON.parse(certificate.id));
+      },
       question: { action: 'ca_activate', caProfileId: ca.id, ...review },
       subjects: [caSubject(ca)],
       confirmObject: { type: 'ca_profile', id: ca.id },

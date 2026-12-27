@@ -347,7 +347,7 @@
           ${row('Environment', V.ui.ENVIRONMENTS[c.environment], V.ui.ENVIRONMENTS[plan.environment])}
           ${V.approvals.agentsRow(grant?.enrollmentAgents)}
         </dl>
-        <h3>Where it is delivered</h3>
+        <h3>Where it is used</h3>
         ${places.length ? html`<ul class="plain spaced" id="change-places">${places.map((p) => html`<li class="break"><strong>${p.consumer}</strong> · ${label(p)}
           ${p.problem ? html`<p class="error-text">It cannot use the changed certificate: ${p.problem}</p>`
             : p.later ? html`<small>Gets it once deliveries to it are resumed.</small>` : html`${system(p)?.deliveriesHeld ? html`<small>${V.model.heldText(system(p))}</small>` : system(p)?.deliveryWindow && html`<small>Gets it in its maintenance window.</small>`}`}
@@ -402,6 +402,7 @@
     const present = caProfiles.find((p) => p.id === c.caProfileId);
     const choices = caProfiles.filter((p) => p.source !== 'manual' && rank(p.environment) >= rank(present?.environment));
     const identity = V.templates.renderCertificateNameFields(choices, host, cache);
+    const keyRefusals = Object.assign({}, ...(c.destinations || []).flatMap((d) => d.bindings.map((b) => b.keyRefusals)));
     const acme = (v) => choices.find((p) => p.id === (v.caProfileId || from.caProfileId))?.source === 'acme';
     const isIP = (name) => name.includes(':') || /^\d+(\.\d+){3}$/.test(name);
     const initial = {
@@ -424,7 +425,8 @@
           { name: 'dnsProfileIds', label: 'DNS providers', type: 'choices', column: 'right', required: true,
             requiredText: 'Choose a DNS provider with a matching zone.', showWhen: acme,
             options: dnsProfiles.map((p) => ({ value: p.id, label: p.name, hint: `${p.environment} · ${p.zones.join(', ')}` })), value: providers },
-          { ...identity.key(v, from.keyPolicy), column: 'right', value: from.keyPolicy },
+          { ...identity.key({ caProfileId: from.caProfileId, ...v }, c.keyPolicy, keyRefusals), column: 'right',
+            value: keyRefusals[from.keyPolicy] ? c.keyPolicy : from.keyPolicy },
         ];
       },
       async onSubmit(v) {

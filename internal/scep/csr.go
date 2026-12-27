@@ -214,6 +214,10 @@ func digestOf(b []byte) string {
 // parseSubject also returns the subject encoded again from the values it has
 // read, so that the CA never signs bytes a device chose.
 func parseSubject(raw []byte) ([]attribute, []byte, error) {
+	return readSubject(raw, false)
+}
+
+func readSubject(raw []byte, acmeLeaf bool) ([]attribute, []byte, error) {
 	var sequence pkix.RDNSequence
 	if rest, err := asn1.Unmarshal(raw, &sequence); err != nil || len(rest) != 0 {
 		return nil, nil, badCSR(causeCSR)
@@ -224,6 +228,9 @@ func parseSubject(raw []byte) ([]attribute, []byte, error) {
 			return nil, nil, badCSR(causeSubject)
 		}
 		for i, entry := range set {
+			if acmeLeaf && organizationField(entry.Type) {
+				continue
+			}
 			kind := subjectTypes[entry.Type.String()]
 			value, ok := entry.Value.(string)
 			if kind == "" {

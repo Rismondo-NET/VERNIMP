@@ -83,6 +83,7 @@ type Certificate struct {
 	since    time.Time // When the first known version was issued.
 	// owned is when the certificate belonged to the team of the report.
 	owned []span
+	stays []stay // Evidence required only for a certificate no longer in this team.
 	// former certificates left the report, for another team or the archive. Only
 	// their history is reported.
 	former bool
@@ -180,6 +181,7 @@ type builder struct {
 	bindings                          map[string]string    // binding to certificate
 	ended                             map[string]time.Time // When a binding was removed.
 	versions                          map[string][]version
+	proof                             historyProof
 	placed                            map[string][]placedAt // by version
 	approvals                         map[string]bool       // certificates that wait for a decision
 	later                             []*Certificate        // They came after the period.
@@ -201,6 +203,7 @@ type placedAt struct {
 	live            *time.Time // The check that completed all its addresses.
 	endpoints       []store.Endpoint
 	bound           bool // It arrived there, whether or not a check saw it.
+	probes          []probe
 }
 
 // Counts returns how many certificates a definition selects and how many it
@@ -235,7 +238,7 @@ type row struct {
 
 func eachCertificate(ctx context.Context, q store.Querier, visit func(row)) error {
 	rows, err := q.QueryContext(ctx, `SELECT c.id,c.names,COALESCE(c.owner_team_id,''),c.environment,c.archived,c.created_ms,COALESCE(v.leaf_pem,'')
-		FROM certificates c LEFT JOIN versions v ON v.id=(SELECT id FROM versions WHERE certificate_id=c.id ORDER BY created_ms DESC,rowid DESC LIMIT 1)
+		FROM certificates c LEFT JOIN versions v ON v.id=`+store.CurrentVersionID+`
 		ORDER BY c.id`)
 	if err != nil {
 		return err
@@ -295,6 +298,7 @@ func until(list []span, at time.Time) (out []span) {
 }
 
 type move struct {
+	seq      int64
 	at       time.Time
 	from, to string
 }
@@ -308,19 +312,19 @@ func (b *builder) moves(ctx context.Context) (map[string][]move, error) {
 		var id string
 		var at int64
 		var m move
-		err := rows.Scan(&id, &at, &m.from, &m.to)
+		err := rows.Scan(&id, &at, &m.from, &m.to, &m.seq)
 		m.at = store.T(at)
 		out[id] = append(out[id], m)
 		return err
-	}, `SELECT object_id,ts_ms,COALESCE(detail->>'from',''),COALESCE(detail->>'to','') FROM audit_log
-		WHERE action='certificate.owner_team_changed' AND object_type='certificate' AND ts_ms<=? ORDER BY seq`, store.Ms(b.At))
+	}, `SELECT object_id,ts_ms,COALESCE(detail->>'from',''),COALESCE(detail->>'to',''),seq FROM audit_log
+		WHERE action='certificate.owner_team_changed' AND object_type='certificate' AND outcome='ok' ORDER BY seq`)
 	return out, err
 }
 
 // ownership says when a certificate provably belonged to the team of the
 // report. Both ends of a range have to name the same team. The other ranges
 // that name it at one end are gaps.
-func (b *builder) ownership(c row, moves []move) (owned, gaps []span) {
+func (b *builder) ownership(c row, moves []move) (owned, gaps []span, stays []stay) {
 	var from time.Time
 	if c.created.Before(b.RecordsFrom) {
 		from = b.RecordsFrom
@@ -345,11 +349,18 @@ func (b *builder) ownership(c row, moves []move) (owned, gaps []span) {
 		switch {
 		case start == end && end == b.TeamID:
 			owned = append(owned, s)
+			if i < len(moves) {
+				var after int64
+				if i > 0 {
+					after = moves[i-1].seq
+				}
+				stays = append(stays, stay{s, after, moves[i].seq})
+			}
 		case start != end && (start == b.TeamID || end == b.TeamID):
 			gaps = append(gaps, s)
 		}
 	}
-	return owned, gaps
+	return owned, gaps, stays
 }
 
 // during returns the time in which the report covers a certificate and that
@@ -381,12 +392,19 @@ func (b *builder) certificates(ctx context.Context) error {
 		b.leaked[v.CertificateID] = b.leaked[v.CertificateID] || v.Open
 	}
 	only, all, later := map[string]bool{}, map[string]bool{}, map[string]*Certificate{}
+	var departed []string
 	err = eachCertificate(ctx, b.src.DB, func(in row) {
 		match, _ := b.match(in.names, in.team)
 		inPeriod := func(s span) bool { return s.overlaps(b.Period) }
 		var owned, gaps []span
+		var stays []stay
 		if b.Scope == ScopeTeam {
-			owned, gaps = b.ownership(in, moves[in.id])
+			// The row decides present membership. A missing return leaves
+			// a gap in history, not an empty inventory.
+			if match {
+				moves[in.id] = slices.DeleteFunc(moves[in.id], func(m move) bool { return m.at.After(b.At) })
+			}
+			owned, gaps, stays = b.ownership(in, moves[in.id])
 			if !in.archived && slices.ContainsFunc(gaps, inPeriod) {
 				b.Unproven++
 			}
@@ -394,6 +412,11 @@ func (b *builder) certificates(ctx context.Context) error {
 		former := !match && slices.ContainsFunc(owned, inPeriod)
 		if !match && !former {
 			return
+		}
+		c := &Certificate{id: in.id, names: in.names, Test: in.environment != store.EnvProduction, created: in.created}
+		if former {
+			c.stays = stays
+			departed = append(departed, in.id)
 		}
 		if in.archived {
 			b.Archived++
@@ -409,7 +432,7 @@ func (b *builder) certificates(ctx context.Context) error {
 				owned = until(owned, at)
 			}
 		}
-		c := &Certificate{id: in.id, names: in.names, Test: in.environment != store.EnvProduction, created: in.created, owned: owned, former: former}
+		c.owned, c.former = owned, former
 		if parsed, err := pki.ParseCertificatesPEM([]byte(in.leaf)); err == nil && len(parsed) > 0 {
 			parsed := parsed[0]
 			c.Serial, c.Issuer = serial(parsed.SerialNumber.Text(16)), parsed.Issuer.CommonName
@@ -426,6 +449,10 @@ func (b *builder) certificates(ctx context.Context) error {
 		}
 		if len(in.names) > 0 {
 			c.Name, c.Others = in.names[0], in.names[1:]
+		}
+		if !match {
+			// Only the leaf in force at departure may supply these names.
+			c.Name, c.Others, c.names = b.T("former"), nil, nil
 		}
 		came := !in.created.Before(b.Period.To)
 		if b.Scope == ScopeTeam && !came {
@@ -451,6 +478,14 @@ func (b *builder) certificates(ctx context.Context) error {
 		return err
 	}
 	b.ids = store.JSONString(keys(all))
+	if len(departed) > 0 {
+		if err := b.formerHistory(ctx, departed); err != nil {
+			return err
+		}
+		if err := b.formerVersions(ctx, departed); err != nil {
+			return err
+		}
+	}
 	inventory, err := reports.InventoryOf(ctx, b.src.DB, b.At, b.src.Renewal, b.src.Registry, only)
 	if err != nil {
 		return err
@@ -567,10 +602,10 @@ func (b *builder) issues(ctx context.Context) error {
 		// Retention can have deleted the version before this one. It was still
 		// a renewal, but the expiry it replaced is not known any more.
 		old, ok := previous[id]
-		if ok || deleted > 0 {
+		if len(b.versions[id]) > 0 || deleted > 0 {
 			i.Kind = "renewed"
 		}
-		if ok && deleted == old.deleted {
+		if ok && deleted == old.deleted && b.sameStay(i.Certificate, old, key, i.At) {
 			i.Previous = &old.expires
 		}
 		// The deleted versions lie between the one before and this one.
@@ -579,10 +614,21 @@ func (b *builder) issues(ctx context.Context) error {
 		}
 		if strings.HasPrefix(order, "import:") {
 			i.Kind = "added"
-		} else {
-			b.issued[id] = append(b.issued[id], i.At)
 		}
 		previous[id] = version{key, fingerprint, i.NotAfter, i.At, deleted, i.Kind == "added"}
+		// Retention counts cover the full sequence. Only proven receipts
+		// can supply a serial, a prior expiry or a repair.
+		if !i.Certificate.proves(b.proof.versions[key], i.At) {
+			// A proven inherited leaf can expire here. Its receipt, serial
+			// and fingerprint do not belong in this team's list of issues.
+			if b.proof.inherited[id] == key && i.At.Before(i.Certificate.stays[0].from) {
+				b.versions[id] = append(b.versions[id], previous[id])
+			}
+			return nil
+		}
+		if i.Kind != "added" {
+			b.issued[id] = append(b.issued[id], i.At)
+		}
 		b.versions[id] = append(b.versions[id], previous[id])
 		if _, ok := b.during(i.Certificate, i.At); ok && b.inPeriod(i.At) {
 			b.Issues = append(b.Issues, i)
@@ -600,20 +646,88 @@ func (b *builder) issues(ctx context.Context) error {
 	return err
 }
 
+// The issue and its audit entry commit together, as do an assignment and
+// its entry. Their sequence still orders them when the clock goes backwards.
+func (b *builder) formerVersions(ctx context.Context, departed []string) error {
+	type leaves struct{ First, Last string }
+	wanted := map[string]leaves{}
+	b.proof.inherited = map[string]string{}
+	b.proof.versions = map[string]int64{}
+	err := b.rows(ctx, func(rows *sql.Rows) error {
+		var id, version string
+		var seq int64
+		if err := rows.Scan(&id, &version, &seq); err != nil {
+			return err
+		}
+		b.proof.versions[version] = seq
+		c := b.byID[id]
+		if seq < c.departure() {
+			v := wanted[id]
+			if seq < c.stays[0].joined {
+				v.First = version
+			}
+			v.Last = version
+			wanted[id] = v
+		}
+		return nil
+	}, `SELECT object_id,COALESCE(detail->>'version',''),seq FROM audit_log
+		WHERE object_type='certificate' AND outcome='ok' AND object_id IN (SELECT value FROM json_each(?))
+		AND action IN ('version.issued','version.imported','version.manual_uploaded') ORDER BY seq`, store.JSONString(departed))
+	if err != nil || len(wanted) == 0 {
+		return err
+	}
+	// The next number must be accounted for. An unaudited successor,
+	// a gap or a missing last leaf leaves the neutral label in place.
+	return b.rows(ctx, func(rows *sql.Rows) error {
+		var id, key, leaf, successor string
+		if err := rows.Scan(&id, &key, &leaf, &successor); err != nil {
+			return err
+		}
+		c := b.byID[id]
+		if key == wanted[id].First && (successor == "" || b.proof.versions[successor] > c.stays[0].joined) {
+			b.proof.inherited[id] = key
+		}
+		if key != wanted[id].Last || successor != "" && b.proof.versions[successor] <= c.departure() {
+			return nil
+		}
+		parsed, err := pki.ParseCertificatesPEM([]byte(leaf))
+		if err == nil && len(parsed) > 0 && len(parsed[0].DNSNames) > 0 {
+			names := parsed[0].DNSNames
+			c.Name, c.Others, c.names = names[0], names[1:], names
+		}
+		return nil
+	}, `WITH numbered AS (
+			SELECT v.id, wanted.value AS leaves, v.deleted_before+row_number() OVER w AS number,
+				lead(v.id,1,'') OVER w AS successor, lead(v.deleted_before,1,v.deleted_before) OVER w=v.deleted_before AS adjacent
+			FROM json_each(?) wanted CROSS JOIN versions v ON v.certificate_id=wanted.key
+			WINDOW w AS (PARTITION BY v.certificate_id ORDER BY v.created_ms,v.rowid)
+		)
+		SELECT v.certificate_id,v.id,v.leaf_pem,n.successor FROM numbered n JOIN versions v ON v.id=n.id
+		WHERE n.id IN (n.leaves->>'First',n.leaves->>'Last') AND n.adjacent AND (v.certificate_id,n.number+1) NOT IN (
+			SELECT object_id,detail->>'number' FROM audit_log
+			WHERE object_type='certificate' AND action='certificate.version_deleted' AND outcome='ok'
+		)`, store.JSONString(wanted))
+}
+
+func (c *Certificate) unnamedFormer() bool {
+	return c.leftTeam() && len(c.names) == 0
+}
+
 // deliveries judges each place of a delivery by that delivery's own live
 // checks. A later check of the same delivery cannot undo a confirmation; it
 // belongs to the incidents.
 func (b *builder) deliveries(ctx context.Context) error {
 	b.placed = map[string][]placedAt{}
 	b.live, b.delivered, b.restored = map[string][]time.Time{}, map[string][]time.Time{}, map[string][]time.Time{}
+	checks, err := b.collectChecks(ctx)
+	if err != nil {
+		return err
+	}
 	return b.rows(ctx, func(rows *sql.Rows) error {
-		var id, key, binding, consumer, state, place, endpoints, target, team, number string
+		var id, key, binding, consumer, state, place, endpoints, target, team, number, deployment string
 		var created, updated, changed int64
-		var superseded, retired bool
-		var needed, confirmed, checked int
-		var first, tried sql.NullInt64
-		if err := rows.Scan(&id, &key, &binding, &consumer, &state, &place, &endpoints, &target, &team, &number, &created, &updated, &changed, &superseded, &retired,
-			&needed, &confirmed, &checked, &first, &tried); err != nil {
+		var superseded, retired, noProbe bool
+		if err := rows.Scan(&id, &key, &binding, &consumer, &state, &place, &endpoints, &target, &team, &number, &created, &updated, &changed, &superseded, &retired, &noProbe, &deployment); err != nil {
 			return err
 		}
 		c, system := b.byID[id], consumer+"/"+id
@@ -622,11 +736,31 @@ func (b *builder) deliveries(ctx context.Context) error {
 		if !ok {
 			return nil
 		}
+		var list []store.Endpoint
+		if err := json.Unmarshal([]byte(endpoints), &list); err != nil {
+			return err
+		}
+		var probes []probe
+		if c.leftTeam() {
+			d, recorded := b.proof.deliveries[deployment]
+			if !recorded || !c.proves(d.seq, out.At) || !slices.ContainsFunc(b.versions[id], func(v version) bool { return v.id == key }) {
+				return nil
+			}
+			// A later state, supersession, retirement or probe cannot settle this delivery.
+			state, place, updated, changed = d.To, d.Stage, store.Ms(d.at), store.Ms(d.at)
+			superseded = d.superseded || d.places[binding] || d.To == deploy.StateSuperseded
+			retired = retired && d.retired
+			probes = b.proof.probes[[2]string{deployment, binding}]
+		}
 		// The system can belong to another team than the certificate.
 		if b.ShowTargets && (b.Scope != ScopeTeam || team == b.TeamID) {
 			out.Target = target
 		}
-		live := needed > 0 && confirmed == needed && during.has(store.T(first.Int64))
+		checkable := list
+		if noProbe {
+			checkable = nil
+		}
+		live, liveAt, checkFailed := checks.confirmedLive(deployment, binding, checkable, during)
 		bound := place == store.BindBound || place == store.BindVerified
 		switch {
 		case !during.has(store.T(changed)) && !live:
@@ -638,26 +772,21 @@ func (b *builder) deliveries(ctx context.Context) error {
 		case retired && !live:
 			out.Result = "stopped"
 		case live:
-			at := store.T(first.Int64)
-			out.Result, out.Checked = "live", &at
-			b.live[system] = append(b.live[system], at)
+			out.Result, out.Checked = "live", &liveAt
+			b.live[system] = append(b.live[system], liveAt)
 		case superseded:
 			out.Result = "superseded"
 		case state == deploy.StatePending || state == deploy.StateRunning || state == deploy.StateRollingBack:
 			out.Result = "progress"
 		case !bound && (state == deploy.StateFailed || state == deploy.StateNeedsAttention):
 			out.Result = "failed"
-		case needed == 0 && bound && state == deploy.StateSucceeded:
+		case len(checkable) == 0 && bound && state == deploy.StateSucceeded:
 			out.Result = "nocheck"
 			b.delivered[system] = append(b.delivered[system], store.T(updated))
-		case checked > 0 && during.has(store.T(tried.Int64)):
+		case checkFailed:
 			out.Result = "checkfailed"
 		default:
 			out.Result = "unconfirmed"
-		}
-		var list []store.Endpoint
-		if err := json.Unmarshal([]byte(endpoints), &list); err != nil {
-			return err
 		}
 		for _, e := range list {
 			name := e.SNI
@@ -668,8 +797,8 @@ func (b *builder) deliveries(ctx context.Context) error {
 				out.Places = append(out.Places, name)
 			}
 		}
-		b.placed[key] = append(b.placed[key], placedAt{binding, out.Result, out.At, store.T(updated), out.Checked, slices.DeleteFunc(list, func(store.Endpoint) bool { return needed == 0 }),
-			bound && slices.Contains([]string{"live", "nocheck", "checkfailed", "unconfirmed"}, out.Result) && during.has(store.T(changed))})
+		b.placed[key] = append(b.placed[key], placedAt{binding, out.Result, out.At, store.T(updated), out.Checked, checkable,
+			bound && slices.Contains([]string{"live", "nocheck", "checkfailed", "unconfirmed"}, out.Result) && during.has(store.T(changed)), probes})
 		switch {
 		case !b.inPeriod(out.At):
 		case out.Result == "superseded":
@@ -683,20 +812,14 @@ func (b *builder) deliveries(ctx context.Context) error {
 			COALESCE((SELECT ts_ms FROM audit_log WHERE object_type='deployment' AND action='deployment.retired' AND outcome='ok' AND object_id=d.id LIMIT 1),0)),
 		p.superseded_by<>'' OR d.superseded_by<>'' OR d.state='superseded',
 		EXISTS(SELECT 1 FROM retired_deliveries r WHERE r.id=d.id),
-		COUNT(ep.key),COUNT(o.first),COUNT(o.checked),MAX(o.first),MIN(o.tried)
+		json_array(u.adapter,p.kind) IN (SELECT value FROM json_each(?4)) OR json_type(p.endpoints)<>'array',
+		d.id
 		FROM json_each(?1) wanted CROSS JOIN deployments d ON d.certificate_id=wanted.value
 		JOIN deployment_bindings p ON p.deployment_id=d.id
 		JOIN consumers u ON u.id=d.consumer_id
 		JOIN versions v ON v.id=d.version_id
-		LEFT JOIN json_each(CASE WHEN json_array(u.adapter,p.kind) IN (SELECT value FROM json_each(?4)) OR json_type(p.endpoints)<>'array' THEN '[]' ELSE p.endpoints END) ep
-		LEFT JOIN (SELECT deployment_id,binding_id,host,port,sni,MAX(checked_ms) AS checked,MIN(checked_ms) AS tried,
-				MIN(CASE WHEN purpose='deploy' AND fingerprint_match=1 AND error='' THEN checked_ms END) AS first
-			FROM observations WHERE checked_ms<=?2 AND deployment_id IN (SELECT id FROM deployments WHERE certificate_id IN (SELECT value FROM json_each(?1)))
-			GROUP BY deployment_id,binding_id,host,port,CASE WHEN sni='' THEN host ELSE sni END) o
-			ON o.deployment_id=d.id AND o.binding_id=p.binding_id AND o.host=ep.value->>'host' AND o.port=ep.value->>'port'
-			AND CASE WHEN o.sni='' THEN o.host ELSE o.sni END=COALESCE(NULLIF(ep.value->>'sni',''),ep.value->>'host')
 		WHERE d.mode=?3 AND d.created_ms<=?2
-		GROUP BY d.id,p.rowid ORDER BY d.created_ms,d.rowid,p.rowid`, b.ids, store.Ms(b.At), "deploy", b.src.Registry.ReadBackOnlyKinds())
+		ORDER BY d.created_ms,d.rowid,p.rowid`, b.ids, store.Ms(b.At), "deploy", b.src.Registry.ReadBackOnlyKinds())
 }
 
 // shown returns what the report may print for host: the name itself if the
@@ -830,12 +953,12 @@ func (b *builder) services(ctx context.Context) error {
 			MAX(CASE WHEN action='monitor.endpoint.updated' AND COALESCE(detail->>'connectionChanged',1) THEN ts_ms END) AS at
 			FROM audit_log WHERE action IN ('monitor.endpoint.created','monitor.endpoint.updated') AND object_type='monitored_endpoint' GROUP BY object_id)
 		SELECT e.id,e.host,e.port,e.sni,e.paused,COALESCE(e.certificate_id,''),o.checked_ms,COALESCE(`+store.MonitorStatus+`,''),COALESCE(o.fingerprint,''),
-		COALESCE((SELECT fingerprint FROM versions WHERE certificate_id=e.certificate_id ORDER BY created_ms DESC,rowid DESC LIMIT 1),''),
-		COALESCE((SELECT MAX(created_ms) FROM versions WHERE certificate_id=e.certificate_id),0),COALESCE(o.facts,'{}'),
+		COALESCE(v.fingerprint,''),COALESCE(v.created_ms,0),COALESCE(o.facts,'{}'),
 		COALESCE((SELECT json_extract(facts,'$.names') FROM monitor_observations WHERE endpoint_id=e.id AND revision=e.revision AND status='observed'
 			AND checked_ms<=?1 ORDER BY observation_id DESC LIMIT 1),'[]'),
 		CASE WHEN e.revision>1 THEN moved.at END,moved.created,moved.edited
-		FROM monitored_endpoints e LEFT JOIN moved ON moved.object_id=e.id LEFT JOIN monitor_observations o ON o.observation_id=(SELECT observation_id FROM monitor_observations
+		FROM monitored_endpoints e LEFT JOIN certificates c ON c.id=e.certificate_id LEFT JOIN versions v ON v.id=`+store.CurrentVersionID+`
+		LEFT JOIN moved ON moved.object_id=e.id LEFT JOIN monitor_observations o ON o.observation_id=(SELECT observation_id FROM monitor_observations
 			WHERE endpoint_id=e.id AND revision=e.revision AND checked_ms<=?1 ORDER BY observation_id DESC LIMIT 1)
 		ORDER BY e.sni,e.host,e.port,e.id`, store.Ms(b.At))
 }
@@ -886,10 +1009,21 @@ type alertKey struct{ objectType, object, condition string }
 // episode is one alert from opening to closing, as recorded.
 type episode struct {
 	alertKey
+	visit  int
 	opened time.Time
 	before bool
 	closed *time.Time
 	reason string
+}
+
+func (b *builder) alertCertificate(k alertKey) *Certificate {
+	if k.objectType == "monitored_endpoint" {
+		if s := b.monitors[k.object]; s != nil {
+			return s.cert
+		}
+		return nil
+	}
+	return b.byID[b.about(k)]
 }
 
 // about returns the certificate that an alert names, directly or by a binding.
@@ -935,11 +1069,15 @@ func (b *builder) incidents(ctx context.Context) error {
 		return e
 	}
 	seen := map[alertKey]bool{}
+	from := b.Period.From
+	if b.proof.versions != nil && b.RecordsFrom.Before(from) {
+		from = b.RecordsFrom
+	}
 	err := b.rows(ctx, func(rows *sql.Rows) error {
-		var at int64
+		var at, seq int64
 		var action, detail string
 		var k alertKey
-		if err := rows.Scan(&at, &action, &k.objectType, &k.object, &detail); err != nil {
+		if err := rows.Scan(&at, &action, &k.objectType, &k.object, &detail, &seq); err != nil {
 			return err
 		}
 		var d struct{ Condition, Reason string }
@@ -947,26 +1085,38 @@ func (b *builder) incidents(ctx context.Context) error {
 			return err
 		}
 		k.condition = d.Condition
+		when := store.T(at)
+		c := b.alertCertificate(k)
+		visit := -1
+		if c.leftTeam() {
+			// A later owner can neither open an alert here nor close one
+			// carried over from a previous stay.
+			visit = c.visit(seq, when)
+			if visit < 0 {
+				return nil
+			}
+		} else if when.Before(b.Period.From) {
+			return nil
+		}
 		first := !seen[k]
 		seen[k] = true
-		when := store.T(at)
 		if action == "alert.opened" {
 			if when.Before(b.Period.To) {
-				start(k, when, false)
+				start(k, when, false).visit = visit
 			}
 			return nil
 		}
 		e := open[k]
-		if e == nil && first {
+		if e == nil && first && visit < 0 {
 			e = start(k, b.Period.From, true)
 		}
-		if e != nil {
+		if e != nil && (visit < 0 || e.visit == visit) {
 			delete(open, k)
 			e.closed, e.reason = &when, d.Reason
 		}
 		return nil
-	}, `SELECT ts_ms,action,object_type,object_id,detail FROM audit_log WHERE ts_ms>=? AND ts_ms<=? AND action IN ('alert.opened','alert.closed')
-		AND object_type IN ('certificate','consumer','monitored_endpoint') ORDER BY seq`, store.Ms(b.Period.From), store.Ms(b.At))
+	}, `SELECT ts_ms,action,object_type,object_id,detail,seq FROM audit_log WHERE ts_ms>=? AND ts_ms<=? AND action IN ('alert.opened','alert.closed')
+		AND object_type IN ('certificate','consumer','monitored_endpoint') ORDER BY seq`, store.Ms(from), store.Ms(b.At))
 	if err != nil {
 		return err
 	}
@@ -976,7 +1126,7 @@ func (b *builder) incidents(ctx context.Context) error {
 		if err := rows.Scan(&k.objectType, &k.object, &k.condition, &at); err != nil {
 			return err
 		}
-		if !seen[k] {
+		if !seen[k] && !b.alertCertificate(k).leftTeam() {
 			start(k, store.T(at), false)
 		}
 		return nil
@@ -1017,7 +1167,10 @@ func (b *builder) incident(e episode) (out []Incident) {
 	if _, marked := b.leaked[b.about(e.alertKey)]; kind == "leaked" && !marked {
 		return nil // The report of the leak was taken back.
 	}
-	for _, during := range b.spans(c) {
+	for n, during := range b.spans(c) {
+		if c.leftTeam() && (n != e.visit || e.closed != nil && !e.closed.After(b.Period.From)) {
+			continue
+		}
 		i := Incident{Kind: kind, Opened: e.opened, Before: e.before, Closed: e.closed, about: c}
 		if s != nil {
 			i.Subject, i.service = s.Name, s.id

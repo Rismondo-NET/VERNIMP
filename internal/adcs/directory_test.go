@@ -75,10 +75,14 @@ func TestDirectoryJudgesTemplates(t *testing.T) {
 		{name: "no key usage", change: func(d *workerchan.DirectoryTemplate) { d.KeyUsage = 0 }, problem: "no key usage"},
 		{name: "archived key", change: func(d *workerchan.DirectoryTemplate) { d.PrivateKeyFlags = requireKeyArchival }, problem: "copy of the private key"},
 		{name: "attested key", change: func(d *workerchan.DirectoryTemplate) { d.PrivateKeyFlags = attestationRequired }, problem: "TPM"},
-		{name: "2048 bits", change: func(d *workerchan.DirectoryTemplate) { d.MinKeySize = 2048 }, warning: "RSA 3072", policies: []pki.KeyPolicy{pki.RSA3072}},
+		{name: "preferred key attestation", change: func(d *workerchan.DirectoryTemplate) { d.PrivateKeyFlags = 0x1000 }, warning: "For SCEP or EST, VERNIMP cannot verify device key attestation"},
+		{name: "2048 bits", change: func(d *workerchan.DirectoryTemplate) { d.MinKeySize = 2048 }, warning: "RSA 3072", policies: []pki.KeyPolicy{pki.RSA3072, pki.RSA4096}},
 		{name: "P-256 only", change: func(d *workerchan.DirectoryTemplate) { d.KeyAlgorithm = "ECDSA_P256" }, warning: "ECDSA P-256", policies: []pki.KeyPolicy{pki.ECDSAP256}},
-		{name: "4096 bits", change: func(d *workerchan.DirectoryTemplate) { d.MinKeySize = 4096 }, problem: "at least 4096 bits", policies: []pki.KeyPolicy{}},
-		{name: "P-521", change: func(d *workerchan.DirectoryTemplate) { d.KeyAlgorithm, d.MinKeySize = "ECDSA_P521", 521 }, problem: "ECDSA_P521", policies: []pki.KeyPolicy{}},
+		{name: "4096 bits", change: func(d *workerchan.DirectoryTemplate) { d.MinKeySize = 4096 }, warning: "RSA 4096", policies: []pki.KeyPolicy{pki.RSA4096}},
+		{name: "P-384 only", change: func(d *workerchan.DirectoryTemplate) { d.KeyAlgorithm, d.MinKeySize = "ECDSA_P384", 384 }, warning: "ECDSA P-384", policies: []pki.KeyPolicy{pki.ECDSAP384}},
+		{name: "P-384 too small", change: func(d *workerchan.DirectoryTemplate) { d.KeyAlgorithm, d.MinKeySize = "ECDSA_P384", 512 }, warning: "at least 512 bits", policies: []pki.KeyPolicy{}},
+		{name: "P-521", change: func(d *workerchan.DirectoryTemplate) { d.KeyAlgorithm, d.MinKeySize = "ECDSA_P521", 521 }, warning: "ECDSA_P521", policies: []pki.KeyPolicy{}},
+		{name: "ECDH", change: func(d *workerchan.DirectoryTemplate) { d.KeyAlgorithm = "ECDH_P256" }, warning: "ECDH_P256", policies: []pki.KeyPolicy{}},
 		{name: "may not enroll", change: func(d *workerchan.DirectoryTemplate) { d.Enroll = "no" }, problem: "agent.example.test has no Enroll permission"},
 		{name: "permission unknown", change: func(d *workerchan.DirectoryTemplate) { d.Enroll = "unknown" }, warning: "not clear"},
 		{name: "unusable name", change: func(d *workerchan.DirectoryTemplate) { d.Name = "Büro" }, problem: "characters"},
@@ -101,6 +105,17 @@ func TestDirectoryJudgesTemplates(t *testing.T) {
 				t.Errorf("periods: %+v", got)
 			}
 		})
+	}
+}
+
+func TestRootNameCannotSupplyAFingerprint(t *testing.T) {
+	fake := strings.Repeat("a", 64)
+	for _, name := range []string{"Office (SHA-256 " + fake + ")", "Office\nsha256 " + fake, "Office " + fake, "Office " + strings.Repeat("aa:", 31) + "aa"} {
+		cert := &x509.Certificate{Subject: pkix.Name{CommonName: name}, Raw: []byte("public certificate")}
+		root := rootIdentity(cert)
+		if root.Name != "Office" || root.Fingerprint != pki.Fingerprint(cert) || strings.Count(root.String(), "SHA-256") != 1 || strings.Contains(root.String(), fake) {
+			t.Fatalf("ambiguous root identity %s", root)
+		}
 	}
 }
 
@@ -154,6 +169,9 @@ func TestTemplateFitForDevices(t *testing.T) {
 		"smart card sign-in as well":   {change: func(d *workerchan.DirectoryTemplate) { d.Usages = []string{oidClientAuth, "1.3.6.1.4.1.311.20.2.2"} }, problem: "more uses"},
 		"name from the directory":      {change: func(d *workerchan.DirectoryTemplate) { d.NameFlags = 0 }, problem: "Supply in the request"},
 		"enrollment agent, as in NDES": {change: func(d *workerchan.DirectoryTemplate) { d.Signatures = 1 }, problem: "signature of an enrollment agent"},
+		"preferred attestation":        {change: func(d *workerchan.DirectoryTemplate) { d.PrivateKeyFlags = 0x01001000 }, problem: "VERNIMP cannot verify device key attestation"},
+		"preferred without policy":     {change: func(d *workerchan.DirectoryTemplate) { d.PrivateKeyFlags = 0x5000 }, usages: []string{"server_auth"}},
+		"required without policy":      {change: func(d *workerchan.DirectoryTemplate) { d.PrivateKeyFlags = 0x6000 }, problem: "TPM"},
 		"nonrepudiation":               {change: func(d *workerchan.DirectoryTemplate) { d.KeyUsage = 0xe0 }, problem: "more key usages"},
 		"certificate signing":          {change: func(d *workerchan.DirectoryTemplate) { d.KeyUsage = 0x86 }, problem: "CA certificates"},
 		"3072 bits":                    {change: func(d *workerchan.DirectoryTemplate) { d.MinKeySize = 3072 }, warning: "at least 3072 bits"},

@@ -105,6 +105,21 @@ func (*Adapter) CheckBinding(b adapters.Binding) error {
 	return err
 }
 
+func (*Adapter) CheckPlaceKey(b adapters.Binding, key pki.KeyPolicy) error {
+	p, err := resolve(b)
+	if err != nil || key == "" {
+		return err
+	}
+	return checkKey(p, strings.HasPrefix(string(key), "rsa-"))
+}
+
+func checkKey(p place, rsa bool) error {
+	if p.rsa && !rsa {
+		return cause.With(remote.Errorf(remote.Terminal, "the RouterOS listener %s needs a certificate with an RSA key", p.name), cause.RouterOSNeedsRSA, map[string]any{"place": p.name})
+	}
+	return nil
+}
+
 var identityForm = regexp.MustCompile(`^[A-Za-z0-9+/=-]{4,64}$`)
 
 // Identity is the serial number of a RouterBOARD, the system ID of a Cloud
@@ -376,10 +391,8 @@ func usable(p place, now map[string]selection, leaf *x509.Certificate) (selectio
 		return s, missingPlace(p)
 	case s.off || s.invalid:
 		return s, placeOff(p)
-	case p.rsa && leaf.PublicKeyAlgorithm != x509.RSA:
-		return s, cause.With(remote.Errorf(remote.Terminal, "the RouterOS listener %s needs a certificate with an RSA key", p.name), cause.RouterOSNeedsRSA, map[string]any{"place": p.name})
 	}
-	return s, nil
+	return s, checkKey(p, leaf.PublicKeyAlgorithm == x509.RSA)
 }
 
 // CheckLiveSelections repeats the checks of the plan right before the key leaves.

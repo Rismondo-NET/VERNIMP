@@ -71,7 +71,8 @@ type versionView struct {
 	CAProfileID string `json:"caProfileId,omitempty"`
 	CAProfile   string `json:"caProfile,omitempty"`
 
-	OwnedACME bool `json:"ownedAcme,omitempty"`
+	OwnedACME   bool   `json:"ownedAcme,omitempty"`
+	DeviceCheck string `json:"deviceCheck,omitempty"`
 	// KeyLeaked is set on the certificate page if somebody reported that the
 	// private key of this version is compromised.
 	KeyLeaked      *keyLeakedView        `json:"keyLeaked,omitempty"`
@@ -188,7 +189,8 @@ type certificateView struct {
 	KeyDeliveryRestricted     bool               `json:"keyDeliveryRestricted,omitempty"`
 	KeyComputer               *nameRef           `json:"keyComputer,omitempty"`     // makes every private key and keeps it
 	RegistrationFor           []registrationView `json:"registrationFor,omitempty"` // devices of these profiles enroll with it
-	RemovableAfter            *string            `json:"removableAfter,omitempty"`  // while a certificate for an outside key is valid
+	RegistrationOnly          bool               `json:"registrationOnly,omitempty"`
+	RemovableAfter            *string            `json:"removableAfter,omitempty"` // while a certificate for an outside key is valid
 	ID                        string             `json:"id"`
 	OwnerTeamID               string             `json:"ownerTeamId,omitempty"`
 	OwnerTeamName             string             `json:"ownerTeamName,omitempty"` // list only
@@ -305,9 +307,10 @@ type consumerView struct {
 }
 
 type bindingView struct {
-	SwitchPending  bool   `json:"switchPending,omitempty"`
-	FirstDelivery  string `json:"firstDelivery,omitempty"`
-	NotOnNewDevice bool   `json:"notOnNewDevice,omitempty"`
+	KeyRefusals    map[string]string `json:"keyRefusals,omitempty"`
+	SwitchPending  bool              `json:"switchPending,omitempty"`
+	FirstDelivery  string            `json:"firstDelivery,omitempty"`
+	NotOnNewDevice bool              `json:"notOnNewDevice,omitempty"`
 	// Waiting says what a requested first delivery waits for.
 	Waiting           *lifecycle.SetupStep `json:"waiting,omitempty"`
 	ReviewToken       string               `json:"reviewToken"`
@@ -457,7 +460,7 @@ func (sn *snapshot) versionViews(certificateID string) []versionView {
 	for i, v := range all {
 		out = append(out, versionView{ID: v.ID, Number: v.Number, IssuedAt: stamp(v.IssuedAt(sn.now)), NotBefore: stamp(v.NotBefore),
 			NotAfter: stamp(v.NotAfter), Fingerprint: v.Fingerprint, Serial: v.Serial, LeafNames: versionNames(v),
-			ImportRestriction: v.ImportRestriction, ImportBindingID: v.ImportBindingID})
+			ImportRestriction: v.ImportRestriction, ImportBindingID: v.ImportBindingID, DeviceCheck: v.DeviceCheck})
 		if r, ok := sn.acmeHolds[v.Fingerprint]; ok {
 			out[i].ACMERevocation = &r
 		}
@@ -668,7 +671,8 @@ func (s *Server) certificateView(ctx context.Context, sn *snapshot, c store.Cert
 	} else {
 		v.KeyDeliveryRestricted = source.Source != "" || sn.facts.requested[c.ID] || v.KeyComputer != nil
 	}
-	if v.RegistrationFor = sn.facts.registrations[c.ID]; len(v.RegistrationFor) > 0 {
+	v.RegistrationOnly = store.RegistrationOnly(c.ID)
+	if v.RegistrationFor = sn.facts.registrations[c.ID]; v.RegistrationOnly || len(v.RegistrationFor) > 0 {
 		v.KeyDeliveryRestricted = true
 	}
 	if head.Number > 0 && head.Version.KeySecretID == "" && !c.Archived {

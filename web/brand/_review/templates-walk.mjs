@@ -1,5 +1,6 @@
 // Exercises template dialogs and the shared certificate editor on the loopback lab server.
 import { SPACING } from './geometry-walk.mjs';
+import { leafKeys } from './leaf-keys.mjs';
 
 export async function templatesWalk({ page, get, check, hash, submitForm, selectLabel, dialogGone }) {
   await page.size(1280, 900);
@@ -29,6 +30,10 @@ export async function templatesWalk({ page, get, check, hash, submitForm, select
   await page.shot('certificate-templates-1280x900', { viewport: true });
 
   await page.click('[data-add-template]');
+  const sessionKeys = (await get('/api/v1/session')).leafKeys;
+  const shownKeys = await page.eval(`[...document.querySelectorAll('input[name=keyPolicies]')].map((o) => ({ value: o.value, label: o.labels[0].textContent.trim() }))`);
+  check('templates: the server, demo and template editor agree on key types, labels and order',
+    JSON.stringify(sessionKeys) === JSON.stringify(leafKeys) && JSON.stringify(shownKeys) === JSON.stringify(leafKeys));
   const prefix = '#certificate-template-form-';
   await page.fill(prefix + 'name', 'Internal web server');
   await page.check(prefix + 'sanTypes-1');
@@ -98,6 +103,8 @@ export async function templatesWalk({ page, get, check, hash, submitForm, select
   await page.click(prefix + 'submit');
   await page.wait("document.querySelector('[data-template-list]')?.textContent.includes('Disabled')", 'the disabled template row');
   const updated = await get(templatesPath + '/' + created.id);
+  check('templates: editing keeps the original key order despite the display order',
+    created.keyPolicies[0] === 'ecdsa-p256' && JSON.stringify(updated.keyPolicies) === JSON.stringify(created.keyPolicies));
   check('templates: disabling creates a version and preserves the existing pin',
     updated.disabled && updated.versionId !== cert.templateVersionId &&
     (await get('/api/v1/certificates/' + certId)).templateVersionId === cert.templateVersionId);

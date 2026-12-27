@@ -130,7 +130,7 @@ func TestADCSScheduledRenewalResumesAfterTrustAnchorEdit(t *testing.T) {
 	adcsIssueTestLeaf(w, peer, rejected, newIntermediate, 74, nil)
 	assertADCSTerminal(w, rejected.Operation.Enrollment.Intent, cause.ADCSInvalidCertificate)
 	job, err := w.app.Engine.Job(w.ctx, rejected.Operation.Enrollment.Intent)
-	if err != nil || !strings.Contains(job.LastError, "trust anchor") {
+	if err != nil || !strings.Contains(job.LastError, "no valid path to a configured root") {
 		t.Fatalf("expected trust verification to reject the certificate: %q, %v", job.LastError, err)
 	}
 

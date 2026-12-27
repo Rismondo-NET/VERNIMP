@@ -401,8 +401,10 @@ func TestListUnfinished(t *testing.T) {
 	db, _ := fixture(t)
 	exec(t, db, `INSERT INTO jobs(id,kind,idempotency_key,subject_type,subject_id,state,next_run_ms,created_ms,updated_ms) VALUES
 		('b','deploy','b','consumer','c','running',1,1,1),('a','inspect_host','a','host','h','queued',1,2,1),
-		('c','discovery_ct_poll','c','source','s','needs_attention',1,3,1);
-		INSERT INTO steps(job_id,seq,name,state,idempotency_key) VALUES('a',0,'read','unknown','a'),('c',0,'poll','unknown','c')`)
+		('c','discovery_ct_poll','c','source','s','needs_attention',1,3,1),('d','read_adcs_crl','d','ca_profile','p','queued',1,4,1),
+		('e','monitor_probe','e','endpoint','e','queued',1,5,1),('f','discovery_scan','f','discovery','f','running',1,6,1);
+		INSERT INTO steps(job_id,seq,name,state,idempotency_key) VALUES('a',0,'read','unknown','a'),('c',0,'poll','unknown','c'),
+		('d',0,'read','unknown','d'),('e',0,'probe','intended','e'),('f',0,'scan','intended','f')`)
 	list := func(limit int) []Unfinished {
 		t.Helper()
 		tx := transaction(t, db)

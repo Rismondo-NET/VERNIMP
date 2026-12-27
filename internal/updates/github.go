@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -74,6 +75,7 @@ type Candidate struct {
 	Proof     *Signature `json:"-"`
 	Notes     string     `json:"-"` // Catalog text only, excluded from the updater protocol.
 	Published time.Time  `json:"-"` // Like Notes. The offer keeps both in catalogCandidate.
+	history   *releaseHistory
 }
 
 func (c Candidate) Identity() ReleaseIdentity {
@@ -87,6 +89,65 @@ func (c Candidate) validAsset() bool {
 func (c Candidate) Valid() bool { return c.validAsset() && commitRE.MatchString(c.Commit) }
 
 const releaseNotesLimit = 16 << 10
+
+// ReleaseNote is display text from the listing, never evidence for an update.
+type ReleaseNote struct {
+	Version   string      `json:"version"`
+	Published displayDate `json:"publishedAt,omitzero"`
+	Notes     string      `json:"notes,omitempty"`
+	Truncated bool        `json:"truncated,omitempty"`
+}
+
+type releaseHistory struct {
+	Since   string        `json:"since"`             // installed at the last successful check
+	Omitted string        `json:"omitted,omitempty"` // newest gap from the budget or a missing signature asset
+	Earlier []ReleaseNote `json:"earlier,omitempty"`
+}
+
+type listedNote struct {
+	ReleaseNote
+	signedAsset bool
+}
+
+// Only the offer gets a tag lookup and authentication. For earlier notes use
+// the same listing checks, including signature asset requirements under pins.
+// The first occurrence of a version wins, as it does for the offer.
+func (c *Candidate) collectNotes(installed string, list []listedNote) {
+	const maxVersions, maxBytes = 32, 64 << 10
+	h := &releaseHistory{Since: installed}
+	left := maxBytes - len(releaseNotes(c.Notes))
+	slices.SortStableFunc(list, func(a, b listedNote) int {
+		if a.Version == b.Version {
+			return 0
+		}
+		if Newer(a.Version, b.Version) {
+			return -1
+		}
+		return 1
+	})
+	last := c.Version
+	for _, n := range list {
+		if n.Version == last {
+			continue
+		}
+		last = n.Version
+		unsigned := c.Proof != nil && !n.signedAsset
+		if unsigned || len(h.Earlier) == maxVersions-1 || len(n.Notes) > left {
+			if h.Omitted == "" {
+				h.Omitted = n.Version
+			}
+			if unsigned {
+				continue
+			}
+			break
+		}
+		h.Earlier = append(h.Earlier, n.ReleaseNote)
+		left -= len(n.Notes)
+	}
+	if len(h.Earlier) > 0 || h.Omitted != "" {
+		c.history = h
+	}
+}
 
 // Bound display-only text independently of the size limit on a catalog page.
 func releaseNotes(body string) string {
@@ -301,6 +362,7 @@ func (g *GitHub) tagCommit(ctx context.Context, version string, token vault.Secr
 func (g *GitHub) Latest(ctx context.Context, installed string, token vault.Secret) (*Candidate, error) {
 	var newest *Candidate
 	var signature releaseAsset
+	var notes []listedNote
 	for page := 1; page <= 5; page++ {
 		var list []release
 		if err := g.json(ctx, fmt.Sprintf("/releases?per_page=100&page=%d", page), token, &list); err != nil {
@@ -310,7 +372,15 @@ func (g *GitHub) Latest(ctx context.Context, installed string, token vault.Secre
 			return nil, ErrSource
 		}
 		for _, r := range list {
-			if c, proof, ok := r.candidate(); ok && Newer(c.Version, installed) && (newest == nil || Newer(c.Version, newest.Version)) {
+			c, proof, ok := r.candidate()
+			if !ok || !Newer(c.Version, installed) {
+				continue
+			}
+			// Don't retain whole page bodies while reading the rest of the list.
+			body := strings.Clone(releaseNotes(r.Body))
+			_, signed := proof.signatureDigest(c)
+			notes = append(notes, listedNote{ReleaseNote{c.Version, r.Published, body, len(body) > releaseNotesLimit}, signed})
+			if newest == nil || Newer(c.Version, newest.Version) {
 				c.Notes, c.Published = r.Body, r.Published.Time
 				newest = &c
 				signature = proof
@@ -326,6 +396,7 @@ func (g *GitHub) Latest(ctx context.Context, installed string, token vault.Secre
 				}
 				return nil, err
 			}
+			newest.collectNotes(installed, notes)
 			return newest, nil
 		}
 	}
@@ -350,6 +421,12 @@ func (g *GitHub) Release(ctx context.Context, want string, id int64, token vault
 	return c, nil
 }
 
+func (a releaseAsset) signatureDigest(c Candidate) (string, bool) {
+	hash, ok := strings.CutPrefix(a.Digest, "sha256:")
+	return hash, ok && digestRE.MatchString(hash) && a.State == "uploaded" && a.ID > 0 &&
+		a.ID != c.AssetID && a.Size > 0 && a.Size <= SignatureLimit
+}
+
 func (g *GitHub) authenticate(ctx context.Context, c *Candidate, asset releaseAsset, token vault.Secret) error {
 	trust, err := g.trust()
 	if err != nil {
@@ -365,9 +442,8 @@ func (g *GitHub) authenticate(ctx context.Context, c *Candidate, asset releaseAs
 	if asset.Name == "" {
 		return ErrUnsigned
 	}
-	hash, ok := strings.CutPrefix(asset.Digest, "sha256:")
-	if !ok || !digestRE.MatchString(hash) || asset.State != "uploaded" || asset.ID <= 0 ||
-		asset.ID == c.AssetID || asset.Size <= 0 || asset.Size > SignatureLimit {
+	hash, ok := asset.signatureDigest(*c)
+	if !ok {
 		return ErrSignature
 	}
 	c.Commit, err = g.tagCommit(ctx, c.Version, token)

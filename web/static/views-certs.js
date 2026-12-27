@@ -218,7 +218,7 @@
     const id = encodeURIComponent(c.id);
     return V.ui.rowMenu(`certificate-actions-${c.id}`, c.name, '', html`
       ${linkButton('Open certificate', '#certificates/' + id)}
-      ${linkButton('Add a destination', addPlaceHref(c))}
+      ${linkButton('Add to a system…', addPlaceHref(c))}
       ${archiveAction(c)}`);
   }
 
@@ -290,19 +290,19 @@
     if ((!newest || Date.parse(newest.notAfter) <= V.ui.clock.now()) && (job?.state !== 'needs_attention' || recovery === 'closed')) {
       const first = !c.versions.length && !closed && deliversAfterIssue(c) && rows.find((r) => r.binding.firstDelivery === 'automatic' && guided(r.consumer));
       if (first && (may('manage') || first.consumer.teamManaged)) return { kind: 'secure', label: 'Issue and deliver…', row: first, note: 'No certificate has been issued yet. One confirmation orders it and delivers it.' };
-      return { kind: 'issue', label: deliversAfterIssue(c) ? 'Issue and deliver' : c.versions.length ? 'Renew now…' : 'Issue',
+      return { kind: 'issue', label: deliversAfterIssue(c) ? 'Issue and deliver' : c.versions.length ? 'Renew now' : 'Issue',
         allowed: !!c.actions.issue?.allowed, reason: c.actions.issue?.reason || roleReason('manage'),
         note: closed ? model.issueGuidance[recovery]
           : c.versions.length ? 'The newest version has expired.' : 'No certificate has been issued yet.' };
     }
     if (newest && rows.length && V.leakedKey?.isRevoked(c, newest))
-      return { kind: 'reissue', label: 'Renew now…', allowed: !!c.actions.forceRenew?.allowed, reason: c.actions.forceRenew?.reason || roleReason('manage') };
+      return { kind: 'reissue', label: 'Renew now', allowed: !!c.actions.forceRenew?.allowed, reason: c.actions.forceRenew?.reason || roleReason('manage') };
     if (newest?.acmeRevocation) return { kind: 'review', note: 'Review the withdrawn version before arranging replacement.' };
     if (closed) return { kind: 'review', note: model.issueGuidance[recovery] };
     const delivery = deliveryPrimary(c, rows);
     if (delivery) return delivery;
     if (!rows.length) return { kind: 'review', note: may('manage') || c.teamManaged
-      ? 'Choose a destination to deliver this certificate.' : 'Ask a manager of this certificate or an administrator to add a destination.' };
+      ? 'Choose a system for this certificate.' : 'Ask a manager of this certificate or an administrator to add it to a system.' };
     return { kind: 'none', note: 'No delivery is pending.' };
   }
   function deliveryPrimary(c, rows) {
@@ -482,6 +482,8 @@
     adcs_pair_not_allowed: 'The Windows agent refused the CA and template pair.',
     adcs_agent_name_policy: 'The Windows agent refused a name or usage in the request.',
     adcs_agent_device_limits: 'The Windows agent has no limits of its own for this request of a SCEP or EST device.',
+    adcs_permission_off: 'Certificate requests are not enabled on the Windows agent.',
+    worker_logging_policy: 'The Windows agent’s logging policy prevents enrollment.',
     worker_read_only: 'The Windows agent is set to read-only on its computer.',
     adcs_device_closed: 'An administrator closed the request.',
     adcs_client_unavailable: 'The Windows enrollment client is unavailable.',
@@ -502,6 +504,7 @@
   }
   const adcsFacts = (r) => html`<dl class="definition">
         <div><dt>State</dt><dd>${adcsState[r.state]}</dd></div>
+        ${r.startedAt && html`<div><dt>Request started</dt><dd>${when(r.startedAt)}</dd></div>`}
         ${r.hostName && html`<div><dt>Windows agent</dt><dd>${may('read') ? html`<a href="#hosts/${encodeURIComponent(r.hostId)}">${r.hostName}</a>` : r.hostName}</dd></div>`}
         ${r.requestId && html`<div><dt>${r.requestIdEnteredByOperator ? 'Entered request ID' : 'Request ID'}</dt><dd>${r.requestId}</dd></div>`}
         ${r.disposition && html`<div><dt>Disposition</dt><dd>${adcsDisposition[r.disposition] || r.disposition}</dd></div>`}
@@ -1088,7 +1091,7 @@
     };
 
     const sections = [...groups.values()].sort((a, b) => Number(a.every(healthy)) - Number(b.every(healthy)));
-    return panel('Where it is delivered', sections.length ? sections.map((rows) => {
+    return panel('Where it is used', sections.length ? sections.map((rows) => {
       const { consumer } = rows[0];
       const hold = model.deliveryHold(consumer);
       const repeat = !rows.some(({ binding }) => binding.unresolvedImport || model.isActive(binding.deployment))
@@ -1134,14 +1137,14 @@
           <summary>Show ${passing.length} verified ${passing.length === 1 ? 'place' : 'places'}</summary>${renderRows(passing)}</details>`}
         ${repeat && !hold && html`<div class="actions">${button('Redeploy a version…', { action: 'redeploy', data: { consumer: consumer.id, binding: repeat.id } })}</div>`}
       </details>`;
-    }) : empty('No delivery destinations', c.requesterKey ? 'The requester holds the private key and installs this certificate.' : may('manage') || c.teamManaged
+    }) : empty('No system yet', c.requesterKey ? 'The requester holds the private key and installs this certificate.' : may('manage') || c.teamManaged
       ? 'Choose the system that will use this certificate.'
       : 'Ask the owner to choose a system for this certificate.',
-    (may('manage') || c.teamManaged) && !c.requesterKey && linkButton('Add a destination', addPlaceHref(c), c.versions.length ? 'primary' : '')), {
+    (may('manage') || c.teamManaged) && !c.requesterKey && linkButton('Add to a system…', addPlaceHref(c), c.versions.length ? 'primary' : '')), {
       count: groups.size,
       actions: groups.size > 0 && html`${mayChange(c) && !versionPlan(c) && c.versions.length > 1 &&
         button('Change version…', { action: 'plan-version-change', data: { id: c.id } })}
-        ${(may('manage') || c.teamManaged) && linkButton('Add a destination', addPlaceHref(c))}`,
+        ${(may('manage') || c.teamManaged) && linkButton('Add to a system…', addPlaceHref(c))}`,
     });
   }
 
@@ -1263,8 +1266,8 @@
 
   views.certificate = {
     renewalTiming,
-    /** Orders a new certificate from a form that was its confirmation. The dialog opens only if an approval is missing. */
-    order: (c) => pieces.confirmAction({ ...issueSpec(c, null), silentWhenFree: true }),
+    /** A form that already confirmed the order only needs the dialog when an approval is missing. */
+    order: (c, { confirm = false } = {}) => pieces.confirmAction({ ...issueSpec(c, null), silentWhenFree: !confirm }),
     section: 'certificates',
     parent: ['certificates', 'Certificates'],
     title: (c) => c.name,
@@ -1373,7 +1376,7 @@
             : html`The certificate last seen in use ${endWords(endOf(c))}. The newest version ${endWords(c.notAfter)}.`)],
           [manual ? 'CSR preparation' : 'Renewal starts', V.ui.certificateSchedule(c),
             html`${(c.paused || c.source || manual || c.renewalProblem || c.renewalOverrideDoesNotFit) && renewalTiming(c)}
-              ${managesCertificate(c) && html`<span class="actions">${button('Renewal options', { tone: 'link', action: 'show-renewal', data: { id: c.id } })}</span>`}`],
+              ${managesCertificate(c) && html`<span class="actions">${button(manual ? 'Edit CSR preparation…' : 'Edit automatic renewal…', { tone: 'link', action: 'show-renewal', data: { id: c.id } })}</span>`}`],
         ])}
         ${leaked && V.leakedKey.panel(c, route.leaked)}
         ${c.adcsRequest && adcsRequestPanel(c.issueJob && c.adcsRequest.jobId !== c.issueJob.id ? { ...c.adcsRequest, canRecover: false, closeCase: '' } : c.adcsRequest)}
@@ -1423,7 +1426,7 @@
           <div><dt>Certificate ID</dt><dd><code class="break">${c.id}</code></dd></div>
           <div><dt>Renewal</dt><dd>${c.source || c.paused ? renewalTiming(c)
             : c.renewalProblem === 'leaked_key' ? 'On hold.'
-            : c.renewalSource === 'held' ? 'Automatic orders are on hold. An administrator can use Renewal options → Renew now after repairing this account. A new account requires a new CA profile, certificate and place review.'
+            : c.renewalSource === 'held' ? 'Automatic orders are on hold. An administrator can use More → Edit automatic renewal… → Renew now after repairing this account. A new account requires a new CA profile, certificate and place review.'
             : manual ? 'Sign each renewal CSR with your CA and upload the signed certificate.'
             : html`${!c.renewalProblem && !c.renewalOverrideDoesNotFit && renewalTiming(c)} Repeated failures pause retries and raise an alert.`}</dd></div>
         </dl>`)}
@@ -1560,6 +1563,7 @@
         const minimum = Math.max(0, ...ranks);
         const value = order.indexOf(chosenEnvironment) >= minimum ? chosenEnvironment : ranks.length ? order[minimum] : 'staging';
         const field = V.settingsFields.environment(value);
+        if (registration) return { ...field, column: 'right', options: field.options.filter((o) => o.value === registration.environment), hint: 'Same environment as the device profile.' };
         return { ...field, column: 'right', derivedValue: true,
           options: field.options.filter((o) => order.indexOf(o.value) >= minimum && (!test || o.value !== 'production')),
           hint: 'Use the highest environment of the selected profiles or higher.' };
@@ -1569,7 +1573,7 @@
         brief: brief && ['names'],
         intro: route.request ? html`${agentName && agentIntro(agentName, agentTarget, route)}
           <p class="next-step">Saving links this certificate to request <code>${route.request}</code>. <a href="#requests">Review requests</a></p>`
-          : registration ? html`<p class="notice">The template of the CA has to allow digital signature and key encipherment with an RSA key.${registration.environment === 'production' && ' The order needs an approval.'}</p>`
+          : registration ? html`<p class="notice">This certificate is only for SCEP registration. Its private key stays in VERNIMP. The template of the CA has to allow digital signature and key encipherment with an RSA key.${registration.environment === 'production' && ' The order needs an approval.'}</p>`
           : agentName && agentIntro(agentName, agentTarget, route),
         labelledBy,
         submit: test ? 'Create and issue' : 'Create certificate',
@@ -1614,6 +1618,7 @@
           if (consoleName && !V.consoleTLS.covers(v.names, consoleName))
             throw new api.ApiError(`Include ${consoleName} in the certificate’s DNS names.`, { field: 'names' });
           const body = { name: v.name, ...identity.body(v), caProfileId: v.caProfileId, ...proof(v), keyPolicy: v.keyPolicy, environment: v.environment,
+            ...(registration && { registrationOnly: true }),
             ...(v.renewalMode === 'override' ? { renewBeforeDays: v.renewBeforeDays } : {}) };
           try {
             if (route.request && route.consumer) Object.assign(body, { requestId: route.request, requestConsumerId: route.consumer });
@@ -1664,7 +1669,16 @@
           preview.hidden = !adcs && !choices.some((p) => p.id === v.caProfileId && p.source === 'vernimp');
           if (adcs) {
             const allowed = [...(adcs.allowedNames || []), ...(adcs.allowedSuffixes || []).map((s) => 'names under ' + s)];
-            return put(preview, html`<p class="break">This CA allows ${allowed.slice(0, 6).join(', ')}${allowed.length > 6 && ` and ${allowed.length - 6} more`}.</p>`);
+            const check = adcs.rootCheck;
+            const path = (label, root) => html`<p class="break"><strong>${label}</strong> <bdi>“${root.name}”</bdi><br>SHA-256 fingerprint ${fingerprint(root.fingerprint)}</p>`;
+            return put(preview, html`<p class="break">This CA allows ${allowed.slice(0, 6).join(', ')}${allowed.length > 6 && ` and ${allowed.length - 6} more`}.
+              ${admin && !api.isSample() && html`<a href="#settings/ca/adcs/${encodeURIComponent(v.caProfileId)}">Review the CA profile</a>`}</p>
+              ${check && html`<p class="break"><strong>The reported chain does not reach a selected root.</strong>
+                Agent <bdi>${check.agent}</bdi> read Active Directory on ${when(check.readAt)}.
+                Read again and compare the fingerprints with the CA administrator. This warning does not block orders.</p>
+                <details class="form-advanced" open><summary>Root certificates</summary>
+                  ${check.found.map((root) => path('Reported root', root))}
+                  ${check.selected.map((root) => path('Selected root', root))}</details>`}`);
           }
           return preview.hidden ? undefined : put(preview, html`<p>VERNIMP checks the names against the issuance policy of this CA when you create the certificate.</p>`);
         }
@@ -2868,6 +2882,7 @@
       return `Version ${next} will be stored in VERNIMP. Delivery waits until ${held.join(', ')} ${held.length === 1 ? 'is' : 'are'} switched from inspect only to delivery mode.`;
     if (held.length)
       return `After issuance, VERNIMP schedules delivery to eligible places. Places on inspect-only computers (${held.join(', ')}) wait until delivery is allowed.`;
+    if (!rows.length && (c.registrationOnly || c.registrationFor?.length)) return 'The certificate and its private key stay in VERNIMP for device enrollment.';
     if (!rows.length) return 'The new version is stored in VERNIMP. Add a place to deliver it.';
     return 'After issuance, VERNIMP schedules delivery to eligible places. Follow delivery and live checks on the page of the system.';
   }
@@ -3047,16 +3062,16 @@
     el.focus({ preventScroll: true });
     const note = c.paused || manual || c.renewalProblem === 'leaked_key' || (c.renewalSource !== 'held' && !PLAN_NOTES[c.renewalProblem]) ? renewalTiming(c)
       : c.renewalSource === 'held' ? 'Automatic orders are on hold. Use Renew now after repairing the CA account. A new account requires a new CA profile, certificate and place review.' : '';
-    const root = openModal(html`<h2 id="modal-title" tabindex="-1">Renewal options</h2>
+    const root = openModal(html`<h2 id="modal-title" tabindex="-1">${manual ? 'Edit CSR preparation' : 'Edit automatic renewal'}</h2>
       <p class="break">${c.name} ${!c.teamManaged && V.ui.label('Admin only')}</p>
       ${facts([[manual ? 'CSR preparation' : 'Renewal starts', V.ui.certificateSchedule(c), note]])}
       ${manual ? '' : c.issuingCa ? html`<p><strong>Renew now</strong> asks the CA to sign a new certificate version now.</p>`
-        : html`<p><strong>Renew now</strong> creates a new certificate version and counts against the CA’s rate limits. To send an existing version again, choose Deliver a version again.</p>`}
+        : html`<p><strong>Renew now</strong> creates a new certificate version and counts against the CA’s rate limits. Choose <strong>Deliver a version again…</strong> to send an existing version.</p>`}
       <p><strong>Change timing</strong> ${manual ? 'sets how many days before expiry VERNIMP prepares the next CSR.' : 'sets how many days before expiry VERNIMP renews, or follows the default renewal time.'}</p>
       ${!c.paused && html`<p><strong>Pause renewal</strong> stops automatic renewal and delivery. Work already queued can continue.</p>`}
       <p class="form-error" id="renewal-options-error" role="alert"></p>
       <div class="admin-zone-row">
-        ${!manual && button('Renew now…', { action: 'force-renew', data: { id: c.id, name: c.name }, allowed: !!c.actions.forceRenew?.allowed && c.versions.length > 0,
+        ${!manual && button('Renew now', { action: 'force-renew', data: { id: c.id, name: c.name }, allowed: !!c.actions.forceRenew?.allowed && c.versions.length > 0,
           reason: !c.versions.length ? 'Issue the certificate first. A renewal replaces an existing version.' : c.actions.forceRenew?.reason || roleReason('manage') })}
         ${button('Change timing…', { action: 'renewal-timing', data: { id: c.id } })}
         ${button(c.paused ? 'Resume renewal' : 'Pause renewal', { action: 'pause-certificate', data: { id: c.id, paused: String(!c.paused) } })}
@@ -3188,10 +3203,14 @@
     const collect = issue && (button.dataset.recovery || job?.issueRecovery) === 'collect';
     if (question?.action === 'standing' && question.certificateId) return V.approvals.standingDialog(question.certificateId);
     const sent = issue && current()?.adcsRequest;
-    const waits = sent && sent.jobId === button.dataset.job && sent.state === 'pending';
+    const request = sent?.jobId === button.dataset.job ? sent : null;
+    const waits = request && ['pending', 'parked', 'unknown'].includes(request.state);
+    const refusal = request?.state === 'refused' && (
+      (job?.id === request.jobId && job.cause?.code === request.disposition && job.cause?.summary) ||
+      adcsDisposition[request.disposition] || 'The Windows agent refused to send this request.');
     return pieces.confirmAction({
       heading,
-      body: waits ? html`<p>VERNIMP asks the CA about ${sent.requestId ? `request ${sent.requestId}` : 'the request'} again. If it is approved there, VERNIMP collects the certificate. No new request is sent.</p>` : collect ? html`<p>VERNIMP resumes the submitted order to collect its certificate. No new order is placed.</p>` : issue
+      body: waits ? html`<p>VERNIMP asks the CA about ${sent.requestId ? `request ${sent.requestId}` : 'the request'} again. If approved, VERNIMP collects the certificate. No new request is sent.</p>` : refusal ? html`<p><strong>Fix the cause before retrying.</strong> ${refusal}</p><p>Retry offers the same request to an approved agent.</p>` : collect ? html`<p>VERNIMP resumes the submitted order to collect its certificate. No new order is placed.</p>` : issue
         ? html`<p>Resumes the order where it stopped. If the CA has already issued the certificate, nothing is ordered again. If the order never reached that point, a new order may be created at the CA, which counts against its rate limits.</p>`
         : html`<p>${detail} Nothing is ordered from the CA.</p>`,
       confirm: again ? 'Check again' : 'Retry',

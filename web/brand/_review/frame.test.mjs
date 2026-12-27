@@ -253,7 +253,7 @@ test('the entries, their lists and the old addresses in the browser, for every r
     // An action of a certificate opens the dialog on its page.
     await find('renew vpn');
     await page.key('Enter', 13, '\r');
-    await page.wait("location.hash === '#certificates/crt_vpn' && document.querySelector('#modal[open] #modal-title')?.textContent === 'Renewal options'", 'the renewal options', 5000);
+    await page.wait("location.hash === '#certificates/crt_vpn' && document.querySelector('#modal[open] #modal-title')?.textContent === 'Edit automatic renewal'", 'the renewal options', 5000);
     await page.key('Escape', 27);
 
     await as({ role: 'viewer' });

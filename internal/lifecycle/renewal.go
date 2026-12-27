@@ -610,6 +610,11 @@ func (s *Service) checkClockSkew(ctx context.Context, open scheduledAlerts, c st
 	message := "The CA dated the newest version from " + v.NotBefore.UTC().Format(layout) + "; this server's clock read " + plan.ordered.UTC().Format(layout) +
 		" when it ordered it. Check the time synchronisation of this server."
 	evidence := map[string]any{"not_before": v.NotBefore.UTC().Format(time.RFC3339), "ordered_at": plan.ordered.UTC().Format(time.RFC3339)}
+	if plan.setback && !plan.disagree {
+		// Both times agree here. What happened came later.
+		message = "This server ordered the newest version at " + plan.ordered.UTC().Format(layout) + ". Afterwards its clock read more than " +
+			strconv.Itoa(int(clockStepTolerance/time.Minute)) + " minutes before that time. Check the time synchronisation of this server."
+	}
 	if !plan.Starts.IsZero() {
 		message += " The CA-dated renewal is planned for " + plan.Starts.UTC().Format(layout) + "."
 		evidence["renewal_starts_at"] = plan.Starts.UTC().Format(time.RFC3339)

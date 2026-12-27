@@ -211,9 +211,9 @@ func unreadableCredential(purpose, object, name string) httpapi.ConversionObject
 	case "certificate-key":
 		return entry("Key of an order for the certificate "+name, "#certificates/"+object, replaceCertificateHint)
 	case "dns-credential":
-		return entry("Credential of the DNS provider "+name, "#settings/dns", "Choose Replace credential.")
+		return entry("Credential of the DNS provider "+name, "#settings/dns", "Choose Replace credential… to enter a new one.")
 	case "device-token", "supplied_secret":
-		return entry("Credential of the connection "+name, "#consumers/connections/"+object, "Choose Replace credential.")
+		return entry("Credential of the connection "+name, "#consumers/connections/"+object, "Choose Replace credential… to enter a new one.")
 	case "secret-store-sign-in":
 		return entry("Sign-in of the secret store "+name, "#settings/secret-stores", "Edit the store and enter the secret ID again.")
 	case "certificate_assertion":
@@ -223,9 +223,9 @@ func unreadableCredential(purpose, object, name string) httpapi.ConversionObject
 	case "issuing-ca-key":
 		return entry("Key of the internal CA "+name, "#settings/ca", restoreCAHint)
 	case "acme-server-eab":
-		return entry("Registration credential "+name, "#settings/acme", "Choose Revoke and create a new one for the client.")
+		return entry("Registration credential "+name, "#settings/acme", "Choose Revoke… and create a new one for the client.")
 	case "scep-challenge":
-		return entry("Shared challenge of the SCEP profile "+name, "#settings/scep", "Choose Replace challenge.")
+		return entry("Shared challenge of the SCEP profile "+name, "#settings/scep", "Choose Replace challenge… to set a new one.")
 	case "scep-ra-key", "scep-intune-key":
 		return entry("Key of the enrollment profile "+name, "#settings/scep", "Delete the profile and create it again. A profile that has issued certificates can’t be deleted; it needs a backup that still has the key.")
 	case "discovery-cert-spotter-token":
@@ -239,9 +239,9 @@ func unreadableCredential(purpose, object, name string) httpapi.ConversionObject
 	case "platform-update-token":
 		return entry("Access token of the update source", "#settings/updates", "Enter the token again.")
 	case "linux-pkcs12-password":
-		return entry("PKCS#12 password of the host "+name, "#hosts/"+object, "Restore a backup that still has the password.")
+		return entry("PKCS#12 password of the computer "+name, "#hosts/"+object, "Restore a backup that still has the password.")
 	case "worker-pfx-password":
-		return entry("Password of a delivery to the host "+name, "#jobs", "It disappears when the delivery ends.")
+		return entry("Password of a delivery to the computer "+name, "#jobs", "It disappears when the delivery ends.")
 	case "internal-ca-key", "console-key":
 		return entry("Key of the console certificate or of the CA behind it", "#settings/address", restoreCAHint)
 	case store.DeviceClaimKeyPurpose:
@@ -254,9 +254,9 @@ func unreadableCredential(purpose, object, name string) httpapi.ConversionObject
 }
 
 const (
-	replaceCertificateHint = "Order a replacement and deliver it. Then choose Remove from inventory and, under Archived certificates, Delete permanently."
-	reissueHint            = "Choose Renewal options, then Renew now, and deliver the new version. If it is no longer needed, choose Remove from inventory and, under Archived certificates, Delete permanently."
-	retireCAHint           = "Move its certificates to another CA profile, then choose Retire profile."
+	replaceCertificateHint = "Order a replacement and deliver it. Choose Remove from inventory… and then Delete permanently… under Archived certificates."
+	reissueHint            = "Choose More → Edit automatic renewal… → Renew now and deliver the new version. For manual signing, prepare a new CSR instead. If it is no longer needed, choose Remove from inventory… and then Delete permanently… under Archived certificates."
+	retireCAHint           = "Move its certificates to another CA profile, then choose Retire profile… for the old one."
 	restoreCAHint          = "Restore a backup that still has the key."
 )
 

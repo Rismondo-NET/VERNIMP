@@ -594,6 +594,10 @@
   }
   const profileFirst = (profiles, id) => id ? [...profiles].sort((a, b) => Number(b.id === id) - Number(a.id === id)) : profiles;
 
+  V.actions.register('adcs-list', (el) => V.adcs.revocationList(el.dataset));
+  const adcsListButton = (p) => may('manage') && !api.isSample()
+    && button('Revocation list…', { action: 'adcs-list', data: { id: p.id, name: p.name } });
+
   const caSpec = (cells) => {
     const type = (p) => p.source === 'vernimp' ? 'VERNIMP CA' : p.adcs ? 'Microsoft AD CS' : p.source === 'manual' ? 'Signed by an external CA' : p.directoryUrl;
     const columns = [['name', 'Name', (p) => p.name], ['type', 'Type and directory', type], ['environment', 'Environment', (p) => V.ui.ENVIRONMENTS[p.environment]], ['state', 'State'], ['actions', '']];
@@ -628,7 +632,7 @@
                 html`${V.adcs.availability(p.adcs)}<small>${p.adcs.allowClientAuth
                   ? 'Server authentication required, client authentication allowed'
                   : 'Server authentication only'}</small>`,
-                caRow(p, may('manage') && linkButton('Edit', `#settings/ca/adcs/${p.id}`), [V.templates.templateButton(p), V.caReissue?.button(p), V.rootTrust?.button(p), removeProfile(p, 'ca')]),
+                caRow(p, may('manage') && linkButton('Edit', `#settings/ca/adcs/${p.id}`), [V.templates.templateButton(p), adcsListButton(p), V.caReissue?.button(p), V.rootTrust?.button(p), removeProfile(p, 'ca')]),
               ] : p.source === 'manual' ? [
                 html`<strong>${p.name}</strong>`,
                 'Signed by an external CA',

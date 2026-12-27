@@ -9,13 +9,13 @@ It assumes a running VERNIMP server and an administrator account. If you don't h
 | Source | Use it when | Proves the names by | Unattended renewal | Where to set it up |
 | --- | --- | --- | --- | --- |
 | ACME with DNS-01 | Your CA speaks ACME (RFC 8555): Let's Encrypt, Google Trust Services, ZeroSSL, SSL.com, a commercial or private CA | A TXT record that VERNIMP writes through a DNS provider | Yes | **Settings → Certificate authorities → Add an ACME CA**, then **Settings → DNS providers** |
-| ACME with HTTP-01 or TLS-ALPN-01 | You cannot change DNS automatically, and the names lead to VERNIMP or to a proxy in front of it. No wildcards | An answer that VERNIMP gives the CA on port 80 or 443 | Yes, while the names keep leading to VERNIMP | Same CA profile. **Settings → DNS providers → HTTP-01 through this server** or **TLS-ALPN-01 through this server** |
+| ACME with HTTP-01 or TLS-ALPN-01 | You cannot change DNS automatically, and the names lead to VERNIMP or to a proxy in front of it. No wildcards | An answer that VERNIMP gives the CA on port 80 or 443 | Yes, while the names keep leading to VERNIMP | Same CA profile. **Settings → DNS providers → Add a DNS provider**, then **HTTP-01 through this server** or **TLS-ALPN-01 through this server** |
 | ACME with names the CA has already validated | The CA validates your domains in advance, for example through an account-level domain validation | The CA's existing validation. VERNIMP changes no DNS records | Yes, while the CA keeps accepting the validation | Same CA profile. Choose **Use only names already validated by the CA** on the certificate |
-| Microsoft AD CS | An enterprise CA in Active Directory signs your internal certificates | The CA template and the enrolling computer's permissions | Yes | **Settings → Certificate authorities → Add Microsoft AD CS…** |
-| VERNIMP CA | You want a private root or subordinate CA managed by VERNIMP | The CA's own name policy | Yes | **Settings → Certificate authorities → Create VERNIMP CA…** |
-| Manual CSR | Your CA has no supported automation, or signing is offline | Whatever process your CA uses | No. VERNIMP prepares each renewal request and you return the signed certificate | **Certificates → Create manual CSR** |
+| Microsoft AD CS | An enterprise CA in Active Directory signs your internal certificates | The CA template and the enrolling computer's permissions | Yes | **Settings → Certificate authorities → More → Add Microsoft AD CS…** |
+| VERNIMP CA | You want a private root or subordinate CA managed by VERNIMP | The CA's own name policy | Yes | **Settings → Certificate authorities → More → Create VERNIMP CA…** |
+| Manual CSR | Your CA has no supported automation, or signing is offline | Whatever process your CA uses | No. VERNIMP prepares each renewal request and you return the signed certificate | **Certificates → More → Create a manual CSR…** |
 
-**Settings → Setup guide → Certificate source** offers the same forms and applies the same checks. It asks only for what it cannot propose. Everything else is under **Optional details**.
+In **Settings → Setup guide → Certificate source**, choose the kind of CA first. Expand **Optional details** for additional settings. The next step, **Domain proof**, offers DNS providers.
 
 ## Before you start
 
@@ -35,7 +35,7 @@ Production work waits for a named approval from an administrator before VERNIMP 
 
 ## Walkthrough: Let's Encrypt staging with Cloudflare DNS
 
-This walkthrough issues an untrusted test certificate for `app.example.net` from the Let's Encrypt staging directory and proves the name through Cloudflare. It needs no approvals if `example.net` is a staging zone in the server settings. Replace `example.net` with a test domain that you control and host at Cloudflare.
+This walkthrough issues an untrusted test certificate for `app.example.test` from the Let's Encrypt staging directory and proves the name through Cloudflare. It needs no approvals if `example.test` is a staging zone in the server settings. Replace `example.test` with a test domain that you control and host at Cloudflare.
 
 ### 1. Create a Cloudflare API token
 
@@ -51,15 +51,17 @@ Limit the token to the one zone. If your plan allows it, restrict the token to t
 ### 2. Add the DNS provider
 
 1. Open **Settings → DNS providers → Add a DNS provider**.
-2. **Name**: `Cloudflare test`.
-3. **Provider**: **Cloudflare**.
-4. **Zones**: `example.net`, one zone per line.
-5. Paste the token into the API token field. Leave the zone ID empty unless you skipped Zone · Zone · Read. A zone ID is only valid for a profile with one zone.
-6. Select **Add DNS provider**. The confirmation states the environment the server assigned. It should say staging. If it says production, check **Settings → Server settings → DNS → Staging zones** before you continue.
+2. Enter `Cloudflare test` in **Name**.
+3. Choose **Cloudflare** under **Provider**.
+4. Enter your test zone in **Zones**, one zone per line. This guide uses `example.test` as a placeholder.
+5. Paste the token into **API token**. Leave the zone ID empty unless you skipped Zone · Zone · Read. A zone ID is only valid for a profile with one zone.
+6. Select **Add DNS provider**. Check that the confirmation says staging. If it says production, stop and [check the staging zones](#before-you-start) before creating a replacement.
 
 ### 3. Test the DNS provider
 
-In the provider's row, select **Test…**, choose `example.net` and select **Run the test**. VERNIMP writes one TXT value under `_acme-challenge`, checks whether the zone's name servers serve it, and removes only that value. The result lists each step.
+1. In the provider’s row, select **Test…**.
+2. Check that **Zone** shows your test zone.
+3. Select **Run the test**. Follow the write, visibility check and removal of the test TXT value under `_acme-challenge`. If cleanup is pending, use **Review cleanup…** on the provider before another test.
 
 | Result | What it means |
 | --- | --- |
@@ -73,9 +75,9 @@ A test on a production zone asks for a single-use approval first.
 ### 4. Add the CA profile
 
 1. Open **Settings → Certificate authorities → Add an ACME CA**.
-2. **Start from**: **Let's Encrypt (staging)**. VERNIMP fills in the directory URL and shows the CA's notes. Staging certificates are not trusted by browsers.
-3. **Name**: `LE staging`.
-4. **Contact email**: an address your team reads, such as `pki@example.net`. The CA writes there about expiry and problems.
+2. Under **Start from**, choose **Let's Encrypt (staging)**. Check the directory URL. Browsers do not trust this CA.
+3. Enter `LE staging` in **Name**.
+4. Enter an address your team reads in **Contact email**.
 5. Leave **Environment** at **Let the server decide from the address**.
 6. Select **Add certificate authority**.
 
@@ -83,30 +85,31 @@ The profile shows **Configured**. VERNIMP registers the ACME account with the CA
 
 ### 5. Define the certificate
 
-1. Open **Certificates → New certificate**.
-2. **Display name**: `app-example-net`.
-3. **Certificate authority**: `LE staging (Staging)`.
-4. **DNS SANs**: `app.example.net`. Add `*.example.net` on its own line if you also want to test a wildcard. The base name and its wildcard need two TXT values at the same name, so they make a good test of the provider.
-5. **DNS providers**: `Cloudflare test`. The issuance plan beside the form shows which provider answers each name.
-6. **Key**: keep **ECDSA P-256** unless your destination needs RSA. ACME profiles offer ECDSA P-256, ECDSA P-384, RSA 3072 and RSA 4096. Check that every service that will receive the certificate accepts the key you choose.
-7. **When to renew**: keep **Use the default renewal time**.
-8. **Environment**: **Staging**.
-9. Select **Create certificate**.
-
-The certificate page opens. Review **How the names are proven** and **CAA pre-flight**. Each name should be answered by `Cloudflare test`. CAA should show **Allowed** or **Cannot check** for each name. **Forbidden** means a CAA record in your zone excludes the CA. Correct the record or choose another CA before you issue.
+1. Open **Certificates → More → Certificate without a system…**. This lets you test issuance before choosing a service.
+2. Enter a **Display name**, for example `Test site`.
+3. Choose **LE staging (Staging)** under **Certificate authority**.
+4. Under **DNS SANs**, enter the name of your test site, for example `app.example.test`. To test two values at one challenge name, enter the base domain and its wildcard on separate lines, for example `example.test` and `*.example.test`.
+5. Select **Cloudflare test** under **DNS providers**. Check which provider answers each name in the plan.
+6. Under **Key**, keep **ECDSA P-256** if every destination accepts it. ACME profiles also support ECDSA P-384, RSA 3072 and RSA 4096.
+7. For **When to renew**, keep **Use the default renewal time**.
+8. Check that **Environment** is **Staging**. If it is production, check both profiles before continuing.
+9. Select **Create certificate**. The certificate page opens.
+10. Expand **Technical details**. Check **How the names are proven** and **CAA pre-flight**. Expect `Cloudflare test` for each name. **Cannot check** leaves the CA permission unknown. For **Forbidden**, correct the CAA record or choose another CA before issuing.
 
 ### 6. Issue and verify
 
-1. Select **Issue**. The dialog says what will happen. Confirm with **Issue**.
-2. Follow the order on the certificate page. It updates by itself. Open **Latest order** to see each step, including the DNS write, the propagation wait and cleanup.
-3. When the order finishes, the **Versions** table lists version 1 with its fingerprint and expiry. The CA profile now shows **Account registered**.
-4. Check DNS yourself: query TXT records at `_acme-challenge.app.example.net`. The challenge values should be gone. Any TXT values that other tools wrote at that name should still be there.
+1. Select **Issue**. Review the order before confirming **Issue**.
+2. Follow **Latest order** while the order runs. For the job record, use **Activity → Jobs**.
+3. Open **Versions**. Expect version 1 with its fingerprint and expiry. The CA profile now shows **Account registered**.
+4. Check TXT records at the challenge name, for example `_acme-challenge.app.example.test`. VERNIMP’s values should be gone. Other tools’ values should still be there.
 
 ### 7. Prove a renewal
 
-Unattended renewal is only worth relying on once you've seen a second order succeed. Open **Renew now…** and choose **Renew only, deliver later**. Check that version 2 has a new fingerprint and a later expiry, and that DNS is clean again. Each reissue counts against the CA's rate limits.
+1. On the issued test certificate, choose **More → Edit automatic renewal… → Renew now**. This starts a new order once confirmed and counts against the CA’s rate limits.
+2. With no destinations yet, confirm **Renew only**. If the dialog lists destinations, choose **Renew only, deliver later** to keep their current versions in use.
+3. In **Versions**, check for a new fingerprint and a later expiry. Check DNS cleanup again.
 
-You now have a working staging source. Continue with [Hand off to delivery](#hand-off-to-delivery), or repeat the walkthrough with a production directory once the test has passed.
+This tests a manual renewal. To prove unattended renewal, [follow the next scheduled cycle](../operations/README.md#from-order-to-verified-delivery) after [delivery](#hand-off-to-delivery).
 
 ## Other recipes
 
@@ -116,8 +119,8 @@ Use acme-dns when your DNS host lets you create a permanent CNAME but has no sup
 
 1. Register once per certificate name with your acme-dns server (`POST /register`). Store the full JSON response in a password manager. It contains the password. One registration covers both `example.org` and `*.example.org`.
 2. Open **Settings → DNS providers → Add a DNS provider** and choose **acme-dns**.
-3. **API address**: the base URL of the acme-dns API, for example `https://auth.example.net`. It must use HTTPS.
-4. **Zones**: the zone that contains your certificate names, such as `example.org`.
+3. Enter a **Name** and the **Zones** that contain your certificate names, such as `example.org`.
+4. Enter the HTTPS base URL in **API address**, for example `https://auth.example.test`.
 5. If the API uses a private CA, paste the public CA certificates into **HTTPS CA certificates (PEM)**. Otherwise leave it empty.
 6. Set **DNS server and port** only if the acme-dns DNS server is not on the API host at port 53, for example `ns.example.net:53`.
 7. Under **acme-dns registrations**, enter `example.org` as **Certificate name** and use **Paste registration JSON**. Select **Copy CNAME** and create that record in your regular zone, for example `_acme-challenge.example.org. CNAME 1f2e3d4c-0000-4000-8000-000000000000.auth.example.net.` Use **Add another registration** for each other name.
@@ -155,9 +158,9 @@ VERNIMP checks every name before each order, so a name that does not lead to it 
 
 Some CAs validate domains for an account in advance and accept orders without a new challenge. AWS Certificate Manager's ACME endpoint works like this. So can HARICA and others, depending on the account.
 
-1. As an administrator, open **Certificates → New certificate**.
+1. As an administrator, open **Certificates → More → Certificate without a system…**.
 2. Choose the ACME CA profile, then select **Use only names already validated by the CA**. The DNS providers field disappears. Changing the CA clears the choice.
-3. Save, review **Validation by the CA** and **CAA pre-flight**, and issue as usual.
+3. Choose **Create certificate**. Under **Technical details**, review **Validation by the CA** and **CAA pre-flight** before you issue.
 
 VERNIMP makes no DNS changes for this certificate. The CA checks every name, including each wildcard separately, on every order. If the CA asks for fresh validation, the order stops with **the CA needs fresh domain validation**. Validate the names again in your CA account and retry. If the CA requires a challenge on every order, create a new certificate with a DNS provider and move its destinations over. Keep any validation records the CA relies on, such as validation CNAMEs, in DNS for future renewals.
 
@@ -179,7 +182,7 @@ The credential is used once, to register the account. Until then you can change 
 1. Choose **Another ACME CA (enter the details)** under **Start from**.
 2. Enter the full HTTPS directory URL, for example `https://ca.example.test/acme/team/directory`. The CA must support DNS-01, unless you use names it has already validated.
 3. If the CA requires EAB, ask its operator for the key ID and HMAC key. If you leave them out and the CA requires a binding, the first order stops with **the CA needs an EAB credential**. Add it with **Add EAB credential…** and retry the order.
-4. For a CA with private trust, open **Advanced** and paste both **Roots that vouch for the CA's own server** and **Roots that issue the certificates**. Fill in both, even if they are the same root.
+4. For a CA with private trust, open **Advanced** and paste both **Roots that vouch for the CA’s own server** and **Roots that issue the certificates**. Fill in both, even if they are the same root.
 
 A directory on a private network address must be entered first under **Settings → Server settings → Certificate authorities → Private ACME directories**, with the exact directory URL and its single IP address. With tenants, a platform administrator does this. The host name must resolve only to that address, and the CA must be able to resolve your DNS-01 records. A test CA you run elsewhere becomes staging only when its URL is listed there under **Test directories**.
 
@@ -187,15 +190,27 @@ A directory on a private network address must be entered first under **Settings 
 
 VERNIMP generates the key and the signing request. A VERNIMP Windows agent on a domain-joined member server submits the request to your enterprise CA with its computer account.
 
-1. Enroll the Windows agent, confirm it in **Agents** and choose **Allow delivery**. See the [agent guide](../agents/README.md).
-2. Duplicate the **Web Server** template. Set **Subject Name** to **Supply in the request**. Keep **Server Authentication** and remove client authentication and enrollment agent policies. On **Security**, grant the agent's computer account, for example `EXAMPLE\ENROLL01$`, **Read** and **Enroll**. Remove **Enroll** and **Autoenroll** from broad groups. Publish the template on the CA.
-3. Allow certificate requests on that computer. A local administrator selects **Allow certificate requests to Microsoft AD CS through this computer** during agent setup, or runs `VERNIMP-Setup.exe` again and chooses **Allow requests**. The server cannot grant this. See [Certificate requests to AD CS](../agents/README.md#certificate-requests-to-ad-cs).
-4. Open **Settings → Certificate authorities → Add Microsoft AD CS…**. Enter a **Name** and the **Environment** and add the agent under **Windows agents**. The agent reads the CAs and their templates from Active Directory. This changes nothing there.
-5. Choose the **CA**, then the **Template** by its display name. The internal name is shown below it. **Templates that cannot be used** lists the others with the reason. The check covers the **Enroll** permission on the template. It does not see the request permission and restrictions on the CA itself, a group change that the computer has not picked up yet (usually until its next restart), or differences between domain controllers. The CA can still refuse a request for these reasons. A template that needs approval by a CA manager can be chosen, but each renewal waits for that person.
-6. The choice fills in the root certificate, the renewal days and the client authentication setting. Compare the fingerprint of the root with your CA before you save. Under **Allowed names**, fill in **Allowed DNS names**, **Allowed DNS suffixes** or both, with 1 to 256 entries together. A certificate with another name is refused when it is added, before anyone approves or orders it.
-7. Define a certificate with this profile and issue it. Keys are ECDSA P-256 or RSA 3072.
+1. [Enroll the Windows agent](../agents/README.md#install-with-the-wizard) and confirm its identity in **Systems → Agents**.
+2. Have a local administrator [allow AD CS requests on that computer](../agents/README.md#certificate-requests-to-ad-cs). The console cannot grant this permission.
+3. [Review the computer before allowing delivery](../agents/README.md#inspect-and-confirm-before-delivery). An agent that only inspects cannot submit requests.
+4. On the CA, duplicate the **Web Server** template. Set **Subject Name** to **Supply in the request**. Keep **Server Authentication** and remove client authentication and enrollment agent policies.
+5. On **Security**, grant the agent’s computer account **Read** and **Enroll**. Remove **Enroll** and **Autoenroll** from broad groups.
+6. Publish the template on the CA.
 
-**A CA counts as production unless its root is listed.** The form sets the environment and says so when you choose the CA. In production, issuing needs an approval. For a lab or staging CA, enter the SHA-256 fingerprint of the root's public key (SPKI) under **Settings → Server settings → Certificate authorities → Roots of internal CAs**. For AD CS, the form shows this value under **This is a test CA**, below the root certificate. If the CA has more than one root, list all of them, one on each line. For any other root, this command prints it:
+In VERNIMP, add the CA in the same tenant as the agent.
+
+1. Open **Settings → Certificate authorities → More → Add Microsoft AD CS…**.
+2. Enter a **Name** and choose the **Environment**.
+3. Under **Windows agents**, choose **Add an agent…** and select the computer. Wait for it to read Active Directory.
+4. Under **CA and template**, choose the **CA**.
+5. Select the **Template** by display name. Check its internal name below it. Expand the list of unusable templates for the reasons. The check covers **Enroll** on the template. If the CA refuses a request, check its permissions and look for differences between domain controllers. A change to the computer’s group membership usually takes effect at its next restart.
+6. Compare the **Root certificate** fingerprint with your CA. Check the environment again. The form fills in the trust anchor, renewal period and client authentication setting when available.
+7. Under **Allowed names**, enter **Allowed DNS names**, **Allowed DNS suffixes** or both, with 1 to 256 entries in total. VERNIMP refuses other names before approval or ordering.
+8. Choose **Add CA**. Check its environment and agent availability in **Certificate authorities**.
+9. [Define a certificate](#5-define-the-certificate) with this CA and an allowed DNS name. No DNS provider is needed. Choose RSA 3072, RSA 4096, ECDSA P-256 or ECDSA P-384 according to the Windows template and the receiving service.
+10. Choose **Issue** and review the order. Production needs approval. Check **AD CS request** for a pending request and **Versions** for the issued certificate.
+
+**A CA counts as production unless its root is listed.** The form explains the classification when you choose the CA. For a lab or staging CA, enter the SHA-256 fingerprint of the root's public key (SPKI) under **Settings → Server settings → Certificate authorities → Roots of internal CAs**. For AD CS, the form shows this value under **This is a test CA**, below the root certificate. If the CA has more than one root, list all of them, one on each line. For any other root, this command prints it:
 
 ```bash
 openssl x509 -in root.pem -noout -pubkey | openssl pkey -pubin -outform DER | openssl dgst -sha256
@@ -205,7 +220,7 @@ If your CA requires a manager to approve requests, the order waits and polls for
 
 **Enter the names yourself.** Choose **Enter the names** if the agent is older than worker 1.1.41, if the CA is in a forest that the agent does not belong to, or if the read failed. The form says which. Enter the **CA configuration** as `certutil -dump` shows it, for example `ca01.example.test\Example Issuing CA`, and the internal name of the template. Then paste the CA chain's root under **Trust anchors (PEM)**.
 
-**Use several agents.** Add up to eight agents and put them in order with the arrows. Each needs **Enroll** on the template. The first available agent sends the request. The next one takes over if an agent is offline, removed, set to **Inspect only** or not allowed to use the template, or if it leaves a request for 5 minutes. It does so only when it is certain that the CA did not receive the request. As soon as an agent may have sent it, the request stays with that agent until its outcome is known, even if the agent goes offline or the server restarts. This prevents a second certificate for the same order. If that computer is gone for good, see [An AD CS request waits or has no result](../RUNBOOK.md#an-ad-cs-request-waits-or-has-no-result). The **AD CS request** panel names the agent.
+**Use several agents.** Add up to eight agents and put them in order with the arrows. Each needs **Enroll** on the template. The first available agent sends the request. The next one takes over if an agent is offline, removed, only allowed to inspect or not allowed to use the template, or if it leaves a request for 5 minutes. It does so only when it is certain that the CA did not receive the request. As soon as an agent may have sent it, the request stays with that agent until its outcome is known, even if the agent goes offline or the server restarts. This prevents a second certificate for the same order. If that computer is gone for good, see [An AD CS request waits or has no result](../RUNBOOK.md#an-ad-cs-request-waits-or-has-no-result). The **AD CS request** panel names the agent.
 
 - The list of CAs shows when some agents are not available, before the last one fails.
 - With several agents, an approval names all of them. An agent added later is not used under an earlier approval. Renew the standing approval to include it.
@@ -218,7 +233,7 @@ Devices can enroll through a SCEP or EST profile and get their certificate from 
 
 1. Install the Windows updates of April 2025 or later on the CA (KB5055523 for Windows Server 2025). They close CVE-2025-27740. A CA without them copies the subject key identifier from the request into the certificate, and Active Directory can map a certificate to an account by this value. VERNIMP and the agent accept a request with a foreign identifier, because certmonger sends one, and an updated CA replaces it. If the CA copies it into the certificate, the agent and VERNIMP withhold the certificate and the profile stops. Such a certificate is still valid at the CA, and others may be able to get it there. Revoke it at once, and install the updates before you choose **Go on…** on the profile page. Leave **Publish certificate in Active Directory** off in the template, so that a withheld certificate does not appear there. Other ways to the CA do not have this check.
 2. Update every agent of the CA to worker 1.1.42 or later. The server gives a device request to no older agent.
-3. Duplicate **Workstation Authentication** for client certificates or **Web Server** for server certificates. Set **Subject Name** to **Supply in the request**. Under **Extensions → Application Policies**, keep only the uses the devices need. Under **Cryptography**, set a minimum key size that the devices can meet, for example RSA 2048. Remove every other policy, above all **Any Purpose** and **Certificate Request Agent**.
+3. Duplicate **Workstation Authentication** for client certificates or **Web Server** for server certificates. Set **Subject Name** to **Supply in the request**. Under *Extensions → Application Policies*, keep only the uses the devices need. Under **Cryptography**, set a minimum key size that the devices can meet, for example RSA 2048. Remove every other policy, above all **Any Purpose** and **Certificate Request Agent**.
 4. On **Security**, grant only the computer accounts of the agents **Read** and **Enroll**. Remove **Enroll** and **Autoenroll** from every other group. Publish the template on the CA. **CA certificate manager approval** under **Issuance Requirements** is possible: the device then waits until somebody issues the request.
 5. Allow certificate requests on each agent, see [Certificate requests to AD CS](../agents/README.md#certificate-requests-to-ad-cs). Add a local file with [limits for devices](../agents/README.md#limits-for-devices) if a template or name must stay out of reach even for somebody who controls the VERNIMP server. Email addresses, user principal names and Windows account identifiers always need this file.
 6. Add the CA as described above. The template of the CA profile is for the certificates that VERNIMP orders itself. Each SCEP or EST profile chooses its own.
@@ -236,22 +251,38 @@ For [user sign-in with NPS](../DEVICE-CERTIFICATES.md#user-sign-in-with-nps), ch
 
 ### VERNIMP CA
 
-1. Open **Settings → Certificate authorities → Create VERNIMP CA…**.
-2. Under **What is it for?** choose **Servers**, **Devices and people** or **Both**. Use a CA of its own for each. Under **Signed by** choose **Itself, as a new root** or **Another CA**. Limit it with **Allowed names** and **Longest validity in days**. **Advanced** has the **Signing key of the CA** and the limits **DNS names only within** and **DNS names never within**, which become part of the CA certificate. A name must meet every limit. With **Allowed names** set, the CA issues for nothing else, so no IP addresses, user names or device names without a domain. The two limits under **Advanced** cover DNS names only. **What you get** sums up the answers. Afterwards you can [change use, names and validity](../RUNBOOK.md#change-what-a-vernimp-ca-may-issue) as far as the certificate of the CA allows it. Its signing key and the two limits under **Advanced** are part of that certificate and stay.
-3. Under **Advanced**, check the suggested publication URLs for the CA certificate and revocation list. Use custom addresses if clients reach them elsewhere. They must stay reachable for the lifetime of every certificate that references them. **Up to date** under **Addresses** on the CA page says that the list on this server is current, not that others reach the address. Test both addresses from another computer, for example with `curl`. A browser is no proof for the suggested addresses: once it knows the console, it opens everything under that name over HTTPS, where VERNIMP serves the same files.
-4. Lab and staging roots are active immediately. A production root starts as a draft. Select **Activate CA** on its page and confirm the single-use approval. For a subordinate, select **Download CSR**, have the parent CA sign it, then use **Upload signed certificate** with the parent chain through the root.
-5. Define certificates against the CA profile. No DNS provider is needed. The CA checks names against its policy when you issue.
+1. Open **Settings → Certificate authorities → More → Create VERNIMP CA…**.
+2. Under **What is it for?**, choose **Servers**, **Devices and people** or **Both**. Prefer a separate CA for each use.
+3. Enter a **Name**.
+4. Under **Signed by**, choose **Itself, as a new root** or **Another CA**. Choose the root’s **Environment**. A subordinate inherits it from the parent chain.
+5. Set **Allowed names** and **Longest validity in days**. A DNS allowlist rules out IP addresses, user names and device names without a domain.
+6. Under **Advanced**, review **Signing key of the CA**, **DNS names only within** and **DNS names never within**. These limits apply to DNS names and stay in the CA certificate. A name must meet every limit.
+7. Check the publication addresses for the CA certificate and revocation list. Use custom addresses if clients reach them elsewhere. Keep both reachable for the lifetime of every certificate that references them. After creating the CA, [test the addresses](../RUNBOOK.md#test-the-addresses-of-a-vernimp-ca) in the activation review or under **Addresses** on its page.
+8. Review **What you get** before choosing **Create VERNIMP CA**.
 
-Install the root as a trust anchor only on the clients that should trust it. An active VERNIMP CA can also serve your own ACME clients, set up under **Settings → ACME enrollment**, and sign requests from other systems under **Certificates → Sign a CSR**.
+Lab and staging roots are active immediately. For a production draft, select **Activate CA** and confirm the single-use approval. For a subordinate, choose **Download CSR**. Have the parent CA sign it. Under **Upload signed certificate**, supply the signed CA certificate and the parent chain through the root. Choose **Review activation** before **Activate CA**.
+
+Test both publication addresses from another computer, for example with `curl`. **Up to date** under **Addresses** means the local list is current. A browser can silently switch to HTTPS, where VERNIMP serves the same files.
+
+[Define a certificate](#5-define-the-certificate) with this CA and an allowed name. No DNS provider is needed. The CA checks its policy when you issue. You can [change use, names and validity](../RUNBOOK.md#change-what-a-vernimp-ca-may-issue) within the limits of the CA certificate.
+
+Install the root as a trust anchor only on the clients that should trust it. An active VERNIMP CA can also serve your own ACME clients, set up under **Settings → ACME enrollment**, and sign requests from other systems under **Certificates → More → Sign a CSR…**.
 
 ### Manual CSR
 
 Use this when VERNIMP cannot reach the CA or the CA needs a human step.
 
-1. Open **Certificates → Create manual CSR**. Enter the **Certificate name**, the **DNS names and IP addresses**, the **Key** (RSA 3072 or ECDSA P-256), the **Environment** and **Prepare renewal this many days before expiry**. Select **Generate CSR**.
-2. Select **Download CSR** and send it to your CA. The private key never leaves VERNIMP.
-3. Select **Upload signed certificate…** and paste or choose the signed leaf and its issuer chain in PEM. Never upload a private key. For lab or staging, include a root that is trusted for that environment. If the server cannot verify the chain against its system roots, VERNIMP shows the trust result and asks you to acknowledge it.
-4. At the renewal threshold VERNIMP prepares a fresh key and CSR, and reminds you while it is unsigned. Plan enough time for your CA's turnaround.
+1. Open **Certificates → More → Create a manual CSR…**.
+2. Enter the **Certificate name**.
+3. Enter **DNS names and IP addresses**, one per line.
+4. Choose the **Key** (RSA 3072, RSA 4096, ECDSA P-256 or ECDSA P-384).
+5. Choose the **Environment**.
+6. Set **Prepare renewal this many days before expiry**. Allow time for your CA to respond.
+7. Choose **Generate CSR**.
+8. Select **Download CSR** and send it to your CA. The private key never leaves VERNIMP.
+9. Select **Upload signed certificate…** and paste or choose the signed leaf and its issuer chain in PEM. Never upload a private key. For lab or staging, include a root that is trusted for that environment. If the server cannot verify the chain against its system roots, VERNIMP shows the trust result and asks you to acknowledge it.
+
+At the renewal threshold VERNIMP prepares a fresh key and CSR, and reminds you while it is unsigned.
 
 ## Test before you rely on it
 
@@ -262,13 +293,13 @@ A registered account or a passing DNS test does not prove that renewal will work
 3. Reissue once and check for a new fingerprint and a later expiry.
 4. Stop VERNIMP during an order, start it again and check that the same order completes without a second certificate.
 5. After delivery, connect to each destination and check the served fingerprint, the host name and the chain.
-6. For short-lived certificates, compare **Renewal starts** on the certificate with the CA's renewal window and make sure renewal, delivery and recovery fit before expiry.
+6. For short-lived certificates, open **More → Edit automatic renewal…** on the certificate. Compare **Renewal starts** with the CA's renewal window and make sure renewal, delivery and recovery fit before expiry.
 
 Repeat the checks with the production directory and production zones under named approvals before you turn on unattended renewal for production certificates.
 
 ## When something fails
 
-Failed orders show a cause in plain language on the certificate, in **Latest order** and in **Alerts**. Fix the cause, then use **Retry original order** or **Retry issuing** on the certificate. A retry resumes the same order. It never orders a second certificate while the first might still be issued.
+Failed orders show a cause in plain language on the certificate, in **Latest order** and in **Activity → Alerts**. Fix the cause, then use **Retry original order** or **Retry issuing** on the certificate. A retry resumes the same order. It never orders a second certificate while the first might still be issued.
 
 | What you see | What to check |
 | --- | --- |
@@ -287,11 +318,9 @@ Unattended renewal retries with growing, randomized waits. After the last attemp
 
 ## Hand off to delivery
 
-An issued certificate does nothing until it reaches a service.
+1. On the issued certificate, choose **Add to a system…**. If the certificate already has places, look under **Where it is used** or **More**.
+2. [Choose the system and review the places](../consumers/README.md#add-a-certificate-in-one-go). Use test listeners for staging certificates. Check every place that receives the private key before approving production delivery.
+3. Choose **Deliver** for the existing version. Follow **Activity → Deliveries**. **Verified** means VERNIMP observed the expected fingerprint on the wire.
+4. For production, check **Unattended renewal** on the certificate. Choose **Approve unattended renewal…** if there is no standing approval. If only delivery needs approval, choose **Approve delivery…**. Review the names, CA and selected destinations before confirming. Without coverage a renewal can wait for **Approve this renewal once…**.
 
-1. On the certificate page, under **Where it is delivered**, select **Choose a consumer** for the first destination or **Add a destination** for another.
-2. Pick the consumer, add a binding for the service and review it. A staging certificate isn't publicly trusted. Deliver it only to test listeners.
-3. VERNIMP delivers the current version and checks what the service actually serves. **Verified** means VERNIMP observed the new fingerprint on the wire.
-4. For production, open the certificate and choose **Approve unattended renewal**. Review the names, the CA and every binding that will receive the private key, then confirm. Without that approval each renewal waits for **Approve this renewal once**.
-
-The [consumers guide](../consumers/README.md) covers consumers, bindings, agents and live checks. The [operations guide](../operations/README.md) covers approvals, alerts and recovery.
+[Check the next renewal and each live service](../operations/README.md#from-order-to-verified-delivery).

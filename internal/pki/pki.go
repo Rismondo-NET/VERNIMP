@@ -39,11 +39,17 @@ const (
 	ECDSAP384 KeyPolicy = "ecdsa-p384"
 )
 
-// StandardLeafKeyPolicies returns the choices shared by all leaf sources.
+// StandardLeafKeyPolicies is the original pair of leaf key types.
 func StandardLeafKeyPolicies() []KeyPolicy { return []KeyPolicy{RSA3072, ECDSAP256} }
 
-// Valid checks the standard leaf policy, including manual and portal CSRs.
+// Valid checks the original standard leaf policy.
 func (p KeyPolicy) Valid() bool { return slices.Contains(StandardLeafKeyPolicies(), p) }
+
+// LeafKeyPolicies lists the choices for new certificates and signing requests.
+// ACME can additionally keep RSA 2048 for an existing place.
+func LeafKeyPolicies() []KeyPolicy {
+	return []KeyPolicy{RSA3072, RSA4096, ECDSAP256, ECDSAP384}
+}
 
 // KeyPolicyOf names the type and size of any key, also one that is not allowed.
 func KeyPolicyOf(key crypto.PublicKey) KeyPolicy {

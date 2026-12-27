@@ -129,6 +129,27 @@ func adcsReport(w *world, peer workerchan.Peer, l workerchan.Lease, report worke
 	}
 }
 
+func TestADCSListReviewRequiresAnIssuedCertificate(t *testing.T) {
+	exerciseADCSList(t)
+}
+
+func exerciseADCSList(t *testing.T) *world {
+	w, _, _, _, settings, _ := newADCSWorld(t)
+	c := w.admin()
+	profile := id(w, c.must(201, "POST", adcsPath, settings))
+	path := "/api/v1/ca-profiles/" + profile + "/adcs/revocation-list"
+	v := c.must(200, "GET", path, nil)
+	if v["enabled"] != false || v["review"] != nil || v["problem"] == nil {
+		t.Fatalf("unexpected source before issuance: %+v", v)
+	}
+	c.must(400, "GET", path+"?offset=-1", nil)
+	c.must(400, "PUT", path, map[string]any{})
+	c.must(400, "PUT", path, map[string]any{"enabled": true, "base": "http://other.example.test/list.crl"})
+	c.must(409, "PUT", path, map[string]any{"enabled": true, "review": "stale"})
+	c.must(204, "PUT", path, map[string]any{"enabled": false})
+	return w
+}
+
 func TestADCSProfileRequiresWindowsPoll(t *testing.T) {
 	w, _, _, _, settings, windows := newADCSWorld(t)
 	c := w.admin()
@@ -644,8 +665,8 @@ func adcsLeafTemplate(w *world, csr *x509.CertificateRequest) *x509.Certificate 
 }
 
 func TestADCSRejectsAnIssuedCertificateOutsideItsCSRAndUsagePolicy(t *testing.T) {
-	w, _, intermediate, peer, settings, _ := newADCSWorld(t)
-	foreign, _ := newTestCAChain(w, 2)
+	w, root, intermediate, peer, settings, _ := newADCSWorld(t)
+	foreign, unrelated := newTestCAChain(w, 2)
 	c := w.admin()
 	profile := id(w, c.must(201, "POST", adcsPath, settings))
 	cases := []struct {
@@ -657,6 +678,7 @@ func TestADCSRejectsAnIssuedCertificateOutsideItsCSRAndUsagePolicy(t *testing.T)
 		{"missing-san", func(leaf *x509.Certificate) { leaf.DNSNames = nil }},
 		{"foreign-cn", func(leaf *x509.Certificate) { leaf.Subject.CommonName = "foreign.svc.lab.test" }},
 		{"foreign-root", func(*x509.Certificate) {}},
+		{"missing-intermediate", func(*x509.Certificate) {}},
 		{"ca-leaf", func(leaf *x509.Certificate) { leaf.IsCA, leaf.BasicConstraintsValid = true, true }},
 		{"no-key-usage", func(leaf *x509.Certificate) { leaf.KeyUsage = 0 }},
 		{"non-tls-key-usage", func(leaf *x509.Certificate) { leaf.KeyUsage = x509.KeyUsageContentCommitment }},
@@ -707,7 +729,11 @@ func TestADCSRejectsAnIssuedCertificateOutsideItsCSRAndUsagePolicy(t *testing.T)
 				publicKey = intermediate.key.Public()
 			}
 			leaf := signTestCertificate(t, template, parent.cert, parent.key, publicKey)
-			adcsReport(w, peer, lease, workerchan.EnrollmentResult{State: "issued", RequestID: 73, Leaf: leaf.Raw, Chain: [][]byte{parent.cert.Raw}})
+			chain := [][]byte{parent.cert.Raw}
+			if tc.name == "missing-intermediate" {
+				chain = [][]byte{unrelated.cert.Raw, foreign.cert.Raw}
+			}
+			adcsReport(w, peer, lease, workerchan.EnrollmentResult{State: "issued", RequestID: 73, Leaf: leaf.Raw, Chain: chain})
 			w.clk.Advance(5 * time.Second)
 			adcsTick(w)
 			j, err := w.app.Engine.Job(w.ctx, job)
@@ -716,6 +742,20 @@ func TestADCSRejectsAnIssuedCertificateOutsideItsCSRAndUsagePolicy(t *testing.T)
 			}
 			if tc.name == "no-key-usage" && !strings.Contains(j.LastError, "without a Key Usage extension") {
 				t.Fatalf("missing Key Usage extension did not identify the template fix: %s", j.LastError)
+			}
+			if tc.name == "missing-intermediate" && (!strings.Contains(j.LastError, "no valid path") || strings.Contains(j.LastError, pki.Fingerprint(foreign.cert))) {
+				t.Fatalf("unrelated root is not proof of the issuer: %s", j.LastError)
+			}
+			if tc.name == "foreign-root" {
+				detail, _ := c.must(200, "GET", path+"?include=destinations", nil)["latestIssueJob"].(map[string]any)
+				if !strings.HasPrefix(strings.TrimPrefix(j.LastError, "terminal: "), "The AD CS certificate chains to another root") || strings.Count(j.LastError, "(SHA-256 ") != 2 {
+					t.Fatalf("the certificate page cannot identify the root comparison: %v", j.LastError)
+				}
+				for _, fact := range []string{"another root", pki.Fingerprint(root.cert), pki.Fingerprint(foreign.cert), "Issued Certificates", "request 73", "Revoke"} {
+					if !strings.Contains(j.LastError, fact) || detail["error"] != j.LastError {
+						t.Fatalf("missing %q from certificate page: %v", fact, detail["error"])
+					}
+				}
 			}
 			if _, err := store.LatestVersion(w.ctx, w.app.DB.SQL(), strings.TrimPrefix(path, "/api/v1/certificates/")); !errors.Is(err, store.ErrNotFound) {
 				t.Fatalf("issued but invalid leaf became a version: %v", err)

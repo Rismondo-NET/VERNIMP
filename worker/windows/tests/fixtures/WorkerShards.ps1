@@ -36,6 +36,7 @@ function Get-WorkerTestShardWeights([string] $Shell = 'powershell.exe') {
         'IisWrites'             = @(14, 5)
         'SetupLdapsConsent'     = @(13, 7)
         'Pfx'                   = @(13, 12)
+        'LocalKeys'             = @(4, 4)
         'AdcsDirectory'         = @(12, 6)
         'Adcs'                  = @(11, 9)
         'Operations'            = @(10, 2)
@@ -69,7 +70,7 @@ function Get-WorkerHostStateTestNames {
     # Tests that create/remove per-run HKCU registry keys, CurrentUser certificate stores,
     # or start the loopback Go fixture are conservatively kept in one serial shard per shell.
     # The second line has files that nobody has reviewed for that yet.
-    return @('Transport.Tests.ps1', 'AgentRoot.Tests.ps1', 'Pfx.Tests.ps1', 'Roots.Tests.ps1', 'Safety.Tests.ps1',
+    return @('Transport.Tests.ps1', 'AgentRoot.Tests.ps1', 'Pfx.Tests.ps1', 'LocalKeys.Tests.ps1', 'Roots.Tests.ps1', 'Safety.Tests.ps1',
         'Exchange.Tests.ps1', 'ExchangeDelivery.Tests.ps1', 'HoldTools.Tests.ps1', 'LoadedFunctions.Tests.ps1', 'Nps.Tests.ps1', 'SetupAside.Tests.ps1', 'SetupLook.Tests.ps1')
 }
 

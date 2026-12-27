@@ -150,13 +150,18 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
         if (Test-WorkerRoleBlock $Context.Directory) { throw 'trust_blocked' }
         return (Invoke-WorkerRootTrust $op.root (& $clock.Utc) $Context.Directory $mayWrite)
     }
-    if ($op.kind -in @('import_pfx','bind','initialize_binding')) {
+    if ($op.kind -in @('create_request','import_pfx','bind','initialize_binding')) {
         if ($Context.ReadOnly) { throw 'worker_read_only' }
         # Re-read at each write: a policy can arrive after the worker started.
         $loggingRefusal = Get-WorkerLoggingRefusal (Get-WorkerLoggingPolicy)
         if ($loggingRefusal -cne '') { throw $loggingRefusal }
     }
+    if ($op.kind -ceq 'create_request') {
+        if (Test-WorkerRoleBlock $Context.Directory) { throw 'worker_role_consent_required' }
+        return (New-WorkerLocalRequest $Journal $op.request (& $clock.Utc) $mayWrite -ServerUtc $Context['PollDate'])
+    }
     if ($op.kind -eq 'import_pfx') {
+        if ($op.Contains('local_key') -and (Test-WorkerRoleBlock $Context.Directory)) { throw 'worker_role_consent_required' }
         $installed = Get-WorkerCertificates
         try {
             $existing = Find-WorkerCertificate $installed $op.fingerprint
@@ -191,7 +196,11 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
         try {
             & $mayWrite
             $aside = if ($op.Contains('replaces')) { { param($Leaf) Assert-WorkerExchangeImport $op.replaces $Leaf $clock } }
-            Install-WorkerPfx $response.Value $op.password $op.fingerprint $mayWrite $Journal $Lease.id -LegacyKey ($Context['LegacyKey'] -eq $true) -Aside $aside
+            if ($op.Contains('local_key')) {
+                Install-WorkerPfx $response.Value $null $op.fingerprint $mayWrite $Journal $Lease.id -LocalKey
+            } else {
+                Install-WorkerPfx $response.Value $op.password $op.fingerprint $mayWrite $Journal $Lease.id -LegacyKey ($Context['LegacyKey'] -eq $true) -Aside $aside
+            }
             $Effect.Value = @{ kind = 'import_pfx'; fingerprint = $op.fingerprint; at = ConvertTo-WorkerUtc (& $clock.Utc) }
         } finally { [Array]::Clear($response.Value, 0, $response.Value.Length) }
         return @{}
@@ -789,6 +798,7 @@ function Invoke-WorkerCycle($Context, $Identity, $Journal) {
     $Context.Authenticated = $true
     if ($Context.OnHold) { Write-WorkerLog $Context 'poll_resumed'; $Context.OnHold = $false }
     if ($lease.Status -eq 200) { Invoke-WorkerLease $Context $Journal $lease.Value $sent; return 0 }
+    Invoke-WorkerKeyMaintenance $Context $Journal
     # Renew on an idle cycle so it cannot steal time from an active lease.
     if ($Context.Client.NotAfter.ToUniversalTime().AddDays(-$script:WorkerV1.RenewDays) -lt $utc -and $Context.NextRenew -le (& $Context.Clock.Elapsed)) {
         $Context.NextRenew = (& $Context.Clock.Elapsed) + $script:WorkerV1.RenewSpacing

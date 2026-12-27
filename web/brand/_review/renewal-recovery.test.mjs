@@ -204,7 +204,7 @@ test('a leaked key is replaced first and revoked after the new version is verifi
   await page.wait(`!document.querySelector('#modal').open`, 'the closed dialog');
   await certificatePage();
   await says('[aria-labelledby=leaked-key]', /Reported by admin on .*Renew with a new private key\s*Next/);
-  assert.deepEqual(await page.eval(`[...document.querySelectorAll('#main .primary')].map((b) => b.textContent.trim())`), ['Renew now…']);
+  assert.deepEqual(await page.eval(`[...document.querySelectorAll('#main .primary')].map((b) => b.textContent.trim())`), ['Renew now']);
   assert.equal(await page.eval(`document.querySelector('#main .answer').classList.contains('is-red')`), true, 'red until the replacement was seen');
   await shot('05a-leaked-key-open');
   await go('#certificates');
@@ -304,7 +304,7 @@ test('a revoked version in use is reported, and one button replaces it', async (
   await request(`certificates/${certificate}/versions/${v.id}/revoke-acme`, { caProfileId: c.caProfileId, fingerprint: v.fingerprint, typedName: c.name, reasonCode: 1 });
   await certificatePage();
   await says('#main .answer', /^Example firewall still uses a revoked certificate/);
-  await page.wait(`document.querySelector('#main .primary')?.textContent.trim() === 'Renew now…'`, 'the main button');
+  await page.wait(`document.querySelector('#main .primary')?.textContent.trim() === 'Renew now'`, 'the main button');
   await shot('11-revoked-in-use');
   await alert('revoked_in_use', true);
   await go('#overview');
@@ -313,7 +313,7 @@ test('a revoked version in use is reported, and one button replaces it', async (
   await shot('12-overview-revoked');
   await dev.control('POST', '/fixture/orders-aged?certificate=' + certificate);
   await certificatePage();
-  await page.clickText('Renew now…', '#main');
+  await page.clickText('Renew now', '#main');
   await confirm('Renew and deliver');
   await settled('the replacement', (b) => b.deployment?.stage === 'verified' && b.deployment.versionNumber === 4 && !b.revokedInUse?.length);
   await says('#main .answer', /^Example firewall serves the right certificate/);

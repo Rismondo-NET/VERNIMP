@@ -210,13 +210,12 @@ func TestTrayRequestPageMakesNoPromisesItCannotKeep(t *testing.T) {
 	}
 }
 
-// Without an answer of the service the tray claims nothing about the contact
-// and lists no row that only says that it knows nothing.
+// Without a service answer the tray makes no claims about contact or consent.
 func TestTraySilentServiceClaimsNothing(t *testing.T) {
 	now := time.Date(2026, 12, 15, 9, 42, 0, 0, time.UTC)
 	for _, condition := range []string{conditionReading, conditionStopped, conditionSilent, conditionUnknown} {
 		v := describeTray(Status{Hostname: "win-app-01.lab.example", Condition: condition}, "0.1.35", now)
-		if v.rows[0] != [2]string{"Computer", "win-app-01.lab.example"} || v.rows[1][0] != "" {
+		if v.rows[0] != [2]string{"Computer", "win-app-01.lab.example"} || v.rows[1] != [2]string{consentLabel, "Unknown"} || v.rows[2][0] != "" {
 			t.Errorf("%s: %q", condition, v.rows)
 		}
 		if strings.Contains(v.tooltip+v.detail, "None yet") {
@@ -247,7 +246,7 @@ func TestTrayStatusShowsEveryWarningAtOnce(t *testing.T) {
 				t.Errorf("%q reads %q", address, row[1])
 			}
 		}
-		if got := strings.Join(names, ", "); got != "Computer, Last known access, Server, Console address, Last contact, Version, Tray version, Updates wait" {
+		if got := strings.Join(names, ", "); got != "Computer, Last known access, Server, Console address, Last contact, Version, Tray version, Updates wait, Certificate requests to AD CS" {
 			t.Errorf("rows: %s", got)
 		}
 	}

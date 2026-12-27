@@ -357,6 +357,11 @@ func TestTenantUpgrade(t *testing.T) {
 	}
 	s, err := (&command{host: h.fakeHost}).state()
 	require(t, err)
+	pins, err := (&command{host: h.fakeHost}).releaseHistory()
+	require(t, err)
+	if pins[testVersion].Manifest != digest(h.files[releases+"/"+testVersion+"/"+manifestName].data) || pins[s.Version].Manifest != s.Manifest {
+		t.Fatal("the tenant switch did not preserve both verified release digests")
+	}
 	if h.files[current].target != "releases/1.2.4" || s.Version != "1.2.4" || h.files[copyDir].owner != serviceOwner ||
 		chmodBits(h.files[copyDir].mode) != 0700 || string(h.files[tenantDrop].data) != tenantUnit {
 		t.Fatal("unexpected upgraded state")
@@ -645,6 +650,11 @@ func TestTenantUpgradeRollback(t *testing.T) {
 			}
 			if _, found := h.files[tenantUpgradeJournal]; found {
 				t.Fatal("journal left")
+			}
+			pins, err := (&command{host: h}).releaseHistory()
+			require(t, err)
+			if pins["1.2.4"].Manifest != digest(h.files[releases+"/1.2.4/"+manifestName].data) {
+				t.Fatal("lost the proof of the prepared release on rollback")
 			}
 		})
 	}

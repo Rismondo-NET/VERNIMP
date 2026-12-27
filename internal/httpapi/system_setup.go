@@ -87,12 +87,14 @@ func (s *Server) checkSystemSetup(c *call) (int, any, error) {
 	var in struct {
 		setupInput
 		DNSChoices map[string]string `json:"dnsChoices"` // provider by zone
+		PlaceKinds []string          `json:"placeKinds"` // selected services before their addresses are complete
 	}
 	if err := decode(c, &in); err != nil {
 		return failed(err)
 	}
 	plan := in.input()
 	plan.DNSChoices = in.DNSChoices
+	plan.PlaceKinds = in.PlaceKinds
 	check, err := s.as(c).CheckSystemSetup(c.r.Context(), plan)
 	if err != nil {
 		return failed(err)

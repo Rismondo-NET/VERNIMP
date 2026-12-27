@@ -286,7 +286,16 @@ func (s *Service) changePlan(ctx context.Context, q store.Querier, change change
 		}
 		place := ChangePlace{BindingID: b.ID, ConsumerID: consumer.ID, Consumer: consumer.Name, Kind: b.Kind,
 			Later: consumer.Paused || b.FirstDelivery == store.FirstDeliveryHold}
-		if err := checkPlaceCertificate(adapter, adapters.Binding{Kind: b.Kind, Params: b.Params}, next); err != nil {
+		selection := adapters.Binding{Kind: b.Kind, Params: b.Params}
+		check := checkPlaceCertificateNames
+		if next.KeyPolicy != old.KeyPolicy {
+			selection, err = PlaceForKeyCheck(ctx, q, adapter, b)
+			if err != nil {
+				return plan, err
+			}
+			check = checkPlaceCertificate
+		}
+		if err := check(adapter, selection, next); err != nil {
 			if place.Problem, err = refusedFor(err); err != nil {
 				return plan, err
 			}

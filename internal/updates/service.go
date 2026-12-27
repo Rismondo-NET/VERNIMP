@@ -55,9 +55,10 @@ type Catalog interface {
 // response. Cached candidates from older versions decode with a missing proof.
 type catalogCandidate struct {
 	Candidate
-	Signature    *Signature  `json:"publisher_signature,omitempty"`
-	ReleaseNotes string      `json:"notes,omitempty"`
-	Published    displayDate `json:"published,omitzero"`
+	Signature    *Signature      `json:"publisher_signature,omitempty"`
+	ReleaseNotes string          `json:"notes,omitempty"`
+	Published    displayDate     `json:"published,omitzero"`
+	History      *releaseHistory `json:"history,omitempty"`
 }
 
 func SignatureCause(err error) string {
@@ -161,17 +162,19 @@ func (b *InstallBlock) Unwrap() error { return ErrDelivery }
 
 type View struct {
 	Status
-	ReleaseNotes        string    `json:"releaseNotes,omitempty"`
-	NotesTruncated      bool      `json:"releaseNotesTruncated,omitempty"`
-	ReleasePublished    time.Time `json:"releasePublishedAt,omitzero"`
-	CancellationPending bool      `json:"cancellationPending,omitempty"`
-	ObservedVersion     string    `json:"observedVersion,omitempty"`
-	Hold                HoldView  `json:"hold"`
-	Repository          string    `json:"repository"`
-	PolicyRevision      string    `json:"policyRevision"`
-	Daily               bool      `json:"daily"`
-	TokenConfigured     bool      `json:"tokenConfigured"`
-	TokenSourceChanged  bool      `json:"tokenSourceChanged,omitempty"`
+	ReleaseNotes        string        `json:"releaseNotes,omitempty"`
+	NotesTruncated      bool          `json:"releaseNotesTruncated,omitempty"`
+	ReleasePublished    time.Time     `json:"releasePublishedAt,omitzero"`
+	EarlierReleases     []ReleaseNote `json:"earlierReleases,omitempty"`
+	NotesIncomplete     bool          `json:"releaseNotesIncomplete,omitempty"`
+	CancellationPending bool          `json:"cancellationPending,omitempty"`
+	ObservedVersion     string        `json:"observedVersion,omitempty"`
+	Hold                HoldView      `json:"hold"`
+	Repository          string        `json:"repository"`
+	PolicyRevision      string        `json:"policyRevision"`
+	Daily               bool          `json:"daily"`
+	TokenConfigured     bool          `json:"tokenConfigured"`
+	TokenSourceChanged  bool          `json:"tokenSourceChanged,omitempty"`
 	// PublicSource says the repository is PublicRepository: checks and
 	// preparation run anonymously and a stored token (TokenConfigured) is
 	// neither used nor reported as belonging to another source.
@@ -292,6 +295,18 @@ func (s *Service) view(p policy, root Status) (View, error) {
 		// Only the appended marker exceeds the byte limit, even when the
 		// cut dropped an incomplete rune. This also covers older offers.
 		v.NotesTruncated = len(saved.ReleaseNotes) > releaseNotesLimit
+		// A manual installation can change the lower bound without a check.
+		// Never infer skipped versions from gaps in release numbers.
+		if h := saved.History; h != nil {
+			v.NotesIncomplete = Newer(h.Omitted, s.Version) || h.Since != s.Version && !Newer(s.Version, h.Since)
+			for _, note := range h.Earlier {
+				if Newer(note.Version, s.Version) && Newer(c.Version, note.Version) {
+					v.EarlierReleases = append(v.EarlierReleases, note)
+				}
+			}
+		} else {
+			v.NotesIncomplete = true
+		}
 	}
 	if v.State == Installing || v.State == Preparing || v.State == Recovery {
 		return v, nil
@@ -299,6 +314,7 @@ func (s *Service) view(p policy, root Status) (View, error) {
 	if v.State != Prepared && (trustBlocksManaged(v.CheckCause) || trustBlocksManaged(v.Cause)) {
 		v.Candidate = nil
 		v.ReleaseNotes, v.ReleasePublished, v.NotesTruncated = "", time.Time{}, false
+		v.EarlierReleases, v.NotesIncomplete = nil, false
 	}
 	if s.Source != nil && !checkCoolingDown(p, s.Clock.Now()) && v.State != Prepared {
 		v.Actions = append(v.Actions, "check")
@@ -517,7 +533,13 @@ func (s *Service) Check(ctx context.Context, actor string, daily bool) error {
 				if !candidate.Valid() {
 					return ErrRelease
 				}
-				b, _ := json.Marshal(catalogCandidate{Candidate: *candidate, Signature: candidate.Proof, ReleaseNotes: releaseNotes(candidate.Notes), Published: displayDate{candidate.Published}})
+				history := candidate.history
+				if history == nil {
+					// Distinguish an empty interval from a legacy offer without history.
+					history = &releaseHistory{Since: s.Version}
+				}
+				b, _ := json.Marshal(catalogCandidate{Candidate: *candidate, Signature: candidate.Proof,
+					ReleaseNotes: releaseNotes(candidate.Notes), Published: displayDate{candidate.Published}, History: history})
 				raw = string(b)
 			}
 			if _, e := tx.ExecContext(detached, `UPDATE platform_updates SET candidate=? WHERE one=1`, raw); e != nil {

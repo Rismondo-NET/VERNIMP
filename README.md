@@ -35,16 +35,16 @@ curl -fsSL https://raw.githubusercontent.com/Rismondo-NET/VERNIMP/main/deploy/ge
 
 | Step | What you do | What to check |
 | --- | --- | --- |
-| 1 · [Install the server](docs/installation/README.md) | Run the command above, open the link it prints and follow the setup guide. | You are signed in and have a recoverable backup. |
-| 2 · [Choose an issuer](docs/issuers/README.md) | Connect a staging CA and a DNS provider, then request a certificate. | The certificate covers the requested names and temporary DNS records are gone. |
-| 3 · [Connect a consumer](docs/consumers/README.md) | Choose a system, bind a certificate to a listener and review the plan. | The plan names the intended service, the endpoints to check and any restart. |
-| 4 · [Verify and renew](docs/operations/README.md) | Deliver once, compare the live fingerprint and review approval coverage. | The endpoint serves the expected certificate. Check name and chain trust separately. |
+| 1 · [Install the server](docs/installation/README.md) | Open the printed link and create the first administrator. | The setup guide opens at **Backup**. Keep the archive and its key separately off the server. |
+| 2 · [Issue a test certificate](docs/issuers/README.md#walkthrough-lets-encrypt-staging-with-cloudflare-dns) | Use a staging CA and a DNS provider for your test zone. | The certificate covers the requested names and temporary DNS records are gone. |
+| 3 · [Choose a system](docs/consumers/README.md#add-a-certificate-in-one-go) | On the issued certificate choose **Add to a system…**. | The review names the intended service, the endpoints to check and any restart. |
+| 4 · [Verify and renew](docs/operations/README.md#from-order-to-verified-delivery) | Confirm delivery and follow it in **Activity → Deliveries**. | The live fingerprint matches. Check name, chain trust and the next renewal separately. |
 
 ## Where it fits
 
 - **Issuance** · Use ACME with DNS-01, Microsoft AD CS or a VERNIMP issuing CA. Import existing certificates or handle a manual CSR. The [issuer guide](docs/issuers/README.md) walks through Let's Encrypt staging with Cloudflare and explains which sources renew automatically.
 - **Appliances and cloud services** · Connect directly to systems such as FortiGate, MikroTik RouterOS, TrueNAS, Proxmox, Kubernetes, FLYTIMP and Microsoft Entra Application Proxy. The [consumer matrix](docs/consumers/README.md) lists supported operations, verification, rollback limits and which integrations have only been exercised with simulators.
-- **Windows and Linux** · Download a configured [host agent](docs/agents/README.md). A computer can ask to join, use a one-time code or join with its whole fleet. Confirmed hosts start in inspection mode. Grant delivery separately.
+- **Windows and Linux** · Download a configured [agent](docs/agents/README.md). A computer can ask to join, use a one-time code or join with its whole fleet. Confirmed computers start in inspection mode. Grant delivery separately.
 - **Operations** · See [what needs attention](docs/operations/README.md), review production changes and retry a failed delivery using the same certificate version. A failed destination can be handled independently of the others.
 
 ## Requirements

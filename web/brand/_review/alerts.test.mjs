@@ -97,6 +97,31 @@ test('each alert prepares its explanation and fallback approval target once', ()
   assert.doesNotMatch(V.views.alerts.render({ alerts, certificates }).text, /standing-approval/);
 });
 
+test('only an administrator can resume the open device alert after reviewing it', () => {
+  const alert = { id: 'one', condition: 'scep_acme_withheld', state: 'open', objectType: 'certificate',
+    objectId: 'cert', objectName: 'vpn.example.test', clearToken: 'revision', title: 'Device certificate withheld' };
+  const V = alertsConsole();
+  const button = /data-action="resume-device-enrollment"/;
+  assert.match(V.alertList([alert]).text, button);
+  for (const role of ['viewer', 'operator', 'scoped']) assert.doesNotMatch(alertsConsole(role).alertList([alert]).text, button);
+  for (const change of [{ state: 'closed' }, { clearToken: '' }, { condition: 'expiring' }, { installation: true }])
+    assert.doesNotMatch(V.alertList([{ ...alert, ...change }]).text, button);
+  V.current.data = { alerts: [alert] };
+  let confirm;
+  V.pieces.confirmAction = (spec) => { confirm = spec; };
+  const act = (revision) => V.actions.run('resume-device-enrollment', { dataset: { id: alert.id, revision } });
+  act('previous');
+  assert.equal(confirm, undefined);
+  act('revision');
+  assert.match(confirm.body.text, /vpn\.example\.test/);
+  assert.match(confirm.body.text, /revoke/);
+  assert.match(confirm.body.text, /new key/);
+  const [name, options] = confirm.request();
+  assert.equal(name, 'resumeDeviceEnrollment');
+  assert.equal(options.params.id, alert.id);
+  assert.equal(options.body.clearToken, 'revision');
+});
+
 test('a system alert cannot retry any previous version, only an exact delivery or job alert can', () => {
   const V = alertsConsole();
   const alert = { id: 'missing', state: 'open', condition: 'approval_missing', objectType: 'consumer', objectId: 'web', certificateId: 'cert' };

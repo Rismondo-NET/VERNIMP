@@ -707,14 +707,41 @@ func (c *command) checkRemovalPlace() error {
 	return nil
 }
 
-// keepRemovalTool puts this version's installer where an uninstall leaves it.
-func (c *command) keepRemovalTool(version string) error {
-	data, err := c.host.read(path.Join(releases, version, "vernimp-installer"), maxFile)
+// Verify the installer itself even if another file in the bundle changed.
+// Such a release stays, but an interrupted purge still needs its own tool.
+func (c *command) keepRemovalTool(s *installState) error {
+	own, _, err := c.ownRemovalTool()
+	if err != nil {
+		return err
+	}
+	dir := path.Join(releases, s.Version)
+	name := path.Join(dir, "vernimp-installer")
+	unverified := func() {
+		if !own { // Otherwise a retry can use the saved installer.
+			c.say("Cannot verify %q. If interrupted, use the installer from the original verified archive.\n", name)
+		}
+	}
+	if err := c.host.trustedParent(name); err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			unverified()
+		}
+		return nil
+	}
+	data, err := c.host.readTrusted(name, maxFile, func(st fileState) error {
+		if !st.mode.IsRegular() || st.owner != rootOwner || st.links != 1 || chmodBits(st.mode) != 0755 {
+			return errors.New("unexpected installer file")
+		}
+		return nil
+	})
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil // an earlier, interrupted uninstall has already placed it
 	}
-	if err != nil {
-		return err
+	raw, readErr := c.host.read(path.Join(dir, manifestName), maxManifest)
+	var m manifest
+	if err != nil || readErr != nil || digest(raw) != s.Manifest || decodeManifest(raw, &m) != nil ||
+		m.Version != s.Version || digest(data) != m.Files["vernimp-installer"] {
+		unverified()
+		return nil
 	}
 	if err := c.checkRemovalPlace(); err != nil {
 		return err

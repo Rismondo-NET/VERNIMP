@@ -132,7 +132,7 @@
       V.tables.time('delivered', 'Last delivery', (s) => s.consumer?.lastDeliveryAt),
       V.tables.plain('platform', 'Platform', (s) => platformOf(s.host) || ({ windows: 'Windows', linux: 'Linux' })[s.consumer?.agentPlatform]),
       V.tables.plain('agent', 'Agent version', (s) => s.agent?.version),
-      V.tables.plain('mode', 'Agent may', (s) => s.host && ({ deliver: 'Deliver', inspect: 'Only inspect' })[s.host.mode]),
+      V.tables.plain('mode', 'Agent may', (s) => s.host && ({ deliver: 'Deliver', inspect: 'Inspect only' })[s.host.mode]),
       V.tables.time('seen', 'Agent last reported', (s) => s.agent?.lastSeenAt),
       V.tables.time('identity', 'Agent identity ends', (s) => s.host?.not_after, 'Not known', { first: 'asc' }),
       { id: 'actions', label: data.selected ? 'Destination' : '', locked: true, fit: true, cell: (s) => html`<div class="row-actions">${rowActions(s, data)}</div>` },
@@ -194,7 +194,7 @@
    * seen live is said to be served. `bindings` add the name of each place. What asks for a person can be something else
    * than these places. Then that is the sentence (`named`), and what is served here follows it.
    */
-  function truth(s, bindings = []) {
+  function truth(s, bindings = [], waitingKeys = []) {
     const known = new Map(bindings.map((b) => [b.id, b]));
     // Two places with the same name and address are told apart by what selects them on the system.
     const same = (p) => s.places.some((o) => o.bindingId !== p.bindingId && o.label === p.label && o.endpoint === p.endpoint);
@@ -211,7 +211,8 @@
       const named = parts.needsYou(s.status) && !itself && (s.reason?.text || parts.STATES[code]);
       return { level, places: all, named: !!named, ...(named ? { says: named.replace(/[^.!?]$/, '$&.'), proof: html`${says} ${proof}` } : { says, proof }) };
     };
-    if (!n) return s.agent?.state === 'pending' ? say('This computer is new and waits for confirmation.', 'Until then it gets no certificate and no key.', true) : say('VERNIMP manages no certificate here.', '');
+    if (!n && s.agent?.state === 'pending') return say('This computer is new and waits for confirmation.', 'Until then it gets no certificate and no key.', true);
+    if (!n) return say(waitingKeys.length ? 'No place is set up for certificate delivery yet.' : 'VERNIMP manages no certificate here.', '');
     const over = all.filter(ended).sort(byEnd);
     if (over.length) return say(over.length === 1 ? `The certificate that is served here ended on ${date(over[0].servedNotAfter)}.` : `${over.length} certificates that are served here have ended.`, html`${seen(over[0])}${others(over)}`, true);
     const stopped = (p, some, why = some) => { // what was seen there is too old to say anything about now
@@ -264,7 +265,7 @@
       : ['queued', 'running'].includes(job?.state) ? 'It is being renewed now.'
       : 'It was not renewed.';
     const allowed = c.actions?.forceRenew?.allowed && !c.source && c.renewalSource !== 'manual' && c.versions?.length > 0;
-    return { whole: true, control: allowed ? button('Renew now…', { action: 'reissue-deliver', data: { id: c.id }, tone: 'primary' }) : linkButton('Open the certificate', '#certificates/' + encodeURIComponent(c.id), 'primary'),
+    return { whole: true, control: allowed ? button('Renew now', { action: 'reissue-deliver', data: { id: c.id }, tone: 'primary' }) : linkButton('Open the certificate', '#certificates/' + encodeURIComponent(c.id), 'primary'),
       note: allowed || !c.actions?.forceRenew?.reason || c.source ? why : `${why} ${c.actions.forceRenew.reason}` };
   }
 
@@ -296,7 +297,7 @@
     not_contacted_since_restore: (d) => ['Finish the review of the restore. Then test the connection.', connect(d, 'Test connection…', 'test-connection', { device: 'yes' })],
     host_identity_expiring: () => ['Check on the computer that the agent service runs and reaches this server. The agent then renews its identity by itself.'],
     host_inspect_only: (d) => ['The agent may only inspect. Nothing is delivered until you allow it.', onHost(d, 'Allow delivery…', 'host-mode', { mode: 'deliver' })],
-    agent_update_retries_exhausted: (d) => ['Read the last result under “The agent on this computer”, correct it, then update again.', d.host && updatable(d.host) && onHost(d, 'Update the agent…', 'update-host-agent')],
+    agent_update_retries_exhausted: (d) => ['Read the last result under “The agent on this computer”, correct it, then update again.', d.host && updatable(d.host) && onHost(d, V.hostInspection.updateAgentLabel(d.host), 'update-host-agent')],
     // The alert says which period it is about. The system can have others.
     delivery_window_expiry: (d, p, b, why) => {
       const open = p && ['Open the certificate', page('certificates', p.certificate.id)];
@@ -635,7 +636,7 @@
     if (h.state === 'pending') return 'Nothing until it is confirmed';
     if (h.state === 'suspended') return 'Nothing until you resume it';
     if (h.identity_ended) return 'Nothing until it connects again';
-    if (h.mode !== 'deliver') return 'Only inspects';
+    if (h.mode !== 'deliver') return 'Inspect only';
     return h.windows_role_report === 'blocked' ? 'Only inspects services: blocked on the computer' : h.windows_roles === '-' ? 'Delivers certificates, changes no service' : 'Delivers certificates';
   }
   const newer = (h, updates = h.agent_updates) => h.state === 'active' && updates?.available_version && h.agent_version && updates.available_version !== h.agent_version ? updates.available_version : '';
@@ -646,8 +647,8 @@
     const act = (label, action, more = {}) => button(label, { action, data: { id: h.id, ...more } }), active = h.state === 'active', connects = V.hostInspection.connects(h);
     return [
       // Taking the permission back needs no agent.
-      h.mode === 'deliver' ? ['active', 'suspended'].includes(h.state) && may('deploy') && !api.isSample() && act('Only inspect from now on…', 'host-mode', { mode: 'inspect' }) : connects && manages() && act('Allow delivery…', 'host-mode', { mode: 'deliver' }),
-      updatable(h) && manages() && act(`Update the agent to ${newer(h)}…`, 'update-host-agent'),
+      h.mode === 'deliver' ? ['active', 'suspended'].includes(h.state) && may('deploy') && !api.isSample() && act('Switch to inspect only…', 'host-mode', { mode: 'inspect' }) : connects && manages() && act('Allow delivery…', 'host-mode', { mode: 'deliver' }),
+      updatable(h) && manages() && act(V.hostInspection.updateAgentLabel(h), 'update-host-agent'),
       active && manages() && act('How the agent is updated…', 'host-agent-update-policy'),
       connects && manages() && linkButton('Request a certificate from it…', '#requests?host=' + encodeURIComponent(h.hostname)),
       ['active', 'suspended'].includes(h.state) && manages() && act('Rename…', 'rename-host'),
@@ -690,7 +691,7 @@
         ${V.blackouts?.systemRow(c, own)}
         ${own && (s.consumers.length > 1 || s.name !== c.name) && html`<li><div><strong>Name of the group</strong><p>${c.name}</p></div>${button('Rename…', { action: 'rename-consumer', data: { id: c.id } })}</li>`}
         ${own && html`<li><div><strong>Old certificates on it</strong><p>Versions that are not used any more, and when VERNIMP removes them.</p></div>${linkButton('Review…', '#consumers/retention?consumer=' + encodeURIComponent(c.id))}</li>`}`}
-        ${own && html`<li><div><strong id="remove-consumer-heading">Remove this system</strong><p>VERNIMP stops renewing and checking what is here. Installed certificates stay in use.</p></div>${button('Remove…', { action: 'remove-system', data: { id: s.id }, tone: 'danger' })}</li>`}
+        ${own && html`<li><div><strong id="remove-consumer-heading">Remove this system</strong><p>VERNIMP stops renewing and checking what is here. Installed certificates stay in use.</p></div>${button('Remove this system…', { action: 'remove-system', data: { id: s.id }, tone: 'danger' })}</li>`}
       </ul>`;
   }
 
@@ -874,7 +875,7 @@
       const concerned = new Map(s.incidents.filter((i) => !i.nextAttemptAt || (i.nextAttemptOf?.system && i.nextAttemptOf.system.id !== s.id))
         .flatMap((i) => i.certificates).map((c) => [c.id, c.endsAt]));
       const end = s.places.filter((p) => concerned.has(p.certificate.id)).map((p) => p.servedNotAfter || concerned.get(p.certificate.id)).filter(Boolean).sort()[0];
-      const said = truth(s, bindingsOf(data));
+      const said = truth(s, bindingsOf(data), data.host?.waitingKeys);
       const settings = settingsPart(data), todo = whatToDo(data, said);
       // Once on the page: as the main button where looking is what helps, otherwise beside the time of the last check.
       const check = !/>Check live</.test(todo?.text || '') && checkAll(data);
@@ -883,6 +884,7 @@
         ${data.platformAdminNeeded && html`<p class="notice"><strong>This is the console of all tenants.</strong> Only a platform administrator can change what is delivered here.</p>`}
         ${parts.answer({ level: said.level, says: said.says, proof: check ? html`<span>${said.proof}</span> ${check}` : said.proof, next: todo,
           falls: end && Date.parse(end) > ui.clock.now() && `If nobody acts, ${s.certificates === 1 ? 'the certificate' : 'the first certificate'} ends on ${date(end)}, ${ui.inDays(end)}.` })}
+        ${data.host?.waitingKeys?.map((key) => html`<p class="notice break" data-waiting-key>Private key waiting for ${link(key)} since ${parts.moment(key.since)}. The agent has not confirmed installation yet.</p>`)}
         ${placesPart(data, params, said)}
         <section class="panel panel-flush system-folds" aria-label="More about ${s.name}">
           ${agent?.host ? parts.fold('system-access', 'The agent on this computer', accessWords(data), agentPart(data), ['access', 'agent'].includes(params.open) && s.agent?.state !== 'pending')

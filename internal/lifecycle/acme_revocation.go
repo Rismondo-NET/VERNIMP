@@ -64,8 +64,22 @@ func (s *Service) acmeRevocationTarget(ctx context.Context, q store.Querier, in 
 		return target, conflictf("revocation already requested for this leaf. Check Versions and confirm its status with the CA")
 	}
 	leaf, err := pki.ParseCertificatesPEM([]byte(v.LeafPEM))
-	if err != nil || len(leaf) != 1 || leaf[0].IsCA || pki.Fingerprint(leaf[0]) != v.Fingerprint || leaf[0].SerialNumber.Text(16) != v.Serial {
+	if err != nil || len(leaf) != 1 || pki.Fingerprint(leaf[0]) != v.Fingerprint || leaf[0].SerialNumber.Text(16) != v.Serial {
 		return target, conflictf("the saved leaf does not match the issued version")
+	}
+	if leaf[0].IsCA {
+		// Never revoke a CA from the chain. The only exception is a CA
+		// certificate issued to the device key and refused for that flag.
+		var withheld bool
+		err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM scep_requests r JOIN acme_orders o ON o.job_id=r.job_id
+			WHERE o.id=? AND r.certificate_id=? AND r.state='refused' AND r.cause='acme_certificate:ca'
+			AND r.key_hash=?)`, v.OrderID, cert.ID, pki.SPKIFingerprint(leaf[0])).Scan(&withheld)
+		if err != nil {
+			return target, err
+		}
+		if !withheld {
+			return target, conflictf("the saved certificate is a CA")
+		}
 	}
 	now := s.Clock.Now()
 	if !now.Before(v.NotAfter) || !now.Before(leaf[0].NotAfter) {

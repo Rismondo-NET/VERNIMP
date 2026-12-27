@@ -210,7 +210,7 @@ func (s *Server) alertCause(ctx context.Context, delivery *alertDelivery, a stor
 	kind, rest, _ := strings.Cut(a.Condition, ":")
 	title, summary := notify.Words(a)
 	severity = "error"
-	if kind == "chain_problem" || kind == "expiring" || kind == cause.DiscoveryExpiring {
+	if kind == "chain_problem" || kind == "expiring" || kind == cause.DiscoveryExpiring || kind == cause.ADCSListUnknown {
 		severity = "warning"
 	}
 	switch kind {

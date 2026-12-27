@@ -205,7 +205,7 @@
             ${!ca && (authority.roots.length ? html`<p class="field-legend">Root certificate</p>
               ${authority.roots.map((r) => html`<div class="adcs-root"><strong>${r.subject}</strong><small>SHA-256 ${V.ui.fingerprint(r.fingerprint)}</small><small>Valid until ${V.ui.date(r.notAfter)}</small></div>`)}
               ${authority.environment === 'production' && html`<details><summary>This is a test CA</summary>
-                <p class="hint">Then list its root as a lab or staging root under Settings → Server settings → Roots of internal CAs. ${authority.roots.length > 1 ? 'Enter each value there on its own line. They are' : 'Enter this value there. It is'} the SHA-256 of the public key, not of the certificate.</p>
+                <p class="hint">Then list its root as a lab or staging root under Settings → Server settings → Certificate authorities → Roots of internal CAs. ${authority.roots.length > 1 ? 'Enter each value there on its own line. They are' : 'Enter this value there. It is'} the SHA-256 of the public key, not of the certificate.</p>
                 ${authority.roots.map((r) => html`<div class="adcs-root"><strong>${r.subject}</strong><code class="break">${r.publicKey}</code></div>`)}</details>`}
               <p class="hint">Compare the fingerprint with your CA before you save. VERNIMP trusts this certificate for this CA.</p>`
               : authority.problem && html`<p class="notice">${authority.problem}</p>`)}`}
@@ -338,7 +338,7 @@
       function draw() {
         const restore = V.ui.rememberFocus?.(wrap);
         const free = candidates.filter((h) => !ids.includes(h.id)), locked = readers.filter((h) => !ids.includes(h.id));
-        const option = (h, off) => html`<option value="${h.id}" ${off && html`disabled`}>${shownName(h)} (${off ? 'only inspects' : V.ui.ENVIRONMENTS[h.environment] || h.environment})</option>`;
+        const option = (h, off) => html`<option value="${h.id}" ${off && html`disabled`}>${shownName(h)} (${off ? 'Inspect only' : V.ui.ENVIRONMENTS[h.environment] || h.environment})</option>`;
         put($('[data-custom]', wrap), html`${ids.length > 0 && html`<ol class="adcs-agents">${ids.map(row)}</ol>`}
           ${free.length > 0 && ids.length < MAX_AGENTS && html`<select id="${base}-add" data-adcs-add ${locked.length > 0 && html`aria-describedby="${base}-locked"`} aria-label="${ids.length ? 'Add another agent' : 'Add an agent'}">
             <option value="">${ids.length ? 'Add another agent…' : 'Add an agent…'}</option>
@@ -435,7 +435,7 @@
         fields: [
           { name: 'name', label: 'Name', type: 'text', required: true, value: profile?.name },
           { ...V.settingsFields.environment(profile?.environment), validate: fits },
-          environmentNote('production', 'This CA counts as production', 'Its root certificate is not listed as a lab or staging root on this server. Each certificate needs an approval. For a test CA, list the public key of its root under Settings → Server settings → Roots of internal CAs. If the agent read this CA, the value is under “This is a test CA” below its root certificate.'),
+          environmentNote('production', 'This CA counts as production', 'Its root certificate is not listed as a lab or staging root on this server. Each certificate needs an approval. For a test CA, list the public key of its root under Settings → Server settings → Certificate authorities → Roots of internal CAs. If the agent read this CA, the value is under “This is a test CA” below its root certificate.'),
           environmentNote('staging', 'This CA belongs to staging', 'Its root certificate is listed as a staging root on this server.'),
           environmentNote('lab', 'This CA belongs to the lab', 'Its root certificate is listed as a lab root on this server.'),
           { name: 'hostIds', label: 'Windows agents', type: 'custom', required: true, enhance: keep('agents', agents.enhance),
@@ -502,5 +502,160 @@
     },
   };
 
-  V.adcs = { merge, chooser, agentList, availability, usable, permission, limit };
+  // The dialog submits the digest of a source that the server discovered.
+  // Never send an editable address to a scheduled job.
+  function listSource(v, multi) {
+    const field = (label, text) => text && html`<div><dt>${label}</dt><dd>${V.parts.copy(text, label)}</dd></div>`;
+    const pending = v.enabled && !v.read && !v.problem && !v.needsReview;
+    const state = !v.enabled ? chip('neutral', 'Checks are off')
+      : pending ? chip('info', 'Waiting for the first read')
+      : v.unknownSince ? html`${chip('warning', 'Unknown')}<span>since ${when(v.unknownSince)}</span>`
+      : html`<strong>List ${v.number}</strong><span>· Published ${when(v.published)}</span>`;
+    const details = html`<dl class="definition">
+      ${field('Full list', v.base)}${field('Delta list', v.delta)}
+      ${field('Issuer SHA-256', v.signer)}
+      ${v.unread?.map((address) => field('Not read yet', address))}
+      ${v.read && html`<div><dt>Last successful read</dt><dd>${when(v.read)}</dd></div>`}
+      ${v.baseNumber && v.baseNumber !== v.number && html`<div><dt>Full list number</dt><dd>${v.baseNumber}</dd></div>`}
+      ${v.nextRead && html`<div><dt>Next read</dt><dd>${Date.parse(v.nextRead) <= V.ui.clock.now() ? 'Due now' : when(v.nextRead)}</dd></div>`}
+    </dl>`;
+    return html`<section data-source="${v.key || ''}">
+      ${multi && html`<h3>${v.key ? 'CA key ' + v.key.slice(0, 12) : 'Certificate issuer'}</h3>`}
+      <p class="adcs-list-state break">${state}</p>
+      ${v.nextUpdate && html`<p>${v.unknownSince ? 'Last list ' + v.number + ' was valid until' : 'List valid until'} ${when(v.nextUpdate)}</p>`}
+      ${v.deltaMissing && !v.unknownSince && html`<p>Only the full list counts. ${!v.delta || v.needsReview
+        ? 'Changes since publication are in a delta list that is not read yet.'
+        : 'No current delta list is available.'}</p>`}
+      ${v.failedSince && html`<p>Last read failed since ${when(v.failedSince)}.</p>`}
+      ${v.enabled && !pending && !v.needsReview && v.nextRead && Date.parse(v.nextRead) <= V.ui.clock.now() && html`<p>Waiting for the next read…</p>`}
+      ${v.problem && html`<p class="notice break">${v.problem}</p>`}
+      ${!v.problem && v.unknownSince && !pending && html`<p class="notice">Check the server clock and ask the CA administrator for a current list.</p>`}
+      ${v.enabled && !v.needsReview && !v.problem
+        ? html`<details class="destination" data-addresses><summary>List addresses, issuer and schedule</summary>${details}</details>`
+        : html`${v.review && (!v.enabled || v.needsReview) && html`<p>Compare the issuer and HTTP addresses with the CA’s publication settings before scheduling reads.</p>`}${details}`}
+      ${v.lower && html`<details class="destination" data-lower>
+        <summary>Accept the lower number…</summary>
+        <p class="break">The ${v.lower.kind === 'delta' ? 'delta' : 'full'} list went from ${v.lower.previous} to ${v.lower.number}.
+          Confirm the restored publication with the CA administrator. An older copy could omit recent changes.</p>
+        <dl class="definition">${field('Signed content SHA-256', v.lower.digest)}</dl>
+        <p>This records your decision in History. The server will check this exact publication again. Permanent revocations stay recorded.</p>
+        <div class="actions"><button type="button" data-cancel>Cancel</button>
+          <button type="button" data-accept>Accept list ${v.lower.number}</button></div>
+      </details>`}
+      <div class="actions">
+        ${v.enabled && html`<button type="button" data-off>Turn off checks</button>`}
+        ${v.enabled && v.review && !v.needsReview && html`<button type="button" data-read>Read now</button>`}
+        ${v.review && (!v.enabled || v.needsReview) && html`<button type="button" class="primary" data-on>${v.enabled ? 'Use these addresses' : 'Turn on checks'}</button>`}
+      </div>
+    </section>`;
+  }
+
+  function listEvidence(rows, multi) {
+    const state = (c) => {
+      if (c.state === 'proven') return html`<div class="adcs-list-state">${chip('error', c.held ? 'On the list · On hold' : 'On the list')}</div>
+        <small>Since ${when(c.since)}${c.listNumber && ' · List ' + c.listNumber}</small>
+        ${c.future && html`<small>Revocation date in the future. Compare the CA and server clocks.</small>`}`;
+      if (c.state === 'not_listed') return html`Not on the list of ${when(c.since)}`;
+      return html`${chip('warning', 'Unknown')}<small>Check the issuer and serial number at the CA.</small>`;
+    };
+    return html`<dl class="definition adcs-list-certificates">${rows.map((c) => html`<div>
+      <dt class="break">${c.name}<small>${V.parts.copy(c.serial, 'serial number of ' + c.name)}</small>
+        ${multi && c.key && html`<small>CA key ${c.key.slice(0, 12)}</small>`}</dt>
+      <dd>${state(c)}</dd></div>`)}</dl>`;
+  }
+
+  function listStatus(v, offset, sources) {
+    const multi = sources.length > 1;
+    const show = v.listed || sources.some((s) => s.enabled && (s.read || s.failedSince));
+    const rows = show ? v.certificates || [] : [];
+    const count = v.listed.toLocaleString('en-GB') + ' of ' + v.total.toLocaleString('en-GB') + ' on the list'
+      + (v.unknown ? ' · ' + v.unknown.toLocaleString('en-GB') + ' unknown' : '');
+    const leading = rows.filter((c) => c.state === 'proven');
+    const others = rows.filter((c) => c.state !== 'proven');
+    return html`${show ? html`<h3 data-count tabindex="-1">${count}</h3>` : ''}
+      ${leading.length > 0 && listEvidence(leading, multi)}
+      ${sources.map((s) => listSource(s, multi))}
+      <p>Checks don’t stop renewal or delivery. For a revoked device certificate, use <strong>Mark as revoked…</strong> under Enrollments.</p>
+      ${others.length > 0 && html`<h3>${leading.length ? 'More certificates' : 'Certificates'}</h3>
+        ${listEvidence(others, multi)}`}
+      ${offset > 0 && !rows.length && html`<p>No certificates on this page.</p>`}
+      <div class="dialog-footer">
+        <button type="button" data-refresh class="footer-lead">Reload status</button>
+        ${offset > 0 && html`<button type="button" data-page="${offset - 20}">Previous</button>`}
+        ${v.more && html`<button type="button" data-page="${offset + 20}">Next</button>`}
+      </div>`;
+  }
+
+  function revocationList({ id, name }) {
+    const root = V.ui.openModal(html`<h2 id="modal-title" tabindex="-1">Revocation list for ${name}</h2>
+      <div role="status" class="visually-hidden" data-announcement></div>
+      <div data-list-view><p>Loading the last observation…</p></div>`);
+    const view = $('[data-list-view]', root);
+    const notice = $('[data-announcement]', root);
+    const dialog = root.closest('dialog');
+    const open = () => V.ui.stillOpen(view);
+    let timer;
+    dialog?.addEventListener('close', () => clearTimeout(timer), { once: true });
+    $('#modal-title', root).focus();
+
+    async function show(offset, body, focus, attempts = body?.enabled ? PATIENCE : 0) {
+      if (!open() || view.hasAttribute('aria-busy')) return;
+      clearTimeout(timer);
+      view.setAttribute('aria-busy', 'true');
+      notice.textContent = body ? 'Saving the change…' : 'Loading the last observation…';
+      let saving = !!body;
+      try {
+        if (body) await api.call('setAdcsRevocationList', { params: { id }, body });
+        if (!open()) return;
+        saving = false;
+        const v = await api.call('adcsRevocationList', { params: { id }, query: { offset } });
+        if (!open()) return;
+        const sources = [v, ...(v.otherSources || [])];
+        const shown = [...view.querySelectorAll('[data-addresses][open]')].map((el) => el.closest('[data-source]').dataset.source);
+        const active = document.activeElement;
+        if (!focus && view.contains(active)) {
+          focus = active.hasAttribute('data-refresh') ? '[data-refresh]' : active.hasAttribute('data-read') ? '[data-read]' : '[data-count]';
+        }
+        put(view, listStatus(v, offset, sources));
+        const pending = sources.some((s) => s.enabled && s.nextRead && Date.parse(s.nextRead) <= V.ui.clock.now());
+        const summary = $('[data-count]', view)?.textContent || $('[data-source] .adcs-list-state', view)?.textContent;
+        notice.textContent = (pending ? 'Waiting for a read. ' : '') + summary + (offset ? '. Page ' + (offset / 20 + 1) : '');
+        for (const b of view.querySelectorAll('[data-page]')) b.onclick = () => show(Number(b.dataset.page), null, '[data-count]');
+        view.querySelectorAll('[data-source]').forEach((section, i) => {
+          const s = sources[i];
+          const update = (changes) => show(0, { enabled: true, key: s.key, review: s.review, ...changes }, '[data-refresh]');
+          if (shown.includes(s.key) && $('[data-addresses]', section)) $('[data-addresses]', section).open = true;
+          $('[data-on]', section)?.addEventListener('click', () => update({}));
+          $('[data-off]', section)?.addEventListener('click', () => show(0, { enabled: false, key: s.key }, '[data-refresh]'));
+          $('[data-read]', section)?.addEventListener('click', () => show(offset, { enabled: true, key: s.key, review: s.review, readNow: true }, '[data-read]'));
+          $('[data-accept]', section)?.addEventListener('click', () => update({ acceptLower: s.lower.review }));
+          $('[data-cancel]', section)?.addEventListener('click', () => {
+            $('[data-lower]', section).open = false;
+            $('[data-lower] summary', section).focus();
+          });
+        });
+        if (focus) {
+          const scope = body?.key && focus === '[data-read]' ? [...view.querySelectorAll('[data-source]')].find((s) => s.dataset.source === body.key) : view;
+          const control = (scope && $(focus, scope)) || $('[data-refresh]', view);
+          control.focus({ preventScroll: true });
+          if (focus === '[data-count]' || body && !body.readNow) dialog.scrollTop = 0;
+        }
+        const expiry = Math.min(...sources.filter((s) => s.nextUpdate && !s.unknownSince).map((s) => Date.parse(s.nextUpdate) - V.ui.clock.now()));
+        const wait = pending && attempts > 0 ? Math.min(POLL, expiry) : expiry;
+        if (Number.isFinite(wait)) timer = setTimeout(() => show(offset, null, null, attempts - 1), Math.min(2147483647, Math.max(1000, wait)));
+      } catch (error) {
+        if (!open()) return;
+        put(view, html`<p role="alert" class="notice break">${saving ? 'Couldn’t confirm the change.' : 'Couldn’t load the list.'}
+          ${V.forms.explain(error)} Reload the status to see the current setting.</p>
+          <div class="dialog-footer"><button type="button" data-refresh>Reload status</button></div>`);
+        $('[data-refresh]', view).focus();
+      } finally {
+        view.removeAttribute('aria-busy');
+      }
+      $('[data-refresh]', view).onclick = () => show(offset, null, '[data-refresh]');
+    }
+    return show(0);
+  }
+
+  V.adcs = { merge, chooser, agentList, availability, usable, permission, limit, revocationList };
 })();

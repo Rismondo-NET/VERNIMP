@@ -378,7 +378,7 @@
           { name: 'name', label: 'Certificate name', required: true, value: e.name },
           { name: 'names', label: 'DNS names and IP addresses', type: 'list', required: true, value: suggestedNames || (e.host ? [e.sni || e.host] : []), hint: 'One name per line.',
             validate: names => e.consoleName && !V.consoleTLS.covers(names, e.consoleName) ? `Include ${e.consoleName} in the certificate’s DNS names.` : '' },
-          { name: 'keyPolicy', label: 'Key', type: 'select', required: true, value: 'rsa-3072', options: choices({ 'rsa-3072': 'RSA 3072', 'ecdsa-p256': 'ECDSA P-256' }) },
+          V.ui.keyField({ preferred: 'rsa-3072' }),
           { name: 'environment', label: 'Environment', type: 'select', required: true, value: 'staging', options: choices(ui.ENVIRONMENTS),
             hint: 'For lab or staging, upload the chain including a root trusted for that environment.' },
           { name: 'renewBeforeDays', label: 'Prepare renewal this many days before expiry', type: 'number', required: true, value: 30 },
@@ -609,7 +609,7 @@
     const params = { id: dataset.id, versionId: dataset.version };
     const { key, pfx, legacy, ...open } = formats;
     const made = V.current.data?.keyComputer;
-    const enrolls = V.current.data?.registrationFor?.length > 0, onlyPublic = V.current.data?.platformAdminNeeded || !!made || enrolls;
+    const enrolls = V.current.data?.registrationOnly || V.current.data?.registrationFor?.length > 0, onlyPublic = V.current.data?.platformAdminNeeded || !!made || enrolls;
     modalForm(onlyPublic ? 'Download public certificate' : 'Download delivery bundle', {
       id: 'monitor-bundle-format', submit: onlyPublic ? 'Download' : 'Continue',
       fields: [{ name: 'format', label: 'File format', type: 'select', required: true, value: 'fullchain', options: choices(onlyPublic ? open : formats) }],

@@ -2611,8 +2611,13 @@ textarea:not([hidden]) + .device-trust {
 .ca-address small {
   flex-basis: 100%;
 }
-.ca-address + .ca-address {
+.ca-address + .ca-address,
+.ca-address + [data-ca-test],
+[data-ca-test] [role="status"]:not(:empty) {
   margin-top: var(--space-3);
+}
+.approval-details [data-ca-test] {
+  margin-bottom: var(--space-3);
 }
 .period-days {
   display: flex;
@@ -4555,8 +4560,34 @@ th:is([aria-sort='ascending'], [aria-sort='descending']) .table-sort {
   box-shadow: none;
   font-weight: inherit;
 }
-#server-group > .panel > .hint {
+#server-group > .panel > .hint,
+.attempt-note {
   margin-bottom: var(--space-3);
+}
+.attempt-note > summary,
+.attempt-sources > summary {
+  width: fit-content;
+  cursor: pointer;
+  font-weight: var(--weight-semibold);
+}
+.attempt-sources ul:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.attempt-sources ul {
+  margin: var(--space-2) 0;
+  padding: 0;
+  max-block-size: 18rem;
+  max-inline-size: 15rem;
+  overflow: auto;
+  list-style: none;
+  white-space: normal;
+}
+.attempt-sources li + li {
+  padding-top: var(--space-3);
+}
+tr:has(.attempt-sources[open]) > td {
+  vertical-align: top;
 }
 .setting-group + .setting-group {
   margin-top: var(--space-2);

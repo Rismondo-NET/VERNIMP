@@ -234,7 +234,7 @@ test('a certificate in use says where, since when, how that is known and when it
   const words = bad.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ');
   assert.match(words, /Example firewall · fw\.example\.test:443 still uses the revoked version 2\. Seen live 1 Mar 2026/);
   assert.match(words, /Mail gateway · fw\.example\.test:443 still uses the revoked version 1\. Read back 1 Mar 2026/);
-  assert.deepEqual(primaries(bad), ['Renew now…']);
+  assert.deepEqual(primaries(bad), ['Renew now']);
   // An older revoked version at one binding is told too, although the newest version is fine.
   assert.equal(said([place(), place({ versionNumber: 1 }, { id: 'y' }, { revokedInUse: [use(1)] })]), undefined);
   // An older version, another certificate on the endpoint or a missing check is not the good end.
@@ -268,7 +268,7 @@ test('the steps for a leaked key follow the mark and what is observed, for every
   // The mark alone brings the steps, without anything in the address, with one main button at a time.
   const first = text(V, c([old(1)], [place(1)]));
   assert.match(words(first), /Replace the leaked key.*Reported by j\.doe on 1 Mar 2026.*Renew with a new private key Next/);
-  assert.deepEqual(primaries(first), ['Renew now…']);
+  assert.deepEqual(primaries(first), ['Renew now']);
   assert.doesNotMatch(first, /data-in-use|data-action="key-leaked"/);
   assert.match(first, /Remove leaked mark…/);
   assert.match(words(first), /1NewestKey leaked/);

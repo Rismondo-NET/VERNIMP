@@ -178,7 +178,7 @@ func (a Acting) Reissue(ctx context.Context, certificateID, requestKey string, c
 // CreateCertificate creates a certificate entry.
 func (a Acting) CreateCertificate(ctx context.Context, in CertificateInput) (store.Certificate, error) {
 	// Team-scoped creation still requires the team's DNS profile grants.
-	if in.ACMEPreauthorizedOnly || in.RequestID != "" {
+	if in.ACMEPreauthorizedOnly || in.RequestID != "" || in.RegistrationOnly {
 		if err := a.allow(authz.Manage); err != nil {
 			return store.Certificate{}, err
 		}

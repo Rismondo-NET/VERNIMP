@@ -649,6 +649,27 @@ Describe 'The installer replaces the code of an existing installation' {
         Get-WorkerAgentVersion $installed | Should -BeExactly ('1.1.14+' + $expected.Substring(0,8))
     }
 
+    It 'keeps the AD CS choice when upgrading from 1.1.52 and going back' {
+        $installed = New-Release '1.1.52'
+        Add-Identity $installed
+        $file = Join-Path $installed 'enrollment-consent.json'
+        Write-WorkerText $file '{"version":"1.1.52","kinds":["adcs"]}'
+        $before = Get-WorkerFileHash $file
+        $release = New-Release (Get-WorkerCodeRelease $base)
+        Invoke-Upgrade
+        Get-WorkerFileHash $file | Should -BeExactly $before
+        Test-WorkerEnrollmentConsent $installed | Should -BeTrue
+        Remove-WorkerEnrollmentConsent $installed
+        Test-WorkerEnrollmentConsent $installed | Should -BeFalse
+        Save-WorkerEnrollmentConsent $installed
+        $after = Get-WorkerFileHash $file
+        $release = New-Release '1.1.52'
+        Invoke-Upgrade 'keep' $true
+        Get-WorkerCodeRelease $installed | Should -BeExactly '1.1.52'
+        Get-WorkerFileHash $file | Should -BeExactly $after
+        Test-WorkerEnrollmentConsent $installed | Should -BeTrue
+    }
+
     It 'supports a downgrade to the Windows role development payload without DNS' {
         $installed = New-Release (Get-WorkerCodeRelease $base)
         Add-Identity $installed

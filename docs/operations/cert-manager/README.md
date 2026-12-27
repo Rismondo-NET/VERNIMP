@@ -30,9 +30,25 @@ Create a dedicated EAB credential for the chosen profile. Transfer the one-time 
 
 Use exactly one solver per preview. Wildcards require DNS-01. TLS-ALPN-01 is supported by VERNIMP but unavailable through these solvers. This preview excludes IP SANs, multiple SANs and client-only CAs. Choose a permitted leaf key from ECDSA P-256, ECDSA P-384, RSA-3072 or RSA-4096. The default RSA-2048 leaf would be rejected. Leave CSR usage encoding disabled. VERNIMP derives usages from the CA policy and rejects unsupported critical CSR extensions.
 
-1. As a global administrator, open **Settings → ACME enrollment → your profile → Preview cert-manager resources…**. Check the suggested DNS name, key type and resource names, enter the namespace, and select the unused EAB ID that matches the binding Secret. Use lower-case DNS labels of up to 63 characters for resource names, namespace, ingress class and Secret names. Choose your directory trust method and enter the solver details above.
-2. Choose **Preview resources**, expand both JSON previews, then use **Download Issuer** and **Download Certificate**. A change to the form clears the results. Preview again to update both files.
-3. Confirm the directory, account, trust, namespace, name, key size, duration and solver in your normal deployment review. Use the generated resources for the selected environment. Install the Issuer first through your approved cluster process. Wait for its Ready condition and match the account in VERNIMP. Then install the Certificate. Check CertificateRequest, Order and Challenge conditions, the issued SAN and expiry, the TLS Secret and the workload's served fingerprint and trust separately. A Ready condition does not set VERNIMP's live verification status.
+Use lower-case DNS labels of up to 63 characters for resource names, namespace, ingress class and Secret names.
+
+1. As a global administrator, open **Settings → ACME enrollment** and select the profile.
+2. Choose **Preview cert-manager resources…**. If the button is missing, check the message under **cert-manager**.
+3. Review **DNS name** and **Certificate key**.
+4. Enter **Namespace** and check **Issuer and Certificate name**.
+5. Under **Unused EAB credential**, select the ID that matches the binding Secret.
+6. Confirm the account and binding Secret names. Reserve a fresh name for **New TLS Secret**.
+7. Choose how the controller trusts the HTTPS directory.
+8. Select **Validation method** and enter the solver details above.
+9. Choose **Preview resources**. Expand both JSON previews. If you change a field, preview again to update both files.
+10. Choose **Download Issuer** and **Download Certificate**.
+
+### Deploy the reviewed resources
+
+1. Confirm the directory, account, trust, namespace, name, key size, duration and solver in your normal deployment review.
+2. Install the Issuer in the selected environment through your approved cluster process. Wait for its Ready condition and match the account in VERNIMP.
+3. Install the Certificate. If it stalls, check the CertificateRequest, Order and Challenge conditions.
+4. Check the issued SAN, expiry and TLS Secret. Compare the workload's served fingerprint and check trust separately. A Ready condition does not set VERNIMP's live verification status.
 
 ### Optional API workflow
 

@@ -117,6 +117,8 @@
     assignCertificateTemplates: ['POST', '/api/v1/ca-profiles/{id}/template-assignments'],
     createAdcsProfile: ['POST', '/api/v1/ca-profiles/adcs'],
     updateAdcsProfile: ['PUT', '/api/v1/ca-profiles/{id}/adcs'],
+    adcsRevocationList: ['GET', '/api/v1/ca-profiles/{id}/adcs/revocation-list'],
+    setAdcsRevocationList: ['PUT', '/api/v1/ca-profiles/{id}/adcs/revocation-list'],
     recoverAdcsRequest: ['POST', '/api/v1/jobs/{id}/adcs-recovery'],
     createCaProfile: ['POST', '/api/v1/ca-profiles'],
     caCatalogue: ['GET', '/api/v1/ca-catalogue'],
@@ -142,6 +144,7 @@
     activateIssuingRoot: ['POST', '/api/v1/issuing-cas/{id}/activate'],
     prepareIssuingRoot: ['POST', '/api/v1/issuing-cas/{id}/prepare-activation'],
     retryIssuingCrl: ['POST', '/api/v1/issuing-cas/{id}/retry-crl'],
+    testIssuingAddresses: ['POST', '/api/v1/issuing-cas/{id}/test-addresses'],
     uploadIssuingCertificate: ['PUT', '/api/v1/issuing-cas/{id}/signed-certificate'],
     caPolicy: ['GET', '/api/v1/issuing-cas/{id}/policy'],
     reviewCAPolicy: ['POST', '/api/v1/issuing-cas/{id}/policy/review'],
@@ -445,6 +448,7 @@
     runJobNow: ['POST', '/api/v1/jobs/{id}/run-now'],
     alerts: ['GET', '/api/v1/alerts'],
     clearAlerts: ['POST', '/api/v1/alerts/clear'],
+    resumeDeviceEnrollment: ['POST', '/api/v1/alerts/{id}/resume-enrollment'],
     installationAlerts: ['GET', '/api/v1/installation/alerts'],
     serverSettings: ['GET', '/api/v1/server-settings'],
     reviewServerSettings: ['POST', '/api/v1/server-settings/review'],
@@ -747,7 +751,7 @@ ${JSON.stringify(body)}`);
     if (response.status === 503 && HOLD_TEXT.test(text))
       throw new ApiError(HOLD_WORDS, { status: 503, updateHold: true, retryAfter: retryAfterSeconds(response.headers.get('Retry-After')) });
     if (response.ok && response.status !== 204 &&
-        ['deleteCertificateTemplate', 'setBindingEndpoints', 'acknowledgeCT', 'undoCTAcknowledgement', 'clearAlerts', 'signOutOthers'].includes(name))
+        ['deleteCertificateTemplate', 'setBindingEndpoints', 'acknowledgeCT', 'undoCTAcknowledgement', 'clearAlerts', 'resumeDeviceEnrollment', 'signOutOthers'].includes(name))
       throw new ApiError('The server did not confirm the change. Reload the item to check its state.', { status: response.status });
     if (response.ok && name === 'setTenantRetention' && response.status !== 200)
       throw new ApiError('Backup retention change not confirmed.', { status: response.status });

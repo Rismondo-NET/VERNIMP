@@ -41,6 +41,7 @@ try {
             Write-Host ('IIS writes held: ' + (Format-WorkerEndpoint $hold.ip $hold.port) + ' since ' + $hold.since + ' (' + $hold.reason + '). To release it after checking, run ' + $clear + ' in an elevated console.')
         }
     } catch { Write-Host ('The hold file (holds.json) cannot be read, so every IIS write is refused. To release it after checking, run ' + $clear + ' in an elevated console.') }
+    $journal = $null
     try {
         $journal = Open-WorkerJournal $directory
         foreach ($line in @(Get-WorkerLdapsInitStatus $journal)) { Write-Host $line }
@@ -56,6 +57,7 @@ try {
             Write-Host ('The next read or delivery settles it if the port is otherwise unchanged. If not, check netsh http show sslcert and run ' + $clear + ' -HttpSysApp in an elevated console.')
         }
     } catch { Write-Host 'The journal cannot be read, so whether a first LDAPS setup or a change of an HTTP.sys application or a service is unfinished is unknown. Do not delete it.' }
+    foreach ($line in @(Get-WorkerLocalKeyStatus $directory $journal)) { Write-Host $line }
     Write-Host ('Public key SHA-256: ' + $state.public_key)
     $path = Join-Path $directory 'worker.log'
     if ([IO.File]::Exists($path)) {

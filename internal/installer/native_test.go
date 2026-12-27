@@ -40,6 +40,7 @@ func TestNativePlatformBoundary(t *testing.T) {
 		t.Run("atomic write and links", testLinuxSafeFilesAndAtomicReplacement)
 		t.Run("data marker", testLinuxDataMarker)
 		t.Run("purge rename", testLinuxPurgeRename)
+		t.Run("recorded release", testLinuxRecordedRelease)
 		t.Run("exclusive database lock", testLinuxDatabaseLockExclusiveAndNoLinks)
 		t.Run("orphan preservation", testLinuxPreservesOrphanKeys)
 		t.Run("marker trust rules", testLinuxMarkerTrust)

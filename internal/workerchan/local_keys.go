@@ -25,10 +25,13 @@ import (
 
 const (
 	CreateRequest = "create_request"
-	// LocalKeysHeader is "1" in the poll of an agent that can do both. No other
-	// agent is offered either.
-	LocalKeysHeader = "Vernimp-Local-Keys"
-	maxKeyRequest   = 16 << 10
+	// Older servers accept "1" without checking the Windows service rules.
+	// Keep that value exclusive to Linux, including on server rollback.
+	LocalKeysHeader  = "Vernimp-Local-Keys"
+	WindowsLocalKeys = "windows-1"
+	WindowsKeyRules  = "windows-local-keys"
+	maxKeyRequest    = 16 << 10
+	localKeysPayload = "1.1.53"
 )
 
 // KeyRequest is the key and the request that an agent makes for an order.
@@ -55,14 +58,37 @@ func (o Operation) needsLocalKeys() bool { return o.Kind == CreateRequest || o.L
 // nothing if it can.
 func (h Host) NoLocalKeys() string {
 	switch {
-	case h.LocalKeys:
+	case h.WindowsRoleReport == rolesBlocked:
+		return "A local administrator has stopped delivery on " + h.Label() + ". Allow delivery there first."
+	case h.LocalKeys && (h.Linux != nil || h.payloadFrom(localKeysPayload)):
 		return ""
 	case h.AgentVersion == "":
 		return "The agent on " + h.Label() + " has not checked in yet."
+	case h.payloadFrom(localKeysPayload):
+		return "Wait for the next check-in of the Windows agent on " + h.Label() + "."
 	case h.Linux == nil:
-		return "The agent for Windows cannot do this yet."
+		return "Update the Windows agent on " + h.Label() + " to a release with Windows scripts " + localKeysPayload + " or later. Wait for it to check in."
 	}
 	return "The agent on " + h.Label() + " is too old. Update it."
+}
+
+// LocalKeyRefusal describes a service that cannot use a key made on just
+// this computer. The proxy uses CNG, but must share the farm's certificate.
+func LocalKeyRefusal(kind string) string {
+	switch kind {
+	case LDAPSBinding:
+		return "Keys made on the computer are not yet confirmed for LDAPS. Let VERNIMP make the key."
+	case FederationBinding, FederationProxyBinding:
+		return "AD FS and its proxies need the same certificate and private key. Let VERNIMP make the key."
+	case SQLServerBinding:
+		return "SQL Server needs a classic Windows key. Let VERNIMP make the key."
+	case ExchangeBinding:
+		return "Exchange needs a classic Windows key. Let VERNIMP make the key."
+	}
+	if NeedsClassicRSAKey(kind) {
+		return "This service needs a classic Windows key. Let VERNIMP make the key."
+	}
+	return ""
 }
 
 // localKeyWait is the wait for an agent that cannot make keys, or can no longer.
@@ -105,6 +131,9 @@ func keyRequestFailure(state, result string, h Host) error {
 	_ = json.Unmarshal([]byte(result), &why)
 	if why = why.normalized(); why.Reason == "worker_read_only" {
 		return h.requireDelivery()
+	}
+	if why.Reason == cause.LocalKeyMissing {
+		return remote.Errorf(remote.Terminal, "The key for this order is no longer on %s. Choose Renew now to make a new key", h.Label())
 	}
 	err := remote.Errorf(remote.Retryable, "The agent on %s could not make the key", h.Label())
 	if cause.IsHostRefusal(why.Reason) {

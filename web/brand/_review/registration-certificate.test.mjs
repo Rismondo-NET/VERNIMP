@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { runConsoleWalk } from './console-walk.mjs';
+import { leafKeys } from './leaf-keys.mjs';
 import { SPACING } from './geometry-walk.mjs';
 
 const at = '2026-12-11T09:00:00Z';
@@ -11,7 +12,7 @@ const NAME = 'pki.example.test';
 const path = (url) => new URL(url).pathname.replace('/api/v1/', '');
 
 const base = (role = 'admin') => ({
-  health: { status: 'ok', bootstrapRequired: false }, session: { user: { id: 'u', name: 'Person', role, source: 'local' }, version: 'test', serverTime: at },
+  health: { status: 'ok', bootstrapRequired: false }, session: { user: { id: 'u', name: 'Person', role, source: 'local' }, leafKeys, version: 'test', serverTime: at },
   'console/names': { names: [{ name: NAME }] }, 'setup-guide': { finished: true }, updates: { hold: { active: false }, installedVersion: 'test' }, 'team-access': { teams: [] }, alerts: { alerts: [] }, jobs: { jobs: [] },
   approvals: { approvals: [] }, 'ca-profiles': { caProfiles: [] }, 'dns-profiles': { dnsProfiles: [] }, consumers: { consumers: [] }, deployments: { deployments: [] }, hosts: { hosts: [] }, adapters: { adapters: [] }, 'connection-profiles': { connectionProfiles: [] },
 });
@@ -62,7 +63,8 @@ const directory = { supported: true, permission: 'file', jobId: 'j', readAt: at,
 
 test('only the ordinary one of two certificates for the same name is offered to the console and to systems', () => runConsoleWalk('registration-pair', async ({ page, dev, capture }) => {
   const used = certificate('Devices', { registrationFor: [LAPTOPS], keyDeliveryRestricted: true }), ordinary = certificate('Console');
-  const answers = { ...base(), certificates: { certificates: [used, ordinary] }, 'certificates/Devices': used, 'certificates/Console': ordinary };
+  const reserved = certificate('Reserved', { registrationOnly: true, keyDeliveryRestricted: true });
+  const answers = { ...base(), certificates: { certificates: [used, ordinary, reserved] }, 'certificates/Reserved': reserved, 'certificates/Devices': used, 'certificates/Console': ordinary };
   await page.size(1280, 900);
   await serve(page, answers);
   await page.goto(dev.info.url + '/?fixture=pair#certificates');
@@ -71,6 +73,9 @@ test('only the ordinary one of two certificates for the same name is offered to 
   assert.deepEqual(await offers(), ['Console']);
   assert.equal(await has(page, '#main a[href="#settings/scep/scp1"]'), true);
   await looks(page, capture, 'registration-list');
+  await open(page, '#certificates/Reserved');
+  await there(page, 'Reserved for SCEP registration');
+  assert.doesNotMatch(await main(page), /Add to a system|Delivery bundle|console HTTPS|on no system/i);
 
   await open(page, '#certificates/Devices');
   await there(page, 'It is valid until');
@@ -100,6 +105,274 @@ test('only the ordinary one of two certificates for the same name is offered to 
   assert.deepEqual(await offers(), []);
 }));
 
+test('purpose first opens the four enrollment paths by keyboard and Back returns to the choices', () => runConsoleWalk('first-purpose', async ({ page, dev, capture }) => {
+  const answers = forForm({ 'system-setups': { systemSetups: [] } });
+  answers['scep-profiles'].serverAddressSet = true;
+  const sent = [];
+  await serve(page, answers, [{ match: (url, m) => m === 'POST' && path(url) === 'scep-profiles' && sent.push('profile'), fulfill: { code: 201, body: { id: 'scp1' } } }]);
+  let visit = 0;
+  const choose = async (choice) => {
+    await page.goto(dev.info.url + '/?fixture=' + choice + ++visit + '#settings/scep');
+    await there(page, 'New profile');
+    await page.click('#main a[href="#settings/scep/new?purpose=choose"]');
+    await there(page, 'How will devices enroll?', '#modal');
+    await focused(page, '#modal-title');
+    const choices = ['intune', 'printer', 'est', 'all'];
+    assert.deepEqual(await page.eval("[...document.querySelectorAll('#modal a strong')].map(e => e.textContent)"),
+      ['Devices managed by Microsoft Intune', 'Printer or other device that uses SCEP', 'Device that uses EST', 'All options']);
+    for (let i = 0; i <= choices.indexOf(choice); i++) await page.key('Tab', 9);
+    await focused(page, `#modal a[href="#settings/scep/new${choice === 'all' ? '' : '?purpose=' + choice}"]`);
+    const est = await page.text('#modal a[href$="purpose=est"]');
+    assert.doesNotMatch(await page.text('#modal a[href$="purpose=printer"]'), /Intune|Windows|AD CS/);
+    if (choice === 'printer') {
+      assert.doesNotMatch(est, /Off|no EST address/);
+      await looks(page, capture, 'purpose-on');
+    }
+    if (choice === 'est' && !answers['scep-profiles'].estAvailable && answers['scep-profiles'].serverAddressSet) {
+      assert.equal(await page.text('#modal a[href$="purpose=est"] .state'), 'Off. This server has no EST address yet.');
+      await looks(page, capture, 'purpose');
+    }
+    await enter(page);
+  };
+  const start = async (choice) => {
+    await choose(choice);
+    await page.wait(`!!document.querySelector('#scep-profile [name=caId]')`, 'the profile form');
+    await page.fill('#scep-profile [name=caId]', 'office');
+    await page.wait(`!!document.querySelector('.adcs-templates input')`, 'the templates');
+    await page.click('.adcs-templates input');
+    await page.fill('#scep-profile [name=name]', choice);
+    await page.fill('#scep-profile [name=dns]', choice + '.example.test');
+  };
+  const submit = async (auth, id, protocol = 'scep') => {
+    await page.click('#scep-profile-submit');
+    await page.wait(`!document.querySelector('#scep-profile')`, 'created the profile');
+    const body = JSON.parse(page.requests.filter((r) => r.method === 'POST' && path(r.url) === 'scep-profiles').at(-1).body);
+    assert.deepEqual([body.protocol, body.authorization, body.registrationCertificateId], [protocol, auth, id]);
+    assert.deepEqual(body.names.dns, [body.name + '.example.test']);
+    assert.equal(body.names.intune, undefined);
+    return body;
+  };
+  await start('printer');
+  assert.doesNotMatch(await page.eval("document.querySelector('#modal').textContent"), /Intune|Entra ID/i);
+  assert.match(await page.text('#scep-profile [data-field=authorizationInfo]'), /One-time password[\s\S]*Windows computers with AD CS[\s\S]*registration certificate/);
+  assert.ok(await has(page, '#scep-profile a[href="#settings/scep/new"]'));
+  assert.ok(!await has(page, '#scep-profile [name=registrationCertificateId]'));
+  assert.ok(!page.requests.some((r) => path(r.url).endsWith('/registration-certificates')));
+  await looks(page, capture, 'printer', '#scep-profile [data-field=authorizationInfo]');
+  await submit('one_time', '');
+  await start('intune');
+  assert.ok(!await has(page, '#scep-profile [name=nameSource]'));
+  await page.click('#scep-profile-submit');
+  await there(page, 'Choose a certificate issued by this CA', '#scep-profile');
+  assert.equal(sent.length, 1, 'a Windows profile waits for its registration certificate');
+  await looks(page, capture, 'intune-required', '[data-registration-add]');
+  answers['ca-profiles/office/registration-certificates'].certificates = [{ id: 'reg', name: NEW, expiresAt: later(300) }];
+  await start('intune');
+  assert.ok((await hint(page)).includes(NEW + ' is valid until'));
+  await looks(page, capture, 'intune', '#scep-profile [name=registrationCertificateId]');
+  await submit('intune', 'reg');
+  await start('est');
+  assert.doesNotMatch(await page.eval("document.querySelector('#modal').textContent"), /Intune|registration certificate|Entra ID|SCEP/i);
+  for (const name of ['protocol', 'authorization', 'appRegistration', 'registrationCertificateId', 'allowHttp', 'allow3des'])
+    assert.ok(!await has(page, `#scep-profile [name=${name}]`), name);
+  await there(page, 'Enrollment secret', '#scep-profile');
+  await looks(page, capture, 'est', '#scep-profile [name=dns]');
+  const key = '#scep-profile [name=estKeyTypes][value=ecdsa-p256]';
+  if (!await has(page, key + ':checked')) await page.click(key);
+  const body = await submit('one_time', undefined, 'est');
+  assert.ok(body.keyTypes.includes('ecdsa-p256'));
+  assert.deepEqual([body.allowHttp, body.allow3des], [false, undefined]);
+  const back = async () => {
+    await page.eval('history.back()');
+    await there(page, 'How will devices enroll?', '#modal');
+    await focused(page, '#modal-title');
+  };
+  await choose('all');
+  await there(page, 'Authorization of new devices', '#scep-profile');
+  assert.ok(await has(page, '#scep-profile [name=protocol][value=est]'));
+  await back();
+  answers['scep-profiles'].estAvailable = false;
+  await choose('est');
+  await there(page, 'This server has no EST address yet.', '#modal');
+  assert.ok(await has(page, '#modal:not(.wide-dialog) .dialog-footer [data-est-address].primary'));
+  assert.deepEqual(await page.eval("[...document.querySelectorAll('#modal .dialog-footer button')].map(e => e.textContent)"), ['Cancel', 'Set the EST address…']);
+  assert.ok(!await has(page, '#scep-profile'));
+  await looks(page, capture, 'est-off');
+  await back();
+  answers['scep-profiles'].serverAddressSet = false;
+  await choose('est');
+  await there(page, 'EST needs a server address.', '#modal');
+  await there(page, 'Also check the EST listener address', '#modal');
+  assert.ok(await has(page, '#modal a[href="#settings/server/console?setting=public_url"]'));
+  assert.ok(await has(page, '#modal a[href="#settings/server/listeners?setting=est_listen"]'));
+}));
+
+test('EST listener setup returns to an unsubmitted EST form only after the restart', () => runConsoleWalk('first-est-listener', async ({ page, dev, capture }) => {
+  const address = '192.0.2.1:8446';
+  const listener = { key: 'est_listen', group: 'listeners', startValue: '', value: '' };
+  const settings = { revision: 1, settings: [listener], serverAddresses: ['192.0.2.1'], restarting: false, workingJobs: 0 };
+  const profiles = { profiles: [], estAvailable: false, serverAddressSet: true };
+  const answers = forForm({ 'scep-profiles': profiles });
+  let polls = 0;
+  const saves = () => page.requests.filter((r) => r.method === 'PUT' && path(r.url) === 'server-settings');
+  await serve(page, answers, [
+    { match: (url, m) => m === 'GET' && path(url) === 'server-settings', fulfill: { get body() {
+      if (settings.restarting && ++polls === 2) {
+        listener.value = address;
+        settings.restarting = false;
+        profiles.estAvailable = true;
+      }
+      return settings;
+    } } },
+    { match: (url, m) => m === 'POST' && path(url) === 'server-settings/review',
+      fulfill: { body: { changes: [{ key: 'est_listen', from: '', to: address }], effects: [], workingJobs: 0 } } },
+    { match: (url, m) => m === 'PUT' && path(url) === 'server-settings',
+      fulfill: { get body() { settings.revision++; settings.restarting = true; return { workingJobs: 0 }; } } },
+  ]);
+  const route = '#settings/scep/new?purpose=est';
+  await page.goto(dev.info.url + '/?fixture=off' + route);
+  await there(page, 'Set the EST address…', '#modal');
+  await focused(page, '#modal-title');
+  await page.key('Tab', 9);
+  await focused(page, '#modal .dialog-footer [data-action=cancel-editor]');
+  await page.key('Tab', 9);
+  await focused(page, '#modal [data-est-address]');
+  assert.ok(await page.eval("document.querySelector('#modal').getBoundingClientRect().bottom - document.activeElement.getBoundingClientRect().bottom >= 12"));
+  await enter(page);
+  await focused(page, '#server-form [name=est_listen]');
+  assert.equal(await value(page, 'est_listen', '#server-form'), address);
+  await looks(page, capture, 'est-address');
+  await page.click('#server-form [type=submit]');
+  await there(page, 'Save and restart', '#modal');
+  assert.equal(saves().length, 0);
+  await looks(page, capture, 'est-review');
+  await page.click('#server-confirm-form [type=submit]');
+  await there(page, 'VERNIMP restarts', '#modal-title');
+  assert.equal(saves().length, 1);
+  assert.deepEqual(JSON.parse(saves()[0].body).values, { est_listen: address });
+  assert.ok(!await has(page, '#scep-profile'));
+  await there(page, 'Enrollment secret', '#scep-profile');
+  assert.equal(polls, 2, 'wait for the server to start with the new setting');
+  assert.equal(await page.eval('location.hash'), route);
+  assert.ok(!await has(page, '#scep-profile [name=protocol]'));
+  assert.equal(page.requests.filter((r) => r.method === 'POST' && path(r.url) === 'scep-profiles').length, 0);
+  await looks(page, capture, 'est-return');
+
+  profiles.estAvailable = false;
+  Object.assign(answers.session, { activeTenantId: 'north', tenantIds: ['north'], tenants: [{ id: 'north', name: 'North' }], platformAdmin: false });
+  const reads = () => page.requests.filter((r) => r.method === 'GET' && path(r.url) === 'server-settings').length;
+  const before = reads();
+  await page.goto(dev.info.url + '/?fixture=tenant' + route);
+  await there(page, 'Ask a platform administrator to set it.', '#modal');
+  assert.ok(!await has(page, '#modal [data-est-address], #modal a[href*="settings/server"]'));
+  await looks(page, capture, 'est-off-tenant');
+  await page.click('#modal [data-action=cancel-editor]');
+  await page.wait("location.hash === '#settings/scep' && !document.querySelector('#modal').open", 'the profile list');
+  assert.equal(reads(), before);
+}));
+
+test('EST address exits return focus to New profile and a saved but unused address links to its reason', () => runConsoleWalk('first-est-exits', async ({ page, dev }) => {
+  const listener = { key: 'est_listen', group: 'listeners', startValue: '', value: '' };
+  const settings = { revision: 1, settings: [listener], serverAddresses: ['192.0.2.1'], restarting: false, workingJobs: 0 };
+  const address = '192.0.2.1:8446';
+  const answers = forForm({ 'scep-profiles': { profiles: [], estAvailable: false, serverAddressSet: true }, 'server-settings': settings });
+  let stored = false;
+  await serve(page, answers, [
+    { match: (url, m) => m === 'POST' && path(url) === 'server-settings/review',
+      fulfill: { body: { changes: [{ key: 'est_listen', from: '', to: address }], effects: [], workingJobs: 0 } } },
+    { match: (url, m) => m === 'PUT' && path(url) === 'server-settings',
+      fulfill: { get body() {
+        if (stored) {
+          settings.revision++;
+          Object.assign(listener, { savedValue: address, notApplied: 'The address is already in use.' });
+        }
+        return { workingJobs: 0 };
+      } } },
+  ]);
+  await page.goto(dev.info.url + '/?fixture=off#settings/scep');
+  const opener = '#main a[href="#settings/scep/new?purpose=choose"]';
+  await there(page, 'New profile');
+  const edit = async () => {
+    await open(page, '#settings/scep/new?purpose=est');
+    await there(page, 'Set the EST address…', '#modal');
+    await page.click('#modal [data-est-address]');
+    await focused(page, '#server-form [name=est_listen]');
+  };
+  await edit();
+  await page.key('Escape', 27);
+  await focused(page, opener);
+  await edit();
+  await page.click('#server-form-cancel');
+  await focused(page, opener);
+  const save = async () => {
+    await edit();
+    await page.click('#server-form [type=submit]');
+    await there(page, 'Save and restart', '#modal');
+    await page.click('#server-confirm-form [type=submit]');
+  };
+  await save();
+  await there(page, 'did not store the change', '#modal');
+  await page.click('#modal [data-close]');
+  await focused(page, opener);
+  stored = true;
+  await save();
+  await there(page, 'saved value is not used', '#toast');
+  assert.ok(await has(page, '#toast a[href="#settings/server/listeners?setting=est_listen"]'));
+  assert.ok(!await has(page, '#scep-profile'));
+}));
+
+test('a standalone certificate is reachable from Add a certificate in a populated inventory', () => runConsoleWalk('first-standalone', async ({ page, dev, capture }) => {
+  const certificates = Array.from({ length: 32 }, (_, i) => certificate('printer-' + i, {
+    name: 'Printer enrollment for floor ' + (i + 1) + ' of the East Building', names: [`printer-${i}.example.test`],
+    registrationOnly: true, keyDeliveryRestricted: true,
+    ...(!i && { status: { level: 'red', code: 'failed' }, next: { kind: 'repair' } }),
+  }));
+  await serve(page, forForm({ 'system-setups': { systemSetups: [] }, certificates: { certificates } }));
+  await page.goto(dev.info.url + '/?fixture=standalone#certificates');
+  await there(page, 'Reserved for SCEP registration');
+  await looks(page, capture, 'inventory');
+  await page.click('#main a[href="#secure"]');
+  await there(page, 'Create a certificate without a system');
+  await looks(page, capture, 'standalone');
+  await page.click('#main a[href="#certificates/new"]');
+  await there(page, 'Create certificate', '#certificate-form');
+}));
+
+test('an AD CS order says what waits and gives the verified cause before cleanup', () => runConsoleWalk('first-order', async ({ page, dev, capture }) => {
+  const request = { jobId: 'order', state: 'submitting', startedAt: later(-1) };
+  const job = { id: 'order', kind: 'issue', subjectId: 'reg', state: 'queued', createdAt: later(-1), nextRunAt: later(1) };
+  const reg = certificate('reg', { registrationOnly: true, keyDeliveryRestricted: true, state: 'not_issued', currentVersion: 0,
+    versions: [], notAfter: null, issuedAt: null, next: { kind: 'attempt', at: later(1) }, status: { level: 'amber', code: 'ca_decides' },
+    latestIssueJob: job, adcsRequest: request });
+  const answers = forForm({ 'certificates/reg': reg });
+  await serve(page, answers);
+  const show = async (text) => {
+    await page.goto(dev.info.url + '/?fixture=' + request.state + job.state + '#certificates/reg');
+    await there(page, text, '.certificate-next');
+    return page.eval("document.querySelector('.certificate-next').innerText.replace(/\\s+/g, ' ')");
+  };
+  assert.match(await show('Waiting for a Windows agent'), /Request started .+VERNIMP asks again/);
+  Object.assign(request, { state: 'pending', requestId: 74 });
+  assert.match(await show('approve request 74'), /Request started .+VERNIMP asks again/);
+  await looks(page, capture, 'waiting');
+  job.state = 'needs_attention';
+  assert.doesNotMatch(await show('retry the order'), /asks again/);
+  Object.assign(request, { state: 'failed', disposition: 'adcs_invalid_certificate' });
+  Object.assign(job, { state: 'failed', error: `terminal: The AD CS certificate chains to another root, "Other CA" (SHA-256 ${'a'.repeat(64)}). The profile trusts "Office" (SHA-256 ${'b'.repeat(64)}). Revoke the certificate for CA request 74. It is still valid at the CA. Find it under Issued Certificates in Certification Authority. VERNIMP does not revoke it. Update the AD CS profile to resume automatic renewal, or use Force renew to start one new request.`,
+    cause: { code: request.disposition, summary: 'The certificate failed verification.' } });
+  assert.match(await show('Issued Certificates'), /"Other CA" .*"Office" .*Revoke .*request 74.*Issued Certificates/);
+  const profileLink = '.certificate-next a[href="#settings/ca/adcs/office"]';
+  assert.ok(await has(page, profileLink));
+  assert.deepEqual(await page.eval("[...document.querySelectorAll('.certificate-next .fingerprint')].map(e => e.title)"), ['a'.repeat(64), 'b'.repeat(64)]);
+  assert.match(await main(page), /AD CS issued the certificate, but VERNIMP withheld it/);
+  assert.doesNotMatch(await main(page), /terminal: |No certificate has been issued yet|tries again by itself/);
+  await looks(page, capture, 'withheld');
+  answers.session.user.role = 'viewer';
+  await page.goto(dev.info.url + '/?fixture=withheld-viewer#certificates/reg');
+  await there(page, 'Issued Certificates', '.certificate-next');
+  assert.ok(!await has(page, profileLink));
+}));
+
 const NEW = 'SCEP registration ' + NAME;
 /** The browser with an open profile form whose CA is Office CA. The answers can change on the way. */
 const forForm = (more = {}) => ({ ...base(), certificates: { certificates: [] }, 'ca-profiles': { caProfiles: [office('production'), { ...office('production'), id: 'other', name: 'Other CA', adcs: { ...adcs, caConfig: 'other.example.test\\Other CA' } }] },
@@ -120,9 +393,13 @@ const back = (page, form = '#scep-profile') => page.wait(`document.querySelector
 const stored = (page) => page.eval('JSON.stringify([Object.keys(localStorage), Object.keys(sessionStorage), JSON.stringify([{ ...localStorage }, { ...sessionStorage }]).includes("Laptops")])');
 
 test('the profile form keeps what was typed while a registration certificate is added', () => runConsoleWalk('registration-way', async ({ page, dev, capture }) => {
-  const answers = forForm({ 'certificates/reg': certificate('reg', { name: NEW, currentVersion: 0, versions: [] }) }), sent = [];
+  const reg = certificate('reg', { name: NEW, registrationOnly: true, currentVersion: 0, versions: [], actions: { issue: { allowed: true } } });
+  const answers = forForm({ 'certificates/reg': reg }), sent = [];
   await page.size(1280, 900);
-  await serve(page, answers, [created(sent), { match: (url, m) => m === 'POST' && path(url) === 'scep-profiles' && sent.push('profile'), fulfill: { code: 201, body: { id: 'scp1', name: 'Laptops' } } }]);
+  await serve(page, answers, [created(sent),
+    { match: (url, m) => m === 'POST' && path(url) === 'approvals/preview', fulfill: { body: { required: 'none', production: false } } },
+    { match: (url, m) => m === 'POST' && path(url) === 'certificates/reg/issue' && sent.push('issue'), fulfill: { code: 202, body: { id: 'order' } } },
+    { match: (url, m) => m === 'POST' && path(url) === 'scep-profiles' && sent.push('profile'), fulfill: { code: 201, body: { id: 'scp1', name: 'Laptops' } } }]);
   await page.goto(dev.info.url + '/?fixture=way#settings/scep/new');
   await page.wait(`!!document.querySelector('#scep-profile [name=caId]')`, 'the form');
   const before = await stored(page);
@@ -167,14 +444,40 @@ test('the profile form keeps what was typed while a registration certificate is 
   await toCertificateForm(page);
   await page.click('#certificate-form-submit');
   await back(page);
-  assert.match(await hint(page), new RegExp(`^${NEW} has not been issued yet\\. Save the profile, issue the certificate on its page and choose it here later\\.`));
+  assert.match(await hint(page), new RegExp(`^${NEW} has not been issued yet`));
   assert.deepEqual(await typed(), ['Laptops', 'office', '*.example.test', '', true]);
   await looks(page, capture, 'not-issued', '#scep-profile [name=registrationCertificateId]');
   assert.deepEqual(sent, ['certificate'], 'the profile is not saved by itself');
+  const posted = (endpoint) => JSON.parse(page.requests.find((r) => r.method === 'POST' && path(r.url) === endpoint).body);
+  assert.equal(posted('certificates').registrationOnly, true);
+  assert.ok(page.requests.some((r) => path(r.url) === 'certificates/reg' && new URL(r.url).searchParams.get('include') === 'destinations'), 'check the latest order before offering Issue');
+  const order = async () => {
+    await page.click('[data-registration-check]');
+    await page.wait(`!!document.querySelector('#action-submit:not([disabled])')`, 'explicit issuance');
+    await there(page, 'private key stay in VERNIMP', '#modal');
+  };
+  await order();
+  await page.click('#action-cancel');
+  await back(page);
+  assert.deepEqual(sent, ['certificate']);
+  await order();
+  assert.equal(posted('approvals/preview').certificateId, 'reg');
+  Object.assign(reg, { latestIssueJob: { id: 'order', state: 'queued' }, adcsRequest: { state: 'pending', requestId: 74 } });
+  await page.click('#action-submit');
+  await back(page);
+  await there(page, 'waiting for approval at the CA (request 74)', '#scep-profile');
+  assert.deepEqual(sent, ['certificate', 'issue']);
+  reg.currentVersion = 1;
+  answers['ca-profiles/office/registration-certificates'].certificates = [{ id: 'reg', name: NEW, expiresAt: later(300) }];
+  await page.click('[data-registration-check]');
+  await back(page);
+  assert.deepEqual(await typed(), ['Laptops', 'office', '*.example.test', 'reg', true]);
+  await looks(page, capture, 'selected', '#scep-profile [name=registrationCertificateId]');
   assert.equal(await stored(page), before, 'nothing about the profile is stored');
   await page.click('#scep-profile-submit');
   await page.wait(`!document.querySelector('#scep-profile')`, 'the profile saved');
-  assert.deepEqual(sent, ['certificate', 'profile']);
+  assert.deepEqual(sent, ['certificate', 'issue', 'profile']);
+  assert.equal(posted('scep-profiles').registrationCertificateId, 'reg');
   assert.equal(await stored(page), before);
 }));
 

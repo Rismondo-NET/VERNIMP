@@ -3,8 +3,10 @@ package customer
 import (
 	"database/sql"
 	"fmt"
+	"net"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -98,10 +100,26 @@ func (f facts) look(id, version string, expires time.Time, when ...time.Time) {
 }
 
 func (f facts) did(action, object string, when time.Time, detail map[string]any) {
+	f.receipt(when, action, "certificate", object, detail)
+}
+
+func (f facts) receipt(when time.Time, action, kind, object string, detail map[string]any) {
 	f.clk.Set(when)
 	f.tx(func(tx *sql.Tx) error {
-		return f.audit.AppendTx(f.t.Context(), tx, audit.Event{Actor: "test", Action: action, ObjectType: "certificate", ObjectID: object, Detail: detail})
+		return f.audit.AppendTx(f.t.Context(), tx, audit.Event{Actor: "test", Action: action, ObjectType: kind, ObjectID: object, Detail: detail})
 	})
+}
+
+func (f facts) checkedJob(at time.Time) {
+	f.receipt(at, "job.succeeded", "job", fmt.Sprintf("job_%d", f.n), map[string]any{"kind": "monitor_probe"})
+}
+
+func (f facts) probeDetail(d delivery, version string) map[string]any {
+	var seen []map[string]any
+	for _, ep := range d.endpoints {
+		seen = append(seen, map[string]any{"endpoint": net.JoinHostPort(ep.Host, strconv.Itoa(ep.Port)), "sni": ep.SNI, "served": f.fingerprint(version), "fingerprint_match": version == d.version})
+	}
+	return map[string]any{"deployment": d.id, "endpoints": seen}
 }
 
 func (f facts) archive(id string, when time.Time) {
@@ -667,10 +685,15 @@ func TestFactsBecomeSentences(t *testing.T) {
 			change: func(d *Definition) { d.Scope, d.TeamID, d.Domains = ScopeTeam, "team_a", nil },
 			do: func(f facts) {
 				f.cert("app", "team_a")
-				a, b := f.issue("app", day(9, 1, 9), old), f.issue("app", at(12, 12, 0), next)
+				a := f.recordedIssue("app", day(9, 1, 9), old)
 				d := f.put("b", "app", a, day(9, 1, 10), "app.example.test")
-				f.saw(d, a, at(9, 22, 0), at(10, 4, 0))
+				f.receipt(day(9, 1, 10), "deployment.state", "deployment", d.id, map[string]any{"to": "succeeded", "stage": "bound"})
+				for _, checked := range []time.Time{at(9, 22, 0), at(10, 4, 0)} {
+					f.saw(d, a, checked)
+					f.receipt(checked, "binding.probed", "binding", d.binding, f.probeDetail(d, a))
+				}
 				f.move("app", "team_a", "team_b", at(12, 9, 0))
+				b := f.recordedIssue("app", at(12, 12, 0), next)
 				d = f.put("b", "app", b, at(12, 13, 0), "app.example.test")
 				f.saw(d, b, at(12, 13, 1))
 			},
@@ -699,7 +722,7 @@ func TestFactsBecomeSentences(t *testing.T) {
 			change: func(d *Definition) { d.Scope, d.TeamID, d.Domains = ScopeTeam, "team_a", nil },
 			do: func(f facts) {
 				f.cert("app", "team_a")
-				a, b := f.issue("app", day(9, 1, 9), next), f.issue("app", at(9, 2, 0), next)
+				a, b := f.recordedIssue("app", day(9, 1, 9), next), f.recordedIssue("app", at(9, 2, 0), next)
 				f.put("b", "app", a, day(9, 1, 10), "app.example.test")
 				d := f.put("b", "app", b, at(9, 3, 0), "app.example.test")
 				f.move("app", "team_a", "team_b", at(9, 9, 0))
@@ -713,7 +736,7 @@ func TestFactsBecomeSentences(t *testing.T) {
 			change: func(d *Definition) { d.Scope, d.TeamID, d.Domains = ScopeTeam, "team_a", nil },
 			do: func(f facts) {
 				f.cert("app", "team_a")
-				a := f.issue("app", day(9, 1, 9), old)
+				a := f.recordedIssue("app", day(9, 1, 9), old)
 				d := f.put("b", "app", a, day(9, 1, 10), "app.example.test")
 				f.saw(d, a, at(9, 9, 0))
 				f.move("app", "team_a", "team_b", at(11, 9, 0))

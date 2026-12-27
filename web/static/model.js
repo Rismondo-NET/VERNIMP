@@ -520,14 +520,16 @@
     if (job?.kind !== 'issue' || !isParked(job)) return '';
     if (job.cause?.code === 'clock_offset') return 'clock';
     if (request && request.jobId === job.id) {
-      if (['denied', 'refused', 'failed'].includes(request.state)) return 'adcs_closed';
+      // The server closes what it would refuse. A request that an agent refused was never sent and can go again.
+      if (['denied', 'failed'].includes(request.state) || job.issueRecovery === 'closed') return request.device ? 'device_closed' : 'adcs_closed';
       if (request.canRecover) return 'adcs_recover';
     }
     return job.issueRecovery || '';
   }
   const issueGuidance = {
     clock: 'Check the server clock and the CA alert. Only the scheduler can retry this order.',
-    adcs_closed: 'This AD CS request cannot be retried. Review its disposition before requesting a new certificate.',
+    device_closed: 'This order is closed. The device must send a new request.',
+    adcs_closed: 'This request is finished and cannot be retried. The CA refused it, or its CA profile was changed since. Correct the cause, then order the certificate again.',
     adcs_recover: 'Review the existing AD CS request on the certificate page.',
     closed: 'This order is closed and cannot be retried. Review the current certificate and its latest order.',
     collect: 'Resolve the problem first. Retry the original job to check the submitted order. VERNIMP can collect the certificate if issued or resubmit the request if the order is ready.',

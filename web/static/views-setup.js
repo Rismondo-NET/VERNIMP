@@ -185,7 +185,7 @@
   // system may be it, so the guide names it as that and orders nothing for it.
   function lastWithoutSystem(values) {
     const cas = testProfiles(values).caProfiles;
-    return (values.certificates?.certificates || []).filter((c) => nonProduction(c) && !c.source && !c.totalBindings && !c.registrationFor?.length
+    return (values.certificates?.certificates || []).filter((c) => nonProduction(c) && !c.source && !c.totalBindings && !c.registrationOnly && !c.registrationFor?.length
       && !(c.notAfter && Date.parse(c.notAfter) <= ui.clock.now()) && cas.some((p) => p.id === c.caProfileId))
       .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0];
   }

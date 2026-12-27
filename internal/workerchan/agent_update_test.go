@@ -477,7 +477,13 @@ func TestLabAndStagingOfferAutomaticAgentUpdates(t *testing.T) {
 			if err := c.SetAutomaticAgentUpdates(ctx, "admin", true); err != nil {
 				t.Fatal(err)
 			}
-			l, err := c.PollBinary(ctx, p, "1.2.2", "", AgentPoll{Supported: true})
+			poll := AgentPoll{Supported: true, LocalKeys: true, WindowsPayloadVersion: localKeysPayload}
+			// A computer able to make keys still receives newer releases, never
+			// the same advertised release when it already runs a later version.
+			if old, err := c.PollBinary(ctx, p, "1.3.0", "", poll); err != nil || old.Operation.AgentUpdate != nil {
+				t.Fatalf("%s offered an automatic downgrade: %v", env, err)
+			}
+			l, err := c.PollBinary(ctx, p, "1.2.2", "", poll)
 			if err != nil || l.ID == "" || l.Operation.AgentUpdate == nil {
 				t.Fatalf("%s automatic not offered, got %q: %v", env, l.ID, err)
 			}

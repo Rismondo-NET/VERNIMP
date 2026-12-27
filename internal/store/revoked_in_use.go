@@ -79,3 +79,31 @@ func RevokedInUse(ctx context.Context, q Querier, certificateID string) ([]Revok
 	}
 	return out, rows.Err()
 }
+
+// ADCSListsInUse shares the delivery and observation rules of RevokedInUse.
+// The result is deliberately CA-wide and contains no service names.
+func ADCSListsInUse(ctx context.Context, q Querier, now time.Time) ([]string, error) {
+	rows, err := q.QueryContext(ctx, `WITH gone AS MATERIALIZED (
+    SELECT p.ca_profile_id,v.certificate_id,v.fingerprint
+    FROM adcs_revocation_proofs p JOIN versions v ON v.id=p.version_id
+    JOIN certificates c ON c.id=v.certificate_id AND c.archived=0
+    JOIN ca_profiles ca ON ca.id=p.ca_profile_id AND ca.retired_ms IS NULL
+    WHERE p.until_ms IS NULL OR (p.from_ms<=?1 AND ?1<p.until_ms)),
+ chosen AS (SELECT DISTINCT certificate_id FROM gone),`+usedLeaves+`
+ SELECT DISTINCT gone.ca_profile_id FROM used
+ JOIN bindings b ON b.id=used.binding JOIN active_consumers c ON c.id=b.consumer_id
+ JOIN gone ON gone.certificate_id=b.certificate_id AND gone.fingerprint=used.leaf`, Ms(now))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}

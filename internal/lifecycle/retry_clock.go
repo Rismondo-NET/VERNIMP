@@ -61,11 +61,20 @@ func (s *Service) correctRenewalWait(ctx context.Context, j *engine.Job, now tim
 	} else {
 		return true, nil
 	}
-	r, err := s.DB.SQL().ExecContext(ctx, `UPDATE jobs SET updated_ms=? WHERE id=? AND state=? AND updated_ms=?`, store.Ms(origin), j.ID, j.State, store.Ms(j.Updated))
-	if err != nil {
+
+	var n int64
+	err := s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		r, err := tx.ExecContext(ctx, `UPDATE jobs SET updated_ms=? WHERE id=? AND state=? AND updated_ms=?`,
+			store.Ms(origin), j.ID, j.State, store.Ms(j.Updated))
+		if err != nil {
+			return err
+		}
+		n, err = r.RowsAffected()
+		return err
+	})
+	if err != nil || n == 0 {
 		return false, err
 	}
-	n, err := r.RowsAffected()
 	j.Updated = origin
-	return n != 0, err
+	return true, nil
 }

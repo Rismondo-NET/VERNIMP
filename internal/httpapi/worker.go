@@ -176,6 +176,46 @@ func (s *Server) workerHosts(c *call) (int, any, error) {
 	}{hosts, update, s.availablePackages(c), s.WorkerPort, names, root, linuxSetups, windowsSetups, disabled, disabled || s.WorkerUnassignedAdoptionDisabled || p.UnassignedDisabled}, nil
 }
 
+type waitingComputerKey struct {
+	ID    string    `json:"id"`
+	Name  string    `json:"name"`
+	Since time.Time `json:"since"`
+}
+
+// Show only the current request accepted for a visible certificate. A computer
+// can still have other, abandoned keys which it has never reported to us.
+func (s *Server) waitingComputerKeys(ctx context.Context, h workerchan.Host) ([]waitingComputerKey, error) {
+	if h.ConnectionID == "" || h.BindingPlatform() != "windows" {
+		return nil, nil
+	}
+	rows, err := s.db().QueryContext(ctx, `SELECT c.id,c.name,COALESCE(c.owner_team_id,''),k.outcome_ms
+		FROM certificate_local_keys l JOIN certificates c ON c.id=l.certificate_id
+		JOIN steps k ON k.job_id=l.request_job_id AND k.name='key' AND k.state='succeeded'
+		WHERE l.connection_profile_id=?1 AND c.archived=0 AND k.outcome_ms>?2
+		AND NOT EXISTS (SELECT 1 FROM versions v JOIN deployments d ON d.version_id=v.id
+			WHERE v.certificate_id=c.id AND (v.order_id=k.job_id OR v.order_id IN (SELECT id FROM acme_orders WHERE job_id=k.job_id))
+			AND (d.state='succeeded' OR d.stage IN ('imported','bound','verified')))
+		ORDER BY k.outcome_ms,c.id`, h.ConnectionID, store.Ms(s.Service.Clock.Now().Add(-90*24*time.Hour)))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []waitingComputerKey
+	for rows.Next() {
+		var item waitingComputerKey
+		var owner string
+		var since int64
+		if err := rows.Scan(&item.ID, &item.Name, &owner, &since); err != nil {
+			return nil, err
+		}
+		if authz.VisibleOwner(ctx, owner) {
+			item.Since = store.T(since)
+			out = append(out, item)
+		}
+	}
+	return out, rows.Err()
+}
+
 func (s *Server) workerHost(c *call) (int, any, error) {
 	h, err := s.as(c).GetWorkerHost(c.r.Context(), c.id())
 	if err != nil {
@@ -248,6 +288,10 @@ func (s *Server) workerHost(c *call) (int, any, error) {
 	if err != nil {
 		return failed(err)
 	}
+	waiting, err := s.waitingComputerKeys(c.r.Context(), h)
+	if err != nil {
+		return failed(err)
+	}
 	selfRenewing := []hostSelfRenewing{}
 	if v.Inventory != nil {
 		// A report that cannot be read names no services. The page still opens.
@@ -271,11 +315,12 @@ func (s *Server) workerHost(c *call) (int, any, error) {
 		Observations               workerchan.InspectionView        `json:"observations"`
 		CertificatesElsewhere      []certificateElsewhereView       `json:"certificatesElsewhere"`
 		CertificateStates          []lifecycle.HostCertificateState `json:"certificateStates"`
+		WaitingKeys                []waitingComputerKey             `json:"waitingKeys,omitempty"`
 		SelfRenewing               []hostSelfRenewing               `json:"selfRenewing"`
 		Update                     workerchan.AgentUpdateStatus     `json:"agent_updates"`
 		AdoptionDisabled           bool                             `json:"adoptionDisabled,omitempty"`
 		UnassignedAdoptionDisabled bool                             `json:"unassignedAdoptionDisabled,omitempty"`
-	}{s.consoleWorker(h), steps, matches, destination, v, elsewhere, states, selfRenewing, update, disabled, disabled || s.WorkerUnassignedAdoptionDisabled || p.UnassignedDisabled})
+	}{s.consoleWorker(h), steps, matches, destination, v, elsewhere, states, waiting, selfRenewing, update, disabled, disabled || s.WorkerUnassignedAdoptionDisabled || p.UnassignedDisabled})
 }
 
 func (s *Server) workerInventory(c *call) (int, any, error) {
@@ -933,7 +978,7 @@ func decodeWorker(c *call, action string) (lifecycle.WorkerInput, error) {
 		out.Version = b.Version
 		out.LegacyMode = b.LegacyMode
 		if err == nil {
-			out.AgentPoll, err = workerAgentPoll(c.r)
+			out.AgentPoll, err = workerAgentPoll(c.r, b.Linux != nil)
 			out.AgentPoll.Linux = b.Linux
 			out.AgentPoll.LinuxReceiptKeys = b.LinuxReceiptKeys
 			out.AgentPoll.LinuxReceiptQuarantined = b.LinuxReceiptQuarantined

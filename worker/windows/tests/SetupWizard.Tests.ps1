@@ -1250,7 +1250,9 @@ function Remove-WorkerIdentity([string] $Key) { Note "key $Key" }
         @([regex]::Matches($nsi, '\$Arguments')).Count | Should -Be 4
         foreach ($line in ($nsi -split "`n" | Where-Object { $_ -match 'ExecWait|nsExec::' })) { $line | Should -Not -Match '\$Arguments' }
         $nsi.Contains('-File "$INSTDIR\Unattended.ps1" -ArgumentFile "$INSTDIR\arguments.txt"$R1''') | Should -BeTrue
-        $gui.Contains('param([string] $SetupFile, [string] $Program)') | Should -BeTrue
+        # Only the installed agent opens the page of the tray with -InstalledAdcs.
+        $gui.Contains('param([string] $SetupFile, [string] $Program, [switch] $InstalledAdcs)') | Should -BeTrue
+        $nsi | Should -Not -Match 'InstalledAdcs'
     }
 
     It 'clears away the folder of a setup that was cut off, and no other' {

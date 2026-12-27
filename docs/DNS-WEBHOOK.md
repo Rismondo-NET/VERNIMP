@@ -88,4 +88,4 @@ def valid(secret: bytes, timestamp: str, signature: str, body: bytes) -> bool:
 - Pass `name` and `value` to the DNS service as data. Do not build a shell command from them.
 - Give the endpoint a DNS credential that can change the validation zones only.
 
-After you save the profile, use **Test** in **Settings > DNS providers**. The test adds a value, confirms it and removes it.
+After saving the profile, open **Settings → DNS providers**. Choose **Test…** on the provider, check the zone and choose **Run the test**. The test adds a value, confirms it and removes it.

@@ -393,7 +393,8 @@ function Get-SetupAdcsConsent([string] $Directory) {
             Step = 'Adcs'; Key = $identity.public_key; Other = $(if ((Test-SetupDomainController) -and !(Test-WorkerRoleBlock $Directory)) { 'ShowLdaps' } else { 'ShowDelivery' }); Name = $identity.hostname; Address = $identity.origin; Allowed = Test-WorkerEnrollmentConsent $Directory
             LocalFile = [IO.File]::Exists((Join-Path $Directory 'adcs-operations.json')); Warning = Get-WorkerEnrollmentWarning
         }
-        $result.Unread = !$result.Allowed -and (Test-SetupHeldFile (Join-Path $Directory 'enrollment-consent.json'))
+        # An unreadable or damaged record must never look like an invitation to allow.
+        $result.Unread = !$result.Allowed -and [IO.File]::Exists((Join-Path $Directory 'enrollment-consent.json'))
         return $result
     } finally { $identity.receipt.Dispose() }
 }
@@ -409,13 +410,42 @@ function Set-SetupAdcsConsent([string] $Directory, [bool] $Allow, $Fields) {
         $state = Get-SetupAdcsConsent $Directory
         if ($null -eq $state) { return $null }
         if (Test-SetupOtherAgent $state $Fields) { return $state }
+        $seen = $Fields['Seen']
+        if (($seen -and ($seen.Allowed -ne $state.Allowed -or $seen.Unread -ne $state.Unread -or $seen.LocalFile -ne $state.LocalFile)) -or
+            ($Allow -eq ($state.Allowed -or $state.Unread))) {
+            $state.Message = 'This setting changed while the page was open. Check it again. Nothing was changed.'
+            return $state
+        }
+        $requestLogged = Write-WorkerConsentLog $Directory $Allow
+        if ($Allow -and !$requestLogged) {
+            $state.Message = 'The agent could not write to worker.log. Check the file and try again. Nothing was changed.'
+            return $state
+        }
         if ($Allow) { Save-WorkerEnrollmentConsent $Directory } else { try { Remove-WorkerEnrollmentConsent $Directory } catch { $left = $true } }
+        $state = Get-SetupAdcsConsent $Directory
+        if ($null -eq $state) { return $null }
+        if ($left) { $state.Message = 'The permission could not be withdrawn, because another program uses its file. It may still count. Try again in a minute.' }
+        elseif ($state.Unread -or $state.Allowed -ne $Allow) { $state.Message = 'The agent could not confirm the change. Check the setting again.' }
+        elseif (!(Write-WorkerConsentLog $Directory $Allow -Completed)) {
+            $state.Applied = $true
+            $state.Message = if ($Allow) { 'The setting changed, but the result could not be recorded. Check worker.log.' }
+                else { 'The saved permission was withdrawn. The agent could not write to worker.log.' }
+        } elseif (!$requestLogged) {
+            $state.Applied = $true
+            $state.Message = 'The saved permission was withdrawn. Only the result was recorded in worker.log.'
+        } else { $state.Changed = if ($Allow) { 'Allowed' } else { 'Revoked' } }
+        return $state
     } finally { $lock.Dispose() }
-    $state = Get-SetupAdcsConsent $Directory
-    if ($null -eq $state) { return $null }
-    if ($left) { $state.Message = 'The permission could not be withdrawn, because another program uses its file. It may still count. Try again in a minute.' }
-    else { $state.Changed = if ($Allow) { 'Allowed' } else { 'Revoked' } }
-    return $state
+}
+
+# Setup and the installed copy share this dispatch and the decision above.
+function Invoke-SetupAdcsStep([string] $Directory, [string] $Phase, $Fields) {
+    Initialize-WorkerTls
+    if ($Phase -ceq 'ShowAdcs') { $page = Get-SetupAdcsConsent $Directory }
+    elseif ($Phase -cin @('AllowAdcs','RevokeAdcs')) { $page = Set-SetupAdcsConsent $Directory ($Phase -ceq 'AllowAdcs') $Fields }
+    else { throw 'unexpected_phase' }
+    if ($null -eq $page) { throw 'adcs_consent_not_applicable' }
+    return $page
 }
 
 $marker = 'SOFTWARE\VERNIMP\Setup'
@@ -524,6 +554,7 @@ function Get-SetupAgain([string] $Directory, $Kept, $Service) {
     $journal = $null
     try { $journal = Open-WorkerJournal $Directory } catch { }
     $files = @(@(@('journal.jsonl', 'role-bindings.jsonl', 'service-bindings.jsonl', 'service-changes.jsonl', 'ldaps-initialize.jsonl') + $script:WorkerLaterRecords.File | ForEach-Object { Join-Path $Directory $_ }) + @('holds.json', 'roots.json', 'upgrade.pending' | ForEach-Object { Join-Path $Directory $_ }) + @(Get-WorkerRequestReceipts $Directory))
+    $files += @([IO.Directory]::GetFiles($Directory, 'local-key-*.json') | Sort-Object)
     $records = @($files | ForEach-Object { [IO.Path]::GetFileName($_) + '=' + (Get-WorkerFileHash $_) }) -join "`n"
     $upgrade = [IO.File]::Exists((Join-Path $Directory 'upgrade.pending'))
     $open = @(
@@ -908,6 +939,22 @@ try {
     Assert-WorkerAdmin
     Assert-WorkerRuntime
     Assert-WorkerInstallationPolicy
+    if ($WizardData['InstalledAdcs']) {
+        # No setup file, server lookup, repair or enrollment. The service can
+        # be stopped. Its identity must be confirmed and the tree trusted
+        # even before opening the operation lock.
+        $failure = 'Check that VERNIMP Agent is installed in Windows Services and that this computer is confirmed under Agents.'
+        if ($Phase -cnotin @('ShowAdcs','AllowAdcs','RevokeAdcs') -or !(Get-WorkerLocalService 'VERNIMPAgent')) { throw 'installed_page_unavailable' }
+        & "$PSScriptRoot/Bootstrap-Worker.ps1" -CheckAncestorsOnly
+        if ($LASTEXITCODE -ne 0) { throw 'worker_code_ancestor' }
+        $directory = Get-WorkerDirectory
+        Assert-WorkerStateTree $directory -ServiceInstalled
+        $failure = if ($Phase -ceq 'ShowAdcs') { 'The agent could not read the AD CS setting. Review the local agent files and worker.log, then choose Check again.' }
+            else { 'The agent could not confirm the change. Choose Check again to read the current setting.' }
+        $page = Invoke-SetupAdcsStep $directory $Phase $WizardData
+        $page.Other = ''
+        return $page
+    }
     if ($Phase -ceq 'Server') {
         # Setup knows its server before it looks at this computer.
         if ($WizardData.ContainsKey('Address')) {
@@ -1047,10 +1094,10 @@ try {
             $waiting.DomainController = Test-SetupDomainController
             return $waiting
         }
-        if ($Phase -cin @('ShowLdaps', 'ShowAdcs', 'ShowDelivery')) {
+        if ($Phase -cin @('ShowLdaps', 'ShowDelivery')) {
             $failure = 'Setup could not read what is allowed on this computer. Nothing was changed. Run setup again.'
             Initialize-WorkerTls
-            $page = switch ($Phase) { 'ShowLdaps' { Get-SetupLdapsConsent $directory } 'ShowAdcs' { Get-SetupAdcsConsent $directory } 'ShowDelivery' { Get-SetupDeliveryConsent $directory } }
+            $page = switch ($Phase) { 'ShowLdaps' { Get-SetupLdapsConsent $directory } 'ShowDelivery' { Get-SetupDeliveryConsent $directory } }
             if ($null -eq $page) { throw 'consent_not_applicable' }
             return $page
         }
@@ -1068,12 +1115,10 @@ try {
             if ($null -eq $ldaps) { throw 'ldaps_consent_not_applicable' }
             return $ldaps
         }
-        if ($Phase -cin @('AllowAdcs', 'RevokeAdcs')) {
-            $failure = 'Setup could not change whether this computer may request certificates. Check the agent in Agents and Windows Services, then run setup again.'
-            Initialize-WorkerTls
-            $adcs = Set-SetupAdcsConsent $directory ($Phase -ceq 'AllowAdcs') $WizardData
-            if ($null -eq $adcs) { throw 'adcs_consent_not_applicable' }
-            return $adcs
+        if ($Phase -cin @('ShowAdcs', 'AllowAdcs', 'RevokeAdcs')) {
+            $failure = if ($Phase -ceq 'ShowAdcs') { 'Setup could not read the AD CS setting. Nothing was changed. Run setup again.' }
+                else { 'Setup could not change whether this computer may request certificates. Check the agent in Agents and Windows Services, then run setup again.' }
+            return (Invoke-SetupAdcsStep $directory $Phase $WizardData)
         }
         throw 'existing_service'
     }

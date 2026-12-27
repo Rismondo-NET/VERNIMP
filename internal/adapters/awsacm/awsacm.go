@@ -31,6 +31,7 @@ const (
 	serviceField = "consumer_service"
 	roleField    = "role_arn"
 	domain       = ".amazonaws.com"
+	keepsKey     = "ACM replaces a certificate only with one that has the same type and size of key. Under “Import a new certificate” it takes any."
 )
 
 var (
@@ -78,7 +79,7 @@ func (*Adapter) Manifest() adapters.Manifest {
 		SignIn: &adapters.SignIn{Credential: "Access key", Format: `{"access_key_id": "…", "secret_access_key": "…"}`},
 		Type:   Type, DisplayName: "AWS Certificate Manager",
 		BindingKinds: []adapters.BindingKind{{Kind: Kind, Description: "ACM certificate", Params: []string{ParamARN, ParamSlot}, EndpointOptional: true, PublicEndpoint: true,
-			KeepsKey: "ACM replaces a certificate only with one that has the same type and size of key. Under “Import a new certificate” it takes any.",
+			KeepsKey: keepsKey,
 			OneOf: []adapters.ParamChoice{
 				{Param: ParamSlot, Label: "Import a new certificate", Field: "Name for it", Hint: "Lower-case letters, digits and hyphens. VERNIMP finds the certificate again by this name. Choose it in your load balancer or distribution after the import."},
 				{Param: ParamARN, Label: "Replace an imported certificate", Field: "ARN"},
@@ -174,6 +175,15 @@ func visible(s string) bool {
 
 func validExternalID(s string) bool {
 	return len(s) >= 2 && len(s) <= 1224 && externalIDPattern.MatchString(s)
+}
+
+func (*Adapter) CheckPlaceKey(b adapters.Binding, key pki.KeyPolicy) error {
+	if b.CurrentKey == "" || b.CurrentKey == "unknown" || key == "" || key == b.CurrentKey {
+		return nil
+	}
+	return cause.With(remote.Errorf(remote.Conflict, "%s", keepsKey), cause.SetupKeyDiffers, map[string]any{
+		"reason": keepsKey, "current": b.CurrentKey.Words(),
+	})
 }
 
 func (*Adapter) CheckBinding(b adapters.Binding) error {

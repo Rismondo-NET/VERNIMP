@@ -19,6 +19,8 @@
     adcs_receipt_unavailable: plain('alert', 'the agent receipt could not identify the request', 'Look for the original request in CA history.'),
     adcs_ca_error: plain('alert', 'AD CS returned an error', 'Check the request in CA history.'),
     adcs_issued_out_of_band: plain('alert', 'AD CS marked the request issued out of band', 'Verify the request ID in CA history and revoke its certificate at the CA.'),
+    adcs_crl_in_use: plain('alert', 'a revoked certificate is still in use', 'Open Revocation list… on the Windows CA, review the affected certificates and replace them.', '#settings/ca', 'Open certificate authorities'),
+    adcs_crl_unknown: plain('alert', 'the Windows CA list read failed', 'Open Revocation list… on the Windows CA to check the list addresses and the last read.', '#settings/ca', 'Open certificate authorities'),
     adcs_request_revoked: plain('alert', 'AD CS reports that the request was revoked', 'Check the revocation in CA history.'),
     adcs_candidate_denied: plain('alert', 'the CA denied the entered request ID', 'Check CA history for the original request and update the ID on the certificate page.'),
     adcs_client_unavailable: plain('alert', 'Windows enrollment is unavailable', 'Check ICertRequest on the Windows computer with the agent.'),

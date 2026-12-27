@@ -68,6 +68,7 @@ func reviewedState(path, name string) bool {
 		"cmd/vernimpd/main.go":              "version commit",
 		"deploy/agent_linux.go":             "AgentUnits",
 		"worker/windows/embed.go":           "Files SetupFiles",
+		"worker/windows/setup/embed.go":     "Page",
 		"legal.go":                          "License Notice ThirdPartyNotices sourceAddress",
 		"tools/winres/winres.go":            "machines",
 		"internal/store/store.go":           "migrationFS",

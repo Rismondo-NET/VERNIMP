@@ -60,11 +60,15 @@ func (s *Service) Observe(ctx context.Context, tx *sql.Tx, a audit.Event, at tim
 		return s.observeCertificateRequest(ctx, tx, a, at)
 	case "alert.opened", "alert.updated", "alert.closed":
 		return s.observeAlert(ctx, tx, a, at)
-	case "version.issued":
+	case "version.issued", "scep.request_issued", "est.request_issued":
+		// An ACME device version is stored before its release check. Only
+		// acceptance can complete the renewal. A withheld predecessor also
+		// cannot turn the first accepted certificate into a renewal.
 		v, _ := a.Detail["version"].(string)
 		if _, err := tx.ExecContext(ctx, `INSERT INTO notification_renewals(version_id,certificate_id)
-   SELECT v.id,v.certificate_id FROM versions v WHERE v.id=? AND EXISTS
-   (SELECT 1 FROM versions previous WHERE previous.certificate_id=v.certificate_id AND previous.id<>v.id)
+   SELECT v.id,v.certificate_id FROM (SELECT id,certificate_id,rowid AS seq FROM versions
+     WHERE id=? AND NOT `+store.UnreleasedDeviceVersion+`) v WHERE EXISTS
+   (SELECT 1 FROM versions WHERE certificate_id=v.certificate_id AND rowid<v.seq AND NOT `+store.UnreleasedDeviceVersion+`)
    ON CONFLICT DO NOTHING`, v); err != nil {
 			return err
 		}
@@ -506,6 +510,8 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 	var services, host string
 	switch code {
 	case cause.ManualCSRReady, "chain_problem", "name_mismatch", "expiring", cause.UnmanagedExpiring, cause.RenewalUnseen, cause.FoundExpiring, "live_stale", "live_expiring", "delivery_window_expiry", "delivery_window_invalid", "renewal_not_extended", cause.ApprovalMissing, ApprovalDue, cause.HostIdentityExpiring, cause.HostIdentityCopied, cause.HostIdentityReturned, cause.NameUnreachable:
+		sev = "warning"
+	case cause.ADCSListUnknown:
 		sev = "warning"
 	case cause.SetupWaits:
 		sev = "warning"

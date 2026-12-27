@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
+import { leafKeys } from './leaf-keys.mjs';
 
 const CAS = [{ id: 'old', name: 'Old CA', source: 'acme', environment: 'production' }, { id: 'new', name: 'New CA', source: 'acme', environment: 'production' },
   { id: 'hand', name: 'By hand', source: 'manual', environment: 'production' }];
@@ -21,7 +22,7 @@ function page(reissue, { role = 'admin', items = [], sample = false, name = 'set
   const location = { hash: '' };
   const V = {
     views: {}, current: { token: 1, data: { ca: CAS[0], caProfiles: CAS, reissue, reissues } }, actions: { register: (key, fn) => handlers.set(key, fn) },
-    app: { session: { user: { id: 'me', role } }, reload: () => calls.push(['reload']) },
+    app: { session: { user: { id: 'me', role }, leafKeys }, reload: () => calls.push(['reload']) },
     api: { isSample: () => sample, call: async (...args) => { calls.push(plain(args)); if (V.fail) throw V.fail; return { items: [...items], systems, limits, caProfiles: CAS, reissue: V.current.data.reissue || { id: 'new-one', state: 'running' }, reissues }; } },
     confirm: { dialog: async (spec) => { dialogs.push(spec); } },
     forms: { explain: (error) => error.message },
@@ -64,11 +65,31 @@ const item = (id, fields = {}) => ({ certificateId: id, name: id, names: [id + '
   targets: [{ consumerId: 'c', consumerName: 'Proxy <1>', bindingIds: ['b'] }], production: false, blocker: '', notes: [], revocation: '', limit: { counts: 'no', domains: [], again: false }, review: 'r-' + id, ...fields });
 const noReissue = (p) => { const { call } = p.V.api; p.V.api.call = async (name, ...rest) => name === 'caReissue' ? { reissue: null } : call(name, ...rest); return p; };
 
+test('keeping key types explains the result for each certificate and a Windows report never resets a choice', async () => {
+  const p = noReissue(page(null, { items: [item('shop'), item('mail', { keyPolicy: 'rsa-4096' })] }));
+  await p.open({ id: 'old' });
+  p.V.current.data.caProfiles = [...CAS, { id: 'win', source: 'adcs-agent', name: 'Windows CA',
+    keyHint: { readAt: '2026-06-01T10:00:00Z', keyPolicies: ['rsa-4096'] } }];
+  p.draw();
+  await p.pick({ target: 'win', key: '' });
+  const hint = p.node('#reissue-key-hint');
+  assert.match(hint.textContent, /new key of its current type.*suggests RSA 4096/);
+  assert.match(p.list(), /shop.*ECDSA P-256.*mail.*RSA 4096/);
+  await p.pick({ target: 'win', key: 'ecdsa-p384' });
+  assert.match(hint.textContent, /suggests RSA 4096/);
+  assert.equal(p.calls.at(-1)[1].body.keyPolicy, 'ecdsa-p384');
+  p.node('#reissue-key').value = 'rsa-4096';
+  await p.node('#reissue-key').onchange();
+  assert.doesNotMatch(hint.textContent, /directory/);
+});
+
 test('the list names targets and what prevents a certificate, and every chosen one is named and confirmed', async () => {
   const p = noReissue(page(null, { items: [item('shop', { production: true, environment: 'production', notes: ['Its certificate template belongs to the current CA and is removed.'] }),
     item('mail'), item('printer', { blocker: 'The key is held by the device.' })] }));
   await p.open({ id: 'old' });
   assert.match(p.text(), /<option value="old" selected>[^]*<option value="new"/);
+  const keys = p.text().split('id="reissue-key"')[1].split('</select>')[0];
+  assert.deepEqual([...keys.matchAll(/<option value="([^"]+)"[^>]*>([^<]+)/g)].map(([, value, label]) => ({ value, label })), leafKeys);
   assert.doesNotMatch(p.text(), /value="hand"/, 'a CA signed by hand is no choice');
   assert.doesNotMatch(p.text(), /Update list/);
   assert.deepEqual(p.calls.at(-1), ['reviewCAReissue', { params: { id: 'old' }, body: { targetCaProfileId: 'old', keyPolicy: '' } }], 'the list orders nothing');

@@ -371,7 +371,7 @@ func TestOnlyAnAgentThatCanMakeKeysIsAsked(t *testing.T) {
 	conn := activateWorker(t, w.world, windows)
 	_, status, err := windows.Poll(w.ctx)
 	wantWorkerStatus(t, 204, status, err)
-	if got := check(conn); got["reason"] != "The agent for Windows cannot do this yet." {
+	if got := check(conn); got["possible"] != false || !strings.Contains(fmt.Sprint(got["reason"]), "1.1.53") {
 		t.Fatalf("a Windows computer: %v", got)
 	}
 
@@ -396,6 +396,90 @@ func TestOnlyAnAgentThatCanMakeKeysIsAsked(t *testing.T) {
 	}
 	w.worker.LocalKeys = true
 	w.run(w.delivered)
+}
+
+func TestWindowsLocalKeyChoiceAndDelivery(t *testing.T) {
+	w := workerSetup(t, false)
+	c := w.admin()
+	c.must(204, "DELETE", "/api/v1/consumers/"+w.consumer+"/bindings/"+w.binding, nil)
+	w.connID, w.certID = w.connection, ""
+	check := func(kinds ...string) map[string]any {
+		return c.must(200, "POST", setups+"/check", map[string]any{"connectionProfileId": w.connection,
+			"placeKinds": kinds, "plan": map[string]any{"places": []any{}, "names": []string{localKeyName}}})["keyChoice"].(map[string]any)
+	}
+	w.worker.PayloadVersion = "1.1.52"
+	w.canMakeKeys(true) // a flag alone does not make an older payload understand the lease
+	if got := check("rdgw"); got["possible"] != false || !strings.Contains(fmt.Sprint(got["reason"]), "1.1.53") {
+		t.Fatalf("old payload: %v", got)
+	}
+	w.worker.PayloadVersion = "1.1.53"
+	w.canMakeKeys(false)
+	if got := check("rdgw"); got["possible"] != false || !strings.Contains(fmt.Sprint(got["reason"]), "next check-in") {
+		t.Fatalf("current agent waiting for its second poll: %v", got)
+	}
+	w.canMakeKeys(true)
+	if got := check("rdgw", "iis", "rdp_listener", workerchan.HTTPSysAppBinding, workerchan.WinRMHTTPSBinding, workerchan.NPSBinding); got["possible"] != true {
+		t.Fatalf("CNG services: %v", got)
+	}
+	denied := map[string]string{"sql_server": "SQL Server", "adfs": "AD FS", "exchange": "Exchange", "wap": "AD FS", workerchan.LDAPSBinding: "not yet confirmed for LDAPS"}
+	for kind, name := range denied {
+		if got := check("iis", kind); got["possible"] != false || !strings.Contains(fmt.Sprint(got["reason"]), name) {
+			t.Errorf("%s: %v", kind, got)
+		}
+	}
+	plan := w.localPlan(w.caID)
+	place := plan["places"].([]map[string]any)[0]
+	place["kind"], place["params"] = "rdgw", map[string]string{}
+	setup, _ := w.draftSetup(c, plan)
+	out, _ := w.runSetup(c, setup)
+	w.certID = out["certificateId"].(string)
+	for kind, name := range denied {
+		status, answer := c.do("POST", "/api/v1/approvals/preview", map[string]any{"action": "pair", "certificateId": w.certID,
+			"consumerId": w.consumer, "bindingKind": kind, "bindingParams": map[string]string{}}, nil)
+		if status != 409 && status != 400 || !strings.Contains(fmt.Sprint(answer), name) {
+			t.Errorf("pair with %s: %d %v", kind, status, answer)
+		}
+		status, answer = c.do("POST", "/api/v1/consumers/"+w.consumer+"/bindings", map[string]any{
+			"certificateId": w.certID, "kind": kind, "params": map[string]string{}}, nil)
+		if status != 409 && status != 400 || !strings.Contains(fmt.Sprint(answer), name) {
+			t.Errorf("direct pairing with %s: %d %v", kind, status, answer)
+		}
+	}
+	w.worker.PayloadVersion = "1.1.52"
+	for range 40 {
+		_, err := w.step()
+		backupOK(t, err)
+		backupOK(t, w.worker.Once(w.ctx))
+		w.clk.Advance(2 * time.Second)
+	}
+	if job := w.keyJob(); job.Attempt > 1 || !strings.Contains(job.LastError, "1.1.53") || w.count(`SELECT count(*) FROM acme_orders`) != 0 || len(w.worker.MadeKeys) != 0 {
+		t.Fatalf("downgraded before lease: attempt %d, error %q", job.Attempt, job.LastError)
+	}
+	w.worker.PayloadVersion = "1.1.53"
+	w.worker.Faults = workerdouble.Faults{DropReport: workerchan.CreateRequest}
+	w.run(func() bool { return len(w.worker.MadeKeys) == 1 })
+	w.reopen()
+	w.worker.Faults = workerdouble.Faults{}
+	w.run(func() bool { return len(w.versions()) == 1 })
+	computer := func() map[string]any {
+		return w.admin().must(200, "GET", "/api/v1/hosts/"+w.worker.ID, nil)
+	}
+	waiting := objects(computer()["waitingKeys"])
+	if len(waiting) != 1 || waiting[0]["id"] != w.certID || waiting[0]["name"] == "" || waiting[0]["since"] == nil {
+		t.Fatal("expected the computer to name the pending certificate and the request time")
+	}
+	w.reopen()
+	w.run(w.delivered)
+	if computer()["waitingKeys"] != nil {
+		t.Fatal("the installed certificate still shows a waiting key")
+	}
+	c = w.admin()
+	if check("iis")["hidden"] != nil || check("iis", "sql_server")["hidden"] != true {
+		t.Fatal("a matching certificate hidden by the service rules needs an explanation")
+	}
+	if v := w.versions(); len(v) != 1 || v[0].KeySecretID != "" || len(w.worker.MadeKeys) != 1 || w.count(`SELECT count(*) FROM acme_orders`) != 1 {
+		t.Fatal("expected one order, one computer key and one public version")
+	}
 }
 
 // What happens to the certificate or its agent before the agent has answered.

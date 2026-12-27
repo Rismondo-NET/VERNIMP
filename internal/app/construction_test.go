@@ -7,6 +7,8 @@ import (
 	"errors"
 	"net"
 	"os"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -61,6 +63,18 @@ func TestCombinedConstruction(t *testing.T) {
 	}
 	if other, err := New(t.Context(), cfg, constructionOptions(s)); other != nil || !errors.Is(err, instancelock.ErrHeld) {
 		t.Errorf("second start did not respect instance lock: %v", err)
+	}
+	// A kind missing from the list keeps a server with separate tenants from
+	// stopping while that check waits for another try.
+	var reading []string
+	for _, kind := range reflect.ValueOf(c.Engine).Elem().FieldByName("observes").MapKeys() {
+		reading = append(reading, "'"+kind.String()+"'")
+	}
+	listed := strings.Split(store.ReadingJobs, ",")
+	slices.Sort(reading)
+	slices.Sort(listed)
+	if !slices.Equal(reading, listed) {
+		t.Errorf("kinds registered as only reading: %v, listed in store.ReadingJobs: %v", reading, listed)
 	}
 	if err := a.Close(); err != nil {
 		t.Fatal(err)

@@ -89,16 +89,36 @@ func (sources issueSources) Retrying(ctx context.Context, tx *sql.Tx, j engine.J
 	return sources.forJob(j).Retrying(ctx, tx, j)
 }
 
-// IssueRecovery returns only operator hints for failed or parked ACME orders.
+// IssueRecovery says for failed or parked ACME and AD CS orders what a retry
+// can do: "closed" is one that the server always refuses.
 func (s *Service) IssueRecovery(ctx context.Context, jobs []engine.Job) (map[string]string, error) {
-	var ids []string
+	var ids, atADCS []string
 	for _, j := range jobs {
-		if j.Kind == acme.Kind && (j.State == engine.JobFailed || j.State == engine.JobNeedsAttention) &&
-			(j.Params[issueSourceParam] == "" || j.Params[issueSourceParam] == store.CASourceACME) {
+		if j.Kind != acme.Kind || j.State != engine.JobFailed && j.State != engine.JobNeedsAttention {
+			continue
+		}
+		switch j.Params[issueSourceParam] {
+		case "", store.CASourceACME:
 			ids = append(ids, j.ID)
+		case store.CASourceADCS:
+			atADCS = append(atADCS, j.ID)
 		}
 	}
-	return acme.RecoveryStates(ctx, s.DB.SQL(), ids)
+	out, err := acme.RecoveryStates(ctx, s.DB.SQL(), ids)
+	if err != nil {
+		return nil, err
+	}
+	closed, err := adcs.ClosedOrders(ctx, s.DB.SQL(), atADCS)
+	if err != nil {
+		return nil, err
+	}
+	if out == nil {
+		out = map[string]string{}
+	}
+	for id := range closed {
+		out[id] = "closed"
+	}
+	return out, nil
 }
 
 type unknownIssuer struct{}
@@ -289,6 +309,11 @@ func CurrentIssueJobIn(ctx context.Context, q store.Querier, certificateID strin
 	pending, err := acme.CollectionJob(ctx, q, certificateID)
 	if err != nil {
 		return engine.Job{}, err
+	}
+	if pending == "" {
+		if pending, err = store.OutstandingADCSJob(ctx, q, certificateID); err != nil {
+			return engine.Job{}, err
+		}
 	}
 	return engine.CurrentJobOfIn(ctx, q, acme.Kind, certificateID, pending)
 }

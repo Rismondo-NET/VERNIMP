@@ -22,6 +22,20 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
 
+func TestACMPlaceKey(t *testing.T) {
+	a := New(nil)
+	for _, current := range []pki.KeyPolicy{"", "unknown", pki.RSA2048, pki.RSA3072, pki.ECDSAP256} {
+		place := adapters.Binding{Kind: Kind, Params: map[string]string{ParamARN: "selection"}, CurrentKey: current}
+		for _, next := range append(pki.LeafKeyPolicies(), pki.RSA2048, "") {
+			err := a.CheckPlaceKey(place, next)
+			refused := current != "" && current != "unknown" && next != "" && current != next
+			if (err != nil) != refused || refused && cause.Of(err).Code != cause.SetupKeyDiffers {
+				t.Errorf("current %q, next %q: %v", current, next, err)
+			}
+		}
+	}
+}
+
 func TestACMReimport(t *testing.T) {
 	clk := clock.NewFake(time.Unix(1800000000, 0))
 	d := acmdouble.Start(t, clk, acmdouble.Options{})

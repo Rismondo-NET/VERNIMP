@@ -418,6 +418,19 @@ func TestAPlaceThatChangedStopsBeforeTheUpload(t *testing.T) {
 	}
 }
 
+func TestSSTPKeyChoices(t *testing.T) {
+	a := New()
+	for _, kind := range []string{KindSSTP, KindAPI, KindWeb, KindReverseProxy} {
+		for _, key := range append(pki.LeafKeyPolicies(), pki.RSA2048, "") {
+			err := a.CheckPlaceKey(adapters.Binding{Kind: kind}, key)
+			refused := kind == KindSSTP && (key == pki.ECDSAP256 || key == pki.ECDSAP384)
+			if (err != nil) != refused || refused && cause.Of(err).Code != cause.RouterOSNeedsRSA {
+				t.Errorf("%s with %q: %v", kind, key, err)
+			}
+		}
+	}
+}
+
 func TestSSTPTakesAnRSAKey(t *testing.T) {
 	d, device, r := targetWithKey(t, pki.RSA2048)
 	d.SetService("sstp-server", "enabled", "yes")

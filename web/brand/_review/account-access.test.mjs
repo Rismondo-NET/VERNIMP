@@ -269,5 +269,6 @@ async function reviewPausedRequests(page, fixture, wait, closed) {
   await page.wait("document.querySelector('#modal-body').textContent.includes('Rejected')", 'current portal decision', 5000);
   assert.equal(await page.exists(reject), false);
   await page.click('[data-close-request]');
+  await closed();
   await page.rules([]);
 }

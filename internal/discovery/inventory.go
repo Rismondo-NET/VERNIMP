@@ -574,7 +574,7 @@ type Managed struct {
 	Facts
 }
 
-// Managed reports the findings for each certificate's newest version.
+// Managed reports the findings for each certificate's current version.
 func (s *Service) Managed(ctx context.Context) ([]Managed, error) {
 	days, err := s.Policy(ctx)
 	if err != nil {
@@ -593,7 +593,7 @@ func (s *Service) Managed(ctx context.Context) ([]Managed, error) {
 		return nil, err
 	}
 	rows, err := s.DB.SQL().QueryContext(ctx, `SELECT v.certificate_id,c.name,v.id,v.fingerprint,v.leaf_pem,v.chain_pem
-		FROM certificates c JOIN versions v ON v.id=(SELECT id FROM versions WHERE certificate_id=c.id ORDER BY created_ms DESC,rowid DESC LIMIT 1)
+		FROM certificates c JOIN versions v ON v.id=`+store.CurrentVersionID+`
 		WHERE c.archived=0 ORDER BY c.name,c.id`)
 	if err != nil {
 		return nil, err

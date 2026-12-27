@@ -84,6 +84,16 @@ test('systems', async (t) => {
   await page.eval(readFileSync(new URL('../../static/causes/generic.js', import.meta.url), 'utf8'));
   const run = async (body) => JSON.parse(await page.eval(`(async()=>{${body}})().then((x) => JSON.stringify(x ?? null))`));
 
+  await t.test('the agent menu names the change and the system removal names the whole system', async () => {
+    const labels = await run(`await make({ host: {} });
+      const main = await show(), action = (name) => words(main.querySelector('#agent-more [data-action=' + name + ']'));
+      return [action('host-mode'), action('update-host-agent'), action('host-agent-update-policy'),
+        words(main.querySelector('.system-settings [data-action=remove-system]'))]`);
+    assert.deepEqual(labels, ['Switch to inspect only…', 'Update the agent to 1.2.0…', 'How the agent is updated…', 'Remove this system…']);
+    const state = await run("await make({ host: { mode: 'inspect' } }); return words((await show()).querySelector('.system-access'))");
+    assert.match(state, /May do *Inspect only/);
+  });
+
   await t.test('a pending computer opens the same comparison from Systems as from Agents', async () => {
     for (const [method, action] of [['bulk', 'review-host'], ['adoption', 'adopt-host']]) {
       const got = await run(`await make({ host: { state: 'pending', enrollmentMethod: '${method}' }, alone: true, empty: true,
@@ -211,7 +221,7 @@ test('systems', async (t) => {
       ['host_identity_copied', { host: { trouble: 'copied' } }, ['Compare and resume… web01.example.test'], /switch the other off/],
       ['host_inspect_only', { host: { mode: 'inspect' } }, ['*Allow delivery…'], /until you allow it/],
       ['host_suspended_after_restore', { host: { state: 'suspended', trouble: 'restore' } }, ['*Compare and resume… web01.example.test'], /Compare the computer/],
-      ['agent_update_retries_exhausted', { host }, ['*Update the agent…'], /last result/],
+      ['agent_update_retries_exhausted', { host }, ['*Update the agent to 1.2.0…'], /last result/],
       ['delivery_window_expiry', {}, ['*Change the maintenance window…'], /deliver now/],
       // The period is the one of the alert, although another one comes first at this system.
       ['delivery_window_expiry', { consumer: { blackouts: [{ id: 'p1', name: 'Stocktaking', reason: 'x', startsAt: '2041-01-01T00:00:00Z', endsAt: '2041-01-02T00:00:00Z' }] }, evidence: { blackout: 'Year end', startsAt: '2042-02-03T10:00:00Z', opensAt: '2042-02-05T10:00:00Z', endsAt: '2042-02-04T10:00:00Z' } },

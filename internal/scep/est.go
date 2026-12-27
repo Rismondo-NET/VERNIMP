@@ -72,44 +72,59 @@ func (s *Server) ESTAddress(id string) string {
 // in this process, because the client certificate is taken from there and from
 // nowhere else.
 func (s *Server) ServeEST(w http.ResponseWriter, r *http.Request) {
+	s.ServeESTAt(w, r, nil)
+}
+
+// ServeESTAt keeps unmatched addresses on the listener, outside the tenant.
+func (s *Server) ServeESTAt(w http.ResponseWriter, r *http.Request, unmatched *Attempts) {
 	id, operation, ok := SplitESTPath(r.URL)
 	if !ok || r.TLS == nil {
+		unmatched.Missing(s.now(), r.RemoteAddr, ProtocolEST)
 		Missing(w)
 		return
 	}
-	method, serve := http.MethodGet, s.estEnroll
+	method := http.MethodGet
+	var read func(http.ResponseWriter, *http.Request, Profile)
 	switch operation {
 	case "cacerts":
-		serve = s.estCACerts
+		read = s.estCACerts
 	case "csrattrs":
-		serve = s.estAttributes
+		read = s.estAttributes
 	case "simpleenroll", "simplereenroll":
 		method = http.MethodPost
 	default: // fullcmc and serverkeygen are optional and not offered
+		unmatched.Missing(s.now(), r.RemoteAddr, ProtocolEST)
 		Missing(w)
 		return
 	}
-	p, source, ok := s.inService(w, r, ProtocolEST, id)
+	p, source, ok := s.inService(w, r, ProtocolEST, id, unmatched)
 	if !ok {
 		return
 	}
 	if r.Method != method {
+		s.stoppedAt(r, p, "method")
 		w.Header().Set("Allow", method)
 		fail(w, http.StatusMethodNotAllowed, "use "+method+" for "+operation)
 		return
 	}
-	serve(w, r, p, source)
+	if read != nil {
+		read(w, r, p)
+		return
+	}
+	s.estEnroll(w, r, p, source, unmatched)
 }
 
 // estCACerts returns the issuing CA and its parents. Another CA is only known
 // from the certificates it has issued, and AD CS from its root certificates too.
-func (s *Server) estCACerts(w http.ResponseWriter, r *http.Request, p Profile, _ string) {
+func (s *Server) estCACerts(w http.ResponseWriter, r *http.Request, p Profile) {
 	chain, err := s.issuerChain(r.Context(), p)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && len(chain) == 0) {
+		s.stoppedAt(r, p, "ca")
 		fail(w, http.StatusNotFound, "no CA certificate is available yet")
 		return
 	}
 	if err != nil {
+		s.stoppedAt(r, p, "internal")
 		s.internal(w, err)
 		return
 	}
@@ -123,8 +138,7 @@ func (s *Server) issuerChain(ctx context.Context, p Profile) ([]*x509.Certificat
 		return s.ca.Chain(ctx, s.db(), p.CAID)
 	}
 	var chain string
-	err := s.db().QueryRowContext(ctx, `SELECT v.chain_pem FROM versions v JOIN certificates c ON c.id=v.certificate_id
-		WHERE c.ca_profile_id=? AND v.chain_pem<>'' ORDER BY v.created_ms DESC,v.rowid DESC LIMIT 1`, p.CAID).Scan(&chain)
+	err := s.db().QueryRowContext(ctx, latestIssuerChain, p.CAID).Scan(&chain)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
@@ -154,7 +168,7 @@ func unique(certs []*x509.Certificate) []*x509.Certificate {
 }
 
 // writeCertificates sends a certs-only PKCS #7 message in base64.
-func (s *Server) writeCertificates(w http.ResponseWriter, kind string, certs []*x509.Certificate) {
+func (s *Server) writeCertificates(w http.ResponseWriter, kind string, certs []*x509.Certificate) bool {
 	var ders bytes.Buffer
 	for _, c := range certs {
 		ders.Write(c.Raw)
@@ -162,9 +176,10 @@ func (s *Server) writeCertificates(w http.ResponseWriter, kind string, certs []*
 	data, err := pkcs7.DegenerateCertificate(ders.Bytes())
 	if err != nil {
 		s.internal(w, err)
-		return
+		return false
 	}
 	s.writeBase64(w, kind, data)
+	return true
 }
 
 // writeBase64 names the encoding as RFC 7030 did, because older clients look at
@@ -176,9 +191,10 @@ func (s *Server) writeBase64(w http.ResponseWriter, kind string, data []byte) {
 
 // estAttributes tells the device which keys the profile accepts, unless it
 // accepts all of them.
-func (s *Server) estAttributes(w http.ResponseWriter, _ *http.Request, p Profile, _ string) {
+func (s *Server) estAttributes(w http.ResponseWriter, r *http.Request, p Profile) {
 	data, err := csrAttributes(p.KeyTypes)
 	if err != nil {
+		s.stoppedAt(r, p, "internal")
 		s.internal(w, err)
 		return
 	}
@@ -226,7 +242,7 @@ func csrAttributes(allowed []string) ([]byte, error) {
 
 // estEnroll answers simpleenroll, which needs an enrollment secret, and
 // simplereenroll, which needs the certificate being renewed.
-func (s *Server) estEnroll(w http.ResponseWriter, r *http.Request, p Profile, source string) {
+func (s *Server) estEnroll(w http.ResponseWriter, r *http.Request, p Profile, source string, unmatched *Attempts) {
 	m := &message{kind: wire.PKCSReq}
 	secret := ""
 	if strings.HasSuffix(r.URL.Path, "/simplereenroll") {
@@ -235,43 +251,59 @@ func (s *Server) estEnroll(w http.ResponseWriter, r *http.Request, p Profile, so
 			m.signer = r.TLS.PeerCertificates[0]
 		}
 	} else if _, secret, _ = r.BasicAuth(); secret == "" {
+		s.stoppedAt(r, p, "password")
 		askSecret(w)
 		return
 	}
 	if kind, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || kind != "application/pkcs10" {
+		s.stoppedAt(r, p, "content_type")
 		fail(w, http.StatusUnsupportedMediaType, "send the certificate request as application/pkcs10")
 		return
 	}
 	if ok, wait := s.profiles.Allow(p.ID); !ok {
+		s.stoppedAt(r, p, "limit")
 		tooMany(w, wait)
 		return
 	}
-	body, answered, err := readBody(w, r, maxESTBody)
+	body, answered, err := s.readBody(w, r, p, maxESTBody)
 	if answered {
 		return
 	}
 	if err != nil {
+		s.stoppedAt(r, p, "body")
 		fail(w, http.StatusBadRequest, "the request could not be read")
 		return
 	}
 	t := s.enter()
 	if t == nil {
+		s.stoppedAt(r, p, "limit")
 		busy(w)
 		return
 	}
 	defer t.leave()
 	answer, err := s.estDecide(r, p, m, body, secret, source)
+	// Any client can complete TLS with a self-signed certificate. Only
+	// an accepted renewal or a certificate reply clears earlier failures.
+	clearAttempts := func() {
+		s.Attempts.clear(source, p.Protocol, p.ID)
+		unmatched.clear(source, ProtocolEST, "")
+	}
 	var no *refusal
 	switch {
 	case errors.As(err, &no):
 		s.estRefuse(w, no)
 	case err != nil:
-		s.failed(w, err)
+		s.failed(w, r, p, err)
 	case answer.status == wire.PENDING:
+		if answer.renewal {
+			clearAttempts()
+		}
 		w.Header().Set("Retry-After", "30")
 		fail(w, http.StatusAccepted, "the certificate is being issued, repeat the request")
 	default:
-		s.writeCertificates(w, estCerts+"; smime-type=certs-only", answer.certs[:1])
+		if s.writeCertificates(w, estCerts+"; smime-type=certs-only", answer.certs[:1]) {
+			clearAttempts()
+		}
 	}
 }
 

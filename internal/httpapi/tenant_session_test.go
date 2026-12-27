@@ -86,8 +86,8 @@ func TestCombinedSessionContract(t *testing.T) {
 			t.Fatalf("session response changed: status %d, %d fields", w.Code, len(body))
 		}
 	}
-	check(w, 4)
-	check(sessionRequest(h, "GET", path, "", cookie, ""), 6)
+	check(w, 5)
+	check(sessionRequest(h, "GET", path, "", cookie, ""), 7)
 	var unbound bool
 	sessionOK(t, s.platformDB().QueryRowContext(t.Context(), `SELECT active_tenant_id IS NULL FROM sessions`).Scan(&unbound))
 	if !unbound {

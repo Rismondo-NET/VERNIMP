@@ -199,11 +199,11 @@ func roundTrip(t *testing.T, p KeyPolicy) {
 		if _, got, err := validateCSR(csrDER, false); err != nil || got != string(p) {
 			t.Fatalf("expected a well-formed %s CSR, got %q: %v", p, got, err)
 		}
-		if _, err := RequestCSR(testCSRPEM(csrDER), csr.DNSNames); err == nil {
-			t.Fatalf("the portal accepted a %s CSR", p)
+		if _, err := RequestCSR(testCSRPEM(csrDER), csr.DNSNames); err != nil {
+			t.Fatalf("the portal refused a %s CSR: %v", p, err)
 		}
-		if _, _, err := CSRPublicKey(csrDER); err == nil {
-			t.Fatalf("the portal accepted a stored %s CSR", p)
+		if _, got, err := CSRPublicKey(csrDER); err != nil || got != p {
+			t.Fatalf("a stored %s CSR reads as %q: %v", p, got, err)
 		}
 	}
 }

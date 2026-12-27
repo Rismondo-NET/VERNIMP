@@ -973,6 +973,7 @@ func trustChangeHeld(ctx context.Context, q store.Querier, cur store.ConnectionP
 
 // CertificateInput creates a certificate entry.
 type CertificateInput struct {
+	RegistrationOnly                          bool
 	RequestID, RequestConsumerID              string
 	Name, CAProfileID, KeyPolicy, Environment string
 	TemplateID, TemplateVersionID             string
@@ -1195,7 +1196,7 @@ func (s *Service) prepareCertificate(ctx context.Context, actor, actingTeam stri
 	}
 	allowedKeys := managedLeafKeyPolicies(ca.Source)
 	if len(in.externalCSR) != 0 {
-		allowedKeys = pki.StandardLeafKeyPolicies()
+		allowedKeys = pki.LeafKeyPolicies()
 	}
 	if !slices.Contains(allowedKeys, pki.KeyPolicy(in.KeyPolicy)) {
 		choices := make([]string, len(allowedKeys))
@@ -1210,11 +1211,21 @@ func (s *Service) prepareCertificate(ctx context.Context, actor, actingTeam stri
 	if in.RenewBeforeDays != 0 && !UnissuedRenewalRange().allows(in.RenewBeforeDays) {
 		return c, invalid("renewBeforeDays must be zero for automatic timing or 1 to %d days before expiry", maxRenewBeforeDays)
 	}
-	c = store.Certificate{ID: store.NewID("crt"), Name: in.Name, CAProfileID: ca.ID, DNSProfileIDs: dnsIDs, ACMEPreauthorizedOnly: in.ACMEPreauthorizedOnly,
-		KeyPolicy: in.KeyPolicy, RenewBeforeDays: in.RenewBeforeDays, Environment: in.Environment, Created: s.Clock.Now(), OwnerTeamID: in.OwnerTeamID}
-	if in.externalID != "" {
-		c.ID = in.externalID
+	var id string
+	switch {
+	case in.RegistrationOnly:
+		if ca.Source != store.CASourceADCS || in.Environment != ca.Environment || in.KeyPolicy != string(pki.RSA3072) ||
+			in.KeyConnectionID != "" || in.OwnerTeamID != "" || in.RequestID != "" || in.setupID != "" || in.externalID != "" || len(in.externalCSR) != 0 {
+			return c, invalid("SCEP registration needs a standalone AD CS certificate in the CA’s environment with an RSA key made by VERNIMP")
+		}
+		id = store.NewRegistrationCertificateID()
+	case in.externalID != "":
+		id = in.externalID
+	default:
+		id = store.NewID("crt")
 	}
+	c = store.Certificate{ID: id, Name: in.Name, CAProfileID: ca.ID, DNSProfileIDs: dnsIDs, ACMEPreauthorizedOnly: in.ACMEPreauthorizedOnly,
+		KeyPolicy: in.KeyPolicy, RenewBeforeDays: in.RenewBeforeDays, Environment: in.Environment, Created: s.Clock.Now(), OwnerTeamID: in.OwnerTeamID}
 	if err := certificateIdentity(in, ca, &c); err != nil {
 		return c, err
 	}
@@ -1239,6 +1250,9 @@ func (s *Service) prepareCertificate(ctx context.Context, actor, actingTeam stri
 		return c, err
 	}
 	detail := map[string]any{"name": c.Name, "names": c.Names, "environment": c.Environment, "dns_profiles": dnsIDs, "dns_plan": planDetail(plan)}
+	if in.RegistrationOnly {
+		detail["registrationOnly"] = true
+	}
 	if c.ACMEPreauthorizedOnly {
 		detail["acmePreauthorizedOnly"] = true
 	}
@@ -1442,7 +1456,7 @@ func (s *Service) doCreateBinding(ctx context.Context, actor string, in BindingI
 		return b, err
 	}
 	if adapter.Manifest().Capabilities.ReceivesPrivateKey {
-		if err := checkKeyReaches(ctx, s.DB.SQL(), cert.ID, consumer.ConnectionProfileID); err != nil {
+		if err := checkKeyReaches(ctx, s.DB.SQL(), cert.ID, consumer.ConnectionProfileID, in.Kind); err != nil {
 			return b, err
 		}
 	}

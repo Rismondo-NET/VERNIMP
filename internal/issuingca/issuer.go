@@ -3,7 +3,6 @@ package issuingca
 import (
 	"context"
 	"crypto"
-	"crypto/ecdsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -98,7 +97,7 @@ func (a *Authority) issue(ctx context.Context, job engine.Job) error {
 		return err
 	}
 	keyPolicy := pki.KeyPolicy(cert.KeyPolicy)
-	if !keyPolicy.Valid() {
+	if !slices.Contains(pki.LeafKeyPolicies(), keyPolicy) {
 		return remote.Errorf(remote.Terminal, "the certificate has an unsupported key policy")
 	}
 	var key crypto.Signer
@@ -338,12 +337,5 @@ func replacementWait(ctx context.Context, q store.Querier, action string, c stor
 }
 
 func matchesLeafKeyPolicy(publicKey crypto.PublicKey, policy pki.KeyPolicy) bool {
-	switch key := publicKey.(type) {
-	case *ecdsa.PublicKey:
-		return policy == pki.ECDSAP256 && key.Params().BitSize == 256
-	case *rsa.PublicKey:
-		return policy == pki.RSA3072 && key.N.BitLen() == 3072
-	default:
-		return false
-	}
+	return slices.Contains(pki.LeafKeyPolicies(), policy) && pki.KeyPolicyOf(publicKey) == policy
 }

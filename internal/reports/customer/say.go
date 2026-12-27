@@ -1,6 +1,7 @@
 package customer
 
 import (
+	"cmp"
 	"slices"
 	"strconv"
 	"strings"
@@ -136,16 +137,13 @@ func sameDay(a, b time.Time) bool {
 }
 
 func (d *Interruption) who() string {
-	if d.Label != "" {
-		return d.Label
-	}
-	return d.Name
+	return cmp.Or(d.Label, d.unnamed, d.Name)
 }
 
 // first writes the name at the start of a sentence. An address keeps its case.
 func (d *Interruption) first() string {
-	if d.Label != "" {
-		return up(d.Label)
+	if d.Label != "" || d.unnamed != "" {
+		return up(d.who())
 	}
 	return d.Name
 }
@@ -156,7 +154,9 @@ type outage []*Interruption
 // services groups interruptions by the name the reader knows.
 func services(list []*Interruption) (out []outage) {
 	for _, d := range list {
-		n := slices.IndexFunc(out, func(o outage) bool { return o[0].Name == d.Name })
+		n := slices.IndexFunc(out, func(o outage) bool {
+			return o[0].Name == d.Name && (d.unnamed == "" || d.Certificate == o[0].Certificate)
+		})
 		if n < 0 {
 			out, n = append(out, nil), len(out)
 		}

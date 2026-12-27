@@ -54,6 +54,8 @@ func run(args []string) error {
 		return agent.RunWatchdog(c)
 	case "tray":
 		return agent.RunTray(c, version)
+	case "adcs-window":
+		return agent.ADCSWindow()
 	case "install":
 		if err := agent.Install(c, version); err != nil {
 			return err

@@ -36,7 +36,19 @@ const (
 	wayServices
 )
 
-const statusRows = 8
+const statusRows = 9
+const consentLabel = "Certificate requests to AD CS"
+
+func consentWords(value string) (state, action string) {
+	switch value {
+	case "on":
+		return "allowed", "Stop allowing…"
+	case "off":
+		return "not allowed", "Allow…"
+	default:
+		return "unknown", "Review…"
+	}
+}
 
 type trayView struct {
 	state, summary string
@@ -118,6 +130,10 @@ func describeTray(s Status, tray string, now time.Time) trayView {
 	}
 	if s.LdapsSetup != "" && !strings.Contains(v.summary, "LDAPS") {
 		row("Updates wait", "The first LDAPS setup on this computer has to be finished or undone first.")
+	}
+	if tray != "" {
+		state, _ := consentWords(s.ADCSConsent)
+		row(consentLabel, strings.ToUpper(state[:1])+state[1:])
 	}
 	v.tooltip = fmt.Sprintf("%s · %s\nComputer: %s\nServer: %s\nContact: %s\nVersion: %s",
 		v.state, short, clipTray(v.host, 14), clipTray(v.server, 14), shortContact, clipTray(trayValue(s.Version), 12))

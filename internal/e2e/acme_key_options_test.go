@@ -17,7 +17,7 @@ func TestACMELeafKeyOptions(t *testing.T) {
 	w.configure(options{noBinding: true})
 	admin := w.admin()
 	path := "/api/v1/ca-profiles/" + w.caID + "/templates"
-	keys := []string{"rsa-3072", "ecdsa-p256", "rsa-4096", "ecdsa-p384", "rsa-2048"}
+	keys := []string{"rsa-3072", "rsa-4096", "ecdsa-p256", "ecdsa-p384", "rsa-2048"}
 	defaults := admin.must(200, "GET", path+"/default", nil)
 	if got := anyStrings(defaults["keyPolicies"]); !slices.Equal(got, keys) {
 		t.Fatalf("ACME default key choices = %v", got)
@@ -126,10 +126,10 @@ func TestACMELeafKeyRefusals(t *testing.T) {
 	}
 }
 
-func TestACMELeafKeysStayScopedToACME(t *testing.T) {
+func TestRSA2048StaysScopedToACME(t *testing.T) {
 	w := newWorld(t)
 	admin := w.admin()
-	extra := []string{"rsa-4096", "ecdsa-p384", "rsa-2048"}
+	extra := []string{"rsa-2048", "rsa-1024", "ecdsa-p521"}
 	for _, key := range extra {
 		admin.must(400, "POST", "/api/v1/certificates/manual", map[string]any{
 			"name": key, "names": []string{"manual.example.test"}, "keyPolicy": key, "environment": "lab",
@@ -145,7 +145,7 @@ func TestACMELeafKeysStayScopedToACME(t *testing.T) {
 	for _, caID := range []string{local, adcs} {
 		path := "/api/v1/ca-profiles/" + caID + "/templates"
 		defaults := admin.must(200, "GET", path+"/default", nil)
-		if got := anyStrings(defaults["keyPolicies"]); !slices.Equal(got, []string{"rsa-3072", "ecdsa-p256"}) {
+		if got := anyStrings(defaults["keyPolicies"]); !slices.Equal(got, []string{"rsa-3072", "rsa-4096", "ecdsa-p256", "ecdsa-p384"}) {
 			t.Fatalf("non-ACME default key choices = %v", got)
 		}
 		template := map[string]any{"name": "Server", "sanTypes": []string{"dns"}}

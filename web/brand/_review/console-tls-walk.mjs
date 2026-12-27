@@ -1,5 +1,6 @@
 // Real console, loopback-only browser with synthetic TLS and approval results.
 import assert from 'node:assert/strict';
+import { leafKeys } from './leaf-keys.mjs';
 
 export async function consoleTLSWalk(page, url, capture) {
   const name = 'console.lab.example';
@@ -24,7 +25,7 @@ export async function consoleTLSWalk(page, url, capture) {
   const certificates = ['expired', 'revoked', 'paused'].map(state => ({ ...cert, id: state, state }));
   certificates.push({ ...cert, id: 'csr', source: 'csr' }, { ...cert, id: 'wrong', names: ['*.example'] },
     { ...cert, id: 'external', keyDeliveryRestricted: true });
-  const session = { user: { id: 'one', role: 'admin', name: 'Admin' }, version: 'test', serverTime: '2026-12-11T09:00:00Z' };
+  const session = { user: { id: 'one', role: 'admin', name: 'Admin' }, leafKeys, version: 'test', serverTime: '2026-12-11T09:00:00Z' };
   const answers = {
     policy: { autoRollback: false },
     'settings/mcp': { enabled: true, endpoint: 'https://10.0.1.15:8443/mcp', directoryVerificationDays: 7 },

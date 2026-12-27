@@ -33,6 +33,7 @@
   const setupHref = (id) => '#secure/' + encodeURIComponent(id);
   const systemHref = (s, certificate) => s.waiting ? '#hosts/' + encodeURIComponent(s.hostId) : V.secure.href(s.id, { certificate, team: s.teamId });
   const keeping = (certificate) => certificate ? '?certificate=' + encodeURIComponent(certificate) : '';
+  const standalone = () => may('manage') && html` <a href="#certificates/new">Create a certificate without a system</a>`;
   const setupState = (s) => s.state === 'draft' ? ['neutral', 'Not started'] : s.needs === 'repair' ? ['error', 'Stopped'] : s.needs === 'approval' ? ['warning', 'Waits for approval'] : ['info', 'In progress'];
 
   views.secure = {
@@ -47,7 +48,7 @@
         teams ? null : load('connectionProfiles'), teams ? null : hostList(), chosen ? load('certificate', { id: chosen }) : null]);
       const systems = logic.systems({ adapters, teams, connections: connections?.connectionProfiles, hosts: hosts?.hosts });
       // Nothing to choose from: the page starts with the form for the first system.
-      if (!systems.length && !systemSetups.length && may('manage')) return { ...await views['secure-new'].load(), first: true };
+      if (!systems.length && !systemSetups.length && may('manage')) return { ...await views['secure-new'].load(), first: true, certificate };
       // The system at the address where the certificate was found is the likely one.
       const found = (s) => !!at && s.address.replace(/:\d+$/, '').toLowerCase() === at.replace(/:\d+$/, '').toLowerCase();
       if (at) systems.sort((a, b) => found(b) - found(a));
@@ -63,7 +64,7 @@
       if (data.sample) return html`${title(NAME)}${empty('Not part of the sample', 'Sign in to a VERNIMP server to add a certificate to a system.', linkButton('Back to Certificates', '#certificates'))}`;
       const chosen = data.certificate;
       const add = may('manage') && linkButton('Add a system', '#secure/new' + keeping(chosen?.id), data.systems.length ? '' : 'primary');
-      return html`${!embedded && title(NAME, !data.systems.length ? '' : chosen ? html`Which system gets <strong class="break">${chosen.name}</strong>?${data.at && html` It was found at <code class="break">${data.at}</code>.`}` : 'Which system needs a certificate?', data.systems.length ? add : '')}
+      return html`${!embedded && title(NAME, chosen ? html`Which system gets <strong class="break">${chosen.name}</strong>?${data.at && html` It was found at <code class="break">${data.at}</code>.`}` : html`Which system needs a certificate?${standalone()}`, data.systems.length ? add : '')}
         ${data.setups.length > 0 && !chosen && panel('Not finished', html`<ul class="secure-list">${data.setups.map((s) => html`<li><a class="secure-row" href="${setupHref(s.id)}">
             <span class="secure-name"><strong>${s.connectionName}</strong><small>${s.certificateName || s.plan.names?.[0] || ''}</small></span>
             <span class="secure-tail">${chip(...setupState(s))}<span class="secure-go">Continue</span></span></a></li>`)}</ul>`, { flush: true, count: data.setups.length })}
@@ -99,7 +100,7 @@
       return { adapters: (await load('adapters')).adapters.filter((a) => !a.capabilities.in_process) };
     },
     render: (data, { embedded } = {}) => embedded ? html`<div id="form-host"></div>` : data.refused ? html`${title('Add a system')}${panel('You can’t add a system', html`<p>Only an administrator can do this. Ask one to add it and to share it with your team.</p>`)}`
-      : html`${data.first ? title(NAME, 'Start with the system that needs a certificate.') : title('Add a system')}<div class="panel" id="form-host"></div>`,
+      : html`${data.first ? title(NAME, html`Start with the system that needs a certificate.${!data.certificate && standalone()}`) : title('Add a system')}<div class="panel" id="form-host"></div>`,
     bind(root, data, { certificate } = {}, { embedded } = {}) {
       const host = $('#form-host', root);
       if (host) V.connections.form(host, {
@@ -421,9 +422,9 @@
   function keyChoice(data, draft) {
     const { possible, reason } = draft.check.keyChoice || {};
     const there = draft.keyOn === 'computer';
-    return html`<details class="secure-more" data-detail="secure-key" ${there && html`open`}><summary>Private key: made ${there ? html`on ${data.name}` : 'by VERNIMP'}</summary>
+    return html`<details class="secure-more break" data-detail="secure-key" ${there && html`open`}><summary>Private key: made ${there ? html`on ${data.name}` : 'by VERNIMP'}</summary>
       <fieldset class="secure-options"><legend class="secure-label">Where is the private key made?</legend>
-        <label class="secure-option"><input type="radio" name="secure-key" value="vernimp" ${!there && html`checked`} /><span class="secure-name"><strong>By VERNIMP</strong><small>You can use the certificate on several systems.</small></span></label>
+        <label class="secure-option"><input type="radio" name="secure-key" value="vernimp" ${!possible && html`aria-describedby="secure-key-more"`} ${!there && html`checked`} /><span class="secure-name"><strong>By VERNIMP</strong><small>You can use the certificate on several systems.</small></span></label>
         <label class="secure-option"><input type="radio" name="secure-key" value="computer" aria-describedby="secure-key-more" ${there && html`checked`} ${!possible && html`disabled`} /><span class="secure-name"><strong>On ${data.name}</strong><small>The key never leaves this computer.</small></span></label>
       </fieldset>
       <p class="secure-note" id="secure-key-more">${!possible ? reason : there && `VERNIMP cannot download or back up this key, and no other system can use it. If ${data.name} is lost, order a new certificate.`}</p></details>`;
@@ -455,9 +456,10 @@
         ${ca && ca.environment !== 'production' && html`<p class="hint">${ca.environment === 'staging' ? 'A trial certificate: browsers do not trust it. Use it to see that everything works, then change the authority.' : 'For the lab only. Other computers may not trust it.'}</p>`}
         ${keyChoice(data, draft)}
       </div>`;
-    if (!existing.length) return form;
+    const hidden = check.keyChoice?.hidden && html`<p class="secure-note break" data-hidden-keys>Some matching certificates are hidden because their keys were made on this computer. ${check.keyChoice.reason}</p>`;
+    if (!existing.length) return html`${hidden}${form}`;
     const [shown, rest] = [existing.slice(0, 3), existing.slice(3)];
-    return html`<fieldset class="secure-options"><legend class="visually-hidden">Certificate</legend>
+    return html`${hidden}<fieldset class="secure-options"><legend class="visually-hidden">Certificate</legend>
       ${shown.map((c) => existingChoice(draft, c))}
       ${rest.length > 0 && html`<details class="secure-more" data-detail="secure-existing" ${rest.some((c) => c.id === draft.certificateId) && html`open`}><summary>${rest.length} more that fit</summary>${rest.map((c) => existingChoice(draft, c))}</details>`}
       <label class="secure-option"><input type="radio" name="secure-certificate" value="" ${fresh && html`checked`} /><span class="secure-name"><strong>New certificate</strong></span></label>
@@ -603,7 +605,8 @@
         draft.checkError = '';
         draw();
         try {
-          const ask = () => api.call('checkSystemSetup', { body: { ...body(checkPlan()), dnsChoices: draft.dns || {} } });
+          // A service can rule out a computer key even before it has an address.
+          const ask = () => api.call('checkSystemSetup', { body: { ...body(checkPlan()), dnsChoices: draft.dns || {}, placeKinds: [...new Set(chosen().map((p) => p.kind))] } });
           let check = await ask();
           if (sequence !== draft.sequence || !alive()) return;
           draft.status = { ...draft.status, ...Object.fromEntries(check.names.map((n) => [n.name, n])) };
@@ -618,7 +621,7 @@
           if (draft.wantedCertificate && !check.existing.some((c) => c.id === draft.wantedCertificate)) {
             const c = await load('certificate', { id: draft.wantedCertificate }).catch(() => null);
             if (sequence !== draft.sequence || !alive()) return;
-            if (c && !c.archived && !c.deleted) check.existing.unshift({ ...c, issuer: c.caProfile, issuerEnvironment: c.environment, signedByHand: c.renewalSource === 'manual', lacks: draft.names.filter((n) => n.on && !c.names.some((have) => logic.covers(have, n.name))).map((n) => n.name) });
+            if (c && !c.archived && !c.deleted && !(c.keyComputer && check.keyChoice?.possible === false)) check.existing.unshift({ ...c, issuer: c.caProfile, issuerEnvironment: c.environment, signedByHand: c.renewalSource === 'manual', lacks: draft.names.filter((n) => n.on && !c.names.some((have) => logic.covers(have, n.name))).map((n) => n.name) });
           }
           draft.check = check;
           // Something that fits already comes first, until the person decides otherwise.
@@ -938,7 +941,14 @@
           busy(false);
           draft.error = text;
           draw();
-          (focus && root.querySelector(focus) || $('#secure-error', root)).focus();
+          const field = focus && root.querySelector(focus) || $('#secure-error', root);
+          const detail = field.closest('details');
+          if (detail) detail.open = true;
+          field.focus();
+        };
+        const refuseKey = (choice) => {
+          draft.check.keyChoice = choice;
+          return stop(`The private key cannot be made on ${data.name}. ${choice.reason}`, '[name="secure-key"][value="vernimp"]');
         };
         if ($('#secure-name', root)?.value.trim()) return addName();
         if (!draft.chosen.size) return stop('Tick at least one place.', '[data-place]');
@@ -964,7 +974,7 @@
         if (!plan.certificateId) {
           if (!plan.names.length) return stop('Enter at least one name for the certificate.', '#secure-name');
           if (!plan.caProfileId) return stop('Choose who issues the certificate.', '[data-ca]');
-          if (plan.keyOn && !draft.check.keyChoice.possible) return stop(`The private key cannot be made on ${data.name}. ${draft.check.keyChoice.reason}`, '[name="secure-key"][value="vernimp"]');
+          if (plan.keyOn && !draft.check.keyChoice.possible) return refuseKey(draft.check.keyChoice);
           if (plan.names.some((n) => draft.status?.[n]?.choices && !draft.status[n].ok)) return stop('Choose the DNS provider for the names.', '[data-dns]');
           const refused = plan.names.find((n) => draft.status?.[n] && !draft.status[n].ok && !draft.status[n].unchecked);
           if (refused && draft.status[refused].beyondTeam) return stop(`${data.team} may not use ${refused}. Clear it, or ask an administrator to allow it in the settings of the team.`, `[data-name="${CSS.escape(refused)}"]`);
@@ -982,6 +992,7 @@
           }
           plan = logic.planOf(draft, draft.check);
           const check = await api.call('checkSystemSetup', { body: body(plan) });
+          if (plan.keyOn && check.keyChoice?.possible === false) return refuseKey(check.keyChoice);
           const places = chosen();
           for (const p of check.problems) if (p.place >= 0) draft.placeErrors[places[p.place].key] = placeProblem(p, places[p.place], data.host?.address);
           if (check.problems.length) {

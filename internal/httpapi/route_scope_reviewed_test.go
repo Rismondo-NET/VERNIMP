@@ -69,6 +69,7 @@ GET /api/v1/backup-status tenant session +platform
 GET /api/v1/blackouts tenant session
 GET /api/v1/ca-catalogue tenant session
 GET /api/v1/ca-profiles tenant session
+GET /api/v1/ca-profiles/{id}/adcs/revocation-list tenant session
 GET /api/v1/ca-profiles/{id}/registration-certificates tenant session
 GET /api/v1/ca-profiles/{id}/reissue tenant session
 GET /api/v1/ca-profiles/{id}/retirement tenant session
@@ -162,7 +163,7 @@ GET /api/v1/requests/options tenant session
 GET /api/v1/requests/{id} tenant session
 GET /api/v1/requests/{id}/certificate-chain tenant session
 GET /api/v1/retention tenant session
-GET /api/v1/scep-profiles tenant session
+GET /api/v1/scep-profiles tenant session +platform
 GET /api/v1/scep-profiles/{id} tenant session
 GET /api/v1/scep-profiles/{id}/challenges tenant session
 GET /api/v1/scep-profiles/{id}/intune-script tenant session
@@ -241,6 +242,7 @@ POST /api/v1/acme-profiles/{id}/activate tenant session
 POST /api/v1/acme-profiles/{id}/cert-manager tenant session
 POST /api/v1/acme-profiles/{id}/eab tenant session
 POST /api/v1/alerts/clear tenant session
+POST /api/v1/alerts/{id}/resume-enrollment tenant session
 POST /api/v1/approvals tenant session +platform
 POST /api/v1/approvals/preview tenant session
 POST /api/v1/approvals/reauth tenant session +platform
@@ -381,6 +383,7 @@ POST /api/v1/issuing-cas/{id}/renewal tenant session
 POST /api/v1/issuing-cas/{id}/retry-crl tenant session
 POST /api/v1/issuing-cas/{id}/revocations tenant session
 POST /api/v1/issuing-cas/{id}/template-logon tenant session
+POST /api/v1/issuing-cas/{id}/test-addresses tenant session
 POST /api/v1/jobs/{id}/adcs-recovery tenant session
 POST /api/v1/jobs/{id}/close tenant session
 POST /api/v1/jobs/{id}/close/review tenant session
@@ -471,6 +474,7 @@ PUT /api/v1/auth/ldap/tenant/config platform none +tenant
 PUT /api/v1/blackouts/{id} tenant session
 PUT /api/v1/ca-profiles/{id} tenant session
 PUT /api/v1/ca-profiles/{id}/adcs tenant session
+PUT /api/v1/ca-profiles/{id}/adcs/revocation-list tenant session
 PUT /api/v1/ca-profiles/{id}/eab tenant session
 PUT /api/v1/ca-profiles/{id}/templates/{templateId} tenant session
 PUT /api/v1/certificates-elsewhere tenant session

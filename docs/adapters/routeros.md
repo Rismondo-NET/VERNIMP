@@ -17,7 +17,7 @@ If `www-ssl` has no certificate yet, create one in a terminal of the router:
 /certificate/sign webfig-local
 ```
 
-Signing takes a moment. Wait until the certificate shows a fingerprint under **System → Certificates**. Only then select it:
+Signing takes a moment. Wait until the certificate shows a fingerprint under *System → Certificates*. Only then select it:
 
 ```ros
 /ip/service/set www-ssl certificate=webfig-local disabled=no
@@ -31,7 +31,7 @@ Signing takes a moment. Wait until the certificate shows a fingerprint under **S
    /user/group/add name=vernimp policy=read,write,ftp,api,rest-api
    ```
 
-2. Under **System → Users**, add a user in the group `vernimp`. Give it a long password. As the allowed address enter the address of VERNIMP, so that the router accepts this user from nowhere else.
+2. Under *System → Users*, add a user in the group `vernimp`. Give it a long password. As the allowed address enter the address of VERNIMP, so that the router accepts this user from nowhere else.
 
 | Policy | Why VERNIMP needs it |
 | --- | --- |
@@ -44,11 +44,13 @@ RouterOS has no smaller right for certificates alone: `write` allows other setti
 
 ## Add the system
 
-1. In **Systems → More → Add a connection…**, choose **MikroTik RouterOS 7**. Enter the address and the port of `www-ssl`.
-2. VERNIMP reads the certificate by itself. If it is not trusted yet, compare its fingerprint with **System → Certificates** in WinBox, over a connection you already trust. Confirm the key only if they match. This first check sends no password.
-3. Enter the credential in the form `username:password`, save and test the connection. VERNIMP records the serial number of the router, or the license ID of a virtual router. Another router at this address stops every write. After you copy a virtual router, give the copy a license ID of its own (`/system/license/generate-new-id`).
+1. [Open the connection form](../consumers/README.md#first-connection). Under **Kind of system**, choose **MikroTik RouterOS 7**. Enter the address and port of `www-ssl`.
+2. VERNIMP reads the certificate by itself. If it is not trusted yet, compare its fingerprint with *System → Certificates* in WinBox, over a connection you already trust. Confirm the key only if they match. This first check sends no password.
+3. Enter the credential in the form `username:password`, then save the connection. Check the system identity under **How VERNIMP reaches it**. VERNIMP records the serial number of the router, or the license ID of a virtual router. Another router at this address stops every write. After you copy a virtual router, give the copy a license ID of its own (`/system/license/generate-new-id`).
 
 ## Choose the places
+
+Select the places below and [review the delivery](../consumers/README.md#add-a-certificate-in-one-go). For a saved place, **… → Preview a delivery…** checks what would change.
 
 | Place | What it is | How VERNIMP checks it |
 | --- | --- | --- |
@@ -63,7 +65,7 @@ The SSTP server needs a certificate with an RSA key. With its default settings i
 
 ## What a delivery does
 
-1. **Preview** reads the version, the certificates and the selected places. It changes nothing.
+1. The preview reads the version, the certificates and the selected places. It changes nothing.
 2. VERNIMP imports the certificate as `vernimp-` and the first 24 characters of its fingerprint, together with its key. The key is marked so that it cannot be exported from the router. Missing intermediate certificates follow as `vernimp-ca-…`. None of them is marked as trusted. If the router already holds the certificate with its key under another name, VERNIMP uses that entry.
 3. It selects the certificate at the places and reads the selection back. Before each selection it compares the fingerprints. If someone put another certificate under the same name, VERNIMP stops.
 4. It connects to each place and compares the certificate that is served. Only this counts as verified.
@@ -114,7 +116,7 @@ RouterOS has no lock. A selection made by hand in the few seconds before the rem
 | The selection changed after the preview | Stops and does not overwrite it | Check who changed it, then preview again |
 | An old certificate is possibly still in use, or a menu cannot be read | Keeps the certificate and names the menu, and for a use also the field | Select another certificate there, take its name out, or restore the access, then retry the job |
 | The check before a removal takes longer than 5 seconds | Keeps the certificate and repeats the check with increasing intervals | Nothing. If the job stops, check the load of the router and the connection, then retry |
-| An old certificate was renamed or replaced on the router, or has lost its private key | Keeps it | Remove it under **System → Certificates** if nothing uses it, then retry the job |
+| An old certificate was renamed or replaced on the router, or has lost its private key | Keeps it | Remove it under *System → Certificates* if nothing uses it, then retry the job |
 
 ## API and evidence
 

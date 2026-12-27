@@ -269,7 +269,7 @@ func (s *Service) digest(ctx context.Context, q store.Querier, r Rule, from, due
 		return d, err
 	}
 	d.UpcomingExpiries, err = section("certificate", `SELECT c.id,c.name,'Newest certificate version expires',v.not_after_ms
-  FROM certificates c JOIN versions v ON v.id=(SELECT id FROM versions WHERE certificate_id=c.id ORDER BY created_ms DESC,rowid DESC LIMIT 1)
+  FROM certificates c JOIN versions v ON v.id=`+store.CurrentVersionID+`
   WHERE c.archived=0 AND v.not_after_ms>=? AND v.not_after_ms<?`+allow+`ORDER BY v.not_after_ms,c.id`, dueMS, nextMS, scope, scope)
 	if err != nil {
 		return d, err

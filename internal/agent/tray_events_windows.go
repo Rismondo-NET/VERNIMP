@@ -11,6 +11,7 @@ import (
 // none. A service that Windows starts again after it stopped by itself has not
 // recovered yet, so its reason stays until Windows says that it runs.
 func (s Status) withoutAnswer(state, exit uint32) Status {
+	s.ADCSConsent = ""
 	if state == windows.SERVICE_START_PENDING && s.Condition == conditionStopped && s.StopExit != 0 {
 		return s
 	}

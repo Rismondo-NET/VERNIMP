@@ -32,7 +32,7 @@ VERNIMP describes every destination with three objects. Each one answers a diffe
 | --- | --- | --- | --- |
 | **Connection** | How does VERNIMP reach and authenticate to this management interface? | **Systems**, on the page of the system | Kind of system, environment, management address and port, the trusted key or CA, the credential and the device identity recorded at first contact |
 | **Consumer** | Which system receives certificates? | **Systems** | A name, the connection it uses and its environment, which it takes from the connection |
-| **Binding** | Where on that system is a certificate selected, and how do we prove it is served? | The page of the system, **Add a certificate…** | One certificate, one place on the system (for example the admin listener, a site binding or a profile), and the endpoints to check |
+| **Binding** | Where on that system is a certificate selected, and how do we prove it is served? | The system’s **Certificates here** section | One certificate, one place on the system (for example the admin listener, a site binding or a profile), and the endpoints to check |
 
 The three objects relate like this:
 
@@ -47,28 +47,30 @@ Connection  "fw01 management"   https://fw01.example.net:8443, pinned key, API t
 
 Things worth knowing:
 
-- **A new connection adds its consumer.** **Add a consumer with the same name** (under **Advanced**) is selected when you add a connection for a system that needs one, and the form for the first binding opens with the address, port and server name filled in. Clear the box to add only the connection.
+- **A connection can exist before its first delivery.** After **Add connection**, choose the places and certificate. A system that signs in with a certificate first shows how to set up its credential.
 - **A connection can be shared by several consumers.** The connection carries the credential and the trust. If you replace the API token or the pinned keys once, every consumer that uses that connection picks up the change.
-- **Windows and Linux hosts get their connection by enrolling.** You do not add a connection for them by hand. Enroll the host under **Agents**. Once it is active, choose **Host agent** as the kind of system and pick it under **Enrolled host**. See [Windows and Linux host agents](../agents/README.md).
-- **Pairing a certificate with a binding authorizes its private key to go to that system.** Every kind of system that VERNIMP currently delivers to receives the private key. The pairing dialog says so, and pairing needs an approval where your policy asks for one (see [Environments and approvals](#environments-and-approvals)).
+- **Windows and Linux computers join through an agent.** [Install and confirm the agent](../agents/README.md#install-an-agent). The computer then appears in **Systems**.
+- **Check who gets the private key.** Review each place before approval. A key made and kept on one computer stays there. For server-held keys, pairing authorizes delivery to the system. See [Environments and approvals](#environments-and-approvals).
 - **Removing a binding stops management. The system is left unchanged.** **Remove this place…** stops delivery and live checks for that place. It does not remove the certificate from the system, does not revoke it and does not change any selection there. Removing one binding can prevent rollback of an earlier delivery that included other bindings.
 - **One certificate can serve many bindings, and one consumer can hold bindings for different certificates.** A delivery of a new version covers the bindings of that certificate on one consumer together.
 
 ### Add a certificate in one go
 
-**Add a certificate…** on the overview, under **Certificates**, under **Systems** and in the setup guide creates the connection, the certificate, the consumer and its bindings for you. Use it for a system that VERNIMP does not manage yet, or for another place on one that it does.
+For a new certificate start at **Certificates → Add a certificate…**. For one you already issued, open it and choose **Add to a system…**. The setup guide opens the same system list in **First delivery**.
 
-1. Choose the system, or **Add a system** with its kind, address and credential. VERNIMP shows the certificate of the system before it sends the credential. A Windows or Linux server appears here once its agent is enrolled.
-2. VERNIMP reads which certificates the system uses. Tick the places that should get a certificate. If the system cannot be read, the page says why and lets you choose the place yourself.
-3. If a certificate that VERNIMP already renews fits, it is selected. Otherwise the page suggests the names of the certificate in use and says which of them no DNS provider can validate.
-4. Choose **Review**. Nothing has changed up to here. The review names what is ordered, where it goes, whether a service restarts, how the result is checked and which approvals you give. Untick **Renew and install by itself** if each new version in production should wait for an approval.
-5. Confirm. The same page follows the order, the installation and the live check. You can close it: VERNIMP goes on, and **Add a certificate…** lists it under **Not finished**.
+1. Choose a system. If it is missing, choose **Add a system** and [check the connection](#first-connection). Windows and Linux computers appear after agent enrollment.
+2. Select the places that should receive the certificate. If VERNIMP cannot read the system, check the reason before entering a place yourself.
+3. Check the selected certificate. If none fits, review the suggested names, issuer and proof. Correct any name no provider can validate.
+4. Choose **Review**. Check what will be ordered, where the certificate goes, any restart, the checks and the approvals. The connection or a password may already be saved. Delivery has not started.
+5. For production, review **Renew and install by itself** when offered. Clear it if each new version should wait for approval.
+6. Choose **Deliver** for an existing version or **Order and deliver** for a new one. If you need an administrator, choose **Start and wait for approval** and share the page address with them.
+7. Follow the order, installation and live check. To return later, open **Certificates → Add a certificate… → Not finished**.
 
-If a step stops, the page shows the cause and the action that solves it, and goes on from there. If you may not approve, send the address of the page to an administrator. After the approval it goes on by itself, with the rights you have at that time. **Stop following this** ends only the guided run. The certificate, its bindings and running work stay.
+If a step stops, the page shows the cause and the action that solves it, and goes on from there. After the approval it goes on by itself, with the rights you have at that time. **Stop following this** ends only the guided run. The certificate, its bindings and running work stay.
 
 ### Add a certificate to a consumer
 
-Open **Systems**, choose the system, then **Add a certificate…**. The page lists the places VERNIMP found. A place that is not listed is chosen under **The place is not listed**. A certificate that fits is selected already. If you manage a team, only the team's certificates are offered. The review shows everything before one confirmation covers it.
+Under **Systems**, open the system. Choose **Add a certificate…** for its first place or **Certificates here → Add another place…** for the next one. **More → Add a certificate here…** also opens the list. If the service is missing, look under **The place is not listed**. Team managers see only their team’s certificates. [Review the places and confirm delivery](#add-a-certificate-in-one-go).
 
 What else a place needs stands under its row once you tick it: the password of a PKCS#12 file, a choice such as the kind of controller, or the commands that allow VERNIMP to change it. The password is stored encrypted when you choose **Review**.
 
@@ -82,24 +84,22 @@ VERNIMP renews LDAPS only from the one certificate selected in `NTDS\My`. Before
 
 ### Rename, remove or pause a consumer
 
-In **Systems**, open the row’s **More** menu. **Remove…** opens the current dependency check and leaves the consumer in place until you confirm a separate action. A team manager with access to the connection can pause or resume scheduling directly in the row. None of these actions changes what the system serves.
+Open the system in **Systems**. Choose the smallest change that fits.
 
-| You want to | Use | Allowed when |
+| You want to | Use | What changes |
 | --- | --- | --- |
-| Give the consumer a clearer name | **More** → **Rename…** | Global administrators, except for the console's own consumer |
-| Remove an unused consumer | **Remove…** | Nothing uses it and any recorded attempts were retired before a write |
-| Remove a consumer that has received certificates | **Remove from inventory…** | It has no bindings and all deliveries are closed. The history is kept. |
-| Stop automatic delivery of new versions | **Pause scheduling** | Always. **Resume scheduling** undoes it. |
+| Rename the system | **More → Rename…** | An administrator can change the name. Consumer names must be unique within the tenant. For an enrolled computer, only the display name changes. History records the previous name. |
+| Stop automatic delivery temporarily | **More → Pause deliveries** | New versions wait. Current certificates stay in use. A failed or unverified place can still need attention. Use **Resume deliveries** to start again. |
+| Stop managing one place | **… → Remove this place…** beside that place | Delivery and live checks stop for that place. Check the [rollback limits](#rollback-and-its-limits) first. |
+| Remove the whole system | **Settings and removal → Remove this system…** | The dialog checks dependencies before it offers **Remove system**. |
 
-**Rename.** An administrator chooses **Rename…**, enters the new name and confirms. Names follow the same rules as new consumers and must be unique. The consumer keeps its bindings, renewal and delivery schedules, history, approvals and team access. If another administrator renamed it in the meantime, the console shows the current name and changes nothing. The audit log records each rename with the previous name.
+**Removing the whole system ends the agent’s access or deletes the connection and its stored credential.** It also removes the listed places and delivery settings. Installed certificates and history remain. Uninstall the agent separately if needed.
 
-**Remove.** If the page offers **Review stopped delivery**, [retire that attempt](#retire-a-stopped-delivery) and choose **Open system**, which opens the page of the system. Check any remaining bindings, open jobs or certificate requests, active approvals, drafts from Discovery and preauthorized request rules. The page names each one and links to it. Once the consumer is free, choose **Settings and removal → Remove…**, type its name and confirm. Removal closes its open alerts and keeps its host, certificates and audit history. Its connection stays in place and can be removed separately if unused.
-
-Only a global administrator can remove a consumer, and only an administrator's view of the consumer says what holds it; others see that an administrator removes consumers. The consumer's page and the removal itself use the same check, so **Remove consumer…** is not offered while DELETE would refuse. That includes a rule for automatic review (removed under **Settings → Server settings → Certificate requests**), an active approval stored in a form the server cannot read (revoke it in **Approvals** or let it expire), and a platform update or a restore that holds changes for now.
-
-**Remove from inventory.** When all that remains is a record of successful deliveries or imports, completed rollbacks and any retired attempts, choose **Remove from inventory…**. Previous deliveries still show the original name and team. VERNIMP frees the name and leaves the certificates on the host. Adding the same name later creates a separate consumer. To deliver there again, set up new bindings.
-
-**Pause.** Choose **Pause scheduling** to stop automatic delivery for a while. It does not free the consumer for removal. New versions are then not delivered there automatically, and what the system serves now stays. A paused consumer can still show a failed or unverified binding.
+1. As an administrator, review the list of dependencies. Follow each link to resolve outstanding work. If the system still needs delivery, close the dialog.
+2. Check exactly what will be removed. A stopped delivery that changed nothing can be closed during removal.
+3. Type the system name to confirm.
+4. Choose **Remove system**. If removal stops partway through, [check what remains](../RUNBOOK.md#remove-a-consumer-and-keep-its-delivery-history) before continuing.
+5. Check renewal approvals for any certificate also used elsewhere.
 
 The console's own consumer, under **Settings → Console address**, can be neither renamed nor removed.
 
@@ -114,11 +114,12 @@ With both, either one is enough.
 
 ### First connection
 
-1. In **Systems → More → Add a connection…**, choose the **Kind of system** and the **Environment**.
+1. For a first system, open **Systems → Add a certificate… → Add a system**. If you already have systems, **Systems → More → Add a connection…** also opens the connection form. Choose **Kind of system** and check **Environment**.
 2. Enter the **Address**. `fw01.example.net`, `fw01.example.net:8443` and a URL copied from the browser all work. The usual port of the kind is filled in. **Change port** corrects it.
 3. VERNIMP reads the certificate of that address by itself. It sends no credential and saves nothing. If the chain is trusted and the name matches, there is nothing to confirm.
 4. Otherwise the form shows the name, the issuer, the expiry and what is wrong. **How do I compare it?** shows the fingerprint (SHA-256). Compare it with the one the system shows over a connection you already trust, such as its local console. Stop if they differ. If they match, select **This is `address`. Trust this key.**
-5. Enter the credential and save. **How do I get it?** lists the steps on the system. VERNIMP stores credentials encrypted, never shows them again and sends them only once the certificate is trusted.
+5. Enter the credential. **How do I get it?** lists the steps on the system. VERNIMP stores credentials encrypted and sends them only after it trusts the certificate.
+6. Choose **Add this system** in the guided flow or **Add connection** in the separate form. Check the system name before selecting a place. For a certificate credential, finish sign-in on the connection page first.
 
 VERNIMP pins the public key it has read, also when its chain is trusted. If the system later uses another key, replace the pin on the connection.
 
@@ -134,7 +135,7 @@ At first contact VERNIMP records what the device reports about itself, for examp
 
 Some bindings change the certificate that VERNIMP uses to manage the system: a FortiGate admin listener, the web interface of a MikroTik router, the Proxmox or TrueNAS web interface, a FLYTIMP console, a BMC, vCenter. For these, VERNIMP adds the new key as an accepted pin before the change and removes the replaced key once it sees the new certificate served. Pins that you added for other keys stay.
 
-If the certificate changes outside VERNIMP, verify the new fingerprint out of band and replace the pins under **Pinned keys → Edit pinned keys…**. A production connection needs a single-use approval for this. Observing a new key never grants trust by itself.
+If the certificate changes outside VERNIMP, verify the new fingerprint out of band and replace the pins under **How VERNIMP reaches it → More → Pinned keys… → Edit pinned keys…**. A production connection needs a single-use approval for this. Observing a new key never grants trust by itself.
 
 #### Replace the CA certificate of a connection
 
@@ -170,14 +171,14 @@ Every connection has an environment: **Lab**, **Staging** or **Production**. A c
 | --- | --- |
 | Pair a certificate with a binding (the key may go there) | Single-use, in every environment including lab, because every supported target receives the private key |
 | Deliver, redeploy, retry or roll back on production | Single-use for that action, or a standing approval |
-| Unattended renewal and delivery | A **standing approval** for one certificate and the named bindings: on the certificate page choose **Approve unattended renewal…** |
+| Unattended renewal and delivery | A **standing approval** for one certificate and the named bindings. Review it under **Unattended renewal** on the certificate. |
 | Replace pinned keys, the CA certificate or the credential of a connection that production uses | Single-use |
 | Import only, on production | Single-use |
 
 Things worth knowing about standing approvals:
 
 - A standing approval covers renewal, delivery and retry for one certificate to the bindings named in it. Undoing a delivery is covered by the approval that allowed it.
-- **Adding a binding does not extend it.** After pairing, review the new destination under **Approve unattended renewal…**. A delivery that groups several bindings on one consumer waits until all of them are covered.
+- **Adding a binding does not extend it.** After pairing, review the new destination under **Unattended renewal → Edit unattended renewal…**. A delivery that groups several bindings on one consumer waits until all of them are covered.
 - When the next renewal or delivery will not be covered, VERNIMP raises an alert ahead of time. An unapproved production renewal stops before it orders anything.
 
 Single-use approvals expire after one hour by default and after 24 hours at most.
@@ -189,7 +190,7 @@ Least privilege applies at five levels. Set each one as narrowly as the job allo
 1. **Credential scope on the system.** Give each connection a dedicated account or API key limited to certificate management on that system. The recipes below name the access each product needs. Do not grant broader rights to work around a refusal. Ask why the narrower right failed.
 2. **Network scope on the server.** **Settings → Server settings → Device networks** holds one address list per environment: lab, staging and production. A connection's management address, and every endpoint checked for it, must fall inside the list of its environment. Empty lists allow nothing, and there are no defaults. Some ranges are always refused, among them shared address space (100.64.0.0/10), link-local and cloud metadata addresses, and loopback outside lab. Changing these lists restarts VERNIMP for a few seconds. Single addresses can be added without a restart under **Settings → Device addresses**. See [Server settings](../RUNBOOK.md#change-server-settings).
 3. **Object scope on the system.** Some bindings select an object that other things on the system also use, such as a FortiGate certificate object, a NetScaler certkey with all its virtual servers, an F5 client SSL profile, a PAN-OS TLS profile or an Entra external host shared by several applications. Changing such a binding changes everything that uses the object.
-4. **Team scope in VERNIMP.** A new connection is available to no team. Under **Settings → Teams → Target connection access → Edit access**, list the teams that may build consumers on a connection. Only global administrators manage connections.
+4. **Team scope in VERNIMP.** A new connection is available to no team. Under **Settings → Teams → Target connection access → Edit access…**, list the teams that may build consumers on a connection. Only global administrators manage connections.
 5. **Approval scope.** A standing approval names one certificate and specific bindings, and nothing else.
 
 ## Endpoints and live verification
@@ -211,7 +212,7 @@ Some systems report the chain they store. On those, a delivery compares the chai
 
 | System | If the stored chain lacks an intermediate |
 | --- | --- |
-| PacketFence, Proxmox Backup Server, AWS Certificate Manager, Kubernetes | **Preview** names it, and **Deliver** writes the same certificate again with its complete chain. |
+| PacketFence, Proxmox Backup Server, AWS Certificate Manager, Kubernetes | **Preview a delivery…** names it, and **Deliver** writes the same certificate again with its complete chain. |
 | PAN-OS | Every delivery checks each intermediate and imports a missing one. |
 | Other systems | They do not report their chain. The live check shows an incomplete chain as a separate result. To write the chain again, renew the certificate and deliver the new version. |
 
@@ -297,14 +298,14 @@ Each recipe starts from a staging or lab certificate on a non-critical system. B
 
 **Connect**
 
-1. **Systems → More → Add a connection…**. Choose **Kind of system: FortiGate (FortiOS REST API)**.
+1. [Open the connection form](#first-connection). Under **Kind of system**, choose **FortiGate (FortiOS REST API)**.
 2. Choose the environment and enter the address, for example `fw01.example.net`. Add the port if your admin GUI does not listen on 443, for example `fw01.example.net:8443`.
-3. If the certificate is not trusted, compare the fingerprint with the FortiGate GUI (**System → Certificates**), confirm, and enter the API token.
-4. Choose **Add a certificate…** on the page of the system.
+3. If the certificate is not trusted, compare the fingerprint with the FortiGate GUI (*System → Certificates*), confirm, and enter the API token.
+4. Save the connection. VERNIMP opens the list of places.
 
 **Bind**
 
-On the page of the system, choose **Add a certificate…**. Choose one of these places:
+For a saved system, [open the list of places](#add-a-certificate-to-a-consumer). Choose the service you intend to change.
 
 | Choice | Parameter | Endpoint to check |
 | --- | --- | --- |
@@ -315,8 +316,8 @@ On the page of the system, choose **Add a certificate…**. Choose one of these 
 
 **Deliver**
 
-- **Start with Import only…** on one binding. It uploads the certificate and key as a new object named after the certificate's fingerprint, imports any missing intermediate CA certificates, reads the result back and selects nothing. Nothing that the FortiGate serves changes.
-- Then **Preview** and **Deliver**. Deliver the admin listener last, because it changes the connection VERNIMP uses. VERNIMP never overwrites an existing object of the same name that holds a different certificate. It stops instead.
+- For a saved place, **… → Copy to the system only…** lets you test the import separately when offered. It uploads the certificate and key as a new object named after the certificate's fingerprint, imports any missing intermediate CA certificates, reads the result back and selects nothing. Nothing that the FortiGate serves changes.
+- For a new place, [review and confirm the delivery](#add-a-certificate-in-one-go). For a saved place, check **… → Preview a delivery…** first. Deliver the admin listener last, because it changes the connection VERNIMP uses. VERNIMP never overwrites an existing object of the same name that holds a different certificate. It stops instead.
 - A served SAML port certificate proves only what is served. Whether a FortiClient SAML sign-in still works is a test a person has to make.
 - Superseded certificate objects stay on the device. Automatic removal of unused imports is off by default (**Systems → More → Old certificates**). Leave it off until you have validated it on your firmware.
 
@@ -332,16 +333,16 @@ VERNIMP uploads the custom-domain certificate of applications published through 
 
 **Connect**
 
-1. **Systems → More → Add a connection…**. Choose **Kind of system: Microsoft Entra Application Proxy**.
+1. [Open the connection form](#first-connection). Under **Kind of system**, choose **Microsoft Entra Application Proxy**.
 2. Enter the **Directory (tenant) ID** and **Application (client) ID** of the registration, for example `11111111-2222-3333-4444-555555555555`. The environment is fixed to **Production**.
 3. Save. On the connection page, choose **Download certificate** and upload that public certificate to the app registration under **Certificates & secrets**.
 4. Choose **Test connection**. It signs in with the current key and checks the identity reached.
-5. Choose **Read what is published…**. It lists the published applications with their configured certificates. This is a read and changes nothing. Inventory never adds or removes bindings.
+5. Choose **Read what is published…** and confirm **Read inventory**. It lists the published applications with their configured certificates. This is a read and changes nothing. Inventory never adds or removes bindings.
 
 **Bind and deliver**
 
-1. In **Systems**, open the page of the connection.
-2. Choose **Add a certificate…**, then **Published application**, and enter the **application object id**. VERNIMP takes the external host, port 443 and the server name from Entra. Compare object IDs as well as host names, because applications can share an external host.
+1. Find the intended application in **Published applications**. Compare object IDs and host names. Applications can share an external host.
+2. Choose **Manage this certificate here** when offered. Check the external host, port 443 and server name from Entra.
 3. Pairing and every delivery need an administrator's approval, because this connection is production.
 4. After the upload, VERNIMP probes the external host through public DNS until the new certificate is served or 15 minutes pass. If the window ends first, the binding stays **bound, not yet verified**, an alert opens and nothing is rolled back. Use **Check live** to look again.
 
@@ -368,14 +369,14 @@ Check the privilege paths in the API viewer of your release. They can differ bet
 
 **Connect**
 
-1. **Add connection**, choose **Proxmox VE**, **Proxmox Backup Server** or **Proxmox Mail Gateway**.
+1. [Open the connection form](#first-connection) and choose **Proxmox VE**, **Proxmox Backup Server** or **Proxmox Mail Gateway**.
 2. Choose the environment and enter the node's management DNS name, for example `pve01.example.net`. The port of the product, 8006 or 8007, is filled in.
 3. If the certificate is not trusted, compare the fingerprint with the node's certificate view in the Proxmox web interface or its local console, confirm, and enter the credential.
 
 **Bind and deliver**
 
-1. On the page of the system, choose **Add a certificate…**. Enter **node** exactly as Proxmox reports it, for example `pve01`. The endpoint is the connection's address.
-2. **Preview** shows the current selection and what can be recovered. If VERNIMP does not hold the current certificate's key, the delivery dialog asks you to acknowledge each affected binding. A changed selection needs a new preview.
+1. Save the connection and choose the place. Enter **node** exactly as Proxmox reports it, for example `pve01`. The endpoint is the connection's address.
+2. Choose **Review**. Check the current selection and what can be recovered. If VERNIMP does not hold the current certificate's key, the delivery dialog asks you to acknowledge each affected binding. A changed selection needs a new preview.
 3. Upload and the proxy reload are one step. A brief reload can leave the outcome unknown. VERNIMP then reads the configuration back before it considers another upload.
 
 **Things to know**
@@ -405,10 +406,10 @@ VERNIMP never switches between the two on error. If you pick the wrong one, the 
 
 **Connect, bind and deliver**
 
-1. **Add connection** with the matching kind. Use the **direct** management address and HTTPS port, for example `nas01.example.net:443`, not a proxy.
+1. [Open the connection form](#first-connection) and select the matching kind. Use the **direct** management address and HTTPS port, for example `nas01.example.net:443`, not a proxy.
 2. If the certificate is not trusted, compare the fingerprint with the certificate list in the TrueNAS web interface, confirm, and enter the API key.
-3. On the page of the system, choose **Add a certificate…** and choose **TrueNAS Web UI and API over HTTPS**. There are no parameters, and the endpoint comes from the connection.
-4. **Preview**, then **Deliver**. Each certificate version is imported under a name derived from its fingerprint, and a matching import is reused. VERNIMP saves the UI certificate selection and restarts the Web UI only if the old certificate is still served. The restart can disconnect open Web UI sessions.
+3. Save the connection and choose **TrueNAS Web UI and API over HTTPS**. There are no parameters, and the endpoint comes from the connection.
+4. [Review and confirm delivery](#add-a-certificate-in-one-go). Each certificate version is imported under a name derived from its fingerprint, and a matching import is reused. VERNIMP saves the UI certificate selection and restarts the Web UI only if the old certificate is still served. The restart can disconnect open Web UI sessions.
 
 **Things to know**
 
@@ -420,36 +421,13 @@ VERNIMP never switches between the two on error. If you pick the wrong one, the 
 
 The binding changes the HTTPS certificate of a FLYTIMP console through its automation API. No agent is needed on the FLYTIMP server. FLYTIMP changes the certificate while it runs, so sessions and running jobs continue.
 
-**What you need on FLYTIMP**
-
-- FLYTIMP 0.57.0 or later with its own HTTPS listener. If a proxy serves HTTPS in front of FLYTIMP, install the certificate on the proxy instead.
-- A **Console HTTPS address** in the FLYTIMP settings. The certificate must cover its host name.
-- An API credential that allows exactly two actions. In FLYTIMP, open **Automation → API access & reviews → Create credential** and select only **platform-certificate:read** and **platform-certificate:write**. These actions give no access to customers. Choose the expiry, at most 366 days ahead, and copy the token. FLYTIMP shows it once.
-
-**Connect, bind and deliver**
-
-1. **Add connection** with **Kind of system: FLYTIMP console**. Enter the address and port of the FLYTIMP listener itself, for example `packages.example.net`. Port 8443 is filled in.
-2. A new FLYTIMP serves a self-signed certificate, so it is not trusted yet. Compare the fingerprint with the certificate on the FLYTIMP server, confirm it, and enter the token. VERNIMP pins that key and follows every certificate it installs later.
-3. After saving, VERNIMP leads to **Add a certificate**. The console's HTTPS certificate and a certificate that covers the address are selected already.
-4. **Review**. It names the certificate FLYTIMP uses now, because VERNIMP cannot bring it back. Keep a backup of that certificate and key if you need them.
-5. Confirm. FLYTIMP installs the certificate, checks it over a new connection and answers. VERNIMP then checks the listener itself.
-
-**Things to know**
-
-- While FLYTIMP runs an update, a restore or a storage operation, it refuses a delivery without a change. VERNIMP waits and tries again, up to 8 times.
-- If FLYTIMP cannot serve the new certificate, it puts the previous one back by itself. The delivery then stops and says so. It is not repeated until you retry it.
-- If FLYTIMP cannot say which certificate it uses, the delivery needs attention. Check the certificate on the FLYTIMP server before you retry.
-- A lost answer never leads to a second installation. VERNIMP asks FLYTIMP for the result of the delivery by its ID.
-- The token expires. Preview says when it expires before the new certificate does. **Read certificate and token expiry…** on the connection shows the date at any time. VERNIMP does not send a warning before it. To replace the token, create a new credential in FLYTIMP, use **Replace credential…** on the connection, then revoke the old one.
+[Create the credential and add FLYTIMP](../adapters/flytimp.md#create-the-credential-in-flytimp). Keep a backup of the current certificate and key before [first delivery](../adapters/flytimp.md#first-delivery). If FLYTIMP is busy, puts the previous certificate back or loses the reply, check [results and recovery](../adapters/flytimp.md#results-and-recovery) before retrying. [Replace the token before it expires](../adapters/flytimp.md#replace-the-token-before-it-expires).
 
 ### Kubernetes TLS secret
 
 VERNIMP updates `tls.crt` and `tls.key` of one named secret through the API server. It installs nothing in the cluster.
 
-1. **Add connection** with **Kind of system: Kubernetes**. The form shows the service account to create and the commands that print the CA certificate and the token.
-2. On the page of the system, choose **Add a certificate…** and enter the namespace and secret name. The form shows the role that allows exactly this secret.
-3. Enter the address of the ingress or gateway under **Endpoints to check**. Without it a delivery is never shown as verified.
-4. **Preview**, then **Deliver**.
+[Create the service account](../adapters/kubernetes.md#create-the-service-account), [allow one secret](../adapters/kubernetes.md#allow-one-secret) and [add the target](../adapters/kubernetes.md#add-the-target). Supply a live endpoint for verification.
 
 VERNIMP refuses secrets that cert-manager, Argo CD, Flux, Helm or another recognised tool manages, and never overwrites a concurrent change. The role, the signs of other tools and recovery are described in [Kubernetes TLS secret](../adapters/kubernetes.md).
 
@@ -457,8 +435,8 @@ VERNIMP refuses secrets that cert-manager, Argo CD, Flux, Helm or another recogn
 
 Windows and Linux hosts are reached through the VERNIMP agent. The agent polls the server over mutually authenticated TLS, so the server holds no host credential and needs no inbound access to the host. In outline:
 
-1. Enroll the host under **Agents** and confirm its identity. A new host starts in **Inspect only**, with delivery off. Allowing delivery is a separate, approved step. It can start waiting deliveries at once, so check the host's bindings first. See [Inspect and confirm before delivery](../agents/README.md#inspect-and-confirm-before-delivery).
-2. In **Systems**, open the computer and choose **Add a certificate…**. The list shows Windows or Linux services according to the host's operating system. Examples:
+1. Enroll the host under **Systems → Agents** and confirm its identity. A new host starts in inspection mode, with delivery off. Allowing delivery is a separate, approved step. It can start waiting deliveries at once, so check the host's bindings first. See [Inspect and confirm before delivery](../agents/README.md#inspect-and-confirm-before-delivery).
+2. In **Systems**, open the computer and choose **More → Add a certificate here…**. The list shows Windows or Linux services according to the host's operating system. Examples:
    - IIS: **site**, **ip**, **port**, **hostname**, and **IIS HTTPS binding mode** (`Auto`, `IP:port` or `SNI`). Check the site on its real host name, for example `portal.example.com:443` with server name `portal.example.com`.
    - Linux nginx, Apache, HAProxy or a systemd service: absolute file paths in directories the host allows, and a systemd unit from the host's local allowlist. The agent runs the service's configuration test before it reloads, and keeps the previous files if the test fails. After an inspection, the host page lists the services that use a certificate and fills in the binding for you. See [Linux services and their certificates](../agents/LINUX-SERVICES.md).
    - Under **Other systemd service (PEM files)**, [Caddy, Dovecot and Postfix](../agents/README.md#caddy-dovecot-and-postfix-on-linux) templates require an existing generic service grant and separate files. Caddy and Dovecot use direct TLS on 443 and 993 respectively. Choose **Postfix SMTP STARTTLS** for an SMTP listener on 25. The server checks its certificate without signing in or sending mail. Confirm the local test and service account first. Coverage is synthetic.
@@ -472,7 +450,7 @@ The router needs RouterOS 7.19 or later, the service `www-ssl` with a certificat
 
 ### Other kinds
 
-OPNsense uses an API key and secret entered as `key:secret`. Its bindings take the **uuid** of the captive portal zone, OpenVPN instance, HAProxy frontend or Caddy reverse proxy entry. Read the uuid from the OPNsense API. F5, NetScaler, PAN-OS, PacketFence, vCenter and Redfish follow the same pattern as FortiGate: a dedicated least-privilege account, a pinned first connection, one binding per profile or object, **Preview** before **Deliver**. Azure Key Vault and AWS Certificate Manager are cloud connections, like Entra. Their connection forms ask for the identifiers they need, and the credential is entered once and stored encrypted.
+OPNsense uses an API key and secret entered as `key:secret`. Its bindings take the **uuid** of the captive portal zone, OpenVPN instance, HAProxy frontend or Caddy reverse proxy entry. Read the uuid from the OPNsense API. F5, NetScaler, PAN-OS, PacketFence, vCenter and Redfish follow the same pattern as FortiGate: a dedicated least-privilege account, a pinned first connection, one binding per profile or object, [review before delivery](#add-a-certificate-in-one-go). Azure Key Vault and AWS Certificate Manager are cloud connections, like Entra. Their connection forms ask for the identifiers they need, and the credential is entered once and stored encrypted.
 
 ## Testing safely
 
@@ -480,8 +458,8 @@ A first delivery to any system is an acceptance test of that product version in 
 
 1. **Use a staging certificate first.** Issue from a staging or test CA (see [Certificate authorities and issuance](../issuers/README.md)) on a lab or staging connection. Lab and staging writes need no production approval, but the address must be in the matching network list.
 2. **Start with one binding on a non-critical place.** On a firewall, that means a certificate that is not the management listener.
-3. **Use Import only where it is offered.** On appliances that keep certificate objects separate from their selection, such as FortiGate, it proves that the system accepts VERNIMP's certificate, key format and chain, and serves nothing new.
-4. **Preview.** It reads the live selection and shows the plan: what will change, what can be recovered, and any acknowledgement needed. Previewing writes nothing.
+3. For a saved place, use **… → Copy to the system only…** when offered. On appliances that keep certificate objects separate from their selection, such as FortiGate, it proves that the system accepts VERNIMP's certificate, key format and chain, and serves nothing new.
+4. On a saved place, choose **… → Preview a delivery…** when available. It reads the live selection and shows the plan: what will change, what can be recovered, and any acknowledgement needed. Previewing writes nothing.
 5. **Deliver and read the evidence.** Open the delivery and compare the intended, configured and served fingerprints, the chain result and the name result. Only *verified* means the server saw the certificate served.
 6. **Test the application.** VERNIMP checks TLS. It does not test VPN sign-in, SAML, RADIUS authentication or application behavior.
 7. **Practice a rollback** while the system is still a test system, and confirm the previous certificate is served again.
@@ -516,20 +494,20 @@ Retry and redeploy never order a new certificate. **Redeploy a version…** send
 If the delivery stopped because a binding is wrong or no longer wanted, for example an LDAPS binding that names another domain controller, Retry cannot fix it. It would stop again for the same reason, or deliver to bindings you did not mean. Remove the binding instead:
 
 - **The delivery only planned that place and changed nothing.** Removing the last paired place retires the stopped delivery. Its job is cancelled and its record stays under **Retired deliveries**. The consumer's delivery alert closes when nothing else is unresolved.
-- **The delivery had started to change that place.** Removal is refused and names the delivery. Open it in **Deliveries** and resolve it there, for example with **Roll back…**, before you remove the binding.
+- **The delivery had started to change that place.** Removal is refused and names the delivery. Open it in **Activity → Deliveries** and resolve it there, for example with **Roll back…**, before you remove the binding.
 - **The binding is already gone.** An earlier release could leave a stopped delivery whose binding was removed and which still waits with its alert open. Retrying it does nothing useful. Retire it instead, as described below.
 
 Then add the correct binding and deliver through it.
 
 #### Retire a stopped delivery
 
-Open the delivery in **Deliveries**. **Retire delivery…** appears only when the server offers it for that delivery (`actions.retire` in its view), and then takes the place of **Retry delivery**. Over the API, use `POST /api/v1/deployments/{id}/retire`.
+Open the delivery in **Activity → Deliveries**. **Retire delivery…** appears only when the server offers it for that delivery (`actions.retire` in its view), and then takes the place of **Retry delivery**. Over the API, use `POST /api/v1/deployments/{id}/retire`.
 
 - **Offered only when nothing is left to do.** The delivery stopped, every place it planned is removed, and it never started to change the system.
 - **Offered only to whom it would work for.** A global administrator, as the route requires; no team role covers it. While a platform update or a restore holds changes, it is not offered and the reason is shown.
 - **Checked again when you confirm.** VERNIMP refuses with the reason when a place is still paired, the delivery put a certificate on the system or changed a place, a step after its plan started, or an agent operation is offered, leased, has an unknown outcome or wrote. An unclear write state always blocks retirement. Resolve it in the delivery first.
 - **Reads that never ran do not block.** A delivery from an earlier release can hold an agent read that its plan offered and that no agent ever picked up before the job stopped. It changed nothing and can no longer run. The audit event `deployment.retired` counts such reads as `invalidatedPlanReads`.
-- **What retiring does.** The job is cancelled. The original failed state and plan stay in **Deliveries → Retired deliveries**. The API marks the attempt with `retired: true`. The consumer's delivery alert for the certificate closes when nothing else is unresolved. Nothing is sent to the system and no approval is used.
+- **What retiring does.** The job is cancelled. The original failed state and plan stay in **Activity → Deliveries → Retired deliveries**. The API marks the attempt with `retired: true`. The consumer's delivery alert for the certificate closes when nothing else is unresolved. Nothing is sent to the system and no approval is used.
 - If the outcome of the request is unknown, reload the delivery before you try again.
 
 #### Close a delivery that was replaced or rolled back
@@ -542,7 +520,7 @@ Open the delivery and choose **Close delivery…**. It takes the place of **Reti
 - **When it is refused.** Work of the delivery is still queued or running, an agent may still carry out one of its operations, a service activation is open, or the result of a change is unknown at a place that no later delivery covers. The button is missing then, and the delivery and its job say what has to happen first.
 - **An unknown result stays visible.** If the last change was never confirmed, the dialog, the reason of the job and the entry `deployment.closed` in **History** say so. Versions whose result is unknown stay protected from deletion.
 
-To remove the consumer, choose **Open system** after retiring the delivery. If **Review stopped delivery** appears, another attempt can be retired. Once all attempts are retired and no other dependencies remain, choose **Remove…** and type the name. This works for retirements recorded by 0.1.27 too. A failed or cancelled job alone does not qualify. The name becomes available again. Historical deliveries keep the original ID, name and team visibility and show the consumer as removed. They never point at a new consumer with the same name.
+After retiring a delivery, choose **Open system**. [Check the effects of removal](#rename-remove-or-pause-a-consumer) before deleting anything. Retirement works for attempts recorded as retired by 0.1.27 too. A failed or cancelled job alone does not qualify. Historical deliveries keep the original ID, name and team visibility. They never point at a new system with the same name.
 
 ## Troubleshooting
 
@@ -555,7 +533,7 @@ To remove the consumer, choose **Open system** after retiring the delivery. If *
 | HTTP 401 or 403 from the system | A missing or rejected credential, or missing rights | A rejected credential stops further attempts at once, so the account is not locked by retries. Fix the rights, then use **Replace credential…** if needed. |
 | Bound, but not verified | The endpoint is not reachable from the server, the certificate is served by something in front of the system, the service has not reloaded yet, or public DNS is not configured for a public endpoint | Check the endpoint, the server name and the path from the VERNIMP server, then **Check live**. |
 | A delivery stops waiting for a service restart decision | The restart reply was lost | Check the service on the system, then choose **Confirm the service was restarted** or **Restart again…** on the job. |
-| Automatic delivery after renewal does not happen | The standing approval does not cover a new or changed binding | On the certificate page, review **Approve unattended renewal…**. |
+| Automatic delivery after renewal does not happen | The standing approval does not cover a new or changed binding | On the certificate, open **Unattended renewal**. If only delivery needs approval, choose **Approve delivery…** and review the places. |
 | A Proxmox VE delivery is refused | ACME domains are configured on the node | Remove them, or leave that node to its own ACME client. |
 | A stopped delivery keeps failing for a binding you no longer want | Retry repeats the same places | Remove the binding instead. See [When Retry is the wrong answer](#when-retry-is-the-wrong-answer). |
 | A replaced or rolled back delivery still needs attention | Its job was never ended | Use **Close delivery…**. See [Close a delivery that was replaced or rolled back](#close-a-delivery-that-was-replaced-or-rolled-back). |

@@ -126,13 +126,17 @@ func (p Policy) Validate() error {
 		if raw == "" {
 			continue
 		}
-		u, err := url.Parse(raw)
-		if err != nil || len(raw) > 2048 || u.Scheme != "http" || u.Hostname() == "" || u.User != nil ||
-			u.Fragment != "" || u.RawQuery != "" || u.ForceQuery || u.Path == "" || !asciiURL(raw) {
+		if !validPublicationURL(raw) {
 			return errors.New("publication URLs must be absolute HTTP URLs with a path, without credentials, queries or fragments")
 		}
 	}
 	return nil
+}
+
+func validPublicationURL(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && len(raw) <= 2048 && u.Scheme == "http" && u.Hostname() != "" && u.User == nil &&
+		u.Fragment == "" && u.RawQuery == "" && !u.ForceQuery && u.Path != "" && asciiURL(raw)
 }
 
 func asciiURL(s string) bool {

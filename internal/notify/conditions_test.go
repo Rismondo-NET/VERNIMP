@@ -94,6 +94,8 @@ var raisedAlerts = map[string][]alertCase{
 	`issuingca/expiry.go | "ca_profile" | cause.IssuingCAExpiryCheckFailed`:                    {{"ca_profile", "issuing", cause.IssuingCAExpiryCheckFailed}},
 	`issuingca/expiry.go | "certificate" | cause.IssuingCARetired`:                             {{"certificate", "a", cause.IssuingCARetired}},
 	`issuingca/issuer.go | "certificate" | conditionIssuance`:                                  {{"certificate", "a", "issuance_failed"}},
+	`lifecycle/adcs_crl.go | "ca_profile" | listUnknown`:                                       {{"ca_profile", "ca", cause.ADCSListUnknown}},
+	`lifecycle/adcs_crl.go | "ca_profile" | cause.ADCSListInUse`:                               {{"ca_profile", "ca", cause.ADCSListInUse}},
 	`lifecycle/actions.go | "ca_profile" | causes.IssuingCATrustChanged`:                       {{"ca_profile", "issuing", cause.IssuingCATrustChanged}},
 	`lifecycle/actions.go | "certificate" | condition`:                                         {{"certificate", "a", cause.ADCSCAError}, {"certificate", "a", "issuance_failed"}},
 	`lifecycle/actions.go | "consumer" | causes.HostInspectOnly`:                               {{"consumer", "target", cause.HostInspectOnly}},
@@ -128,6 +130,7 @@ var raisedAlerts = map[string][]alertCase{
 	`scep/intune.go | "scep_profile" | intuneCondition`:                                    {{"scep_profile", "scep", "scep_intune_certificate"}},
 	`scep/maintenance.go | "scep_profile" | grantCondition`:                                {{"scep_profile", "scep", "scep_grant_expiring"}},
 	`scep/maintenance.go | "scep_profile" | registrationCondition`:                         {{"scep_profile", "scep", "scep_registration_certificate"}},
+	`scep/order.go | "certificate" | WithheldCondition`:                                    {{"certificate", "a", "scep_acme_withheld"}},
 	`scep/stop.go | "scep_profile" | stopCondition`:                                        {{"scep_profile", "scep", "scep_certificate_withheld"}},
 	`updates/audit.go | "release" | condition`:                                             {{"release", "example/product:4711", cause.UpdateSignatureInvalid}, {"release", "example/product:4711", cause.UpdateTrustUnavailable}},
 	`updates/audit.go | "system" | UpdateFailed`:                                           {{"system", "platform_updates", cause.UpdateFailed}},
@@ -233,6 +236,24 @@ func alertFixture(t *testing.T) *Service {
  INSERT INTO monitored_endpoints(id,name,host,port,protocol,sni,interval_seconds,thresholds,paused,next_probe_ms) VALUES('endpoint','Intranet','web.example.test',443,'tls','web.example.test',3600,'[]',0,0);`)
 	checkRouting(t, err)
 	return s
+}
+
+func TestStoppedAgentUpdateNamesTheVersionedAction(t *testing.T) {
+	s := alertFixture(t)
+	m, err := s.alert(t.Context(), s.db.SQL(), "worker_host", "host-1", cause.AgentUpdateRetriesExhausted, nil)
+	checkRouting(t, err)
+	if !strings.Contains(m.NextAction, "Update the agent to the version shown") {
+		t.Errorf("next step names the wrong action: %q", m.NextAction)
+	}
+}
+
+func TestADCSListWarning(t *testing.T) {
+	s := alertFixture(t)
+	m, err := s.alert(t.Context(), s.db.SQL(), "ca_profile", "ca", cause.ADCSListUnknown, nil)
+	checkRouting(t, err)
+	if m.Cause.Severity != "warning" {
+		t.Fatalf("status unknown was sent as %q", m.Cause.Severity)
+	}
 }
 
 func TestEveryRaisedAlertIsExplained(t *testing.T) {

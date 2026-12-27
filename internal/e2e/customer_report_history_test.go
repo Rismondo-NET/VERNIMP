@@ -109,6 +109,54 @@ func TestCustomerReportFollowsTheOwnerTeam(t *testing.T) {
 	check("New", 1, 1, false)
 }
 
+// An ordinary handover keeps "Confirmed live" and each delivery's own live
+// check time.
+func TestCustomerReportKeepsConfirmedLiveAfterHandover(t *testing.T) {
+	w := newWorld(t)
+	w.configure(options{})
+	admin := w.admin()
+	oldTeam := id(w, admin.must(201, "POST", "/api/v1/teams", map[string]any{"name": "Old team"}))
+	newTeam := id(w, admin.must(201, "POST", "/api/v1/teams", map[string]any{"name": "New team"}))
+	report := reportList + "/" + id(w, admin.must(201, "POST", reportList, map[string]any{
+		"customer": "Old customer", "scope": "team", "teamId": oldTeam,
+		"language": "en", "timeZone": "UTC", "showTargets": true,
+	}))
+	admin.must(204, "PUT", "/api/v1/certificates/"+w.certID+"/owner-team", map[string]any{"teamId": oldTeam})
+	admin.must(204, "PUT", "/api/v1/consumers/"+w.consumerID+"/owner-team", map[string]any{"teamId": oldTeam})
+
+	start := w.clk.Now()
+	w.issue()
+	w.drive()
+
+	w.clk.Advance(24 * time.Hour)
+	w.admin().must(202, "POST", "/api/v1/certificates/"+w.certID+"/force-renew", nil)
+	w.drive()
+
+	w.clk.Advance(time.Hour)
+	before := w.customerReport(report, start, w.clk.Now())
+	wantResults := []string{"Confirmed live", "Confirmed live"}
+	beforeResults := before.section("Installation", "Result")
+	beforeChecked := before.section("Installation", "Live check")
+	if !slices.Equal(beforeResults, wantResults) || len(beforeChecked) != 2 || beforeChecked[0] == "" || beforeChecked[1] == "" || beforeChecked[0] == beforeChecked[1] {
+		t.Fatalf("before handover: results=%q checked=%q\n%v", beforeResults, beforeChecked, before.rows)
+	}
+	if !strings.Contains(before.html, "saw the new certificate") || strings.Contains(before.html, "could not see") {
+		t.Fatalf("before handover: unexpected page wording")
+	}
+
+	w.admin().must(204, "PUT", "/api/v1/certificates/"+w.certID+"/owner-team", map[string]any{"teamId": newTeam})
+	w.clk.Advance(time.Minute)
+	after := w.customerReport(report, start, w.clk.Now())
+	afterResults := after.section("Installation", "Result")
+	afterChecked := after.section("Installation", "Live check")
+	if !slices.Equal(afterResults, beforeResults) || !slices.Equal(afterChecked, beforeChecked) {
+		t.Fatalf("after handover: results=%q checked=%q; want %q and %q", afterResults, afterChecked, beforeResults, beforeChecked)
+	}
+	if !strings.Contains(after.html, "saw the new certificate") || strings.Contains(after.html, "could not see") {
+		t.Fatalf("after handover: unexpected page wording")
+	}
+}
+
 // Retention deletes the versions a renewal replaced. It was still a renewal.
 func TestCustomerReportAfterRetention(t *testing.T) {
 	w := newWorld(t)

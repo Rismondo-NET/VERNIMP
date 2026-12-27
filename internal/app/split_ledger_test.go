@@ -169,6 +169,9 @@ func TestSplitKeylessVersions(t *testing.T) {
 				if want == "key_missing" && (len(found.objects[want]) != 1 || !strings.HasPrefix(found.objects[want][0].Label, "Certificate Sample")) {
 					t.Fatalf("not named: %v", found.objects)
 				}
+				if name == "lost" && !strings.Contains(found.objects[want][0].Hint, "More → Edit automatic renewal… → Renew now") {
+					t.Fatal("the missing key hint must point to the renewal menu")
+				}
 				if why := map[string]string{"lost": "It is the current version.", "lost but served": "A verified endpoint of a binding still serves it.",
 					"lost rollback copy": "It is the rollback copy of a binding."}[name]; why != "" && found.objects[want][0].Label != "Certificate Sample, version 1: "+why {
 					t.Fatalf("reason missing: %v", found.objects)

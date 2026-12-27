@@ -2,7 +2,11 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"time"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 )
 
 // VersionHead pairs the latest version with its display number. Read both
@@ -14,9 +18,9 @@ type VersionHead struct {
 
 func CertificateVersionHeads(ctx context.Context, q Querier, ids []string) (map[string]VersionHead, error) {
 	rows, err := q.QueryContext(ctx, `SELECT `+verCols+`,
-		deleted_before+(SELECT count(*) FROM versions n WHERE n.certificate_id=v.certificate_id)
+		deleted_before+(SELECT count(*) FROM versions n WHERE n.certificate_id=v.certificate_id AND (n.created_ms,n.rowid)<=(v.created_ms,v.rowid))
 		FROM versions v WHERE v.rowid IN (
-			SELECT (SELECT rowid FROM versions WHERE certificate_id=wanted.value
+			SELECT (SELECT rowid FROM versions WHERE certificate_id=wanted.value AND NOT `+UnreleasedDeviceVersion+`
 				ORDER BY created_ms DESC,rowid DESC LIMIT 1) FROM json_each(?) wanted
 		)`, jsonString(ids))
 	if err != nil {
@@ -97,6 +101,42 @@ func BindingPlanDeployment(ctx context.Context, q Querier, b Binding, importMode
  JOIN deployment_bindings p ON p.rowid=(`+LatestBindingPlanSQL+`)
  WHERE b.id=? AND b.consumer_id=? AND b.certificate_id=?)`, importMode, b.ID, b.ConsumerID, b.CertificateID))
 	return d, notFound(err)
+}
+
+// BindingKeyInUse returns the key type and size read back from this selection.
+// A planned delivery, the latest issued version and a downstream TLS endpoint
+// can each name a different certificate. None establishes what is selected.
+func BindingKeyInUse(ctx context.Context, q Querier, b Binding) (pki.KeyPolicy, error) {
+	var fp string
+	err := q.QueryRowContext(ctx, `SELECT p.configured_fp FROM deployment_bindings p
+		JOIN deployments d ON d.id=p.deployment_id
+		WHERE p.binding_id=? AND d.consumer_id=? AND d.certificate_id=? AND p.configured_read_ms IS NOT NULL
+		ORDER BY p.configured_read_ms DESC,d.created_ms DESC,d.rowid DESC LIMIT 1`,
+		b.ID, b.ConsumerID, b.CertificateID).Scan(&fp)
+	if errors.Is(err, sql.ErrNoRows) {
+		// Before the first read-back the setup may have inspected the place.
+		var key string
+		err = q.QueryRowContext(ctx, `SELECT COALESCE((SELECT json_extract(p.value,'$.keepsKey')
+			FROM system_setups s, json_each(s.plan,'$.places') p
+			WHERE s.connection_profile_id=? AND s.certificate_id=? AND s.state<>'draft'
+				AND json_extract(p.value,'$.bindingId')=? AND json_extract(p.value,'$.consumerId')=?
+			ORDER BY s.updated_ms DESC,s.id LIMIT 1),'')`, b.ConnectionProfileID, b.CertificateID, b.ID, b.ConsumerID).Scan(&key)
+		return pki.KeyPolicy(key), err
+	}
+	if err != nil || fp == "" {
+		return "", err
+	}
+	leaves, err := KnownLeaves(ctx, q, []string{fp})
+	if err != nil {
+		return "", err
+	}
+	for _, saved := range leaves {
+		chain, err := pki.ParseCertificatesPEM([]byte(saved.PEM))
+		if err == nil && len(chain) > 0 && pki.Fingerprint(chain[0]) == fp {
+			return pki.KeyPolicyOf(chain[0].PublicKey), nil
+		}
+	}
+	return "", nil
 }
 
 // DeploymentViewPlaces reads the plans for a batch of visible deliveries.

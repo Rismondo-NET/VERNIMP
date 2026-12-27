@@ -375,7 +375,7 @@ test('the page says who starts the update that changes the root', () => {
   const V = hostsConsole('admin');
   const page = (fields) => V.views.host.render({ host: pendingHost({ state: 'active', mode: 'deliver', agent_root_left: 'version', agent_update_supported: true, ...fields }),
     alerts: [], connectionProfiles: [], consumers: [], services: [] }).text;
-  assert.match(page({ agent_update_policy: 'manual' }), /Agent trusts.*The root of the server.*Manual: an administrator starts it/s);
+  assert.match(page({ agent_update_policy: 'manual' }), /Agent trusts.*The root of the server.*Manual\. An administrator can start the update under Agent updates/s);
   assert.match(page({ agent_update_policy: 'off' }), /has to change the update policy first/);
   assert.match(page({ agent_update_policy: 'automatic' }), /policy is Automatic/);
   assert.match(page({ agent_update_supported: false }), /Run the current setup on the computer/);

@@ -49,6 +49,34 @@ dialog:has([data-template-editor]) {
 }
 
 /* AD CS: the agents in their order, and the templates read from Active Directory. */
+.adcs-list-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+[data-list-view] [data-source] + [data-source] {
+  margin-top: var(--space-4);
+  border-top: 1px solid var(--line);
+}
+[data-list-view] [data-source] + p {
+  margin-top: var(--space-4);
+}
+[data-list-view][aria-busy] {
+  cursor: progress;
+}
+[data-list-view] button {
+  overflow-wrap: anywhere;
+}
+.adcs-list-certificates dt {
+  color: var(--ink);
+  font-size: inherit;
+}
+@media (min-width: 801px) {
+  .definition.adcs-list-certificates > div {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 .adcs-choice {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

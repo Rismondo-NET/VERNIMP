@@ -6,7 +6,6 @@ import (
 	"crypto/sha1" // a key identifier, not a signature
 	"crypto/sha256"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"database/sql"
 	"encoding/asn1"
 	"errors"
@@ -18,6 +17,7 @@ import (
 	wire "github.com/smallstep/scep"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/namepolicy"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
@@ -110,25 +110,12 @@ func namesAccount(san pki.SAN) bool {
 func (s Settings) checkContent(csr *x509.CertificateRequest) error {
 	bad := refuse(wire.BadRequest, causeContent)
 	refused := func(id asn1.ObjectIdentifier) error { return refuse(wire.BadRequest, causeContent+":"+id.String()) }
-	var body struct {
-		Version    int
-		Subject    asn1.RawValue
-		PublicKey  asn1.RawValue
-		Attributes []asn1.RawValue `asn1:"tag:0"`
-	}
-	if rest, err := asn1.Unmarshal(csr.RawTBSCertificateRequest, &body); err != nil || len(rest) != 0 {
+	attributes, ok := workerchan.DeviceRequestAttributes(csr)
+	if !ok {
 		return bad
 	}
-	// crypto/x509 passes over attributes it does not know or cannot read.
 	seen := map[string]bool{}
-	for _, raw := range body.Attributes {
-		var a struct {
-			ID     asn1.ObjectIdentifier
-			Values []asn1.RawValue `asn1:"set"`
-		}
-		if rest, err := asn1.Unmarshal(raw.FullBytes, &a); err != nil || len(rest) != 0 {
-			return bad
-		}
+	for _, a := range attributes {
 		if seen[a.ID.String()] || slices.ContainsFunc(refusedAttributes, a.ID.Equal) ||
 			a.ID.Equal(oidExtensions) && len(a.Values) != 1 || a.ID.Equal(oidNameValue) && !isValidityPeriod(a.Values) {
 			return refused(a.ID)
@@ -165,7 +152,7 @@ func (s Settings) checkContent(csr *x509.CertificateRequest) error {
 				return bad
 			}
 		case e.Id.Equal(oidApplications):
-			if !s.allowsApplications(e.Value) {
+			if !s.allowsUsages(applicationUsages(e.Value)) {
 				return bad
 			}
 		case unknownExtension(e.Id):
@@ -278,21 +265,21 @@ func (s Settings) allowsUsages(usages []asn1.ObjectIdentifier) bool {
 	})
 }
 
-// allowsApplications reads the application policies. Windows gives them
+// applicationUsages reads the application policies. Windows gives them
 // priority over the extended key usage.
-func (s Settings) allowsApplications(value []byte) bool {
+func applicationUsages(value []byte) []asn1.ObjectIdentifier {
 	var policies []struct {
 		ID         asn1.ObjectIdentifier
 		Qualifiers asn1.RawValue `asn1:"optional"`
 	}
 	if rest, err := asn1.Unmarshal(value, &policies); err != nil || len(rest) != 0 {
-		return false
+		return nil
 	}
 	var usages []asn1.ObjectIdentifier
 	for _, p := range policies {
 		usages = append(usages, p.ID)
 	}
-	return s.allowsUsages(usages)
+	return usages
 }
 
 // checkADCS checks a profile whose certificates an AD CS CA issues.
@@ -534,85 +521,29 @@ func (s *Server) CheckDeviceCertificate(ctx context.Context, q store.Querier, jo
 	if err != nil {
 		return "", false, err
 	}
-	if digestOf(leaf.RawSubjectPublicKeyInfo) != row.key {
-		return "AD CS returned a certificate for a different key", false, nil
-	}
-	if leaf.IsCA {
-		return "AD CS returned a CA certificate", false, nil
-	}
-	const names = "AD CS returned names that differ from the request. Set the subject of the template to Supply in the request"
-	issued := request{keyType: row.keyType}
-	if issued.identity.Subject, _, err = parseSubject(leaf.RawSubject); err != nil {
-		return names, false, nil
-	}
 	csr, err := s.deviceCSR(ctx, q, job, row)
 	if err != nil {
 		return "", false, err
 	}
-	hasKeyUsage := false
+	// The template may set the same extension to a value of its own.
 	for _, e := range leaf.Extensions {
-		// The template may set the same extension to a value of its own.
-		copied := func(asked pkix.Extension) bool { return asked.Id.Equal(e.Id) && bytes.Equal(asked.Value, e.Value) }
-		if unknownExtension(e.Id) && slices.ContainsFunc(csr.csr.Extensions, copied) {
+		if unknownExtension(e.Id) && copiedExtension(csr.csr, e) {
 			return "AD CS copied an extension from the request that VERNIMP does not know (" + e.Id.String() + ")", false, nil
 		}
-		switch {
-		case e.Id.Equal(oidSAN):
-			issued.identity.SANs, err = parseSANs(&x509.CertificateRequest{DNSNames: leaf.DNSNames, EmailAddresses: leaf.EmailAddresses,
-				IPAddresses: leaf.IPAddresses, URIs: leaf.URIs}, e.Value)
-			if err != nil {
-				return names, false, nil
-			}
-		case e.Id.Equal(oidAccountSID):
-			return "AD CS added a Windows account identifier (SID) to the certificate, which can then sign in as that account", false, nil
-		case e.Id.Equal(oidSubjectKeyID):
-			if !identifiesKey(e.Value, leaf.RawSubjectPublicKeyInfo) {
-				return workerchan.ForeignKeyIdentifier, false, nil
-			}
-		case e.Id.Equal(oidKeyUsage):
-			hasKeyUsage = true
-		case e.Id.Equal(oidApplications):
-			if !p.allowsApplications(e.Value) {
-				return "AD CS returned application policies that the enrollment profile does not allow", false, nil
-			}
-		}
 	}
-	// A template may leave out a subject field, but it may not add one.
-	requested := row.identity
-	extra := slices.ContainsFunc(issued.identity.Subject, func(a attribute) bool { return !slices.Contains(requested.Subject, a) })
-	issuedNames, wanted := issued.identity, requested
-	issuedNames.Subject, wanted.Subject = nil, nil
-	if extra || issued.identity.commonName() != requested.commonName() || !issuedNames.equal(wanted) {
-		return names, false, nil
-	}
-	usages := slices.Clone(leaf.UnknownExtKeyUsage)
-	for _, u := range leaf.ExtKeyUsage {
-		id := asn1.ObjectIdentifier{0}
-		switch u {
-		case x509.ExtKeyUsageServerAuth:
-			id = usageOIDs["server_auth"]
-		case x509.ExtKeyUsageClientAuth:
-			id = usageOIDs["client_auth"]
-		}
-		usages = append(usages, id)
-	}
-	// The CA can take the word of whoever sends the request for that. Here this is
-	// the agent, which knows nothing about the key.
-	for _, policy := range leaf.PolicyIdentifiers {
-		if last := len(attested) - 1; len(policy) == len(attested) && policy[:last].Equal(attested[:last]) && policy[last] >= attested[last] && policy[last] <= attested[last]+2 {
-			return "AD CS says in the certificate that the key is in a TPM, which nobody has checked. Turn off key attestation on the template", false, nil
-		}
-	}
-	if !p.allowsUsages(usages) {
-		return "AD CS returned an extended key usage that the enrollment profile does not allow, or none. Set only the allowed usages on the template", false, nil
-	}
-	if !hasKeyUsage || leaf.KeyUsage&(x509.KeyUsageDigitalSignature|x509.KeyUsageKeyEncipherment|x509.KeyUsageKeyAgreement) == 0 || !p.allowsKeyUsage(leaf.KeyUsage) {
-		return "AD CS returned a key usage that the enrollment profile does not allow, or none", false, nil
-	}
-	// Whenever the profile manages names, AD CS must return the profile mark
-	// exactly once, independent of any other name or list rule.
-	if p.checkMark(issued.identity) != nil {
+	issued, reason := p.checkDeviceLeaf(row, csr.csr, leaf)
+	switch reason {
+	case "":
+	case "mark":
 		return "AD CS returned a subject without the ID of the enrollment profile (OU=" + p.ID + "), or with it more than once. The CA and the template must take the subject over from the request", false, nil
+	case "identifier":
+		return workerchan.ForeignKeyIdentifier, false, nil
+	case "names":
+		return "AD CS returned names that differ from the request. Set the subject of the template to Supply in the request", false, nil
+	case "extended_usage":
+		return "AD CS returned an extended key usage that the enrollment profile does not allow, or none. Set only the allowed usages on the template", false, nil
+	default:
+		return cause.DeviceCertificateReason(reason), false, nil
 	}
 	// The certificate matches the request and usages. If the stored request itself
 	// no longer fits the profile, withhold only this certificate without stopping

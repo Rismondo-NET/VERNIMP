@@ -79,7 +79,7 @@
         note: p.replacement ? `Version ${p.replacement.number} has a different key.`
           : ordering ? 'The order is in progress. This page updates by itself.'
           : stopped ? 'The latest order stopped. See Latest order below.' : 'The new version gets a new private key.',
-        act: manage && !p.replacement && !ordering && !stopped && button('Renew now…', { action: 'reissue-deliver', data: { id: c.id }, tone: 'primary', allowed: !!allowed?.allowed, reason: allowed?.reason }) },
+        act: manage && !p.replacement && !ordering && !stopped && button('Renew now', { action: 'reissue-deliver', data: { id: c.id }, tone: 'primary', allowed: !!allowed?.allowed, reason: allowed?.reason }) },
       own && { label: 'Deliver and check the new version', state: !p.replacement ? 'todo' : p.open.length ? 'next' : 'done',
         note: !p.used.length ? 'No service has received this certificate from VERNIMP.'
           : !p.replacement ? 'Starts after the order.'
