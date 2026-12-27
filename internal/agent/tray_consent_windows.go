@@ -49,7 +49,7 @@ func (w *trayWindow) installedConsent(start bool) (windows.Handle, error) {
 	if r.running == nil || windows.GetCurrentProcessToken().IsElevated() {
 		return 0, errConsentPage
 	}
-	paths, err := consentPaths()
+	paths, err := programPaths()
 	if err != nil || paths.program != r.paths.program {
 		return 0, errConsentPage
 	}

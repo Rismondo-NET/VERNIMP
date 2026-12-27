@@ -867,7 +867,7 @@ Before approving a request by hand, open **Approve…** and compare the key fing
 
 ### Devices managed by Intune
 
-VERNIMP uses the interface Microsoft documents for third-party certification authorities. It was tested with a live Intune tenant and one Windows 11 computer: the first certificate from a VERNIMP CA, and its report to Intune. Renewal and the other platforms were only tested against a local double. The setup script as a whole was only tested against a copy of Microsoft Graph in memory. Its calls for the certificate, the permissions and the Intune profiles were used in that live tenant before. Creating and finding the app registration by its unique name follows Microsoft's documentation and has not run in a live tenant. Try one device per platform before a rollout. Only the public Microsoft cloud is supported.
+VERNIMP uses the interface Microsoft documents for third-party certification authorities. It was tested with a live Intune tenant. One Windows 11 computer got its first certificate from a VERNIMP CA, another one from a Windows CA. A virtual Android 17 device with a work profile got one from a VERNIMP CA. Renewal and the other platforms were only tested against a local double. [What has been tested](DEVICE-CERTIFICATES.md#what-has-been-tested) lists each case. The setup script as a whole was only tested against a copy of Microsoft Graph in memory. Its calls for the certificate, the permissions and the Intune profiles were used in that live tenant before. Creating and finding the app registration by its unique name follows Microsoft's documentation and has not run in a live tenant. Try one device per platform before a rollout. Only the public Microsoft cloud is supported.
 
 The server opens HTTPS connections to `login.microsoftonline.com`, `graph.microsoft.com` and an address below `manage.microsoft.com`.
 
@@ -2108,7 +2108,79 @@ A managed update holds new work, drains active operations, stops the server, tak
 - **Metrics token and rollback.** Updaters through 0.1.36 cannot prove their own rollback when the pre-update backup holds a metrics token: the database is restored and the token revoked, but the update stops at `rollback_data` with **Recovery required**, and `recover rollback` repeats that result. The fix takes effect only after a successful update, because a failed update is rolled back by the updater that was installed before it. Before updating a server from 0.1.36 or earlier, revoke the metrics token in **Settings → Monitoring → Prometheus metrics**, update, then generate a new token. Without a metrics token nothing changes.
 - **Recovery required.** Leave the hold and boot protection intact. Confirm which release and data snapshot belong together. Read the recovery options from the matching updater. Preserve both releases and the backup until recovery is complete.
 - **Database changes after 0083.** Before upgrading, verify a backup and access to the matching keys and binaries. Migrations 0085 through 0093 add delivery holds, notification routing, request tracking, certificate revisions, binding switches, revocation records and indexes. Numbers 0084 and 0091 are unused. The upgrade records the existing destinations for pending deliveries without a plan. Reconcile all external changes, especially revocations and unresolved orders, before resuming from a restored backup.
-- **Manual downgrade.** From 0.1.50 to 0.1.49 follow [the section below](#go-back-from-0150-to-0149). For every other pair of releases use a backup. An update can change the database, and an earlier release then refuses to start on it with `database schema … is newer than this release`. In that case, keep the older server offline. Use a compatible backup taken just before the update, its matching key material and the earlier release, and follow [Restore an archive](#restore-an-archive) on an isolated host. Keep the newest intact erasure ledger with the database. Releases through 0.1.36 ignore it; see [Updates, rollback and earlier releases](#updates-rollback-and-earlier-releases). Restoring loses database changes after the snapshot. It does not undo orders already placed or changes already written to targets. An earlier release may lack the delivery and renewal checks below. Compare live certificates with the inventory and check the CA’s order history before restarting automation.
+- **Manual downgrade.** From 0.1.51 follow [Go back from 0.1.51](#go-back-from-0151). From 0.1.50 to 0.1.49 follow [its own section](#go-back-from-0150-to-0149). For every other pair of releases use a backup. An update can change the database, and an earlier release then refuses to start on it with `database schema … is newer than this release`. In that case, keep the older server offline. Use a compatible backup taken just before the update, its matching key material and the earlier release, and follow [Restore an archive](#restore-an-archive) on an isolated host. Keep the newest intact erasure ledger with the database. Releases through 0.1.36 ignore it; see [Updates, rollback and earlier releases](#updates-rollback-and-earlier-releases). Restoring loses database changes after the snapshot. It does not undo orders already placed or changes already written to targets. An earlier release may lack the delivery and renewal checks below. Compare live certificates with the inventory and check the CA’s order history before restarting automation.
+
+### Go back from 0.1.51
+
+0.1.51 changes the database. No earlier version can use it afterwards, so the way back is 0.1.50 with a backup from before the update. If an update fails before it is finished, the updater goes back by itself. This section is for later.
+
+**What you lose.** Everything after the backup is missing: certificates, systems, settings, users and history. Certificates that 0.1.51 issued stay on your systems, but VERNIMP no longer has them or their keys. Orders at a CA and changes on systems are not undone. If you can wait for a correction, stay on 0.1.51.
+
+**Check first.** These steps are only for a server without separate tenants, with its data in `/var/lib/vernimp` on the same volume as `/var/lib`:
+
+```sh
+sudo /opt/vernimp/current/vernimp-installer status
+sudo grep '"database"' /etc/vernimp/vernimpd.json
+findmnt /var/lib/vernimp
+```
+
+The first command shows phase `installed`, the second names `/var/lib/vernimp/vernimp.db`, the third prints nothing. Otherwise restore on another server, see [The server is lost](#the-server-is-lost).
+
+1. Find the backup. An update in the console leaves one, made by the version before it:
+
+   ```sh
+   sudo sh -c 'ls -l /var/lib/vernimp/update_*/before.vbackup /var/lib/vernimp/backups/*.vbackup'
+   ```
+
+   Take the last one from before the update. The time in the list is the time of the server. A backup made by 0.1.51 does not work: 0.1.50 refuses it and changes nothing.
+2. Copy the backup and the key `/etc/vernimp/kek` off the server, each to a different place.
+3. Stop 0.1.51 and set its folders aside:
+
+   ```sh
+   sudo /opt/vernimp/current/vernimp-installer uninstall &&
+     for d in /etc/vernimp /opt/vernimp /var/lib/vernimp; do sudo mv -nT "$d" "$d.0.1.51" || break; done
+   sudo ls -ld /etc/vernimp* /opt/vernimp* /var/lib/vernimp*
+   ```
+
+   Go on only if it says **The console no longer runs on this server** and the list has just the three names with `.0.1.51`. Your data, settings and key are kept in them. Folders of an agent on this server, such as `/etc/vernimp-agent`, and `/var/lib/vernimp.before-restore-…` from an earlier restore are listed too and stay where they are.
+
+   If `uninstall` refused, nothing has changed: follow its message. If only some folders were moved, rename those back and install 0.1.51 again. It continues with its data.
+4. Look with `sudo ls /etc/vernimp.0.1.51`. If it has `release-keys.json` or `release-rotation.json`, keep the publisher keys that you trust:
+
+   ```sh
+   sudo install -d -m 755 /etc/vernimp
+   sudo sh -c 'cp -p /etc/vernimp.0.1.51/release-*.json /etc/vernimp/'
+   ```
+
+5. Install 0.1.50 with the same console name and port, also if the backup is from an older version. 0.1.49 and earlier can put an old certificate over a newer one after a restore. Do not create an administrator.
+
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/Rismondo-NET/VERNIMP/main/deploy/get-vernimp.sh | sudo sh -s -- --version 0.1.50
+   ```
+
+6. Compare the settings of the server:
+
+   ```sh
+   sudo diff /etc/vernimp.0.1.51/vernimpd.json /etc/vernimp/vernimpd.json
+   ```
+
+   Leave `listen` and `allowed_hosts` in the new file as the installation set them: the restore looks for the console there. Take over the other differences, such as the addresses for agents and devices, the allowed networks and the update source. If the old file has `kek_version`, it must be in the new one before you restore. The restore starts the service with these settings, so do not restart it now.
+7. Restore the backup. Give the path that you found, now below `/var/lib/vernimp.0.1.51`:
+
+   ```sh
+   sudo /opt/vernimp/current/vernimp-installer restore --archive /var/lib/vernimp.0.1.51/update_…/before.vbackup
+   ```
+
+   For the key type `/etc/vernimp.0.1.51/kek`. For the list of deleted keys type `/var/lib/vernimp.0.1.51/vernimp.db.erasures`, if that file exists. It keeps certificate keys deleted since the backup from coming back.
+8. Sign in with your previous account and do [what waits after the restore](#after-the-restore). Compare **Live check** before you resume a system: it can show a newer certificate that 0.1.51 delivered. Computers with an agent wait as well. Compare the key of each one and allow delivery again. Connect computers again that were added after the backup.
+
+[When renewal starts again after a restore](#restore-an-archive) lists what is ordered and when. If **Platform updates** shows **Request unconfirmed**, or **Installing** in the first ten minutes after the update, that is the update to 0.1.51, which the backup still remembers.
+
+**Go forward again** with a normal update to 0.1.51 or later. It keeps the restored data.
+
+**Return to the data of 0.1.51** only if you have not acknowledged the restore, resumed a system or deleted a certificate in 0.1.50. Nothing checks this for you: 0.1.51 would go on where it stopped, could order again and could put an older certificate back. Run step 3 again with `.0.1.50` as the ending, rename the three `.0.1.51` folders back and install with the command in step 5 and `--version 0.1.51`.
+
+When you are sure, delete the folders that you set aside, ending in `.0.1.51` or `.0.1.50`, and `/var/lib/vernimp.before-restore-…`. They contain keys and data.
 
 ### Go back from 0.1.50 to 0.1.49
 

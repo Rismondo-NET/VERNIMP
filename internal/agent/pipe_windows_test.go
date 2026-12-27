@@ -293,6 +293,7 @@ func TestBridgeEnvironmentIsLimitedToSystemPaths(t *testing.T) {
 		"windir=" + winDir,
 		"COMSPEC=" + filepath.Join(system, "cmd.exe"),
 		"PATH=" + system + ";" + psHome,
+		"PATHEXT=.COM;.EXE;.BAT;.CMD",
 		"PSModulePath=" + filepath.Join(psHome, "Modules"),
 		"OS=Windows_NT",
 		"TEMP=" + state,
@@ -354,6 +355,22 @@ func TestBridgeEnvironmentIsLimitedToSystemPaths(t *testing.T) {
 	slices.Sort(got)
 	if !slices.Equal(got, want) {
 		t.Fatalf("bridge environment = %v, want %v", got, want)
+	}
+}
+
+// The scripts start Windows PowerShell and read its exit code. In a real
+// child with this environment that must work, not only in the test's own.
+func TestBridgeCommandWaitsForPrograms(t *testing.T) {
+	cmd, err := newBridgeCommand(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Args = []string{cmd.Path, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", `$ErrorActionPreference = 'Stop'; Set-StrictMode -Version 3
+$said = & ([IO.Path]::Combine([Environment]::SystemDirectory, 'WindowsPowerShell\v1.0\powershell.exe')) -NoProfile -NonInteractive -Command 'Write-Output read; exit 7'
+"$said $LASTEXITCODE"`}
+	out, err := cmd.Output()
+	if err != nil || strings.TrimSpace(string(out)) != "read 7" {
+		t.Fatalf("program started from the bridge: %q, %v", out, err)
 	}
 }
 

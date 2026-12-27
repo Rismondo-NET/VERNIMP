@@ -20,7 +20,9 @@ var errConsentPage = errors.New("the installed consent page is unavailable")
 
 // Use the same raw machine registry locations and restricted expansion as
 // the SYSTEM bridge. Never accept a path supplied by the invoking session.
-func consentPaths() (agentPaths, error) {
+// Windows' own lookup of the known folders also needs SystemDrive in the
+// environment, which a tray started by an update of an earlier release lacks.
+func programPaths() (agentPaths, error) {
 	win, err := windows.GetSystemWindowsDirectory()
 	if err != nil {
 		return agentPaths{}, err
@@ -223,7 +225,7 @@ func ADCSWindow() error {
 	if !windows.GetCurrentProcessToken().IsElevated() {
 		return errConsentPage
 	}
-	p, err := consentPaths()
+	p, err := programPaths()
 	if err != nil {
 		return err
 	}

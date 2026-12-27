@@ -187,7 +187,7 @@ func RunTray(c clock.Clock, version string) error {
 	if session == 0 {
 		return errors.New("the VERNIMP tray requires an interactive Windows session")
 	}
-	if p, err := windowsPaths(); err == nil {
+	if p, err := programPaths(); err == nil {
 		if exe, err := os.Executable(); err == nil {
 			if cmd := p.trayInstead(exe); cmd != nil {
 				if err := cmd.Start(); err != nil {

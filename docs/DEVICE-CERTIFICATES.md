@@ -110,7 +110,8 @@ Use a Windows user synchronized from Active Directory to Microsoft Entra ID. Reg
 | Platform | Enrollment or check | CA | Evidence |
 | --- | --- | --- | --- |
 | Windows 11 | Intune device, earlier build | VERNIMP | tested on real systems — one PC, first certificate and report to Intune |
-| Windows | Intune device, 0.1.49 | VERNIMP or AD CS | not tested — no live enrollment on this version |
+| Windows 11 | Intune device, 0.1.49 | AD CS | tested on real systems — one PC, first certificate with the key in the TPM. Renewal not tested |
+| Windows 11 | Intune device, 0.1.49 | VERNIMP | not tested on this version |
 | Windows | Intune device, 0.1.46–0.1.48 | AD CS | tested on real systems — **failed** on one PC, policy received, no certificate installed |
 | Windows | Windows SCEP client in a lab, outside live Intune | AD CS | tested on real systems — first certificate installed with the 0.1.48 fix after the agent update |
 | Android 17 | Intune device, personally owned work profile, common names from a list | VERNIMP | tested on real systems — one VM on a development build, live Intune report and matching work KeyChain thumbprint. App sign-in untested |
