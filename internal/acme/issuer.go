@@ -349,11 +349,10 @@ func (s *Issuer) hosts(ca bool, dns dnsHosts) func(context.Context, engine.Job) 
 		}
 		var out []string
 		if ca {
-			u, err := url.Parse(sub.ca.DirectoryURL)
-			if err != nil {
+			if _, err := url.Parse(sub.ca.DirectoryURL); err != nil {
 				return nil, remote.New(remote.Terminal, "CA directory URL", err)
 			}
-			out = append(out, u.Host)
+			out = append(out, DirectoryPauseKeys(sub.ca.DirectoryURL)...)
 		}
 		var used []string
 		switch dns {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -47,6 +48,9 @@ type Error struct {
 	Kind       Kind
 	RetryAfter time.Duration
 	Host       string // host:port that answered, for rate-limit pauses
+	// Pause is the key that a rate limit pauses, if it is not Host: the host
+	// and a digest of what else tells the place apart (see PausedName).
+	Pause string
 	// Subject names the object whose credential was used when more than one
 	// object can reach the same host (two DNS profiles of one provider).
 	Subject string
@@ -65,6 +69,21 @@ func (e *Error) Error() string {
 
 // Unwrap returns the cause.
 func (e *Error) Unwrap() error { return e.Err }
+
+// PauseKey is the key under which a rate limit of this error pauses.
+func (e *Error) PauseKey() string {
+	if e.Pause != "" {
+		return e.Pause
+	}
+	return e.Host
+}
+
+// PausedName is what a person may read of a pause key: the host, without the
+// digest that keeps two places of one host apart.
+func PausedName(key string) string {
+	host, _, _ := strings.Cut(key, "#")
+	return host
+}
 
 // New builds a classified error.
 func New(k Kind, msg string, cause error) *Error { return &Error{Kind: k, Msg: msg, Err: cause} }

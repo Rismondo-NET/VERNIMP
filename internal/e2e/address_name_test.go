@@ -94,6 +94,10 @@ func TestOldAlertAboutTheAddressCloses(t *testing.T) {
 	if n := w.count(`SELECT count(*) FROM audit_log WHERE action='binding.endpoints_changed'`); n != 1 {
 		t.Fatalf("%d records of the change", n)
 	}
+	// M4: a former team's report reads what the delivery had, not the place's [].
+	if n := w.count(`SELECT count(*) FROM audit_log WHERE action='binding.endpoints_changed' AND actor='system' AND detail->>'$.plan[0].sni'='127.0.0.1'`); n != 1 {
+		t.Fatal("the change does not record the delivery's plan")
+	}
 	w.probeNow()
 	if n := w.count(`SELECT count(*) FROM audit_log WHERE action='binding.endpoints_changed'`); n != 1 {
 		t.Fatalf("%d records after another check", n)

@@ -176,15 +176,19 @@ func (d *Deployer) parkKeyMissing(ctx context.Context, s subject) error {
 	return &configuredMismatchParked{&engine.Parked{Reason: cause.Sentence(why, false), Code: why.Code, Evidence: why.Evidence}}
 }
 
-// writtenOnce stops before a write that a person has to ask for again. It is for
-// kinds with WrittenOnce: there one report of this attempt is enough, done or
-// failed. Somebody can have selected the former certificate by hand since. The
-// agent says lease_expired only before its write, so that one does not count.
-func (d *Deployer) writtenOnce(ctx context.Context, s subject, job engine.Job, step string, p store.DeploymentBinding, object string) error {
-	kind, _ := s.adapter.Manifest().BindingKind(p.Kind)
-	if kind.WrittenOnce == "" || !d.asksHost(s) {
+// writtenOnce stops before a write that a person has to ask for again. A place
+// that the agent reported done in this attempt and that the read-back shows with
+// another certificate was changed by somebody since, often back to the former
+// one on purpose: that is never written over again (cause.BindingReplaced). For
+// kinds with WrittenOnce one report of this attempt is enough, done or failed.
+// The agent says lease_expired only before its write, so that one does not
+// count, and neither does a write that was never answered. seen is what the
+// read-back found at the place.
+func (d *Deployer) writtenOnce(ctx context.Context, s subject, job engine.Job, step string, p store.DeploymentBinding, object string, seen []string) error {
+	if !d.asksHost(s) {
 		return nil
 	}
+	kind, _ := s.adapter.Manifest().BindingKind(p.Kind)
 	// The usual first write is settled by the job alone, without the host's history.
 	if s.dep.SeparatedFrom == "" {
 		wrote, err := d.Workers.HasWrite(ctx, job.ID, workerchan.Bind)
@@ -199,10 +203,19 @@ func (d *Deployer) writtenOnce(ctx context.Context, s subject, job engine.Job, s
 	if err != nil || !out.Current || out.Lost || out.Reason == cause.AgentLeaseExpired || out.StepAttempt == engine.StepAttempt(ctx) {
 		return err // The last: this is the answer to the write that the step waited for.
 	}
-	if !out.Failed {
+	switch {
+	case !out.Failed && kind.WrittenOnce != "":
 		out.Reason = kind.WrittenOnce
+	case !out.Failed:
+		out.Reason = cause.BindingReplaced
+	case kind.WrittenOnce == "":
+		return nil // A failed write is repeated up to its limit.
 	}
-	return parkRefused(step, out)
+	why := workerWriteFailure(cause.WorkerBindRefused, 1, step == stepRestore, []workerchan.BindOutcome{out})
+	if out.Reason == cause.BindingReplaced && !slices.ContainsFunc(seen, func(o string) bool { return o != "" }) {
+		why.Evidence["selected"] = "none" // say what was seen, not who changed it
+	}
+	return &configuredMismatchParked{&engine.Parked{Reason: cause.Sentence(why, false), Code: why.Code, Evidence: why.Evidence}}
 }
 
 func parkRefused(step string, out workerchan.BindOutcome) error {

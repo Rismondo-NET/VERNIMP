@@ -355,7 +355,7 @@ func (r rollback) restore(ctx context.Context, job engine.Job) error {
 				continue
 			}
 			again = true
-		} else if err := d.writtenOnce(ctx, s, job, stepRestore, p, p.Replaces); err != nil {
+		} else if err := d.writtenOnce(ctx, s, job, stepRestore, p, p.Replaces, st.Bindings[p.Key]); err != nil {
 			return notRestored(err)
 		}
 		conservative := s.adapter.Manifest().Capabilities.EventuallyConsistentReadBack

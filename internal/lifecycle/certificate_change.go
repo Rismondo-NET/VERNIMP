@@ -276,7 +276,12 @@ func (s *Service) changePlan(ctx context.Context, q store.Querier, change change
 	if err != nil {
 		return plan, err
 	}
-	review := s.deliveryReview(ctx, q, deliveryNames(next, ""))
+	names := deliveryNames(next, "")
+	earlier, err := earlierVersions(ctx, q, old.ID, "", names)
+	if err != nil {
+		return plan, err
+	}
+	review := s.deliveryReview(ctx, q, old.ID, names, earlier)
 	for _, b := range bindings {
 		consumer, err := store.GetConsumer(ctx, q, b.ConsumerID)
 		if err != nil {
