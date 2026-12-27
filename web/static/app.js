@@ -781,9 +781,11 @@
         await updateBanner();
         return;
       }
-      // The server answered: what the page shows is gone, and so is everything that could be done with it.
-      if (error.status === 404) {
-        if ($('#modal').open) $('#modal').addEventListener('close', () => refresh(), { once: true });
+      // The view says so itself: what the page shows was deleted, and so is everything that could be done with it.
+      // Any other 404 may come from a proxy or from something beside it.
+      if (error.gone) {
+        setStale(false);
+        if ($('#modal').open) $('#modal').addEventListener('close', () => refresh({ force: true }), { once: true });
         else await navigate();
         return;
       }

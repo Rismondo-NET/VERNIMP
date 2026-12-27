@@ -34,13 +34,14 @@ test('the names in the Intune profiles are read on demand and explained', () => 
   const connection = () => ({ profileId: ID, ...stored.intune, certificateSha256: stored.intuneCertificate.sha256 });
   const REFUSED = 'Microsoft Graph refused access. The app registration may lack the application permission DeviceManagementConfiguration.Read.All with admin consent, or Entra ID does not apply it yet. The cause can also be a missing Intune license or a policy of the tenant.';
   let result = { state: 'refused', message: REFUSED, readAt: at, profiles: [] };
-  let gone = false;
+  let gone = false, away = null; // away: a read that a proxy answers with a page of its own, or that finds nothing
   let foreign = {}, lost = null; // lost: how the server answers for the script
   await page.size(1280, 900);
   await page.rules([
     { match: (url, m) => m === 'POST' && path(url) === `scep-profiles/${ID}/intune-profiles`, get fulfill() { return result.refused || { body: { connection: { ...connection(), ...foreign }, ...result } }; } },
     { match: (url, m) => m === 'GET' && path(url) === `scep-profiles/${ID}/intune-script` && new URL(url).searchParams.get('for') === 'reading', get fulfill() { return lost || { body: { script: 'reading script', connection: { ...connection(), ...foreign } } }; } },
     { match: (url, m) => m === 'GET' && path(url) === `scep-profiles/${ID}/intune-script`, fulfill: { body: { script: 'x', subject: 'CN=Device-{{AAD_Device_ID}}', certificateProfiles: ['Root'], scepProfile: 'Laptops' } } },
+    { match: (url, m) => m === 'GET' && !!away && path(url) === away.path, get fulfill() { return away.answer; } },
     ...Object.entries(answers).map(([name, body]) => ({ match: (url, m) => m === 'GET' && path(url) === name, get fulfill() { return gone && name === `scep-profiles/${ID}` ? { code: 404, body: { error: 'not found' } } : { body: answers[name] ?? body }; } })),
     { match: (url, m) => m === 'GET' && new URL(url).pathname.startsWith('/api/v1/'), fulfill: { body: {} } },
   ]);
@@ -135,15 +136,17 @@ test('the names in the Intune profiles are read on demand and explained', () => 
     };
     window.plainly = () => { AbortSignal.timeout = plain; window.fetch = send; return true; };
   })()`);
-  await timeouts(false);
-  await read('could not be read');
-  assert.deepEqual(await page.eval('window.waits'), [60000]);
-  await page.eval('window.plainly()');
+  try {
+    await timeouts(false);
+    await read('could not be read');
+    assert.deepEqual(await page.eval('window.waits'), [60000]);
+  } finally { await page.eval('window.plainly()'); }
   // A call that takes longer than that says so and keeps the earlier list.
-  await timeouts(true);
-  await read('No answer from the server');
-  assert.match(await names(), /This is the earlier result.*Kiosks/s);
-  await page.eval('window.plainly()');
+  try {
+    await timeouts(true);
+    await read('No answer from the server');
+    assert.match(await names(), /This is the earlier result.*Kiosks/s);
+  } finally { await page.eval('window.plainly()'); }
   result = { state: 'read', readAt: at, profiles: [] };
   await read('No SCEP profiles returned');
   assert.match(await names(), SCOPE);
@@ -212,9 +215,25 @@ test('the names in the Intune profiles are read on demand and explained', () => 
   await page.eval('new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))');
   assert.match(await names(), /Not read yet/, 'an answer for the earlier connection is not shown');
 
-  // The profile was deleted, and the page learns of it when it reads itself again.
+  // A 404 of a proxy, or of something beside the profile, says nothing about it. The page stays and reads on.
   result = { state: 'refused', message: REFUSED, readAt: at, profiles: [] };
   await read('refused access');
+  for (const [where, answer] of [[`scep-profiles/${ID}`, { code: 404, text: '<html>Not Found</html>' }], [`scep-profiles/${ID}`, { code: 404, body: {} }], ['dns-profiles', { code: 404, body: { error: 'not found' } }]]) {
+    away = { path: where, answer };
+    await page.eval('Vernimp.app.reload()');
+    await page.wait(`!!document.querySelector('#stale-banner')`, 'no answer for ' + where, 8000);
+    assert.match(await names(), /refused access/, where);
+    away = null;
+    await page.eval('Vernimp.app.reload()');
+    await page.wait(`!document.querySelector('#stale-banner')`, 'the page reads on after ' + where, 8000);
+    assert.match(await names(), /refused access/, where);
+  }
+
+  // The profile was deleted, and the page learns of it when it reads itself again, also after a lost connection.
+  away = { path: `scep-profiles/${ID}`, answer: { code: 502, text: '<html>Bad Gateway</html>' } };
+  await page.eval('Vernimp.app.reload()');
+  await page.wait(`!!document.querySelector('#stale-banner')`, 'a lost connection', 8000);
+  away = null;
   gone = true;
   await page.eval(`window.copied = ''; Vernimp.app.reload()`);
   await page.wait(`document.querySelector('#main h1')?.textContent === 'Not found'`, 'the deleted profile', 8000);

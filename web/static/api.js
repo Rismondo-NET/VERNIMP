@@ -787,6 +787,8 @@ ${JSON.stringify(body)}`);
         { status: response.status, retryAfter: retryAfterSeconds(response.headers.get('Retry-After')), cause: data?.cause && typeof data.cause === 'object' ? data.cause : null,
           tenantClosed: response.status === 503 && data?.code === 'tenant_closed' },
       );
+      // Only VERNIMP itself can say that something is not there, not a proxy in front of it.
+      if (response.status === 404 && typeof data?.error === 'string') error.missing = true;
       if (response.status === 409 && data?.code === 'networks_changed') error.code = data.code;
       if (response.status === 400 && data?.code === 'confirmation_needed') error.code = data.code;
       if (response.status === 400 && (SERVER_CALLS.has(name) || ['reviewCAPolicy', 'changeCAPolicy'].includes(name)) && typeof data?.field === 'string') error.field = data.field;
