@@ -449,12 +449,17 @@ func (s *Issuer) enroll(ctx context.Context, job engine.Job) error {
 		}
 		if result.State == "refused" {
 			// The agent refuses before it calls the CA, so another may try.
-			all, rest, err := s.refusedByAll(ctx, job, sub, r)
+			agents, err := s.approvedAgents(ctx, s.DB.SQL(), job, sub, r.host)
+			if err != nil {
+				return err
+			}
+			r.passed[r.host] = passed{Code: result.Disposition, Refused: true}
+			all, rest, err := s.refusedByAll(ctx, s.DB.SQL(), sub, r, agents)
 			if err != nil {
 				return err
 			}
 			if !all {
-				moves, err := s.notSubmitted(ctx, job, sub, r, passed{Code: result.Disposition, Refused: true})
+				moves, err := s.notSubmitted(ctx, job, sub, r, r.passed[r.host])
 				if err != nil {
 					return err
 				}
