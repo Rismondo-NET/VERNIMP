@@ -120,7 +120,7 @@ func (c *client) classify(what string, err error, write bool) error {
 	}
 	var rl *legoacme.RateLimitedError
 	if errors.As(err, &rl) {
-		return &remote.Error{Kind: remote.RateLimited, Host: c.pause, Msg: what + ": rate limited by the CA", RetryAfter: remote.ParseRetryAfter(rl.RetryAfter, c.now())}
+		return &remote.Error{Kind: remote.RateLimited, Host: c.host, Pause: c.pause, Msg: what + ": rate limited by the CA", RetryAfter: remote.ParseRetryAfter(rl.RetryAfter, c.now())}
 	}
 	var p *legoacme.ProblemDetails
 	if !errors.As(err, &p) {
@@ -129,7 +129,7 @@ func (c *client) classify(what string, err error, write bool) error {
 	e := &remote.Error{Host: c.host, Msg: what, Err: p}
 	switch {
 	case p.Type == errNS+"rateLimited": // whatever status it came with
-		e.Kind, e.Host = remote.RateLimited, c.pause
+		e.Kind, e.Pause = remote.RateLimited, c.pause
 		e.RetryAfter = remote.ParseRetryAfter(c.seen.take(), c.now())
 	case p.Type == errNS+"unauthorized" || p.Type == errNS+"accountDoesNotExist" ||
 		p.Type == errNS+"externalAccountRequired" || p.HTTPStatus == http.StatusUnauthorized:
@@ -140,7 +140,7 @@ func (c *client) classify(what string, err error, write bool) error {
 	case p.Type == errNS+"orderNotReady" || p.Type == errNS+"badNonce":
 		e.Kind = remote.Retryable
 	case p.HTTPStatus == http.StatusTooManyRequests:
-		e.Kind, e.Host = remote.RateLimited, c.pause
+		e.Kind, e.Pause = remote.RateLimited, c.pause
 		e.RetryAfter = remote.ParseRetryAfter(c.seen.take(), c.now())
 	case p.HTTPStatus >= 500:
 		e.Kind = lost

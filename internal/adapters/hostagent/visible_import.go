@@ -17,9 +17,10 @@ import (
 // certificate: a service that has one takes the new version by the same names,
 // or by the same issuer and subject. Describe possible users, never a predicted
 // selection. Without services the text leaves out what the inspection found on
-// the computer.
-func (*Adapter) DeliveryNotice(kind string, names, earlier []string, seen workerchan.ServiceInspection, now time.Time, services bool) string {
-	if kind == workerchan.ExchangeBinding || bindingPlatform(kind) != "windows" || seen.Hostname == "" {
+// the computer. alsoHere are the kinds of the other places of this certificate
+// on the computer: where Mail services of Exchange is one, it manages the change.
+func (*Adapter) DeliveryNotice(kind string, names, earlier, alsoHere []string, seen workerchan.ServiceInspection, now time.Time, services bool) string {
+	if kind == workerchan.ExchangeBinding || bindingPlatform(kind) != "windows" || seen.Hostname == "" || slices.Contains(alsoHere, workerchan.ExchangeBinding) {
 		return ""
 	}
 	host := strings.TrimSuffix(seen.Hostname, ".")
@@ -58,7 +59,10 @@ func (*Adapter) DeliveryNotice(kind string, names, earlier []string, seen worker
 	}
 	// The agent also says "unavailable" when it had no time left to look.
 	unknown := mail.Service == "" || mail.State == "unavailable" || seen.ObservedAt.IsZero()
-	const advice = " To manage the change, choose Mail services of Exchange. You can also use a certificate that doesn’t cover the server’s name or continue as planned."
+	advice := " To manage the change, choose Mail services of Exchange. You can also use a certificate that doesn’t cover the server’s name or continue as planned."
+	if !covered {
+		advice = " To manage the change, choose Mail services of Exchange. You can also give the mail services another certificate in Exchange first or continue as planned."
+	}
 	notice := "Exchange on this computer may also use this certificate for mail as soon as the agent imports it, including at each renewal."
 	if inUse {
 		notice = "Exchange on this computer uses an earlier version of this certificate for mail and may also use this one as soon as the agent imports it, including at each renewal."

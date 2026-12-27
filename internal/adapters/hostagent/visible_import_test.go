@@ -84,13 +84,13 @@ func TestVisibleImportPreview(t *testing.T) {
 		t.Errorf("older inspection: %q", partial)
 	}
 	seen := workerchan.ServiceInspection{Hostname: exact, Services: []workerchan.ServiceCertificates{mail}, ObservedAt: now}
-	if got := New().DeliveryNotice(workerchan.ExchangeBinding, []string{exact}, nil, seen, now, true); got != "" {
+	if got := New().DeliveryNotice(workerchan.ExchangeBinding, []string{exact}, nil, nil, seen, now, true); got != "" {
 		t.Errorf("changed the review of a delivery to Exchange itself: %q", got)
 	}
-	if got := New().DeliveryNotice(workerchan.WindowsStoreBinding, []string{exact}, nil, seen, now, true); !strings.Contains(got, "IMAP") {
+	if got := New().DeliveryNotice(workerchan.WindowsStoreBinding, []string{exact}, nil, nil, seen, now, true); !strings.Contains(got, "IMAP") {
 		t.Errorf("installing in the store alone was silent: %q", got)
 	}
-	if got := New().DeliveryNotice("iis", []string{exact}, nil, seen, now, false); !strings.HasPrefix(got, "If Exchange runs") || strings.Contains(got, "IMAP") || strings.Contains(got, "SMTP") || strings.Contains(got, "Inspect") {
+	if got := New().DeliveryNotice("iis", []string{exact}, nil, nil, seen, now, false); !strings.HasPrefix(got, "If Exchange runs") || strings.Contains(got, "IMAP") || strings.Contains(got, "SMTP") || strings.Contains(got, "Inspect") {
 		t.Errorf("text for a team: %q", got)
 	}
 }
@@ -135,6 +135,20 @@ func TestVisibleImportPreviewEarlierVersion(t *testing.T) {
 	}
 	if strings.Contains(got, "IMAP") || strings.Contains(got, "wildcard") {
 		t.Errorf("a service with another certificate was named: %q", got)
+	}
+	// L2: the certificate already does not cover the computer's name.
+	if strings.Contains(got, "cover the server") || !strings.Contains(got, "another certificate") {
+		t.Errorf("advice that does not fit: %q", got)
+	}
+	// L3: Mail services of Exchange of this certificate on this computer manage the change already.
+	seen := workerchan.ServiceInspection{Hostname: "ex01.corp.example.test", ObservedAt: now, Services: []workerchan.ServiceCertificates{plan}}
+	if got := New().DeliveryNotice("iis", []string{"mail.example.test"}, []string{earlier}, nil, seen, now, true); got == "" {
+		t.Error("no warning without Mail services of Exchange")
+	}
+	for _, names := range [][]string{{"mail.example.test"}, {"ex01.corp.example.test"}} {
+		if got := New().DeliveryNotice("iis", names, []string{earlier}, []string{workerchan.ExchangeBinding}, seen, now, true); got != "" {
+			t.Errorf("warned although Exchange is managed: %q", got)
+		}
 	}
 	// An older inspection has only what was seen on the ports.
 	seenOnly := workerchan.ServiceCertificates{Service: "exchange", State: "read", Uses: []workerchan.ServiceUseSeen{

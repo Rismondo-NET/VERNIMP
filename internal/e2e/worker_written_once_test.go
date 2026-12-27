@@ -1,6 +1,7 @@
 package e2e_test
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -55,6 +56,17 @@ func TestWindowsWorkerTargetsChangedBackAtOnceStays(t *testing.T) {
 		w.worker.Select(w.binding, delivered)
 		w.steps(60, 2*time.Second)
 		w.waits(replacedByHand, delivered)
+	})
+	// L5: the cause says what was seen, not who did it.
+	t.Run("no certificate afterwards", func(t *testing.T) {
+		w := serviceDone(t, service, "1.1.41")
+		w.worker.ClearSelection(w.binding)
+		w.steps(60, 2*time.Second)
+		d := w.waits(replacedByHand, "")
+		said := cause.Sentence(cause.Cause{Code: d.FailureCode, Evidence: d.FailureEvidence}, false)
+		if d.FailureEvidence["selected"] != "none" || !strings.Contains(said, "had no certificate") || strings.Contains(said, "omebody") {
+			t.Fatalf("evidence %v: %s", d.FailureEvidence, said)
+		}
 	})
 	t.Run("a write without an answer is read back and repeated", func(t *testing.T) {
 		w := npsDelivery{workerDelivery: workerSetup(t, false), binding: service}

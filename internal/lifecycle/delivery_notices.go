@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
@@ -16,7 +17,7 @@ import (
 // An adapter can describe effects outside the requested place even before
 // there is a certificate to deliver. These words never enter approval.Scope.
 type deliveryReviewer interface {
-	DeliveryNotice(kind string, names, earlier []string, seen workerchan.ServiceInspection, now time.Time, services bool) string
+	DeliveryNotice(kind string, names, earlier, alsoHere []string, seen workerchan.ServiceInspection, now time.Time, services bool) string
 }
 
 type deliveryReview struct {
@@ -70,24 +71,48 @@ func (review deliveryReview) forTeam(notes []string) (out []string) {
 }
 
 // earlierVersions are the fingerprints of the versions of a certificate other
-// than the delivered one. A service that still uses one can take the new one.
-func earlierVersions(ctx context.Context, db store.Querier, certificateID, delivered string) ([]string, error) {
+// than the delivered one. A service that still uses one can take the new one,
+// but only by its names: a version with a name that is not among the names
+// being delivered does not count. A leaf that cannot be read counts.
+func earlierVersions(ctx context.Context, db store.Querier, certificateID, delivered string, names []string) ([]string, error) {
 	if certificateID == "" {
 		return nil, nil
 	}
 	all, err := store.ListVersions(ctx, db, certificateID)
 	var out []string
 	for _, v := range all {
-		if v.ID != delivered {
+		if v.ID != delivered && namesCover(names, v.LeafPEM) {
 			out = append(out, v.Fingerprint)
 		}
 	}
 	return out, err
 }
 
-// One inspection per connection, within the caller's tenant and snapshot.
-func (s *Service) deliveryReview(ctx context.Context, db store.Querier, names, earlier []string) deliveryReview {
+func namesCover(names []string, leafPEM string) bool {
+	leaf, err := pki.ParseCertificatesPEM([]byte(leafPEM))
+	if err != nil || len(leaf) == 0 {
+		return true
+	}
+	own := slices.Clone(leaf[0].DNSNames)
+	if cn := leaf[0].Subject.CommonName; cn != "" {
+		own = append(own, cn)
+	}
+	for _, n := range own {
+		if !slices.ContainsFunc(names, func(m string) bool {
+			return strings.EqualFold(strings.TrimSuffix(m, "."), strings.TrimSuffix(n, "."))
+		}) {
+			return false
+		}
+	}
+	return true
+}
+
+// One inspection per connection, within the caller's tenant and snapshot. The
+// kinds of the places of the certificate on each connection tell whether one
+// of them already manages the change.
+func (s *Service) deliveryReview(ctx context.Context, db store.Querier, certificateID string, names, earlier []string) deliveryReview {
 	seen := map[string]workerchan.ServiceInspection{}
+	var kinds map[string][]string
 	now := s.Clock.Now()
 	return deliveryReview{general: map[string]string{}, note: func(adapter, connection, kind string, services bool) (string, error) {
 		a, _ := s.Adapters.Get(adapter)
@@ -107,7 +132,17 @@ func (s *Service) deliveryReview(ctx context.Context, db store.Querier, names, e
 			}
 			seen[connection] = report
 		}
-		return reviewer.DeliveryNotice(kind, names, earlier, report, now, services), nil
+		if kinds == nil && certificateID != "" {
+			bindings, err := store.ListCertificateBindings(ctx, db, certificateID)
+			if err != nil {
+				return "", err
+			}
+			kinds = map[string][]string{}
+			for _, b := range bindings {
+				kinds[b.ConnectionProfileID] = append(kinds[b.ConnectionProfileID], b.Kind)
+			}
+		}
+		return reviewer.DeliveryNotice(kind, names, earlier, kinds[connection], report, now, services), nil
 	}}
 }
 
@@ -135,11 +170,12 @@ func (s *Service) ApprovalDeliveryNotices(ctx context.Context, q ApprovalQuestio
 			pem, delivered = v.LeafPEM, v.ID
 		}
 	}
-	earlier, err := earlierVersions(ctx, db, c.ID, delivered)
+	names := deliveryNames(c, pem)
+	earlier, err := earlierVersions(ctx, db, c.ID, delivered, names)
 	if err != nil {
 		return nil, err
 	}
-	review := s.deliveryReview(ctx, db, deliveryNames(c, pem), earlier)
+	review := s.deliveryReview(ctx, db, c.ID, names, earlier)
 	if !authz.VisibleOwner(ctx, "") {
 		defer func() { notes = review.forTeam(notes) }()
 	}

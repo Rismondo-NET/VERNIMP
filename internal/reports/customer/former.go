@@ -63,21 +63,27 @@ type historyProof struct {
 type replan struct {
 	seq    int64
 	before []store.Endpoint
+	// lost: the plan before the change was not recorded. When the server named
+	// an address itself, the place's addresses before say nothing about the
+	// delivery's.
+	lost bool
 }
 
-// formerPlan is what the delivery of a former team was to check at a place
-// when its state was recorded, if the addresses changed since.
-func (b *builder) formerPlan(dep, binding string) ([]store.Endpoint, bool) {
+// formerPlan is what the delivery of a former team was to check at a place at
+// the handover, if the addresses changed since. The team's own corrections
+// before the handover count. lost: the addresses at the handover are unknown.
+func (b *builder) formerPlan(c *Certificate, dep, binding string) (plan []store.Endpoint, changed, lost bool) {
 	d, ok := b.proof.deliveries[dep]
 	if !ok {
-		return nil, false
+		return nil, false, false
 	}
+	left := c.stays[d.visit].left
 	for _, r := range b.proof.replanned[binding] {
-		if r.seq > d.seq {
-			return r.before, true
+		if r.seq > left {
+			return r.before, true, r.lost
 		}
 	}
-	return nil, false
+	return nil, false, false
 }
 
 type deliveryRecord struct {
@@ -241,22 +247,25 @@ func (b *builder) formerHistory(ctx context.Context, departed []string) error {
 	b.proof.deliveries = map[string]deliveryRecord{}
 	b.proof.probes = map[[2]string][]probe{}
 	b.proof.replanned = map[string][]replan{}
-	// Every change counts, whenever it was and whatever its time says.
+	// Every change counts, whenever it was and whatever its time says. A removed
+	// place keeps its deliveries, so they still find its changes.
 	if err := b.rows(ctx, func(rows *sql.Rows) error {
 		var seq int64
 		var binding, before string
-		if err := rows.Scan(&seq, &binding, &before); err != nil {
+		var lost bool
+		if err := rows.Scan(&seq, &binding, &before, &lost); err != nil {
 			return err
 		}
-		r := replan{seq: seq}
+		r := replan{seq: seq, lost: lost}
 		if err := json.Unmarshal([]byte(before), &r.before); err != nil {
 			return err
 		}
 		b.proof.replanned[binding] = append(b.proof.replanned[binding], r)
 		return nil
-	}, `SELECT a.seq,a.object_id,COALESCE(a.detail->>'before','[]') FROM audit_log a JOIN bindings p ON p.id=a.object_id
+	}, `SELECT a.seq,a.object_id,COALESCE(a.detail->>'plan',a.detail->>'before','[]'),a.actor='system' AND a.detail->>'plan' IS NULL FROM audit_log a
     WHERE a.object_type='binding' AND a.action='binding.endpoints_changed' AND a.outcome='ok'
-       AND p.certificate_id IN (SELECT value FROM json_each(?)) ORDER BY a.seq`, store.JSONString(departed)); err != nil {
+       AND a.object_id IN (SELECT p.binding_id FROM deployment_bindings p JOIN deployments d ON d.id=p.deployment_id
+           WHERE d.certificate_id IN (SELECT value FROM json_each(?))) ORDER BY a.seq`, store.JSONString(departed)); err != nil {
 		return err
 	}
 	return b.rows(ctx, func(rows *sql.Rows) error {

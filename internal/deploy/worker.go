@@ -182,8 +182,9 @@ func (d *Deployer) parkKeyMissing(ctx context.Context, s subject) error {
 // one on purpose: that is never written over again (cause.BindingReplaced). For
 // kinds with WrittenOnce one report of this attempt is enough, done or failed.
 // The agent says lease_expired only before its write, so that one does not
-// count, and neither does a write that was never answered.
-func (d *Deployer) writtenOnce(ctx context.Context, s subject, job engine.Job, step string, p store.DeploymentBinding, object string) error {
+// count, and neither does a write that was never answered. seen is what the
+// read-back found at the place.
+func (d *Deployer) writtenOnce(ctx context.Context, s subject, job engine.Job, step string, p store.DeploymentBinding, object string, seen []string) error {
 	if !d.asksHost(s) {
 		return nil
 	}
@@ -210,7 +211,11 @@ func (d *Deployer) writtenOnce(ctx context.Context, s subject, job engine.Job, s
 	case kind.WrittenOnce == "":
 		return nil // A failed write is repeated up to its limit.
 	}
-	return parkRefused(step, out)
+	why := workerWriteFailure(cause.WorkerBindRefused, 1, step == stepRestore, []workerchan.BindOutcome{out})
+	if out.Reason == cause.BindingReplaced && !slices.ContainsFunc(seen, func(o string) bool { return o != "" }) {
+		why.Evidence["selected"] = "none" // say what was seen, not who changed it
+	}
+	return &configuredMismatchParked{&engine.Parked{Reason: cause.Sentence(why, false), Code: why.Code, Evidence: why.Evidence}}
 }
 
 func parkRefused(step string, out workerchan.BindOutcome) error {

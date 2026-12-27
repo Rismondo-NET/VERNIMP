@@ -497,6 +497,9 @@ type Request struct {
 	// Supersedes are the leaf fingerprints of earlier versions of the same
 	// certificate, which this one may take the place of.
 	Supersedes []string
+	// AlsoHere are the kinds of the other places of this certificate on the
+	// same target. A place there can already manage what this one changes.
+	AlsoHere []string
 	// Roots are the public root certificates recorded for the issuing CA. They
 	// are not part of Bundle, which ends below the root.
 	Roots []*x509.Certificate

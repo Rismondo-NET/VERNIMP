@@ -856,6 +856,7 @@ func (b *builder) deliveries(ctx context.Context) error {
 			return err
 		}
 		var probes []probe
+		var lost bool
 		if c.leftTeam() {
 			d, recorded := b.proof.deliveries[deployment]
 			if !recorded || !c.proves(d.seq, out.At) || !slices.ContainsFunc(b.versions[id], func(v version) bool { return v.id == key }) {
@@ -866,7 +867,9 @@ func (b *builder) deliveries(ctx context.Context) error {
 			superseded = d.superseded || d.places[binding] || d.To == deploy.StateSuperseded
 			retired = retired && d.retired
 			probes = b.proof.probes[[2]string{deployment, binding}]
-			if plan, ok := b.formerPlan(deployment, binding); ok {
+			if plan, changed, gone := b.formerPlan(c, deployment, binding); gone {
+				list, lost = nil, true
+			} else if changed {
 				list = plan
 			}
 		}
@@ -889,6 +892,9 @@ func (b *builder) deliveries(ctx context.Context) error {
 			b.restored[system] = append(b.restored[system], store.T(updated))
 		case retired && !live:
 			out.Result = "stopped"
+		case lost && !superseded:
+			// Never the next owner's result at addresses the team may not have had.
+			out.Result = "unconfirmed"
 		case live:
 			out.Result, out.Checked = "live", &liveAt
 			b.live[system] = append(b.live[system], liveAt)
