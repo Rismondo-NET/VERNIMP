@@ -2174,7 +2174,7 @@ The first command shows phase `installed`, the second names `/var/lib/vernimp/ve
    For the key type `/etc/vernimp.0.1.51/kek`. For the list of deleted keys type `/var/lib/vernimp.0.1.51/vernimp.db.erasures`, if that file exists. It keeps certificate keys deleted since the backup from coming back.
 8. Sign in with your previous account and do [what waits after the restore](#after-the-restore). Compare **Live check** before you resume a system: it can show a newer certificate that 0.1.51 delivered. Computers with an agent wait as well. Compare the key of each one and allow delivery again. Connect computers again that were added after the backup.
 
-[When renewal starts again after a restore](#restore-an-archive) lists what is ordered and when. If **Platform updates** shows **Request unconfirmed**, or **Installing** in the first ten minutes after the update, that is the update to 0.1.51, which the backup still remembers.
+[When renewal starts again after a restore](#restore-an-archive) lists what is ordered and when. If **Platform updates** shows **Request unconfirmed**, or **Installing** in the first ten minutes after the update, that is the update to 0.1.51, which the backup still remembers. Choose **Dismiss request** when it appears. Until then no other update can start.
 
 **Go forward again** with a normal update to 0.1.51 or later. It keeps the restored data.
 
