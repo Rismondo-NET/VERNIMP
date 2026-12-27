@@ -596,24 +596,12 @@ function Undo-SetupAside([string] $Directory, [string] $Aside, $Clock) {
 # A folder with nothing but locks is no agent. An uninstall or a move that could not remove it leaves one.
 # Fails while a lock is in use, also by an installation that has only begun.
 function Remove-SetupEmptyFolder([string] $Directory) {
-    $locks = @('operation.lock', 'instance.lock', 'agent-install.lock')
-    if ([IO.File]::GetAttributes($Directory) -band [IO.FileAttributes]::ReparsePoint) { throw 'state_reparse_point' }
-    if (@(Get-ChildItem -LiteralPath $Directory -Force -ErrorAction SilentlyContinue -ErrorVariable unread | Where-Object { $_.PSIsContainer -or $_.Name -cnotin $locks }).Count -or $unread) { return }
-    # Check every existing lock before removing any of them.
-    $free = [Collections.Generic.List[IDisposable]]::new()
-    try {
-        foreach ($name in $locks) {
-            $path = Join-Path $Directory $name
-            if ([IO.File]::Exists($path)) {
-                if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) { throw 'state_reparse_point' }
-                $free.Add([IO.File]::Open($path, 'Open', 'ReadWrite', 'None'))
-            }
-        }
-    } finally { foreach ($held in $free) { $held.Dispose() } }
-    foreach ($name in $locks) { [IO.File]::Delete((Join-Path $Directory $name)) }
-    [IO.Directory]::Delete($Directory)
+    $null = Remove-WorkerRemovalRemnant $Directory
 }
 
+function Get-SetupRemovalConflict([string] $Active) {
+    return @{ Step = 'ReleaseBlocked'; Message = "Keep $Active in place. Move $Active.removing to a protected backup as described in the agent guide before you connect again or remove the active agent. Then choose Check again." }
+}
 # Sets the agent aside and returns where. Its service and task go. Its folder is emptied into another one, which
 # keeps every record, and identity.json in it names the key and the certificate, which stay in Windows. So with the
 # old name the folder is the former agent again. Every part can already be done by a setup that did not finish.
@@ -736,21 +724,43 @@ function Restart-SetupReleaseService {
         if ($service.Status -eq 'Stopped') { $service.Start() }
     } finally { $service.Dispose() }
 }
+function Get-SetupReleaseRecovery([string] $Active, [string] $Service, [string] $Task) {
+    if ($Service -eq 'unknown' -or $Task -eq 'unknown') { return 'Check access to Windows Services and Task Scheduler. Then choose Check again.' }
+    if ([IO.Directory]::Exists($Active + '.removing')) {
+        if ([IO.Directory]::Exists($Active)) { return (Get-SetupRemovalConflict $Active).Message }
+        return 'Choose Check again to finish removal.'
+    }
+    if (!(Get-SetupKept $Active)) { return 'Restore identity.json from a backup of this computer or review removal of the damaged identity.' }
+    if ($Service -eq 'missing') {
+        if ([IO.Directory]::Exists((Join-Path $Active 'agent-code'))) {
+            return 'Program files remain in agent-code. Choose Review removal to finish uninstalling the agent.'
+        }
+        if ($Task -ne 'missing') {
+            return 'Check VERNIMP Worker in Task Scheduler before relying on renewal. To finish uninstalling the agent, choose Review removal.'
+        }
+        return 'Choose Check again. If setup offers to reinstall the service, you can keep the saved identity. To finish uninstalling, choose Review removal.'
+    }
+    if ($Service -ne 'Running' -or $Task -notin 'missing','Running') {
+        return 'Check Windows Services and Task Scheduler. Confirm the agent is running before relying on automatic renewal.'
+    }
+    return 'Check the agent in VERNIMP before trying again.'
+}
 function Restore-SetupRelease($Recovery, [string] $Active) {
     if ($Recovery.Service) { try { Restart-SetupReleaseService } catch { } }
     if ($Recovery.Task) { try { if (Get-OwnedWorkerTask $Active) { Start-WorkerTask } } catch { } }
-    $status = try {
-        $observed = Get-WorkerLocalService 'VERNIMPAgent'
-        if ($observed) { try { [string]$observed.Status } finally { $observed.Dispose() } } else { 'missing' }
-    } catch { 'unknown' }
-    $task = try { $item = Get-OwnedWorkerTask $Active; if ($item) { [string]$item.State } else { 'missing' } } catch { 'unknown' }
-    $next = if ($status -eq 'missing' -and [IO.Directory]::Exists($Active + '.removing')) { 'Run setup again to finish removal.' }
-        elseif ($status -eq 'missing') { 'Run setup again to reinstall with the saved identity or finish removal.' }
-        elseif ($status -ne 'Running' -or ($Recovery.Task -and $task -ne 'Running')) { 'Check Windows Services and Task Scheduler. Start the agent again before relying on automatic renewal.' }
-        else { 'Check the agent in VERNIMP before trying again.' }
+    $clock = New-WorkerClock
+    for ($i = 0; ; $i++) {
+        $status = try {
+            $observed = Get-WorkerLocalService 'VERNIMPAgent'
+            if ($observed) { try { [string]$observed.Status } finally { $observed.Dispose() } } else { 'missing' }
+        } catch { 'unknown' }
+        $task = try { $item = Get-OwnedWorkerTask $Active; if ($item) { [string]$item.State } else { 'missing' } } catch { 'unknown' }
+        if ($i -ge 10 -or ($status -notin 'StartPending','StopPending' -and (!$Recovery.Task -or $task -notin 'Queued','Ready'))) { break }
+        & $clock.Wait 1
+    }
+    $next = Get-SetupReleaseRecovery $Active $status $task
     return "VERNIMP Agent service is $status. VERNIMP Worker task is $task. $next"
 }
-
 # The dry run and both confirmations repeat the same checks. Keep the operation
 # lock even while the supplied uninstaller takes over the installation lock.
 function Invoke-SetupRelease([string] $Active, [string] $Phase, $Seen) {
@@ -765,7 +775,9 @@ function Invoke-SetupRelease([string] $Active, [string] $Phase, $Seen) {
         $null = & "$PSScriptRoot/Bootstrap-Worker.ps1" -CheckAncestorsOnly
         if ($LASTEXITCODE -ne 0) { throw 'worker_code_ancestor' }
         $directory = $Active
-        if (Test-Path -LiteralPath $destination) { $null = Remove-WorkerRemovalRemnant $destination }
+        if ((Test-Path -LiteralPath $destination) -and (Remove-WorkerRemovalRemnant $destination) -and !(Test-Path -LiteralPath $Active)) {
+            return @{ Step = 'Released'; Message = Get-WorkerRemovalNotice -Uncertain }
+        }
         $why = 'Check the program, account and dependencies of VERNIMP Agent in Windows Services and the VERNIMP Worker task in Task Scheduler. Setup could not verify them.'
         $service = Get-SetupReleaseService
         $task = Get-OwnedWorkerTask $Active
@@ -783,13 +795,14 @@ function Invoke-SetupRelease([string] $Active, [string] $Phase, $Seen) {
             return @{ Step = 'Released'; Message = Complete-WorkerRemoval $directory $destination }
         }
         $why = "Check whether the agent or another setup is busy and check permissions on the lock files in $directory."
+        Assert-WorkerRemovalFiles $directory
         $install = [IO.File]::Open((Join-Path $directory 'agent-install.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
         $operation = Open-WorkerOperationLock $directory
         $why = "Setup can't verify the agent key. Check identity.json in $directory and restore it from a backup if needed."
         $current = Get-SetupReleaseIdentity $directory $Active
         if ($Phase -cne 'ShowRelease') { Assert-SetupReleaseIdentity $Seen $current }
         $why = "Close programs that use files in $directory and check their permissions."
-        Assert-WorkerRemovalFiles $directory
+        Assert-WorkerRemovalFiles $directory -Locked
         $block = Get-SetupReleaseBlock $directory
         if ($block) { return @{ Step = 'ReleaseBlocked'; Message = $block } }
         if ($Phase -ceq 'ShowRelease') { return @{ Step = 'Release'; Release = $current } }
@@ -809,7 +822,7 @@ function Invoke-SetupRelease([string] $Active, [string] $Phase, $Seen) {
             $recovery.Task = $task -and $task.State -eq 'Running'
             $locks = Enter-WorkerUninstall $directory (New-WorkerClock) { Stop-WorkerTask $directory } {} $operation
             Assert-SetupReleaseIdentity $Seen (Get-SetupReleaseIdentity $directory $Active)
-            Assert-WorkerRemovalFiles $directory
+            Assert-WorkerRemovalFiles $directory -Locked
             $block = Get-SetupReleaseBlock $directory
             if ($block) { $why = $block; throw 'work_pending' }
             $why = 'Setup could not finish removing the program. The identity file is still here.'
@@ -819,6 +832,7 @@ function Invoke-SetupRelease([string] $Active, [string] $Phase, $Seen) {
             $install = [IO.File]::Open((Join-Path $directory 'agent-install.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
             if (Get-WorkerLocalService 'VERNIMPAgent') { throw 'agent_left' }
             Assert-WorkerStateTree $directory
+            Assert-WorkerRemovalFiles $directory -Locked
             Assert-SetupReleaseIdentity $Seen (Get-SetupReleaseIdentity $directory $Active)
             $block = Get-SetupReleaseBlock $directory
             if ($block) { $why = $block; throw 'work_pending' }
@@ -838,6 +852,7 @@ function Invoke-SetupRelease([string] $Active, [string] $Phase, $Seen) {
         return @{ Step = 'Released'; Message = Complete-WorkerRemoval $directory $destination $current }
     } catch {
         $failed = $true
+        if ($_.Exception.Message -cmatch '^(Move |Cannot open |This file can.t be deleted: |The agent key could not be removed\.)') { $why = $_.Exception.Message }
         switch -Exact ($_.Exception.Message) {
             'agent_key_changed' { $why = 'The identity of the agent changed or its key does not match. Review the current agent before releasing it.' }
             'identity_missing_or_ambiguous' { $why = "Setup needs exactly one identity.json in $directory. Restore the correct file before trying again." }
@@ -853,7 +868,7 @@ function Invoke-SetupRelease([string] $Active, [string] $Phase, $Seen) {
             }
         } finally { if ($guard) { $guard.Dispose() } }
     }
-    return @{ Step = 'ReleaseBlocked'; Message = $why }
+    return @{ Step = 'ReleaseBlocked'; Message = $why; CanReview = $recovery.Attempted -and [IO.Directory]::Exists($Active) }
 }
 
 # Both versions when this setup has a newer agent than the installed one. Reads only.
@@ -1193,17 +1208,24 @@ try {
     if ($existing -and !$kept -and !$service -and !(Get-OwnedWorkerTask $directory)) {
         $before = $failure
         $failure = $busy
-        Remove-SetupEmptyFolder $directory
+        try { Remove-SetupEmptyFolder $directory }
+        catch {
+            if ($_.Exception.Message -cmatch '^(Move |Cannot open )') { $failure = $_.Exception.Message }
+            throw
+        }
         $existing = Test-Path -LiteralPath $directory -ErrorAction Stop
         $failure = $before
     }
     $pending = $directory + '.removing'
     if (Test-Path -LiteralPath $pending) {
         if (!(Test-WorkerRemovalPending $pending)) {
-            if (!$existing -and !$service -and $Phase -ceq 'Check' -and !(Get-OwnedWorkerTask $directory)) { return @{ Step = 'Released' } }
+            if (!$existing -and !$service -and $Phase -ceq 'Check' -and !(Get-OwnedWorkerTask $directory)) {
+                Initialize-WorkerTls
+                return @{ Step = 'Released'; Message = Get-WorkerRemovalNotice -Uncertain }
+            }
         } elseif (!$existing -or $Phase -cin 'Enrol','SetAside') {
             if ($Phase -ceq 'Check') { return (Invoke-SetupRelease $directory 'ShowRelease' $null) }
-            return @{ Step = 'ReleaseBlocked'; Message = "Keep $directory in place. Move $pending to a protected backup as described in the agent guide under Windows: remove the agent completely. Then check again." }
+            return (Get-SetupRemovalConflict $directory)
         }
     }
     # Compared again in every phase: the agent can have changed since the page before.
@@ -1236,6 +1258,7 @@ try {
         $failure = $before
     }
     if ($kept -and ($Phase -ceq 'SetAside' -or ($Phase -ceq 'Check' -and (Test-SetupKeyRefused $directory)))) {
+        if (Test-Path -LiteralPath $pending) { return (Get-SetupRemovalConflict $directory) }
         $result = if ($Phase -ceq 'SetAside') { Get-SetupConnect $server $kept.Name } else { $null }
         if ($null -ne $result -and $result.Step -cne 'Connect') { return $result }
         $changed = 'The agent on this computer changed, or its server accepts it again. Nothing was changed. Run setup again.'
@@ -1418,6 +1441,9 @@ try {
             return (Add-SetupTrayResult $identity)
         }
     } else {
+        if ($Phase -ceq 'Check' -and [IO.Directory]::Exists((Join-Path $directory 'agent-code'))) {
+            return @{ Step = 'ReleaseBlocked'; CanReview = $true; Message = Get-SetupReleaseRecovery $directory 'missing' 'registered' }
+        }
         $identity = Get-SetupIdentity $directory
         $saved = Get-SetupMarker
         $pending = $saved.Key

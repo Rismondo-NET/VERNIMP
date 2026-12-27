@@ -66,20 +66,64 @@ namespace Vernimp.Windows {
         }
     }
 
-    // Read only the collector's fixed file in the protected worker directory.
-    // Pin metadata and contents to the same non-following, read-only handle.
-    public static class RoleObservation {
+    internal static class WorkerFile {
         [StructLayout(LayoutKind.Sequential)]
-        private struct FileInfo {
+        internal struct FileInfo {
             public uint Attributes, CreatedLow, CreatedHigh, AccessLow, AccessHigh,
                 WrittenLow, WrittenHigh, Serial, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
         }
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
-        private static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
+        internal static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
         [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
-        private static extern bool GetFileInformationByHandle(SafeFileHandle file, out FileInfo info);
+        internal static extern bool GetFileInformationByHandle(SafeFileHandle file, out FileInfo info);
+    }
 
+    // DELETE access and no sharing pin the checked name, contents and disposition
+    // to the same file. Never follow a link or delete a second name for a file.
+    public sealed class RemovalFile : IDisposable {
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+        private static extern uint GetFinalPathNameByHandleW(SafeFileHandle file, StringBuilder path, uint size, uint flags);
+        [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+        private static extern bool SetFileInformationByHandle(SafeFileHandle file, int kind, ref byte value, uint size);
+
+        public readonly FileStream Stream;
+        public RemovalFile(string path, bool decision) {
+            const uint ReadDelete = 0x80010000, Write = 0x40000000, OpenExisting = 3, OpenReparsePoint = 0x00200000;
+            var file = WorkerFile.CreateFileW(path, ReadDelete | (decision ? Write : 0u), 0, IntPtr.Zero,
+                OpenExisting, OpenReparsePoint, IntPtr.Zero);
+            try {
+                WorkerFile.FileInfo info;
+                if (file.IsInvalid || !WorkerFile.GetFileInformationByHandle(file, out info) || info.Links != 1 ||
+                    (info.Attributes & (uint)(FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0) throw new IOException();
+                var name = new StringBuilder(1024);
+                uint length = GetFinalPathNameByHandleW(file, name, (uint)name.Capacity, 0);
+                if (length == 0 || length >= name.Capacity || Path.GetFileName(name.ToString()) != Path.GetFileName(path))
+                    throw new IOException();
+                Stream = new FileStream(file, decision ? FileAccess.ReadWrite : FileAccess.Read);
+            } catch { file.Dispose(); throw; }
+        }
+        public string Digest() {
+            Stream.Position = 0;
+            using (var hash = System.Security.Cryptography.SHA256.Create())
+                return BitConverter.ToString(hash.ComputeHash(Stream)).Replace("-", "").ToLowerInvariant();
+        }
+        public byte[] Read(int limit) {
+            if (Stream.Length > limit) throw new IOException();
+            Stream.Position = 0;
+            using (var reader = new BinaryReader(Stream, Encoding.UTF8, true)) return reader.ReadBytes((int)Stream.Length);
+        }
+        public void Delete() {
+            byte remove = 1; // FileDispositionInfo
+            if (!SetFileInformationByHandle(Stream.SafeFileHandle, 4, ref remove, 1)) throw new Win32Exception();
+            Dispose();
+        }
+        public void Dispose() { Stream.Dispose(); }
+    }
+
+    // Read only the collector's fixed file in the protected worker directory.
+    // Pin metadata and contents to the same non-following, read-only handle.
+    public static class RoleObservation {
         public static byte[] Read(string directory, string provider, DateTime utc) {
             string name;
             switch (provider) {
@@ -89,14 +133,14 @@ namespace Vernimp.Windows {
                 default: throw new ArgumentException();
             }
             const uint OpenExisting = 3, OpenReparsePoint = 0x00200000, ReadOnly = 0x80000000;
-            using (var file = CreateFileW(Path.Combine(directory, name), ReadOnly, (uint)FileShare.Read,
+            using (var file = WorkerFile.CreateFileW(Path.Combine(directory, name), ReadOnly, (uint)FileShare.Read,
                 IntPtr.Zero, OpenExisting, OpenReparsePoint, IntPtr.Zero)) {
                 if (file.IsInvalid) {
                     if (Marshal.GetLastWin32Error() == 2) return null;
                     throw new IOException();
                 }
-                FileInfo info;
-                if (!GetFileInformationByHandle(file, out info) ||
+                WorkerFile.FileInfo info;
+                if (!WorkerFile.GetFileInformationByHandle(file, out info) ||
                     (info.Attributes & (uint)(FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0 ||
                     info.Links != 1 || info.SizeHigh != 0 || info.SizeLow == 0 || info.SizeLow > 65536) throw new IOException();
                 var age = utc - DateTime.FromFileTimeUtc(((long)info.WrittenHigh << 32) | info.WrittenLow);

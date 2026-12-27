@@ -297,7 +297,10 @@ function Install-WorkerTask([string] $Path, $Clock) {
 }
 function Start-WorkerTask { Start-ScheduledTask -TaskName 'VERNIMP Worker' -TaskPath '\' }
 function Get-OwnedWorkerTask([string] $Path) {
-    $task = Get-ScheduledTask -TaskName 'VERNIMP Worker' -TaskPath '\' -ErrorAction SilentlyContinue
+    $task = Get-ScheduledTask -TaskName 'VERNIMP Worker' -TaskPath '\' -ErrorAction SilentlyContinue -ErrorVariable queryErrors
+    foreach ($errorRecord in $queryErrors) {
+        if ($errorRecord.FullyQualifiedErrorId -notlike 'CmdletizationQuery_NotFound*') { throw 'worker_task_query_failed' }
+    }
     if ($null -eq $task) { return }
     $expected = @('Bootstrap-Worker.ps1','Start-Worker.ps1') | ForEach-Object { '-NoLogo -NoProfile -NonInteractive -File "' + [IO.Path]::Combine($Path, $_) + '"' }
     $target = [IO.Path]::Combine([Environment]::SystemDirectory, 'WindowsPowerShell\v1.0\powershell.exe')

@@ -22,7 +22,7 @@ $lock = $null; $operationLock = $null; $guard = $null; $install = $null; $state 
 try {
     $directory = Get-WorkerDirectory
     $destination = $directory + '.removing'
-    if ([IO.Directory]::Exists($destination)) { $null = Test-WorkerRemovalPending $destination }
+    $cleared = [IO.Directory]::Exists($destination) -and !(Test-WorkerRemovalPending $destination)
     if ($null -ne (Get-WorkerLocalService 'VERNIMPAgent')) { throw 'The agent runs as a Windows service. Nothing was removed. Uninstall VERNIMP Agent in Windows first. To delete its identity and records too, run this script again afterwards from Agent and scripts (.zip), which the console offers under Agents.' }
     $guard = Open-WorkerRemovalGuard
     Assert-WorkerAncestors $directory
@@ -42,6 +42,7 @@ try {
         $task = try { Get-OwnedWorkerTask $directory } catch { 'not ours' }
         if ($null -ne $task) { throw ('The folder ' + $directory + ' is not there, but the task VERNIMP Worker is still registered. Nothing was removed. Check the task in Task Scheduler and delete it if no agent of this computer uses it.') }
         & $clean
+        if ($cleared) { Initialize-WorkerTls; Write-Host (Get-WorkerRemovalNotice -Uncertain) }
         Write-Host ('The agent was already removed: ' + $directory + ' is not there.' + $aside); exit 0
     }
     # A task still registered for this folder might use its locks.
@@ -60,6 +61,7 @@ try {
         exit 0
     }
     Initialize-WorkerTls # the identity file and the journal are read by the C# decoder
+    Assert-WorkerRemovalFiles $directory
     # -Force accepts unfinished records, never another installer or a live delivery.
     try { $operationLock = Open-WorkerOperationLock $directory }
     catch { throw "A worker operation may be in flight. Check $directory\operation.lock permissions and the running task or delivery before trying again." }
@@ -76,7 +78,7 @@ try {
     try { $install = [IO.File]::Open((Join-Path $directory 'agent-install.lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
     catch { throw 'Another agent installation or update is running. Nothing was removed. Try again when it finishes.' }
     if (Get-WorkerLocalService 'VERNIMPAgent') { throw 'Another agent installation started. Nothing was removed.' }
-    Assert-WorkerRemovalFiles $directory
+    Assert-WorkerRemovalFiles $directory -Locked
     if ($Force) {
         try { $null = Open-WorkerJournal $directory }
         catch { Write-Host "The agent records in $directory can't be read. Check journal.jsonl and the other .jsonl files. With -Force, removal continues." }
@@ -94,7 +96,7 @@ try {
     $locks = Enter-WorkerUninstall $directory (New-WorkerClock) { . $same; Stop-WorkerTask $directory } {
         . $same
         if (!$Force) { Assert-WorkerSettled $directory }
-        Assert-WorkerRemovalFiles $directory
+        Assert-WorkerRemovalFiles $directory -Locked
         Unregister-WorkerTask $directory
     } $operationLock
     $lock = $locks.Instance; $operationLock = $locks.Operation
@@ -121,6 +123,7 @@ try {
 } catch {
     if ($_.Exception.Message -clike 'Cannot open *' -or $_.Exception.Message -clike 'The worker is still running.*' -or $_.Exception.Message -clike 'An unfinished change is recorded.*' -or $_.Exception.Message -clike 'The agent runs as a Windows service.*' -or $_.Exception.Message -clike 'Another agent *' -or $_.Exception.Message -clike 'This file can''t be deleted: *' -or $_.Exception.Message -clike 'An unfinished certificate import can''t be undone: *' -or $_.Exception.Message -clike 'The records of the agent can''t be read, *' -or $_.Exception.Message -clike 'The identity of the agent in *' -or $_.Exception.Message -clike 'The folder * is not there, but the task *') { Write-Host $_.Exception.Message }
     elseif ($_.Exception.Message -clike 'A worker operation may be in flight.*' -or $_.Exception.Message -clike 'The agent folder could not be renamed.*' -or $_.Exception.Message -clike 'The agent key could not be removed.*') { Write-Host $_.Exception.Message }
+    elseif ($_.Exception.Message -clike 'Move *') { Write-Host $_.Exception.Message }
     elseif ($_.Exception.Message -eq 'removal_changed') { Write-Host "The remaining files in $directory no longer match the removal decision. Restore the original records before trying again." }
     else { Write-Host 'Uninstall did not finish. Inspect the worker task and protected state before retrying.' }
     exit 1

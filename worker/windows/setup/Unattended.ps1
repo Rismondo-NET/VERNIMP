@@ -115,11 +115,15 @@ function Invoke-SetupUnattended {
     catch { return $script:SetupExit.Requirements }
     try {
         $directory = Get-WorkerDirectory
-        if ((Test-Path -LiteralPath ($directory + '.removing') -ErrorAction Stop) -and (Test-WorkerRemovalPending ($directory + '.removing')) -and
-            ![IO.File]::Exists((Join-Path $directory 'identity.json'))) { return $script:SetupExit.Existing }
         if ((Get-WorkerLocalService 'VERNIMPAgent') -or (Get-OwnedWorkerTask $directory)) { return $script:SetupExit.Existing }
         # Uninstalling keeps the identity.
         $kept = Get-SetupKept $directory
+        $pending = $directory + '.removing'
+        if (!$kept -and (Test-Path -LiteralPath $pending -ErrorAction Stop)) {
+            Assert-WorkerAncestors $pending
+            Assert-WorkerStateTree $pending
+            if (@(Get-ChildItem -LiteralPath $pending -Force -ErrorAction Stop | Where-Object { $_.PSIsContainer -or $_.Name -cnotin $script:WorkerRemovalLocks -or $_.Length }).Count) { return $script:SetupExit.Existing }
+        }
         $folder = $null -eq $kept -and (Test-Path -LiteralPath $directory -ErrorAction Stop)
         $empty = $folder -and (Test-SetupFolderEmpty $directory)
     } catch { return $script:SetupExit.Existing }
@@ -152,6 +156,8 @@ function Invoke-SetupUnattended {
         RootFile = (Join-Path $PSScriptRoot 'vernimp-root.pem'); RootFingerprint = $arguments.RootSha256
     }
     if ($arguments.CodeFile) { $options.CodeFile = $arguments.CodeFile } else { $options.RequestAdoption = $true }
+    if ((Get-WorkerLocalService 'VERNIMPAgent') -or (Get-OwnedWorkerTask $directory) -or
+        (Test-WorkerRemovalPending $pending)) { return $script:SetupExit.Existing }
     if ($empty) {
         # The server was asked since the first look. The deletion itself fails when something is in the folder.
         try {

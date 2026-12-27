@@ -431,7 +431,7 @@ function Set-SetupResult($Result) {
         $state.ExitCode = 1602
         $watch.Stop()
         Clear-SetupOffer
-        $state.CanReview = !$installedPage -and !$Result['Fresh'] -and $Result.Step -cin @('Unreadable','Return','Again','Adcs','Ldaps','Delivery','Update','Review')
+        $state.CanReview = !$installedPage -and !$Result['Fresh'] -and ($Result['CanReview'] -or $Result.Step -cin @('Unreadable','Return','Again','Adcs','Ldaps','Delivery','Update','Review'))
         # Keep the choice in reach even with two complete root fingerprints or a waiting request to compare.
         if (!$installedPage -and $Result.Step -cin @('Other','Waiting')) { $state.Other = 'ShowRelease' }
         $controls.ShowRelease.Visibility = if ($state.CanReview) { 'Visible' } else { 'Collapsed' }

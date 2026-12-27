@@ -220,7 +220,10 @@ exit ([int][IO.File]::ReadAllText((Join-Path $PSScriptRoot 'installer-exit.txt')
             function Assert-WorkerRuntime { }
             function Assert-WorkerInstallationPolicy { }
             function Get-WorkerDirectory { return (Join-Path $script:Flow 'state') }
-            function Test-WorkerRemovalPending { return $true }
+            . "$worker/State.ps1"
+            function Open-WorkerRemovalGuard { $script:Fake.Calls.Add('guard'); [IO.MemoryStream]::new() }
+            function Assert-WorkerAncestors {}
+            function Assert-WorkerStateTree {}
             function Get-WorkerLocalService([string] $Name) { return $script:Fake.Service }
             function Get-OwnedWorkerTask([string] $Path) { return $script:Fake['Task'] }
             function Read-SetupConfiguration([string] $Path, [string] $Folder) {
@@ -365,7 +368,22 @@ exit ([int][IO.File]::ReadAllText((Join-Path $PSScriptRoot 'installer-exit.txt')
             }
         }
 
-        It 'does not install over an interrupted release' {
+            It 'does not change remnants on a silent refusal' {
+                $pending = [IO.Directory]::CreateDirectory((Join-Path $script:Flow 'state.removing'))
+                $lock = Join-Path $pending.FullName 'instance.lock'
+                [IO.File]::WriteAllText($lock,'')
+                try {
+                    foreach ($reason in @(@{Service=$true},@{Task=$true},@{Fqdn=''})) {
+                        Invoke-Case "/S /ROOTSHA256=$script:Root" $reason | Should -Be $(if ($reason.ContainsKey('Fqdn')) {15} else {16})
+                        $script:Fake.Calls | Should -Not -Contain 'guard'
+                        [IO.File]::Exists($lock) | Should -BeTrue
+                    }
+                    Invoke-Case "/S /ROOTSHA256=$script:Root" | Should -Be 0
+                    [IO.Directory]::Exists($pending.FullName) | Should -BeFalse
+                } finally { if ([IO.Directory]::Exists($pending.FullName)) { [IO.File]::Delete($lock); $pending.Delete() } }
+            }
+
+            It 'does not install over an interrupted release' {
             $pending = [IO.Directory]::CreateDirectory((Join-Path $script:Flow 'state.removing'))
             [IO.File]::WriteAllText((Join-Path $pending.FullName 'identity.json'), 'damaged')
             try {

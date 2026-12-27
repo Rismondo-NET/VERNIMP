@@ -1209,8 +1209,12 @@ try {
         [void](New-Item -ItemType Directory $folder)
         Copy-Item -LiteralPath "$worker/Uninstall-Worker.ps1" -Destination $folder
         foreach ($name in @('Clock','Wire')) { [IO.File]::WriteAllText("$folder/$name.ps1", '') }
+        Initialize-WorkerTls
         $functions = [Management.Automation.Language.Parser]::ParseFile("$worker/State.ps1", [ref]$null, [ref]$null)
-        $shared = $functions.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -match 'Removal|^Get-WorkerSha256$|^Write-Worker(Text|Atomic)$' }, $false)
+        $shared = $functions.EndBlock.Statements | Where-Object {
+            ($_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -match 'Removal|^Get-WorkerSha256$') -or
+            ($_ -is [Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -match 'WorkerRemovalLocks|WorkerLaterRecords|WorkerCodeFiles')
+        }
         [IO.File]::WriteAllText("$folder/State.ps1", (@($shared | ForEach-Object { $_.Extent.Text }) -join [Environment]::NewLine))
         [IO.File]::WriteAllText("$folder/Windows.ps1", @'
 function Note([string] $What) { [IO.File]::AppendAllText((Join-Path $PSScriptRoot 'calls.txt'), $What + ';') }
@@ -1255,7 +1259,7 @@ function Enter-WorkerUninstall($Directory, $Clock, $Stop, $Unregister, $Operatio
     return @{ Instance = $instance; Operation = $Operation }
 }
 function Remove-WorkerIdentity([string] $Key) {
-    if ([IO.Directory]::Exists("$PSScriptRoot/state") -or !(Test-Flag 'state.removing\identity.json') -or (Test-Flag 'state.removing\journal.json')) { Note 'wrong order' }
+    if ([IO.Directory]::Exists("$PSScriptRoot/state") -or !(Test-Flag 'state.removing\identity.json') -or (Test-Flag 'state.removing\journal.jsonl')) { Note 'wrong order' }
     if (Test-Flag 'blocked-key') { throw 'key_busy' }
     Note "key $Key"
 }
@@ -1265,42 +1269,42 @@ function Remove-WorkerIdentity([string] $Key) {
             foreach ($name in @('calls.txt', 'service', 'import', 'open', 'late', 'unreadable', 'replaced', 'replaced late', 'other', 'damaged', 'stuck')) { [IO.File]::Delete("$folder/$name") }
             foreach ($name in $flags) { [IO.File]::WriteAllText("$folder/$name", '') }
             [void](New-Item -ItemType Directory "$folder/state" -Force)
-            foreach ($name in @('identity.json', 'journal.json')) { [IO.File]::WriteAllText("$folder/state/$name", '{}') }
+            foreach ($name in @('identity.json', 'journal.jsonl')) { [IO.File]::WriteAllText("$folder/state/$name", '{}') }
             $global:LASTEXITCODE = 0
             $script:said = @(& "$folder/Uninstall-Worker.ps1" @switches 6>&1 | ForEach-Object { [string]$_ }) -join ' '
             return "$global:LASTEXITCODE $(if ([IO.File]::Exists("$folder/calls.txt")) { [IO.File]::ReadAllText("$folder/calls.txt") })$(if ([IO.Directory]::Exists("$folder/state")) { @(Get-ChildItem -LiteralPath "$folder/state" -Force | Where-Object { $_.Name -cnotlike '*.lock' } | Sort-Object Name | ForEach-Object Name) -join ',' } else { 'gone' })"
         }
         & $run @() | Should -BeExactly '0 operation;enter;stop;unregister;key key-name;gone'
         # Everything that is open is named, and nothing is touched. -Force is the known way past it, and names it too.
-        & $run @('open', 'import') | Should -BeExactly '1 operation;identity.json,journal.json'
+        & $run @('open', 'import') | Should -BeExactly '1 operation;identity.json,journal.jsonl'
         $script:said | Should -BeLike 'An unfinished change is recorded.*An import is open. A change is open.*run powershell -ExecutionPolicy Bypass -File "*\uninstall by hand {0}\Status-Worker.ps1" in*check it yourself and use -Force. powershell -ExecutionPolicy Bypass -File "*\uninstall by hand {0}\Clear-WorkerHold.ps1" closes only*'
         # Every switch of the script that it names is said with what it closes.
         foreach ($name in [Management.Automation.Language.Parser]::ParseFile("$worker/Clear-WorkerHold.ps1", [ref]$null, [ref]$null).ParamBlock.Parameters.Name.VariablePath.UserPath) { $script:said | Should -BeLike "*with -$name *" }
         & $run @('open', 'import') @{ Force = $true } | Should -BeExactly '0 operation;enter;stop;unregister;repair;key key-name;gone'
         $script:said | Should -BeLike 'Not settled. A change is open.*'
         # Records that can't be read stop it before the agent does. With -Force it goes to the end and says so.
-        & $run @('damaged') | Should -BeExactly '1 operation;read;identity.json,journal.json'
+        & $run @('damaged') | Should -BeExactly '1 operation;read;identity.json,journal.jsonl'
         $script:said | Should -BeExactly 'The records of the agent can''t be read, so a change can be unfinished. Nothing was removed. Check the services of this computer, then use -Force.'
         & $run @('damaged') @{ Force = $true } | Should -BeExactly '0 operation;read;enter;stop;unregister;read;key key-name;gone'
         $script:said | Should -BeLike '*journal.jsonl*Not settled. The records can''t be read.*'
         # An import that can't be undone is named, and everything stays for the next run.
-        & $run @('import', 'stuck') @{ Force = $true } | Should -BeExactly '1 operation;enter;stop;unregister;repair;identity.json,journal.json'
+        & $run @('import', 'stuck') @{ Force = $true } | Should -BeExactly '1 operation;enter;stop;unregister;repair;identity.json,journal.jsonl'
         $script:said | Should -BeLike 'An unfinished certificate import can''t be undone: SHA-256 abc *'
         # A record that can't be deleted is named, and the key stays, so that the next run can finish.
-        $protected = "$folder/state/protected.json"
+        $protected = "$folder/state/roots.json"
         [void](New-Item -ItemType Directory "$folder/state" -Force); [IO.File]::WriteAllText($protected, '{}'); [IO.File]::SetAttributes($protected, 'ReadOnly')
-        & $run @() @{ Force = $true } | Should -BeExactly '1 operation;identity.json,journal.json,protected.json'
-        $script:said | Should -BeLike 'This file can''t be deleted: *protected.json The key of the agent is still there.*'
+        & $run @() @{ Force = $true } | Should -BeExactly '1 identity.json,journal.jsonl,roots.json'
+        $script:said | Should -BeLike 'This file can''t be deleted: *roots.json Check its permissions*'
         [IO.File]::SetAttributes($protected, 'Normal')
         [IO.File]::SetAttributes("$folder/state/identity.json", 'ReadOnly')
         try {
             & "$folder/Uninstall-Worker.ps1" -Force 6>$null
             $LASTEXITCODE | Should -Be 1
-            [IO.File]::Exists("$folder/state/journal.json") | Should -BeTrue
+            [IO.File]::Exists("$folder/state/journal.jsonl") | Should -BeTrue
         } finally { [IO.File]::SetAttributes("$folder/state/identity.json", 'Normal') }
         $held = [IO.File]::Open("$folder/state/operation.lock", 'OpenOrCreate', 'ReadWrite', 'None')
         try {
-            & $run @() @{ Force = $true } | Should -BeExactly '1 operation;identity.json,journal.json,protected.json'
+            & $run @() @{ Force = $true } | Should -BeExactly '1 identity.json,journal.jsonl,roots.json'
             $script:said | Should -Match 'operation.lock.*permissions'
         } finally { $held.Dispose() }
         Rename-Item "$folder/state/identity.json" -NewName 'saved'
@@ -1312,15 +1316,15 @@ function Remove-WorkerIdentity([string] $Key) {
         $global:LASTEXITCODE | Should -Be 0 -Because "$resume"
         [IO.Directory]::Exists("$folder/state.removing") | Should -BeFalse
         # So does what the agent recorded until it stopped.
-        & $run @('late') | Should -BeExactly '1 operation;enter;stop;identity.json,journal.json'
+        & $run @('late') | Should -BeExactly '1 operation;enter;stop;identity.json,journal.jsonl'
         $script:said | Should -BeLike 'An unfinished change is recorded.*'
         # Setup can set the agent aside meanwhile and connect another one, or be about to: then nothing is removed, even with -Force.
-        & $run @('replaced') @{ Force = $true } | Should -BeExactly '1 operation;enter;identity.json,journal.json'
-        & $run @('replaced late') @{ Force = $true } | Should -BeExactly '1 operation;enter;stop;identity.json,journal.json'
+        & $run @('replaced') @{ Force = $true } | Should -BeExactly '1 operation;enter;identity.json,journal.jsonl'
+        & $run @('replaced late') @{ Force = $true } | Should -BeExactly '1 operation;enter;stop;identity.json,journal.jsonl'
         $script:said | Should -BeExactly 'Another agent has taken the place of this one. Nothing was removed.'
         # Nothing is removed without a readable identity, nor while the service is installed.
-        & $run @('unreadable') | Should -BeExactly '1 operation;identity.json,journal.json'
-        & $run @('service') @{ Force = $true } | Should -BeExactly '1 identity.json,journal.json'
+        & $run @('unreadable') | Should -BeExactly '1 operation;identity.json,journal.jsonl'
+        & $run @('service') @{ Force = $true } | Should -BeExactly '1 identity.json,journal.jsonl'
         $script:said | Should -BeLike 'The agent runs as a Windows service. Nothing was removed. Uninstall VERNIMP Agent in Windows first.*'
         $script:said = ''; & $run @('unreadable') | Out-Null
         $script:said | Should -BeLike 'The identity of the agent in *state is missing or can''t be read. Nothing was removed*'
@@ -1363,7 +1367,7 @@ function Remove-WorkerIdentity([string] $Key) {
         [IO.Directory]::Delete($former)
         # A lock that a program holds, a registered task or records without an identity: everything stays, and the script says why.
         & $leftover @('instance.lock', 'operation.lock') -held 'operation.lock' | Should -BeExactly '1 instance.lock,operation.lock'
-        $script:said | Should -BeLike 'Cannot open *operation.lock. Check its permissions and whether the agent is still running. Nothing was removed.'
+        $script:said | Should -BeLike 'Cannot open *operation.lock. Check permissions*'
         & $leftover @('instance.lock') @('task', 'unreadable') | Should -BeExactly '1 instance.lock,operation.lock'
         $script:said | Should -BeLike 'The identity of the agent in *state is missing or can''t be read. Nothing was removed*'
         & $leftover @('journal.jsonl') @('unreadable') | Should -BeExactly '1 journal.jsonl,operation.lock'
