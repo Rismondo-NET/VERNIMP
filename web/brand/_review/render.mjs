@@ -18,8 +18,9 @@ const jobs = JSON.parse(readFileSync(jobsFile, 'utf8'));
 const edge = [
   'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
   'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
+  '/opt/google/chrome/chrome', // Linux
 ].find(existsSync);
-if (!edge) throw new Error('Microsoft Edge not found');
+if (!edge) throw new Error('Neither Microsoft Edge nor Google Chrome found');
 
 const profile = mkdtempSync(join(tmpdir(), 'vernimp-render-'));
 const child = spawn(
