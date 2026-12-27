@@ -1053,6 +1053,18 @@ The listener holds up to 256 open connections, 16 from one public address and 12
 4. Choose an allowed key, enter an allowed name, and enter the secret as the password. The user name can be anything. With strongSwan, `pki --est` takes the address without the path as `--url` and the label as `--label`.
 5. Start the enrollment and read the outcome under **Enrollments**.
 
+### A client that cannot enter a label
+
+Some EST clients only take a host and a port and use `/.well-known/est` without a label (RFC 7030, section 3.2.2). One EST profile can answer there as well. It is off by default.
+
+1. Open the EST profile. Under **Connection**, **Address without a label** says whether the server offers it and which profile answers there now.
+2. Choose **Answer there…** and confirm. Another profile that answered there stops answering there; its own EST URL keeps working.
+3. Enter the address without a label on the client. The secret, the allowed names, the approvals and every refusal are those of the profile.
+
+To stop, choose **Stop answering there…**. Clients that use that address then get the same answer as at an address that doesn't exist, and so do they while the profile is off or after it was deleted.
+
+A server with tenants doesn't offer it: the tenants share the EST listener, and without a label a request doesn't say which tenant it is for. There the page says so, and clients need the EST URL with the label.
+
 ### Aruba access points
 
 Tested with a cluster of AP-505H and AOS 8.13 (Instant). Each access point requests its own certificate, with its serial number and MAC address as the name: `CNXXXXXXXX::00:00:5e:00:53:01`. The profile therefore has to allow such common names, and the secret needs one use for each access point.
@@ -1335,13 +1347,21 @@ Read **Queue preview** before choosing **Save window**. Changing the fields only
 
 The preview counts each bound certificate once, even across several bindings. Review certificates already expired or expiring at or before that time, plus any without a current version or reliable expiry date. Open **Certificates** to check the latest inventory version and consider an earlier window. The version served on a device can differ. The preview never probes a device, requests a certificate, checks approvals or schedules work. If the preview is unavailable, check the dates manually before saving.
 
-- One window covers **all current and future places of this system**. A system with several groups of places has one window for each group. A replacement with a new ID starts without a window.
+- One window covers **all current and future places of this system** that have no window of their own. A system with several groups of places has one window for each group. A replacement with a new ID starts without a window.
 - Choose every day, Monday to Friday, Saturday and Sunday, or one weekday. The window needs at least 15 minutes. The start counts and the end does not. Friday 23:30 to 01:00 ends on Saturday. The window uses its **Time zone** and follows daylight saving time there. If a clock change skips the whole window, it opens at the change for its usual length. **UTC** stays fixed all year. Windows saved before the time zone existed keep UTC.
 - The window limits **admission to the queue** for new automatic deliveries, including delivery after an approved reissue. A delivery that has not started when the window closes waits for the next opening. Running work and its retries, recovery, rollback, verification, manual actions and renewal continue under their usual rules. What VERNIMP repeats or continues later by itself stays inside the window: a delivery repeated after a rollback, a service that the host held, or an AD FS farm that waited for another server. The delivery says when the window opens. Nothing of this starts in the last two minutes of the window, and a change that no agent took by then waits for the next opening. The window governs when a change starts. A change that has started is finished, even if a slow service or a farm takes it past the end, because a service left half changed is worse. A window of two minutes or less that was saved with an earlier version never lets these changes through. The delivery then says that the window is too short. Make it longer, and the delivery continues in it. This also applies if a person started the delivery or chose **Check again** before: their choice counts for that attempt only. **Check again** outside the window asks the host at once. To deliver outside the window, choose [Deliver now](#deliver-although-a-period-or-a-window-holds-the-system). A window never grants an approval or requests a new certificate.
 
 **Outside maintenance window** shows the next opening according to the server. An open window shows its closing time. These times describe an opportunity. Check the observation time, refresh the consumer and check for a pause, missing approval, a stopped attempt or an expired version if delivery is still waiting. Check certificate and approval expiry before choosing a narrow window. A scheduler pass must fall inside the interval. After downtime the scheduler checks the current eligible version and the current window again. It never makes up a missed interval outside the window.
 
 If the saved rule is invalid, automatic admission stops for this consumer. Edit the window and save a valid schedule. If another administrator changed it, reload before editing. Review changes in History under `consumer.delivery_window_changed`.
+
+### A window for one place
+
+A place can have its own window, for example a mail gateway that may only change at night on a system whose intranet site may change at any time. Open the place on the page of the system and choose **Change the maintenance window…** in its menu. Choose **Same as the system** (the default), **Any time**, or days and times as above, and read the preview: it counts only the certificate of this place. The place's own window **replaces** the one of the system for it; the system's dialog then counts only the certificates that follow the system, and under **Maintenance window** the system names the places with a window of their own.
+
+- All places that get the **same certificate on the same system** share one window: they are written in one delivery. The dialog names them, and saving changes all of them. Should two of them differ anyway, for example after a place was switched to another certificate, the place created first decides, and the others show its window.
+- **Blackout periods apply to every place**, with or without its own window. Everything else is as for the system's window: the window decides when a delivery starts, a delivery that has started goes on to its end, **Deliver now…** delivers outside it, the warning about a certificate that expires before the next opening uses the place's window, and an AI assistant cannot change it.
+- Only the global administrator who may set the system's window may set a place's. Team members and viewers see it at the place. Changes are recorded in History as `binding.delivery_window_changed`. A server predating migration 0171 cannot open the upgraded database. To downgrade across it, restore the matching pre-upgrade backup, keys and binaries; the places then follow their systems again.
 
 To remove the restriction, choose **Maintenance window → Change… → No time restriction → Save window**. Pending work may enter the queue on the next pass. Before reverting to a build without this feature, pause affected consumers and review queued jobs. A server predating migration 0083 cannot open the upgraded database. To downgrade across 0083, restore the matching pre-upgrade backup, keys and binaries. The older server will have no maintenance windows.
 

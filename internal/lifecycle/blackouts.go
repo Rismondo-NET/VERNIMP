@@ -33,7 +33,8 @@ const (
 // nextDelivery is OutsideDeliveryWindow with the period that keeps automatic
 // deliveries from starting. Periods and the maintenance window apply together:
 // a delivery starts in the window and in no period.
-func nextDelivery(c store.Consumer, at time.Time) (opens time.Time, period *store.Blackout, short, closed bool) {
+func nextDelivery(s Schedule, at time.Time) (opens time.Time, period *store.Blackout, short, closed bool) {
+	c := s.c
 	opens = at
 	// Every period is passed at most once, with one step to the next window each.
 	for range 2*len(c.Blackouts) + 2 {
@@ -68,20 +69,20 @@ type DeliveryHold struct {
 }
 
 // ConsumerDeliveryHold is what a page shows about the time of a delivery.
-func ConsumerDeliveryHold(c store.Consumer, at time.Time) DeliveryHold {
-	opens, period, _, closed := nextDelivery(c, at)
+func ConsumerDeliveryHold(s Schedule, at time.Time) DeliveryHold {
+	opens, period, _, closed := nextDelivery(s, at)
 	return DeliveryHold{Closed: closed, Until: opens, Period: period}
 }
 
 // WindowWithBlackouts is the first delivery with a proposed maintenance window,
 // and the period that puts it off, if one does.
-func WindowWithBlackouts(c store.Consumer, w DeliveryWindow, at time.Time) (time.Time, *store.Blackout) {
+func WindowWithBlackouts(s Schedule, w DeliveryWindow, at time.Time) (time.Time, *store.Blackout) {
 	cfg := map[string]any{}
 	if w != (DeliveryWindow{Days: "off"}) {
 		cfg["deliveryWindow"] = w
 	}
-	c.Config = json.RawMessage(store.JSONString(cfg))
-	opens, period, _, _ := nextDelivery(c, at)
+	s.c.Config = json.RawMessage(store.JSONString(cfg))
+	opens, period, _, _ := nextDelivery(s, at)
 	return opens, period
 }
 
@@ -89,8 +90,8 @@ func WindowWithBlackouts(c store.Consumer, w DeliveryWindow, at time.Time) (time
 // being replaced in time. due is when VERNIMP next replaces it by itself, zero
 // when it does not. Only periods that start within lead count, unless lead is
 // zero. from is when the delivery would have started without the rule.
-func blackoutGap(c store.Consumer, end, due, now time.Time, lead time.Duration) (from, opens time.Time, period *store.Blackout) {
-	for _, p := range c.Blackouts {
+func blackoutGap(s Schedule, end, due, now time.Time, lead time.Duration) (from, opens time.Time, period *store.Blackout) {
+	for _, p := range s.c.Blackouts {
 		if !p.Ends.After(now) {
 			continue
 		}
@@ -102,7 +103,7 @@ func blackoutGap(c store.Consumer, end, due, now time.Time, lead time.Duration) 
 			}
 			from = later(p.Starts, now)
 		}
-		opens, held, _, closed := nextDelivery(c, from)
+		opens, held, _, closed := nextDelivery(s, from)
 		if closed && held != nil && !opens.IsZero() && !opens.Before(end) && (lead == 0 || !held.Starts.After(now.Add(lead))) {
 			return from, opens, held
 		}
@@ -227,6 +228,10 @@ func (s *Service) BlackoutEffects(ctx context.Context, consumers []store.Consume
 	if err != nil {
 		return nil, err
 	}
+	scheduleOf, err := Schedules(ctx, s.DB.SQL())
+	if err != nil {
+		return nil, err
+	}
 	var out []BlackoutEffect
 	known := map[[3]string]int{}
 	for _, b := range dates {
@@ -238,10 +243,11 @@ func (s *Service) BlackoutEffects(ctx context.Context, consumers []store.Consume
 			continue
 		}
 		e := BlackoutEffect{CertificateID: b.certificate, ConsumerID: c.ID, Ends: end, Renews: renewal.at}
-		from, opens, p := blackoutGap(c, here, due, now, 0)
+		rule := scheduleOf(c, b.certificate)
+		from, opens, p := blackoutGap(rule, here, due, now, 0)
 		if e.TooLate = p != nil; !e.TooLate && !due.IsZero() {
 			from = later(due, now)
-			opens, p, _, _ = nextDelivery(c, from)
+			opens, p, _, _ = nextDelivery(rule, from)
 		}
 		if p == nil {
 			continue

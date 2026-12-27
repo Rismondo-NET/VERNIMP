@@ -160,8 +160,8 @@ func nameSet(names []string) string {
 	return strings.Join(slices.Compact(set), " ")
 }
 
-func opensAt(c store.Consumer, now time.Time) *time.Time {
-	if w := ConsumerDeliveryWindow(c, now); w != nil && w.State == "outside_window" {
+func opensAt(rule Schedule, now time.Time) *time.Time {
+	if w := rule.Window(now); w != nil && w.State == "outside_window" {
 		return w.OpensAt
 	}
 	return nil
@@ -210,14 +210,21 @@ func (t *reissueTiming) add(ctx context.Context, q store.Querier, item *CAReissu
 		}
 	}
 	for _, t := range item.Targets {
-		if _, known := out.Systems[t.ConsumerID]; known {
-			continue
-		}
 		c, err := store.GetConsumer(ctx, q, t.ConsumerID)
 		if err != nil {
 			return err
 		}
-		out.Systems[c.ID] = CAReissueSystem{Paused: c.Paused, OpensAt: opensAt(c, s.Clock.Now())}
+		rule, err := ScheduleIn(ctx, q, c, item.CertificateID)
+		if err != nil {
+			return err
+		}
+		// A place with its own window can make one certificate wait longer than
+		// another on the same system. The system shows the latest.
+		system := CAReissueSystem{Paused: c.Paused, OpensAt: opensAt(rule, s.Clock.Now())}
+		if known, ok := out.Systems[c.ID]; ok && (system.OpensAt == nil || known.OpensAt != nil && !known.OpensAt.Before(*system.OpensAt)) {
+			continue
+		}
+		out.Systems[c.ID] = system
 	}
 	return nil
 }
@@ -327,13 +334,18 @@ func (s *Service) startsByItself(c store.Consumer, version string, d store.Unsta
 		return false, nil
 	}
 	now := s.Clock.Now()
-	if opens, _, closed := OutsideDeliveryWindow(c, now); closed {
+	// The caller has no context to pass on; this is one short read.
+	rule, err := ScheduleIn(context.Background(), s.DB.SQL(), c, d.CertificateID)
+	if err != nil {
+		return false, nil
+	}
+	if opens, _, closed := OutsideDeliveryWindow(rule, now); closed {
 		return !opens.IsZero(), &opens
 	}
 	// It starts with the next pass. Whatever else keeps it from starting shows
 	// when it should have.
 	before := now.Add(-setupStartTime)
-	_, _, closed := OutsideDeliveryWindow(c, before)
+	_, _, closed := OutsideDeliveryWindow(rule, before)
 	return closed || !d.Since.Before(before), nil
 }
 

@@ -383,7 +383,7 @@ func TestARepeatedDeliveryKeepsToTheWindow(t *testing.T) {
 	f.ended(f.newest(), deploy.StateRolledBack, cause.DeviceUnreachable, "bind", "bind2")
 	f.clk.Advance(3 * time.Hour)
 	f.window(-time.Hour, time.Minute)
-	opens, _, _ := OutsideDeliveryWindow(f.consumer(), f.clk.Now())
+	opens, _, _ := OutsideDeliveryWindow(SystemSchedule(f.consumer()), f.clk.Now())
 	if r := f.status("bind"); r.State != RedeliveryScheduled || !r.Next.Equal(opens) || opens.Before(f.clk.Now().Add(20*time.Hour)) {
 		t.Fatalf("a window that closes in a minute: %+v, opens %v", r, opens)
 	}
@@ -446,7 +446,7 @@ func TestAHeldServiceAndTheSeriesOfTheOthers(t *testing.T) {
 		t.Fatalf("asks again at %v", at)
 	}
 	f.window(-time.Hour, 10*time.Minute) // closed when it would ask again
-	if opens, _, _ := OutsideDeliveryWindow(f.consumer(), f.clk.Now().Add(heldWait)); !next().Equal(opens) {
+	if opens, _, _ := OutsideDeliveryWindow(SystemSchedule(f.consumer()), f.clk.Now().Add(heldWait)); !next().Equal(opens) {
 		t.Fatalf("asks again at %v, the window opens %v", next(), opens)
 	}
 	f.window(-time.Minute, time.Minute)

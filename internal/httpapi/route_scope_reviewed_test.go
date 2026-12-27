@@ -524,6 +524,7 @@ PUT /api/v1/policy/renewal-default tenant session
 PUT /api/v1/retention tenant session
 PUT /api/v1/scep-profiles/{id} tenant session
 PUT /api/v1/scep-profiles/{id}/intune-connection tenant session
+PUT /api/v1/scep-profiles/{id}/without-label tenant session
 PUT /api/v1/secret-stores/{id} tenant session +platform
 PUT /api/v1/server-settings platform none
 PUT /api/v1/settings/access-policy tenant session +platform

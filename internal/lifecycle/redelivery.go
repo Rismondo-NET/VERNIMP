@@ -345,7 +345,11 @@ func (r *Redelivery) end(policy store.Policy) {
 // planRedelivery sets when the attempt starts: at the given time, in the
 // maintenance window, and not while something else has to end first.
 func (s *Service) planRedelivery(ctx context.Context, q store.Querier, consumer store.Consumer, v store.Version, r *Redelivery, at time.Time) error {
-	opens, short, closed := OutsideDeliveryWindow(consumer, later(at, s.Clock.Now()))
+	rule, err := ScheduleIn(ctx, q, consumer, v.CertificateID)
+	if err != nil {
+		return err
+	}
+	opens, short, closed := OutsideDeliveryWindow(rule, later(at, s.Clock.Now()))
 	at = later(at, opens)
 	r.at = at.Truncate(time.Second) // as it is shown
 	if err := s.holdRedelivery(ctx, q, consumer, v, r); err != nil {

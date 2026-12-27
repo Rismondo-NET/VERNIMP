@@ -760,7 +760,10 @@ func (s *Service) setupPlaceStep(ctx context.Context, n *setupNow, p setupPlace,
 	if p.delivery.ID != "" {
 		policy, err := s.Policy(ctx)
 		if err == nil && policy.ContinueHeld {
-			st.Problem.Evidence = WindowEvidence(consumer, st.Problem.Evidence, s.Clock.Now())
+			var rule Schedule
+			if rule, err = ScheduleIn(ctx, s.DB.SQL(), consumer, p.binding.CertificateID); err == nil {
+				st.Problem.Evidence = WindowEvidence(rule, st.Problem.Evidence, s.Clock.Now())
+			}
 		}
 		return err
 	}

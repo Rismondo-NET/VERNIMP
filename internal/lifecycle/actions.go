@@ -559,7 +559,11 @@ func (s *Service) deliverVersion(ctx context.Context, actor, key string, v store
 			if err != nil {
 				return err
 			}
-			if _, _, closed := OutsideDeliveryWindow(live, s.Clock.Now()); closed {
+			rule, err := ScheduleIn(ctx, tx, live, v.CertificateID)
+			if err != nil {
+				return err
+			}
+			if _, _, closed := OutsideDeliveryWindow(rule, s.Clock.Now()); closed {
 				return errOutsideWindow
 			}
 		}

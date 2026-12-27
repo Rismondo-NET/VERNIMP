@@ -392,8 +392,8 @@
       return { ...as(`${V.causes.nextOf(d.failure, { consumerHref: consumerHref(data.id) })?.text || 'Correct the cause on the system.'} You need not wait for the next attempt.`,
         button(next.label.replace(/…?$/, '…'), { action: 'deliver', data: { ...base, version: next.version }, tone })), at: b.redelivery.nextAttemptAt };
     if (next.kind === 'deliver' && next.primary) return as(b.switchPending ? 'The certificate was switched. The new one waits until you deliver it.' : b.approvalNeeded ? html`${what} is ready. Its delivery waits for an approval.`
-      : b.redelivery || data.deliveriesHeld ? next.note : b.notOnNewDevice ? `${parts.placeName(b, b.kind)} is not on the new device. Set it up there, then choose Deliver. Or remove the place.` : html`${what} is ready and not delivered here yet.`, button(b.approvalNeeded ? 'Approve and deliver…' : next.label.replace(/…?$/, '…'), { action: 'deliver', data: { ...base, version: next.version }, tone }));
-    if (next.kind === 'retry') return as(html`The delivery stopped. ${model.whyText(d)} ${model.heldText(data)}`, button(next.label, { action: 'retry-delivery', data: base, tone }));
+      : b.redelivery || model.ruleOf(data, b).deliveriesHeld ? next.note : b.notOnNewDevice ? `${parts.placeName(b, b.kind)} is not on the new device. Set it up there, then choose Deliver. Or remove the place.` : html`${what} is ready and not delivered here yet.`, button(b.approvalNeeded ? 'Approve and deliver…' : next.label.replace(/…?$/, '…'), { action: 'deliver', data: { ...base, version: next.version }, tone }));
+    if (next.kind === 'retry') return as(html`The delivery stopped. ${model.whyText(d)} ${model.heldText(model.ruleOf(data, b))}`, button(next.label, { action: 'retry-delivery', data: base, tone }));
     if (next.kind === 'probe') return as('The certificate was delivered, but the check afterwards got no answer.', checkLive(data, b, { primary: !!tone }));
     if (next.kind === 'setup') return as(next.note, V.firstSetup.control(data, b, !!tone));
     if (next.kind === 'recover' && next.again) {
@@ -511,6 +511,7 @@
         ['Should be served', html`${link(p.certificate)}<small>${[p.currentVersion ? `Version ${p.currentVersion}` : 'Not issued yet', newest?.notAfter && `until ${date(newest.notAfter)}`].filter(Boolean).join(', ')}</small>`],
         ['Is served', servedAt(p, data.system.status)],
         ['Since', since && at(since)],
+        ['Maintenance window', placeWindowWords(data, b)],
         ['Last delivery', d && !open && html`${d.state === 'succeeded' ? html`Version ${d.versionNumber} ${d.mode === 'import' ? 'was copied to the system, but not selected' : 'was delivered'} ${parts.moment(d.verifiedAt || d.boundAt || d.updatedAt)}.` : html`Version ${d.versionNumber}: ${model.deliveryLabel(d, place)[1].replace(/^./, (c) => c.toLowerCase())}, ${parts.moment(d.updatedAt)}.`} <a href="#deployments/${encodeURIComponent(d.id)}">What happened</a>`],
       ])}
       ${open && html`<h3>${model.isActive(d) ? 'Delivery in progress' : waiting ? 'Delivery that waits' : 'Delivery that stopped'}: version ${d.versionNumber}</h3>
@@ -538,6 +539,13 @@
     ]);
   }
 
+  /** The window that decides when deliveries start at a place: its own, or the one of its system. */
+  function placeWindowWords(data, b) {
+    const own = b.deliveryWindow, system = data.deliveryWindow;
+    if (own) return html`${V.systemParts.windowSummary(own).replace(/^./, (c) => c.toUpperCase())}<small>Its own window, instead of the system’s.${own.days !== 'off' && own.state !== 'invalid' ? ` ${V.systemParts.windowState(own)}` : ''}</small>`;
+    return html`Same as the system<small>${system ? V.systemParts.windowSummary(system).replace(/^./, (c) => c.toUpperCase()) + '.' : 'No time restriction.'}</small>`;
+  }
+
   /** What else can be done at a place. What is impossible now is left out; what a person would look for says why. */
   function placeMenu(data, p, b, { d, kind, hold, next }) {
     const base = baseOf(data, b), able = canDeliver(data, b) && b.versions?.length > 0 && next.kind !== 'setup', caps = data.manifest?.capabilities || {};
@@ -546,13 +554,14 @@
     const items = [
       checkLive(data, b),
       able && !hold && next.kind === 'deliver' && act(next.label.replace(/…?$/, '…'), 'deliver', { version: next.version }),
-      able && !hold && ['retry', 'probe'].includes(next.kind) && model.isParked(d) && act(data.deliveriesHeld ? 'Deliver now…' : 'Retry delivery', 'retry-delivery'),
+      able && !hold && ['retry', 'probe'].includes(next.kind) && model.isParked(d) && act(model.ruleOf(data, b).deliveriesHeld ? 'Deliver now…' : 'Retry delivery', 'retry-delivery'),
       able && caps.supports_dry_run !== false && act('Preview a delivery…', 'preview'),
       able && !hold && d && act('Deliver a version again…', 'redeploy'),
       able && !caps.async_external_actor && !data.manifest?.connection && V.pieces.deliveryAccess('import', b.teamManaged ?? data.teamManaged).allowed && act('Copy to the system only…', 'import'),
       d && b.rollback?.allowed && act('Roll back…', 'rollback'),
       manages() && !data.systemManaged && !model.isStore(kind || { kind: b.kind }) && act('Use another certificate…', 'switch-binding'),
       address?.allowed && act('Change the address to check…', 'edit-endpoints'),
+      data.id && manages() && !data.systemManaged && !api.isSample() && data.system.via !== 'this_server' && button('Change the maintenance window…', { action: 'delivery-window', data: { id: data.id, place: b.id } }),
       V.systemParts.mayRemove(data, b) && !data.systemManaged && act('Remove this place…', 'remove-binding'),
       canDeliver(data, b) && d && !b.rollback?.allowed && b.rollback?.reason && html`<p class="hint">Going back is not possible. ${b.rollback.reason}</p>`,
       address && !address.allowed && html`<p class="hint">${address.reason}</p>`,
@@ -677,6 +686,11 @@
   }
 
   // ---- one system: settings and removal -------------------------------------------------------
+  /** The places that keep to a window of their own, named under the system's window. */
+  function ownWindows(c) {
+    const list = (c.bindings || []).filter((b) => b.deliveryWindow);
+    return list.length > 0 && html`<p class="hint">${list.length === 1 ? 'One place has' : `${list.length} places have`} a window of ${list.length === 1 ? 'its' : 'their'} own: ${list.map((b) => `${parts.placeName(b, b.kind)} (${V.systemParts.windowSummary(b.deliveryWindow)})`).join('; ')}. Change it at the place.</p>`;
+  }
   function settingsPart(data) {
     const { system: s, parts: { consumer: c } } = data;
     const own = manages() && !data.systemManaged && s.via !== 'this_server';
@@ -686,7 +700,7 @@
       <ul class="system-settings">
         ${c && html`<li><div><strong>New versions get here by themselves</strong><p>${c.paused ? 'Off. Nothing new is delivered. What is served now stays.' : 'On. As soon as a certificate is renewed, VERNIMP delivers it here.'}</p></div>
           ${(own || data.teamManaged) && !api.isSample() && !data.platformAdminNeeded && button(c.paused ? 'Turn on' : 'Turn off', { action: 'pause-consumer', data: { id: c.id, paused: String(!c.paused) } })}</li>
-        <li><div><strong>Maintenance window</strong><p>${w ? html`${w.state === 'invalid' ? '' : `${V.systemParts.windowDays[w.days]}, ${w.startUtc} to ${w.endUtc} ${w.timeZone || 'UTC'}${w.endUtc < w.startUtc ? ', ends the next day' : ''}. `}${V.systemParts.windowState(w)}` : 'None. New versions are delivered at any time.'}</p></div>
+        <li><div><strong>Maintenance window</strong><p>${w ? html`${w.state === 'invalid' ? '' : `${V.systemParts.windowDays[w.days]}, ${w.startUtc} to ${w.endUtc} ${w.timeZone || 'UTC'}${w.endUtc < w.startUtc ? ', ends the next day' : ''}. `}${V.systemParts.windowState(w)}` : 'None. New versions are delivered at any time.'}</p>${ownWindows(c)}</div>
           ${own && button(w ? 'Change…' : 'Set…', { action: 'delivery-window', data: { id: c.id } })}</li>
         ${V.blackouts?.systemRow(c, own)}
         ${own && (s.consumers.length > 1 || s.name !== c.name) && html`<li><div><strong>Name of the group</strong><p>${c.name}</p></div>${button('Rename…', { action: 'rename-consumer', data: { id: c.id } })}</li>`}

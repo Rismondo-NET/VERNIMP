@@ -619,11 +619,26 @@
         ${p.caFingerprint && html`<div><dt>${p.caFingerprintOf === 'registration_authority' ? 'Registration certificate' : 'CA'} fingerprint (SHA-256)</dt><dd><code class="break">${p.caFingerprint}</code> ${copyButton('CA fingerprint', p.caFingerprint)}</dd></div>`}
         ${p.registrationCertificateId && p.caThumbprint && html`<div><dt>CA thumbprint (SHA-1)</dt><dd><code class="break">${p.caThumbprint}</code> ${copyButton('CA thumbprint', p.caThumbprint)}
           <small>${ca?.name} as Windows shows it. Windows devices use it to recognize the CA.</small></dd></div>`}
+        ${isEST(p) && withoutLabel(p)}
       </dl>
       ${isEST(p) ? estInstructions(p, ca) : html`${isPublic(ca) && html`<p>Devices get the registration certificate of VERNIMP as the CA certificate, because a public CA has none for SCEP. VERNIMP renews it every year. A device that stored it then has to fetch it again.</p>`}
       ${isADCS(ca) && p.registrationCertificateId && html`<p>Devices get the certificate of ${ca.name} together with the registration certificate. After its renewal, a device that stored the old one can use it until that one expires.</p>`}
       ${isADCS(ca) && !p.registrationCertificateId && html`<p>Devices get the registration certificate of VERNIMP together with the certificates of the AD CS CA. VERNIMP renews it every year. A device that stored it then has to fetch it again.</p>`}
       ${p.authorization !== 'intune' && instructions(p, ca)}`}`);
+  }
+  // RFC 7030 3.2.2: a client that cannot enter a label uses the address without one. One profile can answer there.
+  function withoutLabel(p) {
+    const admin = may('manage');
+    const other = p.withoutLabelNow && p.withoutLabelNow.id !== p.id && p.withoutLabelNow;
+    const row = (body) => html`<div><dt>Address without a label</dt><dd>${body}</dd></div>`;
+    if (p.withoutLabel && p.withoutLabelUrl) return row(html`<code class="break">${p.withoutLabelUrl}</code> ${copyButton('Address without a label', p.withoutLabelUrl)}
+      <small>EST clients that cannot enter a label reach this profile here. The secret, the names and the approvals are the same as at the EST URL.</small>
+      ${admin && html`<span class="actions">${button('Stop answering there…', { action: 'scep-without-label', data: { on: '' } })}</span>`}`);
+    if (!p.withoutLabelOffered) return row(html`Not offered on this server.
+      <small>Tenants share its EST address, and without a label a device cannot say which tenant it means. Enter the EST URL with the label.</small>`);
+    if (!p.withoutLabelUrl) return row(html`Off.<small>The address appears when the EST listener is set.</small>`);
+    return row(html`Off.<small>${other ? html`<a href="${profileHref(other.id)}">${other.name}</a> answers there now.` : 'No profile answers there now.'} Turn it on only for EST clients that cannot enter a label.</small>
+      ${admin && html`<span class="actions">${button('Answer there…', { action: 'scep-without-label', data: { on: '1' } })}</span>`}`);
   }
   const copyButton = (label, value) => button(html`Copy<span class="visually-hidden"> ${label}</span>`, { action: 'copy-scep-value', data: { value, label } });
 
@@ -1014,6 +1029,18 @@
       },
     });
     V.ui.focusEditor(root);
+  });
+
+  V.actions.register('scep-without-label', (el) => {
+    const { profile: p } = V.current.data;
+    const on = el.dataset.on === '1';
+    const other = p.withoutLabelNow && p.withoutLabelNow.id !== p.id && p.withoutLabelNow;
+    const send = () => api.call('setSCEPWithoutLabel', { params: { id: p.id }, body: { on, current: p.withoutLabelNow?.id || '' } });
+    if (on) return decide(`Let ${p.name} answer without a label`, html`<p>EST clients that cannot enter a label reach this profile at <code class="break">${p.withoutLabelUrl}</code>. They need the same secret, names and approvals as at its EST URL.</p>
+      ${other && html`<p>${other.name} answers there now. Its clients that use this address then reach ${p.name} and are refused unless this profile allows them. Its own EST URL keeps working.</p>`}`,
+    'Answer there', send, { danger: Boolean(other) });
+    return decide(`Stop answering without a label`, html`<p>Clients that use <code class="break">${p.withoutLabelUrl}</code> are then refused, as if the address did not exist. Clients that use the EST URL of ${p.name} are not affected.</p>`,
+      'Stop answering', send);
   });
 
   V.actions.register('resume-scep-profile', () => {

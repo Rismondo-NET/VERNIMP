@@ -33,14 +33,14 @@ func briefBlackout(p store.Blackout) blackoutBrief {
 }
 
 // deliveryRules are the periods of a consumer that have not ended, and what holds
-// automatic deliveries to it now.
-func deliveryRules(c store.Consumer, now time.Time) (periods []blackoutBrief, hold *deliveryHoldView) {
-	for _, p := range c.Blackouts {
+// automatic deliveries under this rule now.
+func deliveryRules(rule lifecycle.Schedule, now time.Time) (periods []blackoutBrief, hold *deliveryHoldView) {
+	for _, p := range rule.System().Blackouts {
 		if p.Ends.After(now) {
 			periods = append(periods, briefBlackout(*p))
 		}
 	}
-	if h := lifecycle.ConsumerDeliveryHold(c, now); h.Closed {
+	if h := lifecycle.ConsumerDeliveryHold(rule, now); h.Closed {
 		hold = &deliveryHoldView{Until: stamp(h.Until)}
 		if h.Period != nil {
 			brief := briefBlackout(*h.Period)

@@ -257,7 +257,7 @@
   const followsRenewal = (c, { binding: b, consumer }) => !c.paused && !c.reissueDelivery && !b.waiting &&
     c.issueJob?.state === 'succeeded' && V.ui.clock.now() - Date.parse(c.versions[0]?.issuedAt) < 120000 &&
     b.versions?.length > 0 && !b.startedByPerson && !b.switchPending && b.firstDelivery !== 'hold' && model.bindingDelivery(b)?.versionNumber < c.currentVersion &&
-    !consumer.paused && !consumer.deliveryWindow && !consumer.deliveriesHeld && !model.deliveryHold(consumer);
+    !consumer.paused && !model.ruleOf(consumer, b).deliveryWindow && !model.ruleOf(consumer, b).deliveriesHeld && !model.deliveryHold(consumer);
   /** The next scheduler pass starts a delivery: a requested first one, or that of a version issued a moment ago. */
   const deliveryDue = (c) => c.rows.some((row) => row.next.follows || followsRenewal(c, row) || (!c.paused && !c.reissueDelivery && model.startsSoon(row.binding)));
 
@@ -1760,7 +1760,7 @@
     Friday: 'Friday', Saturday: 'Saturday', Sunday: 'Sunday',
   };
   const windowTime = (stamp) => stamp.slice(0, 16).replace('T', ' ') + ' UTC';
-  function windowImpact({ checkedAt, earliestAt, closesAt, blackout, paused, certificateCount, review }) {
+  function windowImpact({ checkedAt, earliestAt, closesAt, blackout, paused, certificateCount, review }, ownWindows = false) {
     const instant = stamp => stamp.slice(0, 19).replace('T', ' ') + ' UTC';
     const timing = blackout ? `${windowTime(earliestAt)} · After the blackout period “${blackout}”` : !closesAt ? 'Now · No time restriction' : earliestAt === checkedAt
       ? 'Now · Window open' : windowTime(earliestAt);
@@ -1772,14 +1772,14 @@
     const list = html`<ul class="spaced-list">${review.map(row => html`<li><strong>${row.name}</strong> · ${reason(row)}</li>`)}</ul>`;
     return html`<p>Earliest queue entry<br><strong>${timing}</strong>${closesAt && html`<br>Closes ${windowTime(closesAt)}`}</p>
       ${paused && html`<p><strong>Scheduling is paused.</strong> The window alone won’t start delivery.</p>`}
-      ${!certificateCount ? html`<p>No certificates are bound to this system.</p>`
+      ${!certificateCount ? html`<p>${ownWindows ? 'Every certificate here keeps to the window of its own place.' : 'No certificates are bound to this system.'}</p>`
         : review.length ? html`<p>Review ${review.length} of ${certificateCount}. These certificates expire by then or lack a reliable expiry date.</p>
           ${review.length > 5 ? html`<details><summary>Show certificates to review</summary>${list}</details>` : list}`
         : html`<p>${certificateCount === 1 ? 'The current certificate expires' : `All ${certificateCount} current certificates expire`} after that time.</p>`}
       <p class="hint">Checked ${instant(checkedAt)} against current inventory versions. The certificate served may differ. Queue entry still depends on approvals and scheduler timing.</p>`;
   }
 
-  function bindWindowPreview(host, form, id) {
+  function bindWindowPreview(host, form, id, place, ownWindows) {
     const preview = $('#window-impact', host);
     if (!preview.isConnected) return;
     let revision = 0, timer;
@@ -1787,7 +1787,7 @@
       const request = ++revision;
       clearTimeout(timer);
       const { days, startUtc, endUtc, timeZone } = form.values();
-      const off = days === 'off';
+      const off = days === 'off' || days === 'system';
       if (!days || (!off && (!startUtc || !endUtc || !timeZone || startUtc === endUtc))) {
         put(preview, html`<p>Choose opening days, two different times and a time zone to see the preview.</p>`);
         return;
@@ -1797,8 +1797,9 @@
       timer = setTimeout(async () => {
         if (!currentRequest()) return;
         try {
-          const result = await load('previewDeliveryWindow', { id, days, startUtc: off ? '' : startUtc, endUtc: off ? '' : endUtc, timeZone: off ? '' : timeZone });
-          if (currentRequest()) put(preview, windowImpact(result));
+          const query = { id, days, startUtc: off ? '' : startUtc, endUtc: off ? '' : endUtc, timeZone: off ? '' : timeZone };
+          const result = await load(place ? 'previewPlaceWindow' : 'previewDeliveryWindow', place ? { ...query, place } : query);
+          if (currentRequest()) put(preview, windowImpact(result, !place && !!ownWindows));
         } catch (err) {
           // The server refuses a window it cannot save and says what is wrong with it.
           if (currentRequest()) put(preview, err.status === 400 ? html`<p>${err.message}</p>` : html`<p>Preview unavailable. Refresh the preview or check expiry dates in Certificates before saving.</p>`);
@@ -1811,6 +1812,12 @@
     update();
   }
 
+  /** A window in words: "Every day, 22:00 to 04:00 Europe/Vienna, ends the next day". */
+  function windowSummary(w) {
+    if (w.days === 'off') return 'any time';
+    if (w.state === 'invalid') return 'a window that has to be corrected';
+    return `${windowDays[w.days]}, ${w.startUtc} to ${w.endUtc} ${w.timeZone || 'UTC'}${w.endUtc < w.startUtc ? ', ends the next day' : ''}`;
+  }
   function windowState(w) {
     if (w.state === 'open') return 'Window open until ' + windowTime(w.closesAt);
     if (w.state === 'outside_window') return 'Outside maintenance window. Next opening ' + windowTime(w.opensAt) + '.';
@@ -2685,7 +2692,7 @@
   // A consumer the console itself manages, such as its own HTTPS, is removed where it is managed.
   const systemManaged = (c) => !!c.manifest?.capabilities?.in_process || !!c.systemManaged;
   // What the page of a system (views-systems.js) takes from here.
-  V.systemParts = { mayRemove, endpointAccess, sharedNotice, inspectOnlyNotice, windowState, windowDays };
+  V.systemParts = { mayRemove, endpointAccess, sharedNotice, inspectOnlyNotice, windowState, windowDays, windowSummary };
   // Only the label changes, so the same administrators who may remove a consumer may rename it.
   const renamableConsumer = (c) => may('manage') && !api.isSample() && !systemManaged(c);
   // The server's rule for the name of a consumer or a certificate.
@@ -3142,12 +3149,22 @@
   V.actions.register('delivery-window', (el) => {
     const c = current();
     if (!c || c.id !== el.dataset.id || !may('manage') || api.isSample() || systemManaged(c)) return;
-    const w = c.deliveryWindow;
-    const root = openModal(html`<h2 class="break" id="modal-title">Maintenance window for ${c.name}</h2>
-      <p>Limit when automatic deliveries start for all places on this system. A delivery that has started goes on to its end, and certificates are renewed as usual. To deliver at another time, choose Deliver now on the system.</p>
+    // One place gets its own window. The places with the same certificate get it too: they change in one delivery.
+    const place = el.dataset.place ? c.bindings?.find((b) => b.id === el.dataset.place) : null;
+    if (el.dataset.place && !place) return;
+    const together = place ? c.bindings.filter((b) => b.certificateId === place.certificateId) : [];
+    const own = place?.deliveryWindow, w = place ? own : c.deliveryWindow;
+    const others = together.filter((b) => b.id !== place?.id).map((b) => V.parts.placeName(b, b.kind));
+    const followed = c.bindings?.filter((b) => b.deliveryWindow).length || 0;
+    const root = openModal(place ? html`<h2 class="break" id="modal-title">Maintenance window for ${V.parts.placeName(place, place.kind)}</h2>
+      <p>Choose when automatic deliveries of ${place.certificateName} start on ${c.name}. Its own window replaces the one of the system. Blackout periods still apply. A delivery that has started goes on to its end.</p>
+      ${others.length > 0 && html`<p class="notice">Also for ${others.join(', ')}. ${others.length === 1 ? 'It gets' : 'They get'} the same certificate in the same delivery.</p>`}
+      <div id="delivery-window-form"></div>` : html`<h2 class="break" id="modal-title">Maintenance window for ${c.name}</h2>
+      <p>Limit when automatic deliveries start on this system${followed ? ', for the places without their own window' : ''}. A delivery that has started goes on to its end, and certificates are renewed as usual. To deliver at another time, choose Deliver now on the system.</p>
       <p>Removing the restriction can allow pending work into the queue on the next scheduler pass.</p>
       <div id="delivery-window-form"></div>`);
-    const limited = ({ days }) => days !== 'off';
+    const limited = ({ days }) => days !== 'off' && days !== 'system';
+    const systemWords = c.deliveryWindow ? windowSummary(c.deliveryWindow) : 'no time restriction';
     const minutes = (time) => time.slice(0, 2) * 60 + Number(time.slice(3, 5));
     const host = $('#delivery-window-form', root);
     const form = V.forms.mount(host, {
@@ -3156,10 +3173,12 @@
         <div id="window-impact" role="status" aria-atomic="true"></div>
         <div class="actions"><button type="button" id="refresh-window-impact">Refresh preview</button></div>`,
       fields: [
-        { name: 'days', label: 'Opening days', type: 'select', required: true,
-          value: w?.days || (w ? '' : 'off'),
+        { name: 'days', label: place ? 'When deliveries start' : 'Opening days', type: 'select', required: true,
+          value: w?.days || (w ? '' : place ? 'system' : 'off'),
+          hint: place ? `Same as the system: ${systemWords}.` : '',
           options: [...(w?.state === 'invalid' ? [{ value: '', label: 'Choose a schedule' }] : []),
-            ...Object.entries(windowDays).map(([value, label]) => ({ value, label }))] },
+            ...(place ? [{ value: 'system', label: 'Same as the system' }] : []),
+            ...Object.entries(windowDays).map(([value, label]) => ({ value, label: place && value === 'off' ? 'Any time' : label }))] },
         { name: 'startUtc', label: 'Start', inputType: 'time', required: true, showWhen: limited, value: w?.startUtc || '' },
         { name: 'endUtc', label: 'End', inputType: 'time', required: true, showWhen: limited, value: w?.endUtc || '',
           hint: 'At least 15 minutes after the start. An earlier end time closes the window the next day. VERNIMP starts automatic deliveries only inside the window. A change that has started is finished.',
@@ -3169,14 +3188,15 @@
           hint: 'UTC or an IANA name, for example Europe/Vienna. The window follows daylight saving time there.' },
       ],
       onSubmit: ({ days, startUtc, endUtc, timeZone }) => api.call('setDeliveryWindow', { params: { id: c.id },
-        body: { current: w?.revision || 'off', days, startUtc: days === 'off' ? '' : startUtc, endUtc: days === 'off' ? '' : endUtc, timeZone: days === 'off' ? '' : timeZone } }),
+        body: { current: w?.revision || (place ? 'system' : 'off'), days, ...(place ? { place: place.id } : {}),
+          startUtc: limited({ days }) ? startUtc : '', endUtc: limited({ days }) ? endUtc : '', timeZone: limited({ days }) ? timeZone : '' } }),
       onSuccess() {
         closeModal();
         toast('Maintenance window saved.', { tone: 'success' });
         return V.app.reload();
       },
     });
-    bindWindowPreview(host, form, c.id);
+    bindWindowPreview(host, form, c.id, place?.id, followed);
   });
   V.actions.register('rename-consumer', (el) => {
     const data = current();

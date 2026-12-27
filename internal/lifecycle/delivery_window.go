@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
@@ -224,6 +225,117 @@ func (a Acting) SetDeliveryWindow(ctx context.Context, id, current string, w Del
 		return s.Audit.AppendTx(ctx, tx, audit.Event{
 			Actor: a.who.ID, Action: "consumer.delivery_window_changed", ObjectType: "consumer", ObjectID: id,
 			Detail: map[string]any{"previous": previous, "schedule": next, "ownerTeamId": c.OwnerTeamID},
+		})
+	})
+}
+
+// SystemWindow is the own window of a system as one that could be proposed:
+// Days "off" when it has none.
+func SystemWindow(c store.Consumer) DeliveryWindow {
+	var cfg map[string]json.RawMessage
+	if json.Unmarshal(c.Config, &cfg) != nil || cfg == nil {
+		return DeliveryWindow{} // invalid, as the rule reads it
+	}
+	raw, ok := cfg["deliveryWindow"]
+	if !ok {
+		return DeliveryWindow{Days: "off"}
+	}
+	var w DeliveryWindow
+	if json.Unmarshal(raw, &w) != nil {
+		return DeliveryWindow{}
+	}
+	return w
+}
+
+// placeRevision is the schedule of a place as its page shows it.
+func placeRevision(b store.Binding, at time.Time) string {
+	if v := PlaceWindow(b, at); v != nil {
+		return v.Revision
+	}
+	return FollowSystem
+}
+
+// SetPlaceWindow gives a place its own maintenance window, which then applies
+// instead of the one of its system, or lets it follow its system again with Days
+// "system". Days "off" lets deliveries there start at any time. The places of the
+// same certificate on that system are delivered in one change, so they all get
+// it. Blackout periods apply as before.
+func (a Acting) SetPlaceWindow(ctx context.Context, consumerID, placeID, current string, w DeliveryWindow) error {
+	if err := a.allowWork(ctx, authz.Manage); err != nil {
+		return err
+	}
+	if approval.IsMCP(ctx) {
+		return authz.ErrRole
+	}
+	if w.TimeZone == "UTC" {
+		w.TimeZone = ""
+	}
+	s := a.s
+	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		if err := requireGlobalAdministrator(ctx, tx, a.who.ID); err != nil {
+			return err
+		}
+		if err := s.checkRestoreIn(ctx, tx); err != nil {
+			return err
+		}
+		c, err := store.GetConsumer(ctx, tx, consumerID)
+		if err != nil {
+			return err
+		}
+		b, err := store.GetBinding(ctx, tx, placeID)
+		if err != nil {
+			return err
+		}
+		if b.ConsumerID != c.ID {
+			return store.ErrNotFound
+		}
+		adapter, err := s.Adapters.Get(c.Adapter)
+		if err != nil {
+			return err
+		}
+		if adapter.Manifest().Capabilities.InProcess {
+			return conflictf("the console manages scheduling for this consumer")
+		}
+		places, err := store.ListBindings(ctx, tx, c.ID, b.CertificateID)
+		if err != nil {
+			return err
+		}
+		// The page shows the window of the place that decides.
+		at, previous := s.Clock.Now(), FollowSystem
+		if rule := ScheduleOf(c, places); rule.Place != "" {
+			owner := places[slices.IndexFunc(places, func(p store.Binding) bool { return p.ID == rule.Place })]
+			previous = placeRevision(owner, at)
+		}
+		if current != previous {
+			return conflictf("the maintenance window of this place changed. Reload the system and review the current schedule")
+		}
+		stored, next := "", FollowSystem
+		switch {
+		case w == (DeliveryWindow{Days: FollowSystem}):
+		case w == (DeliveryWindow{Days: "off"}):
+			stored, next = store.JSONString(w), "off"
+		default:
+			v, err := w.toSave(at)
+			if err != nil {
+				return err
+			}
+			stored, next = store.JSONString(w), v.Revision
+		}
+		ids := []string{}
+		for _, p := range places {
+			if p.DeliveryWindow != stored {
+				ids = append(ids, p.ID)
+			}
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE bindings SET delivery_window=? WHERE id IN (SELECT value FROM json_each(?))`, stored, store.JSONString(ids)); err != nil {
+			return err
+		}
+		return s.Audit.AppendTx(ctx, tx, audit.Event{
+			Actor: a.who.ID, Action: "binding.delivery_window_changed", ObjectType: "binding", ObjectID: b.ID,
+			Detail: map[string]any{"consumer": c.ID, "certificate": b.CertificateID, "places": ids, "previous": previous, "schedule": next, "ownerTeamId": c.OwnerTeamID},
 		})
 	})
 }

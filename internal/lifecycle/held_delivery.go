@@ -27,8 +27,8 @@ const (
 // has to end a change that it takes now. The time is zero when the window cannot
 // be read, or when it is short: saved before there was a minimum, and never long
 // enough for a host.
-func OutsideDeliveryWindow(c store.Consumer, at time.Time) (opens time.Time, short, closed bool) {
-	opens, _, short, closed = nextDelivery(c, at)
+func OutsideDeliveryWindow(s Schedule, at time.Time) (opens time.Time, short, closed bool) {
+	opens, _, short, closed = nextDelivery(s, at)
 	return opens, short, closed
 }
 
@@ -55,8 +55,8 @@ func outsideWindow(c store.Consumer, at time.Time) (opens time.Time, short, clos
 
 // WindowEvidence adds to the cause of a held delivery why VERNIMP does not ask
 // the host again by itself now. An open window adds nothing.
-func WindowEvidence(c store.Consumer, evidence map[string]any, at time.Time) map[string]any {
-	opens, short, closed := OutsideDeliveryWindow(c, at)
+func WindowEvidence(s Schedule, evidence map[string]any, at time.Time) map[string]any {
+	opens, short, closed := OutsideDeliveryWindow(s, at)
 	if !closed || opens.IsZero() && !short {
 		return evidence
 	}
@@ -67,7 +67,7 @@ func WindowEvidence(c store.Consumer, evidence map[string]any, at time.Time) map
 	} else {
 		out["opensAt"] = opens.UTC().Format(time.RFC3339)
 	}
-	if p := c.BlackoutAt(at, workerchan.LeaseDuration); p != nil {
+	if p := s.c.BlackoutAt(at, workerchan.LeaseDuration); p != nil {
 		out["blackout"] = p.Name
 	}
 	return out
@@ -121,8 +121,12 @@ func (s *Service) HeldDeliveries(ctx context.Context) ([]HeldDelivery, error) {
 			return nil, err
 		}
 		x.Next = j.Updated.Add(min(heldMaximum, heldWait<<min(j.Attempt, 5)))
+		rule, err := ScheduleIn(ctx, s.DB.SQL(), c, x.CertificateID)
+		if err != nil {
+			return nil, err
+		}
 		// Whoever started it, the window decides when it goes on.
-		if opens, _, closed := OutsideDeliveryWindow(c, later(x.Next, s.Clock.Now())); closed {
+		if opens, _, closed := OutsideDeliveryWindow(rule, later(x.Next, s.Clock.Now())); closed {
 			x.Next = opens
 		}
 	}

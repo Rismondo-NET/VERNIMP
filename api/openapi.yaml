@@ -1509,6 +1509,43 @@ paths:
       responses:
         '204': {description: Recorded. A repetition changes nothing.}
         default: {$ref: '#/components/responses/Error'}
+  /api/v1/scep-profiles/{id}/without-label:
+    parameters:
+    - $ref: '#/components/parameters/SCEPProfileID'
+    put:
+      summary: Let one EST profile answer at the address without a label
+      operationId: setSCEPWithoutLabel
+      x-role: admin
+      x-setup-setting: true
+      description: >-
+        RFC 7030 3.2.2 also describes the EST address without a label, /.well-known/est/{operation}. For devices that
+        cannot enter a path, one EST profile of a tenant can answer there as well. Off by default. Only the way to the
+        profile changes: authentication, names, approvals and every refusal are those of the profile, and a profile
+        that is off answers there like one that does not exist. current is the ID of the profile that answers there
+        now as the administrator saw it, empty for none; another one returns 409. Turning it on for one profile turns
+        it off for the other. Where tenants share the EST listener of the server, only the label says which tenant a
+        device means, so turning it on returns 409; the profile then has withoutLabelOffered false. A SCEP profile
+        returns 400. AI assistants cannot change it. A console session is required. Recorded as
+        scep_profile.without_label_changed.
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [on, current]
+              properties:
+                on: {type: boolean, description: 'Answer at the address without a label as well.'}
+                current: {type: string, description: 'The profile that answers there now, empty for none.'}
+      responses:
+        '204': {description: Saved or unchanged.}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/scep-profiles/{id}/resume:
     parameters:
     - $ref: '#/components/parameters/SCEPProfileID'
@@ -10212,6 +10249,8 @@ paths:
         Supply two different times, or days off with two empty times. The start counts and the end
         does not. A window may cross midnight and needs at least 15 minutes. The result only describes the time restriction.
         Pauses, approvals and scheduler passes still apply. No job is scheduled or device contacted.
+        Without place it previews the window of the consumer and counts only the certificates whose bindings follow it.
+        With place it previews that binding's own window and counts only its certificate; days system previews following the consumer again.
       operationId: previewDeliveryWindow
       x-role: admin
       parameters:
@@ -10219,10 +10258,11 @@ paths:
         - name: days
           in: query
           required: true
-          schema: {type: string, enum: ['off', daily, weekdays, weekends, Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday]}
+          schema: {type: string, enum: ['off', system, daily, weekdays, weekends, Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday]}
         - {name: startUtc, in: query, required: true, allowEmptyValue: true, schema: {type: string, description: 'HH:MM in timeZone, empty when off.'}}
         - {name: endUtc, in: query, required: true, allowEmptyValue: true, schema: {type: string, description: 'HH:MM in timeZone, empty when off.'}}
         - {name: timeZone, in: query, allowEmptyValue: true, schema: {type: string, description: 'UTC or an IANA name such as Europe/Vienna. UTC when absent or empty.'}}
+        - {name: place, in: query, schema: {type: string, description: 'A binding of this consumer, to preview its own window. Days may then also be system.'}}
       responses:
         '200':
           description: The proposed interval and any current versions to review.
@@ -10242,6 +10282,11 @@ paths:
         Existing jobs, manual work, recovery, verification, renewal and approval requirements are unchanged.
         Supply the deliveryWindow revision from the consumer, or off if absent. To clear, send days off and two empty times.
         A stale revision or a console-managed consumer returns 409. Recorded as consumer.delivery_window_changed.
+        With place, the window belongs to that binding and replaces the consumer's for it; blackout periods still apply. All bindings
+        of the same certificate on this consumer get it, because they are delivered in one change. Days system lets them follow the
+        consumer again, days off lets deliveries there start at any time. current is then the binding's deliveryWindow.revision, or
+        system when it has none. Bindings of a consumer show their own window as deliveryWindow and what holds them as deliveriesHeld.
+        Recorded as binding.delivery_window_changed. A delivery that has started goes on to its end.
       operationId: setDeliveryWindow
       x-role: admin
       x-setup-setting: true
@@ -10257,8 +10302,9 @@ paths:
               additionalProperties: false
               required: [current, days, startUtc, endUtc]
               properties:
-                current: {type: string, description: 'Observed deliveryWindow.revision, or off when absent.'}
-                days: {type: string, enum: ['off', daily, weekdays, weekends, Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday]}
+                current: {type: string, description: 'Observed deliveryWindow.revision, or off when absent; for a place, system when it has none.'}
+                days: {type: string, enum: ['off', system, daily, weekdays, weekends, Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday], description: 'system only with place.'}
+                place: {type: string, description: 'A binding of this consumer that gets its own window.'}
                 startUtc: {type: string, description: 'HH:MM in timeZone, or empty when off.'}
                 endUtc: {type: string, description: 'HH:MM in timeZone distinct from the start, or empty when off.'}
                 timeZone: {type: string, description: 'UTC or an IANA name such as Europe/Vienna. UTC when absent. Empty when off.'}
@@ -16994,6 +17040,10 @@ components:
           issuer: {type: string, enum: [vernimp, acme, adcs]}
           url: {type: string}
           httpUrl: {type: string, description: Present when the profile answers over plain HTTP.}
+          withoutLabel: {type: boolean, description: 'EST only. The profile also answers at the address without a label (/.well-known/est). At most one profile does.'}
+          withoutLabelUrl: {type: string, description: 'EST only, when a single profile is read and the address without a label can be offered.'}
+          withoutLabelOffered: {type: boolean, description: 'EST only, when a single profile is read. False where tenants share the EST listener, because the address without a label cannot tell them apart.'}
+          withoutLabelNow: {type: object, required: [id, name], properties: {id: {type: string}, name: {type: string}}, description: 'EST only, when a single profile is read. The profile that answers at the address without a label now.'}
           caFingerprint: {type: string, description: 'SHA-256 fingerprint a device operator compares. It is that of the CA that signed the registration authority. For an ACME CA, and for an AD CS CA without a registration certificate, it is that of the self-signed registration authority.'}
           caFingerprintOf: {type: string, enum: [issuing_ca, registration_authority]}
           caThumbprint: {type: string, description: 'SHA-1 digest of the same CA certificate, which Windows and Intune call its thumbprint. Only with issuing_ca.'}

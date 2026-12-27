@@ -1314,7 +1314,7 @@
     const delivery = model.bindingDelivery(binding);
     const team = binding.teamManaged ?? consumer.teamManaged;
     const data = { consumer: consumer.id, binding: binding.id, deployment: delivery?.id || '', version: next.version || '' };
-    const again = (t) => button(consumer.deliveriesHeld ? 'Deliver now…' : 'Retry delivery', { action: 'retry-delivery', data, tone: t, ...V.pieces.deliveryAccess(delivery.mode, team) });
+    const again = (t) => button(model.ruleOf(consumer, binding).deliveriesHeld ? 'Deliver now…' : 'Retry delivery', { action: 'retry-delivery', data, tone: t, ...V.pieces.deliveryAccess(delivery.mode, team) });
     return next.kind === 'deliver' ? button(next.label, { action: 'deliver', data, tone, ...V.pieces.deliveryAccess('deploy', team) })
       : next.kind === 'retry' ? again(tone)
       : next.kind === 'probe' ? html`${V.bindingCheckButton(consumer, binding, { primary: !!tone })}${again('')}`

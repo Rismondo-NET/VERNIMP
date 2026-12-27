@@ -288,6 +288,10 @@ func (s *Service) bindingExpiry(ctx context.Context, tx *sql.Tx, policy store.Po
 	if err != nil {
 		return err
 	}
+	scheduleOf, err := Schedules(ctx, tx)
+	if err != nil {
+		return err
+	}
 	dates, err := s.bindingDates(ctx, tx, policy, now, held)
 	if err != nil {
 		return err
@@ -314,7 +318,8 @@ func (s *Service) bindingExpiry(ctx context.Context, tx *sql.Tx, policy store.Po
 	stillStale := map[expiryKey]string{}
 	for _, c := range consumers {
 		byID[c.ID] = c
-		switch opens, short, closed := OutsideDeliveryWindow(c, now); {
+		// The window of the system itself; one of a place is checked when it is saved.
+		switch opens, short, closed := OutsideDeliveryWindow(SystemSchedule(c), now); {
 		case short:
 			warnings[expiryKey{c.ID, windowInvalid}] = "Automatic delivery is blocked. The maintenance window of this consumer is shorter than 15 minutes, so no change fits. Make it longer."
 		case closed && opens.IsZero():
@@ -345,9 +350,10 @@ func (s *Service) bindingExpiry(ctx context.Context, tx *sql.Tx, policy store.Po
 		if c.Paused {
 			c.Blackouts = nil // it is the pause that holds deliveries there
 		}
-		opens, period, _, closed := nextDelivery(c, now)
+		rule := scheduleOf(c, b.certificate)
+		opens, period, _, closed := nextDelivery(rule, now)
 		if at := end.Add(renewals[b.certificate].shift); !closed || opens.IsZero() || opens.Before(at) {
-			if _, opens, period = blackoutGap(c, at, b.replaced(renewals), now, blackoutLead); period == nil {
+			if _, opens, period = blackoutGap(rule, at, b.replaced(renewals), now, blackoutLead); period == nil {
 				continue
 			}
 		}

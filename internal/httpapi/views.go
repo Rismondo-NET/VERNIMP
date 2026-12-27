@@ -317,10 +317,15 @@ type consumerView struct {
 }
 
 type bindingView struct {
-	KeyRefusals    map[string]string `json:"keyRefusals,omitempty"`
-	SwitchPending  bool              `json:"switchPending,omitempty"`
-	FirstDelivery  string            `json:"firstDelivery,omitempty"`
-	NotOnNewDevice bool              `json:"notOnNewDevice,omitempty"`
+	// DeliveryWindow is the own window of the place, absent when it follows its
+	// system. DeliveriesHeld is then what holds deliveries there now, in place
+	// of the system's.
+	DeliveryWindow *lifecycle.DeliveryWindowStatus `json:"deliveryWindow,omitempty"`
+	DeliveriesHeld *deliveryHoldView               `json:"deliveriesHeld,omitempty"`
+	KeyRefusals    map[string]string               `json:"keyRefusals,omitempty"`
+	SwitchPending  bool                            `json:"switchPending,omitempty"`
+	FirstDelivery  string                          `json:"firstDelivery,omitempty"`
+	NotOnNewDevice bool                            `json:"notOnNewDevice,omitempty"`
 	// Waiting says what a requested first delivery waits for.
 	Waiting           *lifecycle.SetupStep `json:"waiting,omitempty"`
 	ReviewToken       string               `json:"reviewToken"`
@@ -741,7 +746,7 @@ func (s *Server) consumerView(ctx context.Context, sn *snapshot, c store.Consume
 	v := consumerView{DeliveryWindow: lifecycle.ConsumerDeliveryWindow(c, sn.now), ID: c.ID, OwnerTeamID: c.OwnerTeamID, Name: c.Name, AdapterType: c.Adapter, Adapter: c.Adapter, Environment: c.Environment, Paused: c.Paused,
 		Capabilities:     []string{},
 		VerificationNote: "Only the check made by this server sets Verified. It proves which certificate the listener serves, not that a sign-in over it works."}
-	v.Blackouts, v.DeliveriesHeld = deliveryRules(c, sn.now)
+	v.Blackouts, v.DeliveriesHeld = deliveryRules(lifecycle.SystemSchedule(c), sn.now)
 	conn, err := store.GetConnectionProfile(ctx, s.Service.DB.SQL(), c.ConnectionProfileID)
 	if err != nil {
 		return v, err

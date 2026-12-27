@@ -142,7 +142,11 @@ func (s *Server) windowGuidance(ctx context.Context, sn *snapshot, d store.Deplo
 	if err != nil || !policy.ContinueHeld {
 		return err
 	}
-	c.Evidence = lifecycle.WindowEvidence(sn.consumers[d.ConsumerID], c.Evidence, sn.now)
+	rule, err := lifecycle.ScheduleIn(ctx, s.db(), sn.consumers[d.ConsumerID], d.CertificateID)
+	if err != nil {
+		return err
+	}
+	c.Evidence = lifecycle.WindowEvidence(rule, c.Evidence, sn.now)
 	return nil
 }
 
