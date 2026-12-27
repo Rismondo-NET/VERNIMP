@@ -4592,9 +4592,6 @@ th:is([aria-sort='ascending'], [aria-sort='descending']) .table-sort {
   cursor: pointer;
   font-weight: var(--weight-semibold);
 }
-#scep-intune-names .table-wrap + p {
-  margin-top: var(--space-5);
-}
 .attempt-sources ul:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: -2px;

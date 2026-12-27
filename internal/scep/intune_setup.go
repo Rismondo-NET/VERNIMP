@@ -43,6 +43,8 @@ var errIntuneExpired = conflict("the certificate for the app registration has ex
 // IntuneScript connects a profile to an Entra tenant. It holds no secret.
 type IntuneScript struct {
 	Script string `json:"script"`
+	// Connection is what the script for reading the profiles belongs to.
+	Connection *IntuneConnection `json:"connection,omitempty"`
 	// AppName is the name of the app registration that the script creates. A
 	// connected profile has one already.
 	AppName string `json:"appName,omitempty"`

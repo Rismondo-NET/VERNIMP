@@ -150,6 +150,8 @@ $all = @(foreach ($scenario in $job.scenarios) {
     # Objects of other people, some with the same name.
     foreach ($a in $scenario.apps) { $a.late = [int] $a.late; $g.apps.Add($a) }
     foreach ($p in $scenario.profiles) { $g.profiles.Add($p) }
+    foreach ($p in $scenario.principals) { if ($p) { $p.late = [int] $p.late; $g.principals.Add($p) } }
+    foreach ($p in $scenario.grants) { if ($p) { $g.grants.Add($p) } }
     $runs = @(foreach ($run in $scenario.runs) {
         $g.output = [Collections.Generic.List[string]]::new(); $g.runWrites = 0; $g.writesBeforeAnswer = 0; $problem = ''
         # Somebody changes the app registration of the script between two runs.

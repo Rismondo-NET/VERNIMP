@@ -1,5 +1,5 @@
 // What the certificate profiles of Intune can request, on the page of a SCEP profile: never read, reading,
-// permission missing, read, failed after a good reading, none, and nothing of it for a viewer.
+// refused, read, failed after a good reading, none, another connection, and nothing of it for a viewer.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { runConsoleWalk } from './console-walk.mjs';
@@ -30,11 +30,14 @@ test('the names in the Intune profiles are read on demand and explained', () => 
     [`scep-profiles/${ID}`]: stored, [`scep-profiles/${ID}/requests`]: { requests: [] },
   };
   const path = (url) => new URL(url).pathname.replace('/api/v1/', '');
-  let result = { state: 'permission_missing', message: 'x', readAt: at, profiles: [] };
+  const connection = () => ({ profileId: ID, ...stored.intune, certificateSha256: stored.intuneCertificate.sha256 });
+  const REFUSED = 'Microsoft Graph refused access. The app registration may lack the application permission DeviceManagementConfiguration.Read.All with admin consent, or Entra ID does not apply it yet. The cause can also be a missing Intune license or a policy of the tenant.';
+  let result = { state: 'refused', message: REFUSED, readAt: at, profiles: [] };
+  let foreign = {};
   await page.size(1280, 900);
   await page.rules([
-    { match: (url, m) => m === 'POST' && path(url) === `scep-profiles/${ID}/intune-profiles`, get fulfill() { return result.refused || { body: result }; } },
-    { match: (url, m) => m === 'GET' && path(url) === `scep-profiles/${ID}/intune-script` && new URL(url).searchParams.get('for') === 'reading', fulfill: { body: { script: 'reading script' } } },
+    { match: (url, m) => m === 'POST' && path(url) === `scep-profiles/${ID}/intune-profiles`, get fulfill() { return result.refused || { body: { connection: { ...connection(), ...foreign }, ...result } }; } },
+    { match: (url, m) => m === 'GET' && path(url) === `scep-profiles/${ID}/intune-script` && new URL(url).searchParams.get('for') === 'reading', get fulfill() { return { body: { script: 'reading script', connection: { ...connection(), ...foreign } } }; } },
     { match: (url, m) => m === 'GET' && path(url) === `scep-profiles/${ID}/intune-script`, fulfill: { body: { script: 'x', subject: 'CN=Device-{{AAD_Device_ID}}', certificateProfiles: ['Root'], scepProfile: 'Laptops' } } },
     ...Object.entries(answers).map(([name, body]) => ({ match: (url, m) => m === 'GET' && path(url) === name, get fulfill() { return { body: answers[name] ?? body }; } })),
     { match: (url, m) => m === 'GET' && new URL(url).pathname.startsWith('/api/v1/'), fulfill: { body: {} } },
@@ -65,8 +68,12 @@ test('the names in the Intune profiles are read on demand and explained', () => 
   assert.equal(sent(), 0, 'the page asks Microsoft only when somebody wants it');
   await looks('never');
 
-  await read('Grant the permission');
-  assert.match(await names(), /not allowed to read the Intune profiles.*DeviceManagementConfiguration\.Read\.All.*Devices enroll without it/s);
+  await read('refused access');
+  assert.match(await names(), /DeviceManagementConfiguration\.Read\.All.*Intune license.*policy of the tenant.*Devices enroll without this list/s);
+  assert.match(await names(), /If the permission is missing/, 'nobody is told to grant what may be there');
+  assert.match(await names(), /all device configuration and compliance policies.*assignments.*without a signed-in user/s);
+  assert.match(await names(), /00000000-0000-4000-8000-000000000002/, 'the app that gets the permission');
+  assert.match(await names(), /every permission in that list.*nobody expects/s);
   assert.equal(await page.eval(`document.activeElement.dataset.action`), 'read-scep-intune-profiles', 'the focus stays on the button');
   await page.eval(`navigator.clipboard.writeText = async (text) => { window.copied = text; }`);
   await page.click('[data-action=copy-scep-intune-read-script]');
@@ -91,7 +98,7 @@ test('the names in the Intune profiles are read on demand and explained', () => 
   assert.match(await names(), /Always the device ID.*Uses this SCEP profile|Uses this SCEP profile.*Always the device ID/s);
   assert.match(await names(), /Could be the ID of another device.*Somebody who holds the device can influence/s);
   assert.match(await names(), /Kiosks <b>north<\/b>/, 'a name of Intune is text');
-  assert.match(await names(), /Before you change a profile in Intune/);
+  assert.match(await names(), /Before you change a profile in Intune.*Kiosks/s, 'the warning comes before the first remedy');
   await looks('read');
   await page.eval(`document.querySelectorAll('#scep-intune-names details').forEach((d) => { d.open = true; })`);
   await looks('read-open');
@@ -109,9 +116,50 @@ test('the names in the Intune profiles are read on demand and explained', () => 
   result = { refused: { code: 502, body: { error: 'unavailable' } } };
   await read('could not be read');
   result = { state: 'read', readAt: at, profiles: [] };
-  await read('No SCEP certificate profiles');
+  await read('No SCEP profiles returned');
+  assert.match(await names(), /for this app in device configurations/);
   assert.doesNotMatch(await names(), /Kiosks/);
   await looks('none');
+  // An empty result is no news after a failure.
+  result = { state: 'failed', message: 'x', readAt: at, profiles: [] };
+  await read('could not be read');
+  assert.doesNotMatch(await names(), /No SCEP profiles returned/);
+
+  // What was read belongs to one connection. Another tenant, app or certificate ends it, also while a reading runs.
+  const original = structuredClone({ intune: stored.intune, intuneCertificate: stored.intuneCertificate });
+  for (const change of [{ intune: { ...original.intune, tenantId: '00000000-0000-4000-8000-000000000003' } }, { intune: { ...original.intune, clientId: '00000000-0000-4000-8000-000000000004' } },
+    { intuneCertificate: { ...original.intuneCertificate, sha256: 'bb'.repeat(32) } }]) {
+    const what = JSON.stringify(change);
+    Object.assign(stored, original);
+    await page.eval('Vernimp.app.reload()');
+    result = { state: 'read', readAt: at, profiles };
+    await read('Kiosks');
+    result = { state: 'refused', message: REFUSED, readAt: at, profiles: [] };
+    await read('refused access');
+    Object.assign(stored, change);
+    await page.eval('Vernimp.app.reload()');
+    await page.wait(`document.querySelector('#scep-intune-names')?.textContent.includes('Not read yet') && !document.querySelector('[data-action=copy-scep-intune-read-script]')`, 'nothing of the earlier connection after ' + what, 8000);
+    assert.doesNotMatch(await names(), /Kiosks/, what);
+  }
+  // The answer of the server decides, also when this page does not know of the change yet.
+  foreign = { clientId: '00000000-0000-4000-8000-000000000005' };
+  for (const state of [{ state: 'read', readAt: at, profiles }, { state: 'refused', message: REFUSED, readAt: at, profiles: [] }]) {
+    result = state;
+    await read('connection to Intune changed');
+    assert.doesNotMatch(await names(), /Kiosks|Copy script/);
+  }
+  foreign = {};
+  // A reading that is still on its way when the connection changes.
+  result = { state: 'read', readAt: at, profiles };
+  await page.eval(`Vernimp.api.call = async (name, ...rest) => { const out = await window.plainCall(name, ...rest); if (name === 'readSCEPIntuneProfiles') await new Promise((go) => { window.go = go; }); return out; }; window.go = null; true`);
+  await page.click(READ);
+  await page.wait('!!window.go', 'the answer on its way', 8000);
+  Object.assign(stored, original);
+  await page.eval('Vernimp.app.reload()');
+  await page.wait(`document.querySelector('#scep-intune-names')?.textContent.includes('Not read yet')`, 'the new connection', 8000);
+  await page.eval('window.go(); Vernimp.api.call = window.plainCall; true');
+  await page.eval('new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))');
+  assert.match(await names(), /Not read yet/, 'an answer for the earlier connection is not shown');
 
   // Leaving the page ends it.
   await page.eval(`location.hash = 'settings/scep'`);

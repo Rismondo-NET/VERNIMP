@@ -15,8 +15,6 @@
         @{ Api = $intuneService; Role = '39d724e8-6a34-4930-9a36-364082c35716'; Name = 'scep_challenge_provider' }
         @{ Api = $graphService; Role = '9a5d68dd-52b0-4cc2-bd40-abcf44ac3a30'; Name = 'Application.Read.All' }
     )
-    # Only the script for reading the profiles of Intune asks for this one.
-    if ($v.ReadProfiles) { $permissions += @{ Api = $graphService; Role = 'dc377aa6-52d8-4e23-b271-2a7ae04cedf3'; Name = 'DeviceManagementConfiguration.Read.All' } }
     $profiles = 'beta/deviceManagement/deviceConfigurations'
 
     # Entra ID needs some seconds before it knows an object that was just
@@ -130,6 +128,49 @@
         $made
     }
 
+    # The script for reading the profiles of Intune ends here. It gives the
+    # connected app one permission, if that is missing, and writes nothing else.
+    if ($v.ReadProfiles) {
+        $role = 'dc377aa6-52d8-4e23-b271-2a7ae04cedf3'
+        Write-Host 'Sign in with an administrator of the tenant that manages the devices.'
+        Write-Host 'Microsoft can ask you to let the Graph command line tools read apps and grant permissions in your name. The app of VERNIMP does not get these rights.'
+        $null = Connect-MgGraph -Scopes 'Application.Read.All', 'AppRoleAssignment.ReadWrite.All', 'User.Read' -ContextScope Process -NoWelcome -TenantId $v.TenantId
+        try {
+            $tenant = @((Graph GET 'v1.0/organization?$select=id,displayName').value)[0]
+            if ($tenant.id -ne $v.TenantId) { throw "You are signed in to the tenant $($tenant.id). This profile belongs to $($v.TenantId). Nothing was changed." }
+            $app = FindApp
+            if (!$app) { throw "The tenant $($tenant.displayName) has no app registration with the client ID $($v.ClientId). Nothing was changed." }
+            $principal = @((Graph GET "v1.0/servicePrincipals?`$filter=appId eq '$($v.ClientId)'&`$select=id").value)[0]
+            if (!$principal) { throw "The app registration '$($app.displayName)' with the client ID $($v.ClientId) has no enterprise application in the tenant $($tenant.displayName). Set up the connection to Intune first, on the profile page in VERNIMP. Nothing was changed." }
+            $graph = (Graph GET "v1.0/servicePrincipals(appId='$graphService')?`$select=id").id
+
+            Write-Host ''
+            Write-Host "Tenant: $($tenant.displayName) ($($tenant.id))"
+            Write-Host "App registration: $($app.displayName)"
+            Write-Host "Client ID: $($app.appId)"
+            Write-Host ''
+            if (GraphList "v1.0/servicePrincipals/$($principal.id)/appRoleAssignments" | Where-Object { $_.appRoleId -eq $role -and $_.resourceId -eq $graph }) {
+                Write-Host 'This app already has the permission DeviceManagementConfiguration.Read.All. Nothing was changed.'
+                Write-Host 'If VERNIMP still cannot read the profiles after a few minutes, check the Intune license and the policies of the tenant.'
+                return
+            }
+            Write-Host 'The script gives this app one permission of Microsoft Graph and changes nothing else: DeviceManagementConfiguration.Read.All'
+            Write-Host 'With it the app can read all device configuration and compliance policies of Intune with their assignments, at any time and without a signed-in user. It cannot change them.'
+            Write-Host 'VERNIMP uses it only to read the device configurations when somebody asks for the list, and keeps only the SCEP profiles.'
+            Write-Host ''
+            if ("$(Read-Host 'Give this app the permission? Enter yes or no')".Trim() -notin 'yes', 'y') { Write-Host 'Nothing was changed.'; return }
+            try { $null = Once { Graph POST "v1.0/servicePrincipals/$($principal.id)/appRoleAssignments" @{ principalId = $principal.id; resourceId = $graph; appRoleId = $role } } }
+            catch {
+                if (!(Unanswered $_)) { throw }
+                throw 'Entra ID did not answer whether it granted the permission. Nothing more was sent. Run the script again in a few minutes: it looks first and grants the permission only if it is missing.'
+            }
+            Write-Host 'Granted DeviceManagementConfiguration.Read.All.'
+            Write-Host 'Wait a few minutes, then read the profiles on the profile page in VERNIMP, under Names in the Intune profiles.'
+        }
+        finally { $null = Disconnect-MgGraph }
+        return
+    }
+
     $scopes = @('Application.ReadWrite.All', 'AppRoleAssignment.ReadWrite.All', 'User.Read')
     if ($v.Scep) { $scopes += 'DeviceManagementConfiguration.ReadWrite.All' }
     $signIn = @{ Scopes = $scopes; ContextScope = 'Process'; NoWelcome = $true }
@@ -158,7 +199,6 @@
         if ($app) { Write-Host "  - the existing app registration '$($app.displayName)', with the certificate of VERNIMP" }
         else { Write-Host "  - a new app registration '$($v.AppName)', with the certificate of VERNIMP and without a password" }
         Write-Host "  - admin consent for this app to use $($permissions[0].Name) and $($permissions[1].Name)"
-        if ($v.ReadProfiles) { Write-Host "  - admin consent for this app to read all device configuration profiles of Intune, without changing any: $($permissions[2].Name)" }
         if ($v.Scep) {
             foreach ($c in $v.Certificates) { Write-Host "  - the Intune profile '$($c.Name)'" }
             Write-Host "  - the Intune profile '$($v.Scep.Name)'"
@@ -251,7 +291,6 @@
         if ($v.ClientId) { $next = @('Choose Check connection on the profile page in VERNIMP.') }
         if ($v.Approve) { $next += 'Approve the enrollment on the same page. Devices get no certificate before that.' }
         if ($v.Scep) { $next += 'In Intune, assign these profiles to the same group of Windows devices. Start with one device.' }
-        if ($v.ReadProfiles) { $next = @('Wait a few minutes, then read the profiles on the profile page in VERNIMP, under Names in the Intune profiles.') }
         for ($i = 0; $i -lt $next.Count; $i++) { Write-Host "  $($i + 1). $($next[$i])" }
         if ($v.Scep) {
             foreach ($name in $names) { Write-Host "     - $name" }

@@ -79,11 +79,12 @@ func exerciseSCEPIntune(t *testing.T) *world {
 		t.Fatal("a refused person made the server ask Microsoft")
 	}
 	out := admin.must(200, "POST", path+"/intune-profiles", nil)
-	if found := out["profiles"].([]any); out["state"] != "read" || len(found) != 1 || found[0].(map[string]any)["class"] != "open" || found[0].(map[string]any)["here"] != true {
+	if found := out["profiles"].([]any); out["state"] != "read" || len(found) != 1 || found[0].(map[string]any)["class"] != "open" || found[0].(map[string]any)["here"] != true ||
+		out["connection"].(map[string]any)["clientId"] != intunedouble.Client {
 		t.Fatalf("profiles = %v", out)
 	}
 	admin.must(400, "GET", path+"/intune-script?for=other", nil)
-	if out := admin.must(200, "GET", path+"/intune-script?for=reading", nil); !strings.Contains(out["script"].(string), "ReadProfiles = $true") || out["scepProfile"] != nil {
+	if out := admin.must(200, "GET", path+"/intune-script?for=reading", nil); !strings.Contains(out["script"].(string), "ReadProfiles = $true") || out["scepProfile"] != nil || out["connection"].(map[string]any)["certificateSha256"] != certificate["sha256"] {
 		t.Fatalf("script = %v", out)
 	}
 

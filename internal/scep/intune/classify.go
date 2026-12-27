@@ -2,6 +2,7 @@ package intune
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -34,8 +35,9 @@ type Verdict struct {
 
 // kind is a documented type of a SCEP certificate profile.
 type kind struct {
-	platform string
-	formats  map[string]string // the names of its own subjectNameFormat enum
+	platform    string
+	formats     map[string]string // the names of its own subjectNameFormat enum
+	workProfile bool              // on a device that belongs to the user
 }
 
 // The two enums share names but not their numbers, and only the first one has
@@ -47,19 +49,22 @@ var (
 		"commonNameAsIMEI": "Common name as IMEI", "commonNameAsSerialNumber": "Common name as serial number", formatCustom: "Custom",
 		"commonNameAsAadDeviceId": "Common name as Entra device ID", "commonNameAsIntuneDeviceId": "Common name as Intune device ID", "commonNameAsDurableDeviceId": "Common name as durable device ID"}
 	kinds = map[string]kind{
-		"#microsoft.graph.windows81SCEPCertificateProfile":          {"Windows", otherFormats},
-		"#microsoft.graph.windowsPhone81SCEPCertificateProfile":     {"Windows Phone 8.1", otherFormats},
-		"#microsoft.graph.androidScepCertificateProfile":            {"Android device administrator", otherFormats},
-		"#microsoft.graph.androidForWorkScepCertificateProfile":     {"Android for Work", otherFormats},
-		"#microsoft.graph.androidWorkProfileScepCertificateProfile": {"Android, personally owned with work profile", otherFormats},
-		"#microsoft.graph.androidDeviceOwnerScepCertificateProfile": {"Android, corporate-owned", otherFormats},
-		"#microsoft.graph.aospDeviceOwnerScepCertificateProfile":    {"Android (AOSP)", otherFormats},
-		"#microsoft.graph.iosScepCertificateProfile":                {"iOS and iPadOS", appleFormats},
-		"#microsoft.graph.macOSScepCertificateProfile":              {"macOS", appleFormats},
+		"#microsoft.graph.windows81SCEPCertificateProfile":          {platform: platformWindows, formats: otherFormats},
+		"#microsoft.graph.windowsPhone81SCEPCertificateProfile":     {platform: "Windows Phone 8.1", formats: otherFormats},
+		"#microsoft.graph.androidScepCertificateProfile":            {platform: "Android device administrator", formats: otherFormats},
+		"#microsoft.graph.androidForWorkScepCertificateProfile":     {platform: "Android for Work", formats: otherFormats, workProfile: true},
+		"#microsoft.graph.androidWorkProfileScepCertificateProfile": {platform: "Android, personally owned with work profile", formats: otherFormats, workProfile: true},
+		"#microsoft.graph.androidDeviceOwnerScepCertificateProfile": {platform: "Android, corporate-owned", formats: otherFormats},
+		"#microsoft.graph.aospDeviceOwnerScepCertificateProfile":    {platform: platformAOSP, formats: otherFormats},
+		"#microsoft.graph.iosScepCertificateProfile":                {platform: "iOS and iPadOS", formats: appleFormats},
+		"#microsoft.graph.macOSScepCertificateProfile":              {platform: "macOS", formats: appleFormats},
 	}
 )
 
 const (
+	platformWindows = "Windows"
+	platformAOSP    = "Android (AOSP)"
+
 	formatCustom = "custom"
 
 	varEntraID    = "AAD_Device_ID"
@@ -68,18 +73,31 @@ const (
 	// varDirectoryName is replaced by a whole name with several fields, which can
 	// bring a common name of its own.
 	varDirectoryName = "OnPrem_Distinguished_Name"
+	varDomainName    = "FullyQualifiedDomainName"
+
+	storeUser    = "user"
+	storeMachine = "machine"
 
 	remedyDeviceID = "For device certificates, make the common name {{AAD_Device_ID}} and nothing else. For user certificates, add fixed text with an @ to the common name, for example CN={{UserName}}@users.example.test."
 	remedyUnclear  = "Write the subject name format as plain fields with one common name, for example CN={{AAD_Device_ID}}, without quotation marks, backslashes or plus signs."
 	remedyUnknown  = "Look at this profile in the Intune admin center."
+	remedyStore    = "Use {{AAD_Device_ID}} in device certificates, and the names of users only in user certificates."
 )
 
 // What Microsoft documents about the variables that a subject can hold. A person
 // with access to the device can forge its properties. Names of users come from
 // the directory.
 var (
-	fromDevice = []string{"DeviceName", "FullyQualifiedDomainName", "Device_Serial", "SerialNumber", "Device_IMEI", "IMEINumber", "IMEI", "MEID", "WiFiMacAddress"}
+	fromDevice = []string{"DeviceName", varDomainName, "Device_Serial", "SerialNumber", "SERIALNUMBER", "Device_IMEI", "IMEINumber", "IMEI", "MEID", "WiFiMacAddress"}
 	fromUser   = []string{"UserName", "UserPrincipalName", "EmailAddress", "OnPremisesSamAccountName", "GivenName", "SurName"}
+	// Entra ID allows no comma, plus sign or backslash in a user principal name,
+	// so the text after these stays where it is.
+	plainUser = []string{"UserName", "UserPrincipalName"}
+
+	// Without support by the platform or the type of certificate a device gets
+	// no certificate, or one that nobody documents.
+	notOnAOSP        = []string{"OnPremisesSamAccountName", varDirectoryName, "Department"}
+	notOnWorkProfile = []string{"Device_Serial", "SerialNumber", "Device_IMEI", "IMEINumber", "IMEI", "MEID"}
 
 	// fields are the keywords of a subject. Another one could be read
 	// differently by Intune.
@@ -88,19 +106,32 @@ var (
 	variable = regexp.MustCompile(`\{\{([A-Za-z0-9_]+)\}\}`)
 )
 
-func isOneOf(list []string, name string) bool {
-	for _, known := range list {
-		if strings.EqualFold(known, name) {
-			return true
-		}
+// unsupported says why Intune does not offer a variable to a kind of profile, or
+// nothing. It ignores the case of the name, because that rules out more.
+func unsupported(k kind, store, name string) string {
+	in := func(list []string) bool {
+		return slices.ContainsFunc(list, func(known string) bool { return strings.EqualFold(known, name) })
 	}
-	return false
+	user := in(fromUser) || strings.EqualFold(name, varDirectoryName)
+	switch {
+	case user && store == storeMachine:
+		return "Intune puts no names of users into device certificates, so it is not certain what becomes of {{" + name + "}}."
+	case user && store != storeUser:
+		return "Microsoft Graph did not say whether this profile is for users or for devices, and only certificates for users can have {{" + name + "}}."
+	case k.platform == platformAOSP && in(notOnAOSP):
+		return "Intune does not support {{" + name + "}} on Android (AOSP)."
+	case k.platform != platformWindows && strings.EqualFold(name, varDomainName):
+		return "Intune supports {{" + name + "}} only on Windows."
+	case k.workProfile && in(notOnWorkProfile):
+		return "Android 12 and later does not give {{" + name + "}} to a work profile on a personal device."
+	}
+	return ""
 }
 
-// Classify judges the type, the name of the format and the custom text of a
-// profile, each exactly as Graph sent it. It has no other input and no effect.
-// In doubt the answer is open or unknown.
-func Classify(odataType, format, custom string) Verdict {
+// Classify judges the type, the certificate store, the name of the format and
+// the custom text of a profile, each exactly as Graph sent it. It has no other
+// input and no effect. In doubt the answer is open or unknown.
+func Classify(odataType, store, format, custom string) Verdict {
 	k, ok := kinds[odataType]
 	if !ok {
 		return Verdict{ClassUnknown, "VERNIMP does not know this kind of profile.", remedyUnknown}
@@ -109,6 +140,11 @@ func Classify(odataType, format, custom string) Verdict {
 		return Verdict{ClassUnknown, "VERNIMP does not know the subject name format of this profile.", remedyUnknown}
 	}
 	if format == formatCustom {
+		for _, name := range variablesOf(custom) {
+			if reason := unsupported(k, store, name); reason != "" {
+				return Verdict{ClassUnknown, reason, remedyStore}
+			}
+		}
 		return classifyCustom(custom)
 	}
 	switch format {
@@ -138,7 +174,7 @@ func classifyCustom(custom string) Verdict {
 	name, count, others := "", 0, []string(nil)
 	for field := range strings.SplitSeq(custom, ",") {
 		key, value, ok := strings.Cut(field, "=")
-		if key = strings.ToUpper(strings.Trim(key, " ")); !ok || strings.Contains(value, "=") || !isOneOf(fields, key) {
+		if key = strings.ToUpper(strings.Trim(key, " ")); !ok || strings.Contains(value, "=") || !slices.Contains(fields, key) {
 			return unclear("VERNIMP cannot read the subject name format with certainty.")
 		}
 		if strings.ContainsAny(variable.ReplaceAllString(value, ""), "{}") {
@@ -154,7 +190,7 @@ func classifyCustom(custom string) Verdict {
 	switch {
 	case count > 1:
 		return unclear("The subject name format has more than one common name.")
-	case isOneOf(inName, varDirectoryName) || isOneOf(others, varDirectoryName):
+	case slices.Contains(inName, varDirectoryName) || slices.Contains(others, varDirectoryName):
 		return unclear("{{" + varDirectoryName + "}} becomes several fields and can bring a common name of its own.")
 	case count == 0:
 		return open("The subject name format has no common name.")
@@ -168,13 +204,15 @@ func classifyCustom(custom string) Verdict {
 	if name == "{{"+varEntraID+"}}" || name == "{{"+varEntraIDToo+"}}" {
 		return Verdict{Class: ClassDeviceID, Reason: "The common name is always the ID that the device itself has in Entra ID."}
 	}
-	var device, user, other string
+	var device, user, free, other string
 	for _, v := range inName {
 		switch {
-		case isOneOf(fromDevice, v):
+		case slices.Contains(fromDevice, v):
 			device = v
-		case isOneOf(fromUser, v):
+		case slices.Contains(plainUser, v):
 			user = v
+		case slices.Contains(fromUser, v):
+			free = v
 		case v != varEntraID && v != varEntraIDToo && v != varIntuneID:
 			other = v
 		}
@@ -182,10 +220,12 @@ func classifyCustom(custom string) Verdict {
 	switch {
 	case other != "":
 		return open("VERNIMP does not know the variable {{" + other + "}}.")
-	case strings.Contains(variable.ReplaceAllString(name, ""), "@"):
-		return Verdict{Class: ClassNotDeviceID, Reason: "The common name always contains an @, and a device ID never does."}
 	case device != "":
 		return open("Somebody who holds the device can influence {{" + device + "}}, so the common name could be the ID of another device.")
+	case free != "":
+		return open("{{" + free + "}} comes from the directory and can hold characters that end the common name early, so no text around it is certain to stay.")
+	case strings.Contains(variable.ReplaceAllString(name, ""), "@"):
+		return Verdict{Class: ClassNotDeviceID, Reason: "The common name always contains an @, and a device ID never does."}
 	case user != "":
 		return open("{{" + user + "}} comes from the directory and not from the device. Nothing in the format rules out that it looks like the ID of a device.")
 	case len(inName) == 0:

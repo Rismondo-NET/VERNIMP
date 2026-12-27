@@ -57,7 +57,7 @@ func TestProfilesOfAllPages(t *testing.T) {
 		t.Errorf("preset = %+v", p)
 	}
 	for _, p := range got[2:] {
-		if v := intune.Classify(p.Type, p.Format, p.Custom); v.Class != intune.ClassUnknown {
+		if v := intune.Classify(p.Type, p.Store, p.Format, p.Custom); v.Class != intune.ClassUnknown {
 			t.Errorf("%q = %+v", p.Name, v)
 		}
 	}
@@ -71,6 +71,7 @@ func TestProfilesFollowNoForeignLink(t *testing.T) {
 	for _, link := range []string{
 		"https://graph.example.test/beta/deviceManagement/deviceConfigurations?$skiptoken=1", "http://graph.microsoft.com/beta/x", "https://graph.microsoft.com/v1.0/x",
 		"https://graph.microsoft.com.example.test/beta/x", "https://graph.microsoft.com:8443/beta/x", "https://x@graph.microsoft.com/beta/x", "//graph.microsoft.com/beta/x",
+		"https://graph.microsoft.com/beta/deviceManagement/deviceCompliancePolicies", "https://graph.microsoft.com/beta/deviceManagement/deviceConfigurations/x", "https://graph.microsoft.com/beta/deviceManagement/deviceconfigurations",
 		"https://graph.microsoft.com/beta/../v1.0/x", "https://graph.microsoft.com/beta/%2e%2e/v1.0/x", "/beta/x", "::",
 	} {
 		before := d.Calls("deviceConfigurations")

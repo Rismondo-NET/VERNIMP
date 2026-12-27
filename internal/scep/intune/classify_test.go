@@ -39,6 +39,7 @@ func TestClassifyCustomFormats(t *testing.T) {
 		// An @ only in the value or in another field proves nothing.
 		{"CN={{UserPrincipalName}}", ClassOpen, "comes from the directory"},
 		{"CN={{EmailAddress}}", ClassOpen, "comes from the directory"},
+		{"CN={{UserPrincipalName}}@example.test", ClassNotDeviceID, "always contains an @"},
 		{"CN={{UserName}},E=a@example.test", ClassOpen, "comes from the directory"},
 		{"CN={{DeviceId}}", ClassOpen, "another one"},
 		{"CN=Device-{{AAD_Device_ID}}", ClassOpen, "more than the ID"},
@@ -48,6 +49,11 @@ func TestClassifyCustomFormats(t *testing.T) {
 		{"CN={{Something_New}}", ClassOpen, "does not know the variable"},
 		{"CN={{Something_New}}@example.test", ClassOpen, "does not know the variable"},
 		{"CN={{aad_device_id}}", ClassOpen, "does not know the variable"}, // the case is documented one way only
+		{"CN={{username}}@example.test", ClassOpen, "does not know the variable"},
+		// These values can hold a comma or a plus sign, or the device chooses them.
+		{"CN={{SurName}}@example.test", ClassOpen, "end the common name early"},
+		{"CN={{EmailAddress}}@example.test", ClassOpen, "end the common name early"},
+		{"CN={{DeviceName}}@example.test", ClassOpen, "influence {{DeviceName}}"},
 		{"OU=Laptops", ClassOpen, "no common name"},
 
 		{"", ClassUnknown, "sent no text"},
@@ -72,7 +78,7 @@ func TestClassifyCustomFormats(t *testing.T) {
 		{"CN={{ AAD_Device_ID }}", ClassUnknown, "not written as"},
 		{"CN={{{AAD_Device_ID}}}", ClassUnknown, "not written as"},
 	} {
-		v := Classify(windowsProfile, "custom", c.format)
+		v := Classify(windowsProfile, "user", "custom", c.format)
 		if v.Class != c.class || !strings.Contains(v.Reason, c.reason) {
 			t.Errorf("%q = %+v, want %s because %q", c.format, v, c.class, c.reason)
 		}
@@ -89,11 +95,11 @@ func TestClassifyPresetsAndUnknownValues(t *testing.T) {
 				continue
 			}
 			// The text of a profile that is not custom does not count.
-			if v := Classify(odataType, format, "CN={{AAD_Device_ID}}"); v.Class != ClassOpen || v.Reason == "" || v.Remedy == "" {
+			if v := Classify(odataType, "machine", format, "CN={{AAD_Device_ID}}"); v.Class != ClassOpen || v.Reason == "" || v.Remedy == "" {
 				t.Errorf("%s %s = %+v", odataType, format, v)
 			}
 		}
-		if v := Classify(odataType, "custom", "CN={{AAD_Device_ID}}"); v.Class != ClassDeviceID {
+		if v := Classify(odataType, "", "custom", "CN={{AAD_Device_ID}}"); v.Class != ClassDeviceID {
 			t.Errorf("%s = %+v", odataType, v)
 		}
 	}
@@ -103,8 +109,44 @@ func TestClassifyPresetsAndUnknownValues(t *testing.T) {
 		{"", "custom"}, {"#microsoft.graph.deviceConfiguration", "custom"}, {"#microsoft.graph.linuxScepCertificateProfile", "custom"},
 		{"microsoft.graph.windows81SCEPCertificateProfile", "custom"},
 	} {
-		if v := Classify(c[0], c[1], "CN={{AAD_Device_ID}}"); v.Class != ClassUnknown || v.Remedy == "" {
+		if v := Classify(c[0], "machine", c[1], "CN={{AAD_Device_ID}}"); v.Class != ClassUnknown || v.Remedy == "" {
 			t.Errorf("%q %q = %+v", c[0], c[1], v)
+		}
+	}
+}
+
+// What Microsoft documents about variables, by platform and type of certificate.
+func TestClassifyKnowsWhatIsSupported(t *testing.T) {
+	const (
+		aosp    = "#microsoft.graph.aospDeviceOwnerScepCertificateProfile"
+		private = "#microsoft.graph.androidWorkProfileScepCertificateProfile"
+		company = "#microsoft.graph.androidDeviceOwnerScepCertificateProfile"
+	)
+	for _, c := range []struct {
+		kind, store, format string
+		class               Class
+	}{
+		{windowsProfile, "user", "CN={{UserName}}@example.test", ClassNotDeviceID},
+		{windowsProfile, "machine", "CN={{UserName}}@example.test", ClassUnknown},
+		{windowsProfile, "machine", "CN={{username}}@example.test", ClassUnknown},
+		{windowsProfile, "machine", "CN={{AAD_Device_ID}},OU={{UserName}}", ClassUnknown},
+		{windowsProfile, "", "CN={{UserName}}@example.test", ClassUnknown},
+		{windowsProfile, "unknownFutureValue", "CN={{UserName}}@example.test", ClassUnknown},
+		// Variables of the device are for both.
+		{windowsProfile, "user", "CN={{AAD_Device_ID}}", ClassDeviceID},
+		{windowsProfile, "", "CN={{AAD_Device_ID}}", ClassDeviceID},
+		{windowsProfile, "user", "CN={{DeviceName}}", ClassOpen},
+		{windowsProfile, "machine", "CN={{FullyQualifiedDomainName}}", ClassOpen},
+		{appleProfile, "machine", "CN={{FullyQualifiedDomainName}}", ClassUnknown},
+		{aosp, "user", "CN={{OnPremisesSamAccountName}}", ClassUnknown},
+		{aosp, "user", "CN={{UserName}}@example.test,OU={{Department}}", ClassUnknown},
+		{aosp, "user", "CN={{UserName}}@example.test", ClassNotDeviceID},
+		{windowsProfile, "user", "CN={{OnPremisesSamAccountName}}", ClassOpen},
+		{private, "machine", "CN={{SerialNumber}}", ClassUnknown},
+		{company, "machine", "CN={{SerialNumber}}", ClassOpen},
+	} {
+		if v := Classify(c.kind, c.store, "custom", c.format); v.Class != c.class || v.Reason == "" {
+			t.Errorf("%s %q %s = %+v, want %s", c.kind, c.store, c.format, v, c.class)
 		}
 	}
 }

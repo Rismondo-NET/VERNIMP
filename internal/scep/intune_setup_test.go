@@ -439,7 +439,10 @@ type graphScenario struct {
 	ProfileLate int              `json:"profileLate,omitempty"`
 	Apps        []map[string]any `json:"apps"`
 	Profiles    []map[string]any `json:"profiles"`
-	Runs        []graphRun       `json:"runs"`
+	// Principals and Grants are there before the first run.
+	Principals []map[string]any `json:"principals,omitempty"`
+	Grants     []map[string]any `json:"grants,omitempty"`
+	Runs       []graphRun       `json:"runs"`
 }
 
 type graphResult struct {

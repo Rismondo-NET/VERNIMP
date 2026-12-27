@@ -1332,27 +1332,32 @@ paths:
       summary: Read which names the SCEP certificate profiles of Intune can request
       operationId: readSCEPIntuneProfiles
       description: >-
-        Reads the SCEP certificate profiles of the connected Entra tenant through Microsoft Graph and judges whether the
-        common name can be the device ID of Entra ID. The answer is information. It is not stored, and nothing that
-        decides about a certificate uses it. It changes nothing at Microsoft. The app registration needs the application
-        permission DeviceManagementConfiguration.Read.All, which nothing else needs. Only for administrators.
+        Reads the SCEP certificate profiles that Microsoft Graph returns for the app registration in the list
+        deviceConfigurations and judges whether the common name can be the device ID of Entra ID. Certificate requests in
+        custom profiles and in other lists of Intune are not part of it, so it does not show that a tenant has no others.
+        The answer is information. It is not stored, and nothing that decides about a certificate uses it. It changes
+        nothing at Microsoft and no credential in VERNIMP. The app registration needs the application permission
+        DeviceManagementConfiguration.Read.All, which nothing else needs. It lets the app read all device configuration
+        and compliance policies with their assignments, without a signed-in user. If the connection of the profile
+        changes meanwhile, the answer is 409. Only for administrators.
       parameters:
       - $ref: '#/components/parameters/CSRF'
       responses:
         '200':
-          description: The result. A missing permission or a failed reading is no error of this API.
+          description: The result. Refused access or a failed reading is no error of this API.
           content:
             application/json:
               schema:
                 type: object
-                required: [state, readAt, profiles]
+                required: [connection, state, readAt, profiles]
                 properties:
-                  state: {type: string, enum: [read, permission_missing, failed]}
+                  connection: {$ref: '#/components/schemas/SCEPIntuneConnection'}
+                  state: {type: string, enum: [read, refused, failed], description: "refused: Microsoft Graph answered 403. The permission can be missing, or the license or a policy is the cause."}
                   message: {type: string, description: "The cause and the next step, unless the state is read."}
                   readAt: {type: string, format: date-time}
                   profiles:
                     type: array
-                    description: All SCEP certificate profiles of the tenant. The list is empty unless the state is read.
+                    description: The SCEP certificate profiles that Microsoft Graph returned for this app in deviceConfigurations. The list is empty unless the state is read.
                     items:
                       type: object
                       required: [name, here, class, reason]
@@ -1416,8 +1421,8 @@ paths:
       - name: for
         in: query
         description: >-
-          reading gives a script that only adds DeviceManagementConfiguration.Read.All to a connected app registration,
-          for readSCEPIntuneProfiles.
+          reading gives a script for readSCEPIntuneProfiles. It assigns DeviceManagementConfiguration.Read.All to the
+          app registration of the profile if that is missing, and writes nothing else.
         schema: {type: string, enum: [reading]}
       responses:
         '200':
@@ -1429,6 +1434,7 @@ paths:
                 required: [script]
                 properties:
                   script: {type: string}
+                  connection: {$ref: '#/components/schemas/SCEPIntuneConnection'}
                   appName: {type: string, description: The name of the app registration that the script creates. A connected profile has one already and gets no name here.}
                   certificateProfiles: {type: array, items: {type: string}, description: The names of the trusted certificate profiles in Intune.}
                   scepProfile: {type: string, description: The name of the SCEP certificate profile in Intune.}
@@ -17033,6 +17039,15 @@ components:
           name: {type: string, maxLength: 120}
           caId: {type: string}
           enabled: {type: boolean, description: On when omitted from a new profile. Unchanged when omitted from a change.}
+    SCEPIntuneConnection:
+      type: object
+      description: The connection that a list of Intune profiles or the script for reading them belongs to. With any other value in the profile it no longer counts.
+      required: [profileId, tenantId, clientId, certificateSha256]
+      properties:
+        profileId: {type: string}
+        tenantId: {type: string}
+        clientId: {type: string}
+        certificateSha256: {type: string, description: The current certificate for the app registration.}
     SCEPProfile:
       allOf:
       - $ref: '#/components/schemas/SCEPSettings'

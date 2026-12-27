@@ -5,31 +5,56 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
 	"unicode"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
 	"github.com/Rismondo-NET/VERNIMP/internal/scep/intune"
 )
 
 // How a reading of the Intune profiles ended.
 const (
-	profilesRead              = "read"
-	profilesPermissionMissing = "permission_missing"
-	profilesFailed            = "failed"
+	profilesRead    = "read"
+	profilesRefused = "refused" // Graph answered 403
+	profilesFailed  = "failed"
 )
 
 // IntuneProfiles is what the certificate profiles of the connected tenant can
 // put into the name of a certificate. It is information for an administrator
 // and is not kept: nothing that decides about a certificate reads it.
 type IntuneProfiles struct {
+	Connection *IntuneConnection `json:"connection"`
+
 	State   string          `json:"state"`
 	Message string          `json:"message,omitempty"`
 	ReadAt  time.Time       `json:"readAt"`
 	Items   []IntuneProfile `json:"profiles"`
+}
+
+// IntuneConnection is what a list or a script belongs to. With another value the
+// page no longer shows or offers it.
+type IntuneConnection struct {
+	ProfileID   string `json:"profileId"`
+	TenantID    string `json:"tenantId"`
+	ClientID    string `json:"clientId"`
+	Certificate string `json:"certificateSha256"`
+}
+
+func (p Profile) intuneConnection() *IntuneConnection {
+	c := IntuneConnection{ProfileID: p.ID}
+	if p.Intune != nil {
+		c.TenantID, c.ClientID = p.Intune.TenantID, p.Intune.ClientID
+	}
+	if p.IntuneCertificate != nil {
+		c.Certificate = p.IntuneCertificate.Fingerprint
+	}
+	return &c
 }
 
 // IntuneProfile is one SCEP certificate profile of Intune.
@@ -48,14 +73,36 @@ type IntuneProfile struct {
 }
 
 // ReadIntuneProfiles reads the SCEP certificate profiles from Microsoft Graph
-// and judges their names. It changes nothing in Intune.
+// and judges their names. It changes nothing in Intune and no credential here.
+// The audit log has the attempt before anybody outside is asked, and the end
+// also when the person is gone.
 func (s *Server) ReadIntuneProfiles(ctx context.Context, actor, id string) (IntuneProfiles, error) {
 	p, err := s.connectedToIntune(ctx, id)
 	if err != nil {
 		return IntuneProfiles{}, err
 	}
+	record := func(ctx context.Context, action string, detail map[string]any) error {
+		return s.ca.DB.Tx(ctx, func(tx *sql.Tx) error { return s.event(ctx, tx, actor, action, id, detail) })
+	}
+	if err := record(ctx, "scep.intune_profiles_read_started", nil); err != nil {
+		return IntuneProfiles{}, err
+	}
+	out, err := s.readIntuneProfiles(ctx, p)
+	detail := map[string]any{"result": profilesFailed}
+	if err == nil {
+		detail = map[string]any{"result": out.State, "profiles": len(out.Items)}
+	}
+	finish, cancel := clock.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := errors.Join(err, record(finish, "scep.intune_profiles_read", detail)); err != nil {
+		return IntuneProfiles{}, err
+	}
+	return out, nil
+}
+
+func (s *Server) readIntuneProfiles(ctx context.Context, p Profile) (IntuneProfiles, error) {
 	var found []intune.CertificateProfile
-	err = s.askIntune(ctx, p, func(ctx context.Context, app intune.App) error {
+	_, err := s.withIntuneCredential(ctx, p, func(ctx context.Context, app intune.App) (err error) {
 		found, err = s.opts.Intune.CertificateProfiles(ctx, app)
 		return err
 	})
@@ -63,11 +110,18 @@ func (s *Server) ReadIntuneProfiles(ctx context.Context, actor, id string) (Intu
 	if err != nil && !errors.As(err, &down) {
 		return IntuneProfiles{}, err
 	}
-	out := IntuneProfiles{State: profilesRead, ReadAt: s.now().UTC(), Items: []IntuneProfile{}}
+	now, e := s.connectedToIntune(ctx, p.ID)
+	if e != nil {
+		return IntuneProfiles{}, e
+	}
+	if *now.intuneConnection() != *p.intuneConnection() {
+		return IntuneProfiles{}, conflict("the connection to Intune changed while VERNIMP read the profiles. Reload the page and read them again")
+	}
+	out := IntuneProfiles{Connection: p.intuneConnection(), State: profilesRead, ReadAt: s.now().UTC(), Items: []IntuneProfile{}}
 	if err != nil {
 		out.State, out.Message = profilesFailed, profilesText(down)
 		if down.Step == intune.StepProfiles && down.Status == http.StatusForbidden {
-			out.State = profilesPermissionMissing
+			out.State = profilesRefused
 		}
 	}
 	for _, f := range found {
@@ -89,9 +143,7 @@ func (s *Server) ReadIntuneProfiles(ctx context.Context, actor, id string) (Intu
 		}
 		return cmp.Or(cmp.Compare(settled(a), settled(b)), strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)))
 	})
-	return out, s.ca.DB.Tx(ctx, func(tx *sql.Tx) error {
-		return s.event(ctx, tx, actor, "scep.intune_profiles_read", id, map[string]any{"result": out.State, "profiles": len(out.Items)})
-	})
+	return out, nil
 }
 
 // connectedToIntune is a profile whose app registration can be used.
@@ -111,16 +163,32 @@ func (s *Server) connectedToIntune(ctx context.Context, id string) (Profile, err
 
 // intuneProfile judges the values as Graph sent them and shows a readable copy.
 func intuneProfile(p Profile, f intune.CertificateProfile) IntuneProfile {
-	v := intune.Classify(f.Type, f.Format, f.Custom)
+	v := intune.Classify(f.Type, f.Store, f.Format, f.Custom)
 	out := IntuneProfile{Name: shown(f.Name, 256), Platform: f.Platform, Format: shown(cmp.Or(f.Custom, f.FormatName), 1024),
-		Here: p.URL != "" && slices.ContainsFunc(f.URLs, func(u string) bool {
-			return strings.EqualFold(strings.TrimRight(u, "/"), strings.TrimRight(p.URL, "/"))
-		}),
+		Here:  slices.ContainsFunc(f.URLs, p.answersAt),
 		Class: v.Class, Reason: v.Reason, Remedy: v.Remedy}
 	if f.Store == "user" || f.Store == "machine" {
 		out.CertificateType = f.Store
 	}
 	return out
+}
+
+// answersAt says whether a request to this address reaches the profile.
+func (p Profile) answersAt(address string) bool {
+	u, err := url.Parse(address)
+	if err != nil {
+		return false
+	}
+	if id, ok := SplitPath(u); !ok || id != p.ID {
+		return false
+	}
+	origin := func(u *url.URL) string {
+		return u.Scheme + "://" + net.JoinHostPort(strings.ToLower(u.Hostname()), cmp.Or(u.Port(), map[string]string{"https": "443", "http": "80"}[u.Scheme]))
+	}
+	return slices.ContainsFunc([]string{p.URL, p.HTTPURL}, func(own string) bool {
+		o, err := url.Parse(own)
+		return own != "" && err == nil && origin(o) == origin(u)
+	})
 }
 
 // shown replaces characters that hide or reorder text, and cuts what is too
@@ -144,13 +212,13 @@ func profilesText(down *intune.Unavailable) string {
 	case down.Step != intune.StepProfiles, errors.Is(down, netguard.ErrRefused):
 		return connectionText(down)
 	case down.Status == http.StatusForbidden:
-		return "Microsoft Graph refused to list the Intune profiles. The app registration needs the application permission " + intune.ProfilesPermission + " with admin consent. If you have just granted it, wait a few minutes."
+		return "Microsoft Graph refused access. The app registration may lack the application permission " + intune.ProfilesPermission + " with admin consent, or Entra ID does not apply it yet. The cause can also be a missing Intune license or a policy of the tenant."
 	case down.Status == http.StatusUnauthorized:
 		return "Microsoft Graph did not accept the sign-in for the Intune profiles. Check that the tenant has an Intune license and that the app registration is not disabled." + again
 	case down.Status == http.StatusTooManyRequests:
 		return "Microsoft Graph limits the number of requests at the moment. Wait a few minutes." + again
 	case errors.Is(down, intune.ErrForeignPage):
-		return "Microsoft Graph named an address outside its own service for the rest of the list, and VERNIMP did not follow it. Try again later. If it stays, report it as a problem of VERNIMP."
+		return "Microsoft Graph named another address than that of the list for its next page, and VERNIMP did not follow it. Try again later. If it stays, report it as a problem of VERNIMP."
 	case errors.Is(down, intune.ErrTooMany), errors.Is(down, intune.ErrTooLarge):
 		return "The list of Intune profiles is longer than VERNIMP reads, so nothing of it is shown. Look at the profiles in the Intune admin center."
 	case errors.Is(down, context.DeadlineExceeded):
@@ -164,7 +232,8 @@ func profilesText(down *intune.Unavailable) string {
 }
 
 // IntuneReadScript writes the script that lets the connected app registration
-// read the profiles of Intune. It makes nothing in Intune.
+// read the profiles of Intune. It has no value that the script could set up
+// something else with.
 func (s *Server) IntuneReadScript(ctx context.Context, id string) (IntuneScript, error) {
 	p, err := s.connectedToIntune(ctx, id)
 	if err != nil {
@@ -173,14 +242,10 @@ func (s *Server) IntuneReadScript(ctx context.Context, id string) (IntuneScript,
 	if p.IntuneCertificate == nil || !s.now().Before(p.IntuneCertificate.ExpiresAt) {
 		return IntuneScript{}, errIntuneExpired
 	}
-	out, err := intuneScript(p, intuneDevices{}, "It only adds the permission.")
-	if err != nil {
-		return IntuneScript{}, err
-	}
-	const values = "    $v = @{\n"
-	before, after, ok := strings.Cut(out.Script, values)
+	before, after, ok := strings.Cut(intuneSetup, intuneValues)
 	if !ok {
-		return IntuneScript{}, errors.New("the Intune script has no place for the read permission")
+		return IntuneScript{}, errors.New("the Intune script has no place for the values")
 	}
-	return IntuneScript{Script: before + values + "        ReadProfiles = $true\n" + after}, nil
+	values := "    $v = @{ ReadProfiles = $true; TenantId = " + quoted(p.Intune.TenantID) + "; ClientId = " + quoted(p.Intune.ClientID) + " }\n"
+	return IntuneScript{Connection: p.intuneConnection(), Script: before + values + after}, nil
 }

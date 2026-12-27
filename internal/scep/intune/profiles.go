@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"path"
 	"strings"
 )
 
@@ -19,8 +18,7 @@ const StepProfiles = "profiles"
 
 const (
 	// Only the beta version documents the types of SCEP certificate profiles.
-	graphVersion = "/beta/"
-	profilesPath = graphVersion + "deviceManagement/deviceConfigurations"
+	profilesPath = "/beta/deviceManagement/deviceConfigurations"
 
 	// The list holds every configuration profile of the tenant with all its
 	// settings, so a page can be long.
@@ -30,7 +28,7 @@ const (
 
 // Why a list was given up. A list with a gap is never returned.
 var (
-	ErrForeignPage = errors.New("intune: the next page is outside Microsoft Graph")
+	ErrForeignPage = errors.New("intune: the next page is not one of the same list")
 	ErrTooMany     = errors.New("intune: the list does not end")
 	ErrTooLarge    = errors.New("intune: the answer is too large")
 )
@@ -89,15 +87,14 @@ func (c *Client) CertificateProfiles(ctx context.Context, app App) ([]Certificat
 	return out, nil
 }
 
-// nextPage keeps the token inside Graph and its version, whatever the answer
-// says.
+// nextPage keeps the token inside Graph and the reading inside the one list,
+// whatever the answer says. The query belongs to Graph.
 func nextPage(raw string) (*url.URL, error) {
 	if raw == "" {
 		return nil, nil
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || !strings.EqualFold(u.Host, graphHost) || u.User != nil || u.Fragment != "" ||
-		!strings.HasPrefix(u.Path, graphVersion) || path.Clean(u.Path) != u.Path {
+	if err != nil || u.Scheme != "https" || !strings.EqualFold(u.Host, graphHost) || u.User != nil || u.Fragment != "" || u.Path != profilesPath {
 		return nil, ErrForeignPage
 	}
 	return u, nil
