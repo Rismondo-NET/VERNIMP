@@ -26,6 +26,7 @@ const (
 	nextDelivery  = "Open the system, read the cause of the latest delivery and correct it. Then retry the delivery."
 	nextEndpoint  = "Open the system and choose {Check live}. Then check the listener and its certificate chain."
 	nextBackup    = "Open [settings/backup]. Check free disk space and the last result, then choose {Back up now}."
+	nextRetention = "Open [settings/backup] for the backup file and its folder. Check that storage and whether another program changes files there. The alert closes with the next successful cleanup of this folder."
 	nextUpdate    = "Open [settings/updates] and read the result. Inspect the updater unit on the server if it does not continue."
 	nextCA        = "Open the certificate authority and review its state."
 	nextMonitor   = "Open the monitored endpoint and review the certificate it serves."
@@ -89,8 +90,10 @@ var explanations = map[string]explanation{
 		"Open the system and choose {Change the maintenance window}, or deliver the certificate now."},
 	"delivery_window_expiry blackout": {"Certificate ends before deliveries resume", "A blackout period holds automatic deliveries until after this certificate has ended.",
 		"Before the period starts, open the certificate and choose {Renew now}. During the period, open the system and choose {Deliver now}, or end the period."},
-	"delivery_window_invalid": {"Invalid maintenance window", "The maintenance window is invalid.", "Open the system and choose {Change the maintenance window}. Automatic delivery waits until the window is correct."},
-	cause.HostInspectOnly:     {"Delivery to this computer is off", "The agent of this system only inspects, so automatic delivery to it is off.", "Open the computer and choose {Allow delivery}, or pause the system."},
+	"delivery_window_invalid": {"Invalid maintenance window", "The maintenance window is invalid.", "Open the system and choose {Change the maintenance window}. Automatic delivery of the certificates that follow it waits until the window is correct."},
+	"delivery_window_invalid place": {"Invalid maintenance window", "The maintenance window of one certificate on a system is invalid.",
+		"Open the system, find the certificate and choose {Change the maintenance window} at its place. Its automatic delivery waits until the window is correct."},
+	cause.HostInspectOnly: {"Delivery to this computer is off", "The agent of this system only inspects, so automatic delivery to it is off.", "Open the computer and choose {Allow delivery}, or pause the system."},
 	cause.PriorAtomicUploadUnresolved: {"Certificate upload unconfirmed", "An earlier upload to this device ended without a confirmed result. New deliveries wait.",
 		"Open the job, check the certificate on the device and record what you found."},
 
@@ -189,6 +192,7 @@ var explanations = map[string]explanation{
 
 	// The installation.
 	cause.BackupStale:       {"Backup needed", "There is no recent verified backup.", nextBackup},
+	cause.BackupRetention:   {"Backup cleanup stopped", "", nextRetention},
 	"backup_set_incomplete": {"Backup is incomplete", "The last backup is incomplete. At least one database is missing from it.", nextBackup},
 	"backup_set_abandoned":  {"Backup was interrupted", "A backup was interrupted and discarded. The next backup starts from the beginning.", nextBackup},
 	cause.Restored:          {"Restore quarantine", "", "Open [settings/backup], review the restored inventory and choose {Review acknowledgement}."},

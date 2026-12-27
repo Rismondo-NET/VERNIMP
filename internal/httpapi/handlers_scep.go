@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
 	"github.com/Rismondo-NET/VERNIMP/internal/scep"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
@@ -25,6 +26,7 @@ func (s *Server) scepRoutes() []route {
 		{http.MethodPost, profile + "/grant", false, authz.ManageEnrollment, s.grantSCEPProfile, scopeTenant, viaSession},
 		{http.MethodDelete, profile + "/grant", false, authz.ManageEnrollment, s.revokeSCEPGrant, scopeTenant, viaSession},
 		{http.MethodPost, profile + "/resume", false, authz.ManageEnrollment, s.resumeSCEPProfile, scopeTenant, viaSession},
+		{http.MethodPut, profile + "/without-label", false, authz.ManageEnrollment, s.setSCEPWithoutLabel, scopeTenant, viaSession},
 		{http.MethodPost, profile + "/challenge", false, authz.ManageEnrollment, s.rotateSCEPChallenge, scopeTenant, viaSession},
 		{http.MethodPost, profile + "/intune-certificate", false, authz.ManageEnrollment, s.replaceSCEPIntuneCertificate, scopeTenant, viaSession},
 		{http.MethodGet, profile + "/intune-script", false, authz.ManageEnrollment, s.scepIntuneScript, scopeTenant, viaSession},
@@ -89,7 +91,52 @@ func (s *Server) scepProfile(c *call) (int, any, error) {
 	if err != nil {
 		return failed(err)
 	}
-	return ok(p)
+	if p.Protocol != scep.ProtocolEST {
+		return ok(p)
+	}
+	out := estProfileDetail{Profile: p, WithoutLabelOffered: s.withoutLabelOffered()}
+	if out.WithoutLabelOffered {
+		out.WithoutLabelURL = s.SCEP.ESTWithoutLabel()
+	}
+	if out.WithoutLabelNow, err = p.WithoutLabelNow(); err != nil {
+		return failed(err)
+	}
+	return ok(out)
+}
+
+// estProfileDetail says who has the EST address without a label.
+// WithoutLabelOffered is false where tenants share the EST listener: there the
+// label alone says which tenant a device means.
+type estProfileDetail struct {
+	scep.Profile
+	WithoutLabelOffered bool                      `json:"withoutLabelOffered"`
+	WithoutLabelNow     *scep.WithoutLabelProfile `json:"withoutLabelNow,omitempty"`
+}
+
+// withoutLabelOffered says that one tenant has the EST listener to itself.
+func (s *Server) withoutLabelOffered() bool { return s.SessionCell == nil && s.CellID == "" }
+
+func (s *Server) setSCEPWithoutLabel(c *call) (int, any, error) {
+	if c.token == "" {
+		return failed(errForbidden)
+	}
+	var in struct {
+		On      *bool   `json:"on"`
+		Current *string `json:"current"`
+	}
+	if err := decode(c, &in); err != nil {
+		return failed(err)
+	}
+	if in.On == nil || in.Current == nil {
+		return failed(errBadRequest)
+	}
+	if *in.On && !s.withoutLabelOffered() {
+		return failed(fmt.Errorf("%w: tenants share the EST address of this server, so a device needs the address with the label", lifecycle.ErrConflict))
+	}
+	if err := s.as(c).SetSCEPWithoutLabel(c.r.Context(), c.id(), *in.On, *in.Current); err != nil {
+		return failed(err)
+	}
+	return http.StatusNoContent, nil, nil
 }
 
 // scepRegistrationCertificates lists what a new or changed SCEP profile of an

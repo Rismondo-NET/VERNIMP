@@ -30,7 +30,8 @@ func (s *Service) UpdateView(ctx context.Context) (updates.View, error) {
 
 // Keep update status available if this separate read fails. Only return zero
 // counts after a successful read. GLOB matches underscores literally and ?*
-// requires a nonempty binding ID after each condition prefix.
+// requires a nonempty binding ID after the prefix. Only an invalid window can be
+// of a whole system or, with a certificate ID, of one certificate there.
 func (s *Service) localWarningCounts(ctx context.Context) *updates.LocalWarnings {
 	var counts updates.LocalWarnings
 	err := s.DB.SQL().QueryRowContext(ctx, `SELECT
@@ -38,7 +39,7 @@ func (s *Service) localWarningCounts(ctx context.Context) *updates.LocalWarnings
 		count(*) FILTER (WHERE object_type='consumer' AND condition GLOB ?),
 		count(*) FILTER (WHERE object_type='consumer' AND condition GLOB ?),
 		count(*) FILTER (WHERE object_type='consumer' AND condition GLOB ?),
-		count(*) FILTER (WHERE object_type='consumer' AND condition=?)
+		count(*) FILTER (WHERE object_type='consumer' AND condition GLOB ?)
 		FROM alerts WHERE state='open'`, localWarningConditions()...).
 		Scan(&counts.Expiring, &counts.LiveExpiring, &counts.LiveStale, &counts.WindowExpiry, &counts.WindowInvalid)
 	if err != nil {
@@ -50,7 +51,7 @@ func (s *Service) localWarningCounts(ctx context.Context) *updates.LocalWarnings
 // The five conditions the local expiry pass evaluates, in the order in which
 // the counts and the list of HeldExpiryWarnings bind them.
 func localWarningConditions() []any {
-	return []any{ConditionExpiring, liveExpiring + "?*", liveStale + "?*", windowExpiry + "?*", windowInvalid}
+	return []any{ConditionExpiring, liveExpiring + "?*", liveStale + "?*", windowExpiry + "?*", windowInvalid + "*"}
 }
 
 func (s *Service) reviewInstallAction(ctx context.Context, v *updates.View) {

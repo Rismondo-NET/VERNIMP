@@ -98,7 +98,11 @@ func (d *Deployer) Starts(ctx context.Context, tx *sql.Tx, job engine.Job) (wait
 	if err != nil {
 		return nil, err
 	}
-	if wait := d.windowWait(c, false, false); wait != nil {
+	wait, err = d.windowWait(ctx, tx, c, dep.CertificateID, false, false)
+	if err != nil {
+		return nil, err
+	}
+	if wait != nil {
 		return engine.Yielding(wait), nil
 	}
 	if job.Params[ParamScheduled] == ForScheduler {
@@ -157,30 +161,40 @@ func (d *Deployer) AgentWindow(ctx context.Context, tx *sql.Tx, jobID string, o 
 	if s.adapter, err = d.Adapters.Get(s.consumer.Adapter); err != nil {
 		return nil, err
 	}
-	return d.outsideWindow(job, s, store.DeploymentBinding{Kind: o.Binding.Kind}, true), nil
+	return d.outsideWindow(ctx, tx, job, s, store.DeploymentBinding{Kind: o.Binding.Kind}, true), nil
 }
 
 // outsideWindow is the wait of one place of a delivery that has started. asked
 // says that the step already read something, so that it reads again when it goes
 // on.
-func (d *Deployer) outsideWindow(job engine.Job, s subject, p store.DeploymentBinding, asked bool) error {
+func (d *Deployer) outsideWindow(ctx context.Context, q store.Querier, job engine.Job, s subject, p store.DeploymentBinding, asked bool) error {
 	if job.Params[ParamScheduled] != ForScheduler || !s.separable(p) {
 		return nil
 	}
-	if err := d.windowWait(s.consumer, true, asked); err != nil {
-		return &adapters.PlaceError{Err: engine.Yielding(err)}
+	wait, err := d.windowWait(ctx, q, s.consumer, s.dep.CertificateID, true, asked)
+	if err != nil {
+		return err
+	}
+	if wait != nil {
+		return &adapters.PlaceError{Err: engine.Yielding(wait)}
 	}
 	return nil
 }
 
-func (d *Deployer) windowWait(c store.Consumer, started, asked bool) error {
+// windowWait is the wait for the window that applies to the certificate on the
+// consumer, nil when the delivery may start.
+func (d *Deployer) windowWait(ctx context.Context, q store.Querier, c store.Consumer, certificateID string, started, asked bool) (error, error) {
 	if d.DeliveryWindow == nil {
-		return nil
+		return nil, nil
+	}
+	own, err := store.PairWindow(ctx, q, store.DeliveryPair{ConsumerID: c.ID, CertificateID: certificateID})
+	if err != nil {
+		return nil, err
 	}
 	now := d.Clock.Now()
-	opens, short, closed := d.DeliveryWindow(c, now)
+	opens, short, closed := d.DeliveryWindow(c, own, now)
 	if !closed {
-		return nil
+		return nil, nil
 	}
 	evidence := map[string]any{}
 	if short {
@@ -189,7 +203,7 @@ func (d *Deployer) windowWait(c store.Consumer, started, asked bool) error {
 	if started {
 		evidence["started"] = true // a person can no longer let it start now
 	}
-	return waitUntil(opens, now, c.BlackoutAt(now, workerchan.LeaseDuration), evidence, asked)
+	return waitUntil(opens, now, c.BlackoutAt(now, workerchan.LeaseDuration), evidence, asked), nil
 }
 
 func waitUntil(opens, now time.Time, period *store.Blackout, evidence map[string]any, asked bool) error {

@@ -51,8 +51,9 @@
   V.heldWarnings = ({ evaluatedAt, warnings }) => {
     const old = !evaluatedAt || ui.clock.now() - Date.parse(evaluatedAt) > OUT_OF_DATE_MS;
     const row = (w) => {
-      const name = w.kind === 'windowInvalid' ? w.consumerName : w.certificateName;
-      const place = w.kind !== 'windowInvalid' && [w.consumerName, w.endpoint].filter(Boolean).join(' · ');
+      // A window belongs to a system, or to one certificate on it.
+      const name = w.certificateName || (w.kind === 'windowInvalid' && w.consumerName);
+      const place = name !== w.consumerName && [w.consumerName, w.endpoint].filter(Boolean).join(' · ');
       const expired = w.expiresAt && Date.parse(w.expiresAt) <= ui.clock.now();
       return html`<li><div class="alert-item">
         <svg class="nav-icon alert-warning" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2 20h20ZM12 10v4m0 3h.01" /></svg>
@@ -114,9 +115,9 @@
   const SYMBOL = { pending: ['Pending', '–'], complete: ['Complete', '✓'], current: ['In progress', '…'], stopped: ['Stopped', '×'] };
   const GUIDE = [
     ['Download & verify', 'Check the archive digest and packaged files, and verify the signature if signing keys are configured.'],
-    ['Back up', 'Back up the database.'],
-    ['Install', 'Install after you confirm.'],
-    ['Restart & verify', 'Restore the previous release if the new one does not become ready.'],
+    ['Back up', 'Before confirming, check your off-server backup and its matching key.'],
+    ['Install', 'After you confirm, the updater stops the server, backs up the database and switches releases.'],
+    ['Restart & verify', 'If the new release fails its startup check, the updater tries to restore the previous release and database.'],
   ];
 
   // The server sends the zero time for "never".
@@ -319,7 +320,7 @@
     } else if (s.state === 'Recovery required') {
       [heading, body] = ['Recovery required', html`<div id="update-recovery">
         <p><strong>The updater could not confirm a safe release.</strong> Keep the hold, both releases and the backup in place. Leave the service stopped.</p>
-        <p>Recovery requires root access on the server. It is not a console action. Start with this read-only check.</p>
+        <p>Run this check as root on the server. It can start the inspection helper without applying a recovery option.</p>
         <pre class="update-command">/opt/vernimp/vernimp-updater recover status</pre>
         <p>Match the release to its database backup and review the updater journal before choosing a recovery option. Refresh status here afterwards.</p>
       </div>`];
@@ -434,7 +435,7 @@
         ? [s.observedVersion && s.observedVersion !== s.installedVersion && `Version ${s.observedVersion}`, observedAt && html`Detected ${when(observedAt)}`]
         : [];
       const detail = unconfirmed
-        ? html`<p class="update-meta">The request file is gone and the updater never answered. The installed version is ${s.installedVersion || 'unknown'}.</p>`
+        ? html`<p class="update-meta">No result was found for this request. The installed version is ${s.installedVersion || 'unknown'}. Have the server administrator check the clock and updater journal. Dismiss the request only after confirming the updater has stopped.</p>`
         : '';
       return html`<section class="panel panel-flush update-panel" aria-labelledby="platform-update-heading">
         ${hero({ heading, tone, words, context, detail: [detail, notes], acts: steps(s) })}
@@ -512,7 +513,7 @@
     await V.confirm.dialog({
       heading: `Install version ${change.version}`,
       body: html`<p id="install-effects">The updater stops the server, backs up its database and starts version ${change.version}. The console, renewals and deliveries pause during the restart.</p>
-        <p>If the new release does not become ready, the updater restores the one that runs now. The updater checks the archive and verifies the signature if signing keys are configured.</p>`,
+        <p>If startup fails, the updater tries to restore the previous release and database. If you see <strong>Recovery required</strong>, keep both releases and the backup and check the updater journal on the server.</p>`,
       confirm: `Install ${change.version}`,
       passwordLabel: V.app.session?.user?.source === 'ldap' ? 'Your LDAP password' : 'Your VERNIMP password',
       confirmSignIn: true,

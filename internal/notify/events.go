@@ -270,6 +270,30 @@ func (s *Service) observeAlert(ctx context.Context, tx *sql.Tx, a audit.Event, a
 	return s.route(ctx, tx, m, &condition)
 }
 
+// windowInvalid is the condition of a maintenance window that cannot be used.
+// Without a suffix it is the one of a system, which holds the certificates that
+// have none of their own there.
+const (
+	windowInvalid   = "delivery_window_invalid"
+	windowFollowers = `SELECT DISTINCT certificate_id FROM bindings b WHERE consumer_id=?
+		AND NOT EXISTS (SELECT 1 FROM delivery_windows w WHERE w.consumer_id=b.consumer_id AND w.certificate_id=b.certificate_id) ORDER BY certificate_id`
+)
+
+// openAlert is storedAlert for an alert that is still open. Who is affected by
+// the window of a system changes without a new message, so it is read now.
+func (s *Service) openAlert(ctx context.Context, q store.Querier, payload, condition string) (Message, error) {
+	m, err := s.storedAlert(ctx, q, payload, condition)
+	if err != nil || condition != windowInvalid || m.Object == nil {
+		return m, err
+	}
+	rows, err := q.QueryContext(ctx, windowFollowers, m.Object.ID)
+	if err != nil {
+		return m, err
+	}
+	m.CertificateIDs, err = listRows(rows, func(r rowScanner) (v string, e error) { e = r.Scan(&v); return })
+	return m, err
+}
+
 // storedAlert reads the message kept with an open alert. An alert that was
 // opened by an older version can hold a text without a cause or a name; it
 // gets the current text and keeps its classification.
@@ -469,8 +493,11 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 	if err != nil {
 		return m, err
 	}
-	if kind == CustomerReport {
+	switch kind {
+	case CustomerReport:
 		object.route, cert = object.route+"/"+url.PathEscape(cert), "" // The suffix is a period.
+	case "system":
+		cert = "" // The suffix is a backup folder.
 	}
 	o.Name, m.removed = object.name, object.removed
 	page, err := s.page(ctx, q, code, o, object.route, detail)
@@ -492,6 +519,9 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 			query = `SELECT certificate_id FROM deployments WHERE id=?`
 		case "consumer":
 			query = `SELECT DISTINCT certificate_id FROM bindings WHERE consumer_id=? ORDER BY certificate_id`
+			if code == windowInvalid { // of the system
+				query = windowFollowers
+			}
 		case "connection_profile":
 			query = `SELECT DISTINCT certificate_id FROM bindings WHERE connection_profile_id=? ORDER BY certificate_id`
 		case "monitored_endpoint":

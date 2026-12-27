@@ -28,7 +28,7 @@ func (s *Service) releaseDeferred(ctx context.Context, tx *sql.Tx, now time.Time
 		return err
 	}
 	for _, p := range items {
-		m, err := s.storedAlert(ctx, tx, p.payload, p.condition)
+		m, err := s.openAlert(ctx, tx, p.payload, p.condition)
 		if err != nil {
 			return err
 		}

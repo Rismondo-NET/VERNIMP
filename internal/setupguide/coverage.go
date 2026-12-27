@@ -18,7 +18,7 @@ var coverage = []coverageGroup{
 api:POST /api/v1/consumers/{id}/bindings/{bindingId}/switch-preview
 api:PUT /api/v1/consumers/{id}/bindings/{bindingId}/certificate
 `},
-	{step: "excluded", reason: "Maintenance windows depend on a specific consumer's operating schedule. Set them in Systems after creating the destination.", items: `
+	{step: "excluded", reason: "Maintenance windows depend on a specific consumer's operating schedule, and the window of one place on its service. Set them in Systems after creating the destination: the system's under Settings, a place's own in the menu of that place.", items: `
 api:GET /api/v1/consumers/{id}/delivery-window
 api:PUT /api/v1/consumers/{id}/delivery-window
 setting:PUT /api/v1/consumers/{id}/delivery-window#current
@@ -26,6 +26,7 @@ setting:PUT /api/v1/consumers/{id}/delivery-window#days
 setting:PUT /api/v1/consumers/{id}/delivery-window#startUtc
 setting:PUT /api/v1/consumers/{id}/delivery-window#endUtc
 setting:PUT /api/v1/consumers/{id}/delivery-window#timeZone
+setting:PUT /api/v1/consumers/{id}/delivery-window#place
 `},
 	{step: "excluded", reason: "A secret store is optional and has its own page, Settings > Secret stores. The forms for a DNS provider and a connection offer it next to the credential, also during setup.", items: `
 api:GET /api/v1/secret-stores
@@ -330,6 +331,11 @@ api:GET /api/v1/acme-profiles/{id}/orders
 	{step: "sources", mode: "linked", evidence: "['SCEP and EST profiles', '#settings/scep']", items: `
 api:GET /api/v1/scep-profiles
 api:POST /api/v1/scep-profiles
+`},
+	{step: "excluded", reason: "Whether an EST profile also answers at the address without a label is for devices that cannot enter a path, and only one profile can. Choose it on the page of that profile after setup.", items: `
+api:PUT /api/v1/scep-profiles/{id}/without-label
+setting:PUT /api/v1/scep-profiles/{id}/without-label#on
+setting:PUT /api/v1/scep-profiles/{id}/without-label#current
 `},
 	{step: "excluded", reason: "Challenges, enrollment secrets, approvals, the connection to Intune and the production grant belong to one SCEP or EST profile and its devices. Manage them on the page of the profile after setup.", items: `
 api:GET /api/v1/scep-profiles/{id}

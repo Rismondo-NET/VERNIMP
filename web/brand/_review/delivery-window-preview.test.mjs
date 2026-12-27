@@ -122,6 +122,14 @@ test('maintenance window preview says why the server refuses a window', async ()
   assert.doesNotMatch(e.preview.innerHTML, /Preview unavailable/);
 });
 
+test('the preview of a window that can never open says so', async () => {
+  const e = editor();
+  const refused = e.flush();
+  e.calls.at(-1).reply({ error: 'the maintenance window of the system never opens' }, 409);
+  await refused;
+  assert.match(e.preview.innerHTML, /the maintenance window of the system never opens/);
+});
+
 test('maintenance window preview keeps every name available in a long list', async () => {
   const e = editor();
   const pending = e.flush();

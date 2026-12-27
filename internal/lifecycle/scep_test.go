@@ -19,6 +19,7 @@ func init() {
 		"DecideSCEPRequest":            authz.ManageEnrollment,
 		"RecordSCEPRevocation":         authz.ManageEnrollment,
 		"ResumeSCEPProfile":            authz.ManageEnrollment,
+		"SetSCEPWithoutLabel":          authz.ManageEnrollment,
 		"SCEPRegistrationCertificates": authz.ManageEnrollment,
 		"ReplaceSCEPIntuneCertificate": authz.ManageEnrollment,
 		"CheckSCEPIntune":              authz.ManageEnrollment,

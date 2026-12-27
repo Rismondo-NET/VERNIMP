@@ -707,35 +707,52 @@ func (c *command) checkRemovalPlace() error {
 	return nil
 }
 
+func installerExecutable(st fileState) error {
+	if !st.mode.IsRegular() || st.owner != rootOwner || st.links != 1 || chmodBits(st.mode) != 0o755 {
+		return errors.New("unexpected installer file")
+	}
+	return nil
+}
+
+// A digest alone identifies what we may replace. Recommending that root run
+// the saved program also requires a trusted path, owner and mode.
+func (c *command) usableRemovalTool() string {
+	if c.host.trustedParent(removalTool) != nil {
+		return ""
+	}
+	data, err := c.host.readTrusted(removalTool, maxFile, installerExecutable)
+	if err != nil {
+		return ""
+	}
+	sum := digest(data)
+	record, err := c.host.readTrusted(removalRecord, 1<<10, rootPrivate("unsafe removal record"))
+	if err != nil || string(record) != sum+"\n" {
+		return ""
+	}
+	return sum
+}
+
 // Verify the installer itself even if another file in the bundle changed.
 // Such a release stays, but an interrupted purge still needs its own tool.
 func (c *command) keepRemovalTool(s *installState) error {
-	own, _, err := c.ownRemovalTool()
-	if err != nil {
-		return err
-	}
+	saved := c.usableRemovalTool()
 	dir := path.Join(releases, s.Version)
 	name := path.Join(dir, "vernimp-installer")
 	unverified := func() {
-		if own { // A retry uses the saved installer, which can be older than this release.
-			c.say("Cannot verify %q. The removal keeps the removal tool of an earlier installation, %s, and uses it if it is interrupted.\n", name, removalTool)
+		if saved != "" {
+			c.say("Cannot verify %q. The removal keeps the removal tool of an earlier installation, %s. If it cannot read this version, use the installer from this release’s verified archive.\n", name, removalTool)
 			return
 		}
 		c.say("Cannot verify %q. If interrupted, use the installer from the original verified archive.\n", name)
 	}
 	if err := c.host.trustedParent(name); err != nil {
-		if !errors.Is(err, fs.ErrNotExist) {
+		if s.Phase == installed || !errors.Is(err, fs.ErrNotExist) {
 			unverified()
 		}
 		return nil
 	}
-	data, err := c.host.readTrusted(name, maxFile, func(st fileState) error {
-		if !st.mode.IsRegular() || st.owner != rootOwner || st.links != 1 || chmodBits(st.mode) != 0755 {
-			return errors.New("unexpected installer file")
-		}
-		return nil
-	})
-	if errors.Is(err, fs.ErrNotExist) {
+	data, err := c.host.readTrusted(name, maxFile, installerExecutable)
+	if s.Phase != installed && errors.Is(err, fs.ErrNotExist) {
 		return nil // an earlier, interrupted uninstall has already placed it
 	}
 	raw, readErr := c.host.read(path.Join(dir, manifestName), maxManifest)
@@ -750,15 +767,8 @@ func (c *command) keepRemovalTool(s *installState) error {
 	}
 	// A repeated removal leaves an identical saved tool alone: replacing it would leave a moment without one.
 	// Only a root-owned executable is that tool. A changed owner or mode is written anew.
-	if own {
-		if saved, err := c.host.readTrusted(removalTool, maxFile, func(st fileState) error {
-			if !st.mode.IsRegular() || st.owner != rootOwner || st.links != 1 || chmodBits(st.mode) != 0o755 {
-				return errors.New("unexpected removal tool")
-			}
-			return nil
-		}); err == nil && digest(saved) == digest(data) {
-			return nil
-		}
+	if saved == digest(data) {
+		return nil
 	}
 	if err := c.dropRemovalTool(); err != nil {
 		return err

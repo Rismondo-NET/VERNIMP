@@ -153,6 +153,30 @@ func TestUnansweredPrepareRequiresAnEmptyInboxAndCanBeDismissed(t *testing.T) {
 	}
 }
 
+func TestUnansweredRequestAfterClockCorrection(t *testing.T) {
+	t.Parallel()
+	s, clk, dir := holdService(t)
+	s.Version = "0.1.16"
+	inbox := filepath.Join(dir, Inbox)
+	if err := os.Mkdir(inbox, 0700); err != nil {
+		t.Fatal(err)
+	}
+	legacyPrepare(t, s, "0.1.17")
+	if err := Queue(inbox, "", Request{ID: "update_old", Action: "prepare", Version: "0.1.17", ReleaseID: 17}); err != nil {
+		t.Fatal(err)
+	}
+	clk.StepBack(48 * time.Hour)
+	if v, err := s.View(t.Context()); err != nil || v.State != Preparing {
+		t.Fatalf("queued request: %+v %v", v, err)
+	}
+	if err := os.Remove(filepath.Join(inbox, RequestFile)); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := s.View(t.Context()); err != nil || v.State != Unconfirmed || !slices.Contains(v.Actions, "dismiss") {
+		t.Fatalf("lost request waiting for the old clock: %+v %v", v, err)
+	}
+}
+
 // The backup of an update holds its open request. After a way back with it,
 // nobody works on that request, and the next update can start at once.
 func TestARestoredRequestIsOver(t *testing.T) {

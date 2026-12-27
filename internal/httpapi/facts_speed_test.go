@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
+	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
 	"github.com/Rismondo-NET/VERNIMP/internal/reports"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
@@ -141,7 +142,7 @@ func TestHiddenDeliveriesAreNotRead(t *testing.T) {
 	if len(views) != 2 {
 		t.Errorf("%d alerts for two visible systems", len(views))
 	}
-	members, err := s.incidentMembers(factCall(ctx, user, ""), &fleet{})
+	members, err := s.incidentMembers(factCall(ctx, user, ""), &fleet{scheduleOf: lifecycle.Schedules(t.Context(), s.db())})
 	if err != nil {
 		t.Fatal(err)
 	}

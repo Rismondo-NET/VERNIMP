@@ -54,6 +54,24 @@ func TestCombinedProjectionMACDrift(t *testing.T) {
 	}
 }
 
+// The own window of a certificate on a system is part of the inventory.
+func TestCombinedProjectionMACPlaceWindow(t *testing.T) {
+	db, v, p := combinedProjectionFixture(t)
+	tx := cellInventoryTx(t, db.SQL())
+	cellInventoryExec(t, tx, `INSERT INTO ca_profiles(id,name,directory_url,environment,created_ms) VALUES('w_ca','Window CA','https://ca.example.test','lab',1);
+		INSERT INTO certificates(id,name,names,ca_profile_id,environment,key_policy,created_ms) VALUES('w_crt','Window mail','["mail.example.test"]','w_ca','lab','ecdsa-p256',1);
+		INSERT INTO connection_profiles(id,name,adapter,host,port,environment,created_ms) VALUES('w_con','Window gateway','test','device.invalid',443,'lab',1);
+		INSERT INTO consumers(id,name,connection_profile_id,adapter,environment,config,created_ms) VALUES('w_cns','Window gateway','w_con','test','lab','{}',1)`)
+	tags := map[[32]byte]bool{combinedTag(t, tx, v, p): true}
+	cellInventoryExec(t, tx, `INSERT INTO delivery_windows VALUES('w_cns','w_crt','{"days":"off"}')`)
+	tags[combinedTag(t, tx, v, p)] = true
+	cellInventoryExec(t, tx, `UPDATE delivery_windows SET schedule='{"days":"daily"}'`)
+	tags[combinedTag(t, tx, v, p)] = true
+	if len(tags) != 3 {
+		t.Fatalf("%d different tags for three states", len(tags))
+	}
+}
+
 func TestCombinedProjectionMACOrder(t *testing.T) {
 	db, v, p := combinedProjectionFixture(t)
 	tx := cellInventoryTx(t, db.SQL())

@@ -1619,6 +1619,45 @@ paths:
       responses:
         '204': {description: Recorded. A repetition changes nothing.}
         default: {$ref: '#/components/responses/Error'}
+  /api/v1/scep-profiles/{id}/without-label:
+    parameters:
+    - $ref: '#/components/parameters/SCEPProfileID'
+    put:
+      summary: Let one EST profile answer at the address without a label
+      operationId: setSCEPWithoutLabel
+      x-role: admin
+      x-setup-setting: true
+      description: >-
+        RFC 7030 3.2.2 also describes the EST address without a label, /.well-known/est/{operation}. For devices that
+        cannot enter a path, one EST profile of a tenant can answer there as well. Off by default. Only the way to the
+        profile changes: authentication, names, approvals and every refusal are those of the profile, and a profile
+        that is off answers there like one that does not exist. Turning it on for a profile that is off returns 409 and
+        changes nothing. A profile that is turned off later keeps the address, which then answers nobody. Turning it off is
+        always possible. current is the ID of the profile that has the address
+        now as the administrator saw it, empty for none; another one returns 409. Turning it on for one profile turns
+        it off for the other. Where tenants share the EST listener of the server, only the label says which tenant a
+        device means, so turning it on returns 409; the profile then has withoutLabelOffered false. A SCEP profile
+        returns 400. AI assistants cannot change it. A console session is required. Recorded as
+        scep_profile.without_label_changed.
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [on, current]
+              properties:
+                on: {type: boolean, description: 'Answer at the address without a label as well.'}
+                current: {type: string, description: 'withoutLabelNow.id as last read, empty for none.'}
+      responses:
+        '204': {description: Saved or unchanged.}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/scep-profiles/{id}/resume:
     parameters:
     - $ref: '#/components/parameters/SCEPProfileID'
@@ -10323,6 +10362,9 @@ paths:
         Supply two different times, or days off with two empty times. The start counts and the end
         does not. A window may cross midnight and needs at least 15 minutes. The result only describes the time restriction.
         Pauses, approvals and scheduler passes still apply. No job is scheduled or device contacted.
+        Without place it previews the window of the consumer and counts only the certificates whose bindings follow it.
+        With place it previews that binding's own window and counts only its certificate; days system previews following the consumer again.
+        It then uses the saved window of the consumer as the scheduler does, also one of less than 15 minutes from before that minimum. If that window can never open, the answer is 409.
       operationId: previewDeliveryWindow
       x-role: admin
       parameters:
@@ -10330,10 +10372,11 @@ paths:
         - name: days
           in: query
           required: true
-          schema: {type: string, enum: ['off', daily, weekdays, weekends, Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday]}
+          schema: {type: string, enum: ['off', system, daily, weekdays, weekends, Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday]}
         - {name: startUtc, in: query, required: true, allowEmptyValue: true, schema: {type: string, description: 'HH:MM in timeZone, empty when off.'}}
         - {name: endUtc, in: query, required: true, allowEmptyValue: true, schema: {type: string, description: 'HH:MM in timeZone, empty when off.'}}
         - {name: timeZone, in: query, allowEmptyValue: true, schema: {type: string, description: 'UTC or an IANA name such as Europe/Vienna. UTC when absent or empty.'}}
+        - {name: place, in: query, schema: {type: string, description: 'A binding of this consumer, to preview its own window. Days may then also be system.'}}
       responses:
         '200':
           description: The proposed interval and any current versions to review.
@@ -10353,6 +10396,14 @@ paths:
         Existing jobs, manual work, recovery, verification, renewal and approval requirements are unchanged.
         Supply the deliveryWindow revision from the consumer, or off if absent. To clear, send days off and two empty times.
         A stale revision or a console-managed consumer returns 409. Recorded as consumer.delivery_window_changed.
+        With place, the window belongs to that binding and replaces the consumer's for it; blackout periods still apply. All bindings
+        of the same certificate on this consumer get it, because they are delivered in one change. Days system lets them follow the
+        consumer again, days off lets deliveries there start at any time. The window belongs to the certificate on this consumer:
+        a binding that is added or switched to it gets the window too, and it goes with the last of these bindings.
+        current is then the binding's deliveryWindowReview. It returns 409 if the certificate, its bindings on the consumer, their own
+        window or the consumer's window are no longer what was read, whichever of the two applies. Bindings of a consumer show their own window as deliveryWindow and what holds them as deliveriesHeld.
+        Recorded as binding.delivery_window_changed. A change that has started is finished. A service that is delivered apart from the
+        others, such as an AD FS farm, still waits for the window before its own change.
       operationId: setDeliveryWindow
       x-role: admin
       x-setup-setting: true
@@ -10368,8 +10419,9 @@ paths:
               additionalProperties: false
               required: [current, days, startUtc, endUtc]
               properties:
-                current: {type: string, description: 'Observed deliveryWindow.revision, or off when absent.'}
-                days: {type: string, enum: ['off', daily, weekdays, weekends, Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday]}
+                current: {type: string, description: 'Observed deliveryWindow.revision, or off when absent; for a place, its deliveryWindowReview.'}
+                days: {type: string, enum: ['off', system, daily, weekdays, weekends, Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday], description: 'system only with place.'}
+                place: {type: string, description: 'A binding of this consumer that gets its own window.'}
                 startUtc: {type: string, description: 'HH:MM in timeZone, or empty when off.'}
                 endUtc: {type: string, description: 'HH:MM in timeZone distinct from the start, or empty when off.'}
                 timeZone: {type: string, description: 'UTC or an IANA name such as Europe/Vienna. UTC when absent. Empty when off.'}
@@ -10478,6 +10530,14 @@ paths:
                     otherwise the binding is not stored. That approval has no end date: it holds until the certificate has
                     been issued and is used once. A 201 response confirms creation only. Omitting this field retains
                     legacy scheduling.
+                deliveryWindow:
+                  type: string
+                  description: >-
+                    The maintenance window that was shown for this certificate on this consumer: deliveryWindow.revision of
+                    its bindings there. If they have none of their own, system: followed by deliveryWindow.revision of the
+                    consumer, or system:off if it has none. If it changed since, the binding is not stored, no approval is
+                    used and the answer is 409. The value system alone accepts any hours of the consumer. Omitting this
+                    field compares nothing.
                 confirmReplaced:
                   type: string
                   description: >-
@@ -12791,7 +12851,7 @@ paths:
         For SCEP and EST the expiring alert covers the current version of the inventory entry. While an Intune report holds back a replacement, it follows the last version available to the device. It updates in place and clears on the next check outside the warning period. Only readers of unassigned attempts can see a recent EST key proof failure for that exact certificate. A failed proof does not identify the sender.
         An issuing CA with an unreadable policy or chain raises an issuing_ca_expiry_check_failed alert. Expiry checks continue for other CAs. If a CA retires without a successor, its expiry alert closes and its managed certificates receive issuing_ca_retired alerts.
         Local expiring alerts continue during restore quarantine and update holds. This request is refused during an update hold; GET /api/v1/updates/expiry-warnings lists the stored expiry warnings until the hold ends.
-        Consumer warnings include delivery_window_invalid and the binding-specific conditions delivery_window_expiry, live_expiring and live_stale, each of the latter suffixed with a colon and the binding ID.
+        Consumer warnings include delivery_window_invalid, with a colon and the certificate ID when it is about the own window of a certificate there, and the binding-specific conditions delivery_window_expiry, live_expiring and live_stale, each of the latter suffixed with a colon and the binding ID.
         Host warnings include unmanaged_expiring, suffixed with a colon and the fingerprint: a service uses a certificate that expires and that nothing in VERNIMP renews or monitors. A service that renews its certificate by itself opens neither this nor renewal_unseen until an administrator watches it with PUT /api/v1/certificates-elsewhere.
         renewal_unseen opens at most once for a host: warnings are on for that service, the agent cannot tell which certificate the Microsoft Entra private network connector uses now, and the last one it saw ends soon or has ended. It closes when an inspection sees the certificate in use, or none.
         A certificate that places on the network served at their last check raises found_expiring once, with the object type found_certificate and the fingerprint as the object. Nothing in VERNIMP renews it, and no monitored endpoint or host warning covers it. A check older than 31 days does not count. While 20 are open for certificates that expire soon, no other one opens for those, and the same counts for those that have expired. Open ones stay, so more can be open after certificates expire. The message counts the others. One that expired more than 31 days ago opens none.
@@ -17116,6 +17176,10 @@ components:
           issuer: {type: string, enum: [vernimp, acme, adcs]}
           url: {type: string}
           httpUrl: {type: string, description: Present when the profile answers over plain HTTP.}
+          withoutLabel: {type: boolean, description: 'EST only. The profile has the address without a label (/.well-known/est) as well and answers there while it is on. At most one profile has it.'}
+          withoutLabelUrl: {type: string, description: 'EST only, when a single profile is read and the address without a label can be offered.'}
+          withoutLabelOffered: {type: boolean, description: 'EST only, when a single profile is read. False where tenants share the EST listener, because the address without a label cannot tell them apart.'}
+          withoutLabelNow: {type: object, required: [id, name, enabled], properties: {id: {type: string}, name: {type: string}, enabled: {type: boolean}}, description: 'EST only, when a single profile is read. The profile that has the address without a label. While enabled is false, the address answers nobody.'}
           caFingerprint: {type: string, description: 'SHA-256 fingerprint a device operator compares. It is that of the CA that signed the registration authority. For an ACME CA, and for an AD CS CA without a registration certificate, it is that of the self-signed registration authority.'}
           caFingerprintOf: {type: string, enum: [issuing_ca, registration_authority]}
           caThumbprint: {type: string, description: 'SHA-1 digest of the same CA certificate, which Windows and Intune call its thumbprint. Only with issuing_ca.'}
@@ -18571,7 +18635,7 @@ components:
                 type: string
                 enum: [expiring, liveExpiring, liveStale, windowExpiry, windowInvalid]
                 description: The same five kinds as hold.localWarnings in the update status.
-              certificateName: {type: string, description: 'Absent for windowInvalid, which concerns the whole consumer, and if the certificate no longer exists.'}
+              certificateName: {type: string, description: 'Absent if the certificate no longer exists, and for windowInvalid when it is about the window of the whole consumer.'}
               consumerName: {type: string, description: 'Absent for expiring, which concerns a certificate.'}
               endpoint: {type: string, description: The address whose observed certificate the dates describe.}
               expiresAt:
@@ -20083,10 +20147,18 @@ components:
           additionalProperties:
             type: object
             additionalProperties: false
-            required: [paused, opensAt]
+            required: [paused, opensAt, certificateOpensAt, certificatesBlocked]
             properties:
               paused: {type: boolean}
-              opensAt: {type: string, format: date-time, nullable: true, description: Its next maintenance window. null if it takes the certificate at once.}
+              opensAt: {type: string, format: date-time, nullable: true, description: The last time in certificateOpensAt. null if none of these certificates waits for a time.}
+              certificateOpensAt:
+                type: object
+                description: When a delivery may start next, by the ID of the certificate. A certificate that is named neither here nor in certificatesBlocked does not wait for the time.
+                additionalProperties: {type: string, format: date-time}
+              certificatesBlocked:
+                type: array
+                items: {type: string}
+                description: The IDs of the certificates whose maintenance window on this system never opens until it is corrected. They can be issued, but are not delivered there by themselves.
         limits:
           type: object
           description: The limits that a CA publishes, by the ID of the CA profile. null where none are known.
@@ -20344,7 +20416,21 @@ components:
           $ref: '#/components/schemas/StandingApprovalPreview/properties/previous'
         destination:
           $ref: '#/components/schemas/StandingApprovalPreview/properties/previous'
+        window:
+          allOf: [{$ref: '#/components/schemas/PlaceWindow'}]
+          description: The maintenance window that applies to the binding after the switch. Omitted if the switch does not change it.
         reviewToken: {type: string, pattern: '^[a-f0-9]{64}$'}
+    PlaceWindow:
+      type: object
+      additionalProperties: false
+      description: The maintenance window that a place gets. Days off lets deliveries start at any time. Days is empty if the stored window cannot be read.
+      required: [system, days, startUtc, endUtc]
+      properties:
+        system: {type: boolean, description: True if it is the window of the consumer.}
+        days: {type: string}
+        startUtc: {type: string, description: HH:MM in timeZone.}
+        endUtc: {type: string, description: HH:MM in timeZone.}
+        timeZone: {type: string, description: IANA name of the zone. Omitted for UTC.}
     StandingApprovalPreview:
       type: object
       additionalProperties: false
@@ -22787,7 +22873,7 @@ components:
           items:
             type: object
             additionalProperties: false
-            required: [kind, params, options, endpoints, check, replaces, before]
+            required: [kind, params, options, endpoints, check, replaces, before, window]
             properties:
               kind: {type: string}
               params: {type: object, additionalProperties: {type: string}}
@@ -22813,6 +22899,9 @@ components:
                   notAfter: {type: string, format: date-time, nullable: true}
                   fingerprint: {type: string}
                   notice: {type: string, description: What the target type says about it. Empty if nothing is there yet.}
+              window:
+                allOf: [{$ref: '#/components/schemas/PlaceWindow'}]
+                description: The maintenance window that the place gets, the own one that the certificate already has on this system or, with system true, the one of the system. Part of the revision.
               before:
                 type: object
                 nullable: true
@@ -25153,6 +25242,18 @@ components:
           type: string
           enum: [hold, automatic]
           description: A saved binding awaiting explicit delivery (hold) or scheduler admission (automatic). Absent after admission and for legacy bindings.
+        deliveryWindow:
+          allOf: [{$ref: '#/components/schemas/DeliveryWindow'}]
+          description: >-
+            The own window of this certificate on the consumer, shared by all its bindings there. It replaces the consumer's.
+            Omitted while they follow the consumer. Days off with two empty times lets deliveries start at any time.
+        deliveriesHeld:
+          allOf: [{$ref: '#/components/schemas/DeliveryHold'}]
+          description: What holds automatic deliveries of this certificate now. Only with an own window; otherwise that of the consumer applies.
+        deliveryWindowReview:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+          description: Identifies the certificate, its bindings on the consumer, their own window and the window of the consumer, whichever applies now. Pass it as current to change the window of this place.
         delivered:
           type: boolean
           description: A delivery of this certificate to this place was confirmed. False for a place that was saved, tried or imported only.

@@ -354,6 +354,7 @@ test('keyboard workflows and the update hold', async t => {
       { kind: 'liveStale', certificateName: '<b>Portal</b> ' + 'long-name-'.repeat(12), consumerName: 'Portal 01', endpoint: 'portal.example.test:8443',
         expiresAt: null, lastCheckedAt: null },
       { kind: 'windowInvalid', consumerName: 'Directory 01', expiresAt: null, lastCheckedAt: null },
+      { kind: 'windowInvalid', certificateName: 'Relay certificate', consumerName: 'Relay 01', expiresAt: null, lastCheckedAt: null },
       { kind: 'windowExpiry', consumerName: 'Archive 01', expiresAt: '2026-12-20T10:00:00Z', lastCheckedAt: null },
     ],
   };
@@ -375,12 +376,13 @@ test('keyboard workflows and the update hold', async t => {
     await focused('#close-alerts');
     await page.wait(drawer + ".includes('Expiry warnings during the update')", 'stored list', 3000);
     const rows = await page.eval("[...document.querySelectorAll('#alerts-preview li')].map(li => li.innerText)");
-    assert.equal(rows.length, 5);
+    assert.equal(rows.length, 6);
     for (const [i, words] of [
       ['Gateway certificate', 'Served certificate has ended', 'Gateway 01 · vpn.example.test:443', 'Expired 10 Dec 2026', 'Last checked 11 Dec 2026'],
       ['Mail certificate', 'Certificate expires soon', 'Expires 14 Dec 2026', 'From the stored certificate'],
       ['<b>Portal</b>', 'Endpoint check out of date', 'Expiry not known', 'Never checked'],
       ['Directory 01', 'Invalid maintenance window'],
+      ['Relay certificate', 'Invalid maintenance window', 'Relay 01'],
       ['Name not recorded', 'Archive 01', 'Certificate ends before deliveries resume', 'Expires 20 Dec 2026'],
     ].entries()) for (const word of words) assert.ok(rows[i].includes(word), word + ' in ' + rows[i]);
     assert.doesNotMatch(rows[3], /Expir|checked/);

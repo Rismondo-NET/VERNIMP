@@ -559,7 +559,11 @@ func (s *Service) deliverVersion(ctx context.Context, actor, key string, v store
 			if err != nil {
 				return err
 			}
-			if _, _, closed := OutsideDeliveryWindow(live, s.Clock.Now()); closed {
+			rule, err := ScheduleIn(ctx, tx, live, v.CertificateID)
+			if err != nil {
+				return err
+			}
+			if _, _, closed := OutsideDeliveryWindow(rule, s.Clock.Now()); closed {
 				return errOutsideWindow
 			}
 		}
@@ -1438,6 +1442,11 @@ func (s *Service) Schedule(ctx context.Context) error {
 		backupAge = 0
 	}
 	staleErr := backup.CheckStaleness(ctx, s.DB, s.Audit, s.Clock, backupAge)
+	if s.Environments.TenantNetworks == nil {
+		// The scheduled backup runs in its own process. Only this one can also
+		// send what its alerts say.
+		staleErr = errors.Join(staleErr, s.retention.Check(ctx, s.DB, s.Audit))
+	}
 	paused, err := backup.Quarantined(ctx, s.DB.SQL())
 	if err != nil {
 		return errors.Join(staleErr, err)

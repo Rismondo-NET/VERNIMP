@@ -32,7 +32,28 @@ type BindingSwitchReview struct {
 	Previous          *approval.PriorGrant `json:"previous,omitempty"`
 	Destination       *approval.PriorGrant `json:"destination,omitempty"`
 	OtherBindings     int                  `json:"otherBindings"`
-	ReviewToken       string               `json:"reviewToken"`
+	// Window is the maintenance window that applies to the place afterwards,
+	// when the switch changes it.
+	Window      *SwitchWindow `json:"window,omitempty"`
+	ReviewToken string        `json:"reviewToken"`
+}
+
+// SwitchWindow is the window of a place after a switch. System says that it is
+// the one of the system. Days "off" lets deliveries start at any time.
+type SwitchWindow struct {
+	System bool `json:"system"`
+	DeliveryWindow
+}
+
+func switchWindow(rule Schedule) *SwitchWindow {
+	if !rule.Own() {
+		return &SwitchWindow{System: true, DeliveryWindow: SystemWindow(rule.c)}
+	}
+	w, ok := storedWindow(rule.own)
+	if !ok {
+		w = DeliveryWindow{}
+	}
+	return &SwitchWindow{DeliveryWindow: w}
 }
 
 func (a Acting) PreviewBindingSwitch(ctx context.Context, consumerID, bindingID, certificateID string) (BindingSwitchReview, error) {
@@ -178,7 +199,22 @@ func (a Acting) bindingSwitch(ctx context.Context, consumerID, bindingID, certif
 			return err
 		}
 		out = BindingSwitchReview{BindingReview: deploy.BindingReview(b), BindingID: b.ID, FromCertificateID: from.ID, CertificateID: to.ID, VersionID: v.ID, Fingerprint: v.Fingerprint, Previous: previous, Destination: destination, OtherBindings: len(others)}
-		snapshot := store.JSONString([]any{oldHash, newHash, checked.Endpoints, scope.Named(), current.OwnerTeamID, from.OwnerTeamID, to.OwnerTeamID, out})
+		// Beside other places of the new certificate it is delivered with them,
+		// so their window applies. Otherwise the place keeps the one it has.
+		before, err := ScheduleIn(ctx, tx, current, from.ID)
+		if err != nil {
+			return err
+		}
+		after := before
+		if len(others) != 0 {
+			if after, err = ScheduleIn(ctx, tx, current, to.ID); err != nil {
+				return err
+			}
+			if after.own != before.own {
+				out.Window = switchWindow(after)
+			}
+		}
+		snapshot := store.JSONString([]any{oldHash, newHash, checked.Endpoints, scope.Named(), after.own, current.OwnerTeamID, from.OwnerTeamID, to.OwnerTeamID, out})
 		out.ReviewToken = fmt.Sprintf("%x", sha256.Sum256([]byte(snapshot)))
 		if !apply {
 			return nil
@@ -198,6 +234,9 @@ func (a Acting) bindingSwitch(ctx context.Context, consumerID, bindingID, certif
 			return err
 		}
 		if err := s.addBinding(ctx, tx, a.who.ID, next, nil); err != nil {
+			return err
+		}
+		if err := store.SetPairWindow(ctx, tx, DeliveryPair{ConsumerID: current.ID, CertificateID: to.ID}, after.own); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO binding_switches(binding_id) VALUES(?)`, next.ID); err != nil {

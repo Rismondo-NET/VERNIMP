@@ -62,8 +62,13 @@ type Profile struct {
 	Stopped *Stop `json:"stopped,omitempty"`
 	// DeviceEnrollment is set for a connected profile without a list of IDs.
 	DeviceEnrollment *DeviceEnrollment `json:"deviceEnrollment,omitempty"`
+	// WithoutLabel says that the profile answers at the address without a
+	// label as well. WithoutLabelURL is that address, where it can be offered.
+	WithoutLabel    bool   `json:"withoutLabel"`
+	WithoutLabelURL string `json:"withoutLabelUrl,omitempty"`
 	GrantView
 	intuneEnd, stopped, changed int64
+	withoutLabelNow             string       // see WithoutLabelNow
 	proven                      *deviceProof // of a device identity profile
 }
 

@@ -26,6 +26,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/backup"
 	"github.com/Rismondo-NET/VERNIMP/internal/cacatalogue"
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	causes "github.com/Rismondo-NET/VERNIMP/internal/cause"
@@ -73,6 +74,7 @@ func conflictf(format string, args ...any) error {
 type Service struct {
 	issuanceSettings *issuancePolicy
 	approvalSchedule approvalSchedule
+	retention        backup.RetentionWatch // used by Schedule only
 	// refusedDeliveries are the first deliveries that the last scheduler pass left
 	// to a person, with the version. It is nil before the first pass.
 	refusedDeliveries atomic.Pointer[map[DeliveryPair]string]
@@ -1389,6 +1391,9 @@ type BindingInput struct {
 	// from the refusal that said what it is.
 	Replaced        *store.Replaced
 	ConfirmReplaced string
+	// Window is the Schedule.Revision that the person was shown for the
+	// certificate on this system. Empty for a caller that was shown none.
+	Window string
 }
 
 // agreedLoss is what an automatic first delivery replaces for good at a place,
@@ -1592,6 +1597,15 @@ func (s *Service) doCreateBinding(ctx context.Context, actor string, in BindingI
 			}
 			if err := checkPairing(tx); err != nil {
 				return err
+			}
+			if in.Window != "" {
+				rule, err := ScheduleIn(ctx, tx, current, cert.ID)
+				if err != nil {
+					return err
+				}
+				if !rule.allows(in.Window, s.Clock.Now()) {
+					return conflictf("the maintenance window of this certificate on the system changed. Review the place again")
+				}
 			}
 			if scope.FirstDelivery != "" {
 				// The certificate may have been changed since it was read.

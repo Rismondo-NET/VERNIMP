@@ -26,11 +26,12 @@ func (s *Service) alertWaitingSetups(ctx context.Context) error {
 		return err
 	}
 	var errs []error
+	scheduleOf := Schedules(ctx, db)
 	for _, setup := range all {
 		if setup.State != store.SetupOpen {
 			continue
 		}
-		status, _, err := s.setupStatus(ctx, setup)
+		status, _, err := s.setupStatus(ctx, setup, scheduleOf)
 		if err != nil {
 			errs = append(errs, err)
 			delete(open, setup.ID) // not known, so the alert stays as it is

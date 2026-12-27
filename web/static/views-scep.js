@@ -740,11 +740,33 @@
         ${p.caFingerprint && html`<div><dt>${p.caFingerprintOf === 'registration_authority' ? 'Registration certificate' : 'CA'} fingerprint (SHA-256)</dt><dd><code class="break">${p.caFingerprint}</code> ${copyButton('CA fingerprint', p.caFingerprint)}</dd></div>`}
         ${p.registrationCertificateId && p.caThumbprint && html`<div><dt>CA thumbprint (SHA-1)</dt><dd><code class="break">${p.caThumbprint}</code> ${copyButton('CA thumbprint', p.caThumbprint)}
           <small>${ca?.name} as Windows shows it. Windows devices use it to recognize the CA.</small></dd></div>`}
+        ${isEST(p) && withoutLabel(p)}
       </dl>
       ${isEST(p) ? estInstructions(p, ca) : html`${isPublic(ca) && html`<p>Devices get the registration certificate of VERNIMP as the CA certificate, because a public CA has none for SCEP. VERNIMP renews it every year. A device that stored it then has to fetch it again.</p>`}
       ${isADCS(ca) && p.registrationCertificateId && html`<p>Devices get the certificate of ${ca.name} together with the registration certificate. After its renewal, a device that stored the old one can use it until that one expires.</p>`}
       ${isADCS(ca) && !p.registrationCertificateId && html`<p>Devices get the registration certificate of VERNIMP together with the certificates of the AD CS CA. VERNIMP renews it every year. A device that stored it then has to fetch it again.</p>`}
       ${p.authorization !== 'intune' && instructions(p, ca)}`}`);
+  }
+  // RFC 7030 3.2.2: a client that cannot enter a label uses the address without one. One profile can answer there.
+  function withoutLabel(p) {
+    const admin = may('manage'), now = p.withoutLabelNow, mine = p.withoutLabel || now?.id === p.id;
+    const row = (body, action) => html`<div><dt>Address without a label</dt><dd>${body}${admin && action && html`<span class="actions">${action}</span>`}</dd></div>`;
+    // What is stored can always be cleared, also where the server cannot answer there.
+    const off = (label) => button(label, { action: 'scep-without-label', data: { on: '' } }), stop = off('Stop answering there…'), clear = off('Clear the choice…');
+    if (!p.withoutLabelOffered) return row(html`Not offered on this server.
+      <small>Tenants share its EST address, and without a label a device cannot say which tenant it means. Enter the EST URL with the label.${mine ? ' This profile is still chosen for the address from before. It answers nobody there.' : ''}</small>`,
+    mine && clear);
+    const address = p.withoutLabelUrl && html`<code class="break">${p.withoutLabelUrl}</code> ${copyButton('Address without a label', p.withoutLabelUrl)}`;
+    if (mine && !p.enabled) return row(html`${address || 'Chosen for this profile.'}
+      <small><strong>Nobody gets an answer there now,</strong> because this profile is turned off. Turn it on, or let another profile answer there.</small>`, clear);
+    if (mine && !address) return row(html`Chosen for this profile.<small>Nobody gets an answer there until the EST listener is set.</small>`, stop);
+    if (mine) return row(html`${address}
+      <small>EST clients that cannot enter a label reach this profile here. The secret, the names and the approvals are the same as at the EST URL.</small>`, stop);
+    if (!p.withoutLabelUrl) return row(html`Off.<small>The address appears when the EST listener is set.</small>`);
+    const link = now && html`<a href="${profileHref(now.id)}">${now.name}</a>`;
+    return row(html`Off.<small>${!now ? 'No profile answers there now.' : now.enabled === false ? html`${link} is chosen for it and turned off, so nobody gets an answer there now.` : html`${link} answers there now.`}
+      ${p.enabled ? 'Turn it on only for EST clients that cannot enter a label.' : 'Turn on this profile first. Then it can answer there.'}</small>`,
+    p.enabled ? button('Answer there…', { action: 'scep-without-label', data: { on: '1' } }) : button('Turn on', { action: 'start-scep-profile' }));
   }
   const copyButton = (label, value) => button(html`Copy<span class="visually-hidden"> ${label}</span>`, { action: 'copy-scep-value', data: { value, label } });
 
@@ -1265,6 +1287,18 @@
     V.ui.focusEditor(root);
   });
 
+  V.actions.register('scep-without-label', (el) => {
+    const { profile: p } = V.current.data;
+    const on = el.dataset.on === '1';
+    const other = p.withoutLabelNow && p.withoutLabelNow.id !== p.id && p.withoutLabelNow;
+    const send = () => api.call('setSCEPWithoutLabel', { params: { id: p.id }, body: { on, current: p.withoutLabelNow?.id || '' } });
+    if (on) return decide(`Let ${p.name} answer without a label`, html`<p>EST clients that cannot enter a label reach this profile at <code class="break">${p.withoutLabelUrl}</code>. They need the same secret, names and approvals as at its EST URL.</p>
+      ${other && html`<p>${other.name} ${other.enabled === false ? 'is chosen for it and turned off, so nobody gets an answer there now. When it is on again, its clients that use this address' : 'answers there now. Its clients that use this address then'} reach ${p.name} and are refused unless this profile allows them. Its own EST URL keeps working.</p>`}`,
+    'Answer there', send, { danger: Boolean(other) });
+    return decide('Stop answering without a label', html`<p>Clients that use ${p.withoutLabelUrl ? html`<code class="break">${p.withoutLabelUrl}</code>` : 'the address without a label'} are then refused, as if the address did not exist. Clients that use the EST URL of ${p.name} are not affected.</p>`,
+      'Stop answering', send);
+  });
+
   V.actions.register('resume-scep-profile', () => {
     const { profile: p } = V.current.data;
     decide('Let ' + p.name + ' go on', isDevice(p) ? html`<p>VERNIMP issues certificates of this profile again. The device whose certificate was withheld has to send a new request with a new Intune challenge. The refusal of its old request stays. Revoke the withheld certificate on its page if you have not. If the CA adds something again, one more certificate is withheld and the profile stops again.</p>`
@@ -1298,7 +1332,8 @@
 
   V.actions.register('stop-scep-profile', () => {
     const { profile: p } = V.current.data;
-    decide('Turn off ' + p.name, html`<p>Devices can no longer enroll or renew through this profile. Certificates already issued stay valid.</p>`,
+    decide('Turn off ' + p.name, html`<p>Devices can no longer enroll or renew through this profile. Certificates already issued stay valid.</p>
+      ${p.withoutLabel && html`<p>The address without a label then answers nobody. It stays with this profile until another one answers there.</p>`}`,
       'Turn off', () => update(p, { enabled: false }));
   });
   V.actions.register('start-scep-profile', async () => {

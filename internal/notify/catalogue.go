@@ -53,6 +53,7 @@ var (
 		"host_silent refused":         askServer + "allow the network of these computers for agents, or correct their address.",
 		"host_silent everybody":       "Check the network between these computers and the server. If it works, ask the server administrator to check the address and port for agents.",
 		cause.BackupStale:             askPlatform,
+		cause.BackupRetention:         askPlatform,
 		"backup_set_incomplete":       askPlatform,
 		"backup_set_abandoned":        askPlatform,
 		"console_certificate":         askServer + "check the console certificate.",
@@ -166,6 +167,9 @@ func explain(code, kind string, detail map[string]any) (explanation, bool) {
 	}
 	if stringField(detail, "blackout") != "" {
 		kind = "blackout"
+	}
+	if code == "delivery_window_invalid" && stringField(detail, "certificateId") != "" {
+		kind = "place"
 	}
 	if e, ok := explanations[code+" "+kind]; ok {
 		return e, true

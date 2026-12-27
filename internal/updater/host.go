@@ -124,7 +124,10 @@ func (h managedHost) journal() (State, bool, error) {
 // authoritative and the journal is rewritten from it. Nothing prepared against
 // the old base survives that.
 func (h managedHost) reconcile(state State) (State, bool, error) {
-	same := h.inst.Version() == state.Installed && h.inst.CurrentManifest() == state.InstalledManifest
+	// A restore can replace the instance without changing a single release
+	// file. Older journals without an instance still use the release proof.
+	foreign := state.Instance != "" && state.Instance != h.inst.Instance()
+	same := !foreign && h.inst.Version() == state.Installed && h.inst.CurrentManifest() == state.InstalledManifest
 	if same {
 		return state, false, nil
 	}
@@ -136,7 +139,7 @@ func (h managedHost) reconcile(state State) (State, bool, error) {
 		}
 		return fresh, true, nil
 	}
-	if state.Phase == PhaseCommit && state.Candidate != nil && h.inst.Version() == state.Candidate.Version && h.inst.CurrentManifest() == state.Manifest {
+	if !foreign && state.Phase == PhaseCommit && state.Candidate != nil && h.inst.Version() == state.Candidate.Version && h.inst.CurrentManifest() == state.Manifest {
 		return state, false, nil
 	}
 	return state, false, errors.New("installer inventory differs from update journal")

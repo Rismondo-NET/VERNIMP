@@ -94,6 +94,8 @@ var installationAlerts = map[string]InstallationAlert{
 	conditionBackupStale: {Title: "Backup needed", Severity: "warning", Object: "Installation backup",
 		Summary: "The last backup copy of the whole installation is older than the limit.",
 		Next:    nextBackup, Page: pageBackup},
+	cause.BackupRetention: {Title: "Backup cleanup stopped", Severity: "warning", Object: "Installation backup",
+		Summary: "The cleanup of older backups stopped. Backups fill the storage until a later cleanup succeeds.", Next: nextRetention, Page: pageBackup},
 	"backup_set_incomplete": {Title: "Backup is incomplete", Severity: "error", Object: "Installation backup",
 		Summary: "The last backup lacks at least one tenant. The last complete backup stays.", Next: nextBackup, Page: pageBackup},
 	cause.Restored: {Title: "Restore review is open", Severity: "error", Object: "Installation",
@@ -110,6 +112,7 @@ var installationAlerts = map[string]InstallationAlert{
 // DescribeInstallation returns the texts for a condition of the platform
 // database. A condition without its own entry still leads to the alert list.
 func DescribeInstallation(condition string) InstallationAlert {
+	condition, _, _ = strings.Cut(condition, ":") // the folder of a backup
 	if a, ok := installationAlerts[condition]; ok {
 		a.Next, a.PageName = written(a.Next, false), buttonName(a.Page, "alert", false)
 		return a
@@ -146,7 +149,8 @@ func (s *Service) describe(ctx context.Context, q store.Querier, m *Message, con
 		}
 	}
 	m.CertificateIDs = nil
-	m.Cause = &MessageCause{Code: condition, Severity: a.Severity, Summary: a.Summary}
+	code, _, _ := strings.Cut(condition, ":")
+	m.Cause = &MessageCause{Code: code, Severity: a.Severity, Summary: a.Summary}
 	m.Title = a.Title
 	m.NextAction, m.URL = a.Next, s.consoleLink(a.Page)
 	m.Event, m.Subject = Failure, "Installation failure: "+m.Object.Name
