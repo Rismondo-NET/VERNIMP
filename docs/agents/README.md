@@ -110,7 +110,7 @@ On a computer that already had an agent, setup first says what it found and chan
 | Setup shows | When | What it does |
 | --- | --- | --- |
 | **Install the agent again** | The agent was uninstalled and its server still accepts this computer. | Installs the service with the kept identity. Nothing has to be confirmed again. |
-| **The agent trusts another root certificate** | The setup is for another root than the one that the agent trusts. | Nothing. If the agent belongs to this server or customer, it takes the new root by itself while it runs and has contact, at the earliest one hour after the server started. Run setup again later. If the agent has asked its server to join and its service is not installed yet, the page says how to finish or cancel that. To use the server of the setup instead, [remove the agent completely](#windows-remove-the-agent-completely) first. Then choose **Check again**. |
+| **The agent trusts another root certificate** | Setup and the agent trust different roots. | If this is the same server or customer, leave the agent running and connected. It takes the new root by itself, at the earliest one hour after the server started. Run setup again later. If the service isn't installed yet, the page explains how to finish or cancel a pending request. To change servers, choose [**Review removal**](#windows-remove-the-agent-completely). |
 | **Connect this computer again?** | The server does not accept this computer now: it was removed there, its request was rejected or expired, or its customer is suspended. | Names every change that the agent left unfinished. After **Connect again** it [sets the former agent aside](#windows-the-former-agent-after-connect-again), and the computer connects like a new one. |
 
 Certificates in use stay in every case. If the customer of the computer is only suspended, choose **Cancel**. A running agent continues by itself when the customer is active again. If its service is stopped, start **VERNIMP Agent** in Windows Services. If the service is missing, run setup again then, unless the page says that setup can't install it again. If it is disabled, for example after an uninstall that was cut off, a setup of the same version does not start it: set **VERNIMP Agent** to **Automatic** in Windows Services and start it. The page says which of these applies.
@@ -171,7 +171,7 @@ Silent setup installs and starts the service while the host waits for review. It
 
 If the agent was uninstalled before and its server still accepts the computer, silent setup installs it again with the kept identity and ends with 0.
 
-Exit codes 10 to 17 change nothing on the host, with one exception: after 14, an empty folder `C:\ProgramData\VERNIMP-Worker` can be gone.
+Silent setup checks for an existing service or task before cleanup. After it verifies the server, root and computer name, a fresh install can clear an empty agent folder and an unused `.removing` folder containing only empty locks. This can leave the maintenance lock in Program Files, even if the installer subsequently refuses the code file (14). An active lock or other records in the unfinished removal block fresh installation (16). Open setup interactively to review them.
 
 ### Microsoft Defender blocks the setup or the agent
 
@@ -1202,13 +1202,37 @@ The service, tray and program files are removed. Windows may remove files in use
 
 ### Windows: remove the agent completely
 
-Uninstalling keeps the identity of the agent, so that a later setup goes on with it. Delete the identity too only to connect the computer to another server or customer. An agent that only has to take a new root of its own server does that by itself.
+Use this when the computer is leaving its server or customer. To reinstall with the same identity, use **Installed apps** as described above. For a new root on the same server, leave the agent running so it can take the root itself.
 
-1. Uninstall **VERNIMP Agent** as above. If setup says that its service isn't installed yet, or that the agent was uninstalled, there is nothing to uninstall.
-2. In the console, choose **Systems → Agents → Install an agent… → Other ways** and download **Agent and scripts (.zip)**. Extract it into a folder that only administrators can change.
-3. In that folder, run `powershell -ExecutionPolicy Bypass -File .\Uninstall-Worker.ps1` in an elevated console. It deletes the key and the data of the agent. It stops and says why if a change is unfinished or the records of the agent can't be read. Check the services it names, or all services with a certificate from VERNIMP if it names none, then use `-Force`. If it says that a file can't be deleted, the key is still there: free the file and run the script again. If only its lock files or the empty folder are left, it deletes them, and any shared secrets a cut-off delivery left for Network Policy Server, and says that the agent was already removed. If the folder is gone but the task **VERNIMP Worker** is still registered, it removes nothing and says so. It names a former agent that the setup [set aside](#windows-the-former-agent-after-connect-again) and leaves it. If a program holds one of the lock files, or the identity of the agent is missing while other records are there, it removes nothing and says so.
+1. Run the new server's Windows setup as an administrator. Choose **Review removal**. On a first enrollment, finish or close the enrollment page. Reopen setup to review an installed agent, a waiting request or a previous uninstall.
+2. Check the computer name, server address and public key fingerprint. **Cancel** keeps the agent. **Release agent** removes the service, task, program, local permissions, request history and delivery records. Setup checks the identity and unfinished changes again after stopping the agent. It removes the sign-in certificate and key only when the key matches the public key in the reviewed identity.
+3. Choose **Connect…** to join as a new computer, or **Close** to leave it disconnected. An administrator confirms the new request. Certificates in use, their settings and any [former agent set aside](#windows-the-former-agent-after-connect-again) stay. Remove the old entry in **Systems → Agents** separately. Its assignments do not move.
 
-Certificates in use stay. Then run the setup of the other server, or choose **Check again** if it is still open. The computer joins as a new one. You do not have to remove the old computer in the console first. It stays listed until you remove it there, and what was assigned to it does not move to the new one.
+If setup can't read `identity.json`, choose **Check again**. If the file is missing, restore it from a backup of this computer. For a damaged file with no backup, **Review removal** still works after the service is gone, even when program files remain in `agent-code`. Check the file's SHA-256, choose **Continue**, then confirm with **Release agent**. Setup refuses a missing or changed file, more than one spelling of its name and unreadable or unfinished records. It leaves keys and certificates in Windows when the identity is damaged or the key cannot be verified. Note the key names shown after removal. A name alone does not establish which agent owned the key. Check your records and the certificates that use it before deciding what to keep.
+
+If setup reports unfinished work, let the agent finish or resolve the change it names. Restore damaged records before retrying. If the Windows service or task could not restart, check the reported state in Windows Services and Task Scheduler. With a readable identity and no remaining task, **Check again** can offer **Install agent**. If the task or program files remain after a failed uninstall, choose **Review removal** only if you intend to remove the identity too.
+
+The running agent normally holds `instance.lock`. If setup cannot verify the holder, check the named file and the registered service or scheduled task. Close other programs using it and retry. Never delete a busy lock. If setup or the uninstall script says it cannot open an ordinary file such as `worker.log`, close programs using the named file, check its permissions and retry.
+
+If setup cannot verify a file or directory, move only the named item to a protected backup outside the agent folder and choose **Check again**. Keep the backup accessible only to Administrators and SYSTEM. This includes local policy files such as `adcs-operations.json` and `release-keys.json`, and an externally supplied `tomcat-inventory.json`. Moving a policy file changes what the running agent allows. Stop the agent safely before moving it and restore the policy if you cancel removal.
+
+Setup also leaves files that only resemble agent records, including names with extra characters, and unfinished `.new` and `.old` files. Finish any pending upgrade before moving its files. If setup names `removal.json` in the active folder, back it up separately. Only the decision in `VERNIMP-Worker.removing` can finish a removal.
+
+#### Finish an interrupted removal
+
+Use the current setup. Older installers can create a second agent during recovery.
+
+1. Close programs using files in `C:\ProgramData\VERNIMP-Worker.removing` and reopen setup. When this is the only folder, setup checks the saved removal decision against the remaining files and finishes the approved removal. Without that decision, it reviews the identity and work again. Keep `removal.json` with its original files. Setup clears empty and unused lock-only remnants automatically.
+2. If both `VERNIMP-Worker` and a populated `VERNIMP-Worker.removing` exist, keep the active folder in place. Check its computer, server and fingerprint against **Systems → Agents**. You can still check and update the active agent or choose **Install agent** to return with a retained identity that the server accepts. If the server refuses the identity, **Connect again** requires the protected backup in step 3 first. So does removing the active agent. Keep both sets of keys. Never combine the folders or copy an identity between them.
+3. As administrator, rename only the inactive `VERNIMP-Worker.removing` folder on the same volume to a unique backup name such as `VERNIMP-Worker.removing-backup-1`. Verify that only Administrators and SYSTEM can access it. Reopen setup and check the active agent again. Keep the backup until you have identified its owner. To finish that older removal later, first release the active agent when it is due for retirement. Only with no active agent, service or task, restore the backup's original `.removing` name and run setup again.
+
+If only `removal.json.new` was written, move that unfinished file to a protected backup and review removal again. If setup cannot confirm the result after an interruption, check the listed keys and any remaining sign-in certificates in Windows. Some certificates may already have been removed.
+
+#### Remove an older agent with the support scripts
+
+Uninstall the service first. Download **Agent and scripts (.zip)** under **Systems → Agents → Install an agent… → Other ways**, extract it to a folder only administrators can change and run `powershell -ExecutionPolicy Bypass -File .\Uninstall-Worker.ps1` there as administrator. Starting a removal this way needs a readable identity. The script also removes shared secrets left by an interrupted Network Policy Server delivery.
+
+If `operation.lock` cannot be opened, check permissions and which program holds it. A delivery may still be running. Wait for it to finish. If the **VERNIMP Worker** task appears stuck, check the affected services and delivery first. Arrange a controlled restart only when it is safe, then check the journal again in an elevated console with `powershell -ExecutionPolicy Bypass -File "C:\ProgramData\VERNIMP-Worker\Status-Worker.ps1"`. Use `-Force` only after you have checked the services yourself and accept the loss of unfinished or unreadable records. Repeating it cannot clear a lock or correct permissions.
 
 ### Windows: the former agent after Connect again
 
@@ -1298,7 +1322,7 @@ To retire a host permanently, also open the computer in the console, choose **Re
 
 | You see | Check |
 | --- | --- |
-| Windows setup says that the identity of the agent can't be read | Setup cannot tell which server the agent belongs to, so it changes nothing. The file can be in use for a moment: choose **Check again** first. Then restore `C:\ProgramData\VERNIMP-Worker\identity.json` from a backup of this computer. Do not delete the folder by hand: it can hold the record of an unfinished change. `Uninstall-Worker.ps1` needs this file too, so this release cannot remove such an agent without a backup. |
+| Windows setup says that the identity of the agent can't be read | Choose **Check again** first. Then restore `C:\ProgramData\VERNIMP-Worker\identity.json` from a backup of this computer. To discard a damaged identity when no backup is available, choose [**Review removal**](#windows-remove-the-agent-completely). Keep the folder intact so setup can check for unfinished changes. |
 | The tray says **Service stopped** with a reason | See [The Windows agent stops by itself](#the-windows-agent-stops-by-itself). |
 | Host stays pending | An administrator must confirm it within 24 hours. Compare the fingerprint on the host. |
 | Linux `server_hold` in `status` | The host waits for a decision. Open it in the console and follow the notice at the top, usually **Compare and resume…**. The agent asks again within five minutes. |

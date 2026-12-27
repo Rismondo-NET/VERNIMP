@@ -522,7 +522,8 @@ Describe 'Secrets are never PowerShell strings' {
             # A tag grants no access. The authenticated host scopes every lookup.
             # AgentRoot is one of five fixed words in a request, and a public certificate in the stored state.
             'Invoke-WorkerRequest' = @('Route','ReportBody','UpdateId','RequestTags','AgentRoot'); 'Write-WorkerAtomic' = @('Path'); 'Write-WorkerText' = @('Path','Text')
-            'Save-WorkerIdentityState' = @(); 'Read-WorkerIdentityState' = @('Directory'); 'ConvertFrom-WorkerJson' = @()
+            # FileName is identity.json as the folder spells it. It holds no secret.
+            'Save-WorkerIdentityState' = @(); 'Read-WorkerIdentityState' = @('Directory','FileName'); 'ConvertFrom-WorkerJson' = @()
             'Assert-WorkerSecret' = @(); 'Get-WorkerClientState' = @('Store','AgentRoot'); 'Save-WorkerPending' = @(); 'Invoke-WorkerLease' = @()
             'Invoke-WorkerLeaseUnguarded' = @(); 'Invoke-WorkerOperation' = @(); 'Invoke-WorkerCycle' = @(); 'New-WorkerSecret' = @()
         }
@@ -727,6 +728,12 @@ Describe 'Uninstall takes both locks before it unregisters the task' {
         $script:holder.Dispose()
         $again = Open-WorkerLock $directory # nothing was left locked by the failed attempt
         $again.Dispose()
+    }
+    It 'refuses a lock that gained content during the stop before unregistering' {
+        $path = Join-Path $directory 'instance.lock'
+        { Enter-WorkerUninstall $directory $clock { [IO.File]::WriteAllText($path,'keep') } $unregister } | Should -Throw '*instance.lock*'
+        $script:order.Count | Should -Be 0
+        [IO.File]::ReadAllText($path) | Should -BeExactly 'keep'
     }
     It 'does not dispose an operation lock the caller already holds' {
         $held = Open-WorkerOperationLock $directory

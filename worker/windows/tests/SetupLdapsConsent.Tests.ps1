@@ -476,7 +476,8 @@ try {
     # Before the confirmation nothing can be allowed yet.
     foreach ($step in 'Waiting', 'Submitted') { foreach ($dc in $true, $false) {
         Set-SetupResult @{ Step = $step; Key = ('b' * 64); Name = 'dc01.example.test'; Address = 'https://worker.example.test:8444/'; Adoption = $true; Sent = $true; DomainController = $dc }
-        if (($controls.DcNote.Visibility -eq 'Visible') -ne $dc -or $controls.Heading.Text -cne 'Confirm this computer in VERNIMP' -or $state.Other -or $controls.CloseSetup.IsDefault) { throw "$step $dc" }
+        $other = if ($step -ceq 'Waiting') { 'ShowRelease' } else { '' }
+        if (($controls.DcNote.Visibility -eq 'Visible') -ne $dc -or $controls.Heading.Text -cne 'Confirm this computer in VERNIMP' -or $state.Other -cne $other -or $state.Permission -or $state.Stop -or $controls.CloseSetup.IsDefault) { throw "$step $dc" }
         if ($dc -and (Read-Block $controls.DcNoteText) -notmatch 'run this setup again as an administrator once the computer is confirmed') { throw "$step text" }
     } }
     'success'

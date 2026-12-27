@@ -15,6 +15,43 @@ using System.Threading;
 using System.Threading.Tasks;
 
 namespace Vernimp.Windows {
+    // A damaged identity can belong to a pending request, with no certificate
+    // in the store yet. Enumerate names only, restricted to the agent namespace.
+    public static class AgentKeyNames {
+        [DllImport("ncrypt.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern int NCryptOpenStorageProvider(out IntPtr provider, string name, int flags);
+        [DllImport("ncrypt.dll", ExactSpelling = true)]
+        private static extern int NCryptEnumKeys(IntPtr provider, IntPtr scope, out IntPtr key, ref IntPtr cursor, int flags);
+        [DllImport("ncrypt.dll", ExactSpelling = true)]
+        private static extern int NCryptFreeBuffer(IntPtr buffer);
+        [DllImport("ncrypt.dll", ExactSpelling = true)]
+        private static extern int NCryptFreeObject(IntPtr handle);
+
+        public static string[] Read() {
+            const int machine = 0x20, noMore = unchecked((int)0x8009002A);
+            IntPtr provider, cursor = IntPtr.Zero;
+            var names = new System.Collections.Generic.List<string>();
+            if (NCryptOpenStorageProvider(out provider, "Microsoft Software Key Storage Provider", 0) != 0)
+                throw new InvalidOperationException("agent_keys_unavailable");
+            try {
+                for (;;) {
+                    IntPtr key;
+                    int result = NCryptEnumKeys(provider, IntPtr.Zero, out key, ref cursor, machine);
+                    if (result == noMore) return names.ToArray();
+                    if (result != 0) throw new InvalidOperationException("agent_keys_unavailable");
+                    try {
+                        // pszName is the first field of NCryptKeyName.
+                        string name = Marshal.PtrToStringUni(Marshal.ReadIntPtr(key));
+                        if (name != null && Regex.IsMatch(name, @"\AVernimpWorker-[a-f0-9]{32}\z")) names.Add(name);
+                    } finally { NCryptFreeBuffer(key); }
+                }
+            } finally {
+                if (cursor != IntPtr.Zero) NCryptFreeBuffer(cursor);
+                NCryptFreeObject(provider);
+            }
+        }
+    }
+
     public static class RegistryKeyTime {
         [DllImport("advapi32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
         private static extern int RegQueryInfoKeyW(SafeRegistryHandle key, IntPtr name, IntPtr nameLength, IntPtr reserved, IntPtr keys, IntPtr longestKey,
@@ -29,20 +66,104 @@ namespace Vernimp.Windows {
         }
     }
 
-    // Read only the collector's fixed file in the protected worker directory.
-    // Pin metadata and contents to the same non-following, read-only handle.
-    public static class RoleObservation {
+    internal static class WorkerFile {
         [StructLayout(LayoutKind.Sequential)]
-        private struct FileInfo {
+        internal struct FileInfo {
             public uint Attributes, CreatedLow, CreatedHigh, AccessLow, AccessHigh,
                 WrittenLow, WrittenHigh, Serial, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
         }
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
-        private static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
+        internal static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
         [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
-        private static extern bool GetFileInformationByHandle(SafeFileHandle file, out FileInfo info);
+        internal static extern bool GetFileInformationByHandle(SafeFileHandle file, out FileInfo info);
+    }
 
+    // Ask Restart Manager about this file only. Never request a shutdown.
+    // More than one holder, PID reuse or an incomplete query proves nothing.
+    public static class InstanceLock {
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct Holder {
+            public int ProcessId;
+            public uint StartLow, StartHigh;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string Application;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string Service;
+            public uint Type, Status, Session, Restartable;
+        }
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern int RmStartSession(out uint session, uint flags, StringBuilder key);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern int RmRegisterResources(uint session, uint count, string[] paths, uint apps, IntPtr processes, uint services, IntPtr names);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("rstrtmgr.dll", ExactSpelling = true)]
+        private static extern int RmGetList(uint session, out uint needed, ref uint count, [Out] Holder[] holders, out uint reason);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("rstrtmgr.dll", ExactSpelling = true)]
+        private static extern int RmEndSession(uint session);
+
+        public static int Owner(string path) {
+            uint session, needed, count = 1, reason;
+            if (RmStartSession(out session, 0, new StringBuilder(33)) != 0) return 0;
+            try {
+                var holders = new Holder[1];
+                if (RmRegisterResources(session, 1, new[] { path }, 0, IntPtr.Zero, 0, IntPtr.Zero) != 0 ||
+                    RmGetList(session, out needed, ref count, holders, out reason) != 0 || count != 1) return 0;
+                var owner = holders[0];
+                using (var process = Process.GetProcessById(owner.ProcessId)) {
+                    long start = ((long)owner.StartHigh << 32) | owner.StartLow;
+                    return process.StartTime.ToFileTimeUtc() == start ? owner.ProcessId : 0;
+                }
+            } finally { RmEndSession(session); }
+        }
+    }
+
+    // DELETE access and no sharing pin the checked name, contents and disposition
+    // to the same file. Never follow a link or delete a second name for a file.
+    public sealed class RemovalFile : IDisposable {
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+        private static extern uint GetFinalPathNameByHandleW(SafeFileHandle file, StringBuilder path, uint size, uint flags);
+        [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+        private static extern bool SetFileInformationByHandle(SafeFileHandle file, int kind, ref byte value, uint size);
+
+        public readonly FileStream Stream;
+        public RemovalFile(string path, bool decision) {
+            const uint ReadDelete = 0x80010000, Write = 0x40000000, OpenExisting = 3, OpenReparsePoint = 0x00200000;
+            var file = WorkerFile.CreateFileW(path, ReadDelete | (decision ? Write : 0u), 0, IntPtr.Zero,
+                OpenExisting, OpenReparsePoint, IntPtr.Zero);
+            try {
+                WorkerFile.FileInfo info;
+                if (file.IsInvalid || !WorkerFile.GetFileInformationByHandle(file, out info) || info.Links != 1 ||
+                    (info.Attributes & (uint)(FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0) throw new IOException();
+                var name = new StringBuilder(1024);
+                uint length = GetFinalPathNameByHandleW(file, name, (uint)name.Capacity, 0);
+                if (length == 0 || length >= name.Capacity || Path.GetFileName(name.ToString()) != Path.GetFileName(path))
+                    throw new IOException();
+                Stream = new FileStream(file, decision ? FileAccess.ReadWrite : FileAccess.Read);
+            } catch { file.Dispose(); throw; }
+        }
+        public string Digest() {
+            Stream.Position = 0;
+            using (var hash = System.Security.Cryptography.SHA256.Create())
+                return BitConverter.ToString(hash.ComputeHash(Stream)).Replace("-", "").ToLowerInvariant();
+        }
+        public byte[] Read(int limit) {
+            if (Stream.Length > limit) throw new IOException();
+            Stream.Position = 0;
+            using (var reader = new BinaryReader(Stream, Encoding.UTF8, true)) return reader.ReadBytes((int)Stream.Length);
+        }
+        public void Delete() {
+            byte remove = 1; // FileDispositionInfo
+            if (!SetFileInformationByHandle(Stream.SafeFileHandle, 4, ref remove, 1)) throw new Win32Exception();
+            Dispose();
+        }
+        public void Dispose() { Stream.Dispose(); }
+    }
+
+    // Read only the collector's fixed file in the protected worker directory.
+    // Pin metadata and contents to the same non-following, read-only handle.
+    public static class RoleObservation {
         public static byte[] Read(string directory, string provider, DateTime utc) {
             string name;
             switch (provider) {
@@ -52,14 +173,14 @@ namespace Vernimp.Windows {
                 default: throw new ArgumentException();
             }
             const uint OpenExisting = 3, OpenReparsePoint = 0x00200000, ReadOnly = 0x80000000;
-            using (var file = CreateFileW(Path.Combine(directory, name), ReadOnly, (uint)FileShare.Read,
+            using (var file = WorkerFile.CreateFileW(Path.Combine(directory, name), ReadOnly, (uint)FileShare.Read,
                 IntPtr.Zero, OpenExisting, OpenReparsePoint, IntPtr.Zero)) {
                 if (file.IsInvalid) {
                     if (Marshal.GetLastWin32Error() == 2) return null;
                     throw new IOException();
                 }
-                FileInfo info;
-                if (!GetFileInformationByHandle(file, out info) ||
+                WorkerFile.FileInfo info;
+                if (!WorkerFile.GetFileInformationByHandle(file, out info) ||
                     (info.Attributes & (uint)(FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0 ||
                     info.Links != 1 || info.SizeHigh != 0 || info.SizeLow == 0 || info.SizeLow > 65536) throw new IOException();
                 var age = utc - DateTime.FromFileTimeUtc(((long)info.WrittenHigh << 32) | info.WrittenLow);

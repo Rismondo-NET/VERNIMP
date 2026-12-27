@@ -122,6 +122,10 @@ $cleanup = $false; $owned = [Collections.Generic.List[string]]::new(); $enrolmen
 $directory = Get-WorkerDirectory
 # An existing installation: this run upgrades it or changes its mode.
 $existing = [IO.File]::Exists((Join-Path $directory 'identity.json'))
+if ((Test-Path -LiteralPath ($directory + '.removing')) -and (Test-WorkerRemovalPending ($directory + '.removing')) -and !$existing) {
+    Write-Host "An earlier removal did not finish in $directory.removing. Run the Windows setup to finish it before installing an agent."
+    exit 1
+}
 if ($FreshInstallOnly) {
     if (!$ReadOnly -or $EnableDelivery -or $AllowDowngrade -or $ReleaseDirectory) {
         Write-Host 'Fresh setup requires -ReadOnly and cannot change delivery or install a different release.'
@@ -262,7 +266,7 @@ try {
         Update-WorkerInstallation $source $directory $context.Clock $mode ([bool]$AllowDowngrade) { Suspend-WorkerTask $directory $context.Clock } { Resume-WorkerTask $directory }
         return
     }
-    if (Test-Path -LiteralPath $directory) { throw 'worker_installation_needs_recovery' }
+    if ((Test-Path -LiteralPath $directory) -or (Test-Path -LiteralPath ($directory + '.removing'))) { throw 'worker_installation_needs_recovery' }
     Initialize-WorkerDirectory $directory
     $SetupProgress.Cleaned = $false
     $cleanup = $true

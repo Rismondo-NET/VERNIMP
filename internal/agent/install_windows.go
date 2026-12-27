@@ -378,6 +378,32 @@ func automaticService(s *mgr.Service, config mgr.Config) error {
 	return s.UpdateConfig(config)
 }
 
+// Open-WorkerRemovalGuard in State.ps1 uses the same fixed machine location.
+// Its handle spans the point where Windows requires all state files closed.
+func removalGuardPath(p agentPaths) string {
+	return filepath.Join(filepath.Dir(p.program), "VERNIMP Agent Maintenance", "removal.lock")
+}
+
+func openRemovalGuard(p agentPaths) (func(), error) {
+	path := removalGuardPath(p)
+	dir := filepath.Dir(path)
+	if err := checkAncestors(dir); err != nil {
+		return nil, err
+	}
+	if err := createProtectedDirectory(dir, privateACL); err != nil {
+		return nil, err
+	}
+	release, err := openMigrationLock(path)
+	if err != nil {
+		return nil, fmt.Errorf("cannot lock %s. Check permissions or wait for removal to finish: %w", path, err)
+	}
+	if err := checkPath(path, false, false, false, false); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
+}
+
 // Install takes over from the legacy task, then registers the tray and the
 // Installed apps entry. Rerunning it refreshes both, and a newer version
 // replaces the installed agent.
@@ -387,6 +413,11 @@ func Install(c clock.Clock, version string) error {
 		return err
 	}
 	defer release()
+	unlock, err := openRemovalGuard(p)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if err := installService(c, p, version); err != nil {
 		return err
 	}
@@ -528,6 +559,11 @@ func Uninstall(c clock.Clock) (UninstallResult, error) {
 		return UninstallResult{}, err
 	}
 	defer release()
+	code, err := reviewCode(p.code(), checkPath)
+	if err != nil {
+		return UninstallResult{}, err
+	}
+	defer code.close()
 	if err := removeAgentService(c, p); err != nil {
 		return UninstallResult{}, err
 	}
@@ -540,7 +576,7 @@ func Uninstall(c clock.Clock) (UninstallResult, error) {
 		if err := removeServiceFiles(p); err != nil {
 			return err
 		}
-		return removeCode(p)
+		return code.removeCode(p.code())
 	}, func() error { return unregisterProgram(machinePrograms(), p) }); err != nil {
 		return result(), err
 	}
@@ -583,7 +619,7 @@ func removeServiceFiles(p agentPaths) error {
 		return err
 	}
 	for _, path := range []string{p.active(), p.requestHistory()} {
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := removeOwnTemp(path, 0); err != nil {
 			return err
 		}
 	}

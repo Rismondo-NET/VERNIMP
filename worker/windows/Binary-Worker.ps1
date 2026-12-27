@@ -11,15 +11,6 @@ Set-StrictMode -Version 3
 . "$PSScriptRoot/State.ps1"
 . "$PSScriptRoot/Agent.ps1"
 
-function Get-BinaryWorkerTask($Directory) {
-    # Check that enumeration succeeded before treating a missing name as absence.
-    $matches = @(Get-ScheduledTask | Where-Object { $_.TaskPath -eq '\' -and $_.TaskName -eq 'VERNIMP Worker' })
-    if ($matches.Count -eq 0) { return }
-    $task = Get-OwnedWorkerTask $Directory
-    if ($null -eq $task) { throw 'worker_task_disappeared' }
-    return $task
-}
-
 function Read-BinaryWorkerControl([string] $Line) {
     # This stream comes from the binary and carries no wire data or secrets.
     # The reviewed C# decoder only exists after Add-Type. Recovery must still
@@ -69,7 +60,7 @@ function Remove-BinaryWorkerCode($Code) {
         $entries = @(Get-ChildItem -LiteralPath $Code -Force)
         foreach ($entry in $entries) {
             Assert-WorkerAcl $entry.FullName
-            if ($entry.PSIsContainer) { throw 'state_subdirectory' }
+            if ($entry.PSIsContainer -or !(Test-WorkerRemovalRecord $entry.Name -Code)) { throw 'unexpected_code_file' }
         }
         foreach ($entry in $entries) { [IO.File]::Delete($entry.FullName) }
         [IO.Directory]::Delete($Code)
@@ -82,7 +73,7 @@ function Restore-BinaryWorkerTask($Directory, $Task, $Clock) {
     if ($null -eq $Task) { throw 'worker_legacy_task_restore_unconfirmed' }
     try {
         if (!$Task.Settings.Enabled) { $null = Enable-ScheduledTask -InputObject $Task }
-        $current = Get-BinaryWorkerTask $Directory
+        $current = Get-OwnedWorkerTask $Directory
         if ($null -ne $current -and $current.Settings.Enabled -and $current.State -ne 'Running') {
             $null = Start-WorkerTask
         }
@@ -91,7 +82,7 @@ function Restore-BinaryWorkerTask($Directory, $Task, $Clock) {
         # Both the success and exception paths read the resulting task below.
     }
     for ($attempt = 0; ; $attempt++) {
-        try { $current = Get-BinaryWorkerTask $Directory }
+        try { $current = Get-OwnedWorkerTask $Directory }
         catch { throw 'worker_legacy_task_restore_unconfirmed' }
         if ($null -ne $current -and $current.Settings.Enabled -and $current.State -eq 'Running') {
             try { [IO.File]::Delete($marker) } catch { throw 'worker_legacy_restore_marker_failed' }
@@ -269,7 +260,7 @@ try {
                     $task = $null
                     if ($request.action -cne 'restore_task') {
                         $failure = 'worker_legacy_task_query_failed'
-                        $task = Get-BinaryWorkerTask $directory
+                        $task = Get-OwnedWorkerTask $directory
                     }
                     switch -CaseSensitive ($request.action) {
                         'prepare' {
@@ -314,7 +305,7 @@ try {
                             $reply.status = 204
                             if ([IO.File]::Exists((Join-Path $directory 'task.suspended'))) {
                                 $failure = 'worker_legacy_task_restore_unconfirmed'
-                                $task = Get-BinaryWorkerTask $directory
+                                $task = Get-OwnedWorkerTask $directory
                                 $reply.status = Restore-BinaryWorkerTask $directory $task $clock
                             }
                         }

@@ -47,6 +47,16 @@ function Invoke-WorkerRequest { throw 'not a service poll' }
         [IO.Directory]::Exists($code) | Should -BeFalse
     }
 
+    It 'keeps unrecognized files and staged code together until the administrator moves the file' {
+        $note = Join-Path $code 'notes.txt'
+        [IO.File]::WriteAllText($note, 'keep')
+        { Invoke-TestBridge 'restore_task' } | Should -Throw -ExpectedMessage 'bridge restore_task: worker_legacy_cleanup_failed'
+        [IO.File]::ReadAllText($note) | Should -BeExactly 'keep'
+        [IO.File]::Exists((Join-Path $code 'Binary-Worker.ps1')) | Should -BeTrue
+        [IO.File]::Delete($note)
+        (Invoke-TestBridge 'restore_task').status | Should -Be 204
+    }
+
     It 'cleans up staging after refusing a task with a different principal' {
         Write-WorkerText (Join-Path $state 'foreign-task') 'fixture flag'
         { Invoke-TestBridge 'prepare' } | Should -Throw -ExpectedMessage 'bridge prepare: worker_task_not_owned'
