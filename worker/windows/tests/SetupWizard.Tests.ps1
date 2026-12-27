@@ -1276,6 +1276,13 @@ function Remove-WorkerIdentity([string] $Key) {
             return "$global:LASTEXITCODE $(if ([IO.File]::Exists("$folder/calls.txt")) { [IO.File]::ReadAllText("$folder/calls.txt") })$(if ([IO.Directory]::Exists("$folder/state")) { @(Get-ChildItem -LiteralPath "$folder/state" -Force | Where-Object { $_.Name -cnotlike '*.lock' } | Sort-Object Name | ForEach-Object Name) -join ',' } else { 'gone' })"
         }
         & $run @() | Should -BeExactly '0 operation;enter;stop;unregister;key key-name;gone'
+        $log = Join-Path (New-Item -ItemType Directory "$folder/state").FullName 'worker.log'
+        $busy = [IO.File]::Open($log, 'CreateNew', 'ReadWrite', 'None')
+        try {
+            & $run @() @{ Force = $true } | Should -BeExactly '1 identity.json,journal.jsonl,worker.log'
+            $script:said | Should -BeExactly "Cannot open $log. Check permissions, close programs using the file and try again."
+        } finally { $busy.Dispose() }
+        [IO.File]::Delete($log)
         # Everything that is open is named, and nothing is touched. -Force is the known way past it, and names it too.
         & $run @('open', 'import') | Should -BeExactly '1 operation;identity.json,journal.jsonl'
         $script:said | Should -BeLike 'An unfinished change is recorded.*An import is open. A change is open.*run powershell -ExecutionPolicy Bypass -File "*\uninstall by hand {0}\Status-Worker.ps1" in*check it yourself and use -Force. powershell -ExecutionPolicy Bypass -File "*\uninstall by hand {0}\Clear-WorkerHold.ps1" closes only*'
@@ -1440,6 +1447,11 @@ function Remove-WorkerIdentity([string] $Key) {
         [IO.File]::Exists((Join-Path $programs "$nested/inner/kept.txt")) | Should -BeTrue -Because 'setup itself never makes a folder there'
         [IO.File]::Exists("$target/kept.txt") | Should -BeTrue
         # Once the other setup has ended, its folder goes too. From another place nothing is touched.
+        $hidden = Join-Path $programs "$open/arguments$([char]0x200b).txt"
+        [IO.File]::WriteAllText($hidden,'keep')
+        Remove-SetupLeftovers (Join-Path $programs $own)
+        [IO.File]::ReadAllText($hidden) | Should -BeExactly 'keep'
+        [IO.File]::Delete($hidden)
         Remove-SetupLeftovers $programs
         [IO.Directory]::Exists((Join-Path $programs $open)) | Should -BeTrue
         Remove-SetupLeftovers (Join-Path $programs $own)

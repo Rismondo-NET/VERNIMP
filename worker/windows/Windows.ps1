@@ -227,7 +227,7 @@ function Assert-WorkerStateTree([string] $Path, [switch] $ServiceInstalled, [swi
     # Reject junctions before enumerating any child. Never load code from here.
     foreach ($entry in Get-ChildItem -LiteralPath $Path -Force -ErrorAction Stop) {
         if ($entry.PSIsContainer) {
-            if (!$ServiceInstalled -or $entry.Name -cne 'agent-code') {
+            if (!$ServiceInstalled -or !$entry.Name.Equals('agent-code')) {
                 if ($Removal) { Stop-WorkerRemovalUnexpected $entry.FullName }
                 throw 'state_subdirectory'
             }

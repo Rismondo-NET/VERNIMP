@@ -55,8 +55,7 @@ try {
         Write-Host ("The agent was already removed. Setup cleared its folder $directory. Nothing of it is left now." + $aside)
         exit 0
     }
-    if ([IO.File]::Exists((Join-Path $directory 'removal.json'))) {
-        if ($directory -cne $destination) { throw 'removal_changed' }
+    if ($directory -ceq $destination -and [IO.File]::Exists((Join-Path $directory 'removal.json'))) {
         Initialize-WorkerTls
         $notice = Complete-WorkerRemoval $directory $destination
         Write-Host ("Worker removed. Delivered certificates and bindings were not changed. Revoke the host separately in VERNIMP. $notice" + $aside)

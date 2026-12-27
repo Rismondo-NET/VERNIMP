@@ -7727,12 +7727,17 @@ func TestWindowsCodeRemoval(t *testing.T) {
 		return path
 	}
 	script := write(bridgeEntry)
-	write(".agent-914")
-	for _, name := range []string{"notes.txt", "Start-Worker.ps1", ".agent-1.old", ".agent-update-42"} {
+	write(".agent-0")
+	write(".agent-4294967295")
+	for _, name := range []string{"notes.txt", "Start-Worker.ps1", "Wire\u200b.ps1", ".agent-1.old", ".agent-update-42",
+		".agent-0001", ".agent-4294967296", ".agent-9999999999", "adcs-backup.json.old", "local-key-notes.json.new"} {
 		path := write(name)
-		if files, err := reviewCode(dir, check); err == nil || !strings.Contains(err.Error(), name) {
+		if files, err := reviewCode(dir, check); err == nil || !strings.Contains(err.Error(), path) {
 			files.close()
 			t.Fatalf("unexpected file %s: %v", name, err)
+		}
+		if data, err := os.ReadFile(path); err != nil || string(data) != "old" {
+			t.Fatalf("unexpected file changed: %s: %v", path, err)
 		}
 		if err := os.Remove(path); err != nil {
 			t.Fatal(err)

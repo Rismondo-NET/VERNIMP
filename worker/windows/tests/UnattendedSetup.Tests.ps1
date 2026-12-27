@@ -404,6 +404,13 @@ exit ([int][IO.File]::ReadAllText((Join-Path $PSScriptRoot 'installer-exit.txt')
             $lock = Join-Path $pending.FullName 'instance.lock'
             [IO.File]::WriteAllText($lock,'')
             try {
+                $lookalike = Join-Path $pending.FullName ("instance" + [char]0x200b + ".lock")
+                [IO.File]::WriteAllText($lookalike,'')
+                try {
+                    Invoke-Case "/S /ROOTSHA256=$script:Root" | Should -Be 16
+                    $script:Fake.Calls | Should -Not -Contain 'guard'
+                    [IO.File]::Exists($lookalike) | Should -BeTrue
+                } finally { [IO.File]::Delete($lookalike) }
                 foreach ($reason in @(@{Service=$true},@{Task=$true},@{Fqdn=''})) {
                     Invoke-Case "/S /ROOTSHA256=$script:Root" $reason | Should -Be $(if ($reason.ContainsKey('Fqdn')) {15} else {16})
                     $script:Fake.Calls | Should -Not -Contain 'guard'

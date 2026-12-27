@@ -25,7 +25,10 @@ class P { static int Main(string[] a) {
     File.Delete(Path.Combine(home, "service"));
     if (File.Exists(Path.Combine(home, "older"))) return 1;
     string code = Path.Combine(home, "VERNIMP-Worker", "agent-code");
-    if (Directory.Exists(code) && Directory.GetFileSystemEntries(code).Length == 0) Directory.Delete(code);
+    if (Directory.Exists(code)) {
+        File.Delete(Path.Combine(code, "Wire.ps1"));
+        if (Directory.GetFileSystemEntries(code).Length == 0) Directory.Delete(code);
+    }
     File.Delete(Path.Combine(home, "VERNIMP Agent", "vernimp-agent.exe"));
     return File.Exists(Path.Combine(home, "rest")) ? 1 : 0;
 } }
@@ -91,6 +94,7 @@ function Initialize-WorkerDirectory([string] $Path) { [void][IO.Directory]::Crea
 function Get-WorkerLocalFqdn { return 'server.example.test' }
 function Get-SetupMarker { return @{ Key = ''; Adoption = $false } }
 function Get-SetupDeliveryConsent {}
+function Test-SetupDomainController { return $false }
 function Add-SetupTrayResult($Result) { return $Result }
 function Get-OwnedWorkerTask {
     if ((Test-Flag 'query-error') -and (Test-Flag 'paused')) { throw 'unavailable' }
@@ -253,17 +257,25 @@ function New-WorkerClock {
         $names | Should -Contain 'agent-request-history.json'
         $names | Should -Contain 'agent-install.log'
         $names | Should -Contain 'release-rotation.json'
-        foreach ($name in $names + @('agent-request-history.json.tmp','.agent-9','.agent-update-4294967295')) {
+        foreach ($number in '0','9','4294967295') {
+            Test-WorkerRemovalRecord ".agent-$number" -Code | Should -BeTrue
+            Test-WorkerRemovalRecord ".agent-$number" | Should -BeTrue
+            Test-WorkerRemovalRecord ".agent-update-$number" | Should -BeTrue
+            Test-WorkerRemovalRecord ".agent-update-$number" -Code | Should -BeFalse
+        }
+        foreach ($name in $names + @('agent-request-history.json.tmp')) {
             Test-WorkerRemovalRecord $name | Should -BeTrue -Because $name
         }
         foreach ($name in $script:WorkerCodeFiles + @('identity.json','mode.json','roles-disabled','roots.json','holds.json',
             'delivery-consent.json','initialize-consent.json','enrollment-consent.json','task.suspended','upgrade.pending',
-            'agent-legacy-mode-sent','worker.log','agent-update.log','adcs-op_2.json','local-key-job_1.json',
+            'agent-legacy-mode-sent','worker.log','agent-update.log','adcs-job_0123456789abcdef01234567.json','local-key-job_0123456789abcdef01234567.json',
             ('iis-created-' + '1' * 64 + '.json'),('service-settings-' + 'f' * 64 + '.json'))) {
-            foreach ($suffix in '','.new','.old') { Test-WorkerRemovalRecord ($name + $suffix) | Should -BeTrue -Because "$name$suffix" }
+            Test-WorkerRemovalRecord $name | Should -BeTrue -Because $name
+            foreach ($suffix in '.new','.old') { Test-WorkerRemovalRecord ($name + $suffix) | Should -BeFalse -Because "$name$suffix" }
         }
         foreach ($name in $external + @('removal.json.new','journal.jsonl.old','adcs-operations.json.new','adcs-operations.json.old',
-            'local-key-.json','adcs-a-b.json','iis-created-a.json','mode.json.old.new','.agent-00000000000',
+            'local-key-.json','adcs-a-b.json','adcs-op_2.json','local-key-job_1.json',
+            ('adcs-job_' + 'a' * 23 + '.json'),('local-key-job_' + '0' * 25 + '.json'),('local-key-job_' + 'A' * 24 + '.json'),'iis-created-a.json','mode.json.old.new','.agent-00000000000',
             ('a' * 32 + '.new'),('a' * 32 + '.new.old'))) {
             Test-WorkerRemovalRecord $name | Should -BeFalse -Because $name
         }
@@ -300,10 +312,45 @@ function New-WorkerClock {
         [IO.File]::ReadAllText("$where/recovery-notes.txt") | Should -BeExactly 'other'
     }
 
+    It 'leaves lookalikes in place and names them before stopping the agent' {
+        $page = Invoke-Phase 'ShowRelease'
+        $page.Step | Should -BeExactly 'Release'
+        $hidden = [char]0x200b
+        [void][IO.Directory]::CreateDirectory("$state/agent-code")
+        foreach ($name in 'adcs-backup.json.old','local-key-notes.json.new','local-key-notes.json','adcs-backup.json',
+            '.agent-0001','.agent-9999999999','.agent-update-00','.agent-update-4294967296',"worker$hidden.log",
+            "instance$hidden.lock","Windows$hidden.ps1","service-changes-2$hidden.jsonl",'mode.json.old',
+            'agent-code/.agent-0001','agent-code/.agent-9999999999',"agent-code/Wire$hidden.ps1") {
+            $path = [IO.Path]::GetFullPath("$state/$name")
+            [IO.File]::WriteAllText($path,'keep')
+            $result = Invoke-Phase 'Release' $page
+            $result.Step | Should -BeExactly 'ReleaseBlocked' -Because $name
+            $result.Message.Contains($path) | Should -BeTrue -Because $name
+            $script:Calls | Should -BeExactly ''
+            [IO.File]::ReadAllText($path) | Should -BeExactly 'keep'
+            [IO.File]::Delete($path)
+        }
+    }
+
+    It 'names a busy ordinary file <file> in setup before stopping anything' -ForEach @(
+        @{file='worker.log'}, @{file='agent-code/Wire.ps1'}
+    ) {
+        [void][IO.Directory]::CreateDirectory("$state/agent-code")
+        $log = [IO.Path]::GetFullPath("$state/$file")
+        $busy = Open-Alone $file
+        try {
+            $result = Invoke-Phase 'ShowRelease'
+            $result.Step | Should -BeExactly 'ReleaseBlocked'
+            $result.Message | Should -BeExactly "Cannot open $log. Check permissions, close programs using the file and try again."
+            $script:Calls | Should -BeExactly ''
+        } finally { $busy.Dispose() }
+        (Invoke-Phase 'ShowRelease').Step | Should -BeExactly 'Release'
+    }
+
     It 'names unexpected directories before stopping or unregistering anything' {
-        foreach ($name in 'personal','agent-code\personal') {
+        foreach ($name in 'personal','agent-code\personal',("agent-" + [char]0x200b + "code")) {
             $where = [IO.Directory]::CreateDirectory((Join-Path $state $name))
-            (Invoke-Phase 'ShowRelease').Message | Should -Match 'Move .*personal'
+            (Invoke-Phase 'ShowRelease').Message.Contains($where.FullName) | Should -BeTrue
             $script:Calls | Should -BeExactly ''
             $where.Delete()
         }
@@ -380,6 +427,11 @@ function New-WorkerClock {
         [IO.Directory]::Move($state,$aside)
         [IO.File]::Delete("$folder/service")
         [void][IO.Directory]::CreateDirectory($state)
+        $lookalike = Join-Path $state ("instance" + [char]0x200b + ".lock")
+        [IO.File]::WriteAllText($lookalike,'')
+        (Invoke-Phase 'Check').Step | Should -BeExactly 'Unreadable'
+        (Invoke-Phase 'ShowRelease').Message.Contains($lookalike) | Should -BeTrue
+        [IO.File]::Delete($lookalike)
         [IO.File]::WriteAllText("$state/agent-install.lock",'notes')
         (Invoke-Phase 'Check').Message | Should -Match 'move.*agent-install.lock'
         [IO.File]::ReadAllText("$state/agent-install.lock") | Should -BeExactly 'notes'
@@ -438,19 +490,133 @@ function New-WorkerClock {
         if ($file -eq 'removal.json') { $result.Message | Should -Match 'cannot confirm' }
     }
 
+    # A decision belongs only in .removing. Also test a misplaced copy
+    # in the active folder: it must never authorize removal.
+    It 'finishes recovery with <identity>, <registrations>, <code>, <folders>' -ForEach @(
+        foreach ($identity in 'readable','damaged','missing') {
+            foreach ($registrations in 'none','service','task','service and task') {
+                foreach ($code in 'absent','empty','populated') {
+                    foreach ($folders in 'active','active with decision','both','both with decision','detached','detached with decision') {
+                        @{ identity=$identity; registrations=$registrations; code=$code; folders=$folders }
+                    }
+                }
+            }
+        }
+    ) {
+        Set-Flag 'accepted'
+        if ($registrations -notmatch 'service') { [IO.File]::Delete("$folder/service") }
+        if ($registrations -match 'task') { Set-Flag 'task' }
+        if ($identity -eq 'damaged') { [IO.File]::WriteAllText("$state/identity.json",'damaged') }
+        $digest = Get-WorkerRemovalDigest $state
+        if ($identity -eq 'missing') { [IO.File]::Delete("$state/identity.json") }
+        if ($code -ne 'absent') { [void][IO.Directory]::CreateDirectory("$state/agent-code") }
+        if ($code -eq 'populated') { [IO.File]::WriteAllText("$state/agent-code/Wire.ps1",'installed') }
+        $pending = "$state.removing"
+        if ($folders -like 'detached*') {
+            [IO.Directory]::Move($state,$pending)
+            if ($folders -like '*decision') {
+                # The two ordinary records have already been deleted.
+                [IO.File]::Delete("$pending/mode.json")
+                [IO.File]::Delete("$pending/journal.jsonl")
+            }
+        } elseif ($folders -like 'both*') {
+            [void][IO.Directory]::CreateDirectory($pending)
+            [IO.File]::WriteAllText("$pending/identity.json",'previous')
+            $digest = Get-WorkerRemovalDigest $pending
+        }
+        if ($folders -like '*decision') {
+            $plan = @{ File='identity.json'; Digest=$digest; RemoveKey=$false; Records=@() }
+            $where = if ($folders -eq 'active with decision') { $state } else { $pending }
+            [IO.File]::WriteAllText("$where/removal.json",(ConvertTo-Json -Compress $plan))
+        }
+        $page = Invoke-Phase 'Check'
+        if ($folders -like 'detached*') {
+            if ($registrations -ne 'none') {
+                $page.Step | Should -BeExactly 'ReleaseBlocked'
+                $page.Message | Should -Match 'uninstall the remaining program'
+                $script:Calls | Should -BeExactly ''
+                # Simulate the administrator removing the remaining registrations.
+                [IO.File]::Delete("$folder/service")
+                [IO.File]::Delete("$folder/task")
+                $page = Invoke-Phase 'Check'
+            }
+            if ($code -ne 'absent') {
+                $page.Step | Should -BeExactly 'ReleaseBlocked'
+                $page.Message | Should -Match 'Move .*agent-code to a protected backup'
+                [IO.Directory]::Move("$pending/agent-code","$folder/saved-code")
+                $page = Invoke-Phase 'Check'
+            }
+            if ($folders -like '*decision') {
+                $page.Step | Should -BeExactly 'Released'
+                $script:Calls | Should -BeExactly ''
+            } elseif ($identity -eq 'missing') {
+                $page.Step | Should -BeExactly 'ReleaseBlocked'
+                $page.Message | Should -Match 'Move .*protected backup'
+                [IO.Directory]::Move($pending,"$folder/saved")
+                (Invoke-Phase 'Check').Step | Should -BeExactly 'Connect'
+                return
+            }
+        } else {
+            if ($identity -eq 'missing') {
+                $page.Step | Should -BeExactly 'Unreadable'
+                $page.File | Should -BeExactly (Join-Path $state 'identity.json')
+                Save-Agent '4' # restore this computer's backup, then Check again
+                $page = Invoke-Phase 'Check'
+            }
+            if ($identity -eq 'damaged') { $page.Step | Should -BeExactly 'Unreadable' }
+            elseif ($registrations -match 'service') { $page.Step | Should -BeExactly 'Adcs' }
+            elseif ($registrations -eq 'task') {
+                $page.Step | Should -BeExactly 'ReleaseBlocked'
+                $page.CanReview | Should -BeTrue
+            } else { $page.Step | Should -BeExactly 'Return' }
+            $expected = $page.Step
+            $page = Invoke-Phase 'ShowRelease'
+            if ($folders -ne 'active') {
+                $page.Step | Should -BeExactly 'ReleaseBlocked'
+                $script:Calls | Should -BeExactly ''
+                if ($folders -eq 'active with decision') {
+                    $page.Message | Should -Match 'Move .*removal.json to a protected backup'
+                    [IO.File]::Move("$state/removal.json","$folder/saved")
+                } else {
+                    $page.Message | Should -Match 'Move .*removing to a protected backup'
+                    [IO.Directory]::Move($pending,"$folder/saved")
+                    [IO.File]::ReadAllText("$folder/saved/identity.json") | Should -BeExactly 'previous'
+                }
+                (Invoke-Phase 'Check').Step | Should -BeExactly $expected
+                $page = Invoke-Phase 'ShowRelease'
+            }
+        }
+        if ($page.Step -ne 'Released') {
+            $page.Step | Should -BeExactly 'Release'
+            if ($identity -eq 'damaged') {
+                $page = Invoke-Phase 'ConfirmRelease' $page
+                $page.Step | Should -BeExactly 'ConfirmRelease'
+                $script:Calls | Should -BeExactly ''
+            }
+            (Invoke-Phase 'Release' $page).Step | Should -BeExactly 'Released'
+            if ($identity -eq 'damaged') { $script:Calls | Should -Not -Match 'key ' }
+        }
+        (Invoke-Phase 'Check').Step | Should -BeExactly 'Connect'
+    }
+
     It 'offers a working next step after partial uninstall with <left>' -ForEach @(
+        @{left='damaged with code';next='review removal';page='Unreadable'},
         @{left='damaged';next='restore';page='Unreadable'}, @{left='code';next='review removal';page='Release'},
         @{left='task';next='Task Scheduler';page='Release'}, @{left='unknown';next='unknown';page='Release'},
         @{left='identity';next='reinstall';page='Return'}
     ) {
         Set-Flag @('older','accepted')
-        if ($left -eq 'damaged') { [IO.File]::WriteAllText("$state/identity.json",'damaged') }
+        if ($page -eq 'Unreadable') { [IO.File]::WriteAllText("$state/identity.json",'damaged') }
         if ($left -in 'code','task','unknown') { Set-Flag 'task' }
+        if ($left -eq 'damaged with code') {
+            [void][IO.Directory]::CreateDirectory("$state/agent-code")
+            [IO.File]::WriteAllText("$state/agent-code/Wire.ps1",'installed')
+        }
         if ($left -eq 'code') { [void][IO.Directory]::CreateDirectory("$state/agent-code") }
         if ($left -eq 'task') { Set-Flag 'still-paused' }
         if ($left -eq 'unknown') { Set-Flag 'query-error' }
         $review = Invoke-Phase 'ShowRelease'
-        if ($left -eq 'damaged') { $review = Invoke-Phase 'ConfirmRelease' $review }
+        if ($page -eq 'Unreadable') { $review = Invoke-Phase 'ConfirmRelease' $review }
         $result = Invoke-Phase 'Release' $review
         $result.Message | Should -Match $next
         if ($left -ne 'identity') { $result.Message | Should -Not -Match 'reinstall' }
@@ -464,11 +630,15 @@ function New-WorkerClock {
             [IO.File]::Exists("$state/identity.json") | Should -BeTrue
         } else {
             $again = Invoke-Phase 'Check'
-            if ($left -eq 'damaged') { $again.Step | Should -BeExactly 'Unreadable' }
+            if ($page -eq 'Unreadable') { $again.Step | Should -BeExactly 'Unreadable' }
             else { $again.CanReview | Should -BeTrue }
             $review = Invoke-Phase 'ShowRelease'
             $review.Step | Should -BeExactly 'Release'
-            if ($left -eq 'damaged') { $review = Invoke-Phase 'ConfirmRelease' $review }
+            if ($page -eq 'Unreadable') {
+                $review = Invoke-Phase 'ConfirmRelease' $review
+                $review.Step | Should -BeExactly 'ConfirmRelease'
+                $script:Calls | Should -BeExactly ''
+            }
             (Invoke-Phase 'Release' $review).Step | Should -BeExactly 'Released'
             (Invoke-Phase 'Check').Step | Should -BeExactly 'Connect'
         }
@@ -580,11 +750,12 @@ function New-WorkerClock {
 
     It 'resumes after each actual deletion, including journal before local key and the final decision' {
         $at = ConvertTo-WorkerUtc (& (New-WorkerClock).Utc)
-        $record = @{ job = 'job_1'; at = $at; spec = 'a' * 64; public = ''; csr = ''
+        $job = 'job_0123456789abcdef01234567'
+        $record = @{ job = $job; at = $at; spec = 'a' * 64; public = ''; csr = ''
             expired = $false; linked = $true; request_hash = ''; key_id = ''; server_at = '' }
-        Write-WorkerText "$state/local-key-job_1.json" (ConvertTo-Json -Compress $record)
+        Write-WorkerText "$state/local-key-$job.json" (ConvertTo-Json -Compress $record)
         $id = Start-Operation $journal
-        Add-WorkerJournal $journal @{ phase = 'import_intent'; id = $id; fingerprint = $new; key = Get-WorkerLocalKeyName 'job_1'; had_leaf = $false; prior_key = $null; intermediates = @() }
+        Add-WorkerJournal $journal @{ phase = 'import_intent'; id = $id; fingerprint = $new; key = Get-WorkerLocalKeyName $job; had_leaf = $false; prior_key = $null; intermediates = @() }
         Add-WorkerJournal $journal @{ phase = 'result'; id = $id; report = @{ id = $id; lease = 'lease_1'; status = 'ok'; result = @{} }
             effect = @{ kind = 'import_pfx'; fingerprint = $new; at = $at } }
         [IO.File]::WriteAllText("$folder/order.txt", '')
@@ -601,7 +772,7 @@ function New-WorkerClock {
             $result = Invoke-Phase 'Check'
         }
         $result.Step | Should -BeExactly 'Released'
-        [IO.File]::ReadAllText($order) | Should -Match 'journal.jsonl;.*local-key-job_1.json;.*Identity.json;removal.json;$'
+        [IO.File]::ReadAllText($order) | Should -Match "journal.jsonl;.*local-key-$job.json;.*Identity.json;removal.json;$"
         [IO.Directory]::Exists("$state.removing") | Should -BeFalse
     }
 

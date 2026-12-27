@@ -596,7 +596,7 @@ function Undo-SetupAside([string] $Directory, [string] $Aside, $Clock) {
 # A folder with nothing but locks is no agent. An uninstall or a move that could not remove it leaves one.
 # Fails while a lock is in use, also by an installation that has only begun.
 function Remove-SetupEmptyFolder([string] $Directory) {
-    $null = Remove-WorkerRemovalRemnant $Directory
+    $null = Remove-WorkerRemovalRemnant $Directory -Active
 }
 
 function Get-SetupRemovalConflict([string] $Active) {
@@ -801,9 +801,8 @@ function Invoke-SetupRelease([string] $Active, [string] $Phase, $Seen) {
         $why = "Check the permissions of $directory and its files. Restore identity.json from a backup if it is missing."
         Assert-WorkerStateTree $directory -ServiceInstalled -AllowHistoryRename -Removal
         Initialize-WorkerTls
-        if ([IO.File]::Exists((Join-Path $directory 'removal.json'))) {
+        if ($directory -ceq $destination -and [IO.File]::Exists((Join-Path $directory 'removal.json'))) {
             $why = "Setup could not verify the removal decision or the remaining files in $directory. Restore the original records before trying again."
-            if ($directory -cne $destination) { throw 'removal_changed' }
             return @{ Step = 'Released'; Message = Complete-WorkerRemoval $directory $destination }
         }
         $why = "Check whether the agent or another setup is busy and check permissions on the lock files in $directory."
@@ -1169,8 +1168,8 @@ function Remove-SetupLeftovers([string] $Folder = $PSScriptRoot) {
         if ($left.Name -ceq $own.Name -or $left.Name -cnotmatch $names -or $left.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
         try {
             $inside = @($left.GetFileSystemInfos())
-            if (@($inside | Where-Object { $_.Name -cnotin $known -or $_ -isnot [IO.FileInfo] -or $_.Attributes -band [IO.FileAttributes]::ReparsePoint }).Count -or
-                (!$left.Extension -and 'Wizard.ps1' -cnotin $inside.Name)) { continue }
+            if (@($inside | Where-Object { !$known.Contains($_.Name) -or $_ -isnot [IO.FileInfo] -or $_.Attributes -band [IO.FileAttributes]::ReparsePoint }).Count -or
+                (!$left.Extension -and !@($inside.Name).Contains('Wizard.ps1'))) { continue }
             if (!$left.Extension) { $left.MoveTo($left.FullName + '.old') }
             foreach ($file in $inside) { [IO.File]::Delete((Join-Path $left.FullName $file.Name)) }
             $left.Delete()

@@ -115,7 +115,7 @@ function Test-SetupRemovalBlocked([string] $Path) {
     Assert-WorkerAncestors $Path
     Assert-WorkerStateTree $Path
     foreach ($entry in Get-ChildItem -LiteralPath $Path -Force -ErrorAction Stop) {
-        if ($entry.PSIsContainer -or $entry.Name -cnotin $script:WorkerRemovalLocks) { return $true }
+        if ($entry.PSIsContainer -or !$script:WorkerRemovalLocks.Contains($entry.Name)) { return $true }
         Assert-WorkerRemovalLock $Path $entry
     }
     return $false

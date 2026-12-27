@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"golang.org/x/sys/windows"
@@ -14,17 +15,18 @@ import (
 const updateTempPrefix = ".agent-update-"
 
 // updateTempName reports whether name is exactly one that writeUpdateFile
-// creates: the prefix followed by 1 to 10 decimal digits, nothing else.
+// creates: the prefix followed by a uint32 in canonical decimal.
 func updateTempName(name string) bool {
 	return agentTempName(name, updateTempPrefix)
 }
 
 func agentTempName(name, prefix string) bool {
 	digits, ok := strings.CutPrefix(name, prefix)
-	if !ok || len(digits) == 0 || len(digits) > 10 {
+	if !ok {
 		return false
 	}
-	return strings.Trim(digits, "0123456789") == ""
+	n, err := strconv.ParseUint(digits, 10, 32)
+	return err == nil && strconv.FormatUint(n, 10) == digits
 }
 
 // removeUpdateTemps deletes what an interrupted writeUpdateFile left in dir:

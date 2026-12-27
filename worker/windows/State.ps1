@@ -85,23 +85,29 @@ function Get-WorkerRemovalIdentityFile([string] $Directory, [string[]] $Paths = 
 # adcs-operations.json) must be moved out by that administrator.
 $script:WorkerRemovalLocks = 'agent-install.lock','operation.lock','instance.lock'
 function Test-WorkerRemovalRecord([string] $Name, [switch] $Code) {
-    if ($Code) {
-        return $Name -ceq 'Binary-Worker.ps1' -or ($Name -cin $script:WorkerCodeFiles -and $Name -cne 'Start-Worker.ps1') -or
-            $Name -cmatch '\A\.agent-[0-9]{1,10}\z'
+    # Go's os.CreateTemp writes a uint32 in decimal. Only the state folder
+    # receives updater files. The bridge writes .agent-* in both folders.
+    if ($Name -cmatch '\A\.agent-(update-)?([0-9]{1,10})\z') {
+        [uint32]$number = 0
+        return (!$Code -or !$Matches[1]) -and [uint32]::TryParse($Matches[2], [ref]$number) -and
+            $number.ToString([Globalization.CultureInfo]::InvariantCulture).Equals($Matches[2])
     }
-    if ($Name.Equals('identity.json', [StringComparison]::OrdinalIgnoreCase) -or $Name -cin $script:WorkerRemovalLocks) { return $true }
-    if ($Name -cin @('root.cer','journal.jsonl','role-bindings.jsonl','service-bindings.jsonl','service-changes.jsonl',
+    # String.Equals and array Contains use ordinal equality, unlike -ceq
+    # and -cin. Leave interrupted .new and .old swaps for protected backup.
+    if ($Code) {
+        return $Name.Equals('Binary-Worker.ps1') -or ($script:WorkerCodeFiles.Contains($Name) -and !$Name.Equals('Start-Worker.ps1'))
+    }
+    return $Name.Equals('identity.json', [StringComparison]::OrdinalIgnoreCase) -or $script:WorkerRemovalLocks.Contains($Name) -or
+        $script:WorkerCodeFiles.Contains($Name) -or $script:WorkerLaterRecords.File.Contains($Name) -or
+        @('root.cer','journal.jsonl','role-bindings.jsonl','service-bindings.jsonl','service-changes.jsonl',
         'ldaps-initialize.jsonl','agent-active','agent-proof.json','agent-request-history.json','agent-request-history.json.tmp',
         'agent-update.json','agent-update-ack','agent-update-refusal','agent-download.bin','release-rotation.json',
-        'agent-install.log','exchange-inventory.json','rds-inventory.json') -or
-        $Name -cin $script:WorkerLaterRecords.File -or $Name -cmatch '\A(?:agent-rolled-back-[a-f0-9]{64}|\.agent-(?:update-)?[0-9]{1,10})\z') { return $true }
-    # Atomic replacement can leave either side of the swap.
-    $base = $Name -creplace '\.(?:new|old)\z',''
-    return $base -cin $script:WorkerCodeFiles -or $base -cin @('identity.json','mode.json','delivery-consent.json',
+        'agent-install.log','exchange-inventory.json','rds-inventory.json','mode.json','delivery-consent.json',
         'enrollment-consent.json','initialize-consent.json','roles-disabled','roots.json','holds.json','task.suspended',
-        'agent-legacy-mode-sent','upgrade.pending','worker.log','agent-update.log') -or
-        ($base -cne 'adcs-operations.json' -and $base -cmatch '\A(?:adcs|local-key)-[a-z0-9_]{1,80}\.json\z') -or
-        $base -cmatch '\A(?:iis-created|service-settings)-[a-f0-9]{64}\.json\z'
+        'agent-legacy-mode-sent','upgrade.pending','worker.log','agent-update.log').Contains($Name) -or
+        $Name -cmatch '\Aagent-rolled-back-[a-f0-9]{64}\z' -or
+        $Name -cmatch '\A(?:adcs|local-key)-job_[a-f0-9]{24}\.json\z' -or
+        $Name -cmatch '\A(?:iis-created|service-settings)-[a-f0-9]{64}\.json\z'
 }
 function Stop-WorkerRemovalUnexpected([string] $Path) {
     throw "Move $Path to a protected backup outside the agent folder, then try again. Setup cannot verify this file."
@@ -112,11 +118,11 @@ function Open-WorkerRemovalFile([string] $Path, [switch] $Decision) {
 }
 # An empty directory or a few idle, empty locks can be cleared without
 # interpreting it as an installation. Acquire every handle before deleting.
-function Remove-WorkerRemovalRemnant([string] $Directory) {
+function Remove-WorkerRemovalRemnant([string] $Directory, [switch] $Active) {
     Assert-WorkerAncestors $Directory
-    Assert-WorkerStateTree $Directory -Removal
+    Assert-WorkerStateTree $Directory -ServiceInstalled:$Active -Removal
     $files = @(Get-ChildItem -LiteralPath $Directory -Force -ErrorAction Stop)
-    if (@($files | Where-Object { $_.PSIsContainer -or $_.Name -cnotin $script:WorkerRemovalLocks }).Count) { return $false }
+    if (@($files | Where-Object { $_.PSIsContainer -or !$script:WorkerRemovalLocks.Contains($_.Name) }).Count) { return $false }
     $held = @()
     try {
         if ($files.Count) { Initialize-WorkerTls }
@@ -136,8 +142,12 @@ function Test-WorkerRemovalPending([string] $Directory) {
         try { return !(Remove-WorkerRemovalRemnant $Directory) } finally { $held.Dispose() }
     } catch { return $true }
 }
+function Open-WorkerRemovalRead([string] $Path) {
+    try { return [IO.File]::OpenRead($Path) }
+    catch { throw "Cannot open $Path. Check permissions, close programs using the file and try again." }
+}
 function Get-WorkerRemovalHash([string] $Path) {
-    $file = [IO.File]::OpenRead($Path)
+    $file = Open-WorkerRemovalRead $Path
     try {
         $sha = [Security.Cryptography.SHA256]::Create()
         try { return [BitConverter]::ToString($sha.ComputeHash($file)).Replace('-', '').ToLowerInvariant() }
@@ -161,7 +171,7 @@ function Assert-WorkerRemovalLock([string] $Directory, $Entry, [switch] $BeforeS
     if ($Entry.Length) { Stop-WorkerRemovalUnexpected $Entry.FullName }
     try { [IO.File]::Open($Entry.FullName,'Open','ReadWrite','None').Dispose() }
     catch {
-        if ($BeforeStop -and $Entry.Name -ceq 'instance.lock') {
+        if ($BeforeStop -and $Entry.Name.Equals('instance.lock')) {
             try { if (Test-WorkerRemovalOwner $Directory $Entry.FullName) { return } } catch { }
         }
         throw ("Cannot open " + $Entry.FullName + '. Check permissions and wait for any active delivery or setup to finish, then try again.')
@@ -176,21 +186,22 @@ function Assert-WorkerRemovalInstance([string] $Directory) {
 function Assert-WorkerRemovalFiles([string] $Directory, [switch] $Detached, [switch] $Locked) {
     foreach ($entry in Get-ChildItem -LiteralPath $Directory -Force -ErrorAction Stop) {
         if ($entry.PSIsContainer) {
-            if ($Detached -or $entry.Name -cne 'agent-code') { Stop-WorkerRemovalUnexpected $entry.FullName }
+            if ($Detached -or !$entry.Name.Equals('agent-code')) { Stop-WorkerRemovalUnexpected $entry.FullName }
             foreach ($code in Get-ChildItem -LiteralPath $entry.FullName -Force -ErrorAction Stop) {
                 if ($code.PSIsContainer -or !(Test-WorkerRemovalRecord $code.Name -Code)) { Stop-WorkerRemovalUnexpected $code.FullName }
+                (Open-WorkerRemovalRead $code.FullName).Dispose()
             }
             continue
         }
-        if ($Detached -and $entry.Name -ceq 'removal.json') { continue }
+        if ($Detached -and $entry.Name.Equals('removal.json')) { continue }
         if (!(Test-WorkerRemovalRecord $entry.Name)) { Stop-WorkerRemovalUnexpected $entry.FullName }
-        if ($entry.Name -cin $script:WorkerRemovalLocks) {
+        if ($script:WorkerRemovalLocks.Contains($entry.Name)) {
             if (!$Locked) { Assert-WorkerRemovalLock $Directory $entry -BeforeStop:(!$Detached) }
             elseif ($entry.Length) { Stop-WorkerRemovalUnexpected $entry.FullName }
             continue
         }
         if ($entry.IsReadOnly) { throw ("This file can't be deleted: " + $entry.FullName + ' Check its permissions and try again.') }
-        [IO.File]::Open($entry.FullName, 'Open', 'Read', 'Read').Dispose()
+        (Open-WorkerRemovalRead $entry.FullName).Dispose()
     }
 }
 function Get-WorkerRemovalToken([string] $Name, [string] $Hash) {
@@ -201,7 +212,7 @@ function Get-WorkerRemovalRecords([string] $Directory, $Entries = @(Get-ChildIte
     foreach ($entry in $Entries) {
         if ($entry.PSIsContainer -or !(Test-WorkerRemovalRecord $entry.Name)) { Stop-WorkerRemovalUnexpected $entry.FullName }
         if ($entry.Name.Equals('identity.json', [StringComparison]::OrdinalIgnoreCase)) { continue }
-        $hash = if ($entry.Name -cin $script:WorkerRemovalLocks) {
+        $hash = if ($script:WorkerRemovalLocks.Contains($entry.Name)) {
             if ($entry.Length) { Stop-WorkerRemovalUnexpected $entry.FullName }
             Get-WorkerSha256 ([byte[]]::new(0))
         } else { Get-WorkerRemovalHash $entry.FullName }
@@ -211,7 +222,7 @@ function Get-WorkerRemovalRecords([string] $Directory, $Entries = @(Get-ChildIte
 function Remove-WorkerRemovalFile([string] $Path, $Handle) { $Handle.Delete() }
 function Assert-WorkerRemovalRemaining([string] $Directory, [string] $Identity = '') {
     foreach ($entry in Get-ChildItem -LiteralPath $Directory -Force -ErrorAction Stop) {
-        if ($entry.Name -cne 'removal.json' -and $entry.Name -cne $Identity) { Stop-WorkerRemovalUnexpected $entry.FullName }
+        if (!$entry.Name.Equals('removal.json') -and !$entry.Name.Equals($Identity)) { Stop-WorkerRemovalUnexpected $entry.FullName }
     }
 }
 
@@ -239,7 +250,7 @@ function Complete-WorkerRemoval([string] $Directory, [string] $Destination, $Che
     Assert-WorkerStateTree $Destination -Removal
     Assert-WorkerRemovalFiles $Destination -Detached
     $marker = Join-Path $Destination 'removal.json'
-    $left = @(Get-ChildItem -LiteralPath $Destination -Force -ErrorAction Stop | Where-Object { $_.Name -cne 'removal.json' })
+    $left = @(Get-ChildItem -LiteralPath $Destination -Force -ErrorAction Stop | Where-Object { !$_.Name.Equals('removal.json') })
     $decision = $held = $key = $null
     $notice = ''
     try {
@@ -283,7 +294,7 @@ function Complete-WorkerRemoval([string] $Directory, [string] $Destination, $Che
                 $decision = New-WorkerRemovalDecision $marker $plan
             }
             foreach ($entry in $left) {
-                if ($entry.Name -ceq $plan.File) { continue }
+                if ($entry.Name.Equals($plan.File)) { continue }
                 $file = Open-WorkerRemovalFile $entry.FullName
                 try {
                     if ((Get-WorkerRemovalToken $entry.Name $file.Digest()) -cnotin $plan.Records) { Stop-WorkerRemovalUnexpected $entry.FullName }
