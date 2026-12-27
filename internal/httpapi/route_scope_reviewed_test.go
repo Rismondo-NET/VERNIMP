@@ -409,6 +409,7 @@ POST /api/v1/scep-profiles/{id}/challenges tenant session
 POST /api/v1/scep-profiles/{id}/grant tenant session
 POST /api/v1/scep-profiles/{id}/intune-certificate tenant session
 POST /api/v1/scep-profiles/{id}/intune-check tenant session
+POST /api/v1/scep-profiles/{id}/intune-profiles tenant session
 POST /api/v1/scep-profiles/{id}/requests/{request}/approve tenant session
 POST /api/v1/scep-profiles/{id}/requests/{request}/deny tenant session
 POST /api/v1/scep-profiles/{id}/requests/{request}/revoked tenant session

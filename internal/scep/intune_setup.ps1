@@ -128,6 +128,49 @@
         $made
     }
 
+    # The script for reading the profiles of Intune ends here. It gives the
+    # connected app one permission, if that is missing, and writes nothing else.
+    if ($v.ReadProfiles) {
+        $role = 'dc377aa6-52d8-4e23-b271-2a7ae04cedf3'
+        Write-Host 'Sign in with an administrator of the tenant that manages the devices.'
+        Write-Host 'Microsoft can ask you to let the Graph command line tools read apps and grant permissions in your name. The app of VERNIMP gets no additional rights to read apps and none to grant permissions.'
+        $null = Connect-MgGraph -Scopes 'Application.Read.All', 'AppRoleAssignment.ReadWrite.All', 'User.Read' -ContextScope Process -NoWelcome -TenantId $v.TenantId
+        try {
+            $tenant = @((Graph GET 'v1.0/organization?$select=id,displayName').value)[0]
+            if ($tenant.id -ne $v.TenantId) { throw "You are signed in to the tenant $($tenant.id). This profile belongs to $($v.TenantId). Nothing was changed." }
+            $app = FindApp
+            if (!$app) { throw "The tenant $($tenant.displayName) has no app registration with the client ID $($v.ClientId). Nothing was changed." }
+            $principal = @((Graph GET "v1.0/servicePrincipals?`$filter=appId eq '$($v.ClientId)'&`$select=id").value)[0]
+            if (!$principal) { throw "The app registration '$($app.displayName)' with the client ID $($v.ClientId) has no enterprise application in the tenant $($tenant.displayName). Set up the connection to Intune first, on the profile page in VERNIMP. Nothing was changed." }
+            $graph = (Graph GET "v1.0/servicePrincipals(appId='$graphService')?`$select=id").id
+
+            Write-Host ''
+            Write-Host "Tenant: $($tenant.displayName) ($($tenant.id))"
+            Write-Host "App registration: $($app.displayName)"
+            Write-Host "Client ID: $($app.appId)"
+            Write-Host ''
+            if (GraphList "v1.0/servicePrincipals/$($principal.id)/appRoleAssignments" | Where-Object { $_.appRoleId -eq $role -and $_.resourceId -eq $graph }) {
+                Write-Host 'This app already has the permission DeviceManagementConfiguration.Read.All. Nothing was changed.'
+                Write-Host 'If VERNIMP still cannot read the profiles after a few minutes, check the Intune license and the policies of the tenant.'
+                return
+            }
+            Write-Host 'The script gives this app one permission of Microsoft Graph and changes nothing else: DeviceManagementConfiguration.Read.All'
+            Write-Host 'With it the app can read all device configuration and compliance policies of Intune with their assignments, at any time and without a signed-in user. It cannot change them.'
+            Write-Host 'VERNIMP uses it only to read the device configurations when somebody asks for the list, and keeps only the SCEP profiles.'
+            Write-Host ''
+            if ("$(Read-Host 'Give this app the permission? Enter yes or no')".Trim() -notin 'yes', 'y') { Write-Host 'Nothing was changed.'; return }
+            try { $null = Once { Graph POST "v1.0/servicePrincipals/$($principal.id)/appRoleAssignments" @{ principalId = $principal.id; resourceId = $graph; appRoleId = $role } } }
+            catch {
+                if (!(Unanswered $_)) { throw }
+                throw 'Entra ID did not answer whether it granted the permission. Nothing more was sent. Run the script again in a few minutes: it looks first and grants the permission only if it is missing.'
+            }
+            Write-Host 'Granted DeviceManagementConfiguration.Read.All.'
+            Write-Host 'Wait a few minutes, then read the profiles on the profile page in VERNIMP, under Names in the Intune profiles.'
+        }
+        finally { $null = Disconnect-MgGraph }
+        return
+    }
+
     $scopes = @('Application.ReadWrite.All', 'AppRoleAssignment.ReadWrite.All', 'User.Read')
     if ($v.Scep) { $scopes += 'DeviceManagementConfiguration.ReadWrite.All' }
     $signIn = @{ Scopes = $scopes; ContextScope = 'Process'; NoWelcome = $true }
