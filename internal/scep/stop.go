@@ -49,7 +49,7 @@ func (s *Server) withheld(ctx context.Context, p *Profile) error {
 	}
 	p.Stopped = &Stop{At: store.T(p.stopped), Certificates: []Withheld{}}
 	rows, err := s.db().QueryContext(ctx, `SELECT COALESCE(a.request_id,0),q.identity,COALESCE(q.certificate_id,'') FROM scep_requests q LEFT JOIN adcs_requests a ON a.job_id=q.job_id
-		WHERE q.profile_id=? AND ((q.cause=? AND q.updated_ms>=?) OR (`+unsettled+`)) ORDER BY q.updated_ms DESC,q.rowid DESC`, p.ID, OrderUnusable, p.stopped)
+		WHERE q.profile_id=? AND ((q.cause=? OR q.cause LIKE ?) AND q.updated_ms>=? OR (`+unsettled+`)) ORDER BY q.updated_ms DESC,q.rowid DESC`, p.ID, OrderUnusable, withheldDevice+"%", p.stopped)
 	if err != nil {
 		return err
 	}
@@ -91,8 +91,15 @@ func (s *Server) stop(ctx context.Context, tx *sql.Tx, p Profile, row record, no
 	if id != 0 {
 		which = fmt.Sprintf("CA request %d", id)
 	}
-	return s.ca.Audit.RaiseAlert(ctx, tx, "scep_profile", p.ID, stopCondition, fmt.Sprintf(
-		"%s sends no more requests to AD CS, because the CA issued a certificate that the profile does not allow. Revoke %s, correct the template or the profile, and let the profile go on.", p.Label(), which))
+	text := fmt.Sprintf(
+		"%s sends no more requests to AD CS, because the CA issued a certificate that the profile does not allow. Revoke %s, correct the template or the profile, and let the profile go on.", p.Label(), which)
+	if p.Issuer == issuerVernimp {
+		text = p.Label() + " issues no more certificates, because its CA signed one that the profile does not allow. Revoke the certificate, correct the CA or the profile, and let the profile go on."
+	}
+	if lateReason(strings.TrimPrefix(row.cause, withheldDevice)) != "" {
+		text = p.Label() + " issues no more certificates. It no longer allowed a signed certificate before its device got it, and withheld it. Revoke the certificate and let the profile go on."
+	}
+	return s.ca.Audit.RaiseAlert(ctx, tx, "scep_profile", p.ID, stopCondition, text)
 }
 
 // goOn ends the stop.

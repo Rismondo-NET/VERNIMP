@@ -31,6 +31,9 @@ func markUpdateRollback(ctx context.Context, clk clock.Clock, path string, m Man
 		if err != nil {
 			return err
 		}
+		if err := store.LoseDeviceProofs(ctx, tx); err != nil {
+			return err
+		}
 		if err := resetRestoredMonitoring(ctx, tx, aud, "system:update", clk.Now(), false); err != nil {
 			return err
 		}

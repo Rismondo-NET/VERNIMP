@@ -117,6 +117,7 @@ func reviewedState(path, name string) bool {
 		"internal/pki/purpose.go":                       "kdcAuthentication", // fixed EKU purpose OID
 		"internal/issuingca/enrolled.go":                "subjectAltName emptySubject registrationAuthority",
 		"internal/scep/adcs.go":                         "oidExtendedUsage oidSubjectKeyID oidSMIME oidApplications oidAccountSID oidExtensions oidStandard refusedAttributes refusedExtensions attested oidNameValue usageOIDs finalOrders ErrDeviceOrder",
+		"internal/scep/deviceproof.go":                  "markedName markPattern errNoDeviceIdentity", // fixed patterns and a fixed answer
 		"internal/scep/csr.go":                          "oidSAN oidBasicConstraints oidKeyUsage oidUPN subjectTypes",
 		"internal/scep/est.go":                          "oidRSA oidEC curveOIDs rsaSizes",
 		"internal/scep/intune.go":                       "reportable",

@@ -170,6 +170,9 @@ func (s *Server) connectedToIntune(ctx context.Context, id string) (Profile, err
 // intuneProfile judges the values as Graph sent them and shows a readable copy.
 func intuneProfile(p Profile, f intune.CertificateProfile) IntuneProfile {
 	v := intune.Classify(f.Type, f.Store, f.Format, f.Custom)
+	if p.proven != nil && f.CommonNameAlone(p.proven.mark+markSeparator+intuneDevice) {
+		v = intune.Verdict{Class: intune.ClassDeviceID, Reason: "The common name is the mark of this profile and the ID that the device itself has in Entra ID. The certificate gets the ID alone."}
+	}
 	out := IntuneProfile{Name: shown(f.Name, 256), Platform: f.Platform, Format: shown(cmp.Or(f.Custom, f.FormatName), 1024),
 		Here:  slices.ContainsFunc(f.URLs, p.answersAt),
 		Class: v.Class, Reason: v.Reason, Remedy: v.Remedy}

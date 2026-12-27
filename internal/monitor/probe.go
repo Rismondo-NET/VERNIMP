@@ -235,7 +235,7 @@ func (s *Service) probe(ctx context.Context, j engine.Job) error {
 	}
 	var expected any
 	if e.CertificateID != "" {
-		v, err := store.LatestVersion(ctx, s.DB.SQL(), e.CertificateID)
+		v, err := store.CurrentVersion(ctx, s.DB.SQL(), e.CertificateID)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return err
 		}

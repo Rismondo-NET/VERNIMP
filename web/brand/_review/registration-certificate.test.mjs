@@ -105,7 +105,7 @@ test('only the ordinary one of two certificates for the same name is offered to 
   assert.deepEqual(await offers(), []);
 }));
 
-test('purpose first opens the four enrollment paths by keyboard and Back returns to the choices', () => runConsoleWalk('first-purpose', async ({ page, dev, capture }) => {
+test('purpose first opens the five enrollment paths by keyboard and Back returns to the choices', () => runConsoleWalk('first-purpose', async ({ page, dev, capture }) => {
   const answers = forForm({ 'system-setups': { systemSetups: [] } });
   answers['scep-profiles'].serverAddressSet = true;
   const sent = [];
@@ -117,9 +117,9 @@ test('purpose first opens the four enrollment paths by keyboard and Back returns
     await page.click('#main a[href="#settings/scep/new?purpose=choose"]');
     await there(page, 'How will devices enroll?', '#modal');
     await focused(page, '#modal-title');
-    const choices = ['intune', 'printer', 'est', 'all'];
+    const choices = ['intune', 'device-id', 'printer', 'est', 'all'];
     assert.deepEqual(await page.eval("[...document.querySelectorAll('#modal a strong')].map(e => e.textContent)"),
-      ['Devices managed by Microsoft Intune', 'Printer or other device that uses SCEP', 'Device that uses EST', 'All options']);
+      ['Devices managed by Microsoft Intune', 'Intune devices: certificate with the Entra device ID', 'Printer or other device that uses SCEP', 'Device that uses EST', 'All options']);
     for (let i = 0; i <= choices.indexOf(choice); i++) await page.key('Tab', 9);
     await focused(page, `#modal a[href="#settings/scep/new${choice === 'all' ? '' : '?purpose=' + choice}"]`);
     const est = await page.text('#modal a[href$="purpose=est"]');

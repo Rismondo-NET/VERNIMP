@@ -70,10 +70,13 @@ func TestClassifyCustomFormats(t *testing.T) {
 		{"CN=#0c0161", ClassUnknown, "special characters"},
 		{"CN={{AAD_Device_ID}}\u200b", ClassUnknown, "special characters"},
 		{"CN={{AAD_Device_ID}}\n", ClassUnknown, "special characters"},
+		{"CN=\u00a0{{UserName}}", ClassUnknown, "special characters"},
+		{"CN={{UserName}}\u2003", ClassUnknown, "special characters"},
+		{"CN={{UserPrincipalName}}\u3000vpn", ClassUnknown, "special characters"},
 		{"CN={{AAD_Device_ID}},", ClassUnknown, "cannot read"},
 		{"CN=a=b@example.test", ClassUnknown, "cannot read"},
 		{"CN={{AAD_Device_ID}},2.5.4.3=x", ClassUnknown, "cannot read"},
-		{"CN\u00a0={{AAD_Device_ID}}", ClassUnknown, "cannot read"},
+		{"CN\u00a0={{AAD_Device_ID}}", ClassUnknown, "special characters"},
 		{"CN={AAD_Device_ID}", ClassUnknown, "not written as"},
 		{"CN={{ AAD_Device_ID }}", ClassUnknown, "not written as"},
 		{"CN={{{AAD_Device_ID}}}", ClassUnknown, "not written as"},
@@ -148,5 +151,90 @@ func TestClassifyKnowsWhatIsSupported(t *testing.T) {
 		if v := Classify(c.kind, c.store, "custom", c.format); v.Class != c.class || v.Reason == "" {
 			t.Errorf("%s %q %s = %+v, want %s", c.kind, c.store, c.format, v, c.class)
 		}
+	}
+}
+
+// Whether the common name of a profile can become the mark of a VERNIMP
+// profile, a hyphen and a device ID. Only that ends the enrollment without a list.
+func TestKeepsOutOfTheNamesWithAMark(t *testing.T) {
+	const mark = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	for _, c := range []struct {
+		store, format string
+		out           bool
+	}{
+		// Another VERNIMP profile, IDs and fixed text.
+		{"machine", "CN=BBBBBBBBBBBBBBBBBBBBBBBBBB-{{AAD_Device_ID}}", true},
+		{"machine", "CN=ABCDEFGHIJKLMNOPQRSTUVWXYB-{{AAD_Device_ID}}", true},
+		{"machine", "CN={{AAD_Device_ID}}", true},
+		{"machine", "CN={{AzureADDeviceId}},OU=Wi-Fi", true},
+		{"machine", "CN={{DeviceId}}", true},
+		{"machine", "CN=PC-{{AAD_Device_ID}}", true},
+		{"machine", "CN=ABCDEF{{AAD_Device_ID}}", true}, // the first hyphen comes too early
+		{"machine", "CN={{AAD_Device_ID}}-{{AzureADDeviceId}}", true},
+		{"machine", "CN={{DeviceId}}{{AAD_Device_ID}}", true},
+		{"machine", "CN={{DeviceId}}.devices.example.test", true},
+		{"machine", "CN=wifi-client", true},
+		{"machine", "CN=ABCDEFGH", true},
+		{"machine", "CN=0f0e0d0c-1b1a-4998-8776-554433221100", true},
+		// Names of users stay where they are, so fixed text beside them decides.
+		{"user", "CN={{UserName}}@users.example.test", true},
+		{"user", "CN=VPN-{{UserName}}", true},
+		{"user", "CN={{UserName}}-vpn", true},
+		{"user", "CN=VPN {{UserName}}", true},
+		{"user", "CN={{UserName}} vpn", true},
+		{"user", "CN={{UserName}} ab", true}, // a space inside stays
+		{"user", "CN={{UserName}}.{{AAD_Device_ID}}", true},
+
+		// The mark itself.
+		{"machine", "CN=" + mark + "-{{AAD_Device_ID}}", false},
+		{"machine", "CN=" + strings.ToLower(mark) + "-{{DeviceId}}", false},
+		{"machine", "CN=" + mark + "-0f0e0d0c-1b1a-4998-8776-554433221100", false},
+		{"machine", "CN=ABCDEFGHIJKLMNOPQR{{AAD_Device_ID}}", false}, // in doubt no
+		{"user", "CN=ABCD{{UserName}}", false},
+		{"user", "CN=" + mark + "-{{UserName}}", false},
+		// An ID can be missing, and a space can be cut off.
+		{"user", "CN={{AAD_Device_ID}}{{UserName}}", false},
+		{"user", "CN={{DeviceId}}{{UserPrincipalName}}", false},
+		{"user", "CN={{AAD_Device_ID}} {{UserName}}", false},
+		{"user", "CN=\u00a0{{UserName}}", false},
+		{"user", "CN={{UserName}}\u2003", false},
+		{"user", "CN={{UserPrincipalName}}\u3000vpn", false},
+		// Free text: a device has 63 characters for its name, and so has the form.
+		{"machine", "CN={{DeviceName}}", false},
+		{"machine", "CN=PC-{{DeviceName}}", false}, // a comma in the value ends the name early
+		{"machine", "CN={{DeviceName}}.example.test", false},
+		{"machine", "CN={{FullyQualifiedDomainName}}", false},
+		{"machine", "CN={{SerialNumber}}", false},
+		{"machine", "CN={{IMEI}}", false},
+		{"machine", "CN={{AAD_Device_ID}},OU={{DeviceName}}", false},
+		{"machine", "CN=BBBBBBBBBBBBBBBBBBBBBBBBBB-{{DeviceName}}", false},
+		{"user", "CN={{UserName}}", false},
+		{"user", "CN={{UserPrincipalName}}", false},
+		{"user", "CN={{UserName}},E={{EmailAddress}}", false},
+		{"user", "CN={{UserName}}-ab", false},
+		{"user", "CN={{UserName}}-{{AAD_Device_ID}}", false},
+		{"user", "CN=VPN-{{SurName}}", false},
+		// What nobody can judge.
+		{"machine", "CN={{Something_New}}", false},
+		{"machine", "CN=PC-{{Something_New}}", false},
+		{"machine", "CN=PC-{{UserName}}", false}, // not supported there
+		{"machine", "CN=", false},
+		{"machine", "OU=Laptops", false},
+		{"machine", "", false},
+		{"machine", "CN=PC-1,CN={{DeviceName}}", false},
+		{"machine", "CN={{AAD_Device_ID}},O={{OnPrem_Distinguished_Name}}", false},
+		{"machine", `CN="PC-1"`, false},
+	} {
+		if v := Classify(windowsProfile, c.store, "custom", c.format); v.KeepsOut(mark) != c.out {
+			t.Errorf("%q in a %s certificate: out = %v, %+v", c.format, c.store, !c.out, v)
+		}
+	}
+	for format := range otherFormats {
+		if v := Classify(windowsProfile, "machine", format, ""); v.KeepsOut(mark) {
+			t.Errorf("the preset %s: %+v", format, v)
+		}
+	}
+	if Classify("#microsoft.graph.newScepProfile", "machine", "custom", "CN={{AAD_Device_ID}}").KeepsOut(mark) {
+		t.Error("a kind of profile that nobody knows")
 	}
 }

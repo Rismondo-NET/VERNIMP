@@ -66,6 +66,9 @@ func (p Settings) asks() ([]issuingca.Ask, error) {
 	for _, value := range p.Names.CommonNames {
 		add(value, identity{Subject: []attribute{{"CN", value}}})
 	}
+	if p.WithoutList {
+		add("Entra device IDs", identity{Subject: []attribute{{"CN", "00000000-0000-4000-8000-000000000001"}}})
+	}
 	if p.manages(managedCommonName) {
 		add("Common names from Intune", identity{Subject: []attribute{{"CN", "device"}}})
 	}

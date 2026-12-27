@@ -99,6 +99,10 @@ type Server struct {
 
 	mu     sync.Mutex
 	intune map[string]*intuneLane // by profile
+	// readings has one place for each Entra tenant, see readTenant.
+	readings map[string]*tenantReading
+
+	leafCheck func(*x509.Certificate, string, []byte) string // tests only, see deviceLeafCheck
 }
 
 func New(ca *issuingca.Authority, opt Options) (*Server, error) {
@@ -112,7 +116,7 @@ func New(ca *issuingca.Authority, opt Options) (*Server, error) {
 	return &Server{ca: ca, opts: opt,
 		sources:  &ratelimit.Limiter{Clock: ca.Clock, Burst: 60, Every: 500 * time.Millisecond, MaxKeys: 4096},
 		profiles: &ratelimit.Limiter{Clock: ca.Clock, Burst: 600, Every: 100 * time.Millisecond, MaxKeys: 4096},
-		busy:     make(chan struct{}, 8), intune: map[string]*intuneLane{}}, nil
+		busy:     make(chan struct{}, 8), intune: map[string]*intuneLane{}, readings: map[string]*tenantReading{}}, nil
 }
 
 func origin(raw, scheme string) string {
@@ -160,7 +164,7 @@ const profileColumns = `p.id,p.name,p.ca_id,p.environment,p.policy,p.enabled,ca.
 	EXISTS(SELECT 1 FROM scep_credentials WHERE profile_id=p.id AND kind='challenge' AND retired_ms IS NULL),
 	COALESCE((SELECT not_after_ms FROM scep_credentials WHERE profile_id=p.id AND kind='intune' AND retired_ms IS NULL),0),
 	(SELECT count(*) FROM scep_requests WHERE profile_id=p.id AND state='pending'),COALESCE(p.stopped_ms,` + withheldNow + `,0),p.without_label,
-	COALESCE((SELECT json_object('id',w.id,'name',w.name,'enabled',json(iif(w.enabled,'true','false'))) FROM scep_profiles w WHERE w.without_label=1),'')`
+	COALESCE((SELECT json_object('id',w.id,'name',w.name,'enabled',json(iif(w.enabled,'true','false'))) FROM scep_profiles w WHERE w.without_label=1),''),p.updated_ms`
 
 const profileFrom = ` FROM scep_profiles p JOIN ca_profiles ca ON ca.id=p.ca_id LEFT JOIN approvals g ON g.id=p.grant_id`
 
@@ -176,7 +180,7 @@ func (s *Server) scanProfile(row interface{ Scan(...any) error }) (Profile, erro
 	var grant approval.Approval
 	var expires, ra int64
 	err := row.Scan(&p.ID, &p.Name, &p.CAID, &p.Environment, &policy, &p.Enabled, &source,
-		&grant.ID, &grant.State, &expires, &grant.SupersededBy, &ra, &p.ChallengeSet, &p.intuneEnd, &p.Pending, &p.stopped, &p.WithoutLabel, &p.withoutLabelNow)
+		&grant.ID, &grant.State, &expires, &grant.SupersededBy, &ra, &p.ChallengeSet, &p.intuneEnd, &p.Pending, &p.stopped, &p.WithoutLabel, &p.withoutLabelNow, &p.changed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, store.ErrNotFound
 	}
@@ -247,8 +251,7 @@ func (s *Server) profile(ctx context.Context, q store.Querier, id string) (Profi
 	if err != nil {
 		return p, err
 	}
-	err = s.complete(ctx, q, &p)
-	return p, err
+	return p, errors.Join(s.complete(ctx, q, &p), s.proof(ctx, q, &p))
 }
 
 // Profile returns one profile with the fingerprint a device operator compares.
@@ -318,7 +321,7 @@ func (s *Server) Profiles(ctx context.Context) ([]Profile, error) {
 		return nil, err
 	}
 	for i := range out {
-		if err := errors.Join(s.complete(ctx, s.db(), &out[i]), s.fingerprint(ctx, &out[i])); err != nil {
+		if err := errors.Join(s.complete(ctx, s.db(), &out[i]), s.proof(ctx, s.db(), &out[i]), s.fingerprint(ctx, &out[i])); err != nil {
 			return nil, err
 		}
 	}
@@ -356,6 +359,9 @@ func (s *Server) check(ctx context.Context, q store.Querier, in *ProfileInput) (
 	if in.RegistrationCertificateID != "" && (ca.Source != store.CASourceADCS || in.Protocol == ProtocolEST) {
 		return ca, input("only a SCEP profile with a Microsoft AD CS CA takes a registration certificate")
 	}
+	if in.deviceIdentity() && ca.Source != store.CASourceVernimp {
+		return ca, input("a device identity profile needs a VERNIMP CA. AD CS builds the certificate from its template and a public CA issues server certificates for DNS names, so neither can be held to the device ID and client sign-in alone. Choose a VERNIMP issuing CA")
+	}
 	if ca.Source == store.CASourceACME && s.opts.Orders != nil {
 		return s.checkPublic(ctx, q, ca, in)
 	}
@@ -369,6 +375,9 @@ func (s *Server) check(ctx context.Context, q store.Querier, in *ProfileInput) (
 	policy, err := s.ca.LeafPolicy(ctx, q, ca.ID)
 	if err != nil {
 		return ca, err
+	}
+	if in.deviceIdentity() {
+		in.fillDeviceIdentity()
 	}
 	// Without a choice the profile takes over what the CA issues.
 	if len(in.KeyUsages) == 0 {
@@ -393,6 +402,13 @@ func (s *Server) check(ctx context.Context, q store.Querier, in *ProfileInput) (
 	}
 	if in.ValidityDays > policy.LeafValidityDays {
 		return ca, input("the validity exceeds what the CA allows")
+	}
+	if in.deviceIdentity() {
+		if err := s.deviceIssuer(ctx, q, ca.ID); errors.As(err, new(deviceCAError)) {
+			return ca, input(err.Error())
+		} else if err != nil {
+			return ca, err
+		}
 	}
 	if err := s.ca.CheckEnrollmentUsage(ctx, q, ca.ID, in.usage()); errors.Is(err, issuingca.ErrCSRPolicy) {
 		return ca, input("the CA does not allow the chosen key usages or extended key usages. Change the CA policy or the profile")
@@ -496,6 +512,11 @@ func (s *Server) CreateProfile(ctx context.Context, actor string, in ProfileInpu
 	if len(in.Names.Intune) != 0 && !s.opts.IntuneNames {
 		return Profile{}, none, input(namesClosed)
 	}
+	// Without IDs a new device identity profile has no list. That is the choice
+	// of the owner of this product, and it is stored as such.
+	if in.deviceIdentity() && len(in.Names.CommonNames) == 0 {
+		in.WithoutList = true
+	}
 	key, err := s.prepareRA(in.Settings)
 	if err != nil {
 		return Profile{}, none, err
@@ -538,6 +559,11 @@ func (s *Server) CreateProfile(ctx context.Context, actor string, in ProfileInpu
 		}
 		if in.Authorization == AuthStatic {
 			if challenge, err = s.newStaticChallenge(ctx, tx, id); err != nil {
+				return err
+			}
+		}
+		if in.deviceIdentity() {
+			if _, err := freshMark(ctx, tx, id); err != nil {
 				return err
 			}
 		}
@@ -611,9 +637,17 @@ func (s *Server) UpdateProfile(ctx context.Context, actor, id string, in Profile
 		if in.Protocol != p.Protocol {
 			return input("the protocol of a profile cannot be changed. Create another profile")
 		}
+		if in.Kind == "" {
+			in.Kind = p.Kind
+		}
+		if in.Kind != p.Kind {
+			return input("the kind of a profile cannot be changed. Create another profile")
+		}
 		if in.onlyTurnsOff(p) {
 			return s.turnOff(ctx, tx, actor, p)
 		}
+		// An empty list stays what it was. It never opens a profile that had one.
+		in.WithoutList = in.WithoutList || p.WithoutList && len(in.Names.CommonNames) == 0
 		if s.closedNames(p.Settings) {
 			return input("this release cannot leave names to Intune, so this profile stays off. Create a new profile with a list of names")
 		}
@@ -642,6 +676,9 @@ func (s *Server) UpdateProfile(ctx context.Context, actor, id string, in Profile
 		// A profile with managed names stays with its Entra tenant even before any request.
 		if len(p.managed()) != 0 && p.Intune != nil && (in.Intune == nil || in.Intune.TenantID != p.Intune.TenantID) {
 			return input("a profile whose names Intune manages stays with its Entra tenant. Create a new profile, because Intune needs a new profile for it too")
+		}
+		if p.deviceIdentity() && p.Intune != nil && (in.Intune == nil || in.Intune.TenantID != p.Intune.TenantID) {
+			return input("a device identity profile stays with its Entra tenant. Create another profile for another tenant")
 		}
 		// The tenant decided about these certificates and waits for their reports.
 		if p.Intune != nil && in.Intune != nil && in.Intune.TenantID != p.Intune.TenantID {
@@ -672,8 +709,32 @@ func (s *Server) UpdateProfile(ctx context.Context, actor, id string, in Profile
 			in.Name, store.JSONString(in.Settings), enabled, store.Ms(s.now()), id); err != nil {
 			return err
 		}
-		if err := s.goOn(ctx, tx, actor, p, "saved"); err != nil {
-			return err
+		// Saving a profile says that its CA or its settings were corrected.
+		// Turning it on alone does not.
+		if changed || enabled == p.Enabled {
+			if err := s.goOn(ctx, tx, actor, p, "saved"); err != nil {
+				return err
+			}
+		}
+		if in.WithoutList != p.WithoutList {
+			// The mark of a time with a list was used without a reading of the
+			// Intune profiles. With a list nothing depends on them.
+			if in.WithoutList {
+				if _, err := freshMark(ctx, tx, id); err != nil {
+					return err
+				}
+			}
+			if err := s.ca.Audit.CloseAlert(ctx, tx, "scep_profile", id, proofCondition); err != nil {
+				return err
+			}
+		} else if in.WithoutList && p.Intune != nil && *in.Intune != *p.Intune {
+			// The proof was made through the app registration from before.
+			if p.proven.end(proofChanged); p.proven.lost == "" {
+				p.proven.problem = proofUnread // no device knows the mark
+			}
+			if err := saveProof(ctx, tx, id, p.proven); err != nil {
+				return err
+			}
 		}
 		if changed && p.openGrant() {
 			if err := s.ca.Approvals.RevokeSCEPEnrollment(ctx, tx, actor, p.GrantID); err != nil {
@@ -751,12 +812,10 @@ func (in ProfileInput) onlyTurnsOff(p Profile) bool {
 }
 
 // turnOff does not check the settings. The rules of the CA may have become
-// stricter since they were saved, and that may not keep a profile on.
+// stricter since they were saved, and that may not keep a profile on. A stop
+// stays: turning a profile off corrects nothing.
 func (s *Server) turnOff(ctx context.Context, tx *sql.Tx, actor string, p Profile) error {
 	if _, err := tx.ExecContext(ctx, "UPDATE scep_profiles SET enabled=0,updated_ms=? WHERE id=?", store.Ms(s.now()), p.ID); err != nil {
-		return err
-	}
-	if err := s.goOn(ctx, tx, actor, p, "saved"); err != nil {
 		return err
 	}
 	return s.event(ctx, tx, actor, p.Protocol+".profile_changed", p.ID, map[string]any{"enabled": false, "settings_changed": false, "authorization": p.Authorization,
@@ -826,7 +885,7 @@ func (s *Server) DeleteProfile(ctx context.Context, actor, id string) error {
 				return err
 			}
 		}
-		for _, table := range []string{"scep_requests", "scep_challenges"} {
+		for _, table := range []string{"scep_requests", "scep_challenges", "scep_device_proofs"} {
 			if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE profile_id=?", id); err != nil {
 				return err
 			}
@@ -834,7 +893,7 @@ func (s *Server) DeleteProfile(ctx context.Context, actor, id string) error {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM scep_profiles WHERE id=?", id); err != nil {
 			return err
 		}
-		for _, condition := range []string{grantCondition, intuneCondition, stopCondition, registrationCondition} {
+		for _, condition := range []string{grantCondition, intuneCondition, stopCondition, registrationCondition, proofCondition} {
 			if err := s.ca.Audit.CloseAlert(ctx, tx, "scep_profile", id, condition); err != nil {
 				return err
 			}

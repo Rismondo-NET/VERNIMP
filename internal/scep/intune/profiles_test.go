@@ -3,6 +3,7 @@ package intune_test
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -137,5 +138,71 @@ func TestProfilesSignInAnew(t *testing.T) {
 	_ = c.Validate(t.Context(), app, "t", []byte("no request"))
 	if d.Calls("token") != tokens+2 || d.Calls("validateRequest") != 1 {
 		t.Error("the validation lost its tokens")
+	}
+}
+
+// A reading for the proof of a device identity profile has the version of each
+// profile and the groups of the chosen ones. What stops it does not hide what
+// it found.
+func TestReadProfilesWithTheirAssignments(t *testing.T) {
+	d, c, app := connected(t)
+	exact := scepProfile("exact")
+	exact["version"], exact["lastModifiedDateTime"], exact["subjectAlternativeNameType"], exact["customSubjectAlternativeNames"] = 3, "2026-12-01T08:00:00Z", "none", []any{}
+	odd := scepProfile("odd")
+	odd["id"] = "../x?y"
+	d.Configurations("", []any{exact, odd}, []any{scepProfile("other")})
+	d.Assign("id-exact", "group-b", "group-a")
+	chosen := func(p intune.CertificateProfile) bool { return p.Name != "other" }
+	got, err := c.ReadProfiles(t.Context(), app, chosen)
+	if err != nil || len(got.Profiles) != 3 || len(got.Assignments) != 1 || strings.Index(got.Assignments["id-exact"], "group-a") > strings.Index(got.Assignments["id-exact"], "group-b") || d.Calls("assignments") != 1 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if p := got.Profiles[0]; p.Version != "3" || p.Modified == "" || !p.CommonNameAlone("{{AAD_Device_ID}}") || p.CommonNameAlone("{{aad_device_id}}") {
+		t.Errorf("exact = %+v", p)
+	}
+	for key, value := range map[string]any{"certificateStore": "user", "subjectNameFormat": "commonName", "subjectNameFormatString": "CN={{AAD_Device_ID}},O=x",
+		"subjectAlternativeNameType": "userPrincipalName", "customSubjectAlternativeNames": []any{map[string]any{"sanType": "domainNameService", "name": "x"}}, "@odata.type": "#microsoft.graph.macOSScepCertificateProfile"} {
+		other := map[string]any{}
+		for k, v := range exact {
+			other[k] = v
+		}
+		other[key] = value
+		d.Configurations("", []any{other})
+		if got, err := c.ReadProfiles(t.Context(), app, chosen); err != nil || got.Profiles[0].CommonNameAlone("{{AAD_Device_ID}}") {
+			t.Errorf("%s = %v counts as the device ID alone (%v)", key, value, err)
+		}
+	}
+	d.Configurations("", []any{exact})
+	d.Fail("assignments", http.StatusServiceUnavailable)
+	var down *intune.Unavailable
+	if got, err := c.ReadProfiles(t.Context(), app, chosen); !errors.As(err, &down) || len(got.Profiles) != 1 || len(got.Assignments) != 0 {
+		t.Errorf("without the assignments: %+v %v", got, err)
+	}
+	d.Fail("assignments", 0)
+	d.Configurations("https://elsewhere.example.test/next", []any{exact})
+	if got, err := c.ReadProfiles(t.Context(), app, chosen); !errors.Is(err, intune.ErrForeignPage) || len(got.Profiles) != 1 {
+		t.Errorf("a list that ends early: %+v %v", got, err)
+	}
+}
+
+// Only what gives the profile to somebody counts as assigned.
+func TestTargetsOfAnAssignment(t *testing.T) {
+	const kind, filter, mode = `{"@odata.type":"#microsoft.graph.`, `"deviceAndAppManagementAssignmentFilterId":`, `"deviceAndAppManagementAssignmentFilterType":`
+	for text, want := range map[string]struct {
+		targets  []intune.Assignment
+		assigned bool
+	}{
+		"": {nil, false},
+		kind + `exclusionGroupAssignmentTarget","groupId":"g1"}`: {[]intune.Assignment{{Kind: "excluded_group", GroupID: "g1"}}, false},
+		kind + `exclusionGroupAssignmentTarget","groupId":"g1"}` + "\n" + kind + `groupAssignmentTarget","groupId":"g2",` + filter + `"f1",` + mode + `"include"}`: {[]intune.Assignment{{Kind: "excluded_group", GroupID: "g1"}, {Kind: "group", GroupID: "g2", FilterID: "f1", FilterMode: "include"}}, true},
+		kind + `allDevicesAssignmentTarget",` + filter + `null,` + mode + `"none"}`:                                                                                {[]intune.Assignment{{Kind: "all_devices"}}, true},
+		kind + `allDevicesAssignmentTarget",` + filter + `"00000000-0000-0000-0000-000000000000",` + mode + `"none"}`:                                              {[]intune.Assignment{{Kind: "all_devices"}}, true},
+		kind + `allLicensedUsersAssignmentTarget",` + filter + `"f1",` + mode + `"exclude"}`:                                                                       {[]intune.Assignment{{Kind: "all_users", FilterID: "f1", FilterMode: "exclude"}}, true},
+		kind + `somethingNew"}`: {[]intune.Assignment{{Kind: "other"}}, true},
+		"not JSON":              {[]intune.Assignment{{Kind: "other"}}, true},
+	} {
+		if got := intune.Targets(text); !slices.Equal(got, want.targets) || intune.Assigned(text) != want.assigned {
+			t.Errorf("%s: %+v, assigned %v", text, got, intune.Assigned(text))
+		}
 	}
 }

@@ -125,6 +125,9 @@ func TestIntuneReadScriptAddsOnePermission(t *testing.T) {
 	if reading.SCEPProfile != "" || reading.Missing != "" || strings.Contains(ordinary.Script, "ReadProfiles = $true") {
 		t.Fatalf("script = %+v", reading)
 	}
+	if !strings.Contains(reading.Script, "the assignments of the SCEP profiles in this tenant that belong to VERNIMP") {
+		t.Error("the question does not say which assignments are read")
+	}
 	in := ProfileInput{Name: p.Name, CAID: p.CAID, Settings: p.Settings}
 	in.Intune = &Intune{TenantID: "00000000-0000-4000-8000-0000000000bb", ClientID: intunedouble.Client}
 	_, _, err = w.s.UpdateProfile(w.ctx, "admin", p.ID, in)

@@ -182,6 +182,8 @@
     connectSCEPIntune: ['PUT', '/api/v1/scep-profiles/{id}/intune-connection'],
     checkSCEPIntune: ['POST', '/api/v1/scep-profiles/{id}/intune-check'],
     readSCEPIntuneProfiles: ['POST', '/api/v1/scep-profiles/{id}/intune-profiles'],
+    newSCEPIntuneMark: ['POST', '/api/v1/scep-profiles/{id}/intune-mark'],
+    confirmSCEPIntuneAssignments: ['POST', '/api/v1/scep-profiles/{id}/intune-assignments'],
     scepChallenges: ['GET', '/api/v1/scep-profiles/{id}/challenges'],
     createSCEPChallenge: ['POST', '/api/v1/scep-profiles/{id}/challenges'],
     revokeSCEPChallenge: ['DELETE', '/api/v1/scep-profiles/{id}/challenges/{challenge}'],
@@ -719,7 +721,7 @@ ${JSON.stringify(body)}`);
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
 
-    const timeout = AbortSignal.timeout((file && params.platform) || name === 'uploadAdcsRevocationList' ? 300000 : ['createBackup', 'createInstallationBackup', 'startTenantConversion', 'sendCustomerReport', 'readSCEPIntuneProfiles', 'checkSCEPIntune'].includes(name) ? 60000 : TIMEOUT_MS);
+    const timeout = AbortSignal.timeout((file && params.platform) || name === 'uploadAdcsRevocationList' ? 300000 : ['createBackup', 'createInstallationBackup', 'startTenantConversion', 'sendCustomerReport', 'readSCEPIntuneProfiles', 'checkSCEPIntune', 'newSCEPIntuneMark', 'confirmSCEPIntuneAssignments'].includes(name) ? 60000 : TIMEOUT_MS);
     let response;
     let text = '';
     try {

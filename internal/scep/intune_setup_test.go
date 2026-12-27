@@ -104,7 +104,11 @@ func TestIntuneProfileWaitsForItsConnection(t *testing.T) {
 	in.Enabled, in.Intune = &on, &app
 	next, _, err = w.s.UpdateProfile(w.ctx, "admin", p.ID, in)
 	w.ok(err)
-	if next.Status != "active" || next.IntuneCertificate.Fingerprint != p.IntuneCertificate.Fingerprint {
+	if next.Status != "stopped" {
+		t.Fatalf("turning it on ended the stop: %s", next.Status)
+	}
+	w.ok(w.s.Resume(w.ctx, "admin", p.ID))
+	if next = w.load(p); next.Status != "active" || next.IntuneCertificate.Fingerprint != p.IntuneCertificate.Fingerprint {
 		t.Fatalf("connected = %+v", next)
 	}
 	if got := d.enroll(); got.status != wire.SUCCESS {

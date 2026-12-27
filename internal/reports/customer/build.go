@@ -749,9 +749,10 @@ func (b *builder) issues(ctx context.Context) error {
 			b.Issues = append(b.Issues, i)
 		}
 		return nil
-	}, `SELECT v.certificate_id,v.id,v.order_id,v.not_after_ms,v.serial,v.fingerprint,COALESCE(v.received_ms,v.created_ms),v.deleted_before
-		FROM json_each(?) wanted CROSS JOIN versions v ON v.certificate_id=wanted.value
-		WHERE COALESCE(v.received_ms,v.created_ms)<=? ORDER BY v.certificate_id,v.created_ms,v.rowid`, b.ids, store.Ms(b.At))
+	}, `SELECT certificate_id,versions.id,order_id,not_after_ms,serial,fingerprint,COALESCE(received_ms,created_ms),deleted_before
+		FROM json_each(?) wanted CROSS JOIN versions ON versions.certificate_id=wanted.value
+		WHERE COALESCE(received_ms,created_ms)<=? AND NOT `+store.UnreleasedDeviceVersion+`
+		ORDER BY certificate_id,created_ms,versions.rowid`, b.ids, store.Ms(b.At))
 	for _, v := range previous {
 		if v.deleted > 0 {
 			b.Trimmed++

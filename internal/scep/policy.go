@@ -60,18 +60,29 @@ type Profile struct {
 	// Stopped is only filled for a single profile that sends nothing to the CA,
 	// because the CA issued what the profile does not allow.
 	Stopped *Stop `json:"stopped,omitempty"`
+	// DeviceEnrollment is set for a connected profile without a list of IDs.
+	DeviceEnrollment *DeviceEnrollment `json:"deviceEnrollment,omitempty"`
 	// WithoutLabel says that the profile answers at the address without a
 	// label as well. WithoutLabelURL is that address, where it can be offered.
 	WithoutLabel    bool   `json:"withoutLabel"`
 	WithoutLabelURL string `json:"withoutLabelUrl,omitempty"`
 	GrantView
-	intuneEnd, stopped int64
-	withoutLabelNow    string // see WithoutLabelNow
+	intuneEnd, stopped, changed int64
+	withoutLabelNow             string       // see WithoutLabelNow
+	proven                      *deviceProof // of a device identity profile
 }
 
 // Settings are the parts of a profile an administrator edits.
 type Settings struct {
 	Protocol string `json:"protocol"`
+	// Kind is empty, or KindDeviceIdentity. It is chosen when the profile is
+	// created and left out when empty, so that the settings of every other
+	// profile stay as they were stored.
+	Kind string `json:"kind,omitempty"`
+	// WithoutList lets every device enroll that the Intune profile of a device
+	// identity profile is assigned to. Without it only the listed IDs may. It is
+	// a setting of its own, so that an empty list never means everybody.
+	WithoutList bool `json:"withoutList,omitempty"`
 	// Template is the AD CS template the certificates come from.
 	Template string `json:"template,omitempty"`
 	// RegistrationCertificateID names the certificate of the AD CS CA that
@@ -311,6 +322,12 @@ func (s Settings) validate() error {
 	}
 	if err := s.checkManaged(); err != nil {
 		return err
+	}
+	if err := s.checkKind(); err != nil {
+		return err
+	}
+	if s.WithoutList { // it has no names, see checkKind
+		return nil
 	}
 	return s.Names.validate()
 }

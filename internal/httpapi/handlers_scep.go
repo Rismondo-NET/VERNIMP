@@ -33,6 +33,8 @@ func (s *Server) scepRoutes() []route {
 		{http.MethodPut, profile + "/intune-connection", false, authz.ManageEnrollment, s.connectSCEPIntune, scopeTenant, viaSession},
 		{http.MethodPost, profile + "/intune-check", false, authz.ManageEnrollment, s.checkSCEPIntune, scopeTenant, viaSession},
 		{http.MethodPost, profile + "/intune-profiles", false, authz.ManageEnrollment, s.readSCEPIntuneProfiles, scopeTenant, viaSession},
+		{http.MethodPost, profile + "/intune-mark", false, authz.ManageEnrollment, s.newSCEPIntuneMark, scopeTenant, viaSession},
+		{http.MethodPost, profile + "/intune-assignments", false, authz.ManageEnrollment, s.confirmSCEPIntuneAssignments, scopeTenant, viaSession},
 		{http.MethodGet, profile + "/challenges", false, authz.ManageEnrollment, s.scepChallenges, scopeTenant, viaSession},
 		{http.MethodPost, profile + "/challenges", false, authz.ManageEnrollment, s.createSCEPChallenge, scopeTenant, viaSession},
 		{http.MethodDelete, profile + "/challenges/{challenge}", false, authz.ManageEnrollment, s.revokeSCEPChallenge, scopeTenant, viaSession},
@@ -256,6 +258,34 @@ func (s *Server) readSCEPIntuneProfiles(c *call) (int, any, error) {
 	}
 	c.w.Header().Set("Cache-Control", "no-store")
 	return ok(result)
+}
+
+func (s *Server) newSCEPIntuneMark(c *call) (int, any, error) {
+	if c.token == "" {
+		return failed(errForbidden)
+	}
+	p, err := s.as(c).NewSCEPIntuneMark(c.r.Context(), c.id())
+	if err != nil {
+		return failed(err)
+	}
+	return ok(p)
+}
+
+func (s *Server) confirmSCEPIntuneAssignments(c *call) (int, any, error) {
+	if c.token == "" {
+		return failed(errForbidden)
+	}
+	var in struct {
+		Revision string `json:"revision"`
+	}
+	if err := decode(c, &in); err != nil {
+		return failed(err)
+	}
+	p, err := s.as(c).ConfirmSCEPIntuneAssignments(c.r.Context(), c.id(), in.Revision)
+	if err != nil {
+		return failed(err)
+	}
+	return ok(p)
 }
 
 func (s *Server) connectSCEPIntune(c *call) (int, any, error) {

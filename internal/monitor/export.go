@@ -113,6 +113,11 @@ func (s *Service) Export(ctx context.Context, actor, certificateID, versionID st
 		if err != nil {
 			return err
 		}
+		if held, err := store.VersionUnreleased(ctx, tx, v.ID); err != nil {
+			return err
+		} else if held {
+			return invalid("VERNIMP has not released this certificate to its device, so nobody can download it. If it shows as withheld, decide whether to revoke it")
+		}
 		id := store.NewID("download")
 		var grant string
 		if opt.Private() {

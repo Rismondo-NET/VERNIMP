@@ -699,6 +699,15 @@ func TestSCEPADCSStopsAfterAWrongCertificate(t *testing.T) {
 	if status := d.admin().must(200, "GET", path, nil)["status"]; status != "stopped" { // before anything settled it
 		t.Fatalf("status = %v", status)
 	}
+	// Turning it off and on corrects nothing.
+	for _, enabled := range []bool{false, true} {
+		body := d.body("Laptops", "one_time")
+		body["enabled"] = enabled
+		d.admin().must(200, "PUT", path, body)
+	}
+	if status := d.admin().must(200, "GET", path, nil)["status"]; status != "stopped" || alerts() != 1 {
+		t.Fatalf("off and on: %v, %d alerts", status, alerts())
+	}
 	if view := d.admin().must(200, "PUT", path, d.body("Laptops", "one_time")); view["status"] != "active" {
 		t.Fatalf("after saving: %v", view["status"])
 	}

@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -285,7 +286,7 @@ func (s *Server) withIntuneCredential(ctx context.Context, p Profile, ask func(c
 
 // reportable are refusals of a request that Intune would have accepted. An
 // administrator who looks in Intune has to find them there too.
-var reportable = []string{causeKeyType, causeName, causeSubject, causeForm, causeMark, causeLimit, causeGrant, causeIssuer}
+var reportable = []string{causeKeyType, causeName, causeSubject, causeForm, causeMark, causeLimit, causeGrant, causeIssuer, causeDeviceID}
 
 // withIntune finishes what enroll started. Intune is asked between two
 // transactions, never inside one: the first decides that everything else is in
@@ -301,6 +302,11 @@ func (s *Server) withIntune(ctx context.Context, p Profile, m *message, req *req
 				defer func() { <-calls }()
 			default:
 				return errBusy
+			}
+			if !refused {
+				if err := s.deviceProven(ctx, p); err != nil {
+					return err
+				}
 			}
 			return s.askIntune(ctx, p, func(ctx context.Context, app intune.App) error {
 				return s.opts.Intune.Validate(ctx, app, m.transaction, req.csr.Raw)
@@ -355,8 +361,13 @@ func (s *Server) intuneRefusal(err error) error {
 // report sends outstanding reports of a profile, or those of one transaction. It
 // says whether any of them came to an end. A certificate is handed out only
 // after its report, as Microsoft requires of a third-party CA. A report whose
-// answer was lost is sent again with the same transaction ID.
+// answer was lost is sent again with the same transaction ID. Without a list of
+// devices, the caller always looks again, since a new reading can have decided
+// about a certificate that Intune knows already.
 func (s *Server) report(ctx context.Context, p Profile, transaction string) bool {
+	if err := s.proveDevices(ctx, p.ID, proofLife, proofRetry, proofWait); err != nil {
+		s.opts.Log.Error("the profiles in Intune could not be read", "error", err.Error())
+	}
 	lane := s.lane(p.ID)
 	if !lane.reporting.TryLock() {
 		return false // the device asks again
@@ -398,9 +409,15 @@ func (s *Server) report(ctx context.Context, p Profile, transaction string) bool
 	if len(waiting) > reportBatch {
 		waiting = waiting[:reportBatch]
 	}
-	ended, failures := false, 0
+	ended, failures := p.WithoutList, 0
 	for _, o := range waiting {
-		err := s.reportOne(ctx, p, o.record)
+		var err error
+		if o.guarded() {
+			err = s.recheckReport(ctx, &o.record)
+		}
+		if err == nil {
+			err = s.reportOne(ctx, p, o.record)
+		}
 		var no *intune.Rejected
 		result, detail := reportSent, map[string]any{"request": o.id, "outcome": o.state}
 		switch {
@@ -408,6 +425,10 @@ func (s *Server) report(ctx context.Context, p Profile, transaction string) bool
 			result, detail["answer"] = reportFailed, no.Code
 		case err != nil && s.now().Sub(store.T(o.created)) > reportLife:
 			result, detail["answer"] = reportFailed, "unreachable"
+		case errors.Is(err, errUnproven):
+			lane.attempts++
+			lane.failed[o.id] = lane.attempts
+			continue
 		case err != nil:
 			s.opts.Log.Warn("a report to Intune was not delivered", "request", o.id, "error", err.Error())
 			lane.attempts++
@@ -438,6 +459,27 @@ func (s *Server) report(ctx context.Context, p Profile, transaction string) bool
 	return ended
 }
 
+// errUnproven holds back a report until VERNIMP can tell whether the device may
+// still get the certificate.
+var errUnproven = errors.New("the decision about the certificate cannot be proven now")
+
+func (s *Server) recheckReport(ctx context.Context, row *record) error {
+	return s.ca.DB.Tx(ctx, func(tx *sql.Tx) error {
+		now, err := scanRecord(tx.QueryRowContext(ctx, "SELECT "+recordColumns+" FROM scep_requests WHERE id=?", row.id))
+		if err != nil {
+			return err
+		}
+		if *row = now; !row.guarded() {
+			return nil
+		}
+		waits, err := s.recheck(ctx, tx, row)
+		if err == nil && waits {
+			err = errUnproven
+		}
+		return err
+	})
+}
+
 // scanWith appends one column to those of a record.
 type scanWith struct {
 	row  interface{ Scan(...any) error }
@@ -453,7 +495,7 @@ func (s *Server) reportOne(ctx context.Context, p Profile, row record) error {
 	}
 	if row.state == stateRefused {
 		code := intune.RefusedByPolicy
-		if row.cause == causeOrder || row.cause == causeIssuer || causeKind(row.cause) == causeCertificate {
+		if row.cause == causeOrder || row.cause == causeIssuer || causeKind(row.cause) == causeCertificate || strings.HasPrefix(row.cause, withheldDevice) {
 			code = intune.IssuanceFailed
 		}
 		return s.askIntune(ctx, p, func(ctx context.Context, app intune.App) error {
@@ -496,6 +538,11 @@ func (s *Server) CheckIntune(ctx context.Context, actor, id string) (IntuneCheck
 	var down *intune.Unavailable
 	if err != nil && !errors.As(err, &down) {
 		return IntuneCheck{}, err
+	}
+	if err == nil {
+		if err := s.proveDevices(ctx, id, 0, 0, intuneTimeout); err != nil {
+			return IntuneCheck{}, err
+		}
 	}
 	out := IntuneCheck{OK: err == nil, Message: "Entra ID accepts the certificate, and Microsoft Graph names the validation service of this tenant. Whether Intune accepts the permission shows with the first device."}
 	if err != nil {

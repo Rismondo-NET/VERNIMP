@@ -10,7 +10,7 @@
   // Kinds of GET /api/v1/search, in its order: heading, name in a sentence, address and the words that tell objects apart.
   const KINDS = {
     certificate: ['Certificates', r => `#certificates/${r.id}${r.version ? '?version=' + r.version.id : ''}`,
-      r => [r.archived && 'Archived', V.certificateLists[r.category], r.version && `Version ${r.version.number} has this ${r.version.matched === 'serial' ? 'serial number' : 'fingerprint'}`, r.detail]],
+      r => [r.archived && 'Archived', V.certificateLists[r.category], r.version && `Version ${r.version.number} has this ${r.version.matched === 'serial' ? 'serial number' : 'fingerprint'}${r.version.unreleased ? ', not released to the device' : ''}`, r.detail]],
     consumer: ['Systems', r => `#consumers/${r.id}`],
     service: ['Services', r => `#consumers/${r.consumerId}?binding=${r.id}`],
     monitored_endpoint: ['Watched services', r => `#discovery/monitored-endpoints/${r.id}`],

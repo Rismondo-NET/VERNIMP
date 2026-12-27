@@ -72,6 +72,7 @@ type Double struct {
 	waiting    chan struct{} // one entry once a request is held
 	pages      [][]any       // the configuration profiles; nil without the permission
 	last       string        // the next link after the last page
+	assigned   map[string][]any
 }
 
 // Start runs the double until the test ends. An unexpected request fails the
@@ -186,6 +187,30 @@ func (d *Double) Configurations(last string, pages ...[]any) {
 	d.pages, d.last = append([][]any{}, pages...), last
 }
 
+// Assign sets the groups that a configuration profile is assigned to.
+func (d *Double) Assign(profile string, groups ...string) {
+	targets := []map[string]any{}
+	for _, g := range groups {
+		targets = append(targets, map[string]any{"@odata.type": "#microsoft.graph.groupAssignmentTarget", "groupId": g})
+	}
+	d.AssignTargets(profile, targets...)
+}
+
+// AssignTargets sets the assignments of a configuration profile as Graph sends
+// them, for example with a filter.
+func (d *Double) AssignTargets(profile string, targets ...map[string]any) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	list := []any{}
+	for i, target := range targets {
+		list = append(list, map[string]any{"id": fmt.Sprint(profile, "_", i), "target": target})
+	}
+	if d.assigned == nil {
+		d.assigned = map[string][]any{}
+	}
+	d.assigned[profile] = list
+}
+
 // ConfigurationsLink is the address of a page.
 func ConfigurationsLink(page int) string {
 	return fmt.Sprintf("https://graph.microsoft.com/beta/deviceManagement/deviceConfigurations?$skiptoken=%d", page)
@@ -248,6 +273,11 @@ func (d *Double) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && r.URL.Path == "/beta/deviceManagement/deviceConfigurations":
 		if !d.forced(w, "deviceConfigurations") && d.bearer(w, r, "graph") {
 			d.configurations(w, r)
+		}
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/beta/deviceManagement/deviceConfigurations/") && strings.HasSuffix(r.URL.Path, "/assignments"):
+		if !d.forced(w, "assignments") && d.bearer(w, r, "graph") {
+			list := d.assigned[strings.Split(r.URL.Path, "/")[4]]
+			answer(w, http.StatusOK, map[string]any{"value": append([]any{}, list...)})
 		}
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, base+"/ScepActions/"):
 		operation := strings.TrimPrefix(r.URL.Path, base+"/ScepActions/")

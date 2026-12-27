@@ -8,9 +8,10 @@ import (
 )
 
 // Class says what a certificate profile of Intune can put into the common name
-// of a request. It is information for an administrator. No decision about a
-// certificate may rest on it: it describes a profile as it was when it was
-// read, not the one that a challenge came from.
+// of a request. It describes a profile as it was when it was read, not the one
+// that a challenge came from. So it never allows a certificate: for a device
+// identity profile without a list of IDs, one profile that can ask for its
+// names, or that cannot be judged, stops the issuing, see KeepsOut.
 type Class string
 
 const (
@@ -31,6 +32,42 @@ type Verdict struct {
 	Class  Class
 	Reason string
 	Remedy string
+	// name is an open common name in which only IDs and the names of users
+	// stand beside fixed text, so that the fixed text is certain to stay.
+	name string
+}
+
+// KeepsOut says that the common name can never be this mark, a hyphen and a
+// device ID, whatever the values of its variables are. Where a device or an
+// unknown variable can fill the name, or it cannot be judged, the answer is no.
+func (v Verdict) KeepsOut(mark string) bool {
+	if v.Class == ClassDeviceID || v.Class == ClassNotDeviceID {
+		return true
+	}
+	if v.name == "" {
+		return false
+	}
+	fixed, inName, form := variable.Split(v.name, -1), variablesOf(v.name), strings.ToUpper(mark)+"-"
+	other := func(extra string) func(rune) bool {
+		return func(r rune) bool { return !strings.ContainsRune("0123456789-abcdefABCDEF"+extra, r) }
+	}
+	if strings.ContainsFunc(strings.Join(fixed, ""), other(" ghijklmnopqrstuvwxyzGHIJKLMNOPQRSTUVWXYZ")) {
+		return true // neither the mark nor an ID has this character, and nobody cuts it off
+	}
+	start, end := strings.ToUpper(fixed[0]), fixed[len(fixed)-1]
+	if len(inName) == 0 {
+		return !strings.HasPrefix(start, form)
+	}
+	if !slices.ContainsFunc(inName, func(v string) bool { return slices.Contains(plainUser, v) }) {
+		start += "????????-" // how an ID begins. One that is missing would leave the name of a user alone.
+	}
+	for i := range min(len(start), len(form)) {
+		if start[i] != '?' && start[i] != form[i] {
+			return true
+		}
+	}
+	// The form ends with an ID, which has 36 characters.
+	return strings.ContainsFunc(end[max(0, len(end)-36):], other(""))
 }
 
 // kind is a documented type of a SCEP certificate profile.
@@ -49,7 +86,7 @@ var (
 		"commonNameAsIMEI": "Common name as IMEI", "commonNameAsSerialNumber": "Common name as serial number", formatCustom: "Custom",
 		"commonNameAsAadDeviceId": "Common name as Entra device ID", "commonNameAsIntuneDeviceId": "Common name as Intune device ID", "commonNameAsDurableDeviceId": "Common name as durable device ID"}
 	kinds = map[string]kind{
-		"#microsoft.graph.windows81SCEPCertificateProfile":          {platform: platformWindows, formats: otherFormats},
+		typeWindows: {platform: platformWindows, formats: otherFormats},
 		"#microsoft.graph.windowsPhone81SCEPCertificateProfile":     {platform: "Windows Phone 8.1", formats: otherFormats},
 		"#microsoft.graph.androidScepCertificateProfile":            {platform: "Android device administrator", formats: otherFormats},
 		"#microsoft.graph.androidForWorkScepCertificateProfile":     {platform: "Android for Work", formats: otherFormats, workProfile: true},
@@ -62,6 +99,8 @@ var (
 )
 
 const (
+	typeWindows = "#microsoft.graph.windows81SCEPCertificateProfile"
+
 	platformWindows = "Windows"
 	platformAOSP    = "Android (AOSP)"
 
@@ -134,15 +173,15 @@ func unsupported(k kind, store, name string) string {
 func Classify(odataType, store, format, custom string) Verdict {
 	k, ok := kinds[odataType]
 	if !ok {
-		return Verdict{ClassUnknown, "VERNIMP does not know this kind of profile.", remedyUnknown}
+		return Verdict{Class: ClassUnknown, Reason: "VERNIMP does not know this kind of profile.", Remedy: remedyUnknown}
 	}
 	if _, ok := k.formats[format]; !ok {
-		return Verdict{ClassUnknown, "VERNIMP does not know the subject name format of this profile.", remedyUnknown}
+		return Verdict{Class: ClassUnknown, Reason: "VERNIMP does not know the subject name format of this profile.", Remedy: remedyUnknown}
 	}
 	if format == formatCustom {
 		for _, name := range variablesOf(custom) {
 			if reason := unsupported(k, store, name); reason != "" {
-				return Verdict{ClassUnknown, reason, remedyStore}
+				return Verdict{Class: ClassUnknown, Reason: reason, Remedy: remedyStore}
 			}
 		}
 		return classifyCustom(custom)
@@ -158,17 +197,21 @@ func Classify(odataType, store, format, custom string) Verdict {
 	return open("The name comes from the user or the directory. Microsoft does not document that it can never look like a device ID.")
 }
 
-func open(reason string) Verdict { return Verdict{ClassOpen, reason, remedyDeviceID} }
+func open(reason string) Verdict {
+	return Verdict{Class: ClassOpen, Reason: reason, Remedy: remedyDeviceID}
+}
 
-func unclear(reason string) Verdict { return Verdict{ClassUnknown, reason, remedyUnclear} }
+func unclear(reason string) Verdict {
+	return Verdict{Class: ClassUnknown, Reason: reason, Remedy: remedyUnclear}
+}
 
 func classifyCustom(custom string) Verdict {
 	if strings.TrimSpace(custom) == "" {
 		return unclear("The subject name format is custom, but Microsoft Graph sent no text for it.")
 	}
 	// Escaping, quoting, several values in one field and characters that nobody
-	// sees can change where the common name ends.
-	if strings.ContainsAny(custom, "\"\\+;#<>") || strings.ContainsFunc(custom, func(r rune) bool { return unicode.In(r, unicode.C, unicode.Zl, unicode.Zp) }) {
+	// sees, or that count as a space, can change where the common name ends.
+	if strings.ContainsAny(custom, "\"\\+;#<>") || strings.ContainsFunc(custom, func(r rune) bool { return r != ' ' && unicode.In(r, unicode.C, unicode.Z) }) {
 		return unclear("The subject name format has quotation marks, a backslash or other special characters, so it is not certain what the common name becomes.")
 	}
 	name, count, others := "", 0, []string(nil)
@@ -197,8 +240,8 @@ func classifyCustom(custom string) Verdict {
 	}
 	for _, v := range others {
 		if v != varEntraID && v != varEntraIDToo && v != varIntuneID {
-			return Verdict{ClassOpen, "Another field holds {{" + v + "}}. Microsoft does not document that its value can never affect the common name.",
-				"Remove that variable or put fixed text in its place."}
+			return Verdict{Class: ClassOpen, Reason: "Another field holds {{" + v + "}}. Microsoft does not document that its value can never affect the common name.",
+				Remedy: "Remove that variable or put fixed text in its place."}
 		}
 	}
 	if name == "{{"+varEntraID+"}}" || name == "{{"+varEntraIDToo+"}}" {
@@ -226,14 +269,18 @@ func classifyCustom(custom string) Verdict {
 		return open("{{" + free + "}} comes from the directory and can hold characters that end the common name early, so no text around it is certain to stay.")
 	case strings.Contains(variable.ReplaceAllString(name, ""), "@"):
 		return Verdict{Class: ClassNotDeviceID, Reason: "The common name always contains an @, and a device ID never does."}
-	case user != "":
-		return open("{{" + user + "}} comes from the directory and not from the device. Nothing in the format rules out that it looks like the ID of a device.")
-	case len(inName) == 0:
-		return open("The common name is the same fixed text for every device.")
-	case len(inName) == 1 && name == "{{"+varIntuneID+"}}":
-		return open("{{" + varIntuneID + "}} is the ID that Intune gives the device. It looks like the ID of Entra ID, but it is another one.")
 	}
-	return open("The common name has more than the ID of the device in it.")
+	v := open("The common name has more than the ID of the device in it.")
+	switch {
+	case user != "":
+		v = open("{{" + user + "}} comes from the directory and not from the device. Nothing in the format rules out that it looks like the ID of a device.")
+	case len(inName) == 0:
+		v = open("The common name is the same fixed text for every device.")
+	case name == "{{"+varIntuneID+"}}":
+		v = open("{{" + varIntuneID + "}} is the ID that Intune gives the device. It looks like the ID of Entra ID, but it is another one.")
+	}
+	v.name = name
+	return v
 }
 
 func variablesOf(text string) (out []string) {

@@ -130,6 +130,7 @@ var raisedAlerts = map[string][]alertCase{
 		{"monitored_endpoint", "endpoint", cause.DiscoveryChainIncomplete}, {"monitored_endpoint", "endpoint", cause.DiscoveryChainUntrusted}, {"monitored_endpoint", "endpoint", cause.DiscoverySelfSigned},
 		{"monitored_endpoint", "endpoint", cause.DeviceUnreachable}, {"monitored_endpoint", "endpoint", cause.MonitorAddressRefused}, {"monitored_endpoint", "endpoint", cause.EndpointNotObservable}, {"monitored_endpoint", "endpoint", cause.MonitorFingerprintAlternating}},
 	`notify/outbox.go | "notification_channel" | ConditionFailed`:                          {{"notification_channel", "relay", ConditionFailed}},
+	`scep/deviceproof.go | "scep_profile" | proofCondition`:                                {{"scep_profile", "scep", "scep_device_proof"}},
 	`scep/intune.go | "scep_profile" | intuneCondition`:                                    {{"scep_profile", "scep", "scep_intune_certificate"}},
 	`scep/maintenance.go | "scep_profile" | grantCondition`:                                {{"scep_profile", "scep", "scep_grant_expiring"}},
 	`scep/maintenance.go | "scep_profile" | registrationCondition`:                         {{"scep_profile", "scep", "scep_registration_certificate"}},

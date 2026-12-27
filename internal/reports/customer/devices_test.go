@@ -182,6 +182,27 @@ func TestDeviceKeepsWhatItsServiceShowed(t *testing.T) {
 	}
 }
 
+// A certificate that the enrollment withheld was never issued to its device.
+func TestAWithheldDeviceCertificateIsNoIssue(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.alert("certificate", "other", "deploy_failed", day(9, 1, 8), day(9, 1, 9), "") // The records begin here.
+	f.device("first", "team_a", "", day(11, 5, 8), day(12, 31, 8))
+	f.device("later", "team_a", "", day(9, 2, 8), day(12, 30, 8))
+	held := f.version("later", "scep:", day(11, 6, 8), day(12, 31, 8), "later.harbor.example.test")
+	f.exec(`UPDATE scep_requests SET state='refused',version_id=NULL WHERE id='r-first'`)
+	f.exec(`UPDATE versions SET order_id='scep:r-first' WHERE certificate_id='first'`)
+	f.exec(`INSERT INTO scep_requests(id,profile_id,transaction_id,message_type,request_hash,key_hash,identity,key_type,state,certificate_id,created_ms,updated_ms)
+		VALUES('r-held','scp_secret','held','19','held','held','{}','ecdsa-p256','refused','later',0,0)`)
+	f.exec(`UPDATE versions SET order_id='scep:r-held' WHERE id=?`, held)
+	f.clk.Set(day(12, 1, 7))
+	r := f.build(f.definition(ScopeTeam), "2026-11")
+	// Like any entry without a certificate, "first" is not in the total.
+	if r.Devices.Total != 1 || r.Devices.Issued != 0 || r.Devices.Renewed != 0 || len(r.Issues) != 0 {
+		t.Errorf("devices %+v, %d issues", r.Devices, len(r.Issues))
+	}
+}
+
 func TestPDFWithDevices(t *testing.T) {
 	t.Parallel()
 	style, fonts := consoleFiles(t)

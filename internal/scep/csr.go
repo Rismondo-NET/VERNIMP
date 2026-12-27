@@ -129,6 +129,8 @@ type request struct {
 	hash      string // of the request
 	key       string // of the public key
 	validated bool   // by Intune
+	mark      string // of a device identity profile, no longer part of identity, see unmark
+	hidden    bool   // identity is empty, because the mark was somewhere else in it
 }
 
 func badCSR(cause string) error { return refuse(wire.BadRequest, cause) }
