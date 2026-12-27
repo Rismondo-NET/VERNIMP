@@ -2,6 +2,8 @@ package scep
 
 import (
 	"bytes"
+	"context"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -13,6 +15,7 @@ import (
 	wire "github.com/smallstep/scep"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
+	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/scep/intune"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/intunedouble"
@@ -327,6 +330,119 @@ func TestIntuneCertificateIsReplacedWithoutAGap(t *testing.T) {
 
 // Another app registration of the same tenant goes on with the open reports.
 // Another tenant knows nothing about them, so a used profile does not move.
+// Only the certificate that Entra ID accepted, and only while it is still the
+// one of this connection, ends the one it replaced. The time for the whole call
+// covers that too.
+func TestIntuneKeepsTheReplacedCertificateUnlessTheNewOneIsProven(t *testing.T) {
+	t.Parallel()
+	type call struct {
+		w   *world
+		d   *intunedouble.Double
+		p   Profile
+		app intune.App
+	}
+	ask := func(ctx context.Context, c call) error {
+		return c.w.s.opts.Intune.Validate(ctx, c.app, "transaction", []byte("request"))
+	}
+	replace := func(c call) {
+		_, err := c.w.s.ReplaceIntuneCertificate(c.w.ctx, "admin", c.p.ID)
+		c.w.ok(err)
+	}
+	down := func(err error, step string) bool {
+		var down *intune.Unavailable
+		return errors.As(err, &down) && down.Step == step
+	}
+	for name, c := range map[string]struct {
+		during func(context.Context, call) error
+		kept   bool
+	}{
+		"an answer": {during: ask},
+		"no answer of Intune in time": {func(ctx context.Context, c call) error {
+			c.w.ok(c.w.s.opts.Intune.Check(ctx, c.app))
+			defer c.d.Hold()()
+			err := ask(ctx, c)
+			if !down(err, intune.StepService) || ctx.Err() != nil {
+				t.Errorf("one slow answer = %v, %v", err, ctx.Err())
+			}
+			return err
+		}, false},
+		"no sign-in": {func(ctx context.Context, c call) error {
+			c.d.Fail("token", http.StatusServiceUnavailable)
+			defer c.d.Fail("token", 0)
+			return ask(ctx, c)
+		}, true},
+		"a fault that proves nothing": {func(context.Context, call) error { return errors.New("fault") }, true},
+		"replaced again, an answer": {func(ctx context.Context, c call) error {
+			err := ask(ctx, c)
+			replace(c)
+			return err
+		}, true},
+		"replaced again, no answer of Intune in time": {func(ctx context.Context, c call) error {
+			c.w.ok(c.w.s.opts.Intune.Check(ctx, c.app))
+			replace(c)
+			defer c.d.Hold()()
+			return ask(ctx, c)
+		}, true},
+		"replaced again, the whole time is over": {func(ctx context.Context, c call) error {
+			c.w.ok(c.w.s.opts.Intune.Check(ctx, c.app))
+			replace(c)
+			<-ctx.Done()
+			return ask(ctx, c)
+		}, true},
+		"the whole time is over": {func(ctx context.Context, c call) error {
+			c.w.ok(c.w.s.opts.Intune.Check(ctx, c.app))
+			<-ctx.Done()
+			err := ask(ctx, c)
+			if !down(err, intune.StepService) {
+				t.Errorf("after the end = %v", err)
+			}
+			return err
+		}, true},
+		"another app registration": {func(ctx context.Context, c call) error {
+			err := ask(ctx, c)
+			in := ProfileInput{Name: c.p.Name, CAID: c.p.CAID, Settings: c.p.Settings}
+			in.Intune = &Intune{TenantID: intunedouble.Tenant, ClientID: "00000000-0000-4000-8000-000000000009"}
+			_, _, e := c.w.s.UpdateProfile(c.w.ctx, "admin", c.p.ID, in)
+			c.w.ok(e)
+			return err
+		}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w, d, p := managed(t, 0)
+			first := p.IntuneCertificate.Fingerprint
+			next, err := w.s.ReplaceIntuneCertificate(w.ctx, "admin", p.ID)
+			w.ok(err)
+			d.Register(p.IntuneCertificate.PEM, next.IntuneCertificate.PEM)
+			_ = w.s.askIntune(w.ctx, next, func(ctx context.Context, app intune.App) error {
+				return c.during(ctx, call{w, d, p, app})
+			})
+			kept := false
+			rows, err := w.s.db().QueryContext(w.ctx, "SELECT cert_der FROM scep_credentials WHERE profile_id=? AND kind='intune'", p.ID)
+			w.ok(err)
+			defer rows.Close()
+			credentials := 0
+			for ; rows.Next(); credentials++ {
+				var der []byte
+				w.ok(rows.Scan(&der))
+				cert, err := x509.ParseCertificate(der)
+				w.ok(err)
+				kept = kept || pki.Fingerprint(cert) == first
+			}
+			w.ok(rows.Err())
+			if keys := w.count("SELECT count(*) FROM secrets WHERE purpose='scep-intune-key'"); kept != c.kept || keys != credentials {
+				t.Fatalf("the replaced certificate is kept: %t, want %t; %d credentials, %d keys", kept, c.kept, credentials, keys)
+			}
+			if name == "another app registration" {
+				return // the double knows only one
+			}
+			if got, err := w.s.CheckIntune(w.ctx, "admin", p.ID); err != nil || !got.OK {
+				t.Errorf("the next check = %+v %v", got, err)
+			}
+		})
+	}
+}
+
 func TestIntuneProfileStaysWithItsTenant(t *testing.T) {
 	t.Parallel()
 	w, service, p := managed(t, 0)

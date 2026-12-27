@@ -11,6 +11,7 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters/fortios"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -782,17 +783,14 @@ func TestASlowReadDoesNotStretchThePass(t *testing.T) {
 		case len(read) == 1:
 			w.clk.Advance(7500 * time.Millisecond)
 		case stuck:
-			select {
-			case <-r.Context().Done():
-			case <-time.After(20 * time.Second):
-			}
+			_ = clock.Real().Sleep(r.Context(), 20*time.Second)
 			return true
 		}
 		return false
 	}
-	began := time.Now()
+	began := clock.Real().Elapsed()
 	w.storeCheck()
-	if took := time.Since(began); took > 9*time.Second {
+	if took := clock.Real().Elapsed() - began; took > 9*time.Second {
 		t.Fatalf("the pass went on for %v after its first read had used half of it", took)
 	}
 	if len(read) != 2 || left() != 2 {

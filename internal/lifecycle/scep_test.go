@@ -22,6 +22,8 @@ func init() {
 		"SCEPRegistrationCertificates": authz.ManageEnrollment,
 		"ReplaceSCEPIntuneCertificate": authz.ManageEnrollment,
 		"CheckSCEPIntune":              authz.ManageEnrollment,
+		"ReadSCEPIntuneProfiles":       authz.ManageEnrollment,
+		"SCEPIntuneReadScript":         authz.ManageEnrollment,
 		"ConnectSCEPIntune":            authz.ManageEnrollment,
 		"SCEPIntuneScript":             authz.ManageEnrollment,
 	})
