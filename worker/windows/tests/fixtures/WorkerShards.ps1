@@ -168,6 +168,8 @@ function Get-WorkerTestPlan {
     # The shards of both shells, the longest first. With parts, each machine makes the
     # same division of the files and takes its own. Tests on different machines cannot
     # disturb each other, so the files of the serial group are divided as well.
+    # Nothing here may sort text by the culture of the machine: two machines with a
+    # different order would divide the files differently and lose one.
     param(
         [Parameter(Mandatory)] [string[]] $TestFiles,
         [string] $Part = '1/1'
@@ -177,21 +179,24 @@ function Get-WorkerTestPlan {
     $oneShell = Get-WorkerOneShellTestNames
     $serialNames = Get-WorkerHostStateTestNames
     $total = [double[]]::new($parts)
+    $sorted = [string[]]@($TestFiles)
+    [Array]::Sort($sorted, [StringComparer]::Ordinal)
+    $order = 0
     $entries = @(foreach ($shell in @(
-        @{ Name = 'powershell.exe'; Label = 'ps51'; Shards = 5; Files = $TestFiles },
-        @{ Name = 'pwsh.exe'; Label = 'ps7'; Shards = 3; Files = @($TestFiles | Where-Object { $oneShell -notcontains [IO.Path]::GetFileName($_) }) }
+        @{ Name = 'powershell.exe'; Label = 'ps51'; Shards = 5; Files = $sorted },
+        @{ Name = 'pwsh.exe'; Label = 'ps7'; Shards = 3; Files = @($sorted | Where-Object { $oneShell -notcontains [IO.Path]::GetFileName($_) }) }
     )) {
         $weights = Get-WorkerTestShardWeights $shell.Name
         foreach ($file in $shell.Files) {
             $leaf = [IO.Path]::GetFileName($file)
             $known = $weights.ContainsKey($leaf)
-            [PSCustomObject]@{ Shell = $shell; File = $file; Weight = $(if ($known) { $weights[$leaf] } else { 5.0 }); Serial = !$known -or $serialNames -contains $leaf }
+            [PSCustomObject]@{ Order = $order++; Shell = $shell; File = $file; Weight = $(if ($known) { $weights[$leaf] } else { 5.0 }); Serial = !$known -or $serialNames -contains $leaf }
         }
     })
     # The serial files of a shell are one shard on each machine and have to be even among
     # themselves. The other files then even out what the machines have to do in all.
     $serial = @{ 'ps51' = [double[]]::new($parts); 'ps7' = [double[]]::new($parts) }
-    $own = @(foreach ($entry in @($entries | Sort-Object @{ Expression = 'Serial'; Descending = $true }, @{ Expression = 'Weight'; Descending = $true }, @{ Expression = { $_.Shell.Label } }, @{ Expression = 'File' })) {
+    $own = @(foreach ($entry in @($entries | Sort-Object @{ Expression = 'Serial'; Descending = $true }, @{ Expression = 'Weight'; Descending = $true }, @{ Expression = 'Order' })) {
         $load = $total
         if ($entry.Serial) { $load = $serial[$entry.Shell.Label] }
         $least = 0
