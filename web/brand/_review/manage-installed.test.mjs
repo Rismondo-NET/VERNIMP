@@ -673,6 +673,15 @@ test('strongSwan is reloaded, and an unknown key is explained', () => {
   assert.doesNotMatch(unknown, /The configuration does not name a private key file/);
 });
 
+test('MySQL and MariaDB load the files while they run, and the agent checks on the computer', () => {
+  const mysql = (extra = {}) => database({ config: '/etc/mysql/my.cnf', kind: 'unchecked_unit', ...extra }, { id: 'mysql', label: 'MySQL or MariaDB', unit: 'mariadb.service', action: 'reload', config_test: true, check: 'none', port: 0 });
+  const page = linuxFixture([mysql()]).hostPage();
+  assert.match(page, /A delivery loads the new files into mariadb\.service while it runs\. Existing connections stay\. The agent then checks on the computer that the server presents the new certificate\. If not, it restores the previous files\./);
+  assert.match(page, /never verified/);
+  assert.doesNotMatch(page, /cannot test this configuration|restarts mariadb|reloads mariadb/);
+  assert.match(linuxFixture([mysql({ blockers: ['unit_not_allowed'] })]).hostPage(), /sudo vernimp-agent allow --service mysql --unit mariadb\.service</);
+});
+
 test('a delivery without a live check is never called verified', () => {
   const { model } = vpnFixture(instance('tcp')).V;
   const place = { bindingId: 'b', kind: 'unchecked_unit', state: 'bound', readBackOnly: true };

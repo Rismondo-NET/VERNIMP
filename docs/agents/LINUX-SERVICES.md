@@ -57,7 +57,7 @@ Many services start with a self-signed certificate that `openssl req -x509` made
 - **Unit is running** in the test column means that the service has no command that tests its configuration without starting it. The agent then checks only that the unit runs. A wrong file shows up at the reload or restart.
 - **A restart interrupts connections.** Restarting `docker.service` also stops containers unless live restore is enabled.
 
-Only the live check from the VERNIMP server verifies a delivery. Where the table shows **None**, VERNIMP cannot check the service. For the services with **never verified** in the table, a delivery is still possible, see [Services without a live check](#services-without-a-live-check). For the others, the console, `vernimp-agent services` and `allow --service` offer no delivery that activates the service. [MySQL and MariaDB](#mysql-and-mariadb) are in this group. The same applies to the certificates that Elasticsearch and OpenSearch use between their nodes. To install only the files for such a service, use **Linux PEM certificate and key files** and restart the service yourself.
+Only the live check from the VERNIMP server verifies a delivery. Where the table shows **None**, VERNIMP cannot check the service. For the services with **never verified** in the table, a delivery is still possible, see [Services without a live check](#services-without-a-live-check). For the others, the console, `vernimp-agent services` and `allow --service` offer no delivery that activates the service. The same applies to the certificates that Elasticsearch and OpenSearch use between their nodes. To install only the files for such a service, use **Linux PEM certificate and key files** and restart the service yourself.
 
 These files are reported, but a delivery needs a change on the host first. [Prepare a service on the host](#prepare-a-service-on-the-host) has the steps.
 
@@ -313,7 +313,7 @@ Some services show their certificate only inside their own protocol, to a caller
   - The unit does not stay up with the previous files either, or systemd does not give a clear answer: the host holds further writes as `linux_activation_unknown`.
   - The unit was already down before the delivery and stays down: the delivery ends with `linux_activation_failed`, without a hold. The files are the previous ones again.
 - **After that, there is no automatic way back.** VERNIMP does not notice a service that ends later, or clients that refuse the certificate. A rollback by hand restores the previous files and restarts the service again.
-- **A reload has no such check.** It keeps the process, so a running service says nothing about the new certificate. This applies to strongSwan.
+- **A reload has no such check.** It keeps the process, so a running service says nothing about the new certificate. This applies to strongSwan. For [MySQL and MariaDB](#mysql-and-mariadb), the agent checks the certificate on the local socket instead.
 - **It needs a grant of its own.** `allow --service` sets the profile `unchecked_unit`. A grant with another profile does not count, and an earlier agent ignores this one, see [After an agent rollback](#after-an-agent-rollback).
 - **A restart that interrupts users must be named.** Without `--action restart`, the command stops and says what the restart does. Another action than the one in the table is refused, also with `allow --unit`.
 - **The server must know these services.** Update the server before you allow the unit. An older server does not list it, see [Update the server before the agents](../RUNBOOK.md#update-the-server-before-the-agents).
@@ -402,11 +402,63 @@ A delivery is offered only where the port presents the certificate:
 
 ### MySQL and MariaDB
 
-These servers count connections that end before a sign-in. After `max_connect_errors` of them in a row, they block the address. The default is 100 and the lowest value is 1. Only a successful sign-in clears the counter.
+VERNIMP delivers to MySQL 8.0.16 or later, to Percona Server for MySQL of the same versions and to MariaDB 10.4.1 or later. The server loads the new files while it runs. Existing connections stay.
 
-A check without an account cannot avoid this. If it stops after the certificate, the server counts it every time. If it continues with a name that does not exist, the server does not count it, but logs a failed sign-in and can delay the answers. A lost connection or a timeout during a check counts in both cases, so a value of 1 blocks VERNIMP after one interruption. VERNIMP therefore has no live check for these services and restarts none of them.
+```sh
+sudo vernimp-agent allow --path /etc/mysql/tls
+sudo vernimp-agent allow --service mysql --unit mysql.service
+```
 
-Deliver the files with **Linux PEM certificate and key files**, then load them yourself. MySQL 8.0.16 and later has the statement `ALTER INSTANCE RELOAD TLS`, and MariaDB 10.4 and later has `FLUSH SSL`. Both keep existing connections. A restart also works.
+**Why the VERNIMP server does not check it.** These servers count connections that end before a sign-in. After `max_connect_errors` of them in a row, they block the address; the lowest value is 1. A check from the network without an account cannot avoid that, so the VERNIMP server never connects to these ports. A delivery ends with **Delivered, never verified**, as for the other [services without a live check](#services-without-a-live-check).
+
+**The agent checks on the computer instead.** It connects to the local socket of the server, starts TLS there and signs in completely as `root` of the computer, without a password. Connections through the socket do not use the [host cache](https://dev.mysql.com/doc/refman/8.4/en/host-cache.html), so nothing is counted or blocked. A delivery then goes like this:
+
+1. The agent writes the files and runs the test below. If it fails, the previous files are back and the server was not asked to do anything.
+2. It runs [`ALTER INSTANCE RELOAD TLS`](https://dev.mysql.com/doc/refman/8.4/en/alter-instance.html) for MySQL and Percona Server, or [`FLUSH SSL`](https://mariadb.com/docs/server/reference/sql-statements/administrative-sql-statements/flush-commands/flush) for MariaDB.
+3. On a new connection it compares the certificate that the server presents with the one in the file, byte for byte. A renewal with the same key counts only if the whole certificate matches.
+4. If the server refused the statement, gave no clear answer or still presents another certificate, the agent puts the previous files back, runs the statement again and checks in the same way that the previous certificate is presented. The delivery ends with `linux_activation_failed`. If that check fails too, the agent holds further writes on this computer as `linux_activation_unknown` until you check it.
+
+**The test before the load** needs all of these. The failed delivery shows the number as **exit status**. `sudo journalctl -u 'vernimp-config-test@*' -n 20` names the cause in words.
+
+| Exit | What is missing |
+| --- | --- |
+| 10 | The server does not let `root` (or `vernimp`, see below) sign in through the socket without a password |
+| 11 | The release has no statement that loads new files |
+| 12 | TLS is off, or the server does not offer it on the socket |
+| 13 | `ssl_cert` and `ssl_key` of the running server are not the files of this delivery, for example after `SET PERSIST` |
+| 14 | The unit is stopped, or no socket of its own process answered |
+| 22 | No clear answer in time |
+
+**After the load**, the delivery shows `linux_activation_failed` without a number. The same journal names the cause:
+
+| Exit | What went wrong |
+| --- | --- |
+| 20 | The server refused the statement, for example because it cannot read the key. It keeps the previous certificate |
+| 21 | After the statement, the server presents another certificate |
+| 22 | No clear answer in time |
+
+**Sign-in without a password.** `allow --service mysql` signs in once and stops with the reason if that does not work. The MySQL packages of Debian and Ubuntu sign in `root` with `auth_socket`, and MariaDB 10.4 and later with `unix_socket`. Where `root` needs a password, one of these statements, run once by a database administrator, is enough. VERNIMP never asks for and never stores a database password.
+
+- MySQL from Oracle's packages: a local account that only the root user of this computer can use, with the one right the statement needs.
+
+  ```sql
+  INSTALL PLUGIN auth_socket SONAME 'auth_socket.so';
+  CREATE USER 'vernimp'@'localhost' IDENTIFIED WITH auth_socket AS 'root';
+  GRANT CONNECTION_ADMIN ON *.* TO 'vernimp'@'localhost';
+  ```
+
+- MariaDB where `root` has only a password: add the socket method and keep the password. `ALTER USER 'root'@'localhost' IDENTIFIED VIA unix_socket OR mysql_native_password USING PASSWORD('the current password');`
+
+Then run `allow --service mysql` again. The agent remembers which of the two accounts signs in.
+
+**Limits.**
+
+- **The server must read the key.** `mysqld` runs as `mysql`. **Manage with VERNIMP** fills in the owner, group and mode of the current files. AppArmor on Ubuntu and SELinux on RHEL allow MySQL to read only some directories. For a new directory, add a rule there first. Otherwise the server refuses the statement (exit 20) and keeps its certificate.
+- **Only `mysql.service`, `mysqld.service` and `mariadb.service`.** Instances of `mysqld@`, `mariadb@` and `mysqld_multi`, and servers in containers, are reported without a delivery. The agent uses only a socket whose server is the main process of the unit or its child, from `socket` in a server group of the configuration or a standard place.
+- **The administrative interface of MySQL** keeps a certificate of its own if `admin_ssl_cert` is set. If it names the same file, the agent loads it too, with `FOR CHANNEL mysql_admin`. It does not see what that port presents.
+- **Replication and Galera.** The statement is not replicated. Deliver to each server separately. Replicas use the new certificate when they connect again, so they must trust its issuer. MariaDB also loads the TLS files of Galera with `FLUSH SSL` if they are the same, see [Reloading TLS certificates without downtime](https://mariadb.com/docs/galera-cluster/galera-security/reloading-tls-certificates-without-downtime). The agent does not see what Galera presents.
+- **`SET PERSIST_ONLY`** takes effect only at the next start, so the test cannot see it. Look in `mysqld-auto.cnf` in the data directory before you allow the unit.
+- **Older releases:** deliver the files with **Linux PEM certificate and key files** and restart the server yourself.
 
 ## Services that VERNIMP does not activate
 
@@ -416,7 +468,6 @@ VERNIMP reports the certificates of these services, but offers no delivery that 
 | --- | --- | --- | --- | --- |
 | 389 Directory Server | `389ds` | The certificate is in an NSS database, see [above](#389-directory-server) | Choose **Monitor expiry…** beside it, and import the certificate with the tools of 389 Directory Server | Planned for later, if a safe way back can be built |
 | PacketFence | `packetfence` | Has its own connection type | Add it under **Systems** as PacketFence | Not planned for the agent |
-| MySQL or MariaDB | `mysql` | No live check. The server blocks an address after connections without a sign-in, see [above](#mysql-and-mariadb) | Deliver the files, then load them with a statement or restart the service yourself | Not planned without an account for the check |
 | Icinga 2 | `icinga2` | The service has its own CA and renews these certificates itself | Nothing is needed. Icinga Web is covered through nginx or Apache | Not planned |
 | Harbor | `harbor` | Its `prepare` script copies the certificate, and all of Harbor restarts, see [above](#harbor) | Deliver the files that `harbor.yml` names, then follow **Steps for the computer…** after each delivery | Not planned |
 | Cockpit | `cockpit` | The unit stops when idle, so the agent has no reliable test | Deliver to `/etc/cockpit/ws-certs.d`, then restart `cockpit.service` yourself | Not planned so far |
@@ -463,7 +514,7 @@ The locations are those of the upstream projects and of the packages for Debian,
 | [Asterisk or FreePBX](https://github.com/asterisk/asterisk/blob/master/configs/samples/pjsip.conf.sample) | `asterisk` | `asterisk.service`, `freepbx.service` | `/etc/asterisk/pjsip.conf`, `/etc/asterisk/http.conf`, `/etc/asterisk/sip.conf` | Restart | Unit is running | TLS, 5061 |
 | [CUPS](https://www.cups.org/doc/encryption.html) | `cups` | `cups.service` | `/etc/cups/ssl/*.crt` | Restart | `/usr/sbin/cupsd -t` | TLS, 631 |
 | [PostgreSQL](https://www.postgresql.org/docs/current/ssl-tcp.html) | `postgresql` | `postgresql.service`, `postgresql@*.service`, `postgresql-*.service` | `/etc/postgresql/*/*/postgresql.conf`, `/var/lib/pgsql/data/postgresql.conf`, `/var/lib/pgsql/*/data/postgresql.conf` | Reload | Unit is running | PostgreSQL, 5432 |
-| [MySQL or MariaDB](https://mariadb.com/docs/server/security/encryption/data-in-transit-encryption/ssltls-system-variables) | `mysql` | `mysql.service`, `mysqld.service`, `mariadb.service` | `/etc/mysql/my.cnf`, `/etc/my.cnf` | Reported only. No live check |  | None |
+| [MySQL or MariaDB](https://mariadb.com/docs/server/security/encryption/data-in-transit-encryption/ssltls-system-variables) | `mysql` | `mysql.service`, `mysqld.service`, `mariadb.service` | `/etc/mysql/my.cnf`, `/etc/my.cnf` | Reload with `ALTER INSTANCE RELOAD TLS` or `FLUSH SSL`, never verified | Sign-in of root through the socket, release, TLS and the files in use | None from the network. The agent checks on the local socket |
 | [MongoDB](https://www.mongodb.com/docs/manual/tutorial/configure-ssl/) | `mongodb` | `mongod.service`, `mongos.service` | `/etc/mongod.conf`, command line of the unit | Restart | Unit is running | TLS, 27017 |
 | [Redis or Valkey](https://redis.io/docs/latest/operate/oss_and_stack/management/security/encryption/) | `redis` | `redis-server.service`, `redis.service`, `valkey.service`, `valkey-server.service`, `redis-server@*.service` | `/etc/redis/redis.conf`, `/etc/redis.conf`, `/etc/valkey/valkey.conf` | Restart | Unit is running | TLS, 6379 |
 | [RabbitMQ](https://www.rabbitmq.com/docs/ssl) | `rabbitmq` | `rabbitmq-server.service` | `/etc/rabbitmq/rabbitmq.conf`, `/etc/rabbitmq/conf.d/*.conf` | Restart | Unit is running | TLS, 5671 |

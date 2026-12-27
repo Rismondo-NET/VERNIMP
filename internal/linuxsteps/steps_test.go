@@ -263,7 +263,7 @@ func TestStepsNeedCompleteFacts(t *testing.T) {
 		"no RADIUS unit":   {"freeradius", "", "No single systemd unit", func(*workerchan.LinuxServiceUse) {}},
 		"keys stay":        {"strongswan", "strongswan.service", "reads private keys only from its own directories", func(*workerchan.LinuxServiceUse) {}},
 		"reported only":    {"389ds", "dirsrv@a.service", "does not deliver", func(*workerchan.LinuxServiceUse) {}},
-		"no live check":    {"mysql", "mysql.service", "does not deliver", func(*workerchan.LinuxServiceUse) {}},
+		"MySQL instance":   {"mysql", "mariadb@a.service", "no verified test", func(*workerchan.LinuxServiceUse) {}},
 		"container":        {"nginx", "nginx.service", "does not deliver", func(u *workerchan.LinuxServiceUse) { u.Container = "web" }},
 		"combined Postfix": {"postfix", "postfix.service", "separate files", func(u *workerchan.LinuxServiceUse) { u.Layout, u.Key, u.KeyFile = "combined", "", nil }},
 		"unknown layout":   {"nginx", "nginx.service", "format", func(u *workerchan.LinuxServiceUse) { u.Layout = "unknown" }},

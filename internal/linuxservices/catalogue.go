@@ -14,6 +14,7 @@ type Rule struct {
 	Chain       []string
 	Names       []string // DNS names next to the certificate, for display
 	Port        []string
+	Socket      []string // settings that name the local socket of the server, in any group of In
 	PortArg     bool     // the port is an argument of the enclosing block
 	Skip        []string // a true value here means the certificate is not a server certificate
 	Switch      string   // TLS is configured only if this setting is on
@@ -59,7 +60,14 @@ type Delivery struct {
 	// Confirm is what the action does to the users of the service. If it is set,
 	// the administrator has to name the action when allowing the unit.
 	Confirm string
+	// Local says that the agent loads the files itself through the local socket
+	// of the server and checks there which certificate it presents.
+	Local string
 }
+
+// LocalMySQL loads the files with ALTER INSTANCE RELOAD TLS or FLUSH SSL over
+// the socket of MySQL or MariaDB, signed in as the root user of the computer.
+const LocalMySQL = "mysql_socket"
 
 // uncheckedUnit is the kind of a delivery that no probe can confirm. The
 // service shows its certificate only inside a protocol that needs a secret or
@@ -535,8 +543,14 @@ func Catalogue() []Service {
 			Format: format{syntax: syntaxLines, separator: "=", sections: true, comments: "#;", inline: true, dash: true,
 				includes: map[string]include{"!include": {}, "!includedir": {dir: true, suffix: ".cnf"}}},
 			Base: "datadir", Relative: "/var/lib/mysql",
-			Rules:    []Rule{{In: []string{"mysqld", "server", "mariadb", "mariadbd", "mysqld-*", "mariadb-*"}, Cert: []string{"ssl_cert"}, Key: []string{"ssl_key"}, Last: true}},
-			Delivery: unitDelivery("restart", 0),
+			Rules: []Rule{{In: []string{"mysqld", "server", "mariadb", "mariadbd", "mysqld-*", "mariadb-*"}, Cert: []string{"ssl_cert"}, Key: []string{"ssl_key"},
+				Socket: []string{"socket"}, Last: true}},
+			// A check from the network would count as a connection error and
+			// block the address, see LINUX-SERVICES.md. Over the local socket the
+			// agent signs in completely, loads the files with the statement of the
+			// release and sees the certificate itself. One instance per unit;
+			// mysqld@ and mariadb@ are not covered.
+			Delivery: &Delivery{Kind: uncheckedUnit, Action: "reload", Local: LocalMySQL},
 			Docs:     "https://mariadb.com/docs/server/security/encryption/data-in-transit-encryption/ssltls-system-variables"},
 		{ID: "mongodb", Label: "MongoDB", Units: []string{"mongod.service", "mongos.service"}, Configs: []string{"/etc/mongod.conf"}, Flags: []string{"--config", "-f"}, Args: true,
 			Format: yamlFormat, Rules: []Rule{{Cert: []string{"net.tls.certificateKeyFile", "net.ssl.PEMKeyFile", "--tlsCertificateKeyFile"}, Last: true}},

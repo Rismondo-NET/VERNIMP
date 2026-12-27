@@ -58,6 +58,10 @@ func documentRow(s Service) string {
 		if len(d.Activate) > 0 {
 			action += " of its nginx with `" + strings.Join(d.Activate, " ") + "`"
 		}
+		if d.Local == LocalMySQL {
+			action += " with `ALTER INSTANCE RELOAD TLS` or `FLUSH SSL`"
+			test = "Sign-in of root through the socket, release, TLS and the files in use"
+		}
 		if d.Unchecked() {
 			action += ", never verified"
 			if d.Confirm != "" {
@@ -68,6 +72,8 @@ func documentRow(s Service) string {
 			test = "Test of the profile"
 		}
 		switch {
+		case d.Local != "":
+			check = "None from the network. The agent checks on the local socket"
 		case d.Unchecked():
 			check = "None"
 		case d.Port == 0:

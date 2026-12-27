@@ -65,7 +65,7 @@ func (*Adapter) Manifest() adapters.Manifest {
 		{linuxbinding.HAProxy, "Linux HAProxy certificate files and reload"},
 		{linuxbinding.Generic, "Linux systemd service with a local configuration test and reload or restart"},
 		{linuxbinding.OpenClaw, "OpenClaw Gateway TLS (Linux)"},
-		{linuxbinding.Unchecked, "Linux VPN or RADIUS service whose certificate cannot be checked over the network"},
+		{linuxbinding.Unchecked, "Linux VPN, RADIUS or database service whose certificate cannot be checked over the network"},
 	} {
 		fields := linuxbinding.Fields(profile.kind)
 		var optional []string

@@ -64,6 +64,9 @@ type linuxUnit struct {
 	Service string `json:"service,omitempty"`
 	// Container is the one container that a delivery restarts.
 	Container *linuxContainer `json:"container,omitempty"`
+	// Account signs in through the socket of MySQL or MariaDB without a
+	// password, see mysqlwire.Accounts. It is not a secret.
+	Account string `json:"account,omitempty"`
 }
 
 // own reports whether loading new files needs a command of this grant. An
@@ -137,6 +140,9 @@ func (c linuxConfig) activationArgs(instance string) []string {
 }
 
 func linuxRunConfigTest(ctx context.Context, config linuxConfig, instance string, out io.Writer) error {
+	if name, unit, activate, ok := config.mysqlStep(instance); ok {
+		return linuxSystemMySQL().delivery(ctx, linuxState, name, unit, activate, out)
+	}
 	if args := config.activationArgs(instance); len(args) > 0 {
 		if err := linuxCommand(ctx, args); err != nil {
 			var exit *exec.ExitError

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
@@ -84,6 +85,36 @@ func TestLinuxServiceWithoutLiveCheckIsNeverVerified(t *testing.T) {
 	backupOK(t, w.app.DB.SQL().QueryRow(`SELECT state FROM deployment_bindings WHERE deployment_id=?`, w.dep().ID).Scan(&state))
 	if state != "bound" {
 		t.Fatalf("the binding is %q", state)
+	}
+}
+
+// MySQL and MariaDB: the agent proves the certificate on the computer, so its
+// refusals reach the person with the place where the cause is named.
+func TestLinuxMySQLDeliveryNamesItsRefusals(t *testing.T) {
+	w := workerSetupBinding(t, false, adapters.Binding{Kind: linuxbinding.Unchecked,
+		Params: map[string]string{"unit": "mariadb.service", "fullchain_path": "/etc/web-tls/db.pem", "key_path": "/etc/web-tls/db.key"}})
+	for _, refusal := range []struct{ code, words string }{
+		{"linux_config_test_failed", "exit status 13"}, // the running server uses other files
+		{"linux_activation_failed", ""},                // the previous certificate is back
+	} {
+		w.worker.Faults = workerdouble.Faults{Refuse: workerchan.Bind, RefuseReason: refusal.code, RefuseDetail: refusal.words}
+		if refusal.words != "" {
+			w.issue()
+		} else {
+			w.retry()
+		}
+		w.run(w.ended)
+		d := w.dep()
+		said := cause.Sentence(cause.Cause{Code: cause.WorkerRefusedByHost, Evidence: d.FailureEvidence}, false)
+		if d.State != "needs_attention" || d.FailureEvidence["hostReason"] != refusal.code || !strings.Contains(said, refusal.words) || !strings.Contains(said, "vernimp-config-test@*") {
+			t.Fatalf("%s: %s %v: %s", refusal.code, d.State, d.FailureEvidence, said)
+		}
+	}
+	w.worker.Faults = workerdouble.Faults{}
+	w.retry()
+	w.run(w.ended)
+	if d := w.dep(); d.State != "succeeded" || d.Stage != "bound" || w.worker.Writes[workerchan.Bind] != 1 {
+		t.Fatalf("delivery: %s %s, writes=%d", d.State, d.Stage, w.worker.Writes[workerchan.Bind])
 	}
 }
 

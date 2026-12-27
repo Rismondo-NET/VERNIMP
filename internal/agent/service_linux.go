@@ -130,7 +130,8 @@ func (c *linuxConfig) UnmarshalJSON(raw []byte) error {
 
 // ownFault reports a grant whose own command or action does not fit the unit.
 func (u linuxUnit) ownFault(name string) bool {
-	return u.actionFault(name) != nil || u.Service != "" && len(u.activateArgs(name)) == 0 || u.Container != nil && !u.containerGrant(name)
+	return u.actionFault(name) != nil || u.Service != "" && len(u.activateArgs(name)) == 0 && !u.mysql(name) ||
+		u.Account != "" && !u.mysql(name) || u.Container != nil && !u.containerGrant(name)
 }
 
 // actionFault reports a grant without a live check whose action does not do for

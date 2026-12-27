@@ -838,7 +838,7 @@ func (u linuxUnit) equal(other linuxUnit) bool {
 		(u.Container == nil || *u.Container == *other.Container)
 	return u.Profile == other.Profile && u.Action == other.Action &&
 		u.HAProxyConfig == other.HAProxyConfig && slices.Equal(u.Test, other.Test) &&
-		u.UID == other.UID && u.GID == other.GID && u.Service == other.Service && sameContainer
+		u.UID == other.UID && u.GID == other.GID && u.Service == other.Service && u.Account == other.Account && sameContainer
 }
 
 // sameContainerKind reports whether both grants are for the same container
@@ -964,6 +964,9 @@ func linuxDescribeUnit(u linuxUnit) string {
 	parts := []string{"profile " + u.Profile, "action " + u.Action}
 	if u.Service != "" {
 		parts = append(parts, "service "+u.Service)
+	}
+	if u.Account != "" {
+		parts = append(parts, "signs in as "+u.Account)
 	}
 	if u.HAProxyConfig != "" {
 		parts = append(parts, "HAProxy config "+u.HAProxyConfig)

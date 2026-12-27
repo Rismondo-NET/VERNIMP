@@ -301,7 +301,7 @@ func (d linuxDelivery) serviceReport(ctx context.Context) (*workerchan.LinuxServ
 		}
 		if delivery := f.Service.Delivery; delivery != nil {
 			s.Action, s.Port, s.Check = delivery.Action, delivery.Port, "tls"
-			s.ConfigTest = len(delivery.Tests) > 0 || delivery.Kind != linuxbinding.Generic && !delivery.Unchecked()
+			s.ConfigTest = len(delivery.Tests) > 0 || delivery.Local != "" || delivery.Kind != linuxbinding.Generic && !delivery.Unchecked()
 			if delivery.Probe != "" {
 				s.Check = delivery.Probe
 			}
@@ -472,6 +472,9 @@ func linuxServiceGrant(row *linuxservices.Service, unit, profile, action string,
 		}
 		out.Service = row.ID
 	}
+	if row.Delivery.Local != "" {
+		out.Service = row.ID // the account is added by linuxServiceOptions.grant
+	}
 	switch out.Profile {
 	case linuxbinding.HAProxy:
 		out.HAProxyConfig = row.Delivery.Config
@@ -576,6 +579,9 @@ func linuxPrintServicesWithScope(out io.Writer, report *workerchan.LinuxServices
 			}
 			if s.Check == "none" && u.Kind == linuxbinding.Unchecked {
 				b.WriteString("    VERNIMP cannot see over the network which certificate this service uses, so a delivery is never verified.\n")
+				if row := linuxservices.Lookup(s.ID); row != nil && row.Delivery != nil && row.Delivery.Local == linuxservices.LocalMySQL {
+					b.WriteString("    The agent loads the files with ALTER INSTANCE RELOAD TLS or FLUSH SSL, which keeps the connections, and checks on the local socket that the server presents the new certificate. Otherwise it puts the previous files back.\n")
+				}
 			}
 			for _, other := range s.Uses {
 				if u.Container == "" && u.Unit != "" && len(u.Blockers) == 0 && other.Unit != "" && other.Unit != u.Unit && other.Certificate == u.Certificate {
@@ -789,6 +795,9 @@ func linuxBlockerText(blocker string) string {
 // of the allow command.
 type linuxServiceOptions struct {
 	id, unit, profile, action string
+	// account signs in to MySQL or MariaDB to find the account; nil means the
+	// server of this computer.
+	account func(ctx context.Context, unit string) (string, error)
 }
 
 func (o linuxServiceOptions) grant(ctx context.Context, show func(context.Context, []string) ([]byte, error), installed func([]string) bool) (string, linuxUnit, error) {
@@ -804,6 +813,17 @@ func (o linuxServiceOptions) grant(ctx context.Context, show func(context.Contex
 		}
 	}
 	unit, err := linuxServiceGrant(row, name, o.profile, o.action, installed)
+	if err == nil && row.Delivery.Local == linuxservices.LocalMySQL {
+		account := o.account
+		if account == nil {
+			account = func(ctx context.Context, unit string) (string, error) {
+				m := linuxSystemMySQL()
+				m.show = show
+				return m.account(ctx, unit)
+			}
+		}
+		unit.Account, err = account(ctx, name)
+	}
 	return name, unit, err
 }
 
