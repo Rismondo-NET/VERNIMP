@@ -345,6 +345,35 @@ func TestRunToleratesTheOneRecordOfSkewACrashInsideCommitLeaves(t *testing.T) {
 	}
 }
 
+func TestManualRecoveryRefusesAnotherInstance(t *testing.T) {
+	h, inst, _ := repoHost(t)
+	s := stepState(PhaseRecovery)
+	s.State, s.Instance = updates.Recovery, "inst_replaced"
+	putJournal(t, inst, s)
+	if err := recoverWith(t.Context(), h, strings.NewReader(""), io.Discard, "status", ""); err == nil || !strings.Contains(err.Error(), "instance") {
+		t.Fatal("manual recovery considered another server's journal", err)
+	}
+	if inst.writes != 0 || inst.log() != "" {
+		t.Fatal("foreign recovery reached the installation", inst.log())
+	}
+}
+
+func TestReconcileSameReleaseAfterReplacement(t *testing.T) {
+	h, inst, _ := repoHost(t)
+	s := stepState(PhaseDrain)
+	s.Instance = "inst_replaced"
+	if _, _, err := h.reconcile(s); err == nil {
+		t.Fatal("resumed an update from another instance with an identical release")
+	}
+	s.Phase, s.State = "", updates.Prepared
+	s.History, s.Archives = []string{"0.9.0"}, []string{"update_old"}
+	got, changed, err := h.reconcile(s)
+	must(t, err)
+	if !changed || got.Instance != inst.instance || got.State != updates.Ready || got.Candidate != nil || len(got.History)+len(got.Archives) != 0 {
+		t.Fatal("replaced instance's prepared update or history survived")
+	}
+}
+
 func TestRunAdoptsAJournalLeftByAnUninstallAndRefusesItsStaleCandidate(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		return // root-side file handling; it runs on Linux (CI and WSL)

@@ -203,12 +203,14 @@ func lostServerComesBack(t *testing.T, keyVersion uint32) {
 	fresh := recordedState(t, h.fakeHost).Instance
 	h.files[lostKey] = fakeEntry{fileState: fileState{mode: 0o600, owner: rootOwner, links: 1}, data: lost.files[keyPath].data}
 	h.files["/media/key/other"] = fakeEntry{fileState: fileState{mode: 0o600, owner: rootOwner, links: 1}, data: h.files[keyPath].data}
+	h.files["/media/key/short"] = fakeEntry{fileState: fileState{mode: 0o600, owner: rootOwner, links: 1}, data: []byte("cut")}
 	if fresh == lostID {
 		t.Fatal("both servers are the same instance")
 	}
 	before, formerKey := snapshot(h.fakeHost), h.files[keyPath].data
 	for name, tc := range map[string]struct{ archive, in, want string }{
 		"another key": {archive, "/media/key/other\n\n\n", "the key does not belong to this backup"},
+		"short key":   {archive, "/media/key/short\n\n\n", "the original key file"},
 		"cut archive": {cut, restoreYes, "incomplete"},
 	} {
 		if out, err := h.run(clk, tc.in, "restore", "--archive", tc.archive); err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "Nothing was changed") {
@@ -258,4 +260,70 @@ func lostServerComesBack(t *testing.T, keyVersion uint32) {
 	if folder := asideFolders(h.fakeHost); len(folder) != 1 || !strings.Contains(out, folder[0]) || !bytes.Equal(h.files[folder[0]+"/kek"].data, formerKey) {
 		t.Error("the former data and key are not kept:", folder)
 	}
+}
+
+// Follow the runbook on one machine, with two fixture releases. The newer
+// installation and its backups are set aside together before installing the
+// earlier release. Only the pre-update snapshot can go back.
+func TestReturnToAnEarlierRelease(t *testing.T) {
+	ctx, clk := t.Context(), fakeClock()
+	const newer = "1.2.4"
+	h := realInstallation(t, clk, 0)
+	password := vault.SecretString(strings.Repeat("invented ", 4))
+	require(t, h.serve(ctx, clk, func(a *app.App) {
+		_, err := a.Auth.Bootstrap(ctx, h.token, "operator", password)
+		require(t, err)
+	}))
+	id := recordedState(t, h.fakeHost).Instance
+	cfg, _ := h.onDisk(h.config())
+	media := filepath.Join(t.TempDir(), "vernimp."+newer, "update_fixture")
+	require(t, os.MkdirAll(media, 0o700))
+	take := func(version string) string {
+		rec, err := backup.Create(ctx, backup.CreateOptions{Database: cfg.Database, Out: media, Clock: clk, ServerVersion: version, KEKFile: cfg.KEKFile, KEKVersion: cfg.KEKVersion})
+		require(t, err)
+		return filepath.Join(media, rec.Name)
+	}
+	before := filepath.Join(media, "before.vbackup")
+	require(t, os.Rename(take(testVersion), before))
+	switchRelease(t, h.fakeHost, newer, true)
+	after := take(newer)
+	run := func(in string, args ...string) string {
+		t.Helper()
+		out, err := h.run(clk, in, args...)
+		if err != nil {
+			t.Fatalf("%s: %v\n%s", args[0], err, out)
+		}
+		return out
+	}
+	wantAll(t, run("", "status"), newer, "installed")
+	wantAll(t, run("", "uninstall"), "The console no longer runs")
+	for _, dir := range []string{configDir, optDir, defaultData} {
+		require(t, h.moveData(dir, dir+"."+newer))
+	}
+	d, _ := testRelease(t, "amd64")
+	archive, sum := testArchive(t, d, "amd64")
+	run("\n\n\n\n", "install", "--release", d, "--archive", archive, "--expect-sha256", sum, "--allow-unsigned-development")
+	const answers = configDir + "." + newer + "/kek\n\n\n"
+	fresh := snapshot(h.fakeHost)
+	if _, err := h.run(clk, answers, "restore", "--archive", after); err == nil || !strings.Contains(err.Error(), "Update this server to "+newer) {
+		t.Fatalf("accepted a newer backup or gave no way forward: %v", err)
+	}
+	sameSnapshot(t, fresh, snapshot(h.fakeHost))
+	wantAll(t, run(answers, "restore", "--archive", before), id, "Sign in with your previous account")
+	if s := recordedState(t, h.fakeHost); s.Instance != id || s.Version != testVersion || s.Phase != installed {
+		t.Fatal("wrong installation after going back")
+	}
+	restored := snapshot(h.fakeHost)
+	for _, file := range []string{configDir + "." + newer + "/kek", defaultData + "." + newer + "/" + dbName} {
+		if restored[file] != fresh[file] || len(h.files[file].data) == 0 {
+			t.Fatalf("lost the saved copy of %s", file)
+		}
+	}
+	require(t, h.serve(ctx, clk, func(a *app.App) {
+		_, err := a.Auth.Login(ctx, "operator", password, "rollback-test")
+		require(t, err)
+		if waits, err := backup.Quarantined(ctx, a.DB.SQL()); err != nil || !waits {
+			t.Fatal("returned to service without review", err)
+		}
+	}))
 }

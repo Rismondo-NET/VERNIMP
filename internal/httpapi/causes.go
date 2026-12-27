@@ -403,6 +403,8 @@ func (s *Server) alertCause(ctx context.Context, delivery *alertDelivery, a stor
 		return &causeView{Code: kind, Severity: "warning", Summary: a.Message, Evidence: map[string]any{}}, "warning", title
 	case "notification_failed":
 		return &causeView{Code: kind, Severity: "error", Summary: a.Message, Evidence: map[string]any{}}, "error", title
+	case cause.BackupRetention: // names the file and the folder
+		return &causeView{Code: kind, Severity: "warning", Summary: a.Message, Evidence: map[string]any{}}, "warning", title
 	case cause.TenantNetworkMissing:
 		return &causeView{Code: kind, Severity: severity, Summary: a.Message, Evidence: map[string]any{}}, severity, title
 	case cause.ErasureLedgerInvalid, cause.ErasureWALUnconfirmed, cause.ErasuresAfterBackupUnknown:

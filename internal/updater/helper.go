@@ -354,7 +354,7 @@ func classifyLive(ctx context.Context, path string, a archiveHead, f *Facts) {
 	// revocation is new work, even if it has the same actor and action.
 	// Erasure reconciliation, by contrast, follows the rollback marker.
 	if err = q.QueryRowContext(ctx, `SELECT count(*) FROM audit_log AS e
-		WHERE e.seq > ?1 AND e.action NOT IN ('update.rollback_restored','backup.created')
+		WHERE e.seq > ?1 AND e.action NOT IN ('update.rollback_restored','backup.created','backup.retention_stopped','backup.retention_finished')
 		AND NOT (e.seq = ?1+1 AND e.prev_hash = ?2 AND e.actor='system:update'
 			AND e.action='metrics.token_revoked' AND e.object_type='system' AND e.object_id='metrics' AND e.outcome='ok' AND e.detail='{}'
 			AND EXISTS (SELECT 1 FROM audit_log AS m WHERE m.seq=e.seq+1 AND m.prev_hash=e.hash

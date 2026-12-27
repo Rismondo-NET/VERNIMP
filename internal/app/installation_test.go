@@ -167,7 +167,7 @@ func TestInstallationTakesOverAlerts(t *testing.T) {
 	_, err = first.Service.Notifications.SaveRule(ctx, "admin", "", notify.RuleInput{Name: "All", ChannelIDs: []string{"relay"}, Events: []string{notify.Resolved}, Delivery: notify.Immediately})
 	splitCheck(t, err)
 	for _, v := range [][3]string{{"sign_in", "sign-in", "sign_in_certificate_expiry"}, {"system", "storage", cause.DiskSpace}, {"system", "console", "console_certificate"},
-		{"system", "backup", "backup_stale"}, {"release", "0.1.36", "update_failed"}, {"system", "destinations", "kept"}} {
+		{"system", "backup", "backup_stale"}, {"system", "backup", "backup_retention:0123456789abcdef"}, {"release", "0.1.36", "update_failed"}, {"system", "destinations", "kept"}} {
 		splitCheck(t, first.Audit.RaiseAlert(notify.WithLocalAlerts(ctx), first.DB.SQL(), v[0], v[1], v[2], "left over"))
 	}
 	splitCheck(t, a.Close())
@@ -180,7 +180,7 @@ func TestInstallationTakesOverAlerts(t *testing.T) {
 		}
 		var closed, messages int
 		splitCheck(t, a.splitCells[0].DB.SQL().QueryRowContext(ctx, `SELECT (SELECT count(*) FROM audit_log WHERE action='alert.closed'),(SELECT count(*) FROM notification_outbox)`).Scan(&closed, &messages))
-		if closed != 5 || messages != 0 {
+		if closed != 6 || messages != 0 {
 			t.Fatalf("closed %d, messages %d", closed, messages)
 		}
 		splitCheck(t, a.Close())

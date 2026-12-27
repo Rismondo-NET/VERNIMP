@@ -45,6 +45,7 @@ func TestScopedRulesMatchSharedObjects(t *testing.T) {
 		{"dns_profile", "dns", "credential_rejected", []RuleInput{lab}, []RuleInput{live, blue}},
 		{"agent_release", "1.4.0 sha256:0123", "agent_update_release_halted", []RuleInput{live}, []RuleInput{lab, blue}},
 		{"system", "backup", "backup_stale", []RuleInput{wide(lab), wide(blueLive), wide(onlyA), {}}, []RuleInput{lab, blue, onlyA}},
+		{"system", "backup", "backup_retention:0123456789abcdef", []RuleInput{wide(lab), wide(blueLive), wide(onlyA), {}}, []RuleInput{lab, blue, onlyA}},
 		{"sign_in", "sign-in", "sign_in_certificate_expiry", []RuleInput{wide(lab), {}}, []RuleInput{lab, blue}},
 		{"notification_channel", "relay", "notification_failed", []RuleInput{wide(blue)}, []RuleInput{lab, blue}},
 		// The option never widens what has an owner.
@@ -54,6 +55,9 @@ func TestScopedRulesMatchSharedObjects(t *testing.T) {
 	} {
 		m, err := s.alert(ctx, s.db.SQL(), c.kind, c.id, c.condition, map[string]any{})
 		checkRouting(t, err)
+		if c.kind == "system" && len(m.CertificateIDs) != 0 {
+			t.Errorf("%s names certificates: %v", c.condition, m.CertificateIDs)
+		}
 		for want, set := range map[bool][]RuleInput{true: c.yes, false: c.no} {
 			for _, r := range set {
 				got, err := Rule{RuleInput: r}.covers(ctx, s.db.SQL(), m)
