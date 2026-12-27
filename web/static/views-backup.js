@@ -26,7 +26,7 @@
         Compare the folder with <a href="#history">audit history</a> before starting another backup.</p>
     </div>`;
     if (result.outcome === 'failed') return html`<p class="notice"><strong>Last manual backup failed.</strong> ${when(result.recordedAt)}
-      Check the audit history, available disk space and service account access on the server.</p>`;
+      Keep earlier backups. Check the audit history, disk space and service account access. For an issuing CA error, review CA generations and pending requests.</p>`;
     if (whole()) return ''; // the time of the last complete backup stands below
     if (result.outcome === 'created') return html`<p>Last manual backup recorded ${when(result.recordedAt)}. ${name}</p>`;
     return '';

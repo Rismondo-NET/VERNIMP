@@ -365,12 +365,29 @@ func TestRestoreLeavesUpdateProtectionAlone(t *testing.T) {
 			require(t, h.write(marker, nil, 0o644, rootOwner))
 			before := snapshot(h)
 			_, err := runHost(h, restoreYes, "restore", "--archive", lostFile)
-			if err == nil || !strings.Contains(err.Error(), marker) || !strings.Contains(err.Error(), "recover status") {
-				t.Fatalf("restore ignored update protection: %v", err)
-			}
+			checkOrphanMarker(t, err, marker)
 			sameSnapshot(t, before, snapshot(h))
 		})
 	}
+	h, _ := replacement(t)
+	interruptAfter(t, h, restoreYes, func(w string) bool { return w == "rename data" })
+	s := recordedState(t, h)
+	marker := path.Join(updates.Directory, updates.HoldFile)
+	require(t, h.write(UpdaterJournal, []byte(`{"phase":""}`), 0o600, rootOwner))
+	require(t, h.write(marker, nil, 0o644, rootOwner))
+	before := snapshot(h)
+	_, err := runHost(h, "y\n", "restore", "--archive", lostFile)
+	checkOrphanMarker(t, err, marker)
+	wantAll(t, err.Error(), s.Answers.DataDir, s.Restore.Folder, "before choosing")
+	sameSnapshot(t, before, snapshot(h))
+}
+
+func checkOrphanMarker(t *testing.T, err error, marker string) {
+	t.Helper()
+	if err == nil || strings.Contains(err.Error(), "recover status") {
+		t.Fatalf("restore needs a way out with no active journal: %v", err)
+	}
+	wantAll(t, err.Error(), marker, UpdaterJournal, "no active", "offline", "inventory", "verified backup", "clean replacement")
 }
 
 func TestRestoreDoesNotOfferAnotherInstancesPreparedUpdate(t *testing.T) {

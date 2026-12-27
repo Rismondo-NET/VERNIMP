@@ -2149,7 +2149,7 @@ A managed update holds new work, drains active operations, stops the server, tak
 
 **How.** There is no in-place downgrade. The only way back is the validated restore of a backup taken before the update, exactly as in [Go back from 0.1.51](#go-back-from-0151), with the versions moved up by one:
 
-- You are leaving **0.1.52**: set its folders aside with the ending `.0.1.52` (step 3), and a backup made by 0.1.52 does not work on 0.1.51.
+- You are leaving **0.1.52**. Set `suffix=.0.1.52` once in step 3. Use that ending for the saved paths in steps 6 and 7. A backup made by 0.1.52 does not work on 0.1.51.
 - You install **0.1.51** as the way back (step 5), with the same console name and port.
 - The checks, the restore command, the key `/etc/vernimp/kek` and the erasure ledger `vernimp.db.erasures` are the same.
 - The note in step 5 about 0.1.49 and earlier putting an older certificate over a newer one does not apply here, because you return to 0.1.51.
@@ -2181,35 +2181,49 @@ The first command shows phase `installed`, the second names `/var/lib/vernimp/ve
 
    Choose a verified copy from before the update. Compare its instance, release and UTC time with your records at the restore prompt. File times alone can mislead after a clock correction. A backup made by 0.1.51 is too new for 0.1.50.
 2. Keep the backup, configuration, publisher trust files and newest `vernimp.db.erasures` (if present) off this server. Store the matching key and its version separately. Have the verified installation media for both versions ready. Finish any pending update, stop incoming work and isolate the server from systems and agents.
-3. Stop 0.1.51 and set its folders aside. Use ordinary removal. **Never add `--purge`.** Replace the suffix throughout for a different starting version.
+3. Set `suffix` once to the version you are leaving. Use ordinary removal. **Never add `--purge`.** Set `keys` to the SHA-256 digest of `release-keys.json` from your independently verified records. If you have a recorded `release-rotation.json`, set `rotation` to its digest too. Use lowercase hex. Stop if you cannot establish which files to expect.
+
+   **No publisher pins.** Only if your records confirm neither file was configured, set both `keys=none` and `rotation=none`. The earlier installer can then run without checking the publisher.
 
    ```sh
    sudo sh -eu -c '
      suffix=.0.1.51
+     keys=REPLACE_WITH_SHA256
+     rotation=none
+     src=/etc/vernimp$suffix
+     stop() { echo "Stop. Check $1" >&2; exit 1; }
+     verify() {
+       [ ! -L "$1" ] || stop "$1"
+       if [ "$2" = none ]; then [ ! -e "$1" ] || stop "$1"; return; fi
+       [ -f "$1" ] && [ "$(stat -c %h -- "$1")" = 1 ] || stop "$1"
+       hash=$(sha256sum < "$1")
+       [ "${hash%% *}" = "$2" ] || stop "$1"
+     }
+     [ ".$(cat /opt/vernimp/current/VERSION)" = "$suffix" ] || stop "the installed version"
+     [ "$keys" != none ] || [ "$rotation" = none ] || stop "the publisher pins"
+     verify /etc/vernimp/release-keys.json "$keys"
+     verify /etc/vernimp/release-rotation.json "$rotation"
      for d in /etc/vernimp /opt/vernimp /var/lib/vernimp; do
-       if [ -e "$d$suffix" ] || [ -L "$d$suffix" ]; then echo "Already exists: $d$suffix" >&2; exit 1; fi
+       [ -d "$d" ] && [ ! -L "$d" ] && [ ! -e "$d$suffix" ] && [ ! -L "$d$suffix" ] || stop "$d and $d$suffix"
      done
      /opt/vernimp/current/vernimp-installer uninstall
      for d in /etc/vernimp /opt/vernimp /var/lib/vernimp; do
        mv -nT -- "$d" "$d$suffix"
-       [ ! -e "$d" ] && [ ! -L "$d" ] && [ -d "$d$suffix" ] || exit 1
+       [ ! -e "$d" ] && [ ! -L "$d" ] && [ -d "$d$suffix" ] && [ ! -L "$d$suffix" ] || stop "$d$suffix"
      done
-   '
-   sudo ls -ld /etc/vernimp* /opt/vernimp* /var/lib/vernimp*
-   ```
-
-   Continue only after **The console no longer runs on this server** and all three folders have moved. Leave agent folders and earlier `.before-restore-…` copies alone. If removal failed, follow its message and check the services before trying again. If only some moves succeeded, stop. Check each pair and move back only folders you just moved whose original path is still absent. Never overwrite another copy. Reinstall 0.1.51 to resume on its own data.
-4. Check the publisher trust files in `/etc/vernimp.0.1.51` against your records. If configured, copy only the verified regular files you still trust.
-
-   ```sh
-   sudo sh -eu -c '
-     install -d -m 755 /etc/vernimp
-     for f in /etc/vernimp.0.1.51/release-keys.json /etc/vernimp.0.1.51/release-rotation.json; do
-       if [ -L "$f" ]; then exit 1; fi
-       if [ -f "$f" ]; then cp -p -- "$f" /etc/vernimp/; fi
-     done
+     mkdir -m 755 /etc/vernimp
+     copy() {
+       verify "$src/$1" "$2"
+       if [ "$2" != none ]; then cp -pP -- "$src/$1" "/etc/vernimp/$1"; fi
+       verify "/etc/vernimp/$1" "$2"
+     }
+     copy release-keys.json "$keys"
+     copy release-rotation.json "$rotation"
+     echo "Folders moved. Publisher settings checked against $src."
    '
    ```
+
+4. Continue only after **The console no longer runs on this server** and **Folders moved. Publisher settings checked** with the correct folder. Leave agent folders and earlier `.before-restore-…` copies alone. If removal failed, follow its message and check the services. If a move or copy failed, stop. Check all three pairs of paths. Preserve any partial new configuration separately. Move back only folders you just moved whose original path is absent. Never overwrite another copy. Use the verified media for the version you left to resume on its own data.
 
 5. Install 0.1.50 with the same console name and port, also if the backup is from an older version. 0.1.49 and earlier can put an old certificate over a newer one after a restore. Do not create an administrator.
 
@@ -2237,7 +2251,7 @@ The first command shows phase `installed`, the second names `/var/lib/vernimp/ve
 
 **Go forward again** with a normal update to 0.1.51 or later. It keeps the restored data.
 
-**Return to the data of 0.1.51** only if you have not acknowledged the restore, resumed a system or deleted a certificate in 0.1.50. Nothing checks this for you: 0.1.51 would go on where it stopped, could order again and could put an older certificate back. Run step 3 again with `.0.1.50` as the ending, rename the three `.0.1.51` folders back and install with the command in step 5 and `--version 0.1.51`.
+**Return to the data of 0.1.51** only if you have not acknowledged the restore, resumed a system or deleted a certificate in 0.1.50. Nothing checks this for you. 0.1.51 would go on where it stopped, could order again and could put an older certificate back. Run step 3 with `suffix=.0.1.50` and the matching publisher settings. End the quoted script after the second `done`, before `mkdir`. Check that all three moves succeeded. Move the three `.0.1.51` folders back only into absent paths, verify their publisher files against your records and install with the command in step 5 and `--version 0.1.51`.
 
 When you are sure, delete the folders that you set aside, ending in `.0.1.51` or `.0.1.50`, and `/var/lib/vernimp.before-restore-…`. They contain keys and data.
 
@@ -2293,8 +2307,12 @@ The alert names the directory, its free space at that moment and the threshold. 
 
 1. As a global administrator, open **Settings → Backup** and choose **Back up now**. The running service uses its own credential and the same authenticated archive checks as the backup command. The archive stays in `backups/` beside the database. The console never downloads it or its key.
 2. Read **Manual backup** for the result of the latest console request. If the answer is lost, choose **Refresh status**. The server may still be verifying the snapshot. **Backup history** shows the last recorded archive from any source, including a scheduled job. Match the filename before using the time or audit position shown there.
-3. If creation is blocked, finish restore review or update recovery first. For a storage error, check free space and service-account access to the backups directory. Use a real directory. For an audit or credential failure, preserve the original files and investigate on the host. A manual backup never removes earlier archives. The next scheduled retention pass counts manual archives among the newest 14 on a standard installation. Backups also check the issuing CA keys needed for recovery before publication. If that check fails, keep the last good copy and investigate the original database and key. After a clock correction, files dated later than the new backup stay outside that run’s quota. Tied timestamps can also leave an extra file until a later pass.
+3. If creation is blocked, finish restore review or update recovery first. For a storage error, check free space and service-account access to the backups directory. Use a real directory. For an audit or credential failure, preserve the original files and investigate on the host.
 4. Copy confirmed archives, configuration and the latest [record of deleted keys](#certificate-key-erasure), if present, to protected, versioned storage off the server. Keep a copy of `/etc/vernimp/kek` separately, with its version if `kek_version` is set. Archive metadata, inventory and audit history are readable. Confirm the external job and rehearse a restore independently. See [Back up the data and the key](installation/REFERENCE.md#back-up-the-data-and-the-key).
+
+**The server could not verify an issuing CA key against its certificate or signing request.** No backup was saved. Keep earlier backups and check CA generations and pending requests. Preserve the original database and keys. For a never-active draft or a prepared renewal, [review eligibility and the parent CA’s signing status](#discard-a-vernimp-ca-that-was-never-active). Keep the request if a parent signed it or you are unsure. Never discard an active generation to make a backup. If the records cannot be recovered, [restore an intact earlier copy](#the-server-is-lost).
+
+**How many archives to keep.** On an ordinary installation, a manual backup never removes earlier archives. The next scheduled pass counts manual archives too. By default it keeps the newest 14 through the new backup’s time, including that backup even on a tie. After a clock correction it also keeps up to 14 with later dates, newest first. Further corrections share the same limit. Allow space for both groups and the next snapshot. Other instances, unreadable files and archives published after this run are outside its count.
 
 **Last manual backup unconfirmed** means an archive may already exist. Preserve it and compare the displayed filename with the server directory and the administrator’s `backup.requested` and `backup.unconfirmed` events in **History**. A request without an outcome also shows this warning, with no filename. Investigate disk space, directory access and the audit log before asking for a new copy. Only a matching `backup.created` records success. A file alone cannot establish that result. Scheduled jobs, refreshing the page and restarting the server leave the manual result intact. A new console attempt replaces it. Restore starts a new history for manual attempts.
 
@@ -2399,7 +2417,8 @@ The new server keeps its own address and port. If the address differs from the o
 - **The backup is from a newer version.** The command names the version. Update the new server to it first.
 - **The installer cannot authenticate a legacy archive.** Look for an authenticated backup from the same server first. If this is the only copy, see [Restore an archive](#restore-an-archive).
 - **The data folder is a disk of its own.** The command cannot exchange a mounted folder. Install into a folder inside that disk, for example `--data-dir /mnt/vernimp/data` with the disk at `/mnt/vernimp`.
-- **An update is waiting.** Check **Platform updates** and let the updater finish before trying the restore again. Leave any hold or stop marker intact and [inspect recovery](#a-platform-update-stopped). When another instance takes over, the installer discards the former server’s idle update status and journal.
+- **An update is waiting or in progress.** Check **Platform updates** and let the updater finish before trying the restore again. If recovery is required, [inspect the active update](#a-platform-update-stopped). When another instance takes over, the installer discards the former server’s idle update status and journal.
+- **An update marker exists but the journal has no active update.** Keep this computer offline. Preserve the hold or stop marker, journal if present, update records, matching installation inventory, data and key. If a restore was interrupted, inspect both paths in the message before choosing a copy. The folder set aside can hold the former data under `data` and staged replacements under `new`. Do not remove a marker to force a retry. If you cannot match the marker to its update, [restore a verified backup on a clean replacement](#the-server-is-lost).
 - **The restored server does not start.** Keep the former data and key. Check `sudo systemctl status vernimpd.service`, the reported log lines, available space, console port, time and configuration. Fix the cause and repeat the restore command. If the exchange is complete and this ordinary installation still cannot start, answer no to finishing that restore to choose another archive.
 - **The lost server had separate tenants.** Its backup is a folder. See [the next section](#a-lost-server-with-separate-tenants).
 

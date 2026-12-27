@@ -475,6 +475,19 @@ func TestRetentionAfterClockCorrection(t *testing.T) {
 	if _, err := os.Stat(first); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("normal retention on the corrected clock did not resume")
 	}
+	for range 3 {
+		f.clk.StepBack(24 * time.Hour)
+		_, justSaved, _ := f.make(t, 1)
+		files, err := os.ReadDir(f.out)
+		must(t, err)
+		if len(files) != 2 {
+			t.Fatalf("after another clock reversal got %d backups, want one current and one future", len(files))
+		}
+		for _, path := range []string{future, justSaved} {
+			_, err := os.Stat(path)
+			must(t, err)
+		}
+	}
 }
 
 func TestBackupRefusesAnIssuingKeyThatWouldPreventRollback(t *testing.T) {
@@ -500,20 +513,68 @@ func TestBackupRefusesAnIssuingKeyThatWouldPreventRollback(t *testing.T) {
 	}
 }
 
-func TestRetentionUsesOneTieBreakAtTheSameClockReading(t *testing.T) {
+func TestRetentionAtTheSameClockReading(t *testing.T) {
+	limitBackup(t)
+	for _, lowerName := range []bool{false, true} {
+		f := newFixture(t, "")
+		_, first := f.pack(t)
+		_, second := f.pack(t)
+		published := filepath.Base(max(first, second))
+		if lowerName {
+			published = filepath.Base(min(first, second))
+		}
+		existing, err := os.ReadDir(f.out)
+		must(t, err)
+		n, err := prune(f.out, f.id, 1, Record{CreatedAt: f.clk.Now(), Name: published}, existing)
+		must(t, err)
+		files, err := os.ReadDir(f.out)
+		must(t, err)
+		if n != 1 || len(files) != 1 || files[0].Name() != published {
+			t.Errorf("same timestamp removed %d, kept %v, want only %s", n, files, published)
+		}
+	}
+}
+
+func TestRetentionKeepsNewestWithinEachGroup(t *testing.T) {
 	limitBackup(t)
 	f := newFixture(t, "")
-	_, first, _ := f.make(t, 0)
-	_, second, _ := f.make(t, 0)
-	n, err := prune(f.out, f.id, 1, Record{CreatedAt: f.clk.Now(), Name: filepath.Base(max(first, second))})
-	must(t, err)
-	if n != 1 {
-		t.Fatalf("retention deleted %d archives, want 1", n)
+	var history []string
+	for range 5 {
+		_, path := f.pack(t)
+		history = append(history, path)
+		f.clk.Advance(time.Hour)
 	}
-	_, err = os.Stat(max(first, second))
+	f.clk.StepBack(3*time.Hour + 30*time.Minute)
+	_, current, _ := f.make(t, 2)
+	// Published at 01:30. Keep 01:00 and the two latest future dates.
+	files, err := os.ReadDir(f.out)
 	must(t, err)
-	if _, err := os.Stat(min(first, second)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("the older archive by deterministic tie break remained")
+	if len(files) != 4 {
+		t.Fatalf("want two groups of two, got %v", files)
+	}
+	for _, path := range []string{history[1], current, history[3], history[4]} {
+		_, err := os.Stat(path)
+		must(t, err)
+	}
+}
+
+func TestRetentionOverlappingPublications(t *testing.T) {
+	limitBackup(t)
+	f := newFixture(t, "")
+	// Both runs publish before the first can prune. Finish the second run
+	// first so a delayed pass cannot remove its replacement.
+	var second string
+	_, err := Create(f.ctx, CreateOptions{Database: f.dbPath, Out: f.out, KEKFile: f.keyPath,
+		Keep: 1, Clock: f.clk, ServerVersion: "test", Progress: func(line string) {
+			if line == "Backup recorded in the live audit log." {
+				_, second, _ = f.make(t, 1)
+			}
+		}})
+	must(t, err)
+	files, err := os.ReadDir(f.out)
+	must(t, err)
+	if len(files) != 1 || files[0].Name() != filepath.Base(second) {
+		t.Fatalf("overlapping publications left %v, want only %s", files, second)
 	}
 }
 

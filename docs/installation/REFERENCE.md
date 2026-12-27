@@ -159,7 +159,7 @@ Never put a production address in the lab or staging list.
 
 ## Back up the data and the key
 
-For an ordinary installation a daily timer writes a verified archive and normally keeps the newest 14. After a clock correction, future-dated backups can stay longer. For a fresh backup between scheduled runs, sign in as a global administrator.
+For an ordinary installation a daily timer writes a verified archive. It keeps the newest 14 through that archive’s time, including the new copy. After a clock correction it also keeps up to 14 later-dated backups, newest first. Allow space for both groups and the next snapshot. For a fresh backup between scheduled runs, sign in as a global administrator.
 
 1. Open **Settings → Backup → Manual backup**. With separate tenants, a platform administrator uses **Backup of the installation** for [all tenants together](../RUNBOOK.md#backup-with-separate-tenants).
 2. Choose **Back up now**. Wait for confirmation that the backup was verified.

@@ -239,6 +239,8 @@ func createArchive(ctx context.Context, opt CreateOptions, live *store.DB, v *va
 	if err = ctx.Err(); err != nil {
 		return out, err
 	}
+	var existing []os.DirEntry
+	var listErr error
 	err = live.Tx(context.WithoutCancel(ctx), func(tx *sql.Tx) error {
 		if err := erasure.CheckPublication(ctx, tx, opt.Database, v, ledger); err != nil {
 			return err
@@ -254,6 +256,12 @@ func createArchive(ctx context.Context, opt CreateOptions, live *store.DB, v *va
 			if err := store.CheckNoSplitAttempt(ctx, tx, true); err != nil {
 				return err
 			}
+		}
+		if opt.Keep > 0 {
+			// Publication is serialized across processes. Capture just the names
+			// here so even a delayed pass cannot prune a later publication.
+			// Defer inspection and any listing error until after the audit.
+			existing, listErr = os.ReadDir(opt.Out)
 		}
 		if err := os.Link(archive, filepath.Join(opt.Out, name)); err != nil {
 			return fileError(err)
@@ -295,7 +303,10 @@ func createArchive(ctx context.Context, opt CreateOptions, live *store.DB, v *va
 	}
 	opt.Progress.say("Backup recorded in the live audit log.")
 	if opt.Keep > 0 {
-		n, err := prune(opt.Out, m.InstanceID, opt.Keep, out)
+		if listErr != nil {
+			return out, wrap("backup_retention_failed", "the backup succeeded, but the backups folder could not be listed", listErr)
+		}
+		n, err := prune(opt.Out, m.InstanceID, opt.Keep, out, existing)
 		if err != nil {
 			return out, wrap("backup_retention_failed", "the backup succeeded, but the retention pass did not finish", err)
 		}
@@ -432,22 +443,19 @@ func schemaError(version, latest int) error {
 	return wrap("backup_schema_unsupported", fmt.Sprintf("database schema %d is not supported by this binary (supports through %d)", version, latest), nil)
 }
 
-func prune(dir, instance string, keep int, published Record) (int, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return 0, err
-	}
+func prune(dir, instance string, keep int, published Record, existing []os.DirEntry) (int, error) {
 	type archive struct {
 		path string
 		m    Manifest
 		info os.FileInfo
 	}
 	var all []archive
-	for _, e := range entries {
+	for _, e := range existing {
+		if e.Name() == published.Name {
+			continue
+		}
 		path := filepath.Join(dir, e.Name())
-		// A later snapshot can be from a concurrent run or from before a
-		// clock correction. Leave those files outside this run's quota.
-		if m, st, ok := candidate(path, instance); ok && !m.CreatedAt.After(published.CreatedAt) {
+		if m, st, ok := candidate(path, instance); ok {
 			all = append(all, archive{path, m, st})
 		}
 	}
@@ -455,15 +463,22 @@ func prune(dir, instance string, keep int, published Record) (int, error) {
 		if cmp := all[i].m.CreatedAt.Compare(all[j].m.CreatedAt); cmp != 0 {
 			return cmp > 0
 		}
-		// A common tie break means simultaneous retention passes cannot each
-		// decide to delete the other backup at the same clock reading.
 		return all[i].path > all[j].path
 	})
+	// Reserve a current slot for this publication, even on a timestamp tie.
+	// Repeated clock corrections share one bounded later-dated history.
+	current, future := keep-1, keep
 	var n int
 	var errs []error
-	for _, a := range all[min(keep, len(all)):] {
-		if filepath.Base(a.path) == published.Name {
-			continue // this publication lost the tie break. The next pass can prune it.
+	for _, a := range all {
+		if a.m.CreatedAt.After(published.CreatedAt) {
+			if future > 0 {
+				future--
+				continue
+			}
+		} else if current > 0 {
+			current--
+			continue
 		}
 		if st, err := os.Lstat(a.path); err != nil || !os.SameFile(a.info, st) {
 			continue

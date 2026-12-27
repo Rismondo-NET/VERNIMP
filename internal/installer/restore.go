@@ -156,7 +156,11 @@ func (c *command) restoreBackup(ctx context.Context, archive string) error {
 		if present, err := c.present(marker); err != nil {
 			return err
 		} else if present {
-			return fmt.Errorf("update protection is still in place at %s. Leave it there and check sudo %s/vernimp-updater recover status before restoring", marker, optDir)
+			inspect := ""
+			if s.Restore != nil {
+				inspect = fmt.Sprintf(" The restore was interrupted. Inspect both %s and %s before choosing a copy.", s.Answers.DataDir, s.Restore.Folder)
+			}
+			return fmt.Errorf("update marker %s exists but %s has no active update. Keep this computer offline. Preserve the marker, update records, inventory, data and key.%s If you cannot match the marker to the update, restore a verified backup on a clean replacement. Nothing was changed by this attempt", marker, UpdaterJournal, inspect)
 		}
 	}
 	if err := c.managedUnits(ctx); err != nil {
