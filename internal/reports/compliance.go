@@ -86,7 +86,7 @@ func (r *ComplianceReport) addCertificate(ctx context.Context, q store.Querier, 
 	LEFT JOIN json_each(CASE WHEN json_array(u.adapter,b.kind) NOT IN (SELECT value FROM json_each(?)) AND json_type(p.endpoints)='array' THEN p.endpoints ELSE '[]' END) ep
 	LEFT JOIN observations o ON o.rowid=(`+store.LatestEndpointObservationSQL+`)
 	WHERE c.id=? AND c.archived=0 AND (NOT ? OR c.owner_team_id IN (SELECT value FROM json_each(?)))
-		AND COALESCE((SELECT id FROM versions WHERE certificate_id=c.id ORDER BY created_ms DESC,rowid DESC LIMIT 1),'')=?
+		AND COALESCE(`+store.CurrentVersionID+`,'')=?
 	ORDER BY u.name,b.id,ep.key`, limited, teams, deploy.ModeImport, readBack, e.data.ID, limited, teams, e.version.ID)
 	if err != nil {
 		return err

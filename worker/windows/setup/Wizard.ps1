@@ -594,6 +594,14 @@ function Set-SetupResult($Result) {
             Show-SetupDcNote $(if ($Result['DomainController']) { $dcLater })
             $controls.Action.Visibility = 'Collapsed'
             $controls.CloseSetup.Content = 'Close'
+            if ($Result['Update']) {
+                # Optional. Closing keeps the request and the installed version.
+                $installed = if ($Result.Update.From) { 'version ' + $Result.Update.From } else { 'an older version' }
+                Set-SetupText $controls.Intro ($confirmIn + ' This setup has version ' + $Result.Update.To + ' of the agent, and ' + $installed + ' is installed. **Update agent** installs it now. This computer keeps its request either way.' + $mayClose)
+                $state.Next = 'Update'
+                $controls.Action.Content = 'Update agent'
+                $controls.Action.Visibility = 'Visible'
+            }
         }
         'Update' {
             $state.Next = 'Update'

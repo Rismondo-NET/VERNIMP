@@ -73,8 +73,10 @@ func (s *Issuer) usable(ctx context.Context, q store.Querier, sub subject, agent
 
 // route stores the agent for the next offer of an unsent request, before
 // anything is offered. A second offer for the same poll is impossible, so a
-// restart at any point continues with the stored agent.
+// restart at any point continues with the stored agent. If every agent that could
+// still answer refused, the request ends with that refusal.
 func (s *Issuer) route(ctx context.Context, job engine.Job, sub subject, r request) (request, error) {
+	var ended error
 	err := s.DB.Tx(ctx, func(tx *sql.Tx) error {
 		offer, err := s.Transport.EnrollmentOffer(ctx, tx, job.ID, r.poll)
 		if err != nil || (offer.Exists && !offer.Open) {
@@ -86,6 +88,22 @@ func (s *Issuer) route(ctx context.Context, job engine.Job, sub subject, r reque
 		}
 		if offer.Exists {
 			return s.withdraw(ctx, tx, job, sub, &r, agents, offer)
+		}
+		// The other agents can be removed after one refused.
+		for _, host := range agents {
+			if !r.refused(host) {
+				continue
+			}
+			all, rest, err := s.refusedByAll(ctx, tx, sub, r, agents)
+			if err != nil {
+				return err
+			}
+			if all {
+				code := r.passed[host].Code
+				ended = refusedAgent(code, unapproved(rest))
+				return s.updateRequest(ctx, tx, job.ID, r, "refused", code)
+			}
+			break
 		}
 		next, err := s.nextAgent(ctx, tx, sub, r, agents)
 		if err != nil || next == "" {
@@ -106,6 +124,9 @@ func (s *Issuer) route(ctx context.Context, job engine.Job, sub subject, r reque
 		r.host = next
 		return s.saveAgent(ctx, tx, job.ID, r)
 	})
+	if err == nil {
+		err = ended
+	}
 	return r, err
 }
 
@@ -248,19 +269,15 @@ func (s *Issuer) notSubmitted(ctx context.Context, job engine.Job, sub subject, 
 	return moves, err
 }
 
-// refusedByAll reports whether no approved agent is left for the request once
-// this one refused. An agent that was removed can never answer, so it is not
-// waited for. It also names the agents that the approval does not cover.
-func (s *Issuer) refusedByAll(ctx context.Context, job engine.Job, sub subject, r request) (bool, []string, error) {
-	agents, err := s.approvedAgents(ctx, s.DB.SQL(), job, sub, r.host)
-	if err != nil {
-		return false, nil, err
-	}
+// refusedByAll reports whether every approved agent refused the request or was
+// removed. A removed agent can never answer, so it is not waited for. It also
+// names the agents that the approval does not cover.
+func (s *Issuer) refusedByAll(ctx context.Context, q store.Querier, sub subject, r request, agents []string) (bool, []string, error) {
 	for _, host := range agents {
-		if host == r.host || r.refused(host) {
+		if r.refused(host) {
 			continue
 		}
-		if gone, err := s.revoked(ctx, s.DB.SQL(), host); err != nil || !gone {
+		if gone, err := s.revoked(ctx, q, host); err != nil || !gone {
 			return false, nil, err
 		}
 	}

@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -448,4 +449,37 @@ func TestDeleteOnlyUnusedProfiles(t *testing.T) {
 		t.Fatalf("%d secrets remain", n)
 	}
 	w.ok(w.s.ca.DB.Tx(w.ctx, func(tx *sql.Tx) error { _, err := w.s.ca.Audit.Verify(w.ctx); return err }))
+}
+
+// F139: a device shows badTime both for a renewal that comes too early and for
+// a wrong clock. The server says which one it was, and when renewal opens.
+func TestEarlyRenewalIsToldApartFromAWrongClock(t *testing.T) {
+	t.Parallel()
+	w := newWorldAt(t, 100, store.EnvLab, func(p *issuingca.Policy) { p.LeafValidityDays = 200 })
+	p, challenge := w.profile("Early", AuthStatic, func(in *ProfileInput) { in.ValidityDays, in.RenewalDays = 200, 190 })
+	d := w.device(p, 1, challenge, "early.example.test")
+	first := d.enroll()
+	if first.status != wire.SUCCESS {
+		t.Fatalf("answer = %+v", first)
+	}
+	d.challenge, d.id = "", "renewal-early"
+	d.renewal(first.cert, 2)
+	if a := d.send(d.message(wire.RenewalReq, d.csr(), wrapping{})); a.status != wire.FAILURE || a.info != wire.BadTime || a.cert != nil {
+		t.Fatalf("early renewal = %+v", a)
+	}
+	list, err := w.s.Requests(w.ctx, p.ID)
+	w.ok(err)
+	opens := first.cert.NotAfter.Add(-190 * 24 * time.Hour).UTC().Format("2 January 2006")
+	var early *Request
+	for i := range list {
+		if list[i].Renewal && list[i].State != "issued" {
+			early = &list[i]
+		}
+	}
+	if early == nil || early.Cause != causeTooEarly || early.CertificateID != "" || !strings.Contains(early.Message, opens) || !strings.Contains(early.Message, "badTime") || !strings.Contains(early.Message, "not the cause") {
+		t.Fatalf("early renewal = %+v, want the date %s", early, opens)
+	}
+	if clock := causeText(causeClock); !strings.Contains(clock, "badTime") || !strings.Contains(clock, "clock of the device") {
+		t.Errorf("clock = %q", clock)
+	}
 }

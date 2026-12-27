@@ -32,11 +32,14 @@ function Connect-MgGraph([string[]] $Scopes, [string] $ContextScope, [switch] $N
     $g.scopes = $Scopes; $g.connected = $true
 }
 function Disconnect-MgGraph { $g.connected = $false }
+# The module repeats a request by itself after 503 and 504, MaxRetry times. The setting holds for the process.
+function Get-MgRequestContext { [pscustomobject] @{ MaxRetry = $g.maxRetry } }
+function Set-MgRequestContext([int] $MaxRetry) { $g.maxRetry = $MaxRetry }
 function Read-Host([string] $Prompt) { $g.asked++; $g.writesBeforeAnswer = $g.writes; $run.answer }
 function Start-Sleep([int] $Seconds) {
     # Somebody else adds an entry to the list while the script waits.
     if ($g.waiting) { $a, $name = $g.waiting; $a[$name] = @($a[$name]) + $run.meanwhile[$name]; $g.waiting = $null }
-    $g.slept += $Seconds; foreach ($o in @($g.apps) + @($g.principals)) { $o.late-- }
+    $g.slept += $Seconds; foreach ($o in @($g.apps) + @($g.principals) + @($g.profiles)) { $o.late-- }
 }
 function Write-Host([string] $Text) { $g.output.Add($Text) }
 
@@ -70,12 +73,21 @@ function Invoke-MgGraphRequest([string] $Method, [string] $Uri, $Body, [string] 
     }
     if ($run.refuse -and $Uri -match $run.refuse) { throw [GraphError]::new(403, 'refused') }
     $write = $Method -cne 'GET'
+    # The connection is still down after a lost answer.
+    if (!$write -and $g.down -gt 0) { $g.down--; throw [GraphError]::new(0, 'No such host is known') }
     if ($write) {
         $g.writes++; $g.runWrites++
         if ($g.runWrites -eq $run.stopBefore) { throw [GraphError]::new(500, 'stopped before the change') }
     }
     $answer = Invoke-Copy "$Method $Uri" $Uri $b
-    if ($write -and $g.runWrites -eq $run.stopAfter) { throw [GraphError]::new(500, 'stopped after the change') }
+    if ($write -and $g.runWrites -eq $run.gatewayAfter) {
+        # A gateway timeout after the change: the module sends the same request again.
+        if ($g.maxRetry -le 0) { throw [GraphError]::new(504, 'gateway timeout') }
+        $g.writes++; $g.repeated++
+        $again = $null; if ($Body) { $again = ConvertFrom-Json $Body -AsHashtable }
+        $answer = Invoke-Copy "$Method $Uri" $Uri $again
+    }
+    if ($write -and $g.runWrites -eq $run.stopAfter) { $g.down = [int] $run.down; throw [GraphError]::new(500, 'stopped after the change') }
     Copy-Json $answer
 }
 function Invoke-Copy([string] $Call, [string] $Uri, $b) {
@@ -93,7 +105,7 @@ function Invoke-Copy([string] $Call, [string] $Uri, $b) {
             if ($Headers.Prefer -cne 'create-if-missing') { throw [GraphError]::new(404, 'not found') }
             $name = $Matches[1]; $a = $g.apps | Where-Object { $_.uniqueName -ceq $name }
             if ($a) { foreach ($k in $b.Keys) { $a[$k] = $b[$k] }; return $null }
-            $b.uniqueName = $name; $b.id = New-Number; $b.appId = New-Number; $b.keyCredentials = @(); $b.requiredResourceAccess = @(); $b.late = $g.late
+            $b.uniqueName = $name; $b.id = New-Number; $b.appId = New-Number; $b.keyCredentials = @(); $b.requiredResourceAccess = @(); $b.late = $g.late; $b.made = $true
             $g.apps.Add($b); return $b
         }
         '^PATCH v1\.0/applications/([^/(]+)$' {
@@ -118,14 +130,15 @@ function Invoke-Copy([string] $Call, [string] $Uri, $b) {
             if ($b.principalId -cne $id -or ($g.grants | Where-Object { $_.appRoleId -ceq $b.appRoleId -and $_.principalId -ceq $id })) { throw [GraphError]::new(400, 'exists') }
             $g.grants.Add($b); return $b
         }
-        '^GET beta/deviceManagement/deviceConfigurations(\?skip=\d+)?$' { return Get-Page $g.profiles $Uri }
+        # Intune lists a new profile only after a while.
+        '^GET beta/deviceManagement/deviceConfigurations(\?skip=\d+)?$' { return Get-Page @($g.profiles | Where-Object { [int] $_.late -le 0 }) $Uri }
         '^POST beta/deviceManagement/deviceConfigurations$' {
             $bind = $b['rootCertificate@odata.bind']
             if ($b.'@odata.type' -clike '*SCEP*') {
                 $root = $g.profiles | Where-Object { $bind -ceq "https://graph.microsoft.com/beta/deviceManagement/deviceConfigurations('$($_.id)')" }
                 if ($root.destinationStore -cne 'computerCertStoreRoot') { throw [GraphError]::new(400, 'no root certificate') }
             }
-            $b.id = New-Number; $g.profiles.Add($b); return $b
+            $b.id = New-Number; $b.late = $g.profileLate; $g.profiles.Add($b); return $b
         }
     }
     throw "unexpected call: $Call"
@@ -133,15 +146,19 @@ function Invoke-Copy([string] $Call, [string] $Uri, $b) {
 
 $all = @(foreach ($scenario in $job.scenarios) {
     $g = @{ apps = [Collections.Generic.List[object]]::new(); principals = [Collections.Generic.List[object]]::new(); grants = [Collections.Generic.List[object]]::new()
-        profiles = [Collections.Generic.List[object]]::new(); last = 0; late = [int] $scenario.late; writes = 0; asked = 0; slept = 0; edited = @{} }
+        profiles = [Collections.Generic.List[object]]::new(); last = 0; late = [int] $scenario.late; profileLate = [int] $scenario.profileLate; maxRetry = 3; down = 0; repeated = 0; writes = 0; asked = 0; slept = 0; edited = @{} }
     # Objects of other people, some with the same name.
     foreach ($a in $scenario.apps) { $a.late = [int] $a.late; $g.apps.Add($a) }
     foreach ($p in $scenario.profiles) { $g.profiles.Add($p) }
+    foreach ($p in $scenario.principals) { if ($p) { $p.late = [int] $p.late; $g.principals.Add($p) } }
+    foreach ($p in $scenario.grants) { if ($p) { $g.grants.Add($p) } }
     $runs = @(foreach ($run in $scenario.runs) {
         $g.output = [Collections.Generic.List[string]]::new(); $g.runWrites = 0; $g.writesBeforeAnswer = 0; $problem = ''
+        # Somebody changes the app registration of the script between two runs.
+        if ($run.change) { foreach ($a in $g.apps) { if ($a.made) { foreach ($k in $run.change.Keys) { $a[$k] = $run.change[$k] } } } }
         try { $null = & ([scriptblock]::Create($scenario.script)) } catch { $problem = "$_" }
         @{ output = @($g.output); problem = $problem; writes = $g.runWrites; early = $g.writesBeforeAnswer -ne $g.writes - $g.runWrites -and $g.asked -gt 0; connected = $g.connected; scopes = $g.scopes }
     })
-    @{ apps = @($g.apps); principals = @($g.principals); grants = @($g.grants); profiles = @($g.profiles); runs = $runs; asked = $g.asked; slept = $g.slept }
+    @{ apps = @($g.apps); principals = @($g.principals); grants = @($g.grants); profiles = @($g.profiles); runs = $runs; asked = $g.asked; slept = $g.slept; maxRetry = $g.maxRetry; repeated = $g.repeated }
 })
 ConvertTo-Json -InputObject $all -Depth 12 -Compress -EscapeHandling EscapeNonAscii

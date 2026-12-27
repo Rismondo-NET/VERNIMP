@@ -42,6 +42,29 @@
             $Uri = $page.'@odata.nextLink'
         }
     }
+    # A request without an answer, or with a server error, may still have been
+    # done. After such a creation the script reads what is there and does not
+    # send it again.
+    function Unanswered($e) { [int] $e.Exception.Response.StatusCode -in 0, 408 -or [int] $e.Exception.Response.StatusCode -ge 500 }
+    # The Graph module repeats a request by itself after 503 and 504, also one
+    # that was done. For a creation that repeat is off, and the setting of the
+    # session is back afterwards.
+    function Once([scriptblock] $Send) {
+        $before = (Get-MgRequestContext).MaxRetry
+        $null = Set-MgRequestContext -MaxRetry 0
+        try { & $Send } finally { $null = Set-MgRequestContext -MaxRetry $before }
+    }
+    # Reads after a creation whose answer was lost, until the object shows. A
+    # read that fails too only costs a try.
+    function AwaitMade([scriptblock] $Find, [string] $Unknown) {
+        for ($try = 1; $try -le 12; $try++) {
+            Start-Sleep -Seconds 5
+            try { $made = & $Find }
+            catch { if ("$_" -clike 'Intune has * profiles with *') { throw }; continue }
+            if ($made) { return $made }
+        }
+        throw $Unknown
+    }
     # The unique name belongs to this profile and exists only once, also when
     # somebody changed the name or the notes of the app registration.
     function FindApp([switch] $New) {
@@ -52,10 +75,20 @@
     }
     # Entra ID can already have the app registration of an interrupted run
     # without showing it yet. This request then changes that one, so it names
-    # nothing that somebody could miss afterwards.
+    # nothing that somebody could miss afterwards. Graph answers with the app
+    # only when it made it.
     function NewApp {
-        $made = Graph PATCH "v1.0/applications(uniqueName='$($v.AppUniqueName)')" @{ displayName = $v.AppName; signInAudience = 'AzureADMyOrg' } -Headers @{ Prefer = 'create-if-missing' }
-        if (!$made.appId) { $made = FindApp -New }
+        try { $made = Once { Graph PATCH "v1.0/applications(uniqueName='$($v.AppUniqueName)')" @{ displayName = $v.AppName; signInAudience = 'AzureADMyOrg' } -Headers @{ Prefer = 'create-if-missing' } } }
+        catch {
+            if (!(Unanswered $_)) { throw }
+            Write-Host '  Entra ID did not answer. Looking for the app registration...'
+            $made = AwaitMade { FindApp } "Entra ID did not answer whether it created the app registration $($v.AppUniqueName), and does not show it yet. Nothing more was sent. Run the script again in a few minutes: it uses that app registration if it is there."
+            Write-Host "Entra ID has the app registration '$($made.displayName)'. If an earlier run had made it, its name and sign-in audience can be those of VERNIMP again. If you had changed either, check it in Entra ID."
+            return $made
+        }
+        if ($made.appId) { Write-Host "Created the app registration '$($made.displayName)'."; return $made }
+        $made = FindApp -New
+        Write-Host "  Entra ID already had the app registration of an earlier run, which it did not show yet. Its name is '$($v.AppName)' and it is for this tenant only again. If you had changed either, change it back in Entra ID."
         $made
     }
     # Graph only replaces these lists as a whole. If Entra ID does not know a new
@@ -79,6 +112,63 @@
         $found = @(GraphList $profiles | Where-Object { "$($_.description)".Contains($Marker) })
         if ($found.Count -gt 1) { throw "Intune has $($found.Count) profiles with $Marker in their description: $($found.displayName -join ', '). Delete those that are not in use and run the script again." }
         $found
+    }
+    # Intune lists a new profile only after a while. If the answer to its
+    # creation got lost, the script waits for it instead of making a second one.
+    function NewProfile([string] $Marker, [hashtable] $Settings) {
+        try {
+            $made = Once { Graph POST $profiles $Settings }
+            Write-Host "Created the Intune profile '$($Settings.displayName)'."
+            return $made
+        }
+        catch { if (!(Unanswered $_)) { throw } }
+        Write-Host '  Intune did not answer. Looking for the profile...'
+        $made = AwaitMade { FindProfile $Marker } ("Intune did not answer whether it created the profile '$($Settings.displayName)', and does not list it yet. Nothing more was sent. Run the script again in a few minutes: it uses the profile with $Marker in its description if Intune has it.")
+        Write-Host "Intune has the profile '$($made.displayName)'."
+        $made
+    }
+
+    # The script for reading the profiles of Intune ends here. It gives the
+    # connected app one permission, if that is missing, and writes nothing else.
+    if ($v.ReadProfiles) {
+        $role = 'dc377aa6-52d8-4e23-b271-2a7ae04cedf3'
+        Write-Host 'Sign in with an administrator of the tenant that manages the devices.'
+        Write-Host 'Microsoft can ask you to let the Graph command line tools read apps and grant permissions in your name. The app of VERNIMP gets no additional rights to read apps and none to grant permissions.'
+        $null = Connect-MgGraph -Scopes 'Application.Read.All', 'AppRoleAssignment.ReadWrite.All', 'User.Read' -ContextScope Process -NoWelcome -TenantId $v.TenantId
+        try {
+            $tenant = @((Graph GET 'v1.0/organization?$select=id,displayName').value)[0]
+            if ($tenant.id -ne $v.TenantId) { throw "You are signed in to the tenant $($tenant.id). This profile belongs to $($v.TenantId). Nothing was changed." }
+            $app = FindApp
+            if (!$app) { throw "The tenant $($tenant.displayName) has no app registration with the client ID $($v.ClientId). Nothing was changed." }
+            $principal = @((Graph GET "v1.0/servicePrincipals?`$filter=appId eq '$($v.ClientId)'&`$select=id").value)[0]
+            if (!$principal) { throw "The app registration '$($app.displayName)' with the client ID $($v.ClientId) has no enterprise application in the tenant $($tenant.displayName). Set up the connection to Intune first, on the profile page in VERNIMP. Nothing was changed." }
+            $graph = (Graph GET "v1.0/servicePrincipals(appId='$graphService')?`$select=id").id
+
+            Write-Host ''
+            Write-Host "Tenant: $($tenant.displayName) ($($tenant.id))"
+            Write-Host "App registration: $($app.displayName)"
+            Write-Host "Client ID: $($app.appId)"
+            Write-Host ''
+            if (GraphList "v1.0/servicePrincipals/$($principal.id)/appRoleAssignments" | Where-Object { $_.appRoleId -eq $role -and $_.resourceId -eq $graph }) {
+                Write-Host 'This app already has the permission DeviceManagementConfiguration.Read.All. Nothing was changed.'
+                Write-Host 'If VERNIMP still cannot read the profiles after a few minutes, check the Intune license and the policies of the tenant.'
+                return
+            }
+            Write-Host 'The script gives this app one permission of Microsoft Graph and changes nothing else: DeviceManagementConfiguration.Read.All'
+            Write-Host 'With it the app can read all device configuration and compliance policies of Intune with their assignments, at any time and without a signed-in user. It cannot change them.'
+            Write-Host 'VERNIMP uses it only to read the device configurations when somebody asks for the list, and keeps only the SCEP profiles.'
+            Write-Host ''
+            if ("$(Read-Host 'Give this app the permission? Enter yes or no')".Trim() -notin 'yes', 'y') { Write-Host 'Nothing was changed.'; return }
+            try { $null = Once { Graph POST "v1.0/servicePrincipals/$($principal.id)/appRoleAssignments" @{ principalId = $principal.id; resourceId = $graph; appRoleId = $role } } }
+            catch {
+                if (!(Unanswered $_)) { throw }
+                throw 'Entra ID did not answer whether it granted the permission. Nothing more was sent. Run the script again in a few minutes: it looks first and grants the permission only if it is missing.'
+            }
+            Write-Host 'Granted DeviceManagementConfiguration.Read.All.'
+            Write-Host 'Wait a few minutes, then read the profiles on the profile page in VERNIMP, under Names in the Intune profiles.'
+        }
+        finally { $null = Disconnect-MgGraph }
+        return
     }
 
     $scopes = @('Application.ReadWrite.All', 'AppRoleAssignment.ReadWrite.All', 'User.Read')
@@ -123,7 +213,6 @@
 
         if (!$app) {
             $app = NewApp
-            Write-Host "Created the app registration '$($app.displayName)'."
         }
 
         $uploaded = EditApp $app.id 'keyCredentials' {
@@ -168,12 +257,11 @@
                 if (!$made) {
                     $store = 'computerCertStoreIntermediate'
                     if ($c.Root) { $store = 'computerCertStoreRoot' }
-                    $made = Graph POST $profiles @{
+                    $made = NewProfile $c.Marker @{
                         '@odata.type' = '#microsoft.graph.windows81TrustedRootCertificate'
                         displayName = $c.Name; description = "Created by the VERNIMP script. $($c.Marker)"
                         trustedRootCertificate = $c.Data; certFileName = $c.File; destinationStore = $store
                     }
-                    Write-Host "Created the Intune profile '$($c.Name)'."
                 }
                 if ($c.Root) { $root = $made }
                 $names += "$($made.displayName) ($($made.id))"
@@ -192,8 +280,7 @@
                     'rootCertificate@odata.bind' = "https://graph.microsoft.com/$profiles('$($root.id)')"
                 }
                 if ($v.Scep.DnsName) { $settings.customSubjectAlternativeNames = @(@{ sanType = 'domainNameService'; name = $v.Scep.DnsName }) }
-                $scep = Graph POST $profiles $settings
-                Write-Host "Created the Intune profile '$($v.Scep.Name)'."
+                $scep = NewProfile $v.Scep.Marker $settings
             }
             $names += "$($scep.displayName) ($($scep.id))"
         }

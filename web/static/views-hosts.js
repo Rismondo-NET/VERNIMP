@@ -940,7 +940,18 @@
     const clock = h.clock_offset_seconds && html`The clock of this computer is ${clockWords(h.clock_offset_seconds)}. Its agent can use a new identity only with the right time.`;
     if (h.state === 'pending') return { says: 'This computer waits to be confirmed. Until then it gets no certificate and no key.', does: 'confirm',
       next: adoption(h) ? 'Compare its name and match code with what its own screen shows.' : 'Compare its key fingerprint with the one its own screen shows.' };
-    if (h.state === 'revoked') return { says: 'This computer was removed or rejected. Its access has ended.', next: 'To use it again, install the agent anew.' };
+    // The Windows setup finds that this server refuses its key, and offers to connect it as a new one. On Linux a
+    // request that was never confirmed asks again with enroll; the setup asks only for an identity that was confirmed.
+    // Only a polling agent reports its system, so a request that was never confirmed gets both ways.
+    const windows = html`run the setup of this server on the computer as an administrator, without <code>/S</code>, and choose <strong>Connect again</strong>`;
+    const linux = (asked) => asked ? html`run <code>sudo vernimp-agent enroll --adopt --new-code</code> on the computer, or <code>sudo vernimp-agent enroll --new-code</code> with a new enrolment code`
+      : 'run the setup of this server on the computer and type yes when it asks to start again with a new key';
+    const again = (asked) => h.linux ? linux(asked) : h.windows_payload_version ? windows : html`on Windows, ${windows}. On Linux, ${linux(asked)}`;
+    // Only a computer that was confirmed once has an identity with an end.
+    if (h.state === 'revoked' && !h.not_after) return { says: 'The request of this computer was rejected, or it ended before anybody confirmed it. The computer does not ask again by itself.',
+      next: html`To connect it: ${again(true)}. Then compare and confirm the new request here.` };
+    if (h.state === 'revoked') return { says: 'This computer was removed. Its access has ended, and its agent gets no more work.',
+      next: html`To use it again: ${again(false)}. It joins as a new computer, which you confirm here. What was allowed on it has to be allowed again.` };
     if (h.trouble === 'copied') return { does: 'resume',
       says: html`Two computers use the key of this agent, both from the address ${h.address}. One goes on. The other showed an older identity and gets nothing. VERNIMP cannot tell which one is the right one.`,
       next: 'Find the right one and switch the other off, for example a cloned or restored virtual machine. If the right one is refused, compare it and resume it here. If you do not know the other computer, remove the agent and install it again with a new key.' };
@@ -955,7 +966,9 @@
     if (h.trouble === 'returns') return { says: html`${ended} Deliveries to this computer wait.`,
       next: 'Start the computer and its agent, and check that it reaches the agent address of this server. The agent then gets a new identity by itself.' };
     if (h.trouble === 'silent') return { says: html`The agent has not asked for work since ${when(h.last_seen, { none: 'it was confirmed' })}. Deliveries to this computer wait.`,
-      next: 'Check that the computer and its agent run and reach the agent address of this server. Deliveries then go on by themselves.' };
+      next: html`Check that the computer and its agent run and reach the agent address of this server. ${h.linux
+        ? html`If the agent is stopped, start it with <code>sudo systemctl start vernimp-agent.service</code>.`
+        : html`If the agent is stopped, start VERNIMP Agent in Windows Services.`} If it was uninstalled, run the setup of this server on the computer. It installs the agent again with the access the computer kept. Deliveries then go on by themselves.` };
     return h.state === 'active' && returned ? { says: returned.cause.summary, next: html`If somebody switched this computer on again, hide this notice on the <a href="#overview">Overview</a>.` } : null;
   }
   // ---- installing an agent --------------------------------------------------------------------
@@ -2659,7 +2672,7 @@
   }
 
   for (const [action, endpoint, copy] of [
-    ['reject', 'rejectHost', 'This request is rejected. This key will not receive work. The computer must ask to join again.'],
+    ['reject', 'rejectHost', 'This request is rejected. This key will not receive work. The computer does not ask again by itself. To connect it later, choose Connect again in the setup of this server on Windows, or run sudo vernimp-agent enroll --adopt --new-code on Linux.'],
     ['revoke', 'revokeHost', 'Removing the computer revokes its agent identity and stops new work. Certificates on the computer, its places and the history stay. Deliveries wait until the computer joins again. This does not uninstall the agent.'],
   ]) V.actions.register(`${action}-host`, (el) => {
     const h = hostOf(el);

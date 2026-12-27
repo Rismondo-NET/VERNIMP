@@ -1109,7 +1109,7 @@ func (e *Engine) run(ctx context.Context, job Job) error {
 					if exhausted {
 						job.CauseCode, job.CauseEvidence = lastCause.Code, lastCause.Evidence
 					}
-					return e.setJob(ctx, job, JobQueued, until, "host "+host+" is paused after a rate limit", nil)
+					return e.setJob(ctx, job, JobQueued, until, "host "+remote.PausedName(host)+" is paused after a rate limit", nil)
 				}
 			}
 		}
@@ -1293,7 +1293,7 @@ func (e *Engine) finishReadFailure(ctx context.Context, h Handler, job Job, rec 
 		case remote.RateLimited:
 			if refused.Host != "" {
 				delay := max(e.Policy.Backoff(rec.Attempts+1, e.Random()), refused.RetryAfter)
-				if err := e.PauseHost(ctx, refused.Host, e.Clock.Now().Add(delay), readErr.Error()); err != nil {
+				if err := e.PauseHost(ctx, refused.PauseKey(), e.Clock.Now().Add(delay), readErr.Error()); err != nil {
 					return err
 				}
 			}
@@ -1413,7 +1413,7 @@ func (e *Engine) failed(ctx context.Context, h Handler, job Job, rec StepRecord,
 	}
 	rec.NextRun = now.Add(max(delay, re.RetryAfter))
 	if kind == remote.RateLimited && re.Host != "" {
-		if err := e.PauseHost(ctx, re.Host, rec.NextRun, rec.Error); err != nil {
+		if err := e.PauseHost(ctx, re.PauseKey(), rec.NextRun, rec.Error); err != nil {
 			return err
 		}
 	}

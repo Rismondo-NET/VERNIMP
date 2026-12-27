@@ -201,6 +201,19 @@ test('a refused Windows service is named with its server, and the repair or the 
   assert.match(causeBlock('worker_role_consent_required', { role: 'operator' }), /Ask an administrator to allow the role/);
 });
 
+// M2, L5: a service that shows another certificate after a done change. The words fit every service and say what was seen.
+test('a service changed after the agent selected the certificate says what was seen there, for every service', () => {
+  for (const [service, kind] of [['SQL Server PROD01', 'sql_server'], ['IIS site Web', 'iis'], ['nginx', 'linux_nginx']]) {
+    const page = causeBlock('binding_replaced', { service, kind });
+    assert.doesNotMatch(page, /nps\.msc|network policy/i, kind);
+    assert.match(page, /afterwards it had another certificate[\s\S]*Check again selects the new one\. To keep the former one, choose Roll back\./, kind);
+    const none = causeBlock('binding_replaced', { service, kind, evidence: { selected: 'none' } });
+    assert.match(none, /afterwards it had no certificate/, kind);
+    assert.doesNotMatch(none, /somebody else changed|another certificate/i, kind);
+    for (const evidence of [{ restore: true }, { deliveryCode: '' }]) assert.doesNotMatch(causeBlock('binding_replaced', { service, kind, evidence }), /choose Roll back/, kind);
+  }
+});
+
 test('Network Policy Server says what stops a change, and never restarts the service', () => {
   const said = (code, more) => causeBlock(code, { ...more, service: 'Network policy “Büro & Gast”', policy: 'Büro & Gast', kind: 'nps', host: { hostname: 'radius1.example.test', href: '#hosts/h1' } });
   assert.match(said('binding_nps_not_running'), /Start-Service -Name (?:'|&#39;)IAS/);

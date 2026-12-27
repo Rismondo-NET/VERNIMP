@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -69,6 +70,8 @@ type Double struct {
 	problems   []string
 	held       chan struct{}
 	waiting    chan struct{} // one entry once a request is held
+	pages      [][]any       // the configuration profiles; nil without the permission
+	last       string        // the next link after the last page
 }
 
 // Start runs the double until the test ends. An unexpected request fails the
@@ -174,6 +177,20 @@ func (d *Double) Hold() (release func()) {
 	})
 }
 
+// Configurations gives the app the permission to read the configuration profiles
+// of Intune and sets what Graph lists, page by page. Before that, Graph answers
+// 403. The last page names the link last as its next one, if it is not empty.
+func (d *Double) Configurations(last string, pages ...[]any) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.pages, d.last = append([][]any{}, pages...), last
+}
+
+// ConfigurationsLink is the address of a page.
+func ConfigurationsLink(page int) string {
+	return fmt.Sprintf("https://graph.microsoft.com/beta/deviceManagement/deviceConfigurations?$skiptoken=%d", page)
+}
+
 // Arrived returns once a request is held.
 func (d *Double) Arrived() {
 	d.mu.Lock()
@@ -228,6 +245,10 @@ func (d *Double) serve(w http.ResponseWriter, r *http.Request) {
 		answer(w, http.StatusOK, map[string]any{"value": []map[string]string{
 			{"providerName": "OtherService", "uri": "https://fef.unit01.manage.microsoft.com/other"},
 			{"providerName": "ScepRequestValidationFEService", "uri": d.Address}}})
+	case r.Method == http.MethodGet && r.URL.Path == "/beta/deviceManagement/deviceConfigurations":
+		if !d.forced(w, "deviceConfigurations") && d.bearer(w, r, "graph") {
+			d.configurations(w, r)
+		}
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, base+"/ScepActions/"):
 		operation := strings.TrimPrefix(r.URL.Path, base+"/ScepActions/")
 		if d.forced(w, operation) || !d.bearer(w, r, "intune") {
@@ -241,6 +262,24 @@ func (d *Double) serve(w http.ResponseWriter, r *http.Request) {
 		d.problems = append(d.problems, "unexpected "+r.Method+" "+r.URL.Path)
 		answer(w, http.StatusNotFound, nil)
 	}
+}
+
+func (d *Double) configurations(w http.ResponseWriter, r *http.Request) {
+	if d.pages == nil {
+		answer(w, http.StatusForbidden, map[string]any{"error": map[string]string{"code": "Forbidden", "message": "private detail"}})
+		return
+	}
+	n, _ := strconv.Atoi(r.URL.Query().Get("$skiptoken"))
+	page := map[string]any{"value": []any{}}
+	if n < len(d.pages) && d.pages[n] != nil {
+		page["value"] = d.pages[n]
+	}
+	if n+1 < len(d.pages) {
+		page["@odata.nextLink"] = ConfigurationsLink(n + 1)
+	} else if d.last != "" {
+		page["@odata.nextLink"] = d.last
+	}
+	answer(w, http.StatusOK, page)
 }
 
 func (d *Double) forced(w http.ResponseWriter, operation string) bool {

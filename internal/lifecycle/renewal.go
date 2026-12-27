@@ -726,7 +726,12 @@ func (s *Service) renewalCoverage(ctx context.Context, db store.Querier, certs [
 		bindings := []RenewalBinding{}
 		var review deliveryReview
 		if preview {
-			review = s.deliveryReview(ctx, db, deliveryNames(c, ""))
+			names := deliveryNames(c, "")
+			earlier, err := earlierVersions(ctx, db, c.ID, "", names)
+			if err != nil {
+				return nil, err
+			}
+			review = s.deliveryReview(ctx, db, c.ID, names, earlier)
 		}
 		for _, pair := range pairings[c.ID] {
 			cn := pair.consumer

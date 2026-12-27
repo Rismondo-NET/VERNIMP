@@ -18,6 +18,11 @@ const NetworkPolicyServerNotRunning = "binding_nps_not_running"
 // certificate since.
 const NetworkPolicyServerReplaced = "binding_nps_replaced"
 
+// BindingReplaced: the agent reported the change done, and the place of a
+// service has another certificate since. Somebody changed it, often back to the
+// former one on purpose, so the same attempt does not write it again.
+const BindingReplaced = "binding_replaced"
+
 // SaysWritten reports whether the cause means that the write is in place, though
 // the host reported it failed. A reason of a host among them says itself what is
 // left to do, so it replaces the general cause.
