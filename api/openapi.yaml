@@ -10423,8 +10423,10 @@ paths:
                   type: string
                   description: >-
                     The maintenance window that was shown for this certificate on this consumer: deliveryWindow.revision of
-                    its bindings there, or system if they have none of their own. If it changed since, the binding is not
-                    stored, no approval is used and the answer is 409. Omitting this field compares nothing.
+                    its bindings there. If they have none of their own, system: followed by deliveryWindow.revision of the
+                    consumer, or system:off if it has none. If it changed since, the binding is not stored, no approval is
+                    used and the answer is 409. The value system alone accepts any hours of the consumer. Omitting this
+                    field compares nothing.
                 confirmReplaced:
                   type: string
                   description: >-

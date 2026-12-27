@@ -118,6 +118,26 @@ func (s Schedule) Revision(at time.Time) string {
 	return FollowSystem
 }
 
+// Shown names the window that a review shows for a new place: whose it is and
+// its hours. A place that follows its system gets the hours of the system, so a
+// change of them counts too.
+func (s Schedule) Shown(at time.Time) string {
+	if s.Own() {
+		return s.Revision(at)
+	}
+	hours := "off"
+	if v := s.Window(at); v != nil {
+		hours = v.Revision
+	}
+	return FollowSystem + ":" + hours
+}
+
+// allows says whether a place may be made for the window that was shown.
+// FollowSystem alone stands for the system's window, whatever its hours are.
+func (s Schedule) allows(shown string, at time.Time) bool {
+	return shown == s.Shown(at) || shown == FollowSystem && !s.Own()
+}
+
 func storedWindow(stored string) (w DeliveryWindow, ok bool) {
 	return w, json.Unmarshal([]byte(stored), &w) == nil
 }

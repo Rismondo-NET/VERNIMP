@@ -108,7 +108,7 @@ test('the pairing sends the window that its review showed, and reads it again fo
   await pair('mail');
   present = { ...consumer, bindings: consumer.bindings.map((b) => b.id === 'site' ? { ...b, deliveryWindow: night } : b) };
   await pair('intra');
-  assert.deepEqual(specs.map((s) => s.request()[1].body.deliveryWindow), ['off', 'system', night.revision]);
+  assert.deepEqual(specs.map((s) => s.request()[1].body.deliveryWindow), ['off', `system:${consumer.deliveryWindow.revision}`, night.revision]);
   assert.match(String(specs[0].body.text), /any time/);
   assert.match(String(specs[1].body.text), /Maintenance window: the same as the system, <strong>Every day, 22:00 to 04:00/);
   assert.match(String(specs[2].body.text), /22:00 to 04:00/);

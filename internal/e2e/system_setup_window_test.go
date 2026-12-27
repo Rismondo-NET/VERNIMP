@@ -48,6 +48,34 @@ func TestSystemSetupPairsOnlyWithTheWindowThatWasShown(t *testing.T) {
 	}
 }
 
+// The place follows its system. Its approval waits while the system gets other
+// hours, and those were not shown to anybody.
+func TestSystemSetupPairsOnlyWithTheHoursThatWereShown(t *testing.T) {
+	w := setupWorld(t)
+	first, _ := w.draftSetup(w.admin(), w.newPlan(adminPlace(w)))
+	w.runSetup(w.admin(), first)
+	w.drive()
+	done := w.get(setups + "/" + first)
+	w.expect(done, "state", "finished")
+	system := "/api/v1/consumers/" + placeOf(done, 0)["consumerId"].(string)
+	setup, _ := w.draftSetup(w.admin(), map[string]any{"certificateId": done["certificateId"], "unattended": true, "places": []map[string]any{authPlace(w)}})
+	out := w.continueSetup(w.admin(), setup)
+	w.approveSetupStep(w.admin(), out)
+	w.admin().must(204, "PUT", system+"/delivery-window", map[string]any{"current": "off", "days": "daily", "startUtc": "22:00", "endUtc": "04:00"})
+	w.drive()
+	if n := w.count(`SELECT count(*) FROM bindings`); n != 1 {
+		t.Fatalf("%d places: one was added with hours that nobody agreed to", n)
+	}
+	stopped := w.readSetup(w.admin(), setup)
+	w.expectStep(stopped, "place", 0, "person", "continue", "failed")
+	w.admin().must(200, "POST", setups+"/"+setup+"/continue", seenRevision(stopped))
+	w.runSetup(w.admin(), setup)
+	w.drive()
+	if n := w.count(`SELECT count(*) FROM bindings`); n != 2 {
+		t.Fatalf("%d places: the fresh review did not add it", n)
+	}
+}
+
 func pairsOnlyWithTheWindowThatWasShown(t *testing.T, days string) {
 	w := setupWorld(t)
 	first, _ := w.draftSetup(w.admin(), w.newPlan(adminPlace(w)))

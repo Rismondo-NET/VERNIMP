@@ -1601,7 +1601,7 @@ func (s *Service) doCreateBinding(ctx context.Context, actor string, in BindingI
 				if err != nil {
 					return err
 				}
-				if rule.Revision(s.Clock.Now()) != in.Window {
+				if !rule.allows(in.Window, s.Clock.Now()) {
 					return conflictf("the maintenance window of this certificate on the system changed. Review the place again")
 				}
 			}

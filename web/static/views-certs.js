@@ -2103,7 +2103,7 @@
       // Next to what the approval covers, where nobody scrolls past it.
       ...(elsewhere.length > 0 && { detailsRequired: true, details: async () => html`<p class="notice"><strong>Also delivered to:</strong> <span class="break">${new Intl.ListFormat('en-GB').format(elsewhere)}</span>. ${elsewhere.length === 1 ? 'It receives' : 'They receive'} each new key of the console.</p>` }),
       silentWhenFree: !review,
-      request: () => ['createBinding', { params: { id: consumer.id }, body: { ...body, deliveryWindow: own?.revision || 'system' } }],
+      request: () => ['createBinding', { params: { id: consumer.id }, body: { ...body, deliveryWindow: own?.revision || `system:${now.deliveryWindow?.revision || 'off'}` } }],
       followUp: current && ((binding) => $('#review-automatic-delivery')?.checked
         ? V.approvals.standingDialog(certificate.id, { approval: current, bindingId: binding.id }) : closeModal()),
     });

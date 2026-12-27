@@ -198,12 +198,16 @@ func TestAPairingIsOfTheWindowThatWasShown(t *testing.T) {
 	night, open := DeliveryWindow{"daily", "22:00", "04:00", ""}, DeliveryWindow{Days: FollowSystem}
 	for name, tc := range map[string]struct {
 		before, after DeliveryWindow
+		system        string // the window that the system gets afterwards
 		silent        bool
+		loose         bool // the caller names only whose window it is
 	}{
-		"none, then one":    {before: open, after: night},
-		"one, then any":     {before: night, after: anyTime},
-		"one, then none":    {before: night, after: open},
-		"nothing was shown": {before: open, after: night, silent: true},
+		"none, then one":      {before: open, after: night},
+		"one, then any":       {before: night, after: anyTime},
+		"one, then none":      {before: night, after: open},
+		"nothing was shown":   {before: open, after: night, silent: true},
+		"the system's hours":  {before: open, after: open, system: `{"deliveryWindow":{"days":"daily","startUtc":"01:00","endUtc":"03:00"}}`},
+		"no hours were shown": {before: open, after: open, loose: true, system: `{"deliveryWindow":{"days":"daily","startUtc":"01:00","endUtc":"03:00"}}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := switchFixture(t)
@@ -217,19 +221,25 @@ func TestAPairingIsOfTheWindowThatWasShown(t *testing.T) {
 			in := BindingInput{ConsumerID: "cons", CertificateID: "cert", Kind: "service", Params: params,
 				Endpoints: []store.Endpoint{{Host: "10.10.0.10", Port: 443, SNI: initDC}}}
 			if !tc.silent {
-				in.Window = f.ruleFor("cert").Revision(f.clk.Now())
+				in.Window = f.ruleFor("cert").Shown(f.clk.Now())
+			}
+			if tc.loose {
+				in.Window = FollowSystem
 			}
 			f.placeWindow("bind", "cert", tc.after)
+			if tc.system != "" {
+				f.exec(`UPDATE consumers SET config=? WHERE id='cons'`, tc.system)
+			}
 			state := func() string {
 				g, err := f.s.Approvals.Get(ctx, f.db.SQL(), grant.ID)
 				f.must(err)
 				return g.State
 			}
-			if !tc.silent {
+			if !tc.silent && !tc.loose {
 				if _, err := f.admin().CreateBinding(ctx, in); !errors.Is(err, ErrConflict) || state() != "active" {
 					t.Fatalf("the window changed: %v, the approval is %s", err, state())
 				}
-				in.Window = f.ruleFor("cert").Revision(f.clk.Now())
+				in.Window = f.ruleFor("cert").Shown(f.clk.Now())
 			}
 			if _, err := f.admin().CreateBinding(ctx, in); err != nil || state() != "used" {
 				t.Fatalf("the window that applies: %v, the approval is %s", err, state())

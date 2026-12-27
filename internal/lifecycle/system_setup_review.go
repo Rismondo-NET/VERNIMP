@@ -225,7 +225,7 @@ func (a Acting) setupReview(ctx context.Context, n *setupNow) (*SetupReview, err
 		if err != nil {
 			return r, err
 		}
-		n.places[i].window = rule.Revision(s.Clock.Now())
+		n.places[i].window = rule.Shown(s.Clock.Now())
 		f.Window = switchWindow(rule)
 		for _, o := range p.kind.Options {
 			if o.Unlisted && (p.lost == nil || len(p.lost.Current) != 0) {
