@@ -19939,7 +19939,7 @@ components:
             id: {type: string}
             number: {type: integer, minimum: 1}
             matched: {type: string, enum: [fingerprint, serial]}
-            unreleased: {type: boolean, description: 'True for a certificate that VERNIMP withheld from its device or still checks, see deviceCheck of the version. Omitted otherwise.'}
+            unreleased: {type: boolean, description: 'True for a certificate that VERNIMP has not released to its device. Omitted otherwise.'}
         consumerId: {type: string, description: Consumer of a service.}
         certificateId: {type: string}
         objectType: {type: string, description: Type of the object an alert is about.}

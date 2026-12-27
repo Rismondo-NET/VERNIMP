@@ -10,9 +10,11 @@ import (
 
 	wire "github.com/smallstep/scep"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/monitor"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/intunedouble"
+	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
 
 // lookup asks for the one stored certificate by its serial number.
@@ -177,6 +179,41 @@ func TestACertificateWaitsForTheProof(t *testing.T) {
 	if w.load(p).Status == "stopped" {
 		t.Fatal("an outage stopped the profile")
 	}
+}
+
+// What no device got yet, an operator cannot download either, also after the
+// report about it got too old. It counts as the current version all the same.
+func TestACertificateThatNoDeviceGotCannotBeDownloaded(t *testing.T) {
+	t.Parallel()
+	w, service, _, d := signedOnly(t, false)
+	var certificate, version string
+	w.ok(w.s.db().QueryRowContext(w.ctx, "SELECT certificate_id,id FROM versions").Scan(&certificate, &version))
+	download := func(when string, released bool) {
+		t.Helper()
+		m := &monitor.Service{DB: w.s.ca.DB, Clock: w.clk, Audit: w.s.ca.Audit}
+		_, err := m.Export(w.ctx, "operator", certificate, version, monitor.ExportOptions{Format: "certificate"}, vault.Secret{}, nil)
+		if released != (err == nil) || err != nil && !strings.Contains(err.Error(), "not released") {
+			t.Fatalf("%s: %v", when, err)
+		}
+		if current, err := store.CurrentVersion(w.ctx, w.s.db(), certificate); err != nil || current.ID != version {
+			t.Fatalf("%s: current version %q, %v", when, current.ID, err)
+		}
+	}
+	download("signed", false)
+	if got := d.poll(); got.status != wire.SUCCESS {
+		t.Fatalf("answer = %+v", got)
+	}
+	download("released", true)
+
+	w, service, _, _ = signedOnly(t, false)
+	w.ok(w.s.db().QueryRowContext(w.ctx, "SELECT certificate_id,id FROM versions").Scan(&certificate, &version))
+	service.Fail("deviceConfigurations", http.StatusServiceUnavailable)
+	w.clk.Advance(reportLife + time.Hour)
+	w.ok(w.s.Sweep(w.ctx))
+	if w.count("SELECT count(*) FROM scep_requests WHERE state='issued' AND report_state='failed' AND released_ms IS NULL") != 1 {
+		t.Fatal("the report did not end")
+	}
+	download("after the report got too old", false)
 }
 
 // The words for a withheld certificate name what happened.

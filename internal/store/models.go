@@ -956,9 +956,12 @@ func LatestVersion(ctx context.Context, q Querier, certificateID string) (Versio
 	return v, notFound(err)
 }
 
-// VersionUnreleased says that a device enrollment has not accepted this version.
+// VersionUnreleased says that a device enrollment has not accepted this version,
+// or that no device got it yet although it was signed without a device ID list.
+// The latter is current all the same, so that its renewal is announced.
 func VersionUnreleased(ctx context.Context, q Querier, id string) (unreleased bool, err error) {
-	err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM versions WHERE id=? AND `+UnreleasedDeviceVersion+`)`, id).Scan(&unreleased)
+	err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM versions WHERE id=? AND (`+UnreleasedDeviceVersion+`
+		OR EXISTS(SELECT 1 FROM scep_requests r WHERE r.certificate_id=versions.certificate_id AND r.version_id=versions.id AND r.signed_mark<>'' AND r.released_ms IS NULL)))`, id).Scan(&unreleased)
 	return unreleased, err
 }
 
