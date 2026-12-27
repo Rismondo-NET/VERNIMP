@@ -1,5 +1,5 @@
-// Package flytimpdouble provides a loopback double of the FLYTIMP automation
-// API for the console certificate. API and console share one TLS listener,
+// Package flytimpdouble provides a loopback double of the API with which
+// FLYTIMP and STYRIMP take their console certificate. API and console share one TLS listener,
 // which changes its certificate without a restart, as FLYTIMP does.
 package flytimpdouble
 
@@ -31,10 +31,6 @@ import (
 )
 
 const (
-	base        = "/api/automation/v1"
-	certificate = base + "/platform-certificate"
-	deployments = certificate + "/deployments"
-
 	ActionRead  = "platform-certificate:read"
 	ActionWrite = "platform-certificate:write"
 )
@@ -57,6 +53,11 @@ type Faults struct {
 	Accepted, Polls int
 	// State and Code end the next delivery as restored or failed.
 	State, Code string
+	// SavedDiffers: the pair on the disk of a STYRIMP is not the one it serves.
+	SavedDiffers bool
+	// WebStatus: the web server in front of the API answers the next delivery
+	// with this status and no code, after the API has it for 502.
+	WebStatus int
 	// Proxy: a system in front of FLYTIMP answers with its own certificate.
 	Proxy bool
 }
@@ -86,8 +87,11 @@ type Double struct {
 	Port       int
 	Credential string // generated for this in-process double
 
+	path        string // of the certificate API
 	clk         clock.Clock
 	mu          sync.Mutex
+	external    string
+	styrimp     bool
 	instance    string
 	hostname    string
 	actions     []string
@@ -104,16 +108,30 @@ type Double struct {
 	beforeWrite func()
 }
 
-// Start runs a console for hostname with a self-signed certificate.
+// Start runs a FLYTIMP console for hostname with a self-signed certificate.
 func Start(t testing.TB, clk clock.Clock, hostname string) *Double {
 	t.Helper()
-	d := &Double{Host: "127.0.0.1", clk: clk, hostname: hostname, instance: UUID(t),
+	return start(t, clk, hostname, "/api/automation/v1/platform-certificate", "pfa_")
+}
+
+// StartSTYRIMP runs a STYRIMP console: the same contract at another path, with
+// other tokens and, after SetExternal, a second host name.
+func StartSTYRIMP(t testing.TB, clk clock.Clock, hostname string) *Double {
+	t.Helper()
+	d := start(t, clk, hostname, "/api/v1/platform-certificate", "stycert_")
+	d.styrimp = true
+	return d
+}
+
+func start(t testing.TB, clk clock.Clock, hostname, path, token string) *Double {
+	t.Helper()
+	d := &Double{path: path, Host: "127.0.0.1", clk: clk, hostname: hostname, instance: UUID(t),
 		actions: []string{ActionRead, ActionWrite}, expires: clk.Now().Add(365 * 24 * time.Hour).UTC().Truncate(time.Second)}
 	secret := make([]byte, 32)
 	if _, err := rand.Read(secret); err != nil {
 		t.Fatal(err)
 	}
-	d.Credential = "pfa_" + UUID(t) + "." + base64.RawURLEncoding.EncodeToString(secret)
+	d.Credential = token + UUID(t) + "." + base64.RawURLEncoding.EncodeToString(secret)
 	d.first, d.proxy = selfSigned(t, clk, hostname), selfSigned(t, clk, hostname)
 	d.served = d.first
 	l, err := net.Listen("tcp", net.JoinHostPort(d.Host, "0"))
@@ -240,6 +258,7 @@ func (d *Double) Sensitive() (out []string) {
 func (d *Double) SetFaults(f Faults)           { d.locked(func() { d.faults = f }) }
 func (d *Double) SetInstance(id string)        { d.locked(func() { d.instance = id }) }
 func (d *Double) SetHostname(name string)      { d.locked(func() { d.hostname = name }) }
+func (d *Double) SetExternal(name string)      { d.locked(func() { d.external = name }) }
 func (d *Double) SetActions(actions ...string) { d.locked(func() { d.actions = actions }) }
 func (d *Double) SetExpiry(at time.Time)       { d.locked(func() { d.expires = at }) }
 
@@ -276,15 +295,15 @@ func (d *Double) handle(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusTooManyRequests, "Automation request limit reached", "")
 		return
 	}
-	id, one := strings.CutPrefix(r.URL.Path, deployments+"/")
+	id, one := strings.CutPrefix(r.URL.Path, d.path+"/deployments/")
 	need, serve := "", http.HandlerFunc(nil)
 	switch {
 	case old || r.URL.RawQuery != "":
-	case r.Method == http.MethodGet && r.URL.Path == certificate:
+	case r.Method == http.MethodGet && r.URL.Path == d.path:
 		need, serve = ActionRead, d.read
 	case r.Method == http.MethodGet && one:
 		need, serve = ActionRead, func(w http.ResponseWriter, _ *http.Request) { d.outcome(w, id) }
-	case r.Method == http.MethodPost && r.URL.Path == deployments:
+	case r.Method == http.MethodPost && r.URL.Path == d.path+"/deployments":
 		need, serve = ActionWrite, d.deliver
 	}
 	switch {
@@ -305,6 +324,10 @@ func (d *Double) read(w http.ResponseWriter, _ *http.Request) {
 		refuse(w, http.StatusConflict, "This installation has no HTTPS listener of its own", "HTTPS_NOT_MANAGED")
 		return
 	}
+	if d.styrimp && d.hostname == "" {
+		refuse(w, http.StatusConflict, "Configure the console host name before deploying", "HOSTNAME_NOT_SET")
+		return
+	}
 	var chain []*x509.Certificate
 	for _, der := range d.served.Certificate {
 		c, _ := x509.ParseCertificate(der)
@@ -314,12 +337,16 @@ func (d *Double) read(w http.ResponseWriter, _ *http.Request) {
 	if n := len(d.deployments); n > 0 {
 		latest = d.deployments[n-1]
 	}
-	respond(w, http.StatusOK, map[string]any{
+	answer := map[string]any{
 		"instanceId": d.instance, "platformVersion": "0.57.0", "hostname": d.hostname, "port": d.Port,
 		"certificate": map[string]any{"fingerprint": pki.Fingerprint(chain[0]), "notBefore": chain[0].NotBefore, "notAfter": chain[0].NotAfter,
 			"dnsNames": chain[0].DNSNames, "chain": string(pki.EncodeCertificatesPEM(chain...))},
 		"deployment": latest, "credential": map[string]any{"expiresAt": d.expires, "actions": d.actions},
-	})
+	}
+	if d.external != "" {
+		answer["externalHostname"] = d.external
+	}
+	respond(w, http.StatusOK, answer)
 }
 
 func (d *Double) find(id string) *deployment {
@@ -368,7 +395,13 @@ func (d *Double) deliver(w http.ResponseWriter, r *http.Request) {
 	if lost {
 		d.faults.LostRequest--
 	}
+	web := d.faults.WebStatus
+	d.faults.WebStatus = 0
 	d.mu.Unlock()
+	if web != 0 && web != http.StatusBadGateway {
+		refuse(w, web, "The web server refused the request", "")
+		return
+	}
 	if before != nil {
 		before()
 	}
@@ -417,11 +450,11 @@ func (d *Double) deliver(w http.ResponseWriter, r *http.Request) {
 		status, message, code = http.StatusUnprocessableEntity, reason, "CERTIFICATE_INVALID"
 	case pki.Fingerprint(next.Leaf) != body.Fingerprint:
 		status, message, code = http.StatusUnprocessableEntity, "The certificate does not have the stated fingerprint", "FINGERPRINT_MISMATCH"
-	case next.Leaf.VerifyHostname(d.hostname) != nil:
+	case next.Leaf.VerifyHostname(d.hostname) != nil, d.external != "" && next.Leaf.VerifyHostname(d.external) != nil:
 		status, message, code = http.StatusUnprocessableEntity, "The certificate does not cover the console host name", "HOSTNAME_MISMATCH"
 	}
 	served := pki.Fingerprint(d.served.Leaf)
-	if code == "" && served != body.Fingerprint && served != body.ExpectedFingerprint {
+	if code == "" && (d.faults.SavedDiffers || served != body.Fingerprint && served != body.ExpectedFingerprint) {
 		status, message, code = http.StatusConflict, "The console serves another certificate", "CERTIFICATE_CHANGED"
 	}
 	if code != "" {
@@ -466,6 +499,10 @@ func (d *Double) deliver(w http.ResponseWriter, r *http.Request) {
 	}
 	if lostAnswer {
 		panic(http.ErrAbortHandler)
+	}
+	if web != 0 {
+		refuse(w, web, "The API did not answer", "")
+		return
 	}
 	respond(w, status, x)
 }

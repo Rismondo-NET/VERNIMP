@@ -70,8 +70,12 @@ func issue(t *testing.T, subject string, ca bool, names []string, parent *x509.C
 // start prepares the delivery of a certificate a root signed directly.
 func start(t *testing.T, names ...string) *fixture {
 	t.Helper()
+	return startWith(t, New(), flytimpdouble.Start(t, clock.Real(), hostname), names...)
+}
+
+func startWith(t *testing.T, a *Adapter, d *flytimpdouble.Double, names ...string) *fixture {
+	t.Helper()
 	clk := clock.Real()
-	d := flytimpdouble.Start(t, clk, hostname)
 	if len(names) == 0 {
 		names = []string{hostname}
 	}
@@ -89,7 +93,7 @@ func start(t *testing.T, names ...string) *fixture {
 	var guard netguard.Guard
 	client := guard.Client(netguard.Policy{AllowLoopback: true, PrivateOnly: true}, netguard.Options{TLS: cfg, DisableKeepAlives: true})
 	fp := pki.Fingerprint(leaf)
-	return &fixture{Double: d, t: t, a: New(),
+	return &fixture{Double: d, t: t, a: a,
 		target: adapters.Target{BaseURL: "https://" + d.Address(), HTTP: client, Token: vault.SecretString(d.Credential), Now: clk.Now},
 		req: adapters.Request{Bundle: pki.Bundle{Leaf: leaf}, Key: pem, Fingerprint: fp, Roots: []*x509.Certificate{root},
 			Endpoint: &adapters.Endpoint{Host: d.Host, Port: d.Port, SNI: d.Host}},
@@ -131,6 +135,9 @@ func TestDeliveryAndRepeat(t *testing.T) {
 	p, err := f.plan()
 	if err != nil || p.ObjectExists || p.ObjectName != f.change.To || len(p.Places) != 1 || p.Places[0].Replaces != f.change.From || *p.Places[0].Endpoint != *f.req.Endpoint {
 		t.Fatalf("plan %+v: %v", p, err)
+	}
+	if want := "Replace the HTTPS certificate of the FLYTIMP console for " + hostname + ". FLYTIMP does not restart; sessions and running jobs continue."; len(p.Changes) != 1 || p.Changes[0] != want {
+		t.Fatalf("%q", p.Changes)
 	}
 	if f.Counts().Deliveries != 0 {
 		t.Fatal("planning wrote to FLYTIMP")
@@ -209,7 +216,7 @@ func TestRefusalNamesItsReasonAndAction(t *testing.T) {
 	f.BeforeWrite(func() { f.Replace(f.t) })
 	f.want(f.upload(), remote.Conflict, cause.FLYTIMPCertificateChanged)
 	// Text from the console never carries secrets or control characters on.
-	c := &client{host: "packages.example.test:8443", target: f.target}
+	c := &client{p: flytimp(), host: "packages.example.test:8443", target: f.target}
 	for _, text := range []string{"-----BEGIN PRIVATE KEY-----", f.Credential} {
 		err := c.refusedWrite(&refusal{status: 422, code: "CERTIFICATE_INVALID", reason: plainLine(text)}, platform{})
 		if cause.Of(err).Evidence["reason"] != nil {
@@ -375,7 +382,7 @@ func TestInvalidTargetsAreNotContacted(t *testing.T) {
 }
 
 func TestRedirectIsNotFollowed(t *testing.T) {
-	c := &client{host: "packages.example.test:8443", target: adapters.Target{Now: clock.Real().Now}}
+	c := &client{p: flytimp(), host: "packages.example.test:8443", target: adapters.Target{Now: clock.Real().Now}}
 	if err := c.refusedWrite(&refusal{status: http.StatusTemporaryRedirect}, platform{}); remote.KindOf(err) != remote.Unknown {
 		t.Fatal(err)
 	}
@@ -393,7 +400,7 @@ func TestDeliveryBodyUsesModernEncryptionAndNewPasswords(t *testing.T) {
 			t.Fatal("password is not random")
 		}
 		seen[string(password.Reveal())] = true
-		body, err := deliveryBody(f.change, f.req, password)
+		body, err := (&client{p: flytimp()}).deliveryBody(f.change, f.req, password)
 		if err != nil {
 			t.Fatal(err)
 		}
