@@ -24,6 +24,9 @@ func TestClassifyLiveRollbackRevocationRows(t *testing.T) {
 	marker := func(seq int64, prev string) row {
 		return row{seq: seq, actor: "system:update", action: "update.rollback_restored", prev: prev, label: "m", marker: true}
 	}
+	backup := func(seq int64, action string) row {
+		return row{seq: seq, actor: "cli", action: action, detail: "{}", prev: "m", label: "b"}
+	}
 	for _, tc := range []struct {
 		name string
 		rows []row
@@ -35,6 +38,10 @@ func TestClassifyLiveRollbackRevocationRows(t *testing.T) {
 		{"marker not linked to the revocation", []row{revoke(1, "head", "{}"), marker(2, "0000")}, "new"},
 		{"revocation after a gap", []row{revoke(2, "head", "{}"), marker(3, "r")}, "new"},
 		{"revocation with detail", []row{revoke(1, "head", `{"x":1}`), marker(2, "r")}, "new"},
+		{"a scheduled backup after the return", []row{marker(1, "head"), backup(2, "backup.created")}, "backup"},
+		{"its stopped cleanup", []row{marker(1, "head"), backup(2, "backup.retention_stopped")}, "backup"},
+		{"its next cleanup", []row{marker(1, "head"), backup(2, "backup.retention_finished")}, "backup"},
+		{"other work after the return", []row{marker(1, "head"), backup(2, "certificate.created")}, "new"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()

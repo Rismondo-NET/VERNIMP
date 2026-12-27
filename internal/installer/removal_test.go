@@ -766,6 +766,43 @@ func TestPurgeCanResumeWithChangedCurrentRelease(t *testing.T) {
 	}
 }
 
+func TestRemovalToolWriteFailureKeepsTheInstalledServer(t *testing.T) {
+	for _, file := range []string{removalRecord, removalTool} {
+		for _, action := range [][]string{{"uninstall"}, {"uninstall", "--purge"}} {
+			t.Run(strings.Join(action, " ")+"/"+path.Base(file), func(t *testing.T) {
+				h, _ := replacement(t)
+				old := []byte("older installer")
+				require(t, h.write(removalRecord, []byte(digest(old)+"\n"), 0600, rootOwner))
+				require(t, h.write(removalTool, old, 0755, rootOwner))
+				h.refuses = func(w string) bool { return w == "write "+file }
+				_, err := runHost(h, fakeID+"\n", action...)
+				if !errors.Is(err, errInterrupt) || !strings.Contains(err.Error(), removalTool) {
+					t.Errorf("no recovery path on write failure: %v", err)
+				}
+				if h.states[units[0]].active != "active" || recordedState(t, h).Phase != installed || h.files[current].target == "" {
+					t.Fatal("stopped the server before securing the removal tool")
+				}
+				h.refuses = nil
+				_, err = runHost(h, fakeID+"\n", action...)
+				require(t, err)
+			})
+		}
+	}
+}
+
+func TestRemovalNeverRecommendsAnUnsafeFallback(t *testing.T) {
+	h, _ := replacement(t)
+	old := []byte("older installer")
+	require(t, h.write(removalRecord, []byte(digest(old)+"\n"), 0600, rootOwner))
+	require(t, h.write(removalTool, old, 0755, serviceOwner))
+	require(t, h.write(path.Join(releases, testVersion, "vernimp-installer"), []byte("damaged"), 0755, rootOwner))
+	out, err := runHost(h, "", "uninstall")
+	require(t, err)
+	if strings.Contains(out, "sudo "+removalTool) || strings.Contains(out, "uses it if") || !strings.Contains(out, "original verified archive") {
+		t.Fatal("unsafe fallback recommended to root", out)
+	}
+}
+
 // An ordinary uninstall leaves its removal tool. When a newer version was then
 // installed but never finished, its own uninstall replaces that tool: an older
 // installer may not understand the newer record.
@@ -836,17 +873,27 @@ func testLinuxRecordedRelease(t *testing.T) {
 // F209 a: the current installer cannot be verified, and an older removal tool is
 // saved. The removal keeps that one and says so.
 func TestUninstallSaysWhenItKeepsAnOlderRemovalTool(t *testing.T) {
-	h := fresh(t)
 	dir, _ := testRelease(t, "amd64")
-	installHost(t, h, dir)
-	older := []byte("installer of an earlier version")
-	require(t, h.write(removalRecord, []byte(digest(older)+"\n"), 0o600, rootOwner))
-	require(t, h.write(removalTool, older, 0o755, rootOwner))
-	require(t, h.write(path.Join(releases, testVersion, "vernimp-installer"), []byte("replaced installer"), 0o755, rootOwner))
-	out, err := runHost(h, "", "uninstall")
-	require(t, err)
-	if !bytes.Equal(h.files[removalTool].data, older) || !strings.Contains(out, "keeps the removal tool of an earlier installation") {
-		t.Fatalf("an unverified installer and a saved older tool: %q", out)
+	for _, why := range []string{"missing", "replaced"} {
+		t.Run(why, func(t *testing.T) {
+			h := fresh(t)
+			installHost(t, h, dir)
+			older := []byte("installer of an earlier version")
+			require(t, h.write(removalRecord, []byte(digest(older)+"\n"), 0o600, rootOwner))
+			require(t, h.write(removalTool, older, 0o755, rootOwner))
+			current := path.Join(releases, testVersion, "vernimp-installer")
+			if why == "missing" {
+				delete(h.files, current)
+			} else {
+				require(t, h.write(current, []byte("replaced installer"), 0o755, rootOwner))
+			}
+			out, err := runHost(h, "", "uninstall")
+			require(t, err)
+			wantAll(t, out, "keeps the removal tool of an earlier installation", "verified archive")
+			if !bytes.Equal(h.files[removalTool].data, older) {
+				t.Fatal("lost the saved tool")
+			}
+		})
 	}
 }
 

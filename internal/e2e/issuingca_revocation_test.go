@@ -3,10 +3,8 @@ package e2e_test
 import (
 	"bytes"
 	"crypto/x509"
-	"errors"
 	"io"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -158,14 +156,13 @@ func TestIssuingCAKeyAndRevocationSurviveBackupAndRestore(t *testing.T) {
 	_, err = w.app.DB.SQL().ExecContext(w.ctx, `UPDATE secrets SET ciphertext=zeroblob(length(ciphertext)) WHERE id=?`, g.KeySecretID)
 	backupOK(t, err)
 	w.clk.Advance(time.Second)
-	_, damaged := w.copyBackup()
-	refusedPath := filepath.Join(t.TempDir(), "refused.sqlite")
-	_, err = backup.Restore(w.ctx, backup.RestoreOptions{Database: refusedPath, KEKFile: w.cfg.KEKFile, From: damaged, Clock: w.clk})
+	refused := filepath.Join(t.TempDir(), "refused")
+	_, err = backup.Create(w.ctx, backup.CreateOptions{Database: w.cfg.Database, Out: refused, Clock: w.clk, ServerVersion: "test", KEKFile: w.cfg.KEKFile})
 	if err == nil || !strings.Contains(err.Error(), "issuing CA key") {
-		t.Fatalf("restore must refuse an unreadable issuing CA key: %v", err)
+		t.Fatalf("a backup must refuse an unreadable issuing CA key: %v", err)
 	}
-	if _, err := os.Stat(refusedPath); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("refused restore installed a database: %v", err)
+	if files, _ := filepath.Glob(filepath.Join(refused, "*.vbackup")); len(files) != 0 {
+		t.Fatalf("a refused backup was published: %v", files)
 	}
 
 	w.close()

@@ -251,3 +251,65 @@ func TestInstallationBackupKeepsFew(t *testing.T) {
 	splitCheck(t, err)
 	left("complete again", 3, 3, 1)
 }
+
+// A cleanup that fails keeps one alert of the installation until a later
+// cleanup of the same folder succeeds. No tenant gets it.
+func TestInstallationBackupReportsAStoppedCleanup(t *testing.T) {
+	t.Parallel()
+	c := newCrashSite(t)
+	a, err := c.open(t)
+	splitCheck(t, err)
+	defer func() { _ = a.release() }()
+	ctx, out := t.Context(), a.backupFolder()
+	backUp := func() (backup.Record, error) {
+		c.site.clk.Advance(time.Hour)
+		return a.backupInstallation(ctx, "system")
+	}
+	// An incomplete backup is the next to go. A folder in the place of one of
+	// its files stops that.
+	added := a.child(withID(c.added))
+	added.admission.fence()
+	if _, err := backUp(); err == nil {
+		t.Fatal("the backup is complete")
+	}
+	added.admission.reopen()
+	old, err := filepath.Glob(filepath.Join(out, "platform", "*.vbackup"))
+	splitCheck(t, err)
+	splitCheck(t, os.Remove(old[0]))
+	splitCheck(t, os.Mkdir(old[0], 0o700))
+	shown := func() (list []store.Alert) {
+		t.Helper()
+		all, err := store.ListAlertsByState(ctx, a.DB.SQL(), "open")
+		splitCheck(t, err)
+		for _, al := range all {
+			if strings.HasPrefix(al.Condition, "backup_retention:") {
+				list = append(list, al)
+			}
+		}
+		return list
+	}
+	for n := 1; n <= 2; n++ {
+		record, err := backUp()
+		if err == nil || record.Name == "" {
+			t.Fatalf("the cleanup did not fail after a complete backup: %q %v", record.Name, err)
+		}
+		if got := shown(); len(got) != 1 || got[0].Occurrences != n || got[0].ObjectID != "backup" || !strings.Contains(got[0].Message, record.Name+" in "+out) {
+			t.Fatalf("after %d stopped cleanups: %+v", n, got)
+		}
+	}
+	for _, id := range []string{c.original, c.added} {
+		alerts, err := store.ListAlertsByState(ctx, a.child(withID(id)).DB.SQL(), "open")
+		splitCheck(t, err)
+		for _, al := range alerts {
+			if strings.HasPrefix(al.Condition, "backup_retention") {
+				t.Fatalf("tenant %s has the alert of the installation: %+v", id, al)
+			}
+		}
+	}
+	splitCheck(t, os.Remove(old[0]))
+	_, err = backUp()
+	splitCheck(t, err)
+	if got := shown(); len(got) != 0 {
+		t.Fatalf("the alert is still open after a successful cleanup: %+v", got)
+	}
+}

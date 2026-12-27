@@ -26,6 +26,7 @@ const (
 	nextDelivery  = "Open the system and read why the delivery failed. Correct the cause before retrying a delivery that still needs attention."
 	nextEndpoint  = "Open the system and choose {Check live}. Then check the listener and its certificate chain."
 	nextBackup    = "Open [settings/backup]. Check free disk space and the last result, then choose {Back up now}."
+	nextRetention = "Open [settings/backup] for the backup file and its folder. Check that storage and whether another program changes files there. The alert closes with the next successful cleanup of this folder."
 	nextUpdate    = "Open [settings/updates] and read the result. Inspect the updater unit on the server if it does not continue."
 	nextCA        = "Open the certificate authority and review its state."
 	nextMonitor   = "Open the monitored endpoint and review the certificate it serves."
@@ -187,6 +188,7 @@ var explanations = map[string]explanation{
 
 	// The installation.
 	cause.BackupStale:       {"Backup needed", "There is no recent verified backup.", nextBackup},
+	cause.BackupRetention:   {"Backup cleanup stopped", "", nextRetention},
 	"backup_set_incomplete": {"Backup is incomplete", "A backup is incomplete. At least one database is missing from it.", nextBackup},
 	"backup_set_abandoned":  {"Backup was interrupted", "A backup was interrupted and discarded. The next backup starts from the beginning.", nextBackup},
 	cause.Restored:          {"Restore quarantine", "", "Open [settings/backup], review the restored inventory and choose {Review acknowledgement}."},
