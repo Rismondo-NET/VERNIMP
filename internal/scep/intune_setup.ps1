@@ -15,6 +15,8 @@
         @{ Api = $intuneService; Role = '39d724e8-6a34-4930-9a36-364082c35716'; Name = 'scep_challenge_provider' }
         @{ Api = $graphService; Role = '9a5d68dd-52b0-4cc2-bd40-abcf44ac3a30'; Name = 'Application.Read.All' }
     )
+    # Only the script for reading the profiles of Intune asks for this one.
+    if ($v.ReadProfiles) { $permissions += @{ Api = $graphService; Role = 'dc377aa6-52d8-4e23-b271-2a7ae04cedf3'; Name = 'DeviceManagementConfiguration.Read.All' } }
     $profiles = 'beta/deviceManagement/deviceConfigurations'
 
     # Entra ID needs some seconds before it knows an object that was just
@@ -156,6 +158,7 @@
         if ($app) { Write-Host "  - the existing app registration '$($app.displayName)', with the certificate of VERNIMP" }
         else { Write-Host "  - a new app registration '$($v.AppName)', with the certificate of VERNIMP and without a password" }
         Write-Host "  - admin consent for this app to use $($permissions[0].Name) and $($permissions[1].Name)"
+        if ($v.ReadProfiles) { Write-Host "  - admin consent for this app to read all device configuration profiles of Intune, without changing any: $($permissions[2].Name)" }
         if ($v.Scep) {
             foreach ($c in $v.Certificates) { Write-Host "  - the Intune profile '$($c.Name)'" }
             Write-Host "  - the Intune profile '$($v.Scep.Name)'"
@@ -248,6 +251,7 @@
         if ($v.ClientId) { $next = @('Choose Check connection on the profile page in VERNIMP.') }
         if ($v.Approve) { $next += 'Approve the enrollment on the same page. Devices get no certificate before that.' }
         if ($v.Scep) { $next += 'In Intune, assign these profiles to the same group of Windows devices. Start with one device.' }
+        if ($v.ReadProfiles) { $next = @('Wait a few minutes, then read the profiles on the profile page in VERNIMP, under Names in the Intune profiles.') }
         for ($i = 0; $i -lt $next.Count; $i++) { Write-Host "  $($i + 1). $($next[$i])" }
         if ($v.Scep) {
             foreach ($name in $names) { Write-Host "     - $name" }

@@ -1325,6 +1325,52 @@ paths:
                   ok: {type: boolean}
                   message: {type: string}
         default: {$ref: '#/components/responses/Error'}
+  /api/v1/scep-profiles/{id}/intune-profiles:
+    parameters:
+    - $ref: '#/components/parameters/SCEPProfileID'
+    post:
+      summary: Read which names the SCEP certificate profiles of Intune can request
+      operationId: readSCEPIntuneProfiles
+      description: >-
+        Reads the SCEP certificate profiles of the connected Entra tenant through Microsoft Graph and judges whether the
+        common name can be the device ID of Entra ID. The answer is information. It is not stored, and nothing that
+        decides about a certificate uses it. It changes nothing at Microsoft. The app registration needs the application
+        permission DeviceManagementConfiguration.Read.All, which nothing else needs. Only for administrators.
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      responses:
+        '200':
+          description: The result. A missing permission or a failed reading is no error of this API.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [state, readAt, profiles]
+                properties:
+                  state: {type: string, enum: [read, permission_missing, failed]}
+                  message: {type: string, description: "The cause and the next step, unless the state is read."}
+                  readAt: {type: string, format: date-time}
+                  profiles:
+                    type: array
+                    description: All SCEP certificate profiles of the tenant. The list is empty unless the state is read.
+                    items:
+                      type: object
+                      required: [name, here, class, reason]
+                      properties:
+                        name: {type: string}
+                        platform: {type: string}
+                        certificateType: {type: string, enum: [user, machine]}
+                        format: {type: string, description: "The custom subject name format, or the chosen preset in words."}
+                        here: {type: boolean, description: The devices of this profile send their requests to this SCEP profile.}
+                        class:
+                          type: string
+                          enum: [device_id, not_device_id, open, unknown]
+                          description: >-
+                            device_id: the common name is always the device ID of Entra ID. not_device_id: it never is one.
+                            open: it could be the ID of another device. unknown: VERNIMP cannot judge the profile.
+                        reason: {type: string}
+                        remedy: {type: string, description: What would settle an open or unknown profile.}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/scep-profiles/{id}/intune-connection:
     parameters:
     - $ref: '#/components/parameters/SCEPProfileID'
@@ -1366,6 +1412,13 @@ paths:
         consent and creates the profiles for Windows devices in Intune without assigning them. For a
         profile without an app registration its last line is VERNIMP-INTUNE, the profile ID, the tenant ID and the client ID, separated by colons. Save the two IDs with
         connectSCEPIntune. VERNIMP itself changes nothing at Microsoft. Only for administrators.
+      parameters:
+      - name: for
+        in: query
+        description: >-
+          reading gives a script that only adds DeviceManagementConfiguration.Read.All to a connected app registration,
+          for readSCEPIntuneProfiles.
+        schema: {type: string, enum: [reading]}
       responses:
         '200':
           description: The script and what it creates.

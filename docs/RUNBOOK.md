@@ -930,6 +930,26 @@ For the profiles in Intune:
 - If you choose another authorization for a profile, VERNIMP ends its relation to Intune. Open reports are dropped, and devices with an open request get their certificate without a report, even if you connect the profile again.
 - VERNIMP does not revoke a certificate when a device is wiped or leaves Intune. Revoke it under **Enrollments**.
 
+**See which names the Intune profiles can request**
+
+A system that recognizes devices by the common name, for example network access, trusts that nobody can get the Entra device ID of another device into a certificate. Whether that holds depends on the **Subject name format** of every SCEP certificate profile in Intune. On the page of a connected SCEP profile, an administrator can choose **Read profiles** under **Names in the Intune profiles**. VERNIMP then reads all SCEP certificate profiles of the tenant and says for each one:
+
+| Result | Meaning |
+| --- | --- |
+| **Always the device ID** | The common name is `{{AAD_Device_ID}}` or `{{AzureADDeviceId}}` and nothing else. |
+| **Never a device ID** | The common name contains an `@` as fixed text. |
+| **Could be the ID of another device** | Everything else, with the reason. Whoever holds a device can influence for example `{{DeviceName}}` and `{{SerialNumber}}`. The ready-made formats of Intune are here too, because Microsoft does not document what they never become. |
+| **Unknown** | VERNIMP cannot judge the format or does not know the kind of profile. |
+
+The list is information only. VERNIMP does not store it, and nothing that issues, checks or approves a certificate reads it. It covers the common name, not the alternative names, and only profiles that Microsoft Graph lists as SCEP certificate profiles, so not a certificate request inside a custom profile. If VERNIMP cannot read the whole list, it shows none of it. Only administrators of the tenant see it. The audit log records who read it and how it ended, without names of profiles. Before you change a profile in Intune: Intune then requests new certificates for all its devices, and the SCEP server has to allow the new names first.
+
+Reading needs one more permission, the application permission `DeviceManagementConfiguration.Read.All` of **Microsoft Graph**. It lets the app registration read all device configuration profiles of Intune, not only those for certificates, and change none. Nothing else in VERNIMP needs it, and the setup script does not ask for it.
+
+- To grant it, choose **Read profiles**. If the permission is missing, the page offers a script that adds only this permission and makes no profiles in Intune. It can be run again. By hand: in the Microsoft Entra admin center open the app registration, add the permission under **API permissions** as an application permission, and choose **Grant admin consent**. Entra ID can need a few minutes.
+- To remove it, open the app registration under **API permissions**, first choose **Revoke admin consent** in the menu of this permission and then **Remove permission**. Devices keep enrolling. A sign-in from before that can still read for about an hour, but VERNIMP keeps none for this list.
+
+VERNIMP reads this list through the beta version of Microsoft Graph, because Microsoft documents these profile types only there. It was tested against a local double, not with a live tenant.
+
 The certificate of the app registration is valid for one year. VERNIMP raises an alert 30 days before it expires. Choose **Create new certificate…** and run the script on the profile page again, or upload the certificate by hand. VERNIMP uses the previous certificate until Entra ID accepts the new one, so devices keep enrolling. Afterwards remove the previous certificate in Entra ID.
 
 ### How SCEP tells tenants apart

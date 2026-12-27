@@ -66,6 +66,27 @@ func exerciseSCEPIntune(t *testing.T) *world {
 		t.Fatalf("check = %v", out)
 	}
 
+	// What Intune's own profiles can request is for administrators only.
+	service.Configurations("", []any{map[string]any{"@odata.type": "#microsoft.graph.windows81SCEPCertificateProfile", "displayName": "Secret project laptops", "subjectNameFormat": "custom",
+		"subjectNameFormatString": "CN={{DeviceName}}", "certificateStore": "machine", "scepServerUrls": []string{created["url"].(string)}}})
+	for _, other := range []*client{viewer, w.user("operator")} {
+		if out := other.must(403, "POST", path+"/intune-profiles", nil); strings.Contains(fmt.Sprint(out), "Secret project") {
+			t.Fatalf("answer = %v", out)
+		}
+		other.must(403, "GET", path+"/intune-script?for=reading", nil)
+	}
+	if service.Calls("deviceConfigurations") != 0 {
+		t.Fatal("a refused person made the server ask Microsoft")
+	}
+	out := admin.must(200, "POST", path+"/intune-profiles", nil)
+	if found := out["profiles"].([]any); out["state"] != "read" || len(found) != 1 || found[0].(map[string]any)["class"] != "open" || found[0].(map[string]any)["here"] != true {
+		t.Fatalf("profiles = %v", out)
+	}
+	admin.must(400, "GET", path+"/intune-script?for=other", nil)
+	if out := admin.must(200, "GET", path+"/intune-script?for=reading", nil); !strings.Contains(out["script"].(string), "ReadProfiles = $true") || out["scepProfile"] != nil {
+		t.Fatalf("script = %v", out)
+	}
+
 	service.Issue("intune-challenge", "laptop.lab.example.test")
 	device := newSCEPDevice(w, created["url"].(string))
 	if reply := device.enroll("laptop.lab.example.test", "invented"); reply.PKIStatus != wire.FAILURE {
@@ -100,7 +121,7 @@ func exerciseSCEPIntune(t *testing.T) *world {
 		}
 		text += detail
 	}
-	for _, secret := range []string{"intune-challenge", "invented", "private detail", "token-for-"} {
+	for _, secret := range []string{"intune-challenge", "invented", "private detail", "token-for-", "Secret project"} {
 		if strings.Contains(text, secret) {
 			t.Errorf("%q is recorded", secret)
 		}

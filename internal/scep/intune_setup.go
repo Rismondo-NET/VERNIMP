@@ -38,6 +38,8 @@ const (
 // in a subject or to Intune.
 var intunePlain = regexp.MustCompile(`^[A-Za-z0-9 ._-]*$`)
 
+var errIntuneExpired = conflict("the certificate for the app registration has expired. Create a new one first")
+
 // IntuneScript connects a profile to an Entra tenant. It holds no secret.
 type IntuneScript struct {
 	Script string `json:"script"`
@@ -83,7 +85,7 @@ func (s *Server) IntuneScript(ctx context.Context, id string) (IntuneScript, err
 		return IntuneScript{}, input("this profile does not use Intune")
 	}
 	if p.IntuneCertificate == nil || !s.now().Before(p.IntuneCertificate.ExpiresAt) {
-		return IntuneScript{}, conflict("the certificate for the app registration has expired. Create a new one first")
+		return IntuneScript{}, errIntuneExpired
 	}
 	devices, missing, err := s.intuneDevices(ctx, p)
 	if err != nil {

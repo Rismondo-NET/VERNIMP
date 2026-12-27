@@ -767,6 +767,7 @@ nav[aria-label='Main navigation'] a.active::before {
   flex-wrap: wrap;
   border-bottom: 1px solid var(--line);
 }
+button[data-action='read-scep-intune-profiles'][aria-disabled='true'],
 button[data-action='hide-ct-warning'][aria-busy='true'] {
   color: var(--muted);
   cursor: progress;
@@ -4585,10 +4586,14 @@ th:is([aria-sort='ascending'], [aria-sort='descending']) .table-sort {
   margin-bottom: var(--space-3);
 }
 .attempt-note > summary,
-.attempt-sources > summary {
+.attempt-sources > summary,
+.name-remedy > summary {
   width: fit-content;
   cursor: pointer;
   font-weight: var(--weight-semibold);
+}
+#scep-intune-names .table-wrap + p {
+  margin-top: var(--space-5);
 }
 .attempt-sources ul:focus-visible {
   outline: 2px solid var(--focus);
