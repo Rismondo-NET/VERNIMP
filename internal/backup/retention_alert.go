@@ -55,7 +55,7 @@ func (r retentionResult) finished(ctx context.Context, q store.Querier, aud *aud
 		AND json_extract(detail,'$.folder')=?4 ORDER BY seq DESC LIMIT 1),0)`, retentionStopped, retentionFinished, r.instance, r.folder).Scan(&open); err != nil || !open {
 		return err
 	}
-	return aud.Append(context.WithoutCancel(ctx), r.event(retentionFinished))
+	return aud.Append(ctx, r.event(retentionFinished))
 }
 
 // retentionFolder is one name for a folder, however the command spelled it.

@@ -321,8 +321,9 @@ func createArchive(ctx context.Context, opt CreateOptions, live *store.DB, v *va
 			return out, result.stopped(ctx, aud, deleteFailed, n, wrap("backup_retention_failed", "the backup succeeded, but the retention pass did not finish", err))
 		}
 		opt.Progress.say(fmt.Sprintf("Retention removed %d older archive(s).", n))
-		if err := result.finished(ctx, live.SQL(), aud); err != nil {
-			return out, wrap("backup_audit_failed", "the backup and its retention pass finished, but the result of the pass could not be recorded in the live audit log", err)
+		// Backup and cleanup are done. A later cleanup closes an older alert.
+		if err := result.finished(context.WithoutCancel(ctx), live.SQL(), aud); err != nil {
+			opt.Progress.say("The end of this cleanup could not be recorded. An older alert about the cleanup stays open until a later one succeeds.")
 		}
 	}
 	return out, nil

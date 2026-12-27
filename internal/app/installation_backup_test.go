@@ -307,6 +307,16 @@ func TestInstallationBackupReportsAStoppedCleanup(t *testing.T) {
 		}
 	}
 	splitCheck(t, os.Remove(old[0]))
+	// An alert that cannot be closed does not make a good backup a failed one.
+	_, err = a.DB.SQL().Exec(`CREATE TRIGGER keep_alert BEFORE UPDATE OF state ON alerts WHEN OLD.condition LIKE 'backup_retention:%' BEGIN SELECT RAISE(ABORT,'busy'); END`)
+	splitCheck(t, err)
+	_, err = backUp()
+	splitCheck(t, err)
+	if got := shown(); len(got) != 1 {
+		t.Fatalf("the alert was closed: %+v", got)
+	}
+	_, err = a.DB.SQL().Exec(`DROP TRIGGER keep_alert`)
+	splitCheck(t, err)
 	_, err = backUp()
 	splitCheck(t, err)
 	if got := shown(); len(got) != 0 {

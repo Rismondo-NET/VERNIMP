@@ -91,9 +91,9 @@ func CreateInstallation(ctx context.Context, opt InstallationOptions) (Record, e
 		}
 		return s.record, err
 	}
-	if err := opt.Audit.CloseAlert(ctx, opt.Platform.SQL(), "system", backupID, alert); err != nil {
-		return s.record, wrap("backup_retention_failed", "the backup and its cleanup succeeded, but the alert about an earlier cleanup could not be closed", err)
-	}
+	// Backup and cleanup are done, so this is not their failure. An alert that
+	// stays open is closed after the next cleanup.
+	_ = opt.Audit.CloseAlert(context.WithoutCancel(ctx), opt.Platform.SQL(), "system", backupID, alert)
 	return s.record, nil
 }
 

@@ -118,3 +118,46 @@ func TestEveryStoppedPassIsRecorded(t *testing.T) {
 		t.Fatalf("recorded %s, %d deleted in %s", reason, deleted, folder)
 	}
 }
+
+// Backup and cleanup are done before their end is recorded. A problem there,
+// or a cancellation that comes that late, does not make them a failure.
+func TestAFinishedCleanupStaysASuccess(t *testing.T) {
+	limitBackup(t)
+	for _, tc := range []struct {
+		name       string
+		broken     bool
+		wantClosed bool
+	}{{"canceled late", false, true}, {"not recorded", true, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, "")
+			f.make(t, 0)
+			f.clk.Advance(time.Hour)
+			aud := audit.New(f.db, f.clk)
+			earlier := retentionResult{actor: "cli", instance: f.id, folder: retentionFolder(f.out), name: "a.vbackup"}
+			_ = earlier.stopped(f.ctx, aud, deleteFailed, 0, nil)
+			ctx, cancel := context.WithCancel(f.ctx)
+			defer cancel()
+			opt := CreateOptions{Database: f.dbPath, Out: f.out, KEKFile: f.keyPath, Keep: 1, Clock: f.clk, ServerVersion: "test"}
+			opt.Progress = func(line string) {
+				if line != "Retention removed 1 older archive(s)." {
+					return
+				}
+				if tc.broken {
+					_, err := f.db.SQL().Exec(`CREATE TRIGGER no_record BEFORE INSERT ON audit_log WHEN NEW.action='` + retentionFinished + `' BEGIN SELECT RAISE(ABORT,'busy'); END`)
+					must(t, err)
+					return
+				}
+				cancel()
+			}
+			record, err := Create(ctx, opt)
+			if err != nil || record.Name == "" {
+				t.Fatalf("the backup failed: %q %v", record.Name, err)
+			}
+			var closed bool
+			must(t, f.db.SQL().QueryRow(`SELECT EXISTS(SELECT 1 FROM audit_log WHERE action=?)`, retentionFinished).Scan(&closed))
+			if closed != tc.wantClosed {
+				t.Fatalf("recorded=%v, want %v", closed, tc.wantClosed)
+			}
+		})
+	}
+}

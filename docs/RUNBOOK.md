@@ -2251,7 +2251,7 @@ The first command shows phase `installed`, the second names `/var/lib/vernimp/ve
      sudo install -m 644 REPLACE_WITH_RECORDED_FILE $new/release-keys.json
      ```
 
-     Check the copy with `check_only=/etc/vernimp.recovered`, then return it with `sudo mv -nT $new /etc/vernimp`.
+     Check the copy with `check_only=/etc/vernimp.recovered`, then return it with `sudo mv -nT $new /etc/vernimp && [ ! -e $new ] || echo "Not moved"`. After `Not moved`, step 3 left an empty `/etc/vernimp`. Move that aside and repeat.
    - **The record is missing, names another phase, or anything else differs.** Stay offline and [restore a verified backup on a clean replacement](#the-server-is-lost).
    - Return only the folders just moved or the checked copy, only into absent paths. Check again with `check_only=/etc/vernimp`. Resume on the original data with verified media for the version you left only after this check succeeds. Otherwise keep the server offline.
 
