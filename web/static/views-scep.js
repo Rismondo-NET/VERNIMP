@@ -578,8 +578,9 @@
     parent: ['settings/scep', 'SCEP and EST'],
     title: (d) => d.profile.name,
     async load({ id }) {
-      const [profile, { caProfiles }, { requests, attempts }, { dnsProfiles }] = await Promise.all([load('scepProfile', id), load('caProfiles'), load('scepRequests', id), load('dnsProfiles')]);
-      const { challenges } = profile.authorization === 'one_time' && may('manage') ? await load('scepChallenges', id) : { challenges: [] };
+      const own = (name) => load(name, id).catch((error) => { error.gone = error.missing; throw error; });
+      const [profile, { caProfiles }, { requests, attempts }, { dnsProfiles }] = await Promise.all([own('scepProfile'), load('caProfiles'), own('scepRequests'), load('dnsProfiles')]);
+      const { challenges } = profile.authorization === 'one_time' && may('manage') ? await own('scepChallenges') : { challenges: [] };
       const ca = caProfiles.find((c) => c.id === profile.caId);
       const registrations = !isEST(profile) && isADCS(ca) && may('manage') ? await registrationsOf([ca]) : {};
       const script = may('manage') && Date.parse(profile.intuneCertificate?.expiresAt) > Date.now()
