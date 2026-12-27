@@ -20,8 +20,8 @@ type product struct {
 // TypeSTYRIMP is the adapter type of a STYRIMP console.
 const TypeSTYRIMP = "styrimp"
 
-var (
-	flytimp = product{
+func flytimp() product {
+	return product{
 		kind: Type, name: "FLYTIMP", path: "/api/automation/v1/platform-certificate", port: 8443, token: "pfa_",
 		keeps: "Sessions and running jobs continue",
 		setup: []string{
@@ -30,7 +30,10 @@ var (
 			"Enter the address of FLYTIMP itself, not of a proxy in front of it.",
 		},
 	}
-	styrimp = product{
+}
+
+func styrimp() product {
+	return product{
 		kind: TypeSTYRIMP, name: "STYRIMP", path: "/api/v1/platform-certificate", port: 443, token: "stycert_",
 		keeps: "Sessions continue",
 		setup: []string{
@@ -39,7 +42,7 @@ var (
 			"Enter the internal host name of the STYRIMP console. It does not answer to an IP address, and the external address of an application proxy does not work.",
 		},
 	}
-)
+}
 
 // cause returns the product's own code for a FLYTIMP cause.
 func (p product) cause(code string) string {

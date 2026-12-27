@@ -213,7 +213,7 @@ func TestRefusalNamesItsReasonAndAction(t *testing.T) {
 	f.BeforeWrite(func() { f.Replace(f.t) })
 	f.want(f.upload(), remote.Conflict, cause.FLYTIMPCertificateChanged)
 	// Text from the console never carries secrets or control characters on.
-	c := &client{p: flytimp, host: "packages.example.test:8443", target: f.target}
+	c := &client{p: flytimp(), host: "packages.example.test:8443", target: f.target}
 	for _, text := range []string{"-----BEGIN PRIVATE KEY-----", f.Credential} {
 		err := c.refusedWrite(&refusal{status: 422, code: "CERTIFICATE_INVALID", reason: plainLine(text)}, platform{})
 		if cause.Of(err).Evidence["reason"] != nil {
@@ -379,7 +379,7 @@ func TestInvalidTargetsAreNotContacted(t *testing.T) {
 }
 
 func TestRedirectIsNotFollowed(t *testing.T) {
-	c := &client{p: flytimp, host: "packages.example.test:8443", target: adapters.Target{Now: clock.Real().Now}}
+	c := &client{p: flytimp(), host: "packages.example.test:8443", target: adapters.Target{Now: clock.Real().Now}}
 	if err := c.refusedWrite(&refusal{status: http.StatusTemporaryRedirect}, platform{}); remote.KindOf(err) != remote.Unknown {
 		t.Fatal(err)
 	}
@@ -397,7 +397,7 @@ func TestDeliveryBodyUsesModernEncryptionAndNewPasswords(t *testing.T) {
 			t.Fatal("password is not random")
 		}
 		seen[string(password.Reveal())] = true
-		body, err := (&client{p: flytimp}).deliveryBody(f.change, f.req, password)
+		body, err := (&client{p: flytimp()}).deliveryBody(f.change, f.req, password)
 		if err != nil {
 			t.Fatal(err)
 		}

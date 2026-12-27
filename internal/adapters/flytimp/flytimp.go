@@ -26,10 +26,10 @@ const (
 type Adapter struct{ p product }
 
 // New returns the adapter for a FLYTIMP console.
-func New() *Adapter { return &Adapter{flytimp} }
+func New() *Adapter { return &Adapter{flytimp()} }
 
 // NewSTYRIMP returns the adapter for a STYRIMP console, which offers the same API.
-func NewSTYRIMP() *Adapter { return &Adapter{styrimp} }
+func NewSTYRIMP() *Adapter { return &Adapter{styrimp()} }
 
 var _ adapters.UploadOutcomeAdapter = (*Adapter)(nil)
 
