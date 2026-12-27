@@ -428,17 +428,19 @@ function Get-WorkerLdapsInitStatus {}
     }
 }
 Describe 'The installer accepts an alternate release only for an explicit downgrade' {
-    It 'handles ReleaseDirectory with AllowDowngrade set to <allow>' -TestCases @(
-        @{ allow = $true }
-        @{ allow = $false }
+    It 'handles ReleaseDirectory with AllowDowngrade set to <allow> and removal pending <pending>' -TestCases @(
+        @{ allow = $true; pending = $false }
+        @{ allow = $false; pending = $false }
+        @{ allow = $true; pending = $true }
     ) {
-        param($allow)
+        param($allow, $pending)
         $fixture = New-Directory
         $installer = Join-Path $fixture 'Install-Worker.ps1'
         [IO.File]::Copy((Join-Path $base 'Install-Worker.ps1'), $installer)
         $installed = Join-Path $fixture 'installed'
         $source = Join-Path $fixture 'previous'
         $null = [IO.Directory]::CreateDirectory($installed)
+        if ($pending) { $null = [IO.Directory]::CreateDirectory($installed + '.removing') }
         $null = [IO.Directory]::CreateDirectory($source)
         [IO.File]::WriteAllText((Join-Path $installed 'identity.json'), '{}')
         [IO.File]::WriteAllText((Join-Path $installed 'Bootstrap-Worker.ps1'), '# fixture')
@@ -481,7 +483,11 @@ function Update-WorkerInstallation($Source, $Directory, $Clock, $Mode, $Downgrad
             $code = $LASTEXITCODE
         } finally { Pop-Location }
         $call = Join-Path $fixture 'update-call'
-        if ($allow) {
+        if ($pending) {
+            $code | Should -Be 1
+            ($output | Out-String) | Should -Match 'removal.*\.removing'
+            [IO.File]::Exists($call) | Should -BeFalse
+        } elseif ($allow) {
             $code | Should -Be 0 -Because ($output | Out-String)
             [IO.File]::ReadAllLines($call) | Should -Be @($source, $installed, 'True', 'keep')
         } else {

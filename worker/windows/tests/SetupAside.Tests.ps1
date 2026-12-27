@@ -12,6 +12,7 @@ Describe 'Setup sets the former agent aside' {
         $aside = $state + '.before-' + '4' * 16
         [void][IO.Directory]::CreateDirectory($folder)
         Copy-Item -Path "$worker/*.ps1", "$worker/*.cs" -Destination $folder
+        [IO.File]::WriteAllText("$folder/Bootstrap-Worker.ps1", 'param([switch] $CheckAncestorsOnly, [switch] $DefineOnly) if ($DefineOnly) { return }; if (!$CheckAncestorsOnly) { exit 1 }; exit 0')
         # The program of the setup. The agent takes the operation lock for every change, so a free one here means that it could still begin one.
         [IO.File]::WriteAllText("$folder/agent.cs", @'
 using System.IO;
@@ -40,17 +41,41 @@ function Assert-WorkerAdmin {}
 function Assert-WorkerRuntime {}
 function Assert-WorkerInstallationPolicy {}
 function Get-WorkerDirectory { return (Join-Path $PSScriptRoot 'VERNIMP-Worker') }
-function Get-WorkerLocalService { if (Test-Flag 'service') { return @{ StartType = 'Automatic'; Status = $(if (Test-Flag 'stopped') { 'Stopped' } else { 'Running' }) } } }
+function Get-WorkerLocalService {
+    if (Test-Flag 'service') {
+        return [pscustomobject]@{ StartType = 'Automatic'; Status = $(if (Test-Flag 'stopped') { 'Stopped' } else { 'Running' })
+            DependentServices = @(if (Test-Flag 'dependent') { @{ Status = 'Running' } }) } | Add-Member -MemberType ScriptMethod -Name Dispose -Value {} -PassThru
+    }
+}
+function Get-CimInstance {
+    $path = [IO.Path]::Combine($PSScriptRoot, 'VERNIMP Agent', 'vernimp-agent.exe')
+    return @{ PathName = '"' + $path + '" service'; StartName = $(if (Test-Flag 'foreign') { 'Other' } else { 'LocalSystem' }); ServiceType = 'Own Process' }
+}
 function Assert-WorkerAcl([string] $Path) { if ($Path -like '*unsafe*') { throw 'state_acl' } }
 function Open-WorkerOperationLock([string] $Directory) { if ($global:SetupAsideOpening) { & $global:SetupAsideOpening }; return [IO.File]::Open((Join-Path $Directory 'operation.lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
 function Get-WorkerSystemFolder { return $PSScriptRoot }
 function Initialize-WorkerDirectory([string] $Path) { [void][IO.Directory]::CreateDirectory($Path) } # its owner needs an elevated test
 function Get-WorkerLocalFqdn { return 'server.example.test' }
-function Get-OwnedWorkerTask { if (Test-Flag 'task') { return @{} } }
+function Get-OwnedWorkerTask { if (Test-Flag 'task') { return @{ State = 'Running' } } }
 function Stop-WorkerTask { Note 'stop' }
 function Unregister-WorkerTask { Note "unregister $(Test-Locked 'operation.lock') $(Test-Locked 'instance.lock')"; [IO.File]::Delete((Join-Path $PSScriptRoot 'task')) }
 function Get-SetupSettings([string] $ServerUrl) { if ($global:SetupAsideLoading) { & $global:SetupAsideLoading }; return @{ ServerUrl = $ServerUrl; Fingerprint = 'b' * 64 } }
 function Get-SetupKeyAnswer { return $(if (Test-Flag 'accepted') { 'Known' } else { 'Refused' }) }
+function Get-SetupAgentKeys { 'VernimpWorker-' + '3' * 32; if (Test-Flag 'two') { 'VernimpWorker-' + '6' * 32 } }
+function Get-SetupKeyFingerprint { if (Test-Flag 'different') { '8' * 64 } else { '4' * 64 } }
+function Stop-SetupReleaseService {
+    Note "pause $(Test-Locked 'agent-install.lock') $(Test-Locked 'operation.lock')"
+    if (Test-Flag 'late') { [IO.File]::AppendAllText("$PSScriptRoot/VERNIMP-Worker/journal.jsonl", '{"phase":"intent","id":"op_late"}' + [Environment]::NewLine) }
+}
+function Restart-SetupReleaseService { Note 'restart' }
+function Start-WorkerTask { Note 'start task' }
+function Remove-WorkerIdentity([string] $Key) {
+    if ([IO.Directory]::Exists("$PSScriptRoot/VERNIMP-Worker") -or !(Test-Flag 'VERNIMP-Worker.removing\identity.json') -or (Test-Flag 'VERNIMP-Worker.removing\journal.jsonl')) { throw 'wrong_order' }
+    if (Test-Flag 'blocked') { throw 'key_busy' }
+    Note "key $Key"
+}
+function Remove-WorkerNpsFiles {}
+function Clear-SetupMarker {}
 function New-WorkerClock {
     $now = @{ At = [datetime]::new(2026, 12, 24, 9, 0, 0, [DateTimeKind]::Utc) }
     return @{ Utc = { $now.At }.GetNewClosure(); Elapsed = { 0.0 }; Wait = { param($Seconds) $now.At = $now.At.AddSeconds($Seconds); if ($now.At.Second -eq 3 -and $global:SetupAsideWaited) { & $global:SetupAsideWaited } }.GetNewClosure() }
@@ -59,7 +84,8 @@ function New-WorkerClock {
         function Invoke-Phase([string] $Name, $Page) {
             [IO.File]::Delete("$folder/calls.txt")
             $WizardData = @{ Server = @{ ServerUrl = 'https://new.example.test:8444/'; Fingerprint = 'b' * 64 } }
-            if ($Page) { $WizardData.Key = $Page.Key; $WizardData.Records = $Page.Records }
+            if ($Page -and $Page['Release']) { $WizardData.Release = $Page.Release }
+            elseif ($Page) { $WizardData.Key = $Page.Key; $WizardData.Records = $Page.Records }
             $result = & "$folder/Steps.ps1" -Phase $Name
             $script:Calls = if ([IO.File]::Exists("$folder/calls.txt")) { [IO.File]::ReadAllText("$folder/calls.txt") } else { '' }
             return $result
@@ -103,6 +129,128 @@ function New-WorkerClock {
         Set-Flag 'service'
     }
     AfterAll { Remove-Variable SetupAsideLoading, SetupAsideOpening, SetupAsideWaited, SetupAsideThere -Scope Global -ErrorAction SilentlyContinue }
+
+    It 'releases only the reviewed identity, with a final check before deleting the service and a rename before the key' {
+        $before = Get-Records $state
+        $page = Invoke-Phase 'ShowRelease'
+        $page.Step | Should -BeExactly 'Release'
+        $page.Release.Fingerprint | Should -BeExactly ('4' * 64)
+        $page.Release.Address | Should -BeExactly 'https://old.example.test:8444/'
+        Get-Records $state | Should -BeExactly $before
+        $script:Calls | Should -BeExactly ''
+        Save-Agent '9'
+        (Invoke-Phase 'Release' $page).Step | Should -BeExactly 'ReleaseBlocked'
+        $script:Calls | Should -BeExactly ''
+        Save-Agent '4'
+        Set-Flag 'different'
+        (Invoke-Phase 'Release' $page).Step | Should -BeExactly 'ReleaseBlocked'
+        $script:Calls | Should -BeExactly ''
+        [IO.File]::Delete("$folder/different")
+        (Invoke-Phase 'Release' $page).Step | Should -BeExactly 'Released'
+        $script:Calls | Should -BeExactly ('pause True True;stop;uninstall;unregister True True;key VernimpWorker-' + '3' * 32 + ';')
+        [IO.Directory]::Exists($state) | Should -BeFalse
+        [IO.Directory]::Exists("$state.removing") | Should -BeFalse
+        (Invoke-Phase 'Check').Step | Should -BeExactly 'Connect'
+    }
+
+    It 'refuses a release with unverified records, an update, a competing lock or a change after review' {
+        $page = Invoke-Phase 'ShowRelease'
+        foreach ($file in 'agent-install.lock','operation.lock','journal.jsonl') {
+            $held = Open-Alone $file
+            try { (Invoke-Phase 'Release' $page).Step | Should -BeExactly 'ReleaseBlocked' } finally { $held.Dispose() }
+            $script:Calls | Should -BeExactly ''
+        }
+        foreach ($file in 'upgrade.pending','agent-update.json','unsafe.json') {
+            [IO.File]::WriteAllText("$state/$file", 'x')
+            (Invoke-Phase 'Release' $page).Step | Should -BeExactly 'ReleaseBlocked'
+            $script:Calls | Should -BeExactly ''
+            [IO.File]::Delete("$state/$file")
+        }
+        Set-Flag 'late'
+        (Invoke-Phase 'Release' $page).Step | Should -BeExactly 'ReleaseBlocked'
+        $script:Calls | Should -BeExactly 'pause True True;stop;restart;'
+        $before = Get-Records $state
+        (Invoke-Phase 'ShowRelease').Message | Should -Match 'cut off'
+        (Invoke-Phase 'Release' $page).Step | Should -BeExactly 'ReleaseBlocked'
+        $script:Calls | Should -BeExactly ''
+        Get-Records $state | Should -BeExactly $before
+        [IO.File]::AppendAllText($journal.Path, '{"id":')
+        (Invoke-Phase 'ShowRelease').Message | Should -Match 'journal.jsonl'
+        $script:Calls | Should -BeExactly ''
+    }
+
+    It 'refuses a different service or a running dependent before offering or starting removal' {
+        $page = Invoke-Phase 'ShowRelease'
+        $page.Step | Should -BeExactly 'Release'
+        foreach ($flag in 'foreign','dependent') {
+            Set-Flag $flag
+            (Invoke-Phase 'ShowRelease').Step | Should -BeExactly 'ReleaseBlocked'
+            (Invoke-Phase 'Release' $page).Step | Should -BeExactly 'ReleaseBlocked'
+            $script:Calls | Should -BeExactly ''
+            [IO.File]::Delete("$folder/$flag")
+        }
+    }
+
+    It 'requires a second confirmation of exactly the damaged file and refuses ambiguous keys' {
+        [IO.File]::WriteAllText("$state/identity.json", 'damaged')
+        $page = Invoke-Phase 'ShowRelease'
+        $page.Step | Should -BeExactly 'Release'
+        $page.Release.Unreadable | Should -BeTrue
+        $page.Release.Digest | Should -BeExactly (Get-WorkerFileHash "$state/identity.json")
+        (Invoke-Phase 'Release' $page).Step | Should -BeExactly 'ReleaseBlocked'
+        $confirmation = Invoke-Phase 'ConfirmRelease' $page
+        $confirmation.Step | Should -BeExactly 'ConfirmRelease'
+        $script:Calls | Should -BeExactly ''
+        [IO.File]::WriteAllText("$state/identity.json", 'damaged again')
+        (Invoke-Phase 'Release' $confirmation).Step | Should -BeExactly 'ReleaseBlocked'
+        Save-Agent '4'
+        (Invoke-Phase 'Release' $confirmation).Step | Should -BeExactly 'ReleaseBlocked'
+        [IO.File]::WriteAllText("$state/identity.json", 'damaged')
+        Set-Flag 'two'
+        (Invoke-Phase 'Release' $confirmation).Step | Should -BeExactly 'ReleaseBlocked'
+        $script:Calls | Should -BeExactly ''
+        [IO.File]::Delete("$folder/two")
+        (Invoke-Phase 'Release' $confirmation).Step | Should -BeExactly 'Released'
+        $script:Calls | Should -BeLike '*key VernimpWorker-*'
+    }
+
+    It 'leaves a task and the records alone if the supplied uninstaller fails' {
+        Set-Flag @('task','stays')
+        $page = Invoke-Phase 'ShowRelease'
+        $before = Get-Records $state
+        (Invoke-Phase 'Release' $page).Step | Should -BeExactly 'ReleaseBlocked'
+        $script:Calls | Should -BeExactly 'pause True True;stop;uninstall;restart;start task;'
+        Get-Records $state | Should -BeExactly $before
+        [IO.File]::Exists("$folder/task") | Should -BeTrue
+    }
+
+    It 'finishes removal after only the empty renamed folder is left' {
+        [IO.File]::Delete("$folder/service")
+        [IO.Directory]::Move($state, $aside)
+        [void][IO.Directory]::CreateDirectory("$state.removing")
+        (Invoke-Phase 'Check').Step | Should -BeExactly 'Released'
+        $script:Calls | Should -BeExactly ''
+        [IO.Directory]::Exists("$state.removing") | Should -BeFalse
+        [IO.File]::Exists("$aside/identity.json") | Should -BeTrue
+    }
+
+    It 'finishes an interrupted release from the renamed folder without touching a replacement' {
+        $page = Invoke-Phase 'ShowRelease'
+        Set-Flag 'blocked'
+        (Invoke-Phase 'Release' $page).Step | Should -BeExactly 'ReleaseBlocked'
+        [IO.File]::Exists("$state.removing/identity.json") | Should -BeTrue
+        [IO.File]::Delete("$folder/blocked")
+        $resume = Invoke-Phase 'Check'
+        $resume.Step | Should -BeExactly 'Release'
+        [void][IO.Directory]::CreateDirectory($state)
+        Save-Agent '9'
+        (Invoke-Phase 'Release' $resume).Step | Should -BeExactly 'ReleaseBlocked'
+        $script:Calls | Should -BeExactly ''
+        [IO.File]::Delete("$state/identity.json")
+        [IO.Directory]::Delete($state)
+        (Invoke-Phase 'Release' $resume).Step | Should -BeExactly 'Released'
+        $script:Calls | Should -BeExactly ('key VernimpWorker-' + '3' * 32 + ';')
+    }
 
     It 'keeps every record in a folder that is the former agent again with its old name' {
         Set-Flag 'task'

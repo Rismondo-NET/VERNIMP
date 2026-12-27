@@ -793,6 +793,7 @@ function Get-SetupDone { return @{ Step = 'Done' } }
 function Get-SetupDeliveryConsent { return @{ Step = 'Delivery' } }
 function Set-SetupDeliveryConsent($Directory, $Allow, $Fields) { Note "delivery $Allow $($Fields.Confirmation)"; return @{ Step = 'Delivery' } }
 function Open-WorkerOperationLock { if (Test-Flag 'busy') { throw 'in use' }; return [IO.MemoryStream]::new() }
+function Open-WorkerRemovalGuard { return [IO.MemoryStream]::new() }
 function Open-WorkerJournal { if (Test-Flag 'damaged') { throw 'journal_invalid' }; return @{ Import = $null } }
 function Get-WorkerUnsettled($Directory, $Journal) { if (Test-Flag 'open') { 'One change is open.'; 'Another one too.' } }
 function Get-WorkerRequestReceipts {}
@@ -938,7 +939,10 @@ function Clear-SetupMarker { Note 'clear' }
             }
             # Steps.ps1 has no phase that this test does not know.
             $all = @($steps.ParamBlock.Parameters[0].Attributes | Where-Object { $_.TypeName.Name -eq 'ValidateSet' } | ForEach-Object { $_.PositionalArguments.Value })
-            @($all | Where-Object { $_ -cnotin @('Server', 'Check', 'Define') } | Sort-Object) -join ',' | Should -BeExactly (@($phases.Keys | Sort-Object) -join ',')
+            # Release is local even with a different root. SetupAside exercises these phases
+            # against real records, including replacement during a review.
+            $local = @('ShowRelease', 'ConfirmRelease', 'Release')
+            @($all | Where-Object { $_ -cnotin @('Server', 'Check', 'Define') } | Sort-Object) -join ',' | Should -BeExactly (@(($local + @($phases.Keys)) | Sort-Object) -join ',')
             foreach ($phase in $phases.Keys) {
                 $state, $calls = $phases[$phase]
                 Set-Computer $state
@@ -1043,6 +1047,16 @@ if ($Phase -eq 'SetAside' -and ($WizardData.Key -cne 'reviewed-key-of-the-agent'
 switch ($Phase) {
     'Check' { return @{ Step = 'Again'; Name = 'server.example.test'; Address = 'https://old.example.test:8444/'; Key = 'reviewed-key-of-the-agent'; Open = "One change is open.`nAnother one too."; Records = 'read-records'; Stuck = $false; Service = 'Running' } }
     'SetAside' { return @{ Step = 'Connect'; Name = 'server.example.test'; Server = $new; Aside = 'C:\ProgramData\Example.before-0123456789abcdef' } }
+    'ShowRelease' { return @{ Step = 'Release'; Release = @{ Digest = '7' * 64; Fingerprint = 'd' * 64; Present = $true; Moved = $false; Unreadable = $true; Second = $false } } }
+    'ConfirmRelease' {
+        if ($WizardData.Release.Digest -cne ('7' * 64) -or $WizardData.Release.Second) { throw 'wrong_first_review' }
+        $WizardData.Release.Second = $true
+        return @{ Step = 'ConfirmRelease'; Release = $WizardData.Release }
+    }
+    'Release' {
+        if (!$WizardData.Release.Second -or $WizardData.Release.Digest -cne ('7' * 64) -or $WizardData.ContainsKey('Code')) { throw 'wrong_second_review' }
+        return @{ Step = 'Released' }
+    }
     'Return' { return @{ Step = 'Done' } }
 }
 '@)
@@ -1116,17 +1130,37 @@ try {
             foreach ($kind in $advice.Keys) { if ($all.Contains($advice[$kind]) -ne ($kind -ceq $agent)) { throw "other advice: $agent, $kind" } }
             # Setup knows only that the root is another one. It claims nothing about the owner.
             foreach ($word in @('belongs to another', 'agent of another', 'another customer of')) { if (($controls.Heading.Text + $all).Contains($word)) { throw "other claim: $word" } }
-            # The way out is in the guide. The page has no command that deletes: it would still be run when it is no longer true.
-            if ($all -cnotlike '*first has to be released from the other server.*"Windows: remove the agent completely"*' -or $all -match 'Uninstall-Worker|\.ps1') { throw 'other way out' }
+            if ($controls.Other.Visibility -ne 'Visible' -or $state.Other -cne 'ShowRelease' -or $all -notlike '*Review removal*' -or $all -match 'Uninstall-Worker|\.ps1') { throw 'other way out' }
             if ($state.Next -cne 'Check' -or $controls.Action.Content -cne 'Check again' -or $controls.Action.IsDefault -or $state.ExitCode -ne 2 -or $controls.CloseSetup.Content -cne 'Close') { throw 'other end' }
         }
     }
     # Without a readable identity: a second try, then a backup. Nothing tells a person to delete the folder.
     Set-SetupResult @{ Step = 'Unreadable'; File = 'C:\ProgramData\Example\identity.json' }
     Assert-Page 'FileRow', 'Advice'
-    foreach ($word in @('Nothing was changed', 'C:\ProgramData\Example\identity.json', 'choose Check again first', 'from a backup', '"Troubleshooting"')) { if (!(Read-Page).Contains($word)) { throw "unreadable text: $word" } }
+    foreach ($word in @('Nothing was changed', 'C:\ProgramData\Example\identity.json', 'choose Check again first', 'from a backup', 'Review removal')) { if (!(Read-Page).Contains($word)) { throw "unreadable text: $word" } }
     if ((Read-Page) -match 'delete|Uninstall-Worker') { throw 'unreadable by hand' }
     if ($state.Next -cne 'Check' -or $controls.Action.Content -cne 'Check again' -or $state.ExitCode -ne 2) { throw 'unreadable end' }
+    foreach ($button in 'ShowRelease', 'Action', 'Release') {
+        $control = $controls[$button]
+        if (!$control.IsEnabled -or $control.Visibility -ne 'Visible' -or $control.IsDefault) { throw "missing choice $button" }
+        $control.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+        Wait-Stage
+    }
+    if ($controls.State.Text -cne 'Agent removed' -or $state.ExitCode -ne 0) { throw 'damaged agent review' }
+    $item = @{ Name = 'old.example.test'; Address = 'https://old.example.test:8444/'; Fingerprint = 'd' * 64; Digest = '7' * 64; Unreadable = $false; Second = $false; Moved = $false; Present = $true }
+    Set-SetupResult @{ Step = 'Release'; Release = $item }
+    if ($controls.Release.Visibility -ne 'Visible' -or $controls.Release.IsDefault -or $state.Next -or $controls.Action.IsDefault -or !$controls.CloseSetup.IsCancel) { throw 'unsafe release' }
+    if ($controls.FactComputer.Text -cne $item.Name -or ($controls.Key.Text -replace '\s') -cne $item.Fingerprint -or !$controls.FullKey.IsExpanded -or $controls.ServiceStep.Visibility -ne 'Collapsed') { throw 'release identity' }
+    $item.Unreadable = $true
+    Set-SetupResult @{ Step = 'Release'; Release = $item }
+    if ($controls.Release.Visibility -ne 'Collapsed' -or $state.Next -cne 'ConfirmRelease' -or ($controls.File.Text -replace '\s') -cne $item.Digest) { throw 'damaged file confirmation' }
+    $item.Second = $true
+    Set-SetupResult @{ Step = 'ConfirmRelease'; Release = $item }
+    if ($controls.Release.Visibility -ne 'Visible' -or $controls.Release.IsDefault -or $state.Next -or $controls.Action.IsDefault) { throw 'second confirmation' }
+    Set-SetupResult @{ Step = 'ReleaseBlocked'; Message = 'Check the certificate of IIS.' }
+    if ($controls.Release.Visibility -ne 'Collapsed' -or $state.Release -or $state.Next -cne 'Check' -or (Read-Page) -notlike '*Check the certificate of IIS.*') { throw 'blocked removal' }
+    Set-SetupResult @{ Step = 'Released' }
+    if ($state.Next -cne 'Check' -or $controls.Release.Visibility -ne 'Collapsed' -or $state.ExitCode -ne 0) { throw 'released' }
     Set-SetupResult @{ Step = 'Return'; Name = 'server.example.test'; Address = 'https://old.example.test:8444/' }
     Assert-Page 'Facts'
     if ($state.Next -cne 'Return' -or $controls.Action.Content -cne 'Install agent' -or $controls.Action.Visibility -ne 'Visible' -or $controls.Action.IsDefault -or $state.ExitCode -ne 1602) { throw 'return page' }
@@ -1155,7 +1189,10 @@ try {
         $folder = Join-Path $TestDrive 'uninstall by hand {0}'
         [void](New-Item -ItemType Directory $folder)
         Copy-Item -LiteralPath "$worker/Uninstall-Worker.ps1" -Destination $folder
-        foreach ($name in @('Clock','Wire','State')) { [IO.File]::WriteAllText("$folder/$name.ps1", '') }
+        foreach ($name in @('Clock','Wire')) { [IO.File]::WriteAllText("$folder/$name.ps1", '') }
+        $functions = [Management.Automation.Language.Parser]::ParseFile("$worker/State.ps1", [ref]$null, [ref]$null)
+        $shared = $functions.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -match 'Removal|^Get-WorkerSha256$' }, $false)
+        [IO.File]::WriteAllText("$folder/State.ps1", (@($shared | ForEach-Object { $_.Extent.Text }) -join [Environment]::NewLine))
         [IO.File]::WriteAllText("$folder/Windows.ps1", @'
 function Note([string] $What) { [IO.File]::AppendAllText((Join-Path $PSScriptRoot 'calls.txt'), $What + ';') }
 function Test-Flag([string] $Name) { return [IO.File]::Exists((Join-Path $PSScriptRoot $Name)) }
@@ -1169,11 +1206,11 @@ function Assert-WorkerStateTree {}
 function Get-WorkerLocalService { if (Test-Flag 'service') { @{ Status = 'Running' } } }
 function Get-OwnedWorkerTask { if (Test-Flag 'task') { @{} } }
 function Remove-WorkerNpsFiles { [IO.File]::AppendAllText((Join-Path $PSScriptRoot 'nps.txt'), 'nps;') }
-function Read-WorkerIdentityState { if ((Test-Flag 'unreadable') -or !(Test-Flag 'state\identity.json')) { throw 'state_file' }; return @{ key = 'key-name'; public_key = $(if (Test-Flag 'other') { 'new' } else { 'old' }) } }
-function Open-WorkerOperationLock { Note 'operation'; return [IO.File]::Open((Join-Path $PSScriptRoot 'state\operation.lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
+function Read-WorkerIdentityState($Directory) { if ((Test-Flag 'unreadable') -or ![IO.File]::Exists("$Directory/identity.json")) { throw 'state_file' }; return @{ key = 'key-name'; public_key = $(if (Test-Flag 'other') { 'new' } else { 'old' }) } }
+function Open-WorkerOperationLock($Directory) { Note 'operation'; return [IO.File]::Open((Join-Path $Directory 'operation.lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
 function Repair-WorkerJournal { Note 'repair'; if (Test-Flag 'stuck') { throw 'journal_fault' }; [IO.File]::Delete((Join-Path $PSScriptRoot 'import')) }
 function Unregister-WorkerTask { Note 'unregister' }
-function Open-WorkerJournal { if (Test-Flag 'damaged') { throw 'journal_invalid' }; return [pscustomobject]@{ Import = $(if (Test-Flag 'import') { @{ fingerprint = 'abc' } }) } }
+function Open-WorkerJournal { if (Test-Flag 'damaged') { Note 'read'; throw 'journal_invalid' }; return [pscustomobject]@{ Import = $(if (Test-Flag 'import') { @{ fingerprint = 'abc' } }) } }
 function Get-WorkerUnsettled($Directory, $Journal) { if ($null -eq $Journal) { 'The records can''t be read.' } elseif ($null -ne $Journal.Import) { 'An import is open.' }; if (Test-Flag 'open') { 'A change is open.' } }
 function Enter-WorkerUninstall($Directory, $Clock, $Stop, $Unregister, $Operation) {
     Note 'enter'
@@ -1187,7 +1224,11 @@ function Enter-WorkerUninstall($Directory, $Clock, $Stop, $Unregister, $Operatio
     try { & $Unregister } catch { $Operation.Dispose(); $instance.Dispose(); throw }
     return @{ Instance = $instance; Operation = $Operation }
 }
-function Remove-WorkerIdentity([string] $Key) { Note "key $Key" }
+function Remove-WorkerIdentity([string] $Key) {
+    if ([IO.Directory]::Exists("$PSScriptRoot/state") -or !(Test-Flag 'state.removing\identity.json') -or (Test-Flag 'state.removing\journal.json')) { Note 'wrong order' }
+    if (Test-Flag 'blocked-key') { throw 'key_busy' }
+    Note "key $Key"
+}
 '@)
         $run = {
             param([string[]] $flags, [hashtable] $switches = @{})
@@ -1205,29 +1246,42 @@ function Remove-WorkerIdentity([string] $Key) { Note "key $Key" }
         $script:said | Should -BeLike 'An unfinished change is recorded.*An import is open. A change is open.*run powershell -ExecutionPolicy Bypass -File "*\uninstall by hand {0}\Status-Worker.ps1" in*check it yourself and use -Force. powershell -ExecutionPolicy Bypass -File "*\uninstall by hand {0}\Clear-WorkerHold.ps1" closes only*'
         # Every switch of the script that it names is said with what it closes.
         foreach ($name in [Management.Automation.Language.Parser]::ParseFile("$worker/Clear-WorkerHold.ps1", [ref]$null, [ref]$null).ParamBlock.Parameters.Name.VariablePath.UserPath) { $script:said | Should -BeLike "*with -$name *" }
-        & $run @('open', 'import') @{ Force = $true } | Should -BeExactly '0 enter;stop;operation;unregister;repair;key key-name;gone'
+        & $run @('open', 'import') @{ Force = $true } | Should -BeExactly '0 operation;enter;stop;unregister;repair;key key-name;gone'
         $script:said | Should -BeLike 'Not settled. A change is open.*'
         # Records that can't be read stop it before the agent does. With -Force it goes to the end and says so.
-        & $run @('damaged') | Should -BeExactly '1 operation;identity.json,journal.json'
+        & $run @('damaged') | Should -BeExactly '1 operation;read;identity.json,journal.json'
         $script:said | Should -BeExactly 'The records of the agent can''t be read, so a change can be unfinished. Nothing was removed. Check the services of this computer, then use -Force.'
-        & $run @('damaged') @{ Force = $true } | Should -BeExactly '0 enter;stop;operation;unregister;key key-name;gone'
-        $script:said | Should -BeLike 'Not settled. The records can''t be read.*'
+        & $run @('damaged') @{ Force = $true } | Should -BeExactly '0 operation;read;enter;stop;unregister;read;key key-name;gone'
+        $script:said | Should -BeLike '*journal.jsonl*Not settled. The records can''t be read.*'
         # An import that can't be undone is named, and everything stays for the next run.
-        & $run @('import', 'stuck') @{ Force = $true } | Should -BeExactly '1 enter;stop;operation;unregister;repair;identity.json,journal.json'
+        & $run @('import', 'stuck') @{ Force = $true } | Should -BeExactly '1 operation;enter;stop;unregister;repair;identity.json,journal.json'
         $script:said | Should -BeLike 'An unfinished certificate import can''t be undone: SHA-256 abc *'
         # A record that can't be deleted is named, and the key stays, so that the next run can finish.
         $protected = "$folder/state/protected.json"
         [void](New-Item -ItemType Directory "$folder/state" -Force); [IO.File]::WriteAllText($protected, '{}'); [IO.File]::SetAttributes($protected, 'ReadOnly')
-        & $run @() @{ Force = $true } | Should -BeLike '1 enter;stop;operation;unregister;identity.json,*protected.json'
+        & $run @() @{ Force = $true } | Should -BeExactly '1 operation;identity.json,journal.json,protected.json'
         $script:said | Should -BeLike 'This file can''t be deleted: *protected.json The key of the agent is still there.*'
         [IO.File]::SetAttributes($protected, 'Normal')
-        & $run @() @{ Force = $true } | Should -BeExactly '0 enter;stop;operation;unregister;key key-name;gone'
+        [IO.File]::SetAttributes("$folder/state/identity.json", 'ReadOnly')
+        try {
+            & "$folder/Uninstall-Worker.ps1" -Force 6>$null
+            $LASTEXITCODE | Should -Be 1
+            [IO.File]::Exists("$folder/state/journal.json") | Should -BeTrue
+        } finally { [IO.File]::SetAttributes("$folder/state/identity.json", 'Normal') }
+        $held = [IO.File]::Open("$folder/state/operation.lock", 'OpenOrCreate', 'ReadWrite', 'None')
+        try { & $run @() @{ Force = $true } | Should -BeExactly '1 operation;identity.json,journal.json,protected.json' } finally { $held.Dispose() }
+        & $run @('blocked-key') @{ Force = $true } | Should -BeExactly '1 operation;enter;stop;unregister;gone'
+        [IO.File]::Exists("$folder/state.removing/identity.json") | Should -BeTrue
+        [IO.File]::Delete("$folder/blocked-key")
+        $resume = & "$folder/Uninstall-Worker.ps1" 6>&1
+        $global:LASTEXITCODE | Should -Be 0 -Because "$resume"
+        [IO.Directory]::Exists("$folder/state.removing") | Should -BeFalse
         # So does what the agent recorded until it stopped.
         & $run @('late') | Should -BeExactly '1 operation;enter;stop;identity.json,journal.json'
         $script:said | Should -BeLike 'An unfinished change is recorded.*'
         # Setup can set the agent aside meanwhile and connect another one, or be about to: then nothing is removed, even with -Force.
-        & $run @('replaced') @{ Force = $true } | Should -BeExactly '1 enter;identity.json,journal.json'
-        & $run @('replaced late') @{ Force = $true } | Should -BeExactly '1 enter;stop;operation;identity.json,journal.json'
+        & $run @('replaced') @{ Force = $true } | Should -BeExactly '1 operation;enter;identity.json,journal.json'
+        & $run @('replaced late') @{ Force = $true } | Should -BeExactly '1 operation;enter;stop;identity.json,journal.json'
         $script:said | Should -BeExactly 'Another agent has taken the place of this one. Nothing was removed.'
         # Nothing is removed without a readable identity, nor while the service is installed.
         & $run @('unreadable') | Should -BeExactly '1 operation;identity.json,journal.json'
@@ -1249,7 +1303,7 @@ function Remove-WorkerIdentity([string] $Key) { Note "key $Key" }
             } finally { if ($lock) { $lock.Dispose() } }
             return "$global:LASTEXITCODE $(if ([IO.Directory]::Exists("$folder/state")) { @(Get-ChildItem -LiteralPath "$folder/state" -Force | Sort-Object Name | ForEach-Object Name) -join ',' } else { 'gone' })"
         }
-        foreach ($names in @(@(), @('instance.lock'), @('instance.lock', 'operation.lock'))) {
+        foreach ($names in @(@(), @('instance.lock'), @('instance.lock', 'operation.lock'), @('agent-install.lock'))) {
             & $leftover $names | Should -BeExactly '0 gone' -Because ($names -join ',')
             $script:said | Should -BeLike 'The agent was already removed. *Nothing of it is left now.'
         }

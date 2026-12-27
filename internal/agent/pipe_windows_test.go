@@ -7713,6 +7713,24 @@ func TestTrayHistoryFileProtection(t *testing.T) {
 	}
 }
 
+func TestWindowsRemovalGuard(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "test-worker")
+	if err := checkRemovalGuard(dir); err != nil {
+		t.Fatal(err)
+	}
+	h, err := windows.CreateMutex(nil, false, windows.StringToUTF16Ptr(removalGuardName(dir)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(h)
+	if checkRemovalGuard(dir) == nil {
+		t.Fatal("installation admitted while the removal guard spans the directory rename")
+	}
+	if err := checkRemovalGuard(dir + "-other"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestUninstallRemovesTrayHistory(t *testing.T) {
 	t.Parallel()
 	p := agentPaths{state: t.TempDir()}

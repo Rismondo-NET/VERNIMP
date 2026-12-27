@@ -59,6 +59,58 @@ function Read-WorkerPinnedRoot([string] $Directory, $State) {
 function Open-WorkerOperationLock([string] $Directory) {
     return [IO.File]::Open((Join-Path $Directory 'operation.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
 }
+# Windows won't rename a directory with an open lock file inside. Keep a second, machine-wide
+# guard across that last handoff. Install checks the same name under agent-install.lock.
+function Open-WorkerRemovalGuard([string] $Directory) {
+    $name = 'Global\VERNIMPAgentRemoval-' + (Get-WorkerSha256 ([Text.Encoding]::UTF8.GetBytes($Directory.ToUpperInvariant())))
+    $created = $false
+    $guard = [Threading.Mutex]::new($false, $name, [ref]$created)
+    if (!$created) { $guard.Dispose(); throw 'Another agent removal is running. Wait for it to finish, then check again.' }
+    return $guard
+}
+function Get-WorkerRemovalDigest([string] $Directory) {
+    $file = [IO.File]::OpenRead((Join-Path $Directory 'identity.json'))
+    try {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { return [BitConverter]::ToString($sha.ComputeHash($file)).Replace('-', '').ToLowerInvariant() }
+        finally { $sha.Dispose() }
+    } finally { $file.Dispose() }
+}
+# Discover a protected or busy record before stopping anything. The agent can hold its
+# instance lock until stopped. The caller takes all three locks before the final check.
+function Assert-WorkerRemovalFiles([string] $Directory) {
+    foreach ($entry in Get-ChildItem -LiteralPath $Directory -Force) {
+        if ($entry.PSIsContainer) { continue } # the service uninstaller handles agent-code
+        try {
+            if ($entry.IsReadOnly) { throw 'read_only' }
+            if ($entry.Name -cnotin @('operation.lock','instance.lock','agent-install.lock')) {
+                [IO.File]::Open($entry.FullName, 'Open', 'Read', 'Read').Dispose()
+            }
+        } catch { throw ("This file can't be deleted: " + $entry.FullName + ' The key of the agent is still there. Close programs that use the file and check its permissions, then try again.') }
+    }
+}
+# Only a whole, checked tree changes names. A failed cleanup stays visibly separate
+# from a live installation. The name of the key survives even a failed key deletion.
+function Complete-WorkerRemoval([string] $Directory, [string] $Destination, [string] $Digest, [string] $Key) {
+    if ($Directory -cne $Destination) {
+        try { [IO.Directory]::Move($Directory, $Destination) }
+        catch { throw ("The agent folder could not be renamed. Close programs that use $Directory and try again. The key and records are still there.") }
+    }
+    Assert-WorkerStateTree $Destination
+    if ((Get-WorkerRemovalDigest $Destination) -cne $Digest) { throw 'Another agent has taken the place of this one. Nothing was removed.' }
+    Assert-WorkerRemovalFiles $Destination
+    foreach ($entry in Get-ChildItem -LiteralPath $Destination -Force) {
+        if ($entry.Name -ceq 'identity.json') { continue }
+        try { [IO.File]::Delete($entry.FullName) }
+        catch { throw ("This file can't be deleted: " + $entry.FullName + ' The key of the agent is still there. Close programs that use the file, then try again.') }
+    }
+    if ($Key) {
+        try { Remove-WorkerIdentity $Key }
+        catch { throw ("The agent key could not be removed. Its identity is in $Destination. Run removal again.") }
+    }
+    [IO.File]::Delete((Join-Path $Destination 'identity.json'))
+    [IO.Directory]::Delete($Destination)
+}
 function Enter-WorkerUninstall([string] $Directory, $Clock, [scriptblock] $Stop, [scriptblock] $Unregister, $Operation = $null) {
     # Stop the task, take the instance lock and the operation lock (the stopped process may need a
     # moment to release them; the retry is bounded), and only then unregister the task. If a lock

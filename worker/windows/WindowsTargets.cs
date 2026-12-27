@@ -15,6 +15,43 @@ using System.Threading;
 using System.Threading.Tasks;
 
 namespace Vernimp.Windows {
+    // A damaged identity can belong to a pending request, with no certificate
+    // in the store yet. Enumerate names only, restricted to the agent namespace.
+    public static class AgentKeyNames {
+        [DllImport("ncrypt.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern int NCryptOpenStorageProvider(out IntPtr provider, string name, int flags);
+        [DllImport("ncrypt.dll", ExactSpelling = true)]
+        private static extern int NCryptEnumKeys(IntPtr provider, IntPtr scope, out IntPtr key, ref IntPtr cursor, int flags);
+        [DllImport("ncrypt.dll", ExactSpelling = true)]
+        private static extern int NCryptFreeBuffer(IntPtr buffer);
+        [DllImport("ncrypt.dll", ExactSpelling = true)]
+        private static extern int NCryptFreeObject(IntPtr handle);
+
+        public static string[] Read() {
+            const int machine = 0x20, noMore = unchecked((int)0x8009002A);
+            IntPtr provider, cursor = IntPtr.Zero;
+            var names = new System.Collections.Generic.List<string>();
+            if (NCryptOpenStorageProvider(out provider, "Microsoft Software Key Storage Provider", 0) != 0)
+                throw new InvalidOperationException("agent_keys_unavailable");
+            try {
+                for (;;) {
+                    IntPtr key;
+                    int result = NCryptEnumKeys(provider, IntPtr.Zero, out key, ref cursor, machine);
+                    if (result == noMore) return names.ToArray();
+                    if (result != 0) throw new InvalidOperationException("agent_keys_unavailable");
+                    try {
+                        // pszName is the first field of NCryptKeyName.
+                        string name = Marshal.PtrToStringUni(Marshal.ReadIntPtr(key));
+                        if (name != null && Regex.IsMatch(name, @"\AVernimpWorker-[a-f0-9]{32}\z")) names.Add(name);
+                    } finally { NCryptFreeBuffer(key); }
+                }
+            } finally {
+                if (cursor != IntPtr.Zero) NCryptFreeBuffer(cursor);
+                NCryptFreeObject(provider);
+            }
+        }
+    }
+
     public static class RegistryKeyTime {
         [DllImport("advapi32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
         private static extern int RegQueryInfoKeyW(SafeRegistryHandle key, IntPtr name, IntPtr nameLength, IntPtr reserved, IntPtr keys, IntPtr longestKey,

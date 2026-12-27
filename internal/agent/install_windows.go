@@ -5,6 +5,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -378,6 +379,23 @@ func automaticService(s *mgr.Service, config mgr.Config) error {
 	return s.UpdateConfig(config)
 }
 
+// Open-WorkerRemovalGuard in State.ps1 spans the brief interval where
+// Windows requires all handles inside the state directory to be closed.
+func removalGuardName(dir string) string {
+	return fmt.Sprintf(`Global\VERNIMPAgentRemoval-%x`, sha256.Sum256([]byte(strings.ToUpper(dir))))
+}
+
+func checkRemovalGuard(dir string) error {
+	h, err := windows.OpenMutex(windows.SYNCHRONIZE, false, windows.StringToUTF16Ptr(removalGuardName(dir)))
+	if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
+		return nil
+	}
+	if err == nil {
+		windows.CloseHandle(h)
+	}
+	return errors.New("agent removal may still be in progress. Wait for it to finish, then run setup again")
+}
+
 // Install takes over from the legacy task, then registers the tray and the
 // Installed apps entry. Rerunning it refreshes both, and a newer version
 // replaces the installed agent.
@@ -387,6 +405,9 @@ func Install(c clock.Clock, version string) error {
 		return err
 	}
 	defer release()
+	if err := checkRemovalGuard(p.state); err != nil {
+		return err
+	}
 	if err := installService(c, p, version); err != nil {
 		return err
 	}

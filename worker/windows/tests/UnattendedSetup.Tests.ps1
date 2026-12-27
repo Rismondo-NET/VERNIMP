@@ -364,6 +364,14 @@ exit ([int][IO.File]::ReadAllText((Join-Path $PSScriptRoot 'installer-exit.txt')
             }
         }
 
+        It 'does not install over an interrupted release' {
+            $pending = [IO.Directory]::CreateDirectory((Join-Path $script:Flow 'state.removing'))
+            try {
+                Invoke-Case "/S /ROOTSHA256=$script:Root" | Should -Be 16
+                Get-InstallerCall | Should -BeExactly ''
+            } finally { $pending.Delete() }
+        }
+
         It 'takes an empty folder for no agent, and anything in it or a link for one' {
             $line = "/S /ROOTSHA256=$script:Root"
             $state = Join-Path $script:Flow 'state'; $elsewhere = Join-Path $script:Flow 'elsewhere'

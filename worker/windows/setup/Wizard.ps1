@@ -146,7 +146,7 @@ $controls = @{}
 foreach ($name in @('Heading','StateRow','StateShape','State','Intro','Ask','Address','Fingerprint',
     'Connect','ConfiguredUrl','ConfiguredRoot','RootConfirmed','ServerName','Optional','Code','CertificateRequests',
     'Match','MatchCode','Facts','FactComputer','FactAddress','AccessRow','Access','DeliveryRow','DeliveryRule','ShowDelivery','Review','FullKey','Key','ServiceStep','Checked',
-    'Roots','AgentAddress','AgentRoot','SetupAddress','SetupRoot','FileRow','FileName','File','Advice',
+    'Roots','AgentAddress','AgentRoot','SetupAddress','SetupRoot','FileRow','FileName','File','Advice','ShowRelease','Release',
     'Page','Adcs','AdcsFile','AdcsWhat','AllowAdcs','RevokeAdcs','Other',
     'DeliveryWider','Ldaps','LdapsWhen','LdapsWhat','LdapsConfirm','LdapsConfirmation','AllowLdaps','RevokeLdaps',
     'Delivery','DeliveryNarrow','DeliveryStop','DeliveryWhat','DeliveryConfirm','DeliveryConfirmation','AllowDelivery','RevokeDelivery','Tray','TrayNote','TrayCommandBox','TrayCommand','DcNote','DcNoteText',
@@ -220,6 +220,8 @@ function Update-SetupAction {
     $controls.Action.IsEnabled = !$state.Busy -and !$reason -and $state.Next
     foreach ($name in $permissions) { $controls[$name].IsEnabled = !$state.Busy -and ((!$reason -and $state.Permission -ceq $name) -or $state.Stop -ceq $name) }
     $controls.Other.IsEnabled = !$state.Busy
+    $controls.ShowRelease.IsEnabled = !$state.Busy -and $state['CanReview']
+    $controls.Release.IsEnabled = !$state.Busy -and $state['Release'] -and !$state.Next
 }
 
 # The short form of the key fingerprint that VERNIMP shows beside the request: four groups of four.
@@ -408,7 +410,10 @@ function Show-SetupFile([string] $Name, [string] $Path) {
 }
 
 # What a page offers ends with the page. A press that comes late, or from a program that held the button, starts nothing.
-function Clear-SetupOffer { $state.Next = ''; $state.Permission = ''; $state.Stop = ''; $state.Other = ''; $state.Delivery = '' }
+function Clear-SetupOffer {
+    $state.Next = ''; $state.Permission = ''; $state.Stop = ''; $state.Other = ''; $state.Delivery = ''
+    $state.Release = $null; $state.CanReview = $false
+}
 
 function Set-SetupResult($Result) {
     $state.Busy = $false
@@ -426,6 +431,11 @@ function Set-SetupResult($Result) {
         $state.ExitCode = 1602
         $watch.Stop()
         Clear-SetupOffer
+        $state.CanReview = !$installedPage -and $Result.Step -cin @('Unreadable','Return','Again','Adcs','Ldaps','Delivery','Update','Review')
+        # Keep the choice in reach even with two complete root fingerprints or a waiting request to compare.
+        if (!$installedPage -and $Result.Step -cin @('Other','Waiting')) { $state.Other = 'ShowRelease' }
+        $controls.ShowRelease.Visibility = if ($state.CanReview) { 'Visible' } else { 'Collapsed' }
+        $controls.Release.Visibility = 'Collapsed'
         Set-SetupState 'State' '' ''
         Set-SetupText $controls.Intro ''
         $controls.Action.Visibility = 'Visible'
@@ -509,7 +519,7 @@ function Set-SetupResult($Result) {
                 Show-SetupFile 'File' $Result.File
                 Set-SetupText $controls.Advice (@(
                     'The file can be in use for a moment, so choose **Check again** first. If that doesn''t help, restore it from a backup of this computer.'
-                    'The agent guide (docs/agents/README.md) says more under "Troubleshooting".'
+                    'If the file is damaged and there is no backup, choose **Review removal**. Setup checks for unfinished work before you decide.'
                 ) -join ([Environment]::NewLine + [Environment]::NewLine))
             } else {
                 $controls.Heading.Text = 'The agent trusts another root certificate'
@@ -525,10 +535,63 @@ function Set-SetupResult($Result) {
                         'Task' { 'The agent has asked its server to join, but its Windows service isn''t installed yet. To finish, confirm this computer there under **Agents**, then open the setup of that server again and choose **Install service**. To cancel, reject the request there.' }
                         default { 'The agent was uninstalled. Only an agent that runs can take a new root, so what is left of it can''t be used with the server of this setup.' }
                     })
-                    'To use the server of this setup, this computer first has to be released from the other server. The agent guide (docs/agents/README.md) says how under "Windows: remove the agent completely". Then choose **Check again**.'
+                    'To join another server, choose **Review removal**. Setup checks this agent before you decide whether to release it.'
                 ) -join ([Environment]::NewLine + [Environment]::NewLine))
             }
             $controls.Action.Content = 'Check again'
+            $controls.CloseSetup.Content = 'Close'
+        }
+        { $_ -cin @('Release','ConfirmRelease') } {
+            $item = $Result.Release
+            $state.Release = $item
+            $controls.Heading.Text = if ($item.Moved) { 'Finish removing the agent?' } else { 'Release this computer?' }
+            $controls.Action.Visibility = 'Collapsed'
+            if ($item.Unreadable) {
+                Set-SetupState 'State' 'Error' 'The identity file is damaged'
+                Show-SetupFile 'identity.json SHA-256' (Format-SetupFingerprint $item.Digest)
+                if (!$item.Second) {
+                    $state.Next = 'ConfirmRelease'
+                    $controls.Action.Content = 'Continue'
+                    $controls.Action.Visibility = 'Visible'
+                    Set-SetupText $controls.Intro 'Setup cannot identify the server. If you have a backup of **identity.json**, cancel and restore it first. Otherwise, continue to confirm removal of this identity.'
+                } else {
+                    $controls.Heading.Text = 'Remove the damaged identity?'
+                    Set-SetupText $controls.Intro 'The server is unknown. Releasing this computer permanently removes the damaged identity. To use this computer again, an administrator must confirm a new request.'
+                }
+            } else {
+                Set-SetupState 'State' 'Wait' 'No unfinished changes found'
+                Set-SetupText $controls.Intro 'This computer will lose access to the server. To reconnect, an administrator must confirm a new request.'
+                Show-SetupFacts $item
+            }
+            if ($item.Fingerprint) {
+                $controls.Key.Text = Format-SetupFingerprint $item.Fingerprint
+                $controls.FullKey.IsExpanded = $true
+                $controls.ServiceStep.Visibility = 'Collapsed'
+                $controls.Review.Visibility = 'Visible'
+            }
+            Set-SetupText $controls.Advice (@(
+                $(if ($item.Present) { 'Setup removes the agent, its key and sign-in certificate, local permissions and delivery records.' }
+                  else { 'The key is already missing. Setup removes the agent, its local permissions and delivery records.' })
+                'Certificates in use and their settings stay. The entry under **Systems**, **Agents** stays until an administrator removes it there.'
+            ) -join ([Environment]::NewLine + [Environment]::NewLine))
+            if (!$state.Next) { $controls.Release.Visibility = 'Visible' }
+        }
+        'ReleaseBlocked' {
+            $state.Next = 'Check'
+            $state.ExitCode = 2
+            $controls.Heading.Text = 'The agent could not be released'
+            Set-SetupState 'State' 'Error' 'Needs attention'
+            Set-SetupText $controls.Intro $Result.Message
+            $controls.Action.Content = 'Check again'
+            $controls.CloseSetup.Content = 'Close'
+        }
+        'Released' {
+            $state.Next = 'Check'
+            $state.ExitCode = 0
+            $controls.Heading.Text = 'This computer is ready to connect'
+            Set-SetupState 'State' 'Ok' 'Agent removed'
+            Set-SetupText $controls.Intro 'Certificates in use and their settings are unchanged. Remove the old entry in VERNIMP under **Systems**, **Agents** when you no longer need it.'
+            $controls.Action.Content = 'Connect...'
             $controls.CloseSetup.Content = 'Close'
         }
         'Return' {
@@ -667,7 +730,7 @@ function Set-SetupResult($Result) {
     Update-SetupAction
     foreach ($name in $permissions) { $controls[$name].Visibility = if ($name -cin @($state.Permission, $state.Stop)) { 'Visible' } else { 'Collapsed' } }
     $controls.Other.Visibility = if ($state.Other) { 'Visible' } else { 'Collapsed' }
-    $controls.Other.Content = switch -CaseSensitive ($state.Other) { 'ShowAdcs' { 'Certificate requests...' } 'ShowLdaps' { 'First LDAPS setup...' } 'ShowDelivery' { 'Delivery...' } }
+    $controls.Other.Content = switch -CaseSensitive ($state.Other) { 'ShowAdcs' { 'Certificate requests...' } 'ShowLdaps' { 'First LDAPS setup...' } 'ShowDelivery' { 'Delivery...' } 'ShowRelease' { 'Review removal...' } }
     # One accent button at a time. Without another one it is Close.
     $main = $controls.Action.Visibility -eq 'Visible' -or $state.Permission -clike 'Allow*'
     $controls.CloseSetup.Style = $window.FindResource($(if ($main) { 'Secondary' } else { 'Primary' }))
@@ -721,6 +784,9 @@ function Start-SetupStep([string] $Phase) {
     } elseif ($Phase -eq 'Install') {
         Set-SetupStatus 'Checking activation before installing the Windows service...'
         $state.Fields.Key = $state.Key # of the request on the page
+    } elseif ($Phase -cin @('ShowRelease','ConfirmRelease','Release')) {
+        if ($Phase -cne 'ShowRelease') { $state.Fields.Release = $state.Release }
+        Set-SetupStatus $(if ($Phase -ceq 'Release') { 'Checking the identity and removing the agent...' } else { 'Checking the agent and unfinished changes...' })
     } elseif ($Phase -eq 'SetAside') {
         Set-SetupStatus 'Setting the former agent aside. This can take a minute...'
         $state.Fields.Key = $state.Key # of the agent on the page
@@ -790,6 +856,8 @@ $controls.ServerName.Add_TextChanged($edited)
 $controls.Checked.Add_Checked({ Update-SetupAction }); $controls.Checked.Add_Unchecked({ Update-SetupAction })
 $controls.Action.Add_Click({ Start-SetupStep $state.Next })
 $controls.Other.Add_Click({ Start-SetupStep $state.Other })
+$controls.ShowRelease.Add_Click({ if ($state.CanReview) { Start-SetupStep 'ShowRelease' } })
+$controls.Release.Add_Click({ if ($state.Release -and !$state.Next) { Start-SetupStep 'Release' } })
 $controls.ShowDelivery.Add_Click({ Start-SetupStep $state.Delivery })
 foreach ($name in $permissions) { $controls[$name].Add_Click({ param($sender) if ($sender.Name -cin @($state.Permission, $state.Stop)) { Start-SetupStep $sender.Name } }) }
 # Only the exact word enables a consent; nothing is preselected or remembered.

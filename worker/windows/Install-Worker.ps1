@@ -120,6 +120,10 @@ catch { Write-Host $_.Exception.Message; exit 1 }
 $lock = $null; $root = $null; $key = $null; $operationLock = $null; $fileCode = $null; $adoption = [bool]$RequestAdoption
 $cleanup = $false; $owned = [Collections.Generic.List[string]]::new(); $enrolmentFailure = ''
 $directory = Get-WorkerDirectory
+if (Test-Path -LiteralPath ($directory + '.removing')) {
+    Write-Host "An earlier removal did not finish in $directory.removing. Run the Windows setup to finish it before installing an agent."
+    exit 1
+}
 # An existing installation: this run upgrades it or changes its mode.
 $existing = [IO.File]::Exists((Join-Path $directory 'identity.json'))
 if ($FreshInstallOnly) {
@@ -262,7 +266,7 @@ try {
         Update-WorkerInstallation $source $directory $context.Clock $mode ([bool]$AllowDowngrade) { Suspend-WorkerTask $directory $context.Clock } { Resume-WorkerTask $directory }
         return
     }
-    if (Test-Path -LiteralPath $directory) { throw 'worker_installation_needs_recovery' }
+    if ((Test-Path -LiteralPath $directory) -or (Test-Path -LiteralPath ($directory + '.removing'))) { throw 'worker_installation_needs_recovery' }
     Initialize-WorkerDirectory $directory
     $SetupProgress.Cleaned = $false
     $cleanup = $true

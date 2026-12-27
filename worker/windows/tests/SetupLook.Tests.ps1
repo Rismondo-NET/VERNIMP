@@ -61,6 +61,10 @@ $pages = [ordered]@{
     DeliveryHeld = { Set-SetupResult (Get-Page 'Delivery' $false @{ Stopped = $false; Held = $true; Other = 'ShowLdaps' }) }
     Done = { Set-SetupResult @{ Step = 'Done'; Known = $true; Delivery = 'Console'; DomainController = $true; Tray = 'Started' } }
     Other = { Set-SetupResult @{ Step = 'Other'; Address = 'https://old.example.test:8444/'; Root = $agent.Key; Server = $server; Agent = 'Service' } }
+    Release = { Set-SetupResult @{ Step = 'Release'; Release = @{ Name = $agent.Name; Address = $agent.Address; Fingerprint = $agent.Key; Moved = $false; Unreadable = $false; Present = $true } } }
+    ConfirmRelease = { Set-SetupResult @{ Step = 'ConfirmRelease'; Release = @{ Digest = $agent.Key; Fingerprint = $agent.Key; Moved = $false; Unreadable = $true; Second = $true; Present = $true } } }
+    ReleaseBlocked = { Set-SetupResult @{ Step = 'ReleaseBlocked'; Message = 'A certificate import is unfinished.' } }
+    Released = { Set-SetupResult @{ Step = 'Released' } }
     Failure = { Set-SetupResult @{ Step = 'Failure'; Message = 'It did not finish.' } }
 }
 '@
@@ -171,7 +175,7 @@ foreach ($name in $pages.Keys) {
             Set-View 'Light' $scale $size[0] $size[1]
             $where = "$name, $scale, $($size[0])"
             # The buttons stay in the window, whole.
-            foreach ($button in @($controls.CloseSetup, $controls.Action, $controls.Other) + @($permissions | ForEach-Object { $controls[$_] })) {
+            foreach ($button in @($controls.CloseSetup, $controls.Action, $controls.Other, $controls.Release) + @($permissions | ForEach-Object { $controls[$_] })) {
                 if ($button.Visibility -ne 'Visible') { continue }
                 $place = Get-Place $button
                 if ($place.Left -lt 0 -or $place.Top -lt 0 -or $place.Right -gt $size[0] -or $place.Bottom -gt $size[1] -or $place.Height -lt 40) { throw "button outside: $where" }
@@ -198,6 +202,18 @@ foreach ($name in 'Ask', 'Connect', 'Waiting', 'Adcs', 'AdcsAllowed', 'Done') {
     # The client area of a window of 640 by 660.
     Set-View 'Light' 1 624 621
     if ($controls.Page.ScrollableHeight -gt 0) { throw "$name scrolls by $($controls.Page.ScrollableHeight)" }
+}
+'@ | Should -BeExactly 'success'
+    }
+
+    It 'offers removal beside both roots, while waiting and when delivery is stopped without putting release on Enter' {
+        Invoke-Wizard @'
+foreach ($name in 'Delivery', 'Waiting', 'Other') {
+    & $pages[$name]
+    Set-View 'Light' 1 390 844
+    $review = if ($name -eq 'Delivery') { $controls.ShowRelease } else { $controls.Other }
+    if ($review.Visibility -ne 'Visible' -or !$review.IsEnabled -or $review.Content -cne 'Review removal...' -or $review.IsDefault) { throw "no review on $name" }
+    if ($controls.Release.Visibility -ne 'Collapsed') { throw 'unreviewed release' }
 }
 '@ | Should -BeExactly 'success'
     }
@@ -300,7 +316,7 @@ foreach ($view in @(@('Light', 640, 660), @('Dark', 640, 660), @('Contrast', 640
             $before = Get-Box $buttons[$i - 1]; $next = Get-Box $buttons[$i]
             if ($next.Top -lt $before.Bottom -and ($next.Left -lt $before.Right -or $next.Top -ne $before.Top)) { throw "$($buttons[$i].Name) comes after $($buttons[$i - 1].Name): $look, $name, $($view[1])" }
         }
-        $last = @($controls.CloseSetup, $controls.Action, $controls.Other) + @($permissions | ForEach-Object { $controls[$_] }) | Where-Object { $_.IsVisible } | Sort-Object { (Get-Box $_).Bottom }, { (Get-Box $_).Right } | Select-Object -Last 1
+        $last = @($controls.CloseSetup, $controls.Action, $controls.Other, $controls.Release) + @($permissions | ForEach-Object { $controls[$_] }) | Where-Object { $_.IsVisible } | Sort-Object { (Get-Box $_).Bottom }, { (Get-Box $_).Right } | Select-Object -Last 1
         if ($last.Style -ne $window.FindResource('Primary')) { throw "$($last.Name) is last: $look, $name, $($view[1])" }
         foreach ($control in $open) { if (!$seen.Contains($control)) { throw "not reached: $look, $name, $($control.GetType().Name) $($control.Name)" } }
     }
@@ -311,7 +327,7 @@ if ($scrolled -lt 5) { throw "the page scrolled only $scrolled times" }
 
     It 'cuts nothing in the footer at the smallest width and at the largest text' {
         Invoke-Wizard -Shown @'
-foreach ($name in 'Review', 'Connect', 'Adcs', 'Ldaps', 'LdapsAllowed', 'Delivery', 'DeliveryAllowed', 'DeliveryConsole', 'Done', 'Ask') {
+foreach ($name in 'Review', 'Connect', 'Adcs', 'Ldaps', 'LdapsAllowed', 'Delivery', 'DeliveryAllowed', 'DeliveryConsole', 'Done', 'Ask', 'Release', 'ConfirmRelease', 'Other', 'Waiting') {
     & $pages[$name]
     # The smallest window at each text size, and one that a small screen makes narrower still.
     foreach ($case in @(@(1, 420), @(1.5, 630), @(2.25, 945), @(2.25, 640))) {
@@ -326,7 +342,7 @@ foreach ($name in 'Review', 'Connect', 'Adcs', 'Ldaps', 'LdapsAllowed', 'Deliver
             if (!$room.Contains((Get-Box $part))) { throw "outside: $where" }
         }
         if ($name -ceq 'Review' -and ($controls.Reason.Text -cne 'Compare the fingerprint first.' -or $controls.CloseSetup.Content -cne 'Finish later' -or $controls.Action.Content -cne 'Install service')) { throw 'not the longest footer' }
-        $boxes = @(@($controls.CloseSetup, $controls.Action, $controls.Other) + @($permissions | ForEach-Object { $controls[$_] }) | Where-Object { $_.IsVisible } | ForEach-Object { Get-Box $_ })
+        $boxes = @(@($controls.CloseSetup, $controls.Action, $controls.Other, $controls.Release) + @($permissions | ForEach-Object { $controls[$_] }) | Where-Object { $_.IsVisible } | ForEach-Object { Get-Box $_ })
         for ($i = 1; $i -lt $boxes.Count; $i++) { for ($k = 0; $k -lt $i; $k++) { if ($boxes[$i].IntersectsWith($boxes[$k])) { throw "buttons touch: $where" } } }
     }
 }
@@ -475,7 +491,7 @@ function Get-Held([string] $Name) { return [Windows.Automation.Peers.UIElementAu
 function Invoke-Held($Held) { try { $Held.Invoke() } catch { if ("$_" -notmatch 'enabled|ElementNotEnabled' -and $_.Exception.InnerException -isnot [Windows.Automation.ElementNotEnabledException]) { throw } } }
 function Set-Words { $controls.LdapsConfirmation.Text = 'INITIALIZE'; $controls.DeliveryConfirmation.Text = 'ENABLE' }
 function Open-Page([string] $Name) { & $pages[$Name]; Set-Words; Wait-Window }
-$from = [ordered]@{ AllowAdcs = 'Adcs'; RevokeAdcs = 'AdcsAllowed'; AllowLdaps = 'Ldaps'; RevokeLdaps = 'LdapsAllowed'; AllowDelivery = 'Delivery'; RevokeDelivery = 'DeliveryAllowed'; ShowDelivery = 'Ldaps' }
+$from = [ordered]@{ AllowAdcs = 'Adcs'; RevokeAdcs = 'AdcsAllowed'; AllowLdaps = 'Ldaps'; RevokeLdaps = 'LdapsAllowed'; AllowDelivery = 'Delivery'; RevokeDelivery = 'DeliveryAllowed'; ShowDelivery = 'Ldaps'; Release = 'Release' }
 $bad = [Collections.Generic.List[string]]::new()
 foreach ($name in @($from.Keys) + 'Action' + 'Other') {
     $start = if ($from.Contains($name)) { $from[$name] } elseif ($name -ceq 'Action') { 'Again' } else { 'Adcs' }
@@ -493,7 +509,10 @@ foreach ($name in @($from.Keys) + 'Action' + 'Other') {
             if (!$late) { Invoke-Held $held }
             & $pages[$to]; Set-Words
             if ($late) { Wait-Window; Invoke-Held $held }
-            $did = Read-Ran; if ($did) { $bad.Add("$name of $start on $to, late $late, ran $did") }
+            $did = Read-Ran
+            # The second button on Waiting can only show a review, never release.
+            if ($name -ceq 'Other' -and $to -ceq 'Waiting' -and $did -ceq 'ShowRelease') { continue }
+            if ($did) { $bad.Add("$name of $start on $to, late $late, ran $did") }
         }
     }
 }
