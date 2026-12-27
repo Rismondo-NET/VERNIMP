@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
@@ -50,6 +51,22 @@ func (a Acting) ResumeDeviceEnrollment(ctx context.Context, id, revision string)
 	})
 }
 
+// AlertCertificateReadable reports whether the reader of ctx may read the
+// certificate that the alert of a system names: one with an invalid window of
+// its own there. The alert has its name and its ID, and the certificate can
+// belong to another team than the system. One that is gone belongs to nobody.
+func AlertCertificateReadable(ctx context.Context, q store.Querier, a store.Alert) (bool, error) {
+	id, named := strings.CutPrefix(a.Condition, windowInvalid+":")
+	if !named || a.ObjectType != "consumer" || authz.VisibleOwner(ctx, "") {
+		return true, nil
+	}
+	cert, err := store.GetCertificate(ctx, q, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil && !cert.Deleted && authz.VisibleOwner(ctx, cert.OwnerTeamID), err
+}
+
 // ClearAlerts changes only the reader's inbox. It never resumes enrollment.
 func (a Acting) ClearAlerts(ctx context.Context, tokens []string) error {
 	scope := a.teamScope()
@@ -82,6 +99,11 @@ func (a Acting) ClearAlerts(ctx context.Context, tokens []string) error {
 			}
 			if err != nil {
 				return err
+			}
+			if readable, err := AlertCertificateReadable(authz.WithReadScope(ctx, scope), tx, alert); err != nil {
+				return err
+			} else if !readable {
+				continue
 			}
 			if err := store.MarkAlertCleared(ctx, tx, a.who.ID, alert.ID, rev); err != nil {
 				return err

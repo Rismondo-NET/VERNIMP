@@ -162,6 +162,8 @@ type RedeliveryFacts struct {
 	bindings map[DeliveryPair][]store.Binding
 	attempts map[string]store.Deployment // by binding
 	jobs     map[string]engine.Job
+	// scheduleOf is read with the jobs, which decide whether anything is judged.
+	scheduleOf func(c store.Consumer, certificateID string) Schedule
 }
 
 // RedeliveryFacts reads them for RedeliveryStatusFrom.
@@ -170,14 +172,15 @@ func (s *Service) RedeliveryFacts(ctx context.Context, pairs []DeliveryPair) (f 
 		return f, nil
 	}
 	err = s.DB.Read(ctx, func(tx *sql.Tx) (err error) {
-		f, err = readRedeliveryFacts(ctx, tx, pairs)
+		f, err = readRedeliveryFacts(ctx, tx, pairs, nil)
 		return err
 	})
 	return f, err
 }
 
-func readRedeliveryFacts(ctx context.Context, q store.Querier, pairs []DeliveryPair) (RedeliveryFacts, error) {
-	f := RedeliveryFacts{bindings: map[DeliveryPair][]store.Binding{}}
+// readRedeliveryFacts reads the windows as well, unless a reader has them.
+func readRedeliveryFacts(ctx context.Context, q store.Querier, pairs []DeliveryPair, scheduleOf func(store.Consumer, string) Schedule) (RedeliveryFacts, error) {
+	f := RedeliveryFacts{scheduleOf: scheduleOf, bindings: map[DeliveryPair][]store.Binding{}}
 	wanted, certificates := map[DeliveryPair]bool{}, make([]string, len(pairs))
 	for i, p := range pairs {
 		wanted[p], certificates[i] = true, p.CertificateID
@@ -210,9 +213,13 @@ func readRedeliveryFacts(ctx context.Context, q store.Querier, pairs []DeliveryP
 			jobs = append(jobs, d.JobID)
 		}
 	}
-	if len(jobs) > 0 {
-		f.jobs, err = engine.JobsIn(ctx, q, jobs)
+	if len(jobs) == 0 {
+		return f, nil
 	}
+	if f.jobs, err = engine.JobsIn(ctx, q, jobs); err != nil || f.scheduleOf != nil {
+		return f, err
+	}
+	f.scheduleOf, err = Schedules(ctx, q)
 	return f, err
 }
 
@@ -230,7 +237,7 @@ func stoppedDelivery(d store.Deployment) bool {
 // served by the same delivery share one answer. q may be the admission
 // transaction: the same judgement decides there again.
 func (s *Service) redeliveries(ctx context.Context, q store.Querier, consumer store.Consumer, v store.Version) ([]*Redelivery, error) {
-	facts, err := readRedeliveryFacts(ctx, q, []DeliveryPair{{ConsumerID: consumer.ID, CertificateID: v.CertificateID}})
+	facts, err := readRedeliveryFacts(ctx, q, []DeliveryPair{{ConsumerID: consumer.ID, CertificateID: v.CertificateID}}, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -259,7 +266,7 @@ func (s *Service) judgeDeliveries(ctx context.Context, q store.Querier, facts Re
 		if !kept || d.SupersededBy != "" || !unserved(d, v) {
 			continue
 		}
-		r, err := s.redelivery(ctx, q, consumer, v, d, job, places[d.ID])
+		r, err := s.redelivery(ctx, q, consumer, v, facts.scheduleOf(consumer, v.CertificateID), d, job, places[d.ID])
 		if err != nil {
 			return nil, err
 		}
@@ -272,7 +279,7 @@ func (s *Service) judgeDeliveries(ctx context.Context, q store.Querier, facts Re
 
 // redelivery is what follows delivery d of job at the places it is the newest
 // one of. It is nil when nothing needs to follow.
-func (s *Service) redelivery(ctx context.Context, q store.Querier, consumer store.Consumer, v store.Version, d store.Deployment, job engine.Job, places []string) (*Redelivery, error) {
+func (s *Service) redelivery(ctx context.Context, q store.Querier, consumer store.Consumer, v store.Version, rule Schedule, d store.Deployment, job engine.Job, places []string) (*Redelivery, error) {
 	stopped, mark := stoppedDelivery(d), job.Params[paramRedelivery]
 	outside := d.FailureCode == causes.ServedChangedOutside
 	if stopped && (mark == "" || !outside && !causes.EndsByItself(d.FailureCode)) {
@@ -328,7 +335,7 @@ func (s *Service) redelivery(ctx context.Context, q store.Querier, consumer stor
 		left = &remaining
 	}
 	at := ended.Add(spaced(redeliveryWait(r.Attempts, left), consumer.ID+"|"+v.ID, r.Attempts))
-	return r, s.planRedelivery(ctx, q, consumer, v, r, at)
+	return r, s.planRedelivery(ctx, q, consumer, v, rule, r, at)
 }
 
 // end says that no attempt runs because of the setting or its limit.
@@ -344,11 +351,7 @@ func (r *Redelivery) end(policy store.Policy) {
 
 // planRedelivery sets when the attempt starts: at the given time, in the
 // maintenance window, and not while something else has to end first.
-func (s *Service) planRedelivery(ctx context.Context, q store.Querier, consumer store.Consumer, v store.Version, r *Redelivery, at time.Time) error {
-	rule, err := ScheduleIn(ctx, q, consumer, v.CertificateID)
-	if err != nil {
-		return err
-	}
+func (s *Service) planRedelivery(ctx context.Context, q store.Querier, consumer store.Consumer, v store.Version, rule Schedule, r *Redelivery, at time.Time) error {
 	opens, short, closed := OutsideDeliveryWindow(rule, later(at, s.Clock.Now()))
 	at = later(at, opens)
 	r.at = at.Truncate(time.Second) // as it is shown
@@ -514,9 +517,14 @@ func (s *Service) holdRedelivery(ctx context.Context, q store.Querier, consumer 
 }
 
 // RedeliveryStatus is what follows the newest deliveries of version v to the
-// consumer, for a reader, with how urgent the alert about each is.
-func (s *Service) RedeliveryStatus(ctx context.Context, consumer store.Consumer, v store.Version) ([]*Redelivery, error) {
-	facts, err := s.RedeliveryFacts(ctx, []DeliveryPair{{ConsumerID: consumer.ID, CertificateID: v.CertificateID}})
+// consumer, for a reader, with how urgent the alert about each is. scheduleOf is
+// what the reader has from Schedules.
+func (s *Service) RedeliveryStatus(ctx context.Context, consumer store.Consumer, v store.Version, scheduleOf func(c store.Consumer, certificateID string) Schedule) ([]*Redelivery, error) {
+	var facts RedeliveryFacts
+	err := s.DB.Read(ctx, func(tx *sql.Tx) (err error) {
+		facts, err = readRedeliveryFacts(ctx, tx, []DeliveryPair{{ConsumerID: consumer.ID, CertificateID: v.CertificateID}}, scheduleOf)
+		return err
+	})
 	if err != nil || facts.newest[v.CertificateID].Version.ID != v.ID {
 		return nil, err
 	}

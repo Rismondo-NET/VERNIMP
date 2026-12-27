@@ -631,13 +631,13 @@
     const admin = may('manage'), now = p.withoutLabelNow, mine = p.withoutLabel || now?.id === p.id;
     const row = (body, action) => html`<div><dt>Address without a label</dt><dd>${body}${admin && action && html`<span class="actions">${action}</span>`}</dd></div>`;
     // What is stored can always be cleared, also where the server cannot answer there.
-    const stop = button('Stop answering there…', { action: 'scep-without-label', data: { on: '' } });
+    const off = (label) => button(label, { action: 'scep-without-label', data: { on: '' } }), stop = off('Stop answering there…'), clear = off('Clear the choice…');
     if (!p.withoutLabelOffered) return row(html`Not offered on this server.
       <small>Tenants share its EST address, and without a label a device cannot say which tenant it means. Enter the EST URL with the label.${mine ? ' This profile is still chosen for the address from before. It answers nobody there.' : ''}</small>`,
-    mine && button('Clear the choice…', { action: 'scep-without-label', data: { on: '' } }));
+    mine && clear);
     const address = p.withoutLabelUrl && html`<code class="break">${p.withoutLabelUrl}</code> ${copyButton('Address without a label', p.withoutLabelUrl)}`;
     if (mine && !p.enabled) return row(html`${address || 'Chosen for this profile.'}
-      <small><strong>Nobody gets an answer there now,</strong> because this profile is turned off. Turn it on, or let another profile answer there.</small>`, stop);
+      <small><strong>Nobody gets an answer there now,</strong> because this profile is turned off. Turn it on, or let another profile answer there.</small>`, clear);
     if (mine && !address) return row(html`Chosen for this profile.<small>Nobody gets an answer there until the EST listener is set.</small>`, stop);
     if (mine) return row(html`${address}
       <small>EST clients that cannot enter a label reach this profile here. The secret, the names and the approvals are the same as at the EST URL.</small>`, stop);

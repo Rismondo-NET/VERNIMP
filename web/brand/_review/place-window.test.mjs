@@ -96,3 +96,31 @@ test('a place that changed meanwhile is shown again and nothing is saved over it
   await assert.rejects(same.spec.onSubmit({ ...same.values, days: 'off' }), { status: 409 });
   assert.equal(same.headings.length, 1);
 });
+
+test('the pairing sends the window that its review showed, and reads it again for every attempt', async () => {
+  const d = dialog({ id: 'gate', place: 'site' }), specs = [];
+  let present = consumer;
+  d.V.api.call = async (name) => name === 'approvals' ? { approvals: [] } : name === 'consumer' ? present : {};
+  d.V.approvals = { standingOf: () => [], perform: async (spec) => { specs.push(spec); } };
+  // The page still has the window from when it was opened.
+  const pair = (id) => d.V.certificateActions.pairBinding({ id, name: id }, consumer, 'Place', { endpoints: [] });
+  await pair('intra');
+  await pair('mail');
+  present = { ...consumer, bindings: consumer.bindings.map((b) => b.id === 'site' ? { ...b, deliveryWindow: night } : b) };
+  await pair('intra');
+  assert.deepEqual(specs.map((s) => s.request()[1].body.deliveryWindow), ['off', 'system', night.revision]);
+  assert.match(String(specs[0].body.text), /any time/);
+  assert.doesNotMatch(String(specs[1].body.text), /Maintenance window/);
+  assert.match(String(specs[2].body.text), /22:00 to 04:00/);
+});
+
+test('"open until" is said only when nothing holds the deliveries', () => {
+  const { V } = dialog({ id: 'gate', place: 'site' }), { windowState } = V.systemParts;
+  const deliveryWindow = { ...night, state: 'open', closesAt: '2026-01-02T03:00:00Z' }, until = '2026-01-02T21:00:00Z';
+  V.ui.dateTime ??= String;
+  assert.match(windowState({ deliveryWindow }), /^Window open until/);
+  assert.match(windowState({ deliveryWindow, deliveriesHeld: { until } }), /^Too little time is left in this window\. Next opening/);
+  const blackout = windowState({ deliveryWindow, deliveriesHeld: { until, blackout: { name: 'Stocktaking' } } });
+  assert.match(blackout, /Blackout period “Stocktaking”\. Nothing new is delivered until/);
+  assert.doesNotMatch(blackout, /open until/);
+});

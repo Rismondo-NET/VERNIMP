@@ -134,9 +134,10 @@ type repairs struct {
 	f                    *fleet
 	now                  time.Time
 	kind, objectType, id string
-	plans                map[string]deliveredPlan        // by delivery, of the newest versions
-	checks               map[string]map[string]time.Time // by certificate and binding
-	missing              []usedPlace                     // of the item that is read: planned places that nothing checks any more
+	plans                map[string]deliveredPlan                        // by delivery, of the newest versions
+	checks               map[string]map[string]time.Time                 // by certificate and binding
+	scheduleOf           func(store.Consumer, string) lifecycle.Schedule // read with the first delivery that did not start
+	missing              []usedPlace                                     // of the item that is read: planned places that nothing checks any more
 }
 
 // readRepair lists all that stopped for one repair, what a person continued with
@@ -561,11 +562,13 @@ func (x *repairs) notStarted(consumer store.Consumer, certificate store.Certific
 	if consumer.Paused || certificate.Paused {
 		return workOutcome{State: workWaiting, Reason: "paused"}, nil
 	}
-	rule, err := lifecycle.ScheduleIn(x.c.r.Context(), x.s.db(), consumer, certificate.ID)
-	if err != nil {
-		return workOutcome{}, err
+	if x.scheduleOf == nil {
+		var err error
+		if x.scheduleOf, err = lifecycle.Schedules(x.c.r.Context(), x.s.db()); err != nil {
+			return workOutcome{}, err
+		}
 	}
-	if opens, short, closed := lifecycle.OutsideDeliveryWindow(rule, x.f.now); closed {
+	if opens, short, closed := lifecycle.OutsideDeliveryWindow(x.scheduleOf(consumer, certificate.ID), x.f.now); closed {
 		if short || opens.IsZero() {
 			return workOutcome{State: workStopped, Reason: "window_invalid"}, nil
 		}

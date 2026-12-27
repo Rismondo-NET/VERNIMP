@@ -864,12 +864,18 @@ func (s *Server) readStarts(ctx context.Context, f *fleet) error {
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
+	var scheduleOf func(store.Consumer, string) lifecycle.Schedule
+	if len(requested) != 0 {
+		if scheduleOf, err = lifecycle.Schedules(ctx, s.db()); err != nil {
+			return err
+		}
+	}
 	for _, p := range requested {
 		b, err := store.GetBinding(ctx, s.db(), p.BindingID)
 		if err != nil {
 			return err
 		}
-		step, err := s.Service.FirstDeliveryStep(ctx, b)
+		step, err := s.Service.FirstDeliveryStep(ctx, b, scheduleOf)
 		if err != nil {
 			return err
 		}

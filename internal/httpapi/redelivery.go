@@ -66,7 +66,10 @@ func (s *Server) redeliveryViews(ctx context.Context, sn *snapshot, consumer sto
 	if len(versions) == 0 {
 		return nil, nil
 	}
-	all, err := s.Service.RedeliveryStatus(ctx, consumer, versions[0])
+	if err := sn.loadSchedules(ctx, s.db()); err != nil {
+		return nil, err
+	}
+	all, err := s.Service.RedeliveryStatus(ctx, consumer, versions[0], sn.scheduleOf)
 	if err != nil {
 		return nil, err
 	}
@@ -139,6 +142,9 @@ func (s *Server) visibleAlerts(c *call, alerts []store.Alert) ([]store.Alert, er
 	var out []store.Alert
 	for _, a := range alerts {
 		visible, err := s.visibleTeamResource(c, a.ObjectType, a.ObjectID)
+		if visible && err == nil {
+			visible, err = lifecycle.AlertCertificateReadable(c.r.Context(), s.db(), a)
+		}
 		if err != nil {
 			return nil, err
 		}

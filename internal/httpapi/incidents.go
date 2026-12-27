@@ -108,6 +108,9 @@ type member struct {
 	// change is an order that was to change the certificate. The renewal goes on
 	// without it, so it explains nothing about that.
 	change bool
+	// ownWindows are read if the window of a system is invalid. It is not about
+	// the certificates that have their own there.
+	ownWindows map[store.DeliveryPair]string
 	// blocker is the object whose repair ends more than this one member.
 	blocker incidentObject
 	touches reach
@@ -325,6 +328,10 @@ func (row *incidentView) explains(m member) bool {
 	})
 }
 
+// windowInvalid is the condition of a maintenance window that cannot be used, of
+// a system or, with the ID as a suffix, of one certificate there.
+const windowInvalid = "delivery_window_invalid"
+
 // incidentMembers describes the open alerts and the parked jobs, alerts first.
 func (s *Server) incidentMembers(c *call, f *fleet) ([]member, error) {
 	ctx := c.r.Context()
@@ -354,6 +361,12 @@ func (s *Server) incidentMembers(c *call, f *fleet) ([]member, error) {
 	if err != nil {
 		return nil, err
 	}
+	var ownWindows map[store.DeliveryPair]string
+	if slices.ContainsFunc(alerts, func(a store.Alert) bool { return a.Condition == windowInvalid }) {
+		if ownWindows, err = store.PairWindows(ctx, s.db()); err != nil {
+			return nil, err
+		}
+	}
 	var out []member
 	for i, a := range alerts {
 		cv, _, words, err := s.describeAlertWith(ctx, deliveries[i], a)
@@ -361,7 +374,7 @@ func (s *Server) incidentMembers(c *call, f *fleet) ([]member, error) {
 			return nil, err
 		}
 		kind, rest, _ := strings.Cut(a.Condition, ":")
-		m := member{alert: &a, kind: kind, cause: cv, title: words.Title, nextStep: words.NextStep, page: words.Page, pageName: words.PageName,
+		m := member{alert: &a, ownWindows: ownWindows, kind: kind, cause: cv, title: words.Title, nextStep: words.NextStep, page: words.Page, pageName: words.PageName,
 			object: incidentObject{a.ObjectType, a.ObjectID, words.ObjectName}, since: a.Opened,
 			failed: failure(kind) && (kind != "deploy_failed" || cv.Severity != "info")}
 		if d := deliveries[i]; d != nil && d.redelivery != nil {
@@ -744,12 +757,15 @@ func (f *fleet) reach(m *member) (out reach) {
 			}
 		}
 	case m.object.Type == "connection_profile", m.object.Type == "worker_host" && m.connection != "" && !computerOnly(m.kind),
-		m.kind == cause.HostInspectOnly, m.kind == "delivery_window_invalid" && m.certificate == "":
-		if m.connection != "" && m.kind != "delivery_window_invalid" { // a window is of one consumer
+		m.kind == cause.HostInspectOnly, m.kind == windowInvalid && m.certificate == "":
+		if m.connection != "" && m.kind != windowInvalid { // a window is of one consumer
 			out.consumers = f.members[m.connection]
 		}
 		for _, id := range out.consumers {
 			for _, i := range f.placesOn[id] {
+				if m.kind == windowInvalid && m.ownWindows[store.DeliveryPair{ConsumerID: id, CertificateID: f.places[i].Certificate.ID}] != "" {
+					continue // it has its own there
+				}
 				out.certificates = append(out.certificates, f.places[i].Certificate.ID)
 			}
 		}

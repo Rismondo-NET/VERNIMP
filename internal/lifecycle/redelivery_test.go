@@ -113,7 +113,7 @@ func (f series) window(from, to time.Duration) {
 
 func (f series) status(binding string) *Redelivery {
 	f.t.Helper()
-	all, err := f.s.RedeliveryStatus(f.t.Context(), f.consumer(), f.version())
+	all, err := f.s.RedeliveryStatus(f.t.Context(), f.consumer(), f.version(), f.schedules())
 	f.must(err)
 	for _, r := range all {
 		for _, p := range r.Places {

@@ -96,6 +96,19 @@ type setupNow struct {
 	todo    []setupTodo
 	gone    string // connection or certificate, if it is not there any more
 	policy  string // version of the policy of a VERNIMP CA that the review shows
+	// scheduleOf is read once for all places, see schedule.
+	scheduleOf func(c store.Consumer, certificateID string) Schedule
+}
+
+// schedule is the time rule of a certificate on a system.
+func (n *setupNow) schedule(ctx context.Context, q store.Querier, c store.Consumer, certificateID string) (Schedule, error) {
+	if n.scheduleOf == nil {
+		var err error
+		if n.scheduleOf, err = Schedules(ctx, q); err != nil {
+			return Schedule{}, err
+		}
+	}
+	return n.scheduleOf(c, certificateID), nil
 }
 
 type setupPlace struct {
@@ -109,6 +122,7 @@ type setupPlace struct {
 	keeps    pki.KeyPolicy    // likewise
 	stopped  engine.Job       // the delivery, if it needs a person to agree to what it replaces
 	err      error
+	window   string // Schedule.Revision of the certificate there, as the review shows it
 }
 
 // waits says that there is nothing the setup itself can do now.
@@ -757,13 +771,14 @@ func (s *Service) setupPlaceStep(ctx context.Context, n *setupNow, p setupPlace,
 	if err != nil {
 		return err
 	}
+	rule, err := n.schedule(ctx, s.DB.SQL(), consumer, p.binding.CertificateID)
+	if err != nil {
+		return err
+	}
 	if p.delivery.ID != "" {
 		policy, err := s.Policy(ctx)
 		if err == nil && policy.ContinueHeld {
-			var rule Schedule
-			if rule, err = ScheduleIn(ctx, s.DB.SQL(), consumer, p.binding.CertificateID); err == nil {
-				st.Problem.Evidence = WindowEvidence(rule, st.Problem.Evidence, s.Clock.Now())
-			}
+			st.Problem.Evidence = WindowEvidence(rule, st.Problem.Evidence, s.Clock.Now())
 		}
 		return err
 	}
@@ -771,5 +786,5 @@ func (s *Service) setupPlaceStep(ctx context.Context, n *setupNow, p setupPlace,
 		st.person("confirm", causes.FirstDeliveryApproval, map[string]any{"consumerId": consumer.ID, "certificateId": n.cert.ID})
 		return nil
 	}
-	return s.firstDeliveryStep(ctx, n.cert, consumer, p.binding, n.version, n.setup.Updated, st)
+	return s.firstDeliveryStep(ctx, n.cert, consumer, p.binding, n.version, n.setup.Updated, rule, st)
 }

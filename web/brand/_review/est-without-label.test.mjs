@@ -94,7 +94,8 @@ test('a profile that is off says that nobody gets an answer, and offers the way 
   const { V } = load();
   const own = row(page(V, { ...est, enabled: false, withoutLabel: true, withoutLabelNow: { id: 'est_1', name: 'Access points', enabled: false } }));
   assert.match(own, /Nobody gets an answer there now/);
-  assert.match(own, /Stop answering there/);
+  assert.match(own, /data-on=""[^>]*>Clear the choice…/);
+  assert.doesNotMatch(own, /Stop answering there/, 'nobody gets an answer that could stop');
   const other = row(page(V, { ...est, withoutLabelNow: { id: 'est_2', name: 'Phones', enabled: false } }));
   assert.match(other, /Phones<\/a> is chosen for it and turned off, so nobody gets an answer there now/);
   assert.match(other, /data-on="1"/);

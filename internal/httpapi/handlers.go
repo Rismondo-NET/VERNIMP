@@ -1987,7 +1987,7 @@ func (s *Server) describeConsumer(c *call, sn *snapshot, consumer store.Consumer
 			}
 			bv.ApprovalNeeded = !covered
 		}
-		if bv.Waiting, err = s.Service.FirstDeliveryStep(ctx, b); err != nil {
+		if bv.Waiting, err = s.Service.FirstDeliveryStep(ctx, b, sn.scheduleOf); err != nil {
 			return consumerDetail{}, err
 		}
 		var view *deploymentView
@@ -2076,14 +2076,17 @@ func (s *Server) createBinding(c *call) (int, any, error) {
 		FirstDelivery json.RawMessage `json:"firstDelivery"`
 		// ConfirmReplaced is the token of a certificate that this place loses for
 		// good, from the refusal of a request without it.
-		ConfirmReplaced string            `json:"confirmReplaced"`
-		RequestID       string            `json:"requestId"`
-		RequestVersion  *int              `json:"requestVersion"`
-		OtherPlaces     []string          `json:"otherPlaces"`
-		CertificateID   string            `json:"certificateId"`
-		Kind            string            `json:"kind"`
-		Params          map[string]string `json:"params"`
-		Endpoints       []struct {
+		ConfirmReplaced string   `json:"confirmReplaced"`
+		RequestID       string   `json:"requestId"`
+		RequestVersion  *int     `json:"requestVersion"`
+		OtherPlaces     []string `json:"otherPlaces"`
+		// DeliveryWindow is the revision of the certificate's own window on this
+		// system that the person was shown, "system" if there was none.
+		DeliveryWindow string            `json:"deliveryWindow"`
+		CertificateID  string            `json:"certificateId"`
+		Kind           string            `json:"kind"`
+		Params         map[string]string `json:"params"`
+		Endpoints      []struct {
 			Host string `json:"host"`
 			Port int    `json:"port"`
 			SNI  string `json:"sni"`
@@ -2102,7 +2105,7 @@ func (s *Server) createBinding(c *call) (int, any, error) {
 	for _, e := range in.Endpoints {
 		eps = append(eps, store.Endpoint{Host: e.Host, Port: e.Port, SNI: e.SNI})
 	}
-	b, err := s.as(c).CreateBinding(c.r.Context(), lifecycle.BindingInput{FirstDelivery: choice, ConfirmReplaced: in.ConfirmReplaced, RequestID: in.RequestID, RequestVersion: in.RequestVersion, ConsumerID: c.id(), CertificateID: in.CertificateID, Kind: in.Kind, Params: in.Params, Endpoints: eps, OtherPlaces: in.OtherPlaces})
+	b, err := s.as(c).CreateBinding(c.r.Context(), lifecycle.BindingInput{FirstDelivery: choice, ConfirmReplaced: in.ConfirmReplaced, RequestID: in.RequestID, RequestVersion: in.RequestVersion, ConsumerID: c.id(), CertificateID: in.CertificateID, Kind: in.Kind, Params: in.Params, Endpoints: eps, OtherPlaces: in.OtherPlaces, Window: in.DeliveryWindow})
 	if err != nil {
 		return bindingRefused(err)
 	}

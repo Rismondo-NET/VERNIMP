@@ -68,13 +68,15 @@ func (s *Server) previewDeliveryWindow(c *call) (int, any, error) {
 			return failed(store.ErrNotFound)
 		}
 		place = bindings[i]
-		if w.Days == lifecycle.FollowSystem {
-			w = lifecycle.SystemWindow(consumer)
-		}
 	}
 	out := windowPreview{CheckedAt: s.Service.Clock.Now().UTC(), Paused: consumer.Paused, Review: []windowReview{}}
 	var period *store.Blackout
-	if out.EarliestAt, out.ClosesAt, period, err = lifecycle.ProposedDelivery(consumer, w, out.CheckedAt); err != nil {
+	if place.ID != "" && w.Days == lifecycle.FollowSystem {
+		out.EarliestAt, out.ClosesAt, period, err = lifecycle.SavedDelivery(consumer, out.CheckedAt)
+	} else {
+		out.EarliestAt, out.ClosesAt, period, err = lifecycle.ProposedDelivery(consumer, w, out.CheckedAt)
+	}
+	if err != nil {
 		return failed(err)
 	}
 	if period != nil {

@@ -9,6 +9,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/deploy"
+	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
 	"github.com/Rismondo-NET/VERNIMP/internal/notify"
 	"github.com/Rismondo-NET/VERNIMP/internal/reports"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -84,7 +85,12 @@ func (sn *snapshot) loadConsumerAlerts(ctx context.Context, q store.Querier) err
 	}
 	sn.alerts = map[string]store.Alert{}
 	for _, a := range alerts {
-		if _, seen := sn.alerts[a.ObjectID]; !seen && a.ObjectType == "consumer" {
+		if _, seen := sn.alerts[a.ObjectID]; seen || a.ObjectType != "consumer" {
+			continue
+		}
+		if readable, err := lifecycle.AlertCertificateReadable(ctx, q, a); err != nil {
+			return err
+		} else if readable {
 			sn.alerts[a.ObjectID] = a
 		}
 	}

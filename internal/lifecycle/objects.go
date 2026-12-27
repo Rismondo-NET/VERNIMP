@@ -1389,6 +1389,9 @@ type BindingInput struct {
 	// from the refusal that said what it is.
 	Replaced        *store.Replaced
 	ConfirmReplaced string
+	// Window is the Schedule.Revision that the person was shown for the
+	// certificate on this system. Empty for a caller that was shown none.
+	Window string
 }
 
 // agreedLoss is what an automatic first delivery replaces for good at a place,
@@ -1592,6 +1595,15 @@ func (s *Service) doCreateBinding(ctx context.Context, actor string, in BindingI
 			}
 			if err := checkPairing(tx); err != nil {
 				return err
+			}
+			if in.Window != "" {
+				rule, err := ScheduleIn(ctx, tx, current, cert.ID)
+				if err != nil {
+					return err
+				}
+				if rule.Revision(s.Clock.Now()) != in.Window {
+					return conflictf("the maintenance window of this certificate on the system changed. Review the place again")
+				}
 			}
 			if scope.FirstDelivery != "" {
 				// The certificate may have been changed since it was read.

@@ -10253,6 +10253,7 @@ paths:
         Pauses, approvals and scheduler passes still apply. No job is scheduled or device contacted.
         Without place it previews the window of the consumer and counts only the certificates whose bindings follow it.
         With place it previews that binding's own window and counts only its certificate; days system previews following the consumer again.
+        It then uses the saved window of the consumer as the scheduler does, also one of less than 15 minutes from before that minimum. If that window can never open, the answer is 409.
       operationId: previewDeliveryWindow
       x-role: admin
       parameters:
@@ -10288,8 +10289,8 @@ paths:
         of the same certificate on this consumer get it, because they are delivered in one change. Days system lets them follow the
         consumer again, days off lets deliveries there start at any time. The window belongs to the certificate on this consumer:
         a binding that is added or switched to it gets the window too, and it goes with the last of these bindings.
-        current is then the binding's deliveryWindowReview. It returns 409 if the certificate, its bindings on the consumer or the window that
-        applies are no longer what was read. Bindings of a consumer show their own window as deliveryWindow and what holds them as deliveriesHeld.
+        current is then the binding's deliveryWindowReview. It returns 409 if the certificate, its bindings on the consumer, their own
+        window or the consumer's window are no longer what was read, whichever of the two applies. Bindings of a consumer show their own window as deliveryWindow and what holds them as deliveriesHeld.
         Recorded as binding.delivery_window_changed. A change that has started is finished. A service that is delivered apart from the
         others, such as an AD FS farm, still waits for the window before its own change.
       operationId: setDeliveryWindow
@@ -10418,6 +10419,12 @@ paths:
                     otherwise the binding is not stored. That approval has no end date: it holds until the certificate has
                     been issued and is used once. A 201 response confirms creation only. Omitting this field retains
                     legacy scheduling.
+                deliveryWindow:
+                  type: string
+                  description: >-
+                    The maintenance window that was shown for this certificate on this consumer: deliveryWindow.revision of
+                    its bindings there, or system if they have none of their own. If it changed since, the binding is not
+                    stored, no approval is used and the answer is 409. Omitting this field compares nothing.
                 confirmReplaced:
                   type: string
                   description: >-
@@ -20003,14 +20010,18 @@ components:
           additionalProperties:
             type: object
             additionalProperties: false
-            required: [paused, opensAt, certificateOpensAt]
+            required: [paused, opensAt, certificateOpensAt, certificatesBlocked]
             properties:
               paused: {type: boolean}
-              opensAt: {type: string, format: date-time, nullable: true, description: The last time in certificateOpensAt. null if it takes all of these certificates at once.}
+              opensAt: {type: string, format: date-time, nullable: true, description: The last time in certificateOpensAt. null if none of these certificates waits for a time.}
               certificateOpensAt:
                 type: object
-                description: When a delivery may start next, by the ID of the certificate. A certificate that is not named does not wait for the time.
+                description: When a delivery may start next, by the ID of the certificate. A certificate that is named neither here nor in certificatesBlocked does not wait for the time.
                 additionalProperties: {type: string, format: date-time}
+              certificatesBlocked:
+                type: array
+                items: {type: string}
+                description: The IDs of the certificates whose maintenance window on this system never opens until it is corrected. They can be issued, but are not delivered there by themselves.
         limits:
           type: object
           description: The limits that a CA publishes, by the ID of the CA profile. null where none are known.
@@ -25105,7 +25116,7 @@ components:
         deliveryWindowReview:
           type: string
           pattern: '^[a-f0-9]{64}$'
-          description: Identifies the certificate, its bindings on the consumer and the window that applies to them. Pass it as current to change the window of this place.
+          description: Identifies the certificate, its bindings on the consumer, their own window and the window of the consumer, whichever applies now. Pass it as current to change the window of this place.
         delivered:
           type: boolean
           description: A delivery of this certificate to this place was confirmed. False for a place that was saved, tried or imported only.

@@ -196,6 +196,55 @@ test('systems', async (t) => {
     assert.match(await restored({ place: { servedNotAfter: '2043-07-08T00:00:00Z' } }), /If nobody acts, the certificate ends on 8 July? 2043/);
   });
 
+  await t.test('the button of a window alert opens the window that the alert is about', async () => {
+    const own = { days: 'daily', startUtc: '01:00', endUtc: '02:00', state: 'outside_window', opensAt: '2042-01-01T01:00:00Z', revision: 'own' };
+    // The page: place b1 of the certificate, sibling b2 of another one, and a second group with b3.
+    const target = (code, evidence, { cause = code, objectId = 'cns_fw', named = '', change = '' } = {}) => run(`await make({ status: { level: 'amber', code: 'act' } });
+      const [b] = world.consumer.bindings; b.id = world.place.bindingId = 'b1';
+      world.consumer.bindings = [b, { ...structuredClone(b), id: 'b2', certificateId: 'crt_2' }];
+      world.group = { ...structuredClone(world.consumer), id: 'cns_b', name: 'Night group', bindings: [{ ...structuredClone(b), id: 'b3', certificateId: 'crt_3' }] };
+      world.more = [{ ...world.place, bindingId: 'b2', certificate: { id: 'crt_2', name: 'two' } }, { ...world.place, bindingId: 'b3', consumerId: 'cns_b', certificate: { id: 'crt_3', name: 'three' } }];
+      const own = ${JSON.stringify(own)}, first = b, second = world.consumer.bindings[1], other = world.group.bindings[0]; ${change};
+      world.incidents = [{ id: 'i1', level: 'amber', failed: false, title: 'T', summary: 'S', cause: { code: '${cause}', summary: '', severity: 'warning', evidence: ${JSON.stringify(evidence)} }, nextStep: '', page: 'consumers/cns_fw',
+        object: { type: 'consumer', id: 'cns_fw', name: 'Edge firewall' }, certificates: [{ id: 'crt_fw', name: 'one' }, { id: 'crt_2', name: 'two' }, { id: 'crt_3', name: 'three' }], systems: [], jobs: [],
+        alerts: [{ id: 'a1', condition: '${code}${named && ':' + named}', objectType: 'consumer', objectId: '${objectId}' }] }];
+      const next = (await show()).querySelector('.answer-next'), e = next.querySelector('button.primary,a.primary');
+      return [e?.getAttribute('href') || e?.dataset.action || '', e?.dataset.id || '', e?.dataset.place || '', words(next)]`);
+    const editor = (place) => ['delivery-window', 'cns_fw', place];
+    const [expiry, invalid] = ['delivery_window_expiry', 'delivery_window_invalid'];
+    // The next opening of a place counts with the window that applies there.
+    assert.deepEqual((await target(expiry, { consumerId: 'cns_fw', bindingId: 'b2' }, { change: 'second.deliveryWindow = own' })).slice(0, 3), editor('b2'));
+    assert.deepEqual((await target(expiry, { consumerId: 'cns_fw', bindingId: 'b2' }, { change: 'first.deliveryWindow = own' })).slice(0, 3), editor(''), 'b2 follows the system');
+    assert.deepEqual((await target(expiry, { consumerId: 'cns_b', bindingId: 'b3' }, { change: 'other.deliveryWindow = own' })).slice(0, 1), ['#consumers/cns_b?binding=b3']);
+    assert.deepEqual((await target(expiry, { consumerId: 'cns_fw', bindingId: 'gone' })).slice(0, 3), ['reload-view', '', '']);
+    // An invalid own window is that of a certificate, an invalid window of the system is the system's.
+    assert.deepEqual((await target(invalid, { consumerId: 'cns_fw', certificateId: 'crt_2' }, { change: 'second.deliveryWindow = own' })).slice(0, 3), editor('b2'));
+    assert.deepEqual((await target(invalid, { consumerId: 'cns_b', certificateId: 'crt_3' }, { change: 'other.deliveryWindow = own' })).slice(0, 1), ['#consumers/cns_b?binding=b3']);
+    assert.deepEqual((await target(invalid, { consumerId: 'cns_fw', certificateId: 'crt_gone' })).slice(0, 3), ['reload-view', '', '']);
+    const other = await target(invalid, { consumerId: 'cns_b' });
+    assert.equal(other[0], '#consumers/cns_b');
+    assert.match(other[3], /This is the window of Night group\. Nothing is delivered/);
+    const some = await target(invalid, { consumerId: 'cns_fw' }, { change: 'second.deliveryWindow = own' });
+    assert.deepEqual(some.slice(0, 3), editor(''));
+    assert.match(some[3], /The places that follow this window get nothing by themselves until it is correct\. Those with a window of their own are not affected/);
+    assert.match((await target(invalid, { consumerId: 'cns_fw' }, { change: 'first.deliveryWindow = second.deliveryWindow = own' }))[3], /holds none of them now/);
+    // The row speaks of another cause first: the alert itself still says which window it means.
+    assert.deepEqual((await target(invalid, {}, { cause: 'something_else', named: 'crt_2', change: 'second.deliveryWindow = own' })).slice(0, 3), editor('b2'));
+    assert.deepEqual((await target(expiry, {}, { cause: 'something_else', named: 'gone' })).slice(0, 3), ['reload-view', '', '']);
+    // The group from the link is the one whose window opens.
+    const there = await run(`const data = await Vernimp.views.system.load({ id: 'cns_b', binding: 'b3' }); return data.id`);
+    assert.equal(there, 'cns_b');
+  });
+
+  await t.test('no window says what holds for the places that have their own', async () => {
+    const words = (change) => run(`await make(); const [b] = world.consumer.bindings, own = { days: 'off', state: 'open', revision: 'off' }; delete world.consumer.deliveryWindow; ${change};
+      return [...(await show()).querySelectorAll('.system-settings li')].map(window.words).find((x) => x.startsWith('Maintenance window'))`);
+    assert.match(await words(''), /None\. New versions are delivered at any time\./);
+    assert.match(await words("world.consumer.bindings.push({ ...structuredClone(b), id: 'b2', deliveryWindow: own })"), /None\. New versions are delivered at any time where a place has no window of its own\./);
+    assert.match(await words('b.deliveryWindow = own; world.consumer.bindings = [b]'), /None\. Every place here has a window of its own\./);
+    assert.match(await words("world.consumer.deliveriesHeld = { until: '2042-01-01T00:00:00Z', blackout: { name: 'Year end' } }"), /None\. Blackout period “Year end”\. Nothing new is delivered until/);
+  });
+
   await t.test('the main button is what removes the cause', async () => {
     const incident = (code, more = {}) => ({ id: 'i1', level: 'amber', failed: false, title: 'T', summary: 'Something is wrong.', cause: { code, summary: '', severity: 'error', evidence: {} }, nextStep: 'The step of the server.',
       page: 'consumers/cns_fw', object: { type: 'consumer', id: 'cns_fw', name: 'Edge firewall' }, certificates: [{ id: 'crt_fw', name: 'fw.example.test', endsAt: null, failed: false }], systems: [], alerts: [{ id: 'a1', condition: code + (code.startsWith('host_') ? '' : ':crt_fw') }], jobs: [], ...more });
@@ -222,7 +271,7 @@ test('systems', async (t) => {
       ['host_inspect_only', { host: { mode: 'inspect' } }, ['*Allow delivery…'], /until you allow it/],
       ['host_suspended_after_restore', { host: { state: 'suspended', trouble: 'restore' } }, ['*Compare and resume… web01.example.test'], /Compare the computer/],
       ['agent_update_retries_exhausted', { host }, ['*Update the agent to 1.2.0…'], /last result/],
-      ['delivery_window_expiry', {}, ['*Change the maintenance window…'], /deliver now/],
+      ['delivery_window_expiry', { evidence: { consumerId: 'cns_fw' } }, ['*Change the maintenance window…'], /deliver now/],
       // The period is the one of the alert, although another one comes first at this system.
       ['delivery_window_expiry', { consumer: { blackouts: [{ id: 'p1', name: 'Stocktaking', reason: 'x', startsAt: '2041-01-01T00:00:00Z', endsAt: '2041-01-02T00:00:00Z' }] }, evidence: { blackout: 'Year end', startsAt: '2042-02-03T10:00:00Z', opensAt: '2042-02-05T10:00:00Z', endsAt: '2042-02-04T10:00:00Z' } },
         ['*Open the certificate'], /^(?!.*Stocktaking).*in time for a delivery before the blackout period “Year end” starts, .*3 Feb 2042/],
@@ -230,8 +279,8 @@ test('systems', async (t) => {
       ['delivery_window_expiry', { evidence: { blackout: 'Year end', startsAt: '2026-01-01T00:00:00Z' }, consumer: { deliveriesHeld: { until: '2042-02-05T10:00:00Z', blackout: { name: 'Year end' } } },
         binding: { id: 'b9', versions: [{ id: 'v9', number: 9, notAfter: '2043-01-01T00:00:00Z' }, { id: 'v8', number: 8, notAfter: '2042-02-04T10:00:00Z' }], deployment: { id: 'd8', state: 'succeeded', mode: 'deploy', versionNumber: 8, endpoints: [], bindings: [{ bindingId: 'b9' }] } } },
         ['*Deliver now…'], /Version 9 is ready and waits.*The one in use ends/],
-      ['delivery_window_invalid', {}, ['*Change the maintenance window…'], /delivered by itself until the window is correct/],
-      ['delivery_window_invalid', { evidence: { certificateId: 'crt_fw' } }, ['*Change the maintenance window…'], /own window of this certificate cannot be used/],
+      ['delivery_window_invalid', { evidence: { consumerId: 'cns_fw' } }, ['*Change the maintenance window…'], /delivered by itself until the window is correct/],
+      ['delivery_window_invalid', { evidence: { consumerId: 'cns_fw', certificateId: 'crt_fw' } }, ['*Change the maintenance window…'], /own window of this certificate cannot be used/],
       ['live_stale', { place: { seen: 'stale' } }, ['*Check live'], /can be reached/],
       ['not_serving', { place: { seen: 'other' } }, ['*Deliver the right one…'], /changed it on the system/],
       ['not_serving', { place: { seen: 'stale', error: 'timeout' } }, [], /service runs/],

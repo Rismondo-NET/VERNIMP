@@ -306,7 +306,7 @@ func (a Acting) checkSetupPlan(ctx context.Context, setup *store.SystemSetup) er
 	for i := range p.Places {
 		place := &p.Places[i]
 		// ConsumerID stays as a wish: which consumer of the connection takes the place.
-		place.BindingID, place.Replaced, place.KeepsKey, place.Before = "", nil, "", nil
+		place.BindingID, place.Replaced, place.KeepsKey, place.Before, place.Window = "", nil, "", nil, ""
 		if place.Params == nil {
 			place.Params = map[string]string{}
 		}
@@ -449,6 +449,10 @@ func (a Acting) ContinueSystemSetup(ctx context.Context, id, revision string) (S
 			return SetupStatus{}, errSetupChanged // the review shows what is there now
 		}
 	}
+	// The pairing compares it again, perhaps much later: it can wait for an approval.
+	for i, p := range now.places {
+		now.setup.Plan.Places[i].Window = cmp.Or(p.window, FollowSystem)
+	}
 	switch {
 	case setup.State == store.SetupFinished || len(status.Review.Problems) != 0:
 		return status, nil // nothing is made for a plan that cannot be carried out in full
@@ -468,6 +472,11 @@ func (a Acting) ContinueSystemSetup(ctx context.Context, id, revision string) (S
 			return a.s.auditSetup(ctx, tx, a.who.ID, setup, what)
 		})
 		if err != nil {
+			return SetupStatus{}, err
+		}
+	case !slices.EqualFunc(now.setup.Plan.Places, setup.Plan.Places, func(a, b store.SetupPlace) bool { return a.Window == b.Window }):
+		setup.Plan = now.setup.Plan
+		if err := save(setup, func(*sql.Tx) error { return nil }); err != nil {
 			return SetupStatus{}, err
 		}
 	}
@@ -650,7 +659,7 @@ func (a Acting) pairSetupPlace(ctx context.Context, now *setupNow, i int) error 
 	}
 	place := &setup.Plan.Places[i]
 	b, err := a.CreateBinding(ctx, BindingInput{FirstDelivery: store.FirstDeliveryAutomatic, ConsumerID: p.consumer, CertificateID: now.cert.ID,
-		Kind: place.Kind, Params: place.Params, Endpoints: p.want.Endpoints, Names: setup.Plan.Names, Replaced: place.Replaced})
+		Kind: place.Kind, Params: place.Params, Endpoints: p.want.Endpoints, Names: setup.Plan.Names, Replaced: place.Replaced, Window: cmp.Or(place.Window, FollowSystem)})
 	if err != nil {
 		return err
 	}

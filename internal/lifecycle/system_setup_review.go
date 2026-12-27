@@ -213,10 +213,11 @@ func (a Acting) setupReview(ctx context.Context, n *setupNow) (*SetupReview, err
 		f := SetupPlaceFacts{Kind: p.want.Kind, Params: placeSelector(p.kind, p.want.Params), Options: map[string]string{}, Endpoints: append([]store.Endpoint{}, p.want.Endpoints...),
 			Replaces: setupReplaces(n.setup.Plan.Places[i].Replaced), Before: n.setup.Plan.Places[i].Before}
 		if p.consumer != "" && n.cert.ID != "" {
-			rule, err := ScheduleIn(ctx, s.DB.SQL(), store.Consumer{ID: p.consumer}, n.cert.ID)
+			rule, err := n.schedule(ctx, s.DB.SQL(), store.Consumer{ID: p.consumer}, n.cert.ID)
 			if err != nil {
 				return r, err
 			}
+			n.places[i].window = rule.Revision(s.Clock.Now())
 			if rule.Own() {
 				f.Window = switchWindow(rule)
 			}

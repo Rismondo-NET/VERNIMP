@@ -14,13 +14,18 @@ type placeWindow struct {
 	review string
 }
 
+// loadSchedules reads the time rules once, for everything that one answer says.
+func (sn *snapshot) loadSchedules(ctx context.Context, q store.Querier) (err error) {
+	if sn.scheduleOf == nil {
+		sn.scheduleOf, err = lifecycle.Schedules(ctx, q)
+	}
+	return err
+}
+
 // placeWindows are those of a system by certificate.
 func (s *Server) placeWindows(ctx context.Context, sn *snapshot, consumer store.Consumer, bindings []store.Binding) (map[string]placeWindow, error) {
-	if sn.scheduleOf == nil {
-		var err error
-		if sn.scheduleOf, err = lifecycle.Schedules(ctx, s.db()); err != nil {
-			return nil, err
-		}
+	if err := sn.loadSchedules(ctx, s.db()); err != nil {
+		return nil, err
 	}
 	places := map[string][]store.Binding{}
 	for _, b := range bindings {

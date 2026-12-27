@@ -316,13 +316,35 @@ func (s *Service) bindingExpiry(ctx context.Context, tx *sql.Tx, policy store.Po
 	// Resuming work does not by itself make a reading current. Keep an
 	// existing stale warning until a successful check or endpoint removal.
 	stillStale := map[expiryKey]string{}
+	// How many certificates a system has, and how many follow its window.
+	placed, following := map[string]int{}, map[string]int{}
+	counted := map[DeliveryPair]bool{}
+	for _, b := range dates {
+		pair := DeliveryPair{ConsumerID: b.consumer, CertificateID: b.certificate}
+		if counted[pair] {
+			continue
+		}
+		counted[pair] = true
+		placed[b.consumer]++
+		if own[pair] == "" {
+			following[b.consumer]++
+		}
+	}
 	for _, c := range consumers {
 		byID[c.ID] = c
+		blocked := "Automatic delivery is blocked."
+		switch all, n := placed[c.ID], following[c.ID]; {
+		case n == all:
+		case n == 0:
+			blocked = "Every certificate here has a window of its own, so this blocks none of them now."
+		default:
+			blocked = fmt.Sprintf("Automatic delivery is blocked for %d of %d certificates. The others have a window of their own.", n, all)
+		}
 		switch opens, short, closed := OutsideDeliveryWindow(SystemSchedule(c), now); {
 		case short:
-			warnings[expiryKey{c.ID, windowInvalid}] = "Automatic delivery is blocked. The maintenance window of this consumer is shorter than 15 minutes, so no change fits. Make it longer."
+			warnings[expiryKey{c.ID, windowInvalid}] = blocked + " The maintenance window of this consumer is shorter than 15 minutes, so no change fits. Make it longer."
 		case closed && opens.IsZero():
-			warnings[expiryKey{c.ID, windowInvalid}] = "Automatic delivery is blocked. Correct the maintenance window on this consumer."
+			warnings[expiryKey{c.ID, windowInvalid}] = blocked + " Correct the maintenance window on this consumer."
 		}
 	}
 	for pair, window := range own {

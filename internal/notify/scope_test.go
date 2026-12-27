@@ -1,6 +1,7 @@
 package notify
 
 import (
+	"slices"
 	"testing"
 	"time"
 )
@@ -111,5 +112,42 @@ func TestInstallationWideOption(t *testing.T) {
 	in = RuleInput{Name: "Digest", ChannelIDs: []string{"relay"}, Events: []string{ExpiryDigest}, Delivery: Collected, TeamID: "red", InstallationWide: true, Schedule: &Schedule{Frequency: "daily", TimeZone: "UTC"}}
 	if _, err := s.SaveRule(ctx, "admin", "", in); err == nil {
 		t.Error("an expiry digest accepted the option")
+	}
+}
+
+// The invalid window of a system is about the certificates that follow it, and
+// an own one about its certificate: a rule of another team gets neither.
+func TestInvalidWindowsAreOfWhomTheyHold(t *testing.T) {
+	s := scopeFixture(t)
+	ctx, q := t.Context(), s.db.SQL()
+	_, err := q.ExecContext(ctx, `INSERT INTO bindings(id,consumer_id,connection_profile_id,certificate_id,kind,params,endpoints,created_ms)
+		SELECT 'w-'||c.id,'target',(SELECT connection_profile_id FROM consumers WHERE id='target'),c.id,'w-'||c.id,'{}','[]',1 FROM certificates c WHERE c.id IN ('a','b','d')
+		ON CONFLICT DO NOTHING; INSERT INTO delivery_windows VALUES('target','b','{"days":"off"}')`)
+	checkRouting(t, err)
+	about := func(condition string) []string {
+		m, err := s.alert(ctx, q, "consumer", "target", condition, map[string]any{})
+		checkRouting(t, err)
+		return m.CertificateIDs
+	}
+	if got := about("delivery_window_invalid"); slices.Contains(got, "b") || !slices.Contains(got, "a") || !slices.Contains(got, "d") {
+		t.Errorf("the window of the system is about %v", got)
+	}
+	if got := about("delivery_window_invalid:b"); !slices.Equal(got, []string{"b"}) {
+		t.Errorf("the own window is about %v", got)
+	}
+	m, err := s.alert(ctx, q, "consumer", "target", "delivery_window_invalid", map[string]any{})
+	checkRouting(t, err)
+	if got, err := (Rule{RuleInput: RuleInput{CertificateIDs: []string{"b"}}}).covers(ctx, q, m); err != nil || got {
+		t.Errorf("a rule for the certificate with its own window: %v, %v", got, err)
+	}
+	// Of the system and of the certificate: both have to be of the team.
+	for team, want := range map[string]bool{"blue": true, "red": false} {
+		for _, certificate := range []string{"b", "d", "gone"} {
+			m, err := s.alert(ctx, q, "consumer", "target", "delivery_window_invalid:"+certificate, map[string]any{})
+			checkRouting(t, err)
+			if got, err := (Rule{RuleInput: RuleInput{TeamID: team}}).covers(ctx, q, m); err != nil || got != (want && certificate == "b") {
+				t.Errorf("team %s, certificate %s: %v, %v", team, certificate, got, err)
+			}
+		}
 	}
 }

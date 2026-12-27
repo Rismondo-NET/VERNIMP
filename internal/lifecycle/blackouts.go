@@ -86,13 +86,25 @@ func ProposedDelivery(c store.Consumer, w DeliveryWindow, at time.Time) (starts 
 		cfg["deliveryWindow"] = w
 	}
 	c.Config = json.RawMessage(store.JSONString(cfg))
+	return SavedDelivery(c, at)
+}
+
+// SavedDelivery is the same with the window that the system has. It can be
+// shorter than a new one may be: one from before the minimum still opens.
+func SavedDelivery(c store.Consumer, at time.Time) (starts time.Time, closes *time.Time, period *store.Blackout, err error) {
+	rule := SystemSchedule(c)
 	starts = at.UTC()
-	opens, period, _, closed := nextDelivery(Schedule{c: c}, starts)
+	opens, period, _, closed := nextDelivery(rule, starts)
+	if closed && opens.IsZero() {
+		return starts, nil, nil, conflictf("the maintenance window of the system never opens. Until it is corrected, nothing that follows it is delivered by itself")
+	}
 	if closed {
 		starts = opens
 	}
-	_, closes, err = w.AdmissionInterval(starts)
-	return starts, closes, period, err
+	if w := rule.Window(starts); w != nil {
+		closes = w.ClosesAt
+	}
+	return starts, closes, period, nil
 }
 
 // blackoutGap says whether a period keeps a certificate that ends at end from

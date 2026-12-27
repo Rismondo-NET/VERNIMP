@@ -352,7 +352,7 @@ test('the tray route opens the Windows store ready to pair, with no service or e
   V.approvals = { standingOf: () => [], perform: (asked) => { request = asked; return 'sent'; } };
   V.api.call = async () => ({ approvals: [] });
   assert.equal(await spec.onSubmit({ certificateId: 'cert', kind: 'windows_store' }), 'sent');
-  assert.deepEqual(JSON.parse(JSON.stringify(request.request()[1])), { params: { id: 'web' }, body: { certificateId: 'cert', kind: 'windows_store', params: {}, endpoints: [] } });
+  assert.deepEqual(JSON.parse(JSON.stringify(request.request()[1])), { params: { id: 'web' }, body: { certificateId: 'cert', kind: 'windows_store', deliveryWindow: 'system', params: {}, endpoints: [] } });
   assert.match(request.body.text, /Windows Certificate Store \(Local Computer → Personal\)/);
 });
 

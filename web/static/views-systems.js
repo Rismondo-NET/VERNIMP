@@ -288,7 +288,28 @@
   const page = (path, id) => `#${path}/${encodeURIComponent(id)}`;
   const connect = (data, label, action, more = {}) => data.profile && manages() && [label, { action, data: { id: data.profile.id, name: data.profile.name, ...more } }];
   const onHost = (data, label, action, more = {}) => data.host && manages() && [label, { action, data: { id: data.host.id, ...more } }];
-  const windowOf = (data, place) => data.id && manages() && !data.systemManaged && ['Change the maintenance window…', { action: 'delivery-window', data: { id: data.id, ...(place && { place: place.id }) } }];
+  /**
+   * The editor of the window that an alert is about, and nothing else: the one of the place it names, if that has its own,
+   * or else the one of the system. A place of another group is opened first. One that is gone needs a fresh page.
+   */
+  const REFRESH = ['Refresh', { action: 'reload-view' }];
+  function windowOf(data, { consumerId, bindingId, certificateId } = {}) {
+    if (!data.id || !consumerId || !manages()) return null;
+    const group = [data, ...(data.groups || [])].find((c) => c.id === consumerId), named = bindingId || certificateId;
+    if (!group) return ['Open the system', consumerHref(consumerId, bindingId && { binding: bindingId })];
+    const place = named && bindingsOf(group).find((b) => bindingId ? b.id === bindingId : b.certificateId === certificateId);
+    if (named && !place) return REFRESH;
+    if (group.id !== data.id) return [`Open ${group.name}`, consumerHref(group.id, place && { binding: place.id })];
+    if (data.systemManaged) return null;
+    return ['Change the maintenance window…', { action: 'delivery-window', data: { id: data.id, ...(place && (certificateId || place.deliveryWindow) && { place: place.id }) } }];
+  }
+  /** Whose deliveries an invalid window of the system holds: not those of the places with their own. */
+  function invalidWindow(data, why) {
+    if (why.certificateId) return 'The own window of this certificate cannot be used. Nothing of it is delivered here by itself until the window is correct.';
+    const group = [data, ...(data.groups || [])].find((c) => c.id === why.consumerId) || {}, places = bindingsOf(group), own = places.filter((b) => b.deliveryWindow).length;
+    return (group.id && group.id !== data.id ? `This is the window of ${group.name}. ` : '') + (!own ? 'Nothing is delivered by itself until the window is correct.' : own === places.length ? 'Every place here has a window of its own, so this holds none of them now. A new place follows this window.'
+      : 'The places that follow this window get nothing by themselves until it is correct. Those with a window of their own are not affected.');
+  }
   const REPAIRS = {
     device_identity: (d) => ['If the device was replaced, connect the new one here. If the address is wrong, correct it here.', connect(d, 'This is the replacement…', 'change-management-address')],
     connection_certificate_expiry: (d) => ['Prepare a new certificate for the sign-in, register it on the system, then activate it.', manages() && d.system.connectionId && ['Open the sign-in certificate', page('consumers/connections', d.system.connectionId)]],
@@ -301,27 +322,35 @@
     // The alert says which period it is about. The system can have others.
     delivery_window_expiry: (d, p, b, why) => {
       const open = p && ['Open the certificate', page('certificates', p.certificate.id)];
-      if (!why) return ['A certificate ends before a new version can be delivered by itself. Renew it in time, or choose Deliver now.', open];
       return why.blackout ? [Date.parse(why.startsAt) > ui.clock.now() ? html`Renew the certificate in time for a delivery before the blackout period “${why.blackout}” starts, ${ui.when(why.startsAt)}.`
         : `During the blackout period “${why.blackout}” nothing new is delivered by itself. Renew the certificate if needed, then choose Deliver now.`, open]
-        : ['A certificate ends before the window opens again. Change the window, or deliver now.', windowOf(d)];
+        : ['A certificate ends before the window opens again. Change the window, or deliver now.', windowOf(d, why)];
     },
     // The window can be the own one of a certificate here. It is changed at one of its places.
-    delivery_window_invalid: (d, p, b, why) => [why?.certificateId ? 'The own window of this certificate cannot be used. Nothing of it is delivered here by itself until the window is correct.' : 'Nothing is delivered by itself until the window is correct.', windowOf(d, why?.certificateId && bindingsOf(d).find((x) => x.certificateId === why.certificateId))],
+    delivery_window_invalid: (d, p, b, why) => [invalidWindow(d, why), windowOf(d, why)],
     live_stale: () => ['Check that the system can be reached. Then connect to it to see what it serves.', 'check'],
     not_serving: (d, p) => p?.seen === 'other' || p?.seen === 'old' ? ['Somebody changed it on the system, or another system answers at this address.', 'deliver']
       : ['Check on the system that the service runs and answers at this address. Then check live.'],
     live_expiring: (d, p, b) => b && p && p.servedVersion !== p.currentVersion ? ['A newer version is ready. Deliver it.', 'deliver'] : ['The certificate was not renewed in time. Its page says why.', p && ['Open the certificate', page('certificates', p.certificate.id)]],
   };
   Object.assign(REPAIRS, { device_identity_changed: REPAIRS.device_identity });
+  /** What an alert is about. The row has the evidence of its first cause. For another one the condition says what it names. */
+  function evidenceOf(code, incident) {
+    if (incident.cause?.code === code) return incident.cause.evidence || {};
+    const alert = incident.alerts.find((a) => a.condition.split(':')[0] === code), named = alert?.condition.slice(code.length + 1);
+    if (alert?.objectType !== 'consumer') return {};
+    return { consumerId: alert.objectId, ...(named && { [code === 'delivery_window_invalid' ? 'certificateId' : 'bindingId']: named }) };
+  }
   function repairFor(code, incident, data, tone) {
     const ids = new Set(incident.certificates.map((c) => c.id)), about = data.places.filter((p) => ids.has(p.certificate.id));
     if (['chain_problem', 'name_mismatch'].includes(code)) { const p = about.find((x) => x.verdict.refusal); return p && accept(data, p, tone); }
     if (!Object.hasOwn(REPAIRS, code)) return null;
-    const p = about.find((x) => x.seen !== 'right') || about[0], b = p && bindingsOf(data).find((x) => x.id === p.bindingId);
+    const why = evidenceOf(code, incident);
+    // The alert can name its place. Another one of the same certificate is not the one to repair.
+    const p = why.bindingId ? data.places.find((x) => x.bindingId === why.bindingId) : about.find((x) => x.seen !== 'right') || about[0], b = p && bindingsOf(data).find((x) => x.id === p.bindingId);
     // It is renewed already: the new version can go out from here.
     if (code === 'delivery_window_expiry' && b && model.nextStep(b, data).waits) return placeNext(data, b, tone);
-    const [note, does] = REPAIRS[code](data, p, b, incident.cause?.code === code ? incident.cause.evidence || {} : undefined);
+    const [note, does] = REPAIRS[code](data, p, b, why);
     const control = !does ? '' : does === 'check' ? checkAll(data, tone)
       : does === 'deliver' ? b && canDeliver(data, b) && !model.deliveryHold(data) && b.versions?.length > 0 && button('Deliver the right one…', { action: 'redeploy', data: baseOf(data, b), tone })
       : typeof does[1] === 'string' ? linkButton(does[0], does[1], tone) : button(does[0], { ...does[1], tone });
@@ -543,7 +572,7 @@
   /** The window that decides when deliveries start at a place: its own, or the one of its system. */
   function placeWindowWords(data, b) {
     const own = b.deliveryWindow, system = data.deliveryWindow;
-    if (own) return html`${V.systemParts.windowSummary(own).replace(/^./, (c) => c.toUpperCase())}<small>Its own window, instead of the system’s.${own.days !== 'off' && own.state !== 'invalid' ? ` ${V.systemParts.windowState(own)}` : ''}</small>`;
+    if (own) return html`${V.systemParts.windowSummary(own).replace(/^./, (c) => c.toUpperCase())}<small>Its own window, instead of the system’s.${own.days !== 'off' && own.state !== 'invalid' ? ` ${V.systemParts.windowState(model.ruleOf(data, b))}` : ''}</small>`;
     return html`Same as the system<small>${system ? V.systemParts.windowSummary(system).replace(/^./, (c) => c.toUpperCase()) + '.' : 'No time restriction.'}</small>`;
   }
 
@@ -692,6 +721,13 @@
     const list = (c.bindings || []).filter((b) => b.deliveryWindow);
     return list.length > 0 && html`<p class="hint">${list.length === 1 ? 'One place has' : `${list.length} places have`} a window of ${list.length === 1 ? 'its' : 'their'} own: ${list.map((b) => `${parts.placeName(b, b.kind)} (${V.systemParts.windowSummary(b.deliveryWindow)})`).join('; ')}. Change it at the place.</p>`;
   }
+  /** What it means that a system has no window. A blackout period still holds it, and a place can have its own. */
+  function noWindow(c) {
+    const places = c.bindings || [], own = places.filter((b) => b.deliveryWindow).length;
+    if (own && own === places.length) return 'None. Every place here has a window of its own.';
+    if (c.deliveriesHeld) return `None. ${model.heldText(c)}`;
+    return own ? 'None. New versions are delivered at any time where a place has no window of its own.' : 'None. New versions are delivered at any time.';
+  }
   /** The time rule of a system in the line of its closed settings. It speaks for all places only while none has its own window. */
   function scheduleWords(data) {
     if (data.paused) return 'deliveries are paused';
@@ -707,7 +743,7 @@
       <ul class="system-settings">
         ${c && html`<li><div><strong>New versions get here by themselves</strong><p>${c.paused ? 'Off. Nothing new is delivered. What is served now stays.' : 'On. As soon as a certificate is renewed, VERNIMP delivers it here.'}</p></div>
           ${(own || data.teamManaged) && !api.isSample() && !data.platformAdminNeeded && button(c.paused ? 'Turn on' : 'Turn off', { action: 'pause-consumer', data: { id: c.id, paused: String(!c.paused) } })}</li>
-        <li><div><strong>Maintenance window</strong><p>${w ? html`${w.state === 'invalid' ? '' : `${V.systemParts.windowDays[w.days]}, ${w.startUtc} to ${w.endUtc} ${w.timeZone || 'UTC'}${w.endUtc < w.startUtc ? ', ends the next day' : ''}. `}${V.systemParts.windowState(w)}` : 'None. New versions are delivered at any time.'}</p>${ownWindows(c)}</div>
+        <li><div><strong>Maintenance window</strong><p>${w ? html`${w.state === 'invalid' ? '' : `${V.systemParts.windowDays[w.days]}, ${w.startUtc} to ${w.endUtc} ${w.timeZone || 'UTC'}${w.endUtc < w.startUtc ? ', ends the next day' : ''}. `}${V.systemParts.windowState(c)}` : noWindow(c)}</p>${ownWindows(c)}</div>
           ${own && button(w ? 'Change…' : 'Set…', { action: 'delivery-window', data: { id: c.id } })}</li>
         ${V.blackouts?.systemRow(c, own)}
         ${own && (s.consumers.length > 1 || s.name !== c.name) && html`<li><div><strong>Name of the group</strong><p>${c.name}</p></div>${button('Rename…', { action: 'rename-consumer', data: { id: c.id } })}</li>`}

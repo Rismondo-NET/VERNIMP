@@ -491,6 +491,10 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 			query = `SELECT certificate_id FROM deployments WHERE id=?`
 		case "consumer":
 			query = `SELECT DISTINCT certificate_id FROM bindings WHERE consumer_id=? ORDER BY certificate_id`
+			if code == "delivery_window_invalid" { // of the system: not those with their own there
+				query = `SELECT DISTINCT certificate_id FROM bindings b WHERE consumer_id=?
+					AND NOT EXISTS (SELECT 1 FROM delivery_windows w WHERE w.consumer_id=b.consumer_id AND w.certificate_id=b.certificate_id) ORDER BY certificate_id`
+			}
 		case "connection_profile":
 			query = `SELECT DISTINCT certificate_id FROM bindings WHERE connection_profile_id=? ORDER BY certificate_id`
 		case "monitored_endpoint":

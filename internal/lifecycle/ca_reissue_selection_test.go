@@ -641,3 +641,36 @@ func TestReplaceSelectionSaysWhenEachCertificateGoesOut(t *testing.T) {
 		t.Fatalf("nothing waits: %+v", one)
 	}
 }
+
+// A window that never opens until somebody corrects it is neither a time nor
+// "at once". It is said for each certificate, and paused systems as well.
+func TestReplaceSelectionNamesWhatNoWindowLetsThrough(t *testing.T) {
+	t.Parallel()
+	f := caReissue(t, 3)
+	var system, connection string
+	f.must(f.db.SQL().QueryRow(`SELECT id,connection_profile_id FROM consumers ORDER BY id LIMIT 1`).Scan(&system, &connection))
+	for _, id := range []string{"c0", "c1", "c2"} {
+		f.exec(`INSERT INTO bindings(id,consumer_id,connection_profile_id,certificate_id,kind,params,endpoints,created_ms) VALUES('place-'||?3,?1,?2,?3,'k-'||?3,'{}','[]',0)`, system, connection, id)
+	}
+	blocked := func() []string {
+		t.Helper()
+		got := f.selected(CAReissueInput{}, "c0", "c1", "c2").Systems[system]
+		if got.OpensAt != nil || len(got.Opens) != 0 {
+			t.Fatalf("a time for a window that never opens: %+v", got)
+		}
+		return got.Blocked
+	}
+	if got := blocked(); got == nil || len(got) != 0 {
+		t.Fatalf("nothing is wrong: %#v", got)
+	}
+	f.exec(`INSERT INTO delivery_windows VALUES(?,'c1','{')`, system)
+	if got := blocked(); !slices.Equal(got, []string{"c1"}) {
+		t.Fatalf("the own window of c1: %v", got)
+	}
+	f.exec(`UPDATE consumers SET config='{"deliveryWindow":{"days":"daily","startUtc":"10:00","endUtc":"10:01"}}' WHERE id=?`, system)
+	f.exec(`DELETE FROM delivery_windows`)
+	f.exec(`INSERT INTO delivery_windows VALUES(?,'c1','{"days":"off"}')`, system)
+	if got := blocked(); !slices.Equal(got, []string{"c0", "c2"}) {
+		t.Fatalf("the window of the system: %v", got)
+	}
+}

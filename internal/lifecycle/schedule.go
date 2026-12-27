@@ -26,21 +26,24 @@ type Schedule struct {
 	c store.Consumer // the system, with the window that applies in its settings
 	// own is the window of the certificate there as stored, empty for the system's.
 	own string
+	// system is the window of the system itself, whichever applies.
+	system DeliveryWindow
 }
 
 // SystemSchedule is the rule of a system as a whole, for what concerns no one
 // certificate: its own window and its periods.
-func SystemSchedule(c store.Consumer) Schedule { return Schedule{c: c} }
+func SystemSchedule(c store.Consumer) Schedule { return ScheduleOf(c, "") }
 
 // ScheduleOf is the rule for the deliveries of one certificate to a system. own
 // is its own window there as store.PairWindow reads it.
 func ScheduleOf(c store.Consumer, own string) Schedule {
+	system := SystemWindow(c)
 	if own == "" {
-		return Schedule{c: c}
+		return Schedule{c: c, system: system}
 	}
 	var cfg map[string]json.RawMessage
 	if json.Unmarshal(c.Config, &cfg) != nil || cfg == nil {
-		return Schedule{c: c, own: own} // unreadable settings block automatic delivery
+		return Schedule{c: c, own: own, system: system} // unreadable settings block automatic delivery
 	}
 	switch w, ok := storedWindow(own); {
 	case !ok:
@@ -51,7 +54,7 @@ func ScheduleOf(c store.Consumer, own string) Schedule {
 		cfg["deliveryWindow"] = json.RawMessage(store.JSONString(w))
 	}
 	c.Config = json.RawMessage(store.JSONString(cfg))
-	return Schedule{c: c, own: own}
+	return Schedule{c: c, own: own, system: system}
 }
 
 // ScheduleIn reads the rule of one certificate on a system.
@@ -97,8 +100,8 @@ func (s Schedule) OwnWindow(at time.Time) *DeliveryWindowStatus {
 	return w.status(at)
 }
 
-// revision names the own window in the history.
-func (s Schedule) revision(at time.Time) string {
+// Revision names the own window: FollowSystem without one, "off" for any time.
+func (s Schedule) Revision(at time.Time) string {
 	if v := s.OwnWindow(at); v != nil {
 		return v.Revision
 	}
@@ -111,8 +114,9 @@ func storedWindow(stored string) (w DeliveryWindow, ok bool) {
 
 // PlaceWindowReview identifies what a person sees before changing the window of
 // a certificate on a system: the certificate, the places that get the window,
-// and the rule that applies now. While they follow the system, that includes its
-// window. places are those of the certificate there.
+// their own window and the one of the system. The dialog shows that one also
+// while it does not apply, because "Same as the system" chooses it. places are
+// those of the certificate there.
 func PlaceWindowReview(rule Schedule, certificateID string, places []store.Binding) string {
 	ids := []string{}
 	for _, b := range places {
@@ -121,10 +125,6 @@ func PlaceWindowReview(rule Schedule, certificateID string, places []store.Bindi
 		}
 	}
 	slices.Sort(ids)
-	followed := any(nil)
-	if !rule.Own() {
-		followed = SystemWindow(rule.c)
-	}
-	sum := sha256.Sum256([]byte(store.JSONString([]any{certificateID, ids, rule.own, followed})))
+	sum := sha256.Sum256([]byte(store.JSONString([]any{certificateID, ids, rule.own, rule.system})))
 	return hex.EncodeToString(sum[:])
 }

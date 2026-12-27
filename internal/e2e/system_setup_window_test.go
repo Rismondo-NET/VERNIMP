@@ -1,6 +1,11 @@
 package e2e_test
 
-import "testing"
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+)
 
 // A certificate that has its own maintenance window on a system brings it to a
 // new place there. The review says so before anybody agrees.
@@ -30,4 +35,53 @@ func TestSystemSetupShowsTheWindowThatThePlaceGets(t *testing.T) {
 	}
 	// Somebody who read the review before does not agree to this one.
 	w.admin().must(409, "POST", setups+"/"+setup+"/continue", seenRevision(before))
+}
+
+// The person agreed to a new place with the window that the review showed. While
+// the setup waits for the approval of the pairing, somebody changes that window.
+// The scheduler then stores no place and uses no approval. The setup says why,
+// and a fresh review finishes it.
+func TestSystemSetupPairsOnlyWithTheWindowThatWasShown(t *testing.T) {
+	w := setupWorld(t)
+	first, _ := w.draftSetup(w.admin(), w.newPlan(adminPlace(w)))
+	w.runSetup(w.admin(), first)
+	w.drive()
+	done := w.get(setups + "/" + first)
+	w.expect(done, "state", "finished")
+	system := "/api/v1/consumers/" + placeOf(done, 0)["consumerId"].(string)
+	window := func(days, from, until string) {
+		t.Helper()
+		place := objects(w.get(system)["bindings"])[0]
+		w.admin().must(204, "PUT", system+"/delivery-window", map[string]any{"current": place["deliveryWindowReview"], "place": place["id"], "days": days, "startUtc": from, "endUtc": until})
+	}
+	places := func() int { return w.count(`SELECT count(*) FROM bindings`) }
+	window("daily", "22:00", "04:00")
+	setup, _ := w.draftSetup(w.admin(), map[string]any{"certificateId": done["certificateId"], "unattended": true, "places": []map[string]any{authPlace(w)}})
+	out := w.continueSetup(w.admin(), setup)
+	if !slices.Contains(checkActions(reviewOf(out)), "pair") {
+		t.Fatalf("the pairing needs no approval here: %v", out)
+	}
+	if _, told := placeOf(out, 0)["window"]; told {
+		t.Fatalf("the stored plan is shown with its window: %v", placeOf(out, 0))
+	}
+	w.approveSetupStep(w.admin(), out)
+	window("off", "", "")
+	w.drive()
+	if places() != 1 {
+		t.Fatal("the place was added with a window that nobody agreed to")
+	}
+	if n := w.count(`SELECT count(*) FROM approvals WHERE state='active' AND action='pair'`); n != 1 {
+		t.Fatalf("%d approvals are left", n)
+	}
+	stopped := w.readSetup(w.admin(), setup)
+	w.expectStep(stopped, "place", 0, "person", "continue", "failed")
+	if problem := fmt.Sprint(setupStep(stopped, "place", 0)["problem"]); !strings.Contains(problem, "the maintenance window of this certificate on the system changed") {
+		t.Fatalf("the setup does not say why: %s", problem)
+	}
+	w.runSetup(w.admin(), setup)
+	w.drive()
+	w.expect(w.get(setups+"/"+setup), "state", "finished")
+	if places() != 2 {
+		t.Fatal("the fresh review did not add the place")
+	}
 }

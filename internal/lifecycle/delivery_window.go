@@ -322,7 +322,7 @@ func (a Acting) SetPlaceWindow(ctx context.Context, consumerID, placeID, review 
 		}
 		return s.Audit.AppendTx(ctx, tx, audit.Event{
 			Actor: a.who.ID, Action: "binding.delivery_window_changed", ObjectType: "binding", ObjectID: b.ID,
-			Detail: map[string]any{"consumer": c.ID, "certificate": b.CertificateID, "places": ids, "previous": rule.revision(at), "schedule": ScheduleOf(c, stored).revision(at), "ownerTeamId": c.OwnerTeamID},
+			Detail: map[string]any{"consumer": c.ID, "certificate": b.CertificateID, "places": ids, "previous": rule.Revision(at), "schedule": ScheduleOf(c, stored).Revision(at), "ownerTeamId": c.OwnerTeamID},
 		})
 	})
 }

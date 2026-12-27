@@ -28,8 +28,11 @@ type CAReissueSystem struct {
 	// nil when none has to wait.
 	OpensAt *time.Time `json:"opensAt"`
 	// Opens says for each certificate that has to wait when a delivery may start
-	// next. The system takes the others at once.
+	// next.
 	Opens map[string]time.Time `json:"certificateOpensAt"`
+	// Blocked are the certificates whose maintenance window never opens until
+	// somebody corrects it. The system takes those in neither at once.
+	Blocked []string `json:"certificatesBlocked"`
 }
 
 // CAReissueSummary is one reissue in the list.
@@ -222,16 +225,22 @@ func (t *reissueTiming) add(ctx context.Context, q store.Querier, item *CAReissu
 			if c, err = store.GetConsumer(ctx, q, place.ConsumerID); err != nil {
 				return err
 			}
-			t.systems[c.ID], out.Systems[c.ID] = c, CAReissueSystem{Paused: c.Paused, Opens: map[string]time.Time{}}
+			t.systems[c.ID], out.Systems[c.ID] = c, CAReissueSystem{Paused: c.Paused, Opens: map[string]time.Time{}, Blocked: []string{}}
 		}
-		if opens, _, closed := OutsideDeliveryWindow(t.scheduleOf(c, item.CertificateID), s.Clock.Now()); closed && !opens.IsZero() {
-			system := out.Systems[c.ID]
+		opens, _, closed := OutsideDeliveryWindow(t.scheduleOf(c, item.CertificateID), s.Clock.Now())
+		if !closed {
+			continue
+		}
+		system := out.Systems[c.ID]
+		if opens.IsZero() {
+			system.Blocked = append(system.Blocked, item.CertificateID)
+		} else {
 			system.Opens[item.CertificateID] = opens
 			if system.OpensAt == nil || opens.After(*system.OpensAt) {
 				system.OpensAt = &opens
 			}
-			out.Systems[c.ID] = system
 		}
+		out.Systems[c.ID] = system
 	}
 	return nil
 }
