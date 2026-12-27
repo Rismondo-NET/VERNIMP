@@ -40,7 +40,7 @@ The script checks the release against GitHub’s SHA-256 digest. You can also [c
 ## Where it fits
 
 - **Issuance** · Use ACME with DNS, HTTP or TLS checks, Microsoft AD CS or a VERNIMP issuing CA. Import existing certificates or handle a manual CSR. The [issuer guide](docs/issuers/README.md) explains which sources renew automatically.
-- **Appliances and cloud services** · Connect directly to systems such as FortiGate, MikroTik RouterOS, TrueNAS, Proxmox, Kubernetes, FLYTIMP and Microsoft Entra Application Proxy. The [consumer matrix](docs/consumers/README.md) lists supported operations, verification, rollback limits and which integrations have only been exercised with simulators.
+- **Appliances and cloud services** · Connect directly to systems such as FortiGate, MikroTik RouterOS, TrueNAS, Proxmox, Kubernetes, FLYTIMP, STYRIMP and Microsoft Entra Application Proxy. The [consumer matrix](docs/consumers/README.md) lists supported operations, verification, rollback limits and which integrations have only been exercised with simulators.
 - **Windows and Linux** · Download a configured [agent](docs/agents/README.md). A computer can ask to join, use a one-time code or join with its whole fleet. Confirmed computers start in inspection mode. Grant delivery separately.
 - **Operations** · See [what needs attention](docs/operations/README.md), review production changes and retry a failed delivery using the same certificate version. A failed destination can be handled independently of the others.
 

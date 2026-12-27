@@ -489,6 +489,7 @@ adapter:proxmox-mail
 adapter:proxmox-ve
 adapter:redfish
 adapter:routeros
+adapter:styrimp
 adapter:truenas
 adapter:truenas-core
 adapter:vcenter

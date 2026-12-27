@@ -3063,6 +3063,8 @@ A newer certificate version replaces the held delivery like any other. An older 
 
 ## A FLYTIMP console did not take its certificate
 
+The same applies to a [STYRIMP console](adapters/styrimp.md). Its log is that of `styrimp-certificate.service` on the STYRIMP server, and its credentials are under *Settings → Certificate*.
+
 Open the delivery and read its cause. FLYTIMP says how each delivery ended, so do not send a second one before you know the result.
 
 - **FLYTIMP is busy or installs another certificate.** Nothing was changed. The delivery waits and tries again by itself.
@@ -3071,7 +3073,7 @@ Open the delivery and read its cause. FLYTIMP says how each delivery ended, so d
 - **The credential does not allow an action.** Create a new credential in FLYTIMP with `platform-certificate:read` and `platform-certificate:write`, then use **Replace credential…** on the connection.
 - **The credential expired.** Do the same. **How VERNIMP reaches it → More → Read when certificate and token end…** on the system shows the date. VERNIMP sends no warning before it.
 
-Setup and the first delivery are described in [FLYTIMP console](adapters/flytimp.md).
+Setup and the first delivery are described in [FLYTIMP console](adapters/flytimp.md) and [STYRIMP console](adapters/styrimp.md).
 
 ## A Kubernetes secret did not take its certificate
 

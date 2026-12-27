@@ -24,7 +24,8 @@ func NeedsCorrection(code string) bool {
 		KubernetesUntrusted, KubernetesTokenExpired, KubernetesAccessMissing, KubernetesSecretImmutable,
 		KubernetesSecretType, VCenterIssuerUntrusted, VCenterCertificateKeyType, VCenterNamesMissing,
 		FLYTIMPVersionUnsupported, FLYTIMPHTTPSNotManaged, FLYTIMPNotDirect, FLYTIMPHostnameMismatch,
-		FLYTIMPCertificateRefused, NetScalerCertkeyUnsupported:
+		FLYTIMPCertificateRefused, STYRIMPVersionUnsupported, STYRIMPHTTPSNotManaged, STYRIMPNotDirect,
+		STYRIMPHostnameMismatch, STYRIMPCertificateRefused, NetScalerCertkeyUnsupported:
 		return true
 	}
 	return false
@@ -36,7 +37,7 @@ func NeedsCorrection(code string) bool {
 func EndsByItself(code string) bool {
 	switch code {
 	case DeviceUnreachable, DeviceRateLimited, ACMUnavailable, KeyvaultUnavailable,
-		FLYTIMPBusy, FLYTIMPDeploymentRunning, FLYTIMPInstalling, PANOSCommitBusy,
+		FLYTIMPBusy, FLYTIMPDeploymentRunning, FLYTIMPInstalling, STYRIMPBusy, STYRIMPDeploymentRunning, STYRIMPInstalling, PANOSCommitBusy,
 		HostIdentityExpired, HostSuspended:
 		return true
 	}

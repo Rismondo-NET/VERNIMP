@@ -22,17 +22,23 @@ import (
 
 type flytimpWorld struct {
 	*world
-	d *flytimpdouble.Double
+	styrimp bool // the console is a STYRIMP
+	d       *flytimpdouble.Double
 }
 
 func (w flytimpWorld) install() {
-	registry := w.app.Service.Adapters.With(flytimp.New())
+	registry := w.app.Service.Adapters.With(flytimp.New(), flytimp.NewSTYRIMP())
 	w.app.Service.Adapters, w.app.Deployer.Adapters = registry, registry
 }
 
 func newFLYTIMP(t *testing.T) flytimpWorld {
 	t.Helper()
-	w := flytimpWorld{world: newWorld(t)}
+	return newConsole(t, false)
+}
+
+func newConsole(t *testing.T, styrimp bool) flytimpWorld {
+	t.Helper()
+	w := flytimpWorld{world: newWorld(t), styrimp: styrimp}
 	w.configure(options{noBinding: true})
 	w.setPolicy(true)
 	w.issue()
@@ -43,15 +49,19 @@ func newFLYTIMP(t *testing.T) flytimpWorld {
 // pair connects a new console and binds the world's certificate to it.
 func (w flytimpWorld) pair() flytimpWorld {
 	w.t.Helper()
-	w.d = flytimpdouble.Start(w.t, w.clk, "packages.lab.example.test")
+	kind, start := flytimp.Type, flytimpdouble.Start
+	if w.styrimp {
+		kind, start = flytimp.TypeSTYRIMP, flytimpdouble.StartSTYRIMP
+	}
+	w.d = start(w.t, w.clk, "packages.lab.example.test")
 	w.install()
 	c := w.admin()
 	w.connID = id(w.world, c.must(201, "POST", "/api/v1/connection-profiles", map[string]any{
-		"name": "FLYTIMP double", "adapter": flytimp.Type, "environment": store.EnvLab, "host": w.d.Host, "port": w.d.Port,
+		"name": "Console double", "adapter": kind, "environment": store.EnvLab, "host": w.d.Host, "port": w.d.Port,
 		"pins": []string{w.d.CurrentPin()}, "token": w.d.Credential, "allowLoopback": true,
 	}))
 	w.consumerID = id(w.world, c.must(201, "POST", "/api/v1/consumers", map[string]any{
-		"name": "FLYTIMP console", "adapter": flytimp.Type, "connectionProfileId": w.connID, "environment": store.EnvLab,
+		"name": "Package console", "adapter": kind, "connectionProfileId": w.connID, "environment": store.EnvLab,
 	}))
 	w.bindingID = w.bindKind(flytimp.KindConsole, nil, nil)
 	return w
@@ -127,8 +137,15 @@ func (w flytimpWorld) noSecrets() {
 	}
 }
 
-func TestFLYTIMPDeliveryRenewalAndRollback(t *testing.T) {
-	w := newFLYTIMP(t)
+func TestFLYTIMPDeliveryRenewalAndRollback(t *testing.T) { deliveryRenewalAndRollback(newFLYTIMP(t)) }
+
+func TestSTYRIMPDeliveryRenewalAndRollback(t *testing.T) {
+	deliveryRenewalAndRollback(newConsole(t, true))
+}
+
+func deliveryRenewalAndRollback(w flytimpWorld) {
+	t := w.t
+	t.Helper()
 	c := w.admin()
 	base := "/api/v1/consumers/" + w.consumerID
 	preview := c.must(200, "POST", base+"/preview", map[string]any{"bindingId": w.bindingID, "versionNumber": 1})
