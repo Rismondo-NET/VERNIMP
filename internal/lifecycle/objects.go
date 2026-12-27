@@ -26,6 +26,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/backup"
 	"github.com/Rismondo-NET/VERNIMP/internal/cacatalogue"
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	causes "github.com/Rismondo-NET/VERNIMP/internal/cause"
@@ -73,6 +74,7 @@ func conflictf(format string, args ...any) error {
 type Service struct {
 	issuanceSettings *issuancePolicy
 	approvalSchedule approvalSchedule
+	retention        backup.RetentionWatch // used by Schedule only
 	// refusedDeliveries are the first deliveries that the last scheduler pass left
 	// to a person, with the version. It is nil before the first pass.
 	refusedDeliveries atomic.Pointer[map[DeliveryPair]string]

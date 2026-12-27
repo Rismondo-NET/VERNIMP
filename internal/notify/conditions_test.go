@@ -71,6 +71,8 @@ var raisedAlerts = map[string][]alertCase{
 	`backup/restore.go | "tenant" | "tenant_unavailable"`:                                      {{"tenant", "tenant-1", "tenant_unavailable"}},
 	`backup/restore.go | erasure.AlertObjectType | ConditionErasuresUnknown`:                   {{"system", "erasures", cause.ErasuresAfterBackupUnknown}},
 	`backup/restore_workers.go | "worker_host" | cause.HostSuspended`:                          {{"worker_host", "host-1", cause.HostSuspended}},
+	`backup/installation_set.go | "system" | alert`:                                            {{"system", "backup", cause.BackupRetention + ":0123456789abcdef"}},
+	`backup/retention_alert.go | "system" | condition`:                                         {{"system", "backup", cause.BackupRetention + ":0123456789abcdef"}},
 	`backup/set.go | "system" | abandonedCondition`:                                            {{"system", "backup", "backup_set_abandoned"}},
 	`backup/set.go | "system" | incompleteCondition`:                                           {{"system", "backup", "backup_set_incomplete"}},
 	`backup/status.go | "system" | ConditionStale`:                                             {{"system", "backup", cause.BackupStale}},

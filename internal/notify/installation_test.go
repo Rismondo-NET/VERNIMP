@@ -106,7 +106,9 @@ func TestInstallationMessages(t *testing.T) {
 		{"system", "storage", "disk_space", Failure, "Installation failure: Server storage", "alerts"},
 		{"sign_in", "sign-in", "sign_in_certificate_expiry", Warning, "Installation warning: Microsoft sign-in", "alerts"},
 		{"system", "backup", "backup_stale", Warning, "Installation warning: Installation backup", "settings/backup"},
+		{"system", "backup", "backup_retention:0123456789abcdef", Warning, "Installation warning: Installation backup", "settings/backup"},
 	} {
+		code, _, _ := strings.Cut(c.condition, ":")
 		// Raising an open alert again is not a new message.
 		raise(c.kind, c.id, c.condition)
 		raise(c.kind, c.id, c.condition)
@@ -118,7 +120,7 @@ func TestInstallationMessages(t *testing.T) {
 			body, err := json.Marshal(m)
 			checkRouting(t, err)
 			if m.Event != c.event || m.Subject != c.subject || m.NextAction == "" || m.URL != "https://console.example.test/#"+c.link ||
-				m.Cause == nil || m.Cause.Code != c.condition || strings.Contains(string(body), "private/directory") {
+				m.Cause == nil || m.Cause.Code != code || strings.Contains(string(body), "private/directory") {
 				t.Fatalf("%s", body)
 			}
 		}

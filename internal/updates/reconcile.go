@@ -73,7 +73,10 @@ func (s *Service) snapshot(ctx context.Context) (policy, Status, error) {
 			p, err = s.sourcePolicy(ctx, db)
 			return p, root, err
 		}
-		if p.observed == p.request || p.resolution != "" || now.Sub(store.T(p.requested)) < requestTimeout {
+		// A large backwards correction makes the recorded age unusable. As
+		// after a timeout, require an empty inbox and explicit reconciliation.
+		age := now.Sub(store.T(p.requested))
+		if p.observed == p.request || p.resolution != "" || age > -requestTimeout && age < requestTimeout {
 			return p, root, nil
 		}
 		if _, err := os.Lstat(filepath.Join(s.Dir, Inbox, RequestFile)); !errors.Is(err, fs.ErrNotExist) {

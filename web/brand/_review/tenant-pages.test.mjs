@@ -420,6 +420,32 @@ test('a tenant sees its own backup and restore, a platform administrator also th
   assert.doesNotMatch(without, /Backups of this tenant|could not be read/);
 });
 
+test('a stopped backup cleanup stays on the backup page as long as its alert is open', async () => {
+  const stopped = (state, folder) => ({ id: `alt_${folder}`, state, severity: 'warning', objectType: 'system', objectId: 'backup', condition: `backup_retention:${folder}`, clearToken: folder,
+    message: `The cleanup after backup <a>.vbackup in /${folder} stopped.` });
+  const notices = (text) => [...text.matchAll(/data-alert="backup_retention"><strong>Backup cleanup stopped\.<\/strong> ([^]*?)<\/p>/g)].map((m) => m[1]);
+  const said = (folder) => `The cleanup after backup &lt;a&gt;.vbackup in /${folder} stopped.`;
+  const alerts = { alerts: [stopped('open', 'first'), stopped('closed', 'second'), stopped('open', 'third')] };
+
+  // One server: everyone who reads the page sees each folder.
+  for (const role of ['admin', 'operator', 'viewer']) {
+    const text = await page(await tenantConsole({ tenant: '', role, answers: { alerts } }), 'settings-backup');
+    assert.deepEqual(notices(text), ['first', 'third'].map(said), role);
+    assert.match(text, /Backup history[^]*data-alert="backup_retention"/);
+    const listed = await page(await tenantConsole({ tenant: '', role, answers: { alerts: { alerts: alerts.alerts.map((a) => ({ ...a, title: 'Backup cleanup stopped', cause: { code: 'backup_retention', summary: a.message, severity: 'warning', evidence: {} } })) } } }), 'alerts');
+    assert.match(listed, /The alert closes with the next successful cleanup of this folder\.[^]*href="#settings\/backup"[^>]*>Open Backup/);
+  }
+  // With tenants it is the state of the installation: for platform administrators, whatever their role in the tenant.
+  for (const role of ['admin', 'viewer', 'requester']) {
+    const text = await page(await tenantConsole({ role, platformAdmin: true, answers: { installationAlerts: alerts } }), 'settings-backup');
+    assert.deepEqual(notices(text), ['first', 'third'].map(said), role);
+    assert.match(text, /Backup of the installation[^]*data-alert="backup_retention"/);
+  }
+  const own = await tenantConsole({ answers: { installationAlerts: alerts } });
+  assert.deepEqual(notices(await page(own, 'settings-backup')), []);
+  assert.equal(own.calls.includes('installationAlerts'), false);
+});
+
 test('a finished backup and the warning about older ones are shown together', async () => {
   const f = await tenantConsole({ platformAdmin: true, answers: { installationBackup: installationReady,
     createInstallationBackup: { name: 'a.vbackup', authenticated: true, warning: 'Older backups could not be removed.' } } });

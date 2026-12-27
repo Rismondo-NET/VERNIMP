@@ -3,6 +3,7 @@ package httpapi
 import (
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/backup"
@@ -103,12 +104,13 @@ func (s *Server) installationAlertViews(c *call, state string) ([]installationAl
 	out := make([]installationAlertView, 0, len(alerts))
 	for _, a := range alerts {
 		text := notify.DescribeInstallation(a.Condition)
+		code, _, _ := strings.Cut(a.Condition, ":")
 		if text.Title == "" {
 			text.Title = a.Condition
 		}
 		v := installationAlertView{NextStep: text.Next, Page: text.Page, alertView: alertView{PageName: text.PageName, ID: a.ID, Severity: text.Severity,
 			ObjectType: a.ObjectType, ObjectID: a.ObjectID, ObjectName: text.Object, Title: text.Title, Condition: a.Condition, State: a.State, Message: a.Message,
-			Cause:       &causeView{Code: a.Condition, Summary: text.Summary, Severity: text.Severity, Evidence: map[string]any{"detail": a.Message}},
+			Cause:       &causeView{Code: code, Summary: text.Summary, Severity: text.Severity, Evidence: map[string]any{"detail": a.Message}},
 			Occurrences: a.Occurrences, OpenedAt: stamp(a.Opened), UpdatedAt: stamp(a.Updated), ClosedAt: stamp(a.Closed)}}
 		if v.ObjectName == "" {
 			v.ObjectName = names[a.ObjectID]
