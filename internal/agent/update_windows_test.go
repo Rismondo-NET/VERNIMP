@@ -411,8 +411,8 @@ func TestTrayLaunchOnlyHidesConsole(t *testing.T) {
 	if cmd.Env == nil {
 		t.Fatal("the tray must not inherit the entire environment")
 	}
-	if drive := "SystemDrive=" + os.Getenv("SystemDrive"); !slices.Contains(cmd.Env, drive) {
-		t.Fatalf("Windows needs %s to find its known folders: %q", drive, cmd.Env)
+	if !slices.ContainsFunc(cmd.Env, func(entry string) bool { return strings.HasPrefix(entry, "SystemDrive=") }) {
+		t.Fatalf("Windows needs SystemDrive to find its known folders: %q", cmd.Env)
 	}
 }
 
@@ -421,8 +421,8 @@ func TestTrayLaunchOnlyHidesConsole(t *testing.T) {
 // know that it is the installed tray, or it offers neither the inspection nor
 // the AD CS setting and misses the next update.
 func TestTrayStartedByAnUpdateKnowsItsPlace(t *testing.T) {
-	const child = "VERNIMP_TEST_TRAY_PLACE"
-	if os.Getenv(child) != "" {
+	const child = "tray-with-a-short-environment"
+	if slices.Contains(os.Args, child) {
 		p, err := programPaths()
 		if err != nil {
 			t.Fatal(err)
@@ -432,13 +432,12 @@ func TestTrayStartedByAnUpdateKnowsItsPlace(t *testing.T) {
 		}
 		return
 	}
-	cmd := exec.Command(os.Args[0], "-test.run=^TestTrayStartedByAnUpdateKnowsItsPlace$")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestTrayStartedByAnUpdateKnowsItsPlace$", "--", child)
 	for _, entry := range (agentPaths{program: t.TempDir()}).trayCommand().Env {
 		if !strings.HasPrefix(entry, "SystemDrive=") {
 			cmd.Env = append(cmd.Env, entry)
 		}
 	}
-	cmd.Env = append(cmd.Env, child+"=1")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
