@@ -64,7 +64,7 @@ func (s *Server) viewSetup(c *call, setup lifecycle.SetupStatus) setupView {
 }
 
 func (s *Server) systemSetups(c *call) (int, any, error) {
-	all, err := s.as(c).SystemSetups(c.r.Context())
+	all, err := s.as(c).SystemSetups(c.r.Context(), s.schedules(c))
 	if err != nil {
 		return failed(err)
 	}

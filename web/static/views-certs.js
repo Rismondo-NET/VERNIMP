@@ -1822,11 +1822,11 @@
   const ownWindowWords = (w) => `${w.system ? 'Same as the system' : 'Its own window'}: ${windowSummary(w.days ? w : { state: 'invalid' })}`;
   /** What the window of a system, or of a place as model.ruleOf sees it, means for automatic deliveries now. The hold of the server decides. */
   function windowState({ deliveryWindow: w, deliveriesHeld: hold }) {
-    if (hold?.blackout && w.state !== 'invalid') return model.heldText({ deliveriesHeld: hold });
+    if (w.state === 'invalid' || model.stuckWindow({ deliveriesHeld: hold })) return 'Automatic delivery blocked. An administrator needs to correct the maintenance window.';
+    if (hold?.blackout) return model.heldText({ deliveriesHeld: hold });
     if (w.state === 'open' && hold) return `Too little time is left in this window. Next opening ${windowTime(hold.until)}.`;
     if (w.state === 'open') return 'Window open until ' + windowTime(w.closesAt);
-    if (w.state === 'outside_window') return 'Outside maintenance window. Next opening ' + windowTime(w.opensAt) + '.';
-    return 'Automatic delivery blocked. An administrator needs to correct the maintenance window.';
+    return 'Outside maintenance window. Next opening ' + windowTime(w.opensAt) + '.';
   }
 
   const retentionState = {
@@ -2087,7 +2087,8 @@
         ${body.firstDelivery === 'hold'
           ? html`<p><strong>Save only.</strong> This place stays on hold until you explicitly deliver the certificate. You can preview it first.</p>`
           : html`<p><strong>${firstDeliveryLabel(body.firstDelivery, issue)}.</strong> ${issue ? `VERNIMP orders the certificate next and then delivers it to ${consumer.name}.` : `VERNIMP delivers the latest version to ${consumer.name}.`} This approves the first delivery too.</p>`}
-        ${own && html`<p>Maintenance window: ${certificate.name} has its own on ${consumer.name}, <strong>${windowSummary(own)}</strong>. It applies to this place too.</p>`}
+        ${own ? html`<p>Maintenance window: ${certificate.name} has its own on ${consumer.name}, <strong>${windowSummary(own)}</strong>. It applies to this place too.</p>`
+          : now.deliveryWindow && html`<p>Maintenance window: the same as the system, <strong>${windowSummary(now.deliveryWindow)}</strong>.</p>`}
         ${current && html`<label class="check"><input id="review-automatic-delivery" type="checkbox" checked /><span>Also for later renewals. The next dialog adds this place to the standing approval.</span></label>`}`,
       confirm: firstDeliveryLabel(body.firstDelivery, issue),
       question: { action: 'pair', certificateId: certificate.id, consumerId: consumer.id, bindingKind: body.kind, bindingParams: body.params, ...(body.firstDelivery === 'automatic' && { firstDelivery: true }) },

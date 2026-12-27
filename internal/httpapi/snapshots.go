@@ -17,8 +17,9 @@ import (
 
 type deliveryPair struct{ consumerID, certificateID string }
 
-func (s *Server) newSnapshot() *snapshot {
+func (s *Server) newSnapshot(ctx context.Context) *snapshot {
 	return &snapshot{
+		scheduleOf:   lifecycle.Schedules(ctx, s.db()),
 		now:          s.Service.Clock.Now(),
 		certificates: map[string]store.Certificate{},
 		consumers:    map[string]store.Consumer{},
@@ -50,7 +51,7 @@ func (sn *snapshot) addCertificate(ctx context.Context, q store.Querier, cert st
 // certificateSnapshot keeps visible certificates in name order. Delivery
 // counts use the same visible selection and version heads as the response.
 func (s *Server) certificateSnapshot(ctx context.Context, q store.Querier, archived, includeBindingIDs bool) (*snapshot, []store.Certificate, error) {
-	sn := s.newSnapshot()
+	sn := s.newSnapshot(ctx)
 	certs, err := store.ListCertificates(ctx, q)
 	if err != nil {
 		return nil, nil, err
@@ -91,6 +92,7 @@ func (sn *snapshot) loadConsumerAlerts(ctx context.Context, q store.Querier) err
 		if readable, err := lifecycle.AlertCertificateReadable(ctx, q, a); err != nil {
 			return err
 		} else if readable {
+			a.Message = lifecycle.AlertMessage(a)
 			sn.alerts[a.ObjectID] = a
 		}
 	}
@@ -120,7 +122,7 @@ func (sn *snapshot) loadConsumers(ctx context.Context, q store.Querier, certific
 // history also what deleted certificates left behind. Neither needs to load all
 // delivery plans into the snapshot.
 func (s *Server) snapshotFrom(ctx context.Context, q store.Querier, list func(context.Context, store.Querier) ([]store.Certificate, error)) (*snapshot, error) {
-	sn := s.newSnapshot()
+	sn := s.newSnapshot(ctx)
 	certs, err := list(ctx, q)
 	if err != nil {
 		return nil, err
@@ -139,7 +141,7 @@ func (s *Server) snapshotFrom(ctx context.Context, q store.Querier, list func(co
 }
 
 func (s *Server) consumerSnapshot(ctx context.Context, bindings []store.Binding) (*snapshot, error) {
-	sn := s.newSnapshot()
+	sn := s.newSnapshot(ctx)
 	q := s.db()
 	for _, b := range bindings {
 		if _, ok := sn.certificates[b.CertificateID]; ok {
@@ -247,8 +249,8 @@ func (s *Server) alertEvidence(ctx context.Context, a store.Alert) (*alertDelive
 // profileKeys is the evidence that names the object of a rejected credential or a changed device.
 var profileKeys = map[string]string{"connection_profile": "connectionProfile", "dns_profile": "dnsProfile", "ca_profile": "caProfile"}
 
-func (s *Server) describeAlert(ctx context.Context, a store.Alert) (*causeView, string, notify.Explanation, error) {
-	deliveries, err := s.alertDeliveries(ctx, []store.Alert{a})
+func (s *Server) describeAlert(ctx context.Context, a store.Alert, scheduleOf lifecycle.ScheduleReader) (*causeView, string, notify.Explanation, error) {
+	deliveries, err := s.alertDeliveries(ctx, []store.Alert{a}, scheduleOf)
 	if err != nil {
 		return nil, "", notify.Explanation{}, err
 	}

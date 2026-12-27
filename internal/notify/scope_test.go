@@ -151,3 +151,46 @@ func TestInvalidWindowsAreOfWhomTheyHold(t *testing.T) {
 		}
 	}
 }
+
+// The followers of a system's window change without a new message about it: one
+// certificate gets its own window and another gives its own up. Reminders and
+// summaries of an open alert go by the ones that follow it now.
+func TestAnOpenInvalidWindowIsOfItsPresentFollowers(t *testing.T) {
+	s := scopeFixture(t)
+	ctx, q := t.Context(), s.db.SQL()
+	exec := func(query string) {
+		t.Helper()
+		_, err := q.ExecContext(ctx, query)
+		checkRouting(t, err)
+	}
+	exec(`INSERT INTO bindings(id,consumer_id,connection_profile_id,certificate_id,kind,params,endpoints,created_ms)
+		SELECT 'w-'||c.id,'target','p',c.id,'w-'||c.id,'{}','[]',1 FROM certificates c WHERE c.id IN ('a','b') ON CONFLICT DO NOTHING`)
+	exec(`INSERT INTO delivery_windows VALUES('target','b','{"days":"off"}')`)
+	checkRouting(t, s.aud.RaiseAlert(ctx, q, "consumer", "target", "delivery_window_invalid", "The window has to be corrected."))
+	checkRouting(t, s.Tick(ctx))
+	kept := func() (payload string) {
+		t.Helper()
+		checkRouting(t, q.QueryRowContext(ctx, `SELECT payload FROM notification_alert_state WHERE condition='delivery_window_invalid'`).Scan(&payload))
+		return payload
+	}
+	told := func(want string) {
+		t.Helper()
+		for _, id := range []string{"a", "b"} {
+			var cut bool
+			items, err := s.openDigestAlerts(ctx, q, Rule{RuleInput: RuleInput{CertificateIDs: []string{id}}}, &cut)
+			checkRouting(t, err)
+			if got := len(items) == 1; got != (id == want) {
+				t.Errorf("%s follows the window, and the summary for %s has %d entries", want, id, len(items))
+			}
+		}
+	}
+	before := kept()
+	told("a")
+	exec(`DELETE FROM delivery_windows`)
+	exec(`INSERT INTO delivery_windows VALUES('target','a','{"days":"off"}')`)
+	checkRouting(t, s.Tick(ctx)) // the text is the same, so nothing raises the alert again
+	if kept() != before {
+		t.Fatal("the stored message changed, so this does not test the swap")
+	}
+	told("b")
+}

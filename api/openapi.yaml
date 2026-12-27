@@ -22736,7 +22736,7 @@ components:
           items:
             type: object
             additionalProperties: false
-            required: [kind, params, options, endpoints, check, replaces, before]
+            required: [kind, params, options, endpoints, check, replaces, before, window]
             properties:
               kind: {type: string}
               params: {type: object, additionalProperties: {type: string}}
@@ -22764,7 +22764,7 @@ components:
                   notice: {type: string, description: What the target type says about it. Empty if nothing is there yet.}
               window:
                 allOf: [{$ref: '#/components/schemas/PlaceWindow'}]
-                description: The own maintenance window that the certificate already has on this system. The place gets it too. Omitted without one.
+                description: The maintenance window that the place gets, the own one that the certificate already has on this system or, with system true, the one of the system. Part of the revision.
               before:
                 type: object
                 nullable: true

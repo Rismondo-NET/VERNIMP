@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -63,16 +64,25 @@ func ScheduleIn(ctx context.Context, q store.Querier, c store.Consumer, certific
 	return ScheduleOf(c, own), err
 }
 
-// Schedules reads the own windows of all pairs once, for readers that go through
-// many certificates.
-func Schedules(ctx context.Context, q store.Querier) (func(c store.Consumer, certificateID string) Schedule, error) {
-	own, err := store.PairWindows(ctx, q)
-	if err != nil {
-		return nil, err
+// ScheduleReader answers with the rule of a certificate on a system.
+type ScheduleReader func(c store.Consumer, certificateID string) (Schedule, error)
+
+// Schedules reads the own windows of all pairs once, with the first question.
+// Everything that one answer says about many certificates takes the same reader,
+// so that its parts agree. A transaction that writes asks ScheduleIn.
+func Schedules(ctx context.Context, q store.Querier) ScheduleReader {
+	read := sync.OnceValues(func() (map[DeliveryPair]string, error) { return store.PairWindows(ctx, q) })
+	return func(c store.Consumer, certificateID string) (Schedule, error) {
+		own, err := read()
+		return ScheduleOf(c, own[DeliveryPair{ConsumerID: c.ID, CertificateID: certificateID}]), err
 	}
-	return func(c store.Consumer, certificateID string) Schedule {
-		return ScheduleOf(c, own[DeliveryPair{ConsumerID: c.ID, CertificateID: certificateID}])
-	}, nil
+}
+
+// eachSchedule reads the rule of the one certificate that is asked about.
+func eachSchedule(ctx context.Context, q store.Querier) ScheduleReader {
+	return func(c store.Consumer, certificateID string) (Schedule, error) {
+		return ScheduleIn(ctx, q, c, certificateID)
+	}
 }
 
 // System is the system of the rule, with the window that applies.

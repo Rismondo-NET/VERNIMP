@@ -399,10 +399,9 @@ type snapshot struct {
 	// Unplanned attempts share the configured endpoints of their pairing.
 	configured map[deliveryPair][]store.Binding
 	// separate is read once, when the first delivery is shown.
-	separate []store.SeparateDelivery
-	asked    bool
-	// scheduleOf is read once, with the first system that is described.
-	scheduleOf func(store.Consumer, string) lifecycle.Schedule
+	separate   []store.SeparateDelivery
+	asked      bool
+	scheduleOf lifecycle.ScheduleReader
 }
 
 func (sn *snapshot) separated(ctx context.Context, q store.Querier, v *deploymentView) error {
@@ -799,7 +798,7 @@ func (s *Server) consumerView(ctx context.Context, sn *snapshot, c store.Consume
 	}
 	if a, ok := sn.alerts[c.ID]; ok && v.Attention == nil {
 		v.Attention = &a.Message
-		v.AttentionCause, _, _, err = s.describeAlert(ctx, a)
+		v.AttentionCause, _, _, err = s.describeAlert(ctx, a, sn.scheduleOf)
 		if err != nil {
 			return v, err
 		}

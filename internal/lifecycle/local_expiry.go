@@ -283,6 +283,29 @@ func (s *Service) bindingDates(ctx context.Context, q store.Querier, policy stor
 	return out, rows.Err()
 }
 
+// windowTooShort tells the two messages of systemWindowInvalid apart.
+const windowTooShort = "shorter than 15 minutes"
+
+// systemWindowInvalid is the message about the window of a system that cannot be
+// used. Everybody who may read the system reads it, also without the right to
+// all certificates there, so it says nothing about how many follow the window.
+func systemWindowInvalid(short bool) string {
+	what := "The maintenance window of this system has to be corrected."
+	if short {
+		what = "The maintenance window of this system is " + windowTooShort + ", so no change fits. Make it longer."
+	}
+	return what + " Certificates that follow the system's window wait. Certificates with a window of their own are not affected."
+}
+
+// AlertMessage is the text of an alert for a page. One about the window of a
+// system can have been stored with the number of its certificates.
+func AlertMessage(a store.Alert) string {
+	if a.ObjectType == "consumer" && a.Condition == windowInvalid {
+		return systemWindowInvalid(strings.Contains(a.Message, windowTooShort))
+	}
+	return a.Message
+}
+
 func (s *Service) bindingExpiry(ctx context.Context, tx *sql.Tx, policy store.Policy, renewals map[string]replacement, now time.Time, held bool) error {
 	consumers, err := store.ListConsumers(ctx, tx)
 	if err != nil {
@@ -316,35 +339,10 @@ func (s *Service) bindingExpiry(ctx context.Context, tx *sql.Tx, policy store.Po
 	// Resuming work does not by itself make a reading current. Keep an
 	// existing stale warning until a successful check or endpoint removal.
 	stillStale := map[expiryKey]string{}
-	// How many certificates a system has, and how many follow its window.
-	placed, following := map[string]int{}, map[string]int{}
-	counted := map[DeliveryPair]bool{}
-	for _, b := range dates {
-		pair := DeliveryPair{ConsumerID: b.consumer, CertificateID: b.certificate}
-		if counted[pair] {
-			continue
-		}
-		counted[pair] = true
-		placed[b.consumer]++
-		if own[pair] == "" {
-			following[b.consumer]++
-		}
-	}
 	for _, c := range consumers {
 		byID[c.ID] = c
-		blocked := "Automatic delivery is blocked."
-		switch all, n := placed[c.ID], following[c.ID]; {
-		case n == all:
-		case n == 0:
-			blocked = "Every certificate here has a window of its own, so this blocks none of them now."
-		default:
-			blocked = fmt.Sprintf("Automatic delivery is blocked for %d of %d certificates. The others have a window of their own.", n, all)
-		}
-		switch opens, short, closed := OutsideDeliveryWindow(SystemSchedule(c), now); {
-		case short:
-			warnings[expiryKey{c.ID, windowInvalid}] = blocked + " The maintenance window of this consumer is shorter than 15 minutes, so no change fits. Make it longer."
-		case closed && opens.IsZero():
-			warnings[expiryKey{c.ID, windowInvalid}] = blocked + " Correct the maintenance window on this consumer."
+		if opens, short, closed := OutsideDeliveryWindow(SystemSchedule(c), now); short || closed && opens.IsZero() {
+			warnings[expiryKey{c.ID, windowInvalid}] = systemWindowInvalid(short)
 		}
 	}
 	for pair, window := range own {

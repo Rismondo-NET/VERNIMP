@@ -249,10 +249,7 @@ func (s *Service) BlackoutEffects(ctx context.Context, consumers []store.Consume
 	if err != nil {
 		return nil, err
 	}
-	scheduleOf, err := Schedules(ctx, s.DB.SQL())
-	if err != nil {
-		return nil, err
-	}
+	scheduleOf := Schedules(ctx, s.DB.SQL())
 	var out []BlackoutEffect
 	known := map[[3]string]int{}
 	for _, b := range dates {
@@ -264,7 +261,10 @@ func (s *Service) BlackoutEffects(ctx context.Context, consumers []store.Consume
 			continue
 		}
 		e := BlackoutEffect{CertificateID: b.certificate, ConsumerID: c.ID, Ends: end, Renews: renewal.at}
-		rule := scheduleOf(c, b.certificate)
+		rule, err := scheduleOf(c, b.certificate)
+		if err != nil {
+			return nil, err
+		}
 		from, opens, p := blackoutGap(rule, here, due, now, 0)
 		if e.TooLate = p != nil; !e.TooLate && !due.IsZero() {
 			from = later(due, now)

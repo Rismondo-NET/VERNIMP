@@ -61,8 +61,14 @@ type StoppedWork struct {
 	Schedule Schedule
 }
 
-// ReadStoppedWork reads it through q.
+// ReadStoppedWork reads it through q, with the time rule that applies now.
 func ReadStoppedWork(ctx context.Context, q store.Querier, jobID string) (StoppedWork, error) {
+	return StoppedWorkFrom(ctx, q, jobID, eachSchedule(ctx, q))
+}
+
+// StoppedWorkFrom is ReadStoppedWork for an answer about many. scheduleOf is
+// what the reader has from Schedules.
+func StoppedWorkFrom(ctx context.Context, q store.Querier, jobID string, scheduleOf ScheduleReader) (StoppedWork, error) {
 	var w StoppedWork
 	var err error
 	if w.Job, err = engine.JobIn(ctx, q, jobID); err != nil || w.Job.Kind != deploy.Kind {
@@ -74,7 +80,7 @@ func ReadStoppedWork(ctx context.Context, q store.Querier, jobID string) (Stoppe
 	if w.Consumer, err = store.GetConsumer(ctx, q, w.Deployment.ConsumerID); err != nil {
 		return w, err
 	}
-	if w.Schedule, err = ScheduleIn(ctx, q, w.Consumer, w.Deployment.CertificateID); err != nil {
+	if w.Schedule, err = scheduleOf(w.Consumer, w.Deployment.CertificateID); err != nil {
 		return w, err
 	}
 	plan, err := store.ListDeploymentBindings(ctx, q, w.Deployment.ID)

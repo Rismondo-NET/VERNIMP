@@ -23,7 +23,7 @@ func TestSystemSetupShowsTheWindowThatThePlaceGets(t *testing.T) {
 		return window
 	}
 	setup, before := w.draftSetup(w.admin(), plan)
-	if got := windowOf(before); got != nil {
+	if got := windowOf(before); got["system"] != true || got["days"] != "off" {
 		t.Fatalf("a window that the certificate does not have: %v", got)
 	}
 	system := "/api/v1/consumers/" + placeOf(done, 0)["consumerId"].(string)
@@ -39,9 +39,16 @@ func TestSystemSetupShowsTheWindowThatThePlaceGets(t *testing.T) {
 
 // The person agreed to a new place with the window that the review showed. While
 // the setup waits for the approval of the pairing, somebody changes that window.
-// The scheduler then stores no place and uses no approval. The setup says why,
-// and a fresh review finishes it.
+// The scheduler then stores no place and uses no approval. The setup says why
+// and shows what applies now, also that the certificate follows the system
+// again. Only that review finishes it.
 func TestSystemSetupPairsOnlyWithTheWindowThatWasShown(t *testing.T) {
+	for _, days := range []string{"off", "system"} {
+		t.Run(days, func(t *testing.T) { pairsOnlyWithTheWindowThatWasShown(t, days) })
+	}
+}
+
+func pairsOnlyWithTheWindowThatWasShown(t *testing.T, days string) {
 	w := setupWorld(t)
 	first, _ := w.draftSetup(w.admin(), w.newPlan(adminPlace(w)))
 	w.runSetup(w.admin(), first)
@@ -65,7 +72,7 @@ func TestSystemSetupPairsOnlyWithTheWindowThatWasShown(t *testing.T) {
 		t.Fatalf("the stored plan is shown with its window: %v", placeOf(out, 0))
 	}
 	w.approveSetupStep(w.admin(), out)
-	window("off", "", "")
+	window(days, "", "")
 	w.drive()
 	if places() != 1 {
 		t.Fatal("the place was added with a window that nobody agreed to")
@@ -78,6 +85,16 @@ func TestSystemSetupPairsOnlyWithTheWindowThatWasShown(t *testing.T) {
 	if problem := fmt.Sprint(setupStep(stopped, "place", 0)["problem"]); !strings.Contains(problem, "the maintenance window of this certificate on the system changed") {
 		t.Fatalf("the setup does not say why: %s", problem)
 	}
+	w.expect(stopped, "needs", "repair")
+	if got, _ := objects(reviewOf(stopped)["places"])[0]["window"].(map[string]any); got["system"] != (days == "system") || got["days"] != "off" {
+		t.Fatalf("the review does not show what applies now: %v", got)
+	}
+	// The page that stopped sends its own revision. The one from before is refused and changes nothing.
+	w.admin().must(409, "POST", setups+"/"+setup+"/continue", seenRevision(out))
+	if n := w.count(`SELECT count(*) FROM approvals WHERE state='active' AND action='pair'`); n != 1 || places() != 1 {
+		t.Fatalf("the refused step left %d approvals and %d places", n, places())
+	}
+	w.admin().must(200, "POST", setups+"/"+setup+"/continue", seenRevision(stopped))
 	w.runSetup(w.admin(), setup)
 	w.drive()
 	w.expect(w.get(setups+"/"+setup), "state", "finished")

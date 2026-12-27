@@ -172,7 +172,7 @@ func TestReadsInOneTransactionDoNotGrow(t *testing.T) {
 	}
 	facts := func(list []DeliveryPair) int {
 		return count(func() error {
-			facts, err := readRedeliveryFacts(ctx, q, list, nil)
+			facts, err := readRedeliveryFacts(ctx, q, list)
 			if len(facts.jobs) != len(list) {
 				t.Errorf("%d jobs for %d failed deliveries", len(facts.jobs), len(list))
 			}

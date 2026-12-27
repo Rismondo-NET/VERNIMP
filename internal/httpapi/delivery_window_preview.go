@@ -82,10 +82,7 @@ func (s *Server) previewDeliveryWindow(c *call) (int, any, error) {
 	if period != nil {
 		out.Blackout = period.Name
 	}
-	scheduleOf, err := lifecycle.Schedules(ctx, db)
-	if err != nil {
-		return failed(err)
-	}
+	scheduleOf := s.schedules(c)
 	seen := map[string]bool{}
 	for _, b := range bindings {
 		if seen[b.CertificateID] {
@@ -93,7 +90,13 @@ func (s *Server) previewDeliveryWindow(c *call) (int, any, error) {
 		}
 		seen[b.CertificateID] = true
 		// Only the certificates that keep to the window asked about.
-		if place.ID != "" && b.CertificateID != place.CertificateID || place.ID == "" && scheduleOf(consumer, b.CertificateID).Own() {
+		if place.ID == "" {
+			if rule, err := scheduleOf(consumer, b.CertificateID); err != nil {
+				return failed(err)
+			} else if rule.Own() {
+				continue
+			}
+		} else if b.CertificateID != place.CertificateID {
 			continue
 		}
 		cert, err := store.GetCertificate(ctx, db, b.CertificateID)

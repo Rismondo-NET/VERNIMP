@@ -82,7 +82,7 @@ type HeldDelivery struct {
 
 // HeldDeliveries lists the held deliveries that VERNIMP continues by itself. Only
 // the newest delivery of a binding is among them.
-func (s *Service) HeldDeliveries(ctx context.Context) ([]HeldDelivery, error) {
+func (s *Service) HeldDeliveries(ctx context.Context, scheduleOf ScheduleReader) ([]HeldDelivery, error) {
 	policy, err := s.Policy(ctx)
 	if err != nil || !policy.ContinueHeld {
 		return nil, err
@@ -110,13 +110,6 @@ func (s *Service) HeldDeliveries(ctx context.Context) ([]HeldDelivery, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if len(held) == 0 {
-		return nil, nil
-	}
-	scheduleOf, err := Schedules(ctx, s.DB.SQL())
-	if err != nil {
-		return nil, err
-	}
 	for i := range held {
 		x := &held[i]
 		j, err := s.Engine.Job(ctx, x.JobID)
@@ -128,7 +121,10 @@ func (s *Service) HeldDeliveries(ctx context.Context) ([]HeldDelivery, error) {
 			return nil, err
 		}
 		x.Next = j.Updated.Add(min(heldMaximum, heldWait<<min(j.Attempt, 5)))
-		rule := scheduleOf(c, x.CertificateID)
+		rule, err := scheduleOf(c, x.CertificateID)
+		if err != nil {
+			return nil, err
+		}
 		// Whoever started it, the window decides when it goes on.
 		if opens, _, closed := OutsideDeliveryWindow(rule, later(x.Next, s.Clock.Now())); closed {
 			x.Next = opens
@@ -141,7 +137,7 @@ func (s *Service) HeldDeliveries(ctx context.Context) ([]HeldDelivery, error) {
 // delivery reads first and writes only when the service is free, exactly as after
 // Check again.
 func (s *Service) continueHeld(ctx context.Context) error {
-	held, err := s.HeldDeliveries(ctx)
+	held, err := s.HeldDeliveries(ctx, Schedules(ctx, s.DB.SQL()))
 	if err != nil {
 		return err
 	}

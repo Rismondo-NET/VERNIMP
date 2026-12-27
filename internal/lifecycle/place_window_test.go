@@ -246,21 +246,37 @@ func TestAnInvalidSystemWindowNamesWhomItHolds(t *testing.T) {
 	held := false
 	f.s.UpdateHold = func() (bool, error) { return held, nil }
 	f.exec(`UPDATE consumers SET config='{"deliveryWindow":{"days":"daily","startUtc":"10:00","endUtc":"10:01"}}'`)
-	says := func(want string) {
+	const want = "The maintenance window of this system is shorter than 15 minutes, so no change fits. Make it longer." +
+		" Certificates that follow the system's window wait. Certificates with a window of their own are not affected."
+	says := func() {
 		t.Helper()
 		f.clk.Advance(time.Minute)
 		held = true // only the local checks run
 		f.must(f.s.Schedule(ctx))
 		held = false
-		if a := expiryAlert(f, windowInvalid, true); !strings.HasPrefix(a.Message, want) {
+		if a := expiryAlert(f, windowInvalid, true); a.Message != want {
 			t.Fatalf("the alert says %q, want %q", a.Message, want)
 		}
 	}
-	says("Automatic delivery is blocked. The")
+	says()
 	f.placeWindow("there", "next", anyTime)
-	says("Automatic delivery is blocked for 1 of 2 certificates. The others have a window of their own.")
+	says()
 	f.placeWindow("bind", "cert", anyTime)
-	says("Every certificate here has a window of its own, so this blocks none of them now.")
+	says()
+	// One that an earlier version stored with a number is read without it.
+	old := store.Alert{ObjectType: "consumer", ObjectID: "cons", Condition: windowInvalid,
+		Message: "Automatic delivery is blocked for 1 of 2 certificates. The others have a window of their own. The maintenance window of this consumer is shorter than 15 minutes, so no change fits. Make it longer."}
+	if got := AlertMessage(old); got != want {
+		t.Fatalf("an old message: %q", got)
+	}
+	old.Message = "Automatic delivery is blocked for 1 of 2 certificates. The others have a window of their own. Correct the maintenance window on this consumer."
+	if got := AlertMessage(old); got != systemWindowInvalid(false) || strings.ContainsAny(got, "0123456789") {
+		t.Fatalf("an old message: %q", got)
+	}
+	old.Condition += ":cert"
+	if AlertMessage(old) != old.Message {
+		t.Fatal("the message about an own window changed")
+	}
 }
 
 // A window from before the minimum of 15 minutes still opens. Following it
@@ -454,9 +470,4 @@ func TestAProposedWindowFollowsTheRuleThatDecides(t *testing.T) {
 	}
 }
 
-func (f *initFixture) schedules() func(store.Consumer, string) Schedule {
-	f.t.Helper()
-	of, err := Schedules(f.t.Context(), f.db.SQL())
-	f.must(err)
-	return of
-}
+func (f *initFixture) schedules() ScheduleReader { return Schedules(f.t.Context(), f.db.SQL()) }

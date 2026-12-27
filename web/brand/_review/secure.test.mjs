@@ -456,6 +456,36 @@ test('a stopped setup says that an administrator goes beyond the rules of the te
   assert.doesNotMatch(page(setup(stopped)), /goes beyond/);
 });
 
+test('a stopped setup shows the review of now beside the one button that agrees to it', () => {
+  const stop = (more) => ({ needs: 'repair', steps: steps('done', 'done', { state: 'person', action: 'continue', problem: { code: 'failed', message: 'the maintenance window of this certificate on the system changed. Review the place again', evidence: {} } }, 'waiting'), ...more });
+  const place = (window) => ({ kind: 'global/admin', params: {}, options: {}, endpoints: [{ host: 'fw.example.test', port: 8443 }], check: 'wire', window });
+  const off = { days: 'off', startUtc: '', endUtc: '', timeZone: '' }, night = { ...off, days: 'daily', startUtc: '22:00', endUtc: '04:00', timeZone: 'Europe/Vienna' };
+  const show = (window, more) => page(setup(stop({ review: { revision: 'now.1', places: [place(window)] }, ...more })));
+  for (const [window, says] of [
+    [{ system: true, ...off }, /Maintenance window: the same as the system, any time\./],
+    [{ system: true, ...night }, /Maintenance window: the same as the system, every day, 22:00 to 04:00 Europe\/Vienna, ends the next day\./],
+    [{ system: true, ...off, days: '' }, /Maintenance window: the same as the system, a window that has to be corrected\./],
+    [{ system: false, ...off }, /Maintenance window: its own, any time\. The certificate already has it/],
+  ]) {
+    const html = show(window), [review, progress] = html.split('aria-label="Progress"');
+    assert.match(review, says);
+    assert.match(review, /<h2[^>]*>\s*Review\s*<\/h2>[^]*The maintenance window of this certificate on the system changed\. Review the place again\.<[^]*Maintenance window: /, 'the cause comes first');
+    assert.match(review, /Maintenance window: [^]*data-action="secure-continue"[^>]*data-revision="now\.1"/);
+    assert.equal(html.match(/data-action="secure-continue"/g).length, 1);
+    assert.doesNotMatch(html, /Next step\.|then retry/);
+    assert.doesNotMatch(progress, /secure-continue|on the system changed/);
+    assert.match(words({ text: progress }), /The cause is in the review above\./);
+  }
+  // Who may not continue reads the same and has no button. Another stop keeps its own action and shows no review.
+  assert.doesNotMatch(show({ system: true, ...off }, { mayManage: false }), /secure-continue|then continue/);
+  assert.match(show({ system: true, ...off }, { mayManage: false }), /the same as the system/);
+  assert.doesNotMatch(page(setup({ needs: 'repair', steps: steps('done', 'done', { state: 'person', action: 'check', problem: { code: 'setup_not_seen', message: 'Not seen.', evidence: {} } }, 'waiting') })), /<h2[^>]*>\s*Review\s*</);
+  // Before the start a system without a window needs no line about it.
+  const draft = (window) => page(setup({ state: 'draft', steps: [], review: { places: [place(window)] } }), null);
+  assert.doesNotMatch(draft({ system: true, ...off }), /Maintenance window/);
+  assert.match(draft({ system: true, ...night }), /the same as the system, every day/);
+});
+
 test('what is gone is said, and the way out is to start again', () => {
   const gone = page(setup({ needs: 'repair', certificateId: '', steps: steps('done', { state: 'gone', action: 'restart', problem: { code: 'setup_object_removed', message: 'The certificate was removed, or this setup may not use it any more.', evidence: { removed: 'certificate' } } }, 'waiting', 'waiting') }), null);
   assert.match(gone, /The certificate was removed[\s\S]*data-action="secure-restart"[^>]*>Start again/);
@@ -781,7 +811,7 @@ test('an installation without the agent channel starts with its connections inst
 test('the review of a new place names the window that the certificate already has there', () => {
   const place = { kind: 'global/admin', params: {}, options: {}, endpoints: [{ host: 'fw.example.test', port: 8443 }], check: 'wire' };
   const shown = (window) => words({ text: page(setup({ state: 'draft', version: 'v1', review: { places: [{ ...place, ...(window && { window }) }] } })) });
-  assert.match(shown({ system: false, days: 'daily', startUtc: '22:00', endUtc: '04:00', timeZone: 'Europe/Vienna' }), /Maintenance window: its own, Every day, 22:00 to 04:00 Europe\/Vienna, ends the next day\. The certificate already has it on this system\./);
+  assert.match(shown({ system: false, days: 'daily', startUtc: '22:00', endUtc: '04:00', timeZone: 'Europe/Vienna' }), /Maintenance window: its own, every day, 22:00 to 04:00 Europe\/Vienna, ends the next day\. The certificate already has it on this system\./);
   assert.match(shown({ system: false, days: 'off', startUtc: '', endUtc: '' }), /Maintenance window: its own, any time\./);
   assert.doesNotMatch(shown(), /Maintenance window/);
 });

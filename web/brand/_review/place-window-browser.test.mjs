@@ -2,7 +2,7 @@
 // are disposable. With VERNIMP_SHOTS the states are kept as pictures at 390, 1280 and 1920 px, light and dark.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -45,9 +45,10 @@ const go = async (hash, heading) => {
   await page.wait(`${heading}.test(document.querySelector('#main h1')?.textContent || '')`, 'the page ' + hash);
 };
 const openPlace = () => page.eval(`(() => { const d = document.querySelector('#place-${at.place}'); if (d) d.open = true; return !!d; })()`);
-const shot = async (name) => {
+const shot = async (name, to = '') => {
   for (const width of [390, 768, 1920, 1280]) {
     await page.size(width, width === 390 ? 844 : 900);
+    if (to) await page.eval(`document.querySelector(${js(to)}).scrollIntoView({ block: 'center' })`);
     const over = await page.eval(`(() => { const m = document.querySelector('#modal'); return [document.documentElement.scrollWidth - innerWidth, m.open ? m.scrollWidth - m.clientWidth : 0]; })()`);
     assert.ok(Math.max(...over) <= 0, `${name} at ${width}: ${over} px too wide`);
     if (!process.env.VERNIMP_SHOTS || width === 768) continue;
@@ -166,6 +167,7 @@ test('the review of a new place and of a switch say which window applies afterwa
   await until('its version', () => get('certificates/' + second), (c) => c.currentVersion === 1);
   const draft = await request('system-setups', { connectionProfileId: at.connection, plan: { certificateId: at.certificate, unattended: true,
     places: [{ kind: 'user.setting/auth-cert', params: {}, endpoints: [{ host: s.device.host, port: s.device.authPort, sni: `mail.${s.zone}` }] }] } });
+  at.setup = draft.id;
   await page.eval(`location.hash = ${js('#secure/' + draft.id)}`);
   await says('#main', /Maintenance window: its own, Saturday and Sunday, 01:00 to 03:00 UTC\. The certificate already has it on this system\./);
   await page.eval(`[...document.querySelectorAll('#main small')].find((e) => e.textContent.startsWith('Maintenance window')).scrollIntoView({ block: 'center' })`);
@@ -183,4 +185,69 @@ test('the review of a new place and of a switch say which window applies afterwa
   await page.click('#switch-form button[type=submit]');
   await says('#modal', new RegExp(`Maintenance window of this place afterwards Same as the system: ${at.window}`));
   await shot('15-switch-review');
+});
+
+test('a setup that stopped shows the rule of now, and its button agrees to exactly that', async () => {
+  const own = async (days) => {
+    const b = (await get('consumers/' + at.consumer)).bindings.find((x) => x.certificateId === at.certificate);
+    await request(`consumers/${at.consumer}/delivery-window`, { current: b.deliveryWindowReview, place: b.id, days, startUtc: '', endUtc: '' }, 'PUT');
+  };
+  const { bindings } = await get('consumers/' + at.consumer);
+  await request(`consumers/${at.consumer}/bindings/${bindings.find((b) => b.certificateId !== at.certificate).id}`, undefined, 'DELETE');
+  await own('off');
+  const read = () => get('system-setups/' + at.setup);
+  const agreed = (await read()).review.revision;
+  assert.equal((await request(`system-setups/${at.setup}/continue`, { revision: agreed })).needs, 'approval');
+  // The window goes back to the one of the system before the approval of the pairing is given.
+  await own('system');
+  await request('approvals', { kind: 'single_use', action: 'pair', password: admin.password, objects: [{ type: 'certificate', id: at.certificate }, { type: 'consumer', id: at.consumer }, { type: 'binding_place', id: 'user.setting/auth-cert {}' }] });
+  const stopped = await until('the stop', read, (x) => x.needs === 'repair');
+  assert.notEqual(stopped.review.revision, agreed);
+  await page.eval(`location.hash = '#settings'`);
+  await page.eval(`location.hash = ${js('#secure/' + at.setup)}`);
+  await says('#main', new RegExp(`It stopped\\. Read the cause.* Review .*maintenance window of this certificate on the system changed.*Maintenance window: the same as the system, ${at.window.replace('Every', 'every')}\\..* Continue Progress .*The cause is in the review above\\.`));
+  assert.deepEqual(await page.eval(`[...document.querySelectorAll('[data-action=secure-continue]')].map((b) => b.dataset.revision)`), [stopped.review.revision]);
+  await shot('16-setup-stopped');
+  await shot('17-setup-stopped-continue', '[data-action=secure-continue]');
+  // Meanwhile somebody changes it again: the button that is still on the screen agrees to nothing.
+  await own('off');
+  const places = async () => (await get('consumers/' + at.consumer)).bindings.length;
+  await page.eval(`document.querySelector('[data-action=secure-continue]').click()`);
+  await says('#main', /Maintenance window: its own, any time\./);
+  assert.equal(await places(), 1, 'nothing was added');
+  await page.click('[data-action=secure-continue]');
+  await until('the new place', places, (n) => n === 2);
+});
+
+test('a window of one minute promises no opening on any page', async () => {
+  // The server refuses to save one, but an older version has. Its answers are kept by a test of the server.
+  const answers = JSON.parse(readFileSync(new URL('./one-minute-window.json', import.meta.url), 'utf8'));
+  await page.eval(`(() => { const real = window.fetch; window.fetch = async (url, options) => {
+    const r = await real(url, options);
+    if ((options?.method || 'GET') !== 'GET' || !window.oneMinute || !/consumers|certificates/.test(url) || !r.ok) return r;
+    const body = await r.json();
+    // Every system in the answer, wherever it stands in it.
+    const put = (x) => {
+      if (!x || typeof x !== 'object') return;
+      if (Array.isArray(x.bindings) && x.adapter) Object.assign(x, window.oneMinute.system, { bindings: x.bindings.map(({ deliveryWindow, deliveriesHeld, ...b }) => b) });
+      Object.values(x).forEach(put);
+    };
+    put(body);
+    return new Response(JSON.stringify(body), { status: r.status, headers: { 'Content-Type': 'application/json' } });
+  }; })()`);
+  for (const [when, answer] of Object.entries(answers)) {
+    await page.eval(`window.oneMinute = ${js(answer)}`);
+    await go('#systems/' + at.connection, /^Mail gateway/);
+    assert.ok(await openPlace(), 'the place row');
+    await says('#system-settings > summary', /a maintenance window has to be corrected/);
+    await says('#main', /Maintenance window Same as the system Every day, .* Automatic delivery blocked\. An administrator needs to correct the maintenance window\./);
+    await page.eval(`document.querySelector('#system-settings').open = true`);
+    const text = await page.eval(`document.querySelector('#main').innerText`);
+    assert.doesNotMatch(text, /Next opening|Window open until|Too little time|nothing new before/, when);
+    await shot(`18-one-minute-${when}`, '#system-settings [data-action=delivery-window]');
+    await go('#certificates/' + at.certificate, /^mail\./);
+    await says('#main', /Automatic delivery blocked/);
+    assert.doesNotMatch(await page.eval(`document.querySelector('#main').textContent`), /Next opening|Window open until|Too little time/, when);
+  }
+  await page.eval(`window.oneMinute = null`);
 });

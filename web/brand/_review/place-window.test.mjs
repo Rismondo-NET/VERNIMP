@@ -110,7 +110,7 @@ test('the pairing sends the window that its review showed, and reads it again fo
   await pair('intra');
   assert.deepEqual(specs.map((s) => s.request()[1].body.deliveryWindow), ['off', 'system', night.revision]);
   assert.match(String(specs[0].body.text), /any time/);
-  assert.doesNotMatch(String(specs[1].body.text), /Maintenance window/);
+  assert.match(String(specs[1].body.text), /Maintenance window: the same as the system, <strong>Every day, 22:00 to 04:00/);
   assert.match(String(specs[2].body.text), /22:00 to 04:00/);
 });
 
@@ -123,4 +123,15 @@ test('"open until" is said only when nothing holds the deliveries', () => {
   const blackout = windowState({ deliveryWindow, deliveriesHeld: { until, blackout: { name: 'Stocktaking' } } });
   assert.match(blackout, /Blackout period “Stocktaking”\. Nothing new is delivered until/);
   assert.doesNotMatch(blackout, /open until/);
+});
+
+// The answers are the server's, see TestAWindowOfOneMinuteIsAHoldWithoutAnEnd.
+test('a window that never lets a delivery start promises no opening, inside and outside its time', () => {
+  const answers = JSON.parse(readFileSync(new URL('./one-minute-window.json', import.meta.url), 'utf8'));
+  const { V } = dialog({ id: 'gate', place: 'site' });
+  for (const [when, { system, place }] of Object.entries(answers)) for (const rule of [system, V.model.ruleOf({ id: 'gate' }, place), { ...system, deliveriesHeld: { until: null, blackout: { name: 'Stocktaking' } } }]) {
+    assert.equal(V.systemParts.windowState(rule), 'Automatic delivery blocked. An administrator needs to correct the maintenance window.', when);
+  }
+  assert.equal(V.model.heldText(answers.inside.system), 'The maintenance window has to be corrected first.');
+  assert.match(V.model.heldText({ deliveriesHeld: { until: null, blackout: { name: 'Stocktaking' } } }), /“Stocktaking”\. Nothing new is delivered until the maintenance window is corrected\./);
 });

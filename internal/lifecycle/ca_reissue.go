@@ -1198,11 +1198,8 @@ func (s *Service) reissueProgress(ctx context.Context, q store.Querier, r store.
 		return nil, err
 	}
 	systems := map[string]store.Consumer{}
-	var scheduleOf func(store.Consumer, string) Schedule
+	scheduleOf := Schedules(ctx, q)
 	if len(unstarted) != 0 {
-		if scheduleOf, err = Schedules(ctx, q); err != nil {
-			return nil, err
-		}
 		all, err := store.ListConsumers(ctx, q)
 		if err != nil {
 			return nil, err
@@ -1214,7 +1211,9 @@ func (s *Service) reissueProgress(ctx context.Context, q store.Querier, r store.
 	for n := range out {
 		p := &out[n]
 		if version := newest[p.CertificateID]; version != "" {
-			s.reissueDelivery(p, version, counts[p.CertificateID].BindingCounts, unstarted[p.CertificateID], systems, scheduleOf)
+			if err := s.reissueDelivery(p, version, counts[p.CertificateID].BindingCounts, unstarted[p.CertificateID], systems, scheduleOf); err != nil {
+				return nil, err
+			}
 		}
 		p.Group = reissueGroup(*p)
 	}

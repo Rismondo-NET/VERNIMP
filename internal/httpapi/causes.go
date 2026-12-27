@@ -142,11 +142,9 @@ func (s *Server) windowGuidance(ctx context.Context, sn *snapshot, d store.Deplo
 	if err != nil || !policy.ContinueHeld {
 		return err
 	}
-	if err := sn.loadSchedules(ctx, s.db()); err != nil {
-		return err
-	}
-	c.Evidence = lifecycle.WindowEvidence(sn.scheduleOf(sn.consumers[d.ConsumerID], d.CertificateID), c.Evidence, sn.now)
-	return nil
+	rule, err := sn.scheduleOf(sn.consumers[d.ConsumerID], d.CertificateID)
+	c.Evidence = lifecycle.WindowEvidence(rule, c.Evidence, sn.now)
+	return err
 }
 
 // jobCause is the cause of a job that failed or waits, nil when it does not.

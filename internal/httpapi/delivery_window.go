@@ -1,8 +1,6 @@
 package httpapi
 
 import (
-	"context"
-
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
@@ -14,26 +12,27 @@ type placeWindow struct {
 	review string
 }
 
-// loadSchedules reads the time rules once, for everything that one answer says.
-func (sn *snapshot) loadSchedules(ctx context.Context, q store.Querier) (err error) {
-	if sn.scheduleOf == nil {
-		sn.scheduleOf, err = lifecycle.Schedules(ctx, q)
+// schedules are the time rules for everything that one answer says. They are
+// read once, with the first question.
+func (s *Server) schedules(c *call) lifecycle.ScheduleReader {
+	if c.scheduleOf == nil {
+		c.scheduleOf = lifecycle.Schedules(c.r.Context(), s.db())
 	}
-	return err
+	return c.scheduleOf
 }
 
 // placeWindows are those of a system by certificate.
-func (s *Server) placeWindows(ctx context.Context, sn *snapshot, consumer store.Consumer, bindings []store.Binding) (map[string]placeWindow, error) {
-	if err := sn.loadSchedules(ctx, s.db()); err != nil {
-		return nil, err
-	}
+func (sn *snapshot) placeWindows(consumer store.Consumer, bindings []store.Binding) (map[string]placeWindow, error) {
 	places := map[string][]store.Binding{}
 	for _, b := range bindings {
 		places[b.CertificateID] = append(places[b.CertificateID], b)
 	}
 	out := map[string]placeWindow{}
 	for certificate, of := range places {
-		rule := sn.scheduleOf(consumer, certificate)
+		rule, err := sn.scheduleOf(consumer, certificate)
+		if err != nil {
+			return nil, err
+		}
 		w := placeWindow{own: rule.OwnWindow(sn.now), review: lifecycle.PlaceWindowReview(rule, certificate, of)}
 		if rule.Own() {
 			_, w.held = deliveryRules(rule, sn.now)

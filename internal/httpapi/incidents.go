@@ -108,9 +108,9 @@ type member struct {
 	// change is an order that was to change the certificate. The renewal goes on
 	// without it, so it explains nothing about that.
 	change bool
-	// ownWindows are read if the window of a system is invalid. It is not about
-	// the certificates that have their own there.
-	ownWindows map[store.DeliveryPair]string
+	// exempt are the certificates with a window of their own there, if this is
+	// about the window of a system.
+	exempt map[string]bool
 	// blocker is the object whose repair ends more than this one member.
 	blocker incidentObject
 	touches reach
@@ -357,15 +357,9 @@ func (s *Server) incidentMembers(c *call, f *fleet) ([]member, error) {
 	if alerts, err = s.withoutSettledApprovals(ctx, f, alerts); err != nil {
 		return nil, err
 	}
-	deliveries, err := s.alertDeliveries(ctx, alerts)
+	deliveries, err := s.alertDeliveries(ctx, alerts, f.scheduleOf)
 	if err != nil {
 		return nil, err
-	}
-	var ownWindows map[store.DeliveryPair]string
-	if slices.ContainsFunc(alerts, func(a store.Alert) bool { return a.Condition == windowInvalid }) {
-		if ownWindows, err = store.PairWindows(ctx, s.db()); err != nil {
-			return nil, err
-		}
 	}
 	var out []member
 	for i, a := range alerts {
@@ -374,7 +368,7 @@ func (s *Server) incidentMembers(c *call, f *fleet) ([]member, error) {
 			return nil, err
 		}
 		kind, rest, _ := strings.Cut(a.Condition, ":")
-		m := member{alert: &a, ownWindows: ownWindows, kind: kind, cause: cv, title: words.Title, nextStep: words.NextStep, page: words.Page, pageName: words.PageName,
+		m := member{alert: &a, kind: kind, cause: cv, title: words.Title, nextStep: words.NextStep, page: words.Page, pageName: words.PageName,
 			object: incidentObject{a.ObjectType, a.ObjectID, words.ObjectName}, since: a.Opened,
 			failed: failure(kind) && (kind != "deploy_failed" || cv.Severity != "info")}
 		if d := deliveries[i]; d != nil && d.redelivery != nil {
@@ -391,6 +385,17 @@ func (s *Server) incidentMembers(c *call, f *fleet) ([]member, error) {
 				m.certificate = rest
 			} else {
 				m.certificate, _ = a.RenewalEvidence["certificateId"].(string)
+			}
+			if a.Condition == windowInvalid {
+				m.exempt = map[string]bool{}
+				for _, i := range f.placesOn[a.ObjectID] {
+					id := f.places[i].Certificate.ID
+					rule, err := f.scheduleOf(f.consumers[a.ObjectID], id)
+					if err != nil {
+						return nil, err
+					}
+					m.exempt[id] = rule.Own()
+				}
 			}
 		case "connection_profile":
 			m.connection = a.ObjectID
@@ -763,8 +768,8 @@ func (f *fleet) reach(m *member) (out reach) {
 		}
 		for _, id := range out.consumers {
 			for _, i := range f.placesOn[id] {
-				if m.kind == windowInvalid && m.ownWindows[store.DeliveryPair{ConsumerID: id, CertificateID: f.places[i].Certificate.ID}] != "" {
-					continue // it has its own there
+				if m.exempt[f.places[i].Certificate.ID] {
+					continue
 				}
 				out.certificates = append(out.certificates, f.places[i].Certificate.ID)
 			}

@@ -134,10 +134,9 @@ type repairs struct {
 	f                    *fleet
 	now                  time.Time
 	kind, objectType, id string
-	plans                map[string]deliveredPlan                        // by delivery, of the newest versions
-	checks               map[string]map[string]time.Time                 // by certificate and binding
-	scheduleOf           func(store.Consumer, string) lifecycle.Schedule // read with the first delivery that did not start
-	missing              []usedPlace                                     // of the item that is read: planned places that nothing checks any more
+	plans                map[string]deliveredPlan        // by delivery, of the newest versions
+	checks               map[string]map[string]time.Time // by certificate and binding
+	missing              []usedPlace                     // of the item that is read: planned places that nothing checks any more
 }
 
 // readRepair lists all that stopped for one repair, what a person continued with
@@ -264,7 +263,7 @@ func (x *repairs) readPlans(q store.Querier, jobs []engine.Job) error {
 
 func (x *repairs) item(j engine.Job, v jobView) (item repairItem, belongs bool, err error) {
 	ctx := x.c.r.Context()
-	w, err := lifecycle.ReadStoppedWork(ctx, x.s.db(), j.ID)
+	w, err := lifecycle.StoppedWorkFrom(ctx, x.s.db(), j.ID, x.f.scheduleOf)
 	if err != nil {
 		return item, false, err
 	}
@@ -562,13 +561,11 @@ func (x *repairs) notStarted(consumer store.Consumer, certificate store.Certific
 	if consumer.Paused || certificate.Paused {
 		return workOutcome{State: workWaiting, Reason: "paused"}, nil
 	}
-	if x.scheduleOf == nil {
-		var err error
-		if x.scheduleOf, err = lifecycle.Schedules(x.c.r.Context(), x.s.db()); err != nil {
-			return workOutcome{}, err
-		}
+	rule, err := x.f.scheduleOf(consumer, certificate.ID)
+	if err != nil {
+		return workOutcome{}, err
 	}
-	if opens, short, closed := lifecycle.OutsideDeliveryWindow(x.scheduleOf(consumer, certificate.ID), x.f.now); closed {
+	if opens, short, closed := lifecycle.OutsideDeliveryWindow(rule, x.f.now); closed {
 		if short || opens.IsZero() {
 			return workOutcome{State: workStopped, Reason: "window_invalid"}, nil
 		}
@@ -630,7 +627,7 @@ func (x *repairs) delivery(d store.Deployment, j engine.Job, v jobView) (result 
 		return workOutcome{State: workWaiting, Reason: "paused"}, nil
 	case open && out.State == workStopped && slices.Contains(cause.HeldServices(), j.CauseCode):
 		// The host holds the service, and VERNIMP asks it again by itself.
-		held, err := x.s.Service.HeldDeliveries(ctx)
+		held, err := x.s.Service.HeldDeliveries(ctx, x.f.scheduleOf)
 		if i := slices.IndexFunc(held, func(h lifecycle.HeldDelivery) bool { return h.JobID == j.ID && !h.Next.IsZero() }); i >= 0 {
 			out.State, out.Reason, out.At = workWaiting, "held", stamp(held[i].Next)
 		}

@@ -171,7 +171,7 @@ type reissueTiming struct {
 	s   *Service
 	out *CAReissueReview
 	// scheduleOf and systems are read once, with the first system.
-	scheduleOf func(c store.Consumer, certificateID string) Schedule
+	scheduleOf ScheduleReader
 	systems    map[string]store.Consumer
 	// issued are the sets of names that each directory issued before.
 	issued map[string]map[string]bool
@@ -212,10 +212,7 @@ func (t *reissueTiming) add(ctx context.Context, q store.Querier, item *CAReissu
 		}
 	}
 	if len(item.Targets) != 0 && t.scheduleOf == nil {
-		var err error
-		if t.scheduleOf, err = Schedules(ctx, q); err != nil {
-			return err
-		}
+		t.scheduleOf = Schedules(ctx, q)
 		t.systems = map[string]store.Consumer{}
 	}
 	for _, place := range item.Targets {
@@ -227,7 +224,11 @@ func (t *reissueTiming) add(ctx context.Context, q store.Querier, item *CAReissu
 			}
 			t.systems[c.ID], out.Systems[c.ID] = c, CAReissueSystem{Paused: c.Paused, Opens: map[string]time.Time{}, Blocked: []string{}}
 		}
-		opens, _, closed := OutsideDeliveryWindow(t.scheduleOf(c, item.CertificateID), s.Clock.Now())
+		rule, err := t.scheduleOf(c, item.CertificateID)
+		if err != nil {
+			return err
+		}
+		opens, _, closed := OutsideDeliveryWindow(rule, s.Clock.Now())
 		if !closed {
 			continue
 		}
@@ -297,7 +298,7 @@ func (t *reissueTiming) limit(ctx context.Context, q store.Querier, item *CAReis
 // delivering only while something goes on by itself. What ended without proof
 // needs a person. unstarted are its systems that no delivery was started for;
 // scheduleOf is only asked about those.
-func (s *Service) reissueDelivery(p *CAReissueProgress, version string, b reports.BindingCounts, unstarted []store.UnstartedDelivery, systems map[string]store.Consumer, scheduleOf func(store.Consumer, string) Schedule) {
+func (s *Service) reissueDelivery(p *CAReissueProgress, version string, b reports.BindingCounts, unstarted []store.UnstartedDelivery, systems map[string]store.Consumer, scheduleOf ScheduleReader) error {
 	p.Bindings, p.Verified = b.Total, b.Verified
 	if b.Verified+b.Unprobed == b.Total {
 		if p.State == "delivering" {
@@ -306,7 +307,7 @@ func (s *Service) reissueDelivery(p *CAReissueProgress, version string, b report
 		if b.Unprobed != 0 {
 			p.Reason = strings.TrimSpace(p.Reason + " Delivered. Not every place can be checked live.")
 		}
-		return
+		return nil
 	}
 	p.State, p.Reason = "delivering", ""
 	needs := func(format string, args ...any) {
@@ -314,7 +315,7 @@ func (s *Service) reissueDelivery(p *CAReissueProgress, version string, b report
 	}
 	if b.Failed != 0 {
 		needs("The delivery to %s failed. Open the certificate to see why.", countOf(b.Failed, "place", "places"))
-		return
+		return nil
 	}
 	unproven := b.NotVerified
 	for _, d := range unstarted {
@@ -324,13 +325,17 @@ func (s *Service) reissueDelivery(p *CAReissueProgress, version string, b report
 		}
 		if c.Paused {
 			needs("Delivery to %s is paused. Resume the system.", c.Name)
-			return
+			return nil
 		}
 		unproven -= d.Places
-		starts, at := s.startsByItself(scheduleOf(c, d.CertificateID), version, d)
+		rule, err := scheduleOf(c, d.CertificateID)
+		if err != nil {
+			return err
+		}
+		starts, at := s.startsByItself(rule, version, d)
 		if !starts {
 			needs("The delivery to %s does not start by itself. Open the certificate to see why.", c.Name)
-			return
+			return nil
 		}
 		if at != nil && (p.OpensAt == nil || at.After(*p.OpensAt)) {
 			p.OpensAt = at
@@ -339,6 +344,7 @@ func (s *Service) reissueDelivery(p *CAReissueProgress, version string, b report
 	if unproven > 0 {
 		needs("Nothing proves the new certificate on %s, for example after a rollback. Open the certificate to see why.", countOf(unproven, "place", "places"))
 	}
+	return nil
 }
 
 // startsByItself says whether the scheduler starts the first delivery of a

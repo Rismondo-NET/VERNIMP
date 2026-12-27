@@ -162,8 +162,6 @@ type RedeliveryFacts struct {
 	bindings map[DeliveryPair][]store.Binding
 	attempts map[string]store.Deployment // by binding
 	jobs     map[string]engine.Job
-	// scheduleOf is read with the jobs, which decide whether anything is judged.
-	scheduleOf func(c store.Consumer, certificateID string) Schedule
 }
 
 // RedeliveryFacts reads them for RedeliveryStatusFrom.
@@ -172,15 +170,14 @@ func (s *Service) RedeliveryFacts(ctx context.Context, pairs []DeliveryPair) (f 
 		return f, nil
 	}
 	err = s.DB.Read(ctx, func(tx *sql.Tx) (err error) {
-		f, err = readRedeliveryFacts(ctx, tx, pairs, nil)
+		f, err = readRedeliveryFacts(ctx, tx, pairs)
 		return err
 	})
 	return f, err
 }
 
-// readRedeliveryFacts reads the windows as well, unless a reader has them.
-func readRedeliveryFacts(ctx context.Context, q store.Querier, pairs []DeliveryPair, scheduleOf func(store.Consumer, string) Schedule) (RedeliveryFacts, error) {
-	f := RedeliveryFacts{scheduleOf: scheduleOf, bindings: map[DeliveryPair][]store.Binding{}}
+func readRedeliveryFacts(ctx context.Context, q store.Querier, pairs []DeliveryPair) (RedeliveryFacts, error) {
+	f := RedeliveryFacts{bindings: map[DeliveryPair][]store.Binding{}}
 	wanted, certificates := map[DeliveryPair]bool{}, make([]string, len(pairs))
 	for i, p := range pairs {
 		wanted[p], certificates[i] = true, p.CertificateID
@@ -216,10 +213,7 @@ func readRedeliveryFacts(ctx context.Context, q store.Querier, pairs []DeliveryP
 	if len(jobs) == 0 {
 		return f, nil
 	}
-	if f.jobs, err = engine.JobsIn(ctx, q, jobs); err != nil || f.scheduleOf != nil {
-		return f, err
-	}
-	f.scheduleOf, err = Schedules(ctx, q)
+	f.jobs, err = engine.JobsIn(ctx, q, jobs)
 	return f, err
 }
 
@@ -237,14 +231,15 @@ func stoppedDelivery(d store.Deployment) bool {
 // served by the same delivery share one answer. q may be the admission
 // transaction: the same judgement decides there again.
 func (s *Service) redeliveries(ctx context.Context, q store.Querier, consumer store.Consumer, v store.Version) ([]*Redelivery, error) {
-	facts, err := readRedeliveryFacts(ctx, q, []DeliveryPair{{ConsumerID: consumer.ID, CertificateID: v.CertificateID}}, nil)
+	facts, err := readRedeliveryFacts(ctx, q, []DeliveryPair{{ConsumerID: consumer.ID, CertificateID: v.CertificateID}})
 	if err != nil {
 		return nil, err
 	}
-	return s.judgeDeliveries(ctx, q, facts, consumer, v)
+	return s.judgeDeliveries(ctx, q, facts, consumer, v, eachSchedule(ctx, q))
 }
 
-func (s *Service) judgeDeliveries(ctx context.Context, q store.Querier, facts RedeliveryFacts, consumer store.Consumer, v store.Version) ([]*Redelivery, error) {
+// judgeDeliveries asks scheduleOf only when there is a delivery to judge.
+func (s *Service) judgeDeliveries(ctx context.Context, q store.Querier, facts RedeliveryFacts, consumer store.Consumer, v store.Version, scheduleOf ScheduleReader) ([]*Redelivery, error) {
 	if facts.newest[v.CertificateID].Version.ID != v.ID {
 		return nil, nil
 	}
@@ -261,12 +256,20 @@ func (s *Service) judgeDeliveries(ctx context.Context, q store.Querier, facts Re
 		places[d.ID] = append(places[d.ID], b.ID)
 	}
 	var out []*Redelivery
+	var rule *Schedule // of the one pair, for all its deliveries
 	for _, d := range deliveries {
 		job, kept := facts.jobs[d.JobID] // else the history of the job was cleaned up
 		if !kept || d.SupersededBy != "" || !unserved(d, v) {
 			continue
 		}
-		r, err := s.redelivery(ctx, q, consumer, v, facts.scheduleOf(consumer, v.CertificateID), d, job, places[d.ID])
+		if rule == nil {
+			x, err := scheduleOf(consumer, v.CertificateID)
+			if err != nil {
+				return nil, err
+			}
+			rule = &x
+		}
+		r, err := s.redelivery(ctx, q, consumer, v, *rule, d, job, places[d.ID])
 		if err != nil {
 			return nil, err
 		}
@@ -519,26 +522,26 @@ func (s *Service) holdRedelivery(ctx context.Context, q store.Querier, consumer 
 // RedeliveryStatus is what follows the newest deliveries of version v to the
 // consumer, for a reader, with how urgent the alert about each is. scheduleOf is
 // what the reader has from Schedules.
-func (s *Service) RedeliveryStatus(ctx context.Context, consumer store.Consumer, v store.Version, scheduleOf func(c store.Consumer, certificateID string) Schedule) ([]*Redelivery, error) {
+func (s *Service) RedeliveryStatus(ctx context.Context, consumer store.Consumer, v store.Version, scheduleOf ScheduleReader) ([]*Redelivery, error) {
 	var facts RedeliveryFacts
 	err := s.DB.Read(ctx, func(tx *sql.Tx) (err error) {
-		facts, err = readRedeliveryFacts(ctx, tx, []DeliveryPair{{ConsumerID: consumer.ID, CertificateID: v.CertificateID}}, scheduleOf)
+		facts, err = readRedeliveryFacts(ctx, tx, []DeliveryPair{{ConsumerID: consumer.ID, CertificateID: v.CertificateID}})
 		return err
 	})
 	if err != nil || facts.newest[v.CertificateID].Version.ID != v.ID {
 		return nil, err
 	}
-	return s.RedeliveryStatusFrom(ctx, facts, consumer, v.CertificateID)
+	return s.RedeliveryStatusFrom(ctx, facts, consumer, v.CertificateID, scheduleOf)
 }
 
 // RedeliveryStatusFrom is RedeliveryStatus for the newest version of one of the
 // pairs that the facts were read for.
-func (s *Service) RedeliveryStatusFrom(ctx context.Context, facts RedeliveryFacts, consumer store.Consumer, certificateID string) ([]*Redelivery, error) {
+func (s *Service) RedeliveryStatusFrom(ctx context.Context, facts RedeliveryFacts, consumer store.Consumer, certificateID string, scheduleOf ScheduleReader) ([]*Redelivery, error) {
 	q, v := s.DB.SQL(), facts.newest[certificateID].Version
 	if v.ID == "" {
 		return nil, nil
 	}
-	all, err := s.judgeDeliveries(ctx, q, facts, consumer, v)
+	all, err := s.judgeDeliveries(ctx, q, facts, consumer, v, scheduleOf)
 	if err != nil {
 		return nil, err
 	}

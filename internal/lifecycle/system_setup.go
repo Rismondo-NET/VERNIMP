@@ -60,7 +60,8 @@ func (a Acting) setupScope(ctx context.Context, action authz.Action, setup store
 }
 
 // SystemSetups lists the setups that are not finished, without their reviews.
-func (a Acting) SystemSetups(ctx context.Context) ([]SetupStatus, error) {
+// scheduleOf is the one of the answer that shows them.
+func (a Acting) SystemSetups(ctx context.Context, scheduleOf ScheduleReader) ([]SetupStatus, error) {
 	if err := a.maySetup(authz.Read); err != nil {
 		return nil, err
 	}
@@ -73,7 +74,7 @@ func (a Acting) SystemSetups(ctx context.Context) ([]SetupStatus, error) {
 		if a.setupScope(ctx, authz.Read, setup) != nil {
 			continue
 		}
-		status, _, err := a.s.setupStatus(ctx, setup)
+		status, _, err := a.s.setupStatus(ctx, setup, scheduleOf)
 		if err != nil {
 			return nil, err
 		}
@@ -89,7 +90,7 @@ func (a Acting) SystemSetup(ctx context.Context, id string) (SetupStatus, error)
 	if err != nil {
 		return SetupStatus{}, err
 	}
-	status, now, err := a.s.setupStatus(ctx, setup)
+	status, now, err := a.s.setupStatus(ctx, setup, Schedules(ctx, a.s.DB.SQL()))
 	if err != nil {
 		return status, err
 	}
@@ -407,7 +408,7 @@ func (a Acting) ContinueSystemSetup(ctx context.Context, id, revision string) (S
 	if setup, err = a.readSetup(ctx, authz.Manage, id); err != nil {
 		return SetupStatus{}, err
 	}
-	status, now, err := a.s.setupStatus(ctx, setup)
+	status, now, err := a.s.setupStatus(ctx, setup, Schedules(ctx, a.s.DB.SQL()))
 	if err == nil {
 		status.Review, err = a.setupReview(ctx, now)
 	}

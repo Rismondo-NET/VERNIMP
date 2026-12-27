@@ -1304,6 +1304,7 @@ func (s *Server) certificateViews(c *call, archived, includeBindingIDs bool) (*f
 	if err != nil {
 		return nil, nil, err
 	}
+	sn.scheduleOf = s.schedules(c) // as the fleet below
 	teams, err := store.TeamNames(ctx, s.db())
 	if err != nil {
 		return nil, nil, err
@@ -1335,7 +1336,8 @@ func (s *Server) getCertificate(c *call) (int, any, error) {
 	if !authz.VisibleOwner(ctx, cert.OwnerTeamID) {
 		return failed(store.ErrNotFound)
 	}
-	sn := s.newSnapshot()
+	sn := s.newSnapshot(ctx)
+	sn.scheduleOf = s.schedules(c) // as the fleet below
 	if err := sn.addCertificate(ctx, s.db(), cert); err != nil {
 		return failed(err)
 	}
@@ -1741,7 +1743,7 @@ func (s *Server) pauseConsumer(c *call) (int, any, error)    { return s.setPause
 
 func (s *Server) listConsumers(c *call) (int, any, error) {
 	ctx := c.r.Context()
-	sn := s.newSnapshot()
+	sn := s.newSnapshot(ctx)
 	if err := sn.loadConsumerAlerts(ctx, s.db()); err != nil {
 		return failed(err)
 	}
@@ -1898,7 +1900,7 @@ func (s *Server) describeConsumer(c *call, sn *snapshot, consumer store.Consumer
 	for _, l := range marked {
 		leaked[l.VersionID] = true
 	}
-	windows, err := s.placeWindows(ctx, sn, consumer, bindings)
+	windows, err := sn.placeWindows(consumer, bindings)
 	if err != nil {
 		return consumerDetail{}, err
 	}
@@ -2609,7 +2611,7 @@ func (s *Server) getDeployment(c *call) (int, any, error) {
 	if err != nil {
 		return failed(err)
 	}
-	sn := s.newSnapshot()
+	sn := s.newSnapshot(ctx)
 	sn.consumers[consumer.ID] = consumer
 	if err := sn.addCertificate(ctx, s.db(), cert); err != nil {
 		return failed(err)
@@ -3083,7 +3085,7 @@ func (s *Server) alertViews(c *call, alerts []store.Alert) ([]alertView, error) 
 	if alerts, err = s.visibleAlerts(c, alerts); err != nil {
 		return nil, err
 	}
-	deliveries, err := s.alertDeliveries(c.r.Context(), alerts)
+	deliveries, err := s.alertDeliveries(c.r.Context(), alerts, s.schedules(c))
 	if err != nil {
 		return nil, err
 	}

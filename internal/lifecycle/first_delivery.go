@@ -193,7 +193,7 @@ func untouched(bindings []store.Binding, key string) []string {
 // a setup does: for something that ends by itself, or for a person, with the
 // cause and the one thing to do about it. It never waits without an end. It is
 // nil if none is requested. scheduleOf is what the reader has from Schedules.
-func (s *Service) FirstDeliveryStep(ctx context.Context, b store.Binding, scheduleOf func(c store.Consumer, certificateID string) Schedule) (*SetupStep, error) {
+func (s *Service) FirstDeliveryStep(ctx context.Context, b store.Binding, scheduleOf ScheduleReader) (*SetupStep, error) {
 	if b.FirstDelivery != store.FirstDeliveryAutomatic {
 		return nil, nil
 	}
@@ -229,7 +229,11 @@ func (s *Service) FirstDeliveryStep(ctx context.Context, b store.Binding, schedu
 		setupJob(st, job)
 		return st, nil
 	}
-	return st, s.firstDeliveryStep(ctx, cert, consumer, b, version, b.Created, scheduleOf(consumer, cert.ID), st)
+	rule, err := scheduleOf(consumer, cert.ID)
+	if err != nil {
+		return nil, err
+	}
+	return st, s.firstDeliveryStep(ctx, cert, consumer, b, version, b.Created, rule, st)
 }
 
 // firstDeliveryStep looks at a certificate that can be delivered. since is when

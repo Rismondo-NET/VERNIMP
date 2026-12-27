@@ -573,7 +573,7 @@
   function placeWindowWords(data, b) {
     const own = b.deliveryWindow, system = data.deliveryWindow;
     if (own) return html`${V.systemParts.windowSummary(own).replace(/^./, (c) => c.toUpperCase())}<small>Its own window, instead of the system’s.${own.days !== 'off' && own.state !== 'invalid' ? ` ${V.systemParts.windowState(model.ruleOf(data, b))}` : ''}</small>`;
-    return html`Same as the system<small>${system ? V.systemParts.windowSummary(system).replace(/^./, (c) => c.toUpperCase()) + '.' : 'No time restriction.'}</small>`;
+    return html`Same as the system<small>${system ? V.systemParts.windowSummary(system).replace(/^./, (c) => c.toUpperCase()) + '.' + (model.stuckWindow(data) && system.state !== 'invalid' ? ` ${V.systemParts.windowState(data)}` : '') : 'No time restriction.'}</small>`;
   }
 
   /** What else can be done at a place. What is impossible now is left out; what a person would look for says why. */
@@ -719,7 +719,7 @@
   /** The places that keep to a window of their own, named under the system's window. */
   function ownWindows(c) {
     const list = (c.bindings || []).filter((b) => b.deliveryWindow);
-    return list.length > 0 && html`<p class="hint">${list.length === 1 ? 'One place has' : `${list.length} places have`} a window of ${list.length === 1 ? 'its' : 'their'} own: ${list.map((b) => `${parts.placeName(b, b.kind)} (${V.systemParts.windowSummary(b.deliveryWindow)})`).join('; ')}. Change it at the place.</p>`;
+    return list.length > 0 && html`<p class="hint">${list.length === 1 ? 'One place has' : `${list.length} places have`} a window of ${list.length === 1 ? 'its' : 'their'} own: ${list.map((b) => `${parts.placeName(b, b.kind)} (${V.systemParts.windowSummary(b.deliveryWindow)}${model.stuckWindow(b) && b.deliveryWindow.state !== 'invalid' ? ', has to be corrected' : ''})`).join('; ')}. Change it at the place.</p>`;
   }
   /** What it means that a system has no window. A blackout period still holds it, and a place can have its own. */
   function noWindow(c) {
@@ -731,6 +731,8 @@
   /** The time rule of a system in the line of its closed settings. It speaks for all places only while none has its own window. */
   function scheduleWords(data) {
     if (data.paused) return 'deliveries are paused';
+    const rules = data.bindings?.length ? data.bindings.map((b) => model.ruleOf(data, b)) : [data];
+    if (rules.some(model.stuckWindow)) return 'a maintenance window has to be corrected';
     if ((data.bindings || []).some((b) => b.deliveryWindow)) return 'maintenance windows differ by place';
     return data.deliveriesHeld?.until ? `nothing new before ${ui.dateTime(data.deliveriesHeld.until)}` : data.deliveryWindow ? 'maintenance window set' : '';
   }

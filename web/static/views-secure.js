@@ -1148,6 +1148,16 @@
       ${b.canChange.length > 0 && html`<p class="notice"><strong>Exchange can change these too:</strong> <span class="break">${list(b.canChange.map(words))}</span>. ${one ? 'It does' : 'They do'} not use the old certificate. Exchange moves ${one ? 'it' : 'them'} by itself if the new one has the right name.</p>`}`;
   }
 
+  /**
+   * The maintenance window that a place gets. The one of the system is left out only before the start and while it
+   * allows any time: once something is there, the rule may have changed since the person read it.
+   */
+  function placeWindow(setup, { window: w }) {
+    if (!w || w.system && w.days === 'off' && setup.state === 'draft') return '';
+    const words = V.systemParts.windowSummary(w.days ? w : { state: 'invalid' }).replace(/^Every/, 'every');
+    return html`<small>Maintenance window: ${w.system ? html`the same as the system, ${words}.` : html`its own, ${words}. The certificate already has it on this system.`}</small>`;
+  }
+
   /** The facts a person agrees to, all from the review of the server. */
   function reviewFacts(data) {
     const { setup, kinds } = data;
@@ -1167,7 +1177,7 @@
         ${r.missingNames.length > 0 && html`<p class="notice"><strong>No longer in the certificate:</strong> <span class="break">${list(r.missingNames)}</span>. People who use ${r.missingNames.length === 1 ? 'this name' : 'these names'} get a warning.</p>`}
         ${r.places.some((p) => p.before?.moreNames) && html`<p class="notice">The old certificate has more names than the computer reported. Compare them before you go on.</p>`}`],
       ['Goes to', html`${r.system}${r.port > 0 && html` <small class="secure-inline"><code>${model.addressOf(r)}</code></small>`}
-        <ul class="plain">${r.places.map((p) => html`<li>${text(p)}${Object.entries(p.options).map(([k, v]) => html`<small>${k}: ${v}</small>`)}${p.window && html`<small>Maintenance window: its own, ${V.systemParts.windowSummary(p.window.days ? p.window : { state: 'invalid' })}. The certificate already has it on this system.</small>`}</li>`)}</ul>`],
+        <ul class="plain">${r.places.map((p) => html`<li>${text(p)}${Object.entries(p.options).map(([k, v]) => html`<small>${k}: ${v}</small>`)}${placeWindow(setup, p)}</li>`)}</ul>`],
       ...r.places.filter((p) => p.before).map(({ before: b }) => ['Gets the new certificate', beforeFacts(b, r)]),
       r.keyOnComputer && ['Private key', html`Made on ${r.system} and never sent<small>VERNIMP cannot download or back up this key, and no other system can use it. If ${r.system} is lost, order a new certificate.</small>`],
       r.ownerTeam && ['Belongs to', html`${r.ownerTeam}${beyondTeam(r)}`],
@@ -1210,10 +1220,18 @@
         ${(allowed || draft) && html`<button type="submit" class="primary">${!draft ? approvals.length ? 'Approve' : 'Deliver' : allowed || !approvals.length ? setup.review.certificate.id ? 'Deliver' : 'Order and deliver' : 'Start and wait for approval'}</button>`}</div></form>`;
   }
 
-  /** The same review before the start and while it waits for an approval. */
+  /** Stopped, and it goes on with what the review says now. So the review is shown, and only it has the button. */
+  const continues = (setup) => setup.needs === 'repair' && setup.steps.some((s) => s.action === 'continue');
+
+  /** The same review before the start, while it waits for an approval and where it stopped. */
   function reviewPanel(data) {
     const { setup } = data;
     const { problems } = setup.review;
+    if (continues(setup)) {
+      const stops = setup.steps.filter((s) => s.action === 'continue');
+      return panel('Review', html`${stops.map((s) => stopCause(s, data))}${setup.review.places.length > 0 && reviewFacts(data)}
+        ${setup.mayManage && html`<div class="actions">${continueButton(setup, stops.some((s) => linked(s, data)) ? '' : 'primary')}</div>`}`);
+    }
     if (setup.state !== 'draft' && setup.needs !== 'approval') return '';
     return panel('Review', html`${setup.review.places.length > 0 && reviewFacts(data)}
       ${!setup.mayManage && setup.state === 'draft' ? html`<p>${setup.author} prepared this. An administrator, or a manager of the team that owns it, can start it.</p>`
@@ -1283,7 +1301,8 @@
     const { setup, cert } = data;
     const issuer = setup.review.certificate.issuer || 'The authority';
     const row = rowOf(step, data);
-    const waits = step.action === 'approve' ? 'Waits for an approval.' : step.action === 'confirm' && 'Waits for you. See the review above.';
+    const waits = step.action === 'approve' ? 'Waits for an approval.' : step.action === 'confirm' ? 'Waits for you. See the review above.'
+      : step.action === 'continue' && continues(setup) && 'The cause is in the review above.';
     switch (step.key) {
       case 'prepare': return ['Preparation', waits || step.state === 'done' && cert && html`<a href="#certificates/${encodeURIComponent(cert.id)}">${cert.name}</a> may be installed on ${setup.connectionName}.`];
       case 'issue': {
@@ -1331,25 +1350,38 @@
         ...V.pieces.deliveryAccess(delivery.mode, binding.teamManaged ?? consumer.teamManaged) }) };
   }
 
+  const stopOf = (step, { setup }) => step.problem.code ? named(causeOf(step.problem), setup.connectionName) : null;
+  /** The cause has a link that solves it, which is then the first thing to do. */
+  const linked = (step, data) => V.causes.wants(stopOf(step, data)) === 'link';
+  /** Continues with the review of this page and no other. The server refuses if something else applies by then. */
+  const continueButton = (setup, tone) => button('Continue', { action: 'secure-continue', data: { id: setup.id, revision: setup.review.revision }, tone });
+  /** A refusal of the server is written like the rest of a line. Here it stands alone. */
+  const sentence = (text) => text.replace(/^[a-z](?=[a-z]* )/, (c) => c.toUpperCase()).replace(/[^.!?]$/, '$&.');
+  /** Why a step stopped. For a cause without a repair of its own the review and "Continue" are the next step. */
+  function stopCause(step, data) {
+    const row = rowOf(step, data);
+    return problemBlock({ ...step.problem, message: sentence(stopOf(step, data)?.summary || step.problem.message) }, { key: step.key + step.place, lead: true, step: step.action !== 'continue' || step.problem.code !== 'failed', certificateHref: '#certificates/' + encodeURIComponent(data.cert?.id || ''), consumerHref: row && '#consumers/' + encodeURIComponent(row.consumer.id), ...(row && step.action === 'retry' && heldPlace(row)) });
+  }
+
   /** The cause of a stopped step and the one action the server names for it. */
   function repair(step, data) {
     const { setup, cert } = data;
-    const cause = step.problem.code ? named(causeOf(step.problem), setup.connectionName) : null;
-    const tone = V.causes.wants(cause) === 'link' ? '' : 'primary';
+    const tone = linked(step, data) ? '' : 'primary';
     const row = rowOf(step, data);
     const next = cert && ['order', 'retry'].includes(step.action) && step.key === 'issue' && V.certificateNext(cert);
-    const action = step.action === 'continue' || step.action === 'restart' ? setup.mayManage && button(step.action === 'restart' ? 'Start again' : 'Continue', { action: 'secure-' + step.action, data: { id: setup.id, revision: setup.review.revision }, tone })
+    const action = step.action === 'continue' ? setup.mayManage && continueButton(setup, tone)
+      : step.action === 'restart' ? setup.mayManage && button('Start again', { action: 'secure-restart', data: { id: setup.id }, tone })
       : next ? next.markup(tone) || linkButton('Open the certificate', '#certificates/' + encodeURIComponent(cert.id), tone)
       : row && (step.action === 'check' ? V.bindingCheckButton(row.consumer, row.binding, { primary: !!tone }) : step.action !== 'resume' && placeAction(row, tone));
-    return html`${problemBlock({ ...step.problem, message: cause?.summary || step.problem.message }, { key: step.key + step.place, lead: true, certificateHref: '#certificates/' + encodeURIComponent(cert?.id || ''), consumerHref: row && '#consumers/' + encodeURIComponent(row.consumer.id), ...(row && step.action === 'retry' && heldPlace(row)) })}
-      ${step.action === 'continue' && beyondTeam(setup.review)}${step.action === 'order' && next.note && html`<p>${next.note}</p>`}${action && html`<div class="actions">${action}</div>`}`;
+    return html`${stopCause(step, data)}
+      ${step.action === 'order' && next.note && html`<p>${next.note}</p>`}${action && html`<div class="actions">${action}</div>`}`;
   }
 
   const progressMarkup = (data) => html`<ol class="track secure-track" aria-label="Progress">${data.setup.steps.map((step) => {
     const [mark, word, css] = ['approve', 'confirm'].includes(step.action) ? APPROVE : MARKS[step.state];
     const [label, text] = stepText(step, data);
     return html`<li class="${css}" ${['working', 'person'].includes(step.state) && html`aria-current="step"`}><span class="track-icon" aria-hidden="true">${mark}</span>
-      <div class="track-copy"><strong>${label}</strong><span class="visually-hidden"> ${word}.</span>${text && html`<p>${text}</p>`}${step.problem && !['approve', 'confirm'].includes(step.action) && repair(step, data)}</div></li>`;
+      <div class="track-copy"><strong>${label}</strong><span class="visually-hidden"> ${word}.</span>${text && html`<p>${text}</p>`}${step.problem && !['approve', 'confirm'].includes(step.action) && !(step.action === 'continue' && continues(data.setup)) && repair(step, data)}</div></li>`;
   })}</ol>`;
 
   /** What is true now. That it was finished once is history. */
@@ -1365,7 +1397,7 @@
       return [gone ? html`${{ prepare: 'The connection to', issue: 'The certificate for' }[gone.key] || 'A place on'} ${name} is gone` : setup.needs ? html`${name} needs attention` : name, html`Finished on ${date(setup.updatedAt)}.`];
     }
     if (setup.state === 'finished') return [setup.steps.some((s) => s.key === 'place' && s.state === 'done') ? html`The certificate is on ${name}` : html`${name} serves the new certificate`, cert && html`${cert.names.slice(0, 3).join(', ')}${cert.names.length > 3 && ` +${cert.names.length - 3}`}`];
-    return [html`Putting the certificate on ${name}`, setup.steps.some((s) => s.state === 'gone') ? 'It cannot go on.' : setup.needs === 'repair' ? 'It stopped. Solve the cause below and it goes on from there.' : setup.needs === 'approval' ? 'It waits for an approval and then goes on by itself.' : 'You can leave this page. VERNIMP goes on without it.'];
+    return [html`Putting the certificate on ${name}`, setup.steps.some((s) => s.state === 'gone') ? 'It cannot go on.' : continues(setup) && setup.mayManage ? 'It stopped. Read the cause and what applies now, then continue.' : setup.needs === 'repair' ? 'It stopped. Solve the cause below and it goes on from there.' : setup.needs === 'approval' ? 'It waits for an approval and then goes on by itself.' : 'You can leave this page. VERNIMP goes on without it.'];
   }
 
   views['secure-setup'] = {
@@ -1404,7 +1436,7 @@
       const review = reviewPanel(data);
       // A form that asks again says it at the field; otherwise it stands above the steps.
       return html`${title(name, text, done && html`${cert && linkButton('Open the certificate', '#certificates/' + encodeURIComponent(cert.id))}${V.setupGuide?.open ? linkButton('Back to the setup guide', '#settings/setup', 'primary') : linkButton('Add another certificate…', '#secure', 'primary')}`)}
-        ${data.said && (!review || setup.review.problems.length > 0) && html`<p class="notice" role="alert">${data.said}</p>`}
+        ${data.said && (!review || continues(setup) || setup.review.problems.length > 0) && html`<p class="notice" role="alert">${data.said}</p>`}
         ${review}${setup.state !== 'draft' && panel('Progress', progressMarkup(data))}
         ${done && setup.review.certificate.issuerEnvironment === 'staging' && html`<p class="notice">This is a trial certificate, so browsers do not trust it. ${cert?.actions && may('manage') ? html`<a href="#certificates/${encodeURIComponent(cert.id)}">Change its authority</a> to a trusted one when you are ready.` : ''}</p>`}
         ${setup.state === 'open' && setup.mayManage && html`<p class="secure-end">${button('Stop following this', { action: 'secure-end', data: { id: setup.id }, tone: 'link' })}</p>`}`;

@@ -96,19 +96,8 @@ type setupNow struct {
 	todo    []setupTodo
 	gone    string // connection or certificate, if it is not there any more
 	policy  string // version of the policy of a VERNIMP CA that the review shows
-	// scheduleOf is read once for all places, see schedule.
-	scheduleOf func(c store.Consumer, certificateID string) Schedule
-}
-
-// schedule is the time rule of a certificate on a system.
-func (n *setupNow) schedule(ctx context.Context, q store.Querier, c store.Consumer, certificateID string) (Schedule, error) {
-	if n.scheduleOf == nil {
-		var err error
-		if n.scheduleOf, err = Schedules(ctx, q); err != nil {
-			return Schedule{}, err
-		}
-	}
-	return n.scheduleOf(c, certificateID), nil
+	// scheduleOf is one reading for all places, and for all setups of a list.
+	scheduleOf ScheduleReader
 }
 
 type setupPlace struct {
@@ -207,7 +196,7 @@ func (s *Service) setupNow(ctx context.Context, setup store.SystemSetup) (*setup
 	db := s.DB.SQL()
 	ctx = ownerView(ctx, setup.OwnerTeamID)
 	setup.Plan.Places = slices.Clone(setup.Plan.Places)
-	n := &setupNow{setup: setup}
+	n := &setupNow{setup: setup, scheduleOf: Schedules(ctx, db)}
 	var err error
 	if n.conn, err = store.GetConnectionProfile(ctx, db, setup.ConnectionProfileID); errors.Is(err, store.ErrNotFound) {
 		n.gone = "connection"
@@ -600,8 +589,9 @@ func (s *Service) setupTodo(ctx context.Context, n *setupNow) ([]setupTodo, erro
 }
 
 // setupStatus draws the steps from the objects.
-func (s *Service) setupStatus(ctx context.Context, setup store.SystemSetup) (SetupStatus, *setupNow, error) {
+func (s *Service) setupStatus(ctx context.Context, setup store.SystemSetup, scheduleOf ScheduleReader) (SetupStatus, *setupNow, error) {
 	n, err := s.setupNow(ctx, setup)
+	n.scheduleOf = scheduleOf
 	if err != nil {
 		return SetupStatus{}, n, err
 	}
@@ -771,7 +761,7 @@ func (s *Service) setupPlaceStep(ctx context.Context, n *setupNow, p setupPlace,
 	if err != nil {
 		return err
 	}
-	rule, err := n.schedule(ctx, s.DB.SQL(), consumer, p.binding.CertificateID)
+	rule, err := n.scheduleOf(consumer, p.binding.CertificateID)
 	if err != nil {
 		return err
 	}
