@@ -677,7 +677,8 @@ test('MySQL and MariaDB load the files while they run, and the agent checks on t
   const mysql = (extra = {}) => database({ config: '/etc/mysql/my.cnf', kind: 'unchecked_unit', ...extra }, { id: 'mysql', label: 'MySQL or MariaDB', unit: 'mariadb.service', action: 'reload', config_test: true, check: 'none', port: 0 });
   const page = linuxFixture([mysql()]).hostPage();
   assert.match(page, /<small>A delivery loads the new files into mariadb\.service while it runs\. Existing connections stay\. The agent checks on the computer that the server presents the new certificate\.<\/small>/);
-  assert.match(page, /<summary>How a delivery ends<\/summary>[^]*sudo vernimp-agent recover-files</);
+  assert.match(page, /<summary>How a delivery ends<\/summary>[^]*rejects the first reload[^]*new files stay in place[^]*retries[^]*sudo journalctl -u vernimp-agent\.service -n 20</);
+  assert.doesNotMatch(page, /recover-files/);
   assert.match(page, /never verified/);
   assert.doesNotMatch(page, /cannot test this configuration|restarts mariadb|reloads mariadb/);
   assert.match(linuxFixture([mysql({ blockers: ['unit_not_allowed'] })]).hostPage(), /sudo vernimp-agent allow --service mysql --unit mariadb\.service</);

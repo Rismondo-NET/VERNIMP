@@ -49,6 +49,8 @@ The agent writes the new files, runs the test in the table and then reloads or r
 
 Many services start with a self-signed certificate that `openssl req -x509` made. It is marked as a CA. The first delivery replaces it like any other certificate, and a rollback restores it, if it is alone in its file, is not marked for signing certificates or revocation lists and its private key is at the same place. If the certificate names uses of its key, one of them must be for TLS. If another CA is first in the file, the agent changes nothing and reports `linux_first_certificate_is_ca`. Put the certificate of the service first in the file, then retry.
 
+[MySQL and MariaDB](#mysql-and-mariadb) keep the new files when a reload is unconfirmed. The following rules apply to other services.
+
 - **Test fails:** the previous files are restored. The service is not touched.
 - **Reload or restart fails:** the previous files are restored and the unit is activated once more. The delivery ends with `linux_activation_failed`. If the second activation fails too, the host holds further writes as `linux_activation_unknown`.
 - **Restart without a live check:** success of the restart alone does not count. The unit must also keep running, see [Services without a live check](#services-without-a-live-check).
@@ -417,41 +419,34 @@ sudo vernimp-agent allow --service mysql --unit mysql.service
 
 **The agent checks on the computer instead.** It connects to the local socket of the server, starts TLS there and signs in completely with [an account for the agent](#the-account-for-the-agent), without a password. Connections through the socket do not use the [host cache](https://dev.mysql.com/doc/refman/8.4/en/host-cache.html), so no address is counted or blocked. A delivery then goes like this:
 
-1. The agent asks the server which certificate it presents. If that is not the certificate in the file, the server has not loaded the file yet, and the agent delivers even if the file is already right. If the server cannot be asked, or the files do not hold a certificate with its key, nothing changes and the delivery ends with `linux_certificate_not_seen`. Without both, there would be nothing to go back to.
-2. The agent writes the files and runs the test below. If the test fails, the previous files come back, and the server was not asked to load anything.
-3. It runs [`ALTER INSTANCE RELOAD TLS`](https://dev.mysql.com/doc/refman/8.4/en/alter-instance.html) for MySQL and Percona Server, or [`FLUSH LOCAL SSL`](https://mariadb.com/docs/server/reference/sql-statements/administrative-sql-statements/flush-commands/flush) for MariaDB, once.
-4. On a new connection it compares the certificate that the server presents with the one of this delivery, byte for byte. A renewal with the same key counts only if the whole certificate matches.
+1. The agent checks the certificate presented on the socket and the running settings. The certificate and key paths must match this place, including their roles. The agent checks the exact pair saved for recovery and the new pair against their expected fingerprints. If any check fails, it writes nothing.
+2. It records the delivery, replaces the files and checks the running settings again. If interrupted between writes, it finishes the pair on a delivery poll. It never overwrites an unrelated edit.
+3. It sends [`ALTER INSTANCE RELOAD TLS`](https://dev.mysql.com/doc/refman/8.4/en/alter-instance.html) for MySQL and Percona Server or [`FLUSH LOCAL SSL`](https://mariadb.com/docs/server/reference/sql-statements/administrative-sql-statements/flush-commands/flush) for MariaDB.
+4. A new connection must present the entire delivered certificate, even when a renewal keeps the key. The running settings must still name these files, and the complete files must still match the delivery. Read-back and repeat deliveries also check the running paths and key.
 
-**One rule decides how a delivery ends**, whether it succeeded, failed or was interrupted. The agent never repeats the statement. It first waits until its own test or activation and the connection that sent the statement have ended. Then it looks at the server:
-
-| What the agent finds | What it does |
+| Result | What happens next |
 | --- | --- |
-| The test or the activation was refused before the statement went out | It restores the files as they were. The delivery failed, whatever the server presents |
-| The server presents the new certificate, the files are those of the delivery, and the server still uses exactly these files | The delivery is done, also if only the answer was lost |
-| The server presents the certificate that it presented before | It restores the files as they were. The delivery ends with `linux_activation_failed` |
-| Anything else: another certificate, no answer, or a statement that has not ended | It changes no file, holds further writes on this computer as `linux_activation_unknown` and looks again at every poll |
+| The database answers the first reload with an error on the same connection | The agent restores the previous files and reports `linux_activation_failed`. It sends no second reload |
+| The server stops, the login fails or the settings change after writing but before the statement | The checked files stay. Correct the cause. A server starting with these files can already present the new certificate |
+| No reply, a lost connection, or another certificate presented | The delivery is unconfirmed. The files stay. The agent checks again on delivery polls and retries the reload when the files and settings match |
+| A repeated reload is rejected after a lost reply | The earlier statement could still load the new files, so they stay |
+| The agent confirms the certificate, settings and files | Delivery succeeds locally. To go back, deliver the earlier certificate |
 
-If the file and the server had different certificates before the delivery, they have them again afterwards. The journal of `vernimp-agent.service` then says so. It also names what a hold waits for. `sudo vernimp-agent recover-files` settles a delivery by the same rule and prints the reason if it cannot, see [the runbook](../RUNBOOK.md#check-a-mysql-or-mariadb-binding).
+The agent records the wait before each attempt. The waits increase with jitter up to five minutes. After eight attempts it stops sending reloads and needs attention. It can still observe a successful load. Resolve an open delivery before another file change, uninstall or release. See [the runbook](../RUNBOOK.md#check-a-mysql-or-mariadb-binding).
 
-**The test before the load** needs all of these. The failed delivery shows the number as **exit status**. `sudo journalctl -u 'vernimp-config-test@*' -n 20` names the cause in words. It shows the number of an error of the server, never its text.
+**Agent journal.** Run `sudo journalctl -u vernimp-agent.service -n 20`. For a failed load the agent records its own explanation and, when available, the error number from the database. It discards the database’s error text.
 
-| Exit | What is missing |
+| Code | Meaning |
 | --- | --- |
-| 10 | The account of the agent cannot sign in through the socket without a password |
-| 11 | The release has no statement that loads new files |
-| 12 | TLS is off, or the server does not offer it on the socket |
-| 13 | `ssl_cert` of the running server is not the certificate file of this delivery, or `ssl_key` is not its key file, for example after `SET PERSIST` |
-| 14 | The unit is stopped, or no socket of its own process answered |
-| 15 | The server also uses a file of this delivery for its CA or revocation list, or for the administrative interface |
-| 22 | No clear answer in time |
-
-**After the load**, the delivery shows `linux_activation_failed` without a number. The same journal names the cause:
-
-| Exit | What went wrong |
-| --- | --- |
-| 20 | The server refused the statement, for example because it cannot read the key or the account lacks the right. It keeps the previous certificate |
-| 21 | After the statement, the server presents another certificate |
-| 22 | No clear answer in time |
+| 10 | Socket sign-in failed |
+| 11 | This release cannot reload TLS |
+| 12 | TLS is unavailable |
+| 13 | The running certificate or key path differs from the delivery |
+| 14 | The agent could not reach the unit on its socket |
+| 15 | A file also serves as a trust or revocation file or belongs to the administrative interface |
+| 20 | The database rejected the reload. Check the reload privilege and read access to the key |
+| 21 | A different certificate was presented after the reload |
+| 22 | No clear answer |
 
 #### The account for the agent
 
@@ -490,14 +485,14 @@ The agent signs in as `vernimp`. A database administrator creates this account o
 #### Limits of MySQL and MariaDB
 
 - **The certificate and the key must exist before the first delivery**, and the server must use them. A new server gets its first pair by hand.
-- **Changing the account while a delivery is open.** Only the account that sent the statement can see whether it ended. `linux_activation_unknown` then stays until the unit is allowed with that account again, or the server was restarted.
-- **Installing an earlier agent.** Finish an open delivery first: `sudo vernimp-agent recover-files` must report no open delivery. An earlier agent does not know the record of a database. It changes nothing on this computer while the record is there, and only a current agent can settle it. It also ignores the permission for the database and can drop it, so allow the unit again after the update.
-- **The server must read the key.** `mysqld` runs as `mysql`. **Manage with VERNIMP** fills in the owner, group and mode of the current files. AppArmor on Ubuntu and SELinux on RHEL allow MySQL to read only some directories. For a new directory, add a rule there first. Otherwise the server refuses the statement (exit 20) and keeps its certificate.
+- **Changing the account while a delivery is open.** The next poll uses the currently allowed account. Restore the permission if you removed it. The agent needs to sign in to confirm the new certificate.
+- **Installing an earlier agent.** Finish an open delivery first. Check `sudo vernimp-agent diagnostics`. Agent 0.1.51 leaves an unfamiliar pending transaction in place and reports `local_hold`. Reinstall the current agent to finish it. Older agents can drop the database permission when saving settings, so check the permission after updating.
+- **The server must read the key.** `mysqld` runs as `mysql`. **Manage with VERNIMP** fills in the owner, group and mode of the current files. AppArmor on Ubuntu and SELinux on RHEL allow MySQL to read only some directories. For a new directory, add a rule there first. Otherwise the server can refuse the statement (code 20) and keeps its certificate.
 - **New paths need a restart.** Moving the files to another directory changes `ssl_cert` and `ssl_key`. **Steps for the computer…** therefore contains one restart, which ends all connections. Plan a time for it. Deliveries after that need none.
 - **Only `mysql.service`, `mysqld.service` and `mariadb.service`.** Instances of `mysqld@`, `mariadb@` and `mysqld_multi`, and servers in containers, are reported without a delivery. The agent uses only a socket whose server is the main process of the unit or its child, from `socket` in a server group of the configuration or a standard place.
 - **A socket in `/tmp` or `/var/tmp`** is refused, because the services of the agent have a `/tmp` of their own. Set `socket` to a path below `/run/mysqld` or `/var/lib/mysql`.
-- **Other settings that name the same files.** The delivery is refused with exit 15 if `ssl_ca`, `ssl_capath`, `ssl_crl` or `ssl_crlpath` names a file of the delivery or its directory. Give the CA files a directory of their own.
-- **The administrative interface of MySQL** can have a certificate of its own (`admin_ssl_cert`). VERNIMP does not load that one, and refuses with exit 15 if it names a file of the delivery. Without settings of its own, the interface uses the main certificate and gets the new one too.
+- **Other settings that name the same files.** The agent refuses a reload if `ssl_ca`, `ssl_capath`, `ssl_crl` or `ssl_crlpath` names a file of the delivery or its directory. Give the CA files a directory of their own.
+- **The administrative interface of MySQL** can have a certificate of its own (`admin_ssl_cert`). VERNIMP does not load that one, and refuses with code 15 if it names a file of the delivery. Without settings of its own, the interface uses the main certificate and gets the new one too.
 - **Other changes that wait.** Both statements also read the CA and revocation lists again. MySQL applies every changed TLS setting at the same time, for example one from `SET GLOBAL ssl_cipher`.
 - **Replication and Galera.** The statement stays on this server. Deliver to each server separately. Replicas use the new certificate when they connect again, so they must trust its issuer. MariaDB with Galera also loads the TLS files of Galera again, even if they are other files, see [Reloading TLS certificates without downtime](https://mariadb.com/docs/galera-cluster/galera-security/reloading-tls-certificates-without-downtime). The agent does not see what Galera presents.
 - **`SET PERSIST_ONLY`** takes effect only at the next start, so the test cannot see it. Look in `mysqld-auto.cnf` in the data directory before you allow the unit.

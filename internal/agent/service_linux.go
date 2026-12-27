@@ -457,13 +457,7 @@ func linuxRun(ctx context.Context, c clock.Clock, version string, config linuxCo
 		return err
 	}
 	refused := func(code string) { _, _ = fmt.Fprintln(os.Stderr, code) }
-	said := "" // a hold is looked at with every poll and named once
-	t.delivery.files.log = func(text string) {
-		if text != said {
-			said = text
-			refused(text)
-		}
-	}
+	t.delivery.files.log = refused
 	cacheCtx, cancelCache := context.WithCancel(ctx)
 	defer cancelCache()
 	go t.delivery.reapExpiredObjects(cacheCtx, refused)
@@ -507,7 +501,13 @@ func linuxRun(ctx context.Context, c clock.Clock, version string, config linuxCo
 			}
 			if reply.Mode == modeDeliver {
 				status.Mode = modeDeliver
-				if err := t.delivery.files.settled(ctx); err != nil {
+				switch err := t.delivery.files.pollFiles(ctx); err {
+				case nil, errLinuxActivation:
+				case errDatabasePending:
+					status.Condition = "database_unconfirmed"
+				case errDatabaseAttention, errLinuxNotSeen:
+					status.Condition = "needs_attention"
+				default:
 					status.Condition = "local_hold"
 				}
 				if !rootsRecovered {

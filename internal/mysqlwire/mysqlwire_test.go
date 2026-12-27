@@ -7,12 +7,21 @@ import (
 	"net"
 	"slices"
 	"testing"
+	"time"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 )
 
 // answer lets a server that is signed in to send exactly these bytes.
 func answer(t *testing.T, raw []byte, ask func(*Conn) error) error {
 	t.Helper()
 	client, server := net.Pipe()
+	ctx, cancel := clock.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	if err := client.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -25,7 +34,11 @@ func answer(t *testing.T, raw []byte, ask func(*Conn) error) error {
 	}()
 	err := ask(&Conn{raw: client, rw: client, stop: func() bool { return true }})
 	client.Close()
-	<-done
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("reply did not finish")
+	}
 	return err
 }
 
@@ -55,6 +68,9 @@ func TestOnlyACompleteAnswerCounts(t *testing.T) {
 		"header cut":        {[]byte{7, 0}, false},
 		"nothing":           {nil, false},
 		"larger than 1 MiB": {[]byte{0xff, 0xff, 0xff, 1}, false},
+		"no SQL state":      {frame(1, 0xff, 1, 2), false},
+		"short SQL state":   {frame(1, 0xff, 1, 2, '#', 'H', 'Y', '0', '0'), false},
+		"progress":          {frame(1, 0xff, 255, 255, '#', 'H', 'Y', '0', '0', '0'), false},
 		"error cut":         {frame(1, 0xff, 1), false},
 	} {
 		err := answer(t, tc.raw, exec)

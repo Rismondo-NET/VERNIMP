@@ -503,6 +503,9 @@ func TestDatabaseStepsPlanTheRestart(t *testing.T) {
 		u := use("/etc/ssl/private/db.pem", "/etc/ssl/private/db.key", "shared_directory", "unit_not_allowed")
 		u.Config, u.Kind = "/etc/mysql/my.cnf", "unchecked_unit"
 		p := plans(t, service("mysql", unit, u))[0]
+		if text := fmt.Sprint(p.Steps); !strings.Contains(text, "new files stay in place") || !strings.Contains(text, "Keep the previous renewal") {
+			t.Error(text)
+		}
 		has(t, p, "sudo systemctl restart -- "+unit, "sudo openssl x509 -noout -fingerprint -sha256 -in /etc/mysql-tls/db.pem", "sudo openssl s_client -starttls mysql -unix /run/mysqld/mysqld.sock </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256", "sudo vernimp-agent allow --service mysql --unit "+unit)
 		if all := strings.Join(commands(p), "\n"); strings.Contains(all, "systemctl reload") {
 			t.Errorf("commands:\n%s", all)

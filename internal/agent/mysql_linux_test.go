@@ -30,7 +30,7 @@ import (
 const mysqlUnit = "mariadb.service"
 
 // mysqlHost is a computer with one MariaDB: its configuration, its files, its
-// socket, the agent and the root service of the agent.
+// socket and the agent.
 type mysqlHost struct {
 	t               *testing.T
 	d               linuxDelivery
@@ -38,22 +38,17 @@ type mysqlHost struct {
 	binding         workerchan.Binding
 	old, new, other *tls.Certificate
 	journal         strings.Builder
-	state           atomic.Value       // of the unit of the server
-	process         atomic.Value       // the process of the server, new after each start
-	tested          func()             // runs when the test of a delivery is over
-	stepped         func()             // runs when its activation is over
-	root            string             // answer about the root service after its step
-	killed          context.CancelFunc // ends the root service that runs now
+	state           atomic.Value // of the unit of the server
 }
 
 func newMySQLHost(t *testing.T) *mysqlHost {
 	t.Helper()
 	s := newLinuxFileTest(t)
-	h := &mysqlHost{t: t, root: "ActiveState=failed\nJob=\n", binding: workerchan.Binding{Kind: linuxbinding.Unchecked, Params: map[string]string{
+	h := &mysqlHost{t: t, binding: workerchan.Binding{Kind: linuxbinding.Unchecked, Params: map[string]string{
 		"unit": mysqlUnit, "fullchain_path": "/certs/db.pem", "key_path": "/certs/db.key", "key_mode": "0600", "fullchain_mode": "0600",
 		"fullchain_uid": strconv.Itoa(os.Getuid()), "fullchain_gid": strconv.Itoa(os.Getgid()), "key_uid": strconv.Itoa(os.Getuid()), "key_gid": strconv.Itoa(os.Getgid())}}}
 	h.state.Store("active")
-	h.process.Store("first")
+
 	for i, c := range []**tls.Certificate{&h.old, &h.new, &h.other} {
 		var err error
 		if *c, err = mysqldouble.Certificate("db.example.test", int64(i+1)); err != nil {
@@ -79,51 +74,29 @@ func newMySQLHost(t *testing.T) *mysqlHost {
 	}
 	t.Cleanup(h.server.ServeAll(l))
 	s.show = h.show
-	s.mysql = linuxMySQL{root: s.state, peer: linuxPeerPID, parent: linuxParentPID, show: h.show, start: func(int) string { return h.process.Load().(string) }}
+	s.mysql = linuxMySQL{root: s.state, peer: linuxPeerPID, parent: linuxParentPID, show: h.show}
 	_, unit, err := (linuxServiceOptions{id: "mysql", unit: mysqlUnit, account: s.mysql.account}).grant(t.Context(), nil, func([]string) bool { return false })
 	if err != nil || unit.Account != "vernimp" || !unit.mysql(mysqlUnit) {
 		t.Fatalf("grant %+v, %v", unit, err)
 	}
 	s.units = map[string]linuxUnit{mysqlUnit: unit}
-	s.run = h.run
+	s.clock = clock.NewFake(time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC))
+	s.log = func(msg string) { h.journal.WriteString(msg + "\n") }
 	key, err := vault.New(1, bytes.Repeat([]byte{7}, vault.KeySize))
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.d = linuxDelivery{clock: clock.NewFake(time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)), units: s.units, files: s, vault: key}
+	h.d = linuxDelivery{clock: s.clock, units: s.units, files: s, vault: key}
 	h.write(h.old)
 	h.store(h.new)
 	return h
-}
-
-// run is systemd: it starts the root service, which ends with the result of its step.
-func (h *mysqlHost) run(ctx context.Context, args []string) error {
-	refused := linuxCommand(ctx, []string{"/bin/false"})
-	instance := strings.TrimSuffix(strings.TrimPrefix(args[len(args)-1], linuxConfigTestPrefix), ".service")
-	name, unit, activate, ok := (linuxConfig{Units: h.d.units}).mysqlStep(instance)
-	if !ok || !slices.Equal(args[:4], []string{linuxSystemctl, "--no-ask-password", "start", "--"}) {
-		h.t.Errorf("the agent ran %q", args)
-		return refused
-	}
-	ctx, h.killed = context.WithCancel(ctx)
-	defer h.killed()
-	err := h.d.files.mysql.step(ctx, h.d.files, name, unit, activate, &h.journal)
-	if after := map[bool]func(){false: h.tested, true: h.stepped}[activate]; after != nil {
-		after()
-	}
-	if err != nil {
-		return refused
-	}
-	return nil
 }
 
 func (h *mysqlHost) show(_ context.Context, args []string) ([]byte, error) {
 	if args[2] == "list-units" {
 		return []byte(mysqlUnit + " loaded active running db\n"), nil
 	}
-	if strings.HasPrefix(args[len(args)-1], linuxConfigTestPrefix) {
-		return []byte(h.root), nil
-	}
+
 	return []byte("MainPID=" + strconv.Itoa(os.Getpid()) + "\nId=" + mysqlUnit + "\nActiveState=" + h.state.Load().(string) + "\n"), nil
 }
 
@@ -137,7 +110,9 @@ func (h *mysqlHost) key(c *tls.Certificate) []byte {
 	return secret.Reveal()
 }
 
-func (h *mysqlHost) file(name string) string { return filepath.Join(h.d.files.state, "certs", name) }
+func (h *mysqlHost) file(name string) string {
+	return filepath.Join(h.d.files.scope.root, "certs", name)
+}
 
 // write puts a pair in place, as another installer would.
 func (h *mysqlHost) write(c *tls.Certificate) {
@@ -239,35 +214,30 @@ func (h *mysqlHost) check(err, want error, disk, presented *tls.Certificate, jou
 	if strings.Contains(h.journal.String(), mysqldouble.Diagnostic) {
 		h.t.Errorf("the text of the server is in the journal:\n%s", h.journal.String())
 	}
-	if raw, _ := os.ReadFile(h.d.files.pending()); want != nil && errors.Is(want, errLinuxUnknown) && !strings.Contains(string(raw), `"phase":"database-`) {
+	if raw, _ := os.ReadFile(h.d.files.pending()); want != nil && (errors.Is(want, errDatabasePending) || errors.Is(want, errDatabaseAttention)) && !strings.Contains(string(raw), `"phase":"database-`) {
 		h.t.Errorf("an agent from before this would act on the record %.200s", raw)
 	}
-	if _, held := os.Stat(h.d.files.pending()); (held == nil) != errors.Is(want, errLinuxUnknown) {
-		h.t.Errorf("held: %v", held)
+	if _, pending := os.Stat(h.d.files.pending()); (pending == nil) != (errors.Is(want, errDatabasePending) || errors.Is(want, errDatabaseAttention) || errors.Is(want, errLinuxUnknown)) {
+		h.t.Errorf("pending: %v", pending)
 	}
 }
 
-// settle is the next poll, repeated while the server still has the connection.
-func (h *mysqlHost) settle() {
+func (h *mysqlHost) poll() error {
 	h.t.Helper()
-	for {
-		err := h.d.files.settled(h.t.Context())
-		if err == nil {
-			return
-		}
-		if !strings.Contains(err.Error(), "still works on the statement") || h.t.Context().Err() != nil {
-			h.t.Fatal(err)
-		}
-	}
+	h.d.files.clock.(*clock.Fake).Advance(2 * retryCeiling)
+	return h.d.files.pollFiles(h.t.Context())
 }
 
-// The whole delivery on the computer: files, test, statement, proof on the
+// The whole delivery on the computer: files, statement, proof on the
 // socket, and the way back.
 func TestLinuxMySQLDelivery(t *testing.T) {
 	t.Parallel()
+	if linuxFailure(errDatabasePending, "") != workerchan.DatabaseUnconfirmed {
+		t.Fatal("the server must recognize a delivery that a later poll can confirm")
+	}
 	t.Run("loaded and rolled back", func(t *testing.T) {
 		h := newMySQLHost(t)
-		h.check(h.bind(h.old, h.new), nil, h.new, h.new, "Activation finished.", 1)
+		h.check(h.bind(h.old, h.new), nil, h.new, h.new, "", 1)
 		h.selects(h.new, nil)
 		h.check(h.bind(h.old, h.new), nil, h.new, h.new, "", 1) // asked again
 		h.check(h.bind(h.new, h.old), nil, h.old, h.old, "", 2)
@@ -277,7 +247,7 @@ func TestLinuxMySQLDelivery(t *testing.T) {
 		h := newMySQLHost(t)
 		h.check(h.bind(h.old, h.new), nil, h.new, h.new, "", 1)
 		h.reload(func() int { return 0 })
-		h.check(h.bind(h.new, h.old), errLinuxActivation, h.new, h.new, "Activation failed (exit 21).", 2)
+		h.check(h.bind(h.new, h.old), errDatabasePending, h.old, h.new, "code 21", 2)
 	})
 	t.Run("sign-in", func(t *testing.T) { // taken away after the permission
 		h := newMySQLHost(t)
@@ -287,7 +257,7 @@ func TestLinuxMySQLDelivery(t *testing.T) {
 	t.Run("other files", func(t *testing.T) {
 		h := newMySQLHost(t)
 		h.server.Set(func(s *mysqldouble.Server) { s.Variables["ssl_cert"] = "/var/lib/mysql/other.pem" })
-		h.check(h.bind(h.old, h.new), errLinuxConfigTest, h.old, h.old, "Configuration test failed (exit 13).", 0)
+		h.check(h.bind(h.old, h.new), errLinuxNotSeen, h.old, h.old, "", 0)
 	})
 	t.Run("stopped", func(t *testing.T) {
 		h := newMySQLHost(t)
@@ -304,13 +274,13 @@ func TestLinuxMySQLDelivery(t *testing.T) {
 	t.Run("refused", func(t *testing.T) { // no second statement, also not for the way back
 		h := newMySQLHost(t)
 		h.reload(func() int { return 2026 })
-		h.check(h.bind(h.old, h.new), errLinuxActivation, h.old, h.old, "refused FLUSH LOCAL SSL with error 2026. Its error log has the reason. Often the server cannot read the key.\nActivation failed (exit 20).", 1)
+		h.check(h.bind(h.old, h.new), errLinuxActivation, h.old, h.old, "refused FLUSH LOCAL SSL with error 2026. Its error log has the reason. Often the server cannot read the key.", 1)
 		h.selects(h.old, nil)
 	})
 	t.Run("not taken", func(t *testing.T) { // accepted, but the old one is presented
 		h := newMySQLHost(t)
 		h.reload(func() int { return 0 })
-		h.check(h.bind(h.old, h.new), errLinuxActivation, h.old, h.old, "Activation failed (exit 21).", 1)
+		h.check(h.bind(h.old, h.new), errDatabasePending, h.new, h.old, "code 21", 1)
 	})
 	t.Run("a third one", func(t *testing.T) { // neither the old nor the new one
 		h := newMySQLHost(t)
@@ -318,33 +288,38 @@ func TestLinuxMySQLDelivery(t *testing.T) {
 			h.server.Set(func(s *mysqldouble.Server) { s.Certificate = h.other })
 			return 0
 		})
-		h.check(h.bind(h.old, h.new), errLinuxUnknown, h.new, h.other, "", 1)
-	})
-	t.Run("no delivery", func(t *testing.T) {
-		h := newMySQLHost(t)
-		if err := h.d.files.mysql.step(t.Context(), h.d.files, mysqlUnit, h.d.units[mysqlUnit], true, io.Discard); !errors.Is(err, errLinuxUnit) || h.loads() != 0 {
-			t.Errorf("%v, ran %q", err, h.server.Ran())
-		}
-	})
-	t.Run("step out of turn", func(t *testing.T) { // the files are not all written yet
-		h := newMySQLHost(t)
-		tx := h.transaction()
-		tx.Phase = linuxDatabaseWriting
-		if err := linuxWriteJSON(h.d.files.pending(), tx); err != nil {
-			t.Fatal(err)
-		}
-		if err := h.d.files.mysql.step(t.Context(), h.d.files, mysqlUnit, h.d.units[mysqlUnit], true, io.Discard); !errors.Is(err, errLinuxUnit) || h.loads() != 0 {
-			t.Errorf("%v, ran %q", err, h.server.Ran())
-		}
+		h.check(h.bind(h.old, h.new), errDatabasePending, h.new, h.other, "", 1)
 	})
 }
 
 // transaction is a delivery of new, as the agent writes it down.
 func (h *mysqlHost) transaction() linuxTransaction {
 	raw, _ := json.Marshal(h.binding)
-	return linuxTransaction{Binding: string(raw), From: mysqlPrint(h.old), To: mysqlPrint(h.new), Unit: mysqlUnit, Phase: linuxDatabaseActivating, Live: mysqlPrint(h.old), Attempt: "now", Changes: []linuxChange{
+	return linuxTransaction{Binding: string(raw), From: mysqlPrint(h.old), To: mysqlPrint(h.new), Unit: mysqlUnit, Phase: linuxDatabasePending, Changes: []linuxChange{
 		{Path: "/certs/db.pem", Before: linuxTestSnapshot(string(mysqlPEM(h.old))), After: linuxTestSnapshot(string(mysqlPEM(h.new)))},
 		{Path: "/certs/db.key", Before: linuxTestSnapshot(string(h.key(h.old))), After: linuxTestSnapshot(string(h.key(h.new)))}}}
+}
+
+func TestLinuxMySQLSavedPair(t *testing.T) {
+	t.Parallel()
+	for _, problem := range []string{"missing saved key", "wrong saved key", "wrong delivered key", "wrong fingerprint"} {
+		t.Run(problem, func(t *testing.T) {
+			h := newMySQLHost(t)
+			tx := h.transaction()
+			switch problem {
+			case "missing saved key":
+				tx.Changes[1].Before = linuxSnapshot{}
+			case "wrong saved key":
+				tx.Changes[1].Before = tx.Changes[1].After
+			case "wrong delivered key":
+				tx.Changes[1].After = tx.Changes[1].Before
+			case "wrong fingerprint":
+				tx.To = mysqlPrint(h.other)
+			}
+			err := h.d.files.apply(t.Context(), tx, mysqlUnit, h.d.units[mysqlUnit])
+			h.check(err, errLinuxNotSeen, h.old, h.old, "", 0)
+		})
+	}
 }
 
 // Another program changes the files while the server loads them. What a
@@ -354,78 +329,12 @@ func TestLinuxMySQLFilesChangedMeanwhile(t *testing.T) {
 	t.Run("the server keeps the old one", func(t *testing.T) {
 		h := newMySQLHost(t)
 		h.reload(func() int { h.write(h.old); return 0 })
-		h.check(h.bind(h.old, h.new), errLinuxActivation, h.old, h.old, "Activation failed (exit 21).", 1)
+		h.check(h.bind(h.old, h.new), errDatabasePending, h.old, h.old, "code 21", 1)
 	})
 	t.Run("the server took the new one", func(t *testing.T) {
 		h := newMySQLHost(t)
 		h.reload(func() int { h.load(); h.write(h.other); return 0 })
-		h.check(h.bind(h.old, h.new), errLinuxUnknown, h.other, h.new, "Another program changed the files", 1)
-	})
-}
-
-// The answer to the statement is lost. The agent looks at the server before
-// anything else and never sends a second statement.
-func TestLinuxMySQLLostAnswer(t *testing.T) {
-	t.Parallel()
-	t.Run("it was done", func(t *testing.T) {
-		h := newMySQLHost(t)
-		h.reload(func() int { h.load(); return mysqldouble.Lost })
-		h.check(h.bind(h.old, h.new), nil, h.new, h.new, "Activation failed (exit 22).", 1)
-		h.selects(h.new, nil)
-		h.reload(func() int { h.load(); return 0 })
-		h.check(h.bind(h.new, h.old), nil, h.old, h.old, "", 2) // the receipt has the way back
-	})
-	t.Run("it was not done", func(t *testing.T) {
-		h := newMySQLHost(t)
-		h.reload(func() int { return mysqldouble.Lost })
-		h.check(h.bind(h.old, h.new), errLinuxActivation, h.old, h.old, "", 1)
-	})
-	for name, does := range map[string]bool{"it is done late": true, "it is refused late": false} {
-		t.Run(name, func(t *testing.T) {
-			h := newMySQLHost(t)
-			leave := make(chan struct{})
-			h.reload(func() int {
-				h.killed() // the time of the root service is up
-				<-leave
-				if does {
-					h.load()
-				}
-				return mysqldouble.Lost
-			})
-			h.check(h.bind(h.old, h.new), errLinuxUnknown, h.new, h.old, "", 1)
-			// While the server still works on it, nothing may change.
-			h.selects(nil, errLinuxUnknown)
-			h.check(h.bind(h.old, h.new), errLinuxUnknown, h.new, h.old, "", 1)
-			close(leave)
-			h.settle()
-			if does {
-				h.check(h.bind(h.old, h.new), nil, h.new, h.new, "", 1)
-			} else {
-				h.check(h.bind(h.old, h.new), errLinuxActivation, h.old, h.old, "", 1)
-			}
-		})
-	}
-	t.Run("the agent ended meanwhile", func(t *testing.T) {
-		for _, state := range []string{"ActiveState=activating\nJob=812\n", "ActiveState=inactive\nJob=812\n"} { // the root service runs, or waits to start
-			h := newMySQLHost(t)
-			h.write(h.new)
-			if err := linuxWriteJSON(h.d.files.pending(), h.transaction()); err != nil {
-				t.Fatal(err)
-			}
-			h.root = state
-			h.check(h.d.files.settled(t.Context()), errLinuxUnknown, h.new, h.old, "", 0)
-			h.root = "ActiveState=inactive\nJob=\n"
-			h.check(h.d.files.settled(t.Context()), nil, h.old, h.old, "", 0) // it had sent nothing
-		}
-	})
-	t.Run("the server is down", func(t *testing.T) {
-		h := newMySQLHost(t)
-		h.reload(func() int { h.state.Store("inactive"); return mysqldouble.Lost })
-		h.check(h.bind(h.old, h.new), errLinuxUnknown, h.new, h.old, "", 1)
-		h.state.Store("active") // it read the files when it started
-		h.load()
-		h.settle()
-		h.check(nil, nil, h.new, h.new, "", 1)
+		h.check(h.bind(h.old, h.new), errDatabaseAttention, h.other, h.new, "", 1)
 	})
 }
 
@@ -583,4 +492,46 @@ func TestLinuxMySQLSocketInTmp(t *testing.T) {
 	if err := h.d.files.mysql.account(t.Context(), mysqlUnit, "vernimp"); err == nil || !strings.Contains(err.Error(), "/tmp/mysql.sock is in a directory for temporary files") {
 		t.Fatal(err)
 	}
+}
+
+func TestLinuxMySQLProof(t *testing.T) {
+	t.Parallel()
+	for _, problem := range []string{"changed settings", "missing key", "wrong key", "missing certificate"} {
+		t.Run(problem, func(t *testing.T) {
+			h := newMySQLHost(t)
+			h.check(h.bind(h.old, h.new), nil, h.new, h.new, "", 1)
+			var disk *tls.Certificate
+			var err error
+			switch problem {
+			case "changed settings":
+				h.variable("ssl_cert", "/srv/other.pem")
+				disk = h.new
+			case "missing key":
+				err = os.Remove(h.file("db.key"))
+			case "missing certificate":
+				err = os.Remove(h.file("db.pem"))
+			case "wrong key":
+				err = os.WriteFile(h.file("db.key"), h.key(h.old), 0600)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.selects(nil, errLinuxNotSeen)
+			h.check(h.bind(h.old, h.new), errLinuxNotSeen, disk, h.new, "", 1)
+		})
+	}
+	t.Run("key disappears during live check", func(t *testing.T) {
+		h := newMySQLHost(t)
+		show := h.d.files.mysql.show
+		h.d.files.mysql.show = func(ctx context.Context, args []string) ([]byte, error) {
+			if args[2] == "list-units" {
+				h.d.files.mysql.show = show
+				if err := os.Remove(h.file("db.key")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return show(ctx, args)
+		}
+		h.check(h.bind(h.old, h.new), errLinuxNotSeen, nil, h.old, "", 0)
+	})
 }

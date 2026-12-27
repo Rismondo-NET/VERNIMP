@@ -9,14 +9,12 @@ import (
 	"net"
 	"path"
 	"slices"
-	"strconv"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 )
 
-// Exit codes of the agent's test and activation for this service. The journal
-// of the root service has the text; the console gets only the code.
+// The agent journal records the code and explanation of a failed load.
 const (
 	CodeSignIn    = 10 // the socket sign-in was refused
 	CodeVersion   = 11 // the release has no statement that reloads TLS
@@ -119,9 +117,9 @@ type Target struct {
 	Dial func(ctx context.Context) (net.Conn, error)
 	// Real follows symbolic links in a path of the server. Nil keeps the path.
 	Real func(name string) string
-	// Sending records the number of the connection before the statement goes
-	// out. If that fails, nothing is sent.
-	Sending func(connection uint64) error
+	// BeforeReload records intent after sign-in and the settings check.
+	// An error prevents the statement from being sent.
+	BeforeReload func() error
 }
 
 func (t Target) open(ctx context.Context, config *tls.Config) (*Conn, error) {
@@ -218,20 +216,9 @@ func (t Target) resolve(name, datadir string) string {
 	return name
 }
 
-// Check is the test before the server loads anything. The new files are on the
-// disk already, and nothing is changed in the server.
-func Check(ctx context.Context, t Target) error {
-	c, err := t.open(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer c.Close()
-	return t.settings(c)
-}
-
-// Load sends the statement once and then proves on a new connection that the
-// server presents the certificate of this delivery. An error with CodeAnswer
-// after Sending says nothing about what the server did: Ended and Look tell.
+// Load checks the running settings, sends one reload and verifies the result
+// on a fresh connection. Only an ERR response to Exec on the sending connection
+// is CodeReload. A login, settings or read-back failure cannot reject a reload.
 func Load(ctx context.Context, t Target) error {
 	c, err := t.open(ctx, nil)
 	if err != nil {
@@ -241,18 +228,12 @@ func Load(ctx context.Context, t Target) error {
 	if err := t.settings(c); err != nil {
 		return err
 	}
-	row, err := c.Row("SELECT CONNECTION_ID()", 1)
-	if err != nil {
-		return unclear("to the question for the number of the connection", err)
-	}
-	connection, err := strconv.ParseUint(row[0], 10, 64)
-	if err != nil {
-		return unclear("to the question for the number of the connection", err)
-	}
-	if t.Sending(connection) != nil {
-		return refuse(CodeAnswer, "The agent could not record that it is about to load the files, so it did not.")
-	}
 	statement := c.Server().Reload()
+	if t.BeforeReload != nil {
+		if err := t.BeforeReload(); err != nil {
+			return err
+		}
+	}
 	if err := c.Exec(statement); err != nil {
 		var s *ServerError
 		if !errors.As(err, &s) {
@@ -274,30 +255,10 @@ func Load(ctx context.Context, t Target) error {
 	if errors.Is(err, netguard.ErrUntrusted) || err == nil && !seen.Presented().Equal(t.Want) {
 		return refuse(CodePresented, "After loading, the server presents another certificate than the one of this delivery.")
 	}
-	return err
-}
-
-// ErrRunning says that the connection that sent a statement is still there.
-var ErrRunning = errors.New("the server is still loading the files")
-
-// Ended returns nil if the server has ended this connection of t.User, and
-// ErrRunning if not. Until then its statement can still take effect. Without a
-// further right, an account sees only its own connections, so t.User must be
-// the account that sent the statement.
-func Ended(ctx context.Context, t Target, connection uint64) error {
-	c, err := t.open(ctx, nil)
 	if err != nil {
 		return err
 	}
-	defer c.Close()
-	row, err := c.Row(fmt.Sprintf("SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = %d AND USER = '%s'", connection, t.User), 1)
-	if err != nil {
-		return unclear("to the question for its connections", err)
-	}
-	if row[0] != "0" {
-		return ErrRunning
-	}
-	return nil
+	return t.settings(seen)
 }
 
 // Look returns the certificate that the server presents to a new connection. It

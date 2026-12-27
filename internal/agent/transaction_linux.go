@@ -5,7 +5,6 @@ package agent
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -65,9 +64,7 @@ type linuxUnit struct {
 	Service string `json:"service,omitempty"`
 	// Container is the one container that a delivery restarts.
 	Container *linuxContainer `json:"container,omitempty"`
-	// Account signs in through the socket of MySQL or MariaDB without a
-	// password, see mysqlwire.Accounts. It is not a secret.
-	Account string `json:"account,omitempty"`
+	Account   string          `json:"account,omitempty"` // Database socket login, never a password.
 }
 
 // own reports whether loading new files needs a command of this grant. An
@@ -123,7 +120,7 @@ func (c linuxConfig) configTestArgs(instance string) ([]string, error) {
 		return nil, errLinuxUnit
 	}
 	for name, unit := range c.Units {
-		if unit.Profile != linuxbinding.OpenClaw && unit.Container == nil && linuxConfigTestInstance(name) == instance && linuxbinding.Unit(name) && !strings.HasPrefix(name, linuxConfigTestPrefix) {
+		if unit.Profile != linuxbinding.OpenClaw && unit.Container == nil && !unit.mysql(name) && linuxConfigTestInstance(name) == instance && linuxbinding.Unit(name) && !strings.HasPrefix(name, linuxConfigTestPrefix) {
 			return unit.testArgs(), nil
 		}
 	}
@@ -141,9 +138,6 @@ func (c linuxConfig) activationArgs(instance string) []string {
 }
 
 func linuxRunConfigTest(ctx context.Context, config linuxConfig, instance string, out io.Writer) error {
-	if _, _, _, ok := config.mysqlStep(instance); ok {
-		return linuxSystemHost.databaseStep(ctx, instance, out)
-	}
 	if args := config.activationArgs(instance); len(args) > 0 {
 		if err := linuxCommand(ctx, args); err != nil {
 			var exit *exec.ExitError
@@ -254,23 +248,11 @@ type linuxTransaction struct {
 	Phase   string        `json:"phase"`
 	Unit    string        `json:"unit,omitempty"`
 	Changes []linuxChange `json:"changes"`
-	// Live is what a database presented when this began. From is what its file
-	// held, which can be another one.
-	Live string `json:"live,omitempty"`
-	// Attempt ties the record of the root service to this delivery alone.
-	Attempt string `json:"attempt,omitempty"`
-	// Again loads the files of the last delivery once more. Its receipt stays,
-	// because the way back is still the one from that delivery.
-	Again bool `json:"again,omitempty"`
-}
-
-func (t linuxTransaction) again() linuxTransaction {
-	t.From, t.Again = t.To, true
-	t.Changes = slices.Clone(t.Changes)
-	for i := range t.Changes {
-		t.Changes[i].Before = t.Changes[i].After
-	}
-	return t
+	// Database deliveries retry only the reload. A replay keeps the original receipt.
+	Attempts int   `json:"attempts,omitempty"`
+	Next     int64 `json:"next,omitempty"`
+	Sent     bool  `json:"sent,omitempty"` // A reload may have reached the server.
+	Again    bool  `json:"again,omitempty"`
 }
 
 func (t linuxTransaction) reverse() linuxTransaction {
@@ -289,8 +271,8 @@ func (t linuxTransaction) valid() bool {
 	}
 	switch t.Phase {
 	case "writing", "activating", "applied":
-	case linuxDatabaseWriting, linuxDatabaseActivating:
-		if t.Unit == "" || t.Live == "" || t.Attempt == "" {
+	case linuxDatabasePending, linuxDatabaseRejected:
+		if t.Unit == "" || t.From == "" || t.To == "" || t.Attempts < 0 || t.Attempts > longRetries {
 			return false
 		}
 	default:
@@ -318,8 +300,8 @@ type linuxFiles struct {
 	run   func(context.Context, []string) error
 	show  func(context.Context, []string) ([]byte, error)
 	units map[string]linuxUnit
-	mysql linuxMySQL // the zero value is this computer, see reach
-	log   func(text string)
+	mysql linuxMySQL
+	log   func(string)
 }
 
 func linuxAtomic(path string, data []byte, mode os.FileMode) error {
@@ -567,10 +549,8 @@ func (s linuxFiles) restoreFiles(tx linuxTransaction) error {
 
 func (s linuxFiles) commit(tx linuxTransaction) error {
 	current := s.receipt(tx.Binding)
-	if !tx.Again {
-		if err := linuxWriteJSON(current, tx); err != nil {
-			return err
-		}
+	if err := linuxWriteJSON(current, tx); err != nil {
+		return err
 	}
 	keys, err := s.receiptKeys()
 	if err != nil {
@@ -618,6 +598,8 @@ func (s linuxFiles) reconcile() error {
 		return s.restore(tx)
 	case "applied":
 		return s.commit(tx)
+	case linuxDatabasePending, linuxDatabaseRejected:
+		return tx.unconfirmed()
 	default:
 		return errLinuxUnknown
 	}
@@ -659,12 +641,8 @@ func (tx linuxTransaction) checkGateway(unit linuxUnit) error {
 }
 
 func (s linuxFiles) apply(ctx context.Context, tx linuxTransaction, name string, unit linuxUnit) error {
-	tx.Phase, tx.Unit = "writing", name
-	abort := func(cause error) error { return s.abort(tx, cause) }
-	if unit.mysql(name) {
-		tx.Phase, tx.Attempt = linuxDatabaseWriting, rand.Text()
-		abort = func(cause error) error { return s.settleDatabase(ctx, tx, cause, false) }
-	}
+	tx.Phase = "writing"
+	tx.Unit = name
 	if !tx.valid() {
 		return errors.New("invalid Linux file transaction")
 	}
@@ -694,15 +672,18 @@ func (s linuxFiles) apply(ctx context.Context, tx linuxTransaction, name string,
 			cleaned[parent] = true
 		}
 	}
+	if unit.mysql(name) {
+		return s.startDatabase(ctx, tx)
+	}
 	if err := linuxWriteJSON(s.pending(), tx); err != nil {
 		return errLinuxUnknown
 	}
 	for _, c := range tx.Changes {
 		if err := ctx.Err(); err != nil {
-			return abort(err)
+			return s.abort(tx, err)
 		}
 		if err := s.change(c, false); err != nil {
-			return abort(err)
+			return s.abort(tx, err)
 		}
 	}
 	if name != "" && !(gateway && unit.Action == "watch") {
@@ -711,16 +692,13 @@ func (s linuxFiles) apply(ctx context.Context, tx linuxTransaction, name string,
 				if unit.Container != nil {
 					err = errLinuxContainer // the journal of the root service has the cause
 				}
-				return abort(err)
+				return s.abort(tx, err)
 			}
 		}
 		if err := ctx.Err(); err != nil {
-			return abort(err)
+			return s.abort(tx, err)
 		}
 		tx.Phase = "activating"
-		if unit.mysql(name) {
-			tx.Phase = linuxDatabaseActivating
-		}
 		if err := linuxWriteJSON(s.pending(), tx); err != nil {
 			return errLinuxUnknown
 		}
@@ -730,9 +708,6 @@ func (s linuxFiles) apply(ctx context.Context, tx linuxTransaction, name string,
 			// The restart happened. Its result counts, also if the delivery
 			// lease expires in the meantime.
 			err = s.settle(context.WithoutCancel(ctx), name, unit, before)
-		}
-		if tx.database() {
-			return abort(errLinuxActivation) // success is decided there too
 		}
 		if err != nil {
 			return s.undoActivation(ctx, tx, name, unit, before.runs() || before.kind == "", err)

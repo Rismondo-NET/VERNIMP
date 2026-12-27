@@ -827,7 +827,7 @@ func lineage(name string) string {
 func (j *job) retireStep() Step {
 	if j.service.Delivery != nil && j.service.Delivery.Local != "" {
 		return Step{Title: "After the first delivery, stop the previous renewal",
-			Text: "The delivery succeeds only if the agent has seen on this computer that the server presents the new certificate. Until then, the previous files and their renewal are the way back. If a script or another client renews the previous files, stop it for this certificate."}
+			Text: "Wait until the agent confirms that the database uses the new files and presents the new certificate. If the reload is unconfirmed, the new files stay in place and the agent checks again. Keep the previous renewal until delivery succeeds. Then stop it for this certificate."}
 	}
 	if j.service.Delivery.Unchecked() {
 		return Step{Title: "After the first delivery, check the service and stop the previous renewal",

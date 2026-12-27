@@ -128,7 +128,7 @@ func linuxFailure(err error, fallback string) string {
 	if err == nil {
 		return ""
 	}
-	for _, known := range []error{errLinuxPath, errLinuxUnit, errLinuxConfigTest, errLinuxUnknown, errLinuxActivation, errLinuxDrift, errLinuxCA, errLinuxNoWayBack, errLinuxPassword, errLinuxOwnership, errLinuxChain, errLinuxContainer, errLinuxKeyMissing, errLinuxKeyUnreadable, errLinuxNotSeen} {
+	for _, known := range []error{errLinuxPath, errLinuxUnit, errLinuxConfigTest, errLinuxUnknown, errLinuxActivation, errLinuxDrift, errLinuxCA, errLinuxNoWayBack, errLinuxPassword, errLinuxOwnership, errLinuxChain, errLinuxContainer, errLinuxKeyMissing, errLinuxKeyUnreadable, errLinuxNotSeen, errDatabasePending, errDatabaseAttention} {
 		if errors.Is(err, known) {
 			return known.Error()
 		}
@@ -499,6 +499,9 @@ func (d linuxDelivery) read(b workerchan.Binding, passwords map[string]string) (
 		for _, output := range s.Files {
 			for _, pending := range tx.Changes {
 				if output.Path == pending.Path {
+					if tx.Phase == linuxDatabasePending || tx.Phase == linuxDatabaseRejected {
+						return nil, tx.unconfirmed()
+					}
 					return nil, errLinuxUnknown
 				}
 			}
@@ -517,7 +520,7 @@ func (d linuxDelivery) read(b workerchan.Binding, passwords map[string]string) (
 // the server sends a delivery that loads the files.
 func (d linuxDelivery) selected(ctx context.Context, b workerchan.Binding, passwords map[string]string) (*x509.Certificate, error) {
 	leaf, err := d.read(b, passwords)
-	if err != nil || leaf == nil {
+	if err != nil {
 		return nil, err
 	}
 	s, unit, err := d.selector(b)
@@ -525,7 +528,14 @@ func (d linuxDelivery) selected(ctx context.Context, b workerchan.Binding, passw
 		return nil, err
 	}
 	if unit.mysql(s.Unit) {
-		if live, err := d.files.reach().live(ctx, s.Unit, unit.Account, leaf); err != nil || !live.Equal(leaf) {
+		if leaf == nil {
+			return nil, errLinuxNotSeen
+		}
+		live, err := d.files.databaseLive(ctx, s, leaf)
+		if !d.files.pair(s, leaf) {
+			return nil, errLinuxNotSeen
+		}
+		if err != nil || !live {
 			return nil, err
 		}
 	}
@@ -545,7 +555,7 @@ func (d linuxDelivery) bind(ctx context.Context, o workerchan.Operation, passwor
 			return err
 		}
 	}
-	if err := d.files.settled(ctx); err != nil {
+	if err := d.files.reconcile(); err != nil {
 		return err
 	}
 	if refused, err := d.files.refused(binding, o.Fingerprint); err != nil {
@@ -558,19 +568,17 @@ func (d linuxDelivery) bind(ctx context.Context, o workerchan.Operation, passwor
 		return err
 	}
 	from := linuxFingerprint(leaf)
-	live := ""
+	mixed := false
 	if unit.mysql(s.Unit) {
-		// Without a server that answers and a pair to go back to, nothing is written.
-		if leaf == nil || !d.files.pair(s) {
+		if leaf == nil {
 			return errLinuxNotSeen
 		}
-		cert, err := d.files.reach().live(ctx, s.Unit, unit.Account, leaf)
-		if err != nil {
-			return err
+		live, err := d.files.databaseLive(ctx, s, leaf)
+		if err != nil || !d.files.pair(s, leaf) {
+			return errLinuxNotSeen
 		}
-		live = linuxFingerprint(cert)
+		mixed = !live
 	}
-	mixed := live != "" && live != from
 	last, lastErr := linuxReadTransaction(d.files.receipt(binding))
 	defer last.zero()
 	if lastErr != nil && !errors.Is(lastErr, os.ErrNotExist) {
@@ -590,7 +598,6 @@ func (d linuxDelivery) bind(ctx context.Context, o workerchan.Operation, passwor
 	if was := map[bool]string{false: from}[mixed]; was != *o.Previous {
 		return errLinuxDrift
 	}
-	last.Live = live
 	if again {
 		return d.files.apply(ctx, last.again(), s.Unit, unit)
 	}
@@ -611,7 +618,7 @@ func (d linuxDelivery) bind(ctx context.Context, o workerchan.Operation, passwor
 	defer secret.Zero()
 	password := vault.SecretString(passwords[s.PasswordRef])
 	defer password.Zero()
-	tx := linuxTransaction{Binding: binding, From: from, To: o.Fingerprint, Live: live}
+	tx := linuxTransaction{Binding: binding, From: from, To: o.Fingerprint}
 	for _, f := range s.Files {
 		before, err := d.files.snapshot(f.Path)
 		if err != nil {

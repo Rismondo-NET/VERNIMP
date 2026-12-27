@@ -14,13 +14,14 @@ import (
 	"crypto/x509/pkix"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"io"
 	"math/big"
 	"net"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 )
 
 // Server is the behaviour of the double. Its fields can change between
@@ -42,14 +43,13 @@ type Server struct {
 	Variables map[string]string
 	// Reload runs for the reload statement of the flavour. It returns the
 	// error code it fails with, 0, or Lost to end the connection without an
-	// answer. The connection counts as open until it returns.
+	// answer.
 	Reload func(statement string) int
 	// Statements counts what was run, for the test.
 	Statements []string
 	// Signins counts sign-in attempts by user name.
 	Signins map[string]int
 	last    uint32
-	open    map[uint32]string // the account of each connection
 }
 
 const (
@@ -61,12 +61,6 @@ const (
 	// configuration there, so no journal may contain it.
 	Diagnostic = "synthetic-server-diagnostic"
 )
-
-// Open returns how many connections are signed in now.
-func (s *Server) Open() int {
-	defer s.lock()()
-	return len(s.open)
-}
 
 func (s *Server) lock() func() { s.mu.Lock(); return s.mu.Unlock }
 
@@ -85,6 +79,9 @@ func (s *Server) Ran() []string {
 // Serve answers one connection until the client ends it.
 func (s *Server) Serve(conn net.Conn) {
 	defer conn.Close()
+	if err := conn.SetDeadline(clock.Real().Now().Add(30 * time.Second)); err != nil {
+		return
+	}
 	c := &session{rw: conn}
 	unlock := s.lock()
 	version, cert, switching := s.Version, s.Certificate, s.AuthSwitch
@@ -138,14 +135,7 @@ func (s *Server) Serve(conn net.Conn) {
 	for _, u := range s.Users {
 		allowed = allowed || u == name
 	}
-	if s.open == nil {
-		s.open = map[uint32]string{}
-	}
-	if allowed {
-		s.open[id] = name
-	}
 	unlock()
-	defer func() { defer s.lock()(); delete(s.open, id) }()
 	if switching {
 		if c.write(append(append([]byte{0xfe}, "mysql_native_password\x00"...), "abcdefghijklmnopqrst\x00"...)) != nil {
 			return
@@ -167,13 +157,13 @@ func (s *Server) Serve(conn net.Conn) {
 		if err != nil || len(p) == 0 || p[0] == 0x01 {
 			return
 		}
-		if p[0] != 0x03 || s.query(c, id, string(p[1:])) != nil {
+		if p[0] != 0x03 || s.query(c, string(p[1:])) != nil {
 			return
 		}
 	}
 }
 
-func (s *Server) query(c *session, id uint32, statement string) error {
+func (s *Server) query(c *session, statement string) error {
 	unlock := s.lock()
 	s.Statements = append(s.Statements, statement)
 	reload, flavour := s.Reload, "mysql"
@@ -182,15 +172,7 @@ func (s *Server) query(c *session, id uint32, statement string) error {
 	}
 	var values []string
 	unknown := ""
-	var connection uint32
-	var user string
-	if statement == "SELECT CONNECTION_ID()" {
-		values = []string{fmt.Sprint(id)}
-	} else if _, err := fmt.Sscanf(statement, "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = %d AND USER = %s", &connection, &user); err == nil {
-		// Without the right PROCESS, an account sees only its own connections.
-		seen := s.open[connection] != "" && user == "'"+s.open[connection]+"'" && s.open[id] == s.open[connection]
-		values = []string{map[bool]string{false: "0", true: "1"}[seen]}
-	} else if rest, ok := strings.CutPrefix(statement, "SELECT "); ok {
+	if rest, ok := strings.CutPrefix(statement, "SELECT "); ok {
 		for _, item := range strings.Split(rest, ", ") {
 			name, ok := strings.CutPrefix(item, "@@GLOBAL.")
 			value, known := s.Variables[name]

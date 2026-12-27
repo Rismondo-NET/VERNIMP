@@ -19,7 +19,6 @@ const (
 	keyPath  = "/etc/mysql/tls/server.key"
 	settings = "SELECT @@GLOBAL.ssl_cert, @@GLOBAL.ssl_key, @@GLOBAL.ssl_ca, @@GLOBAL.ssl_crl, @@GLOBAL.ssl_capath, @@GLOBAL.ssl_crlpath, @@GLOBAL.datadir"
 	admin    = "SELECT @@GLOBAL.admin_ssl_cert, @@GLOBAL.admin_ssl_key, @@GLOBAL.admin_ssl_ca, @@GLOBAL.admin_ssl_crl"
-	number   = "SELECT CONNECTION_ID()"
 )
 
 // world is one server, with the certificate it has and the one of a delivery.
@@ -28,7 +27,6 @@ type world struct {
 	server   *mysqldouble.Server
 	old, new *tls.Certificate
 	addr     string
-	sent     []uint64
 }
 
 func newWorld(t *testing.T, version string) *world {
@@ -71,7 +69,7 @@ func (w *world) target() mysqlwire.Target {
 			var d net.Dialer
 			return d.DialContext(ctx, "tcp", w.addr)
 		},
-		Sending: func(connection uint64) error { w.sent = append(w.sent, connection); return nil }}
+	}
 }
 
 func code(t *testing.T, err error, want int) {
@@ -91,24 +89,21 @@ func TestLoadSendsExactlyTheseStatements(t *testing.T) {
 		want      []string
 		switching bool
 	}{
-		{"8.0.20", []string{settings, settings, number, "ALTER INSTANCE RELOAD TLS"}, false},
-		{"8.0.36-28", []string{settings, admin, settings, admin, number, "ALTER INSTANCE RELOAD TLS"}, false}, // Percona Server
-		{"8.4.3", []string{settings, admin, settings, admin, number, "ALTER INSTANCE RELOAD TLS"}, false},
-		{"5.5.5-10.11.6-MariaDB-0+deb12u1", []string{settings, settings, number, "FLUSH LOCAL SSL"}, true},
-		{"11.8.2-MariaDB", []string{settings, settings, number, "FLUSH LOCAL SSL"}, true},
+		{"8.0.20", []string{settings, "ALTER INSTANCE RELOAD TLS", settings}, false},
+		{"8.0.36-28", []string{settings, admin, "ALTER INSTANCE RELOAD TLS", settings, admin}, false}, // Percona Server
+		{"8.4.3", []string{settings, admin, "ALTER INSTANCE RELOAD TLS", settings, admin}, false},
+		{"5.5.5-10.11.6-MariaDB-0+deb12u1", []string{settings, "FLUSH LOCAL SSL", settings}, true},
+		{"11.8.2-MariaDB", []string{settings, "FLUSH LOCAL SSL", settings}, true},
 	} {
 		t.Run(tc.version, func(t *testing.T) {
 			w := newWorld(t, tc.version)
 			w.server.AuthSwitch = tc.switching
 			target := w.target()
-			if err := mysqlwire.Check(t.Context(), target); err != nil {
-				t.Fatalf("check: %v", err)
-			}
 			if err := mysqlwire.Load(t.Context(), target); err != nil {
 				t.Fatalf("load: %v", err)
 			}
-			if got := w.server.Ran(); !slices.Equal(got, tc.want) || len(w.sent) != 1 || w.sent[0] == 0 {
-				t.Fatalf("statements %q, connection %d", got, w.sent)
+			if got := w.server.Ran(); !slices.Equal(got, tc.want) {
+				t.Fatalf("statements %q", got)
 			}
 		})
 	}
@@ -120,16 +115,13 @@ func TestCheckRefusals(t *testing.T) {
 		w := newWorld(t, version)
 		target := w.target()
 		w.server.Set(func(*mysqldouble.Server) { change(w, &target) })
-		if err := mysqlwire.Check(t.Context(), target); want != 0 {
+		if err := mysqlwire.Load(t.Context(), target); want != 0 {
 			code(t, err, want)
-		} else if err != nil {
-			t.Fatal(err)
-		}
-		if want != 0 { // the load repeats the check and sends nothing
-			code(t, mysqlwire.Load(t.Context(), target), want)
-			if len(w.sent) != 0 {
+			if slices.Contains(w.server.Ran(), "FLUSH LOCAL SSL") || slices.Contains(w.server.Ran(), "ALTER INSTANCE RELOAD TLS") {
 				t.Fatal("the statement was sent")
 			}
+		} else if err != nil {
+			t.Fatal(err)
 		}
 	}
 	set := func(name, value string) func(*world, *mysqlwire.Target) {
@@ -248,15 +240,6 @@ func TestLoadFailures(t *testing.T) {
 			t.Fatalf("look %v, %v", uses, err)
 		}
 	})
-	t.Run("not recorded", func(t *testing.T) {
-		w := newWorld(t, "8.0.36")
-		target := w.target()
-		target.Sending = func(uint64) error { return errors.New("disk full") }
-		code(t, mysqlwire.Load(t.Context(), target), mysqlwire.CodeAnswer)
-		if slices.Contains(w.server.Ran(), "ALTER INSTANCE RELOAD TLS") {
-			t.Fatal("the statement was sent")
-		}
-	})
 	t.Run("answer arrives too late", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		target := mysqlwire.Target{User: "vernimp", Dial: func(context.Context) (net.Conn, error) {
@@ -269,7 +252,7 @@ func TestLoadFailures(t *testing.T) {
 	})
 	t.Run("socket of another server", func(t *testing.T) {
 		target := mysqlwire.Target{User: "vernimp", Dial: func(context.Context) (net.Conn, error) { return nil, errors.New("no socket of mysql.service") }}
-		code(t, mysqlwire.Check(t.Context(), target), mysqlwire.CodeReach)
+		code(t, mysqlwire.Load(t.Context(), target), mysqlwire.CodeReach)
 	})
 }
 
@@ -300,33 +283,6 @@ func TestLook(t *testing.T) {
 	w.server.Set(func(s *mysqldouble.Server) { s.Certificate = nil })
 	_, _, err = mysqlwire.Look(t.Context(), target, w.old.Leaf)
 	code(t, err, mysqlwire.CodeNoTLS)
-}
-
-func TestEnded(t *testing.T) {
-	w := newWorld(t, "8.0.36")
-	target := w.target()
-	entered, leave := make(chan struct{}), make(chan struct{})
-	w.server.Set(func(s *mysqldouble.Server) {
-		s.Reload = func(string) int { close(entered); <-leave; w.present(w.new); return mysqldouble.Lost }
-	})
-	done := make(chan error)
-	go func() { done <- mysqlwire.Load(context.Background(), target) }()
-	<-entered
-	if err := mysqlwire.Ended(t.Context(), target, w.sent[0]); !errors.Is(err, mysqlwire.ErrRunning) {
-		t.Fatalf("while it runs: %v", err)
-	}
-	if ran := w.server.Ran(); !strings.HasPrefix(ran[len(ran)-1], "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = ") || !strings.HasSuffix(ran[len(ran)-1], " AND USER = 'vernimp'") {
-		t.Fatalf("ran %q", ran)
-	}
-	close(leave)
-	code(t, <-done, mysqlwire.CodeAnswer)
-	for { // the double forgets the connection just after it closed it
-		if err := mysqlwire.Ended(t.Context(), target, w.sent[0]); err == nil {
-			return
-		} else if !errors.Is(err, mysqlwire.ErrRunning) {
-			t.Fatal(err)
-		}
-	}
 }
 
 func TestAccount(t *testing.T) {

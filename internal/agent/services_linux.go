@@ -592,7 +592,7 @@ func linuxPrintServicesWithScope(out io.Writer, report *workerchan.LinuxServices
 			if s.Check == "none" && u.Kind == linuxbinding.Unchecked {
 				b.WriteString("    VERNIMP cannot see over the network which certificate this service uses, so a delivery is never verified.\n")
 				if row := linuxservices.Lookup(s.ID); row != nil && row.Delivery != nil && row.Delivery.Local == linuxservices.LocalMySQL {
-					b.WriteString("    The agent loads the files with ALTER INSTANCE RELOAD TLS or FLUSH LOCAL SSL, which keeps the connections, and checks on the local socket that the server presents the new certificate. If not, it tries to restore the previous files. If the result is unclear, it writes nothing more until that is settled.\n")
+					b.WriteString("    The agent checks on the local socket that the server presents the new certificate and uses these files. If the server rejects the first reload, the agent restores the previous files. If the result is unclear, the new files stay and the agent checks again.\n")
 				}
 			}
 			for _, other := range s.Uses {

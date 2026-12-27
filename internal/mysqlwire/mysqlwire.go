@@ -477,7 +477,9 @@ func lengthEncoded(p []byte) (n uint64, used int, ok bool) {
 }
 
 func parseError(p []byte) error {
-	if len(p) < 3 || p[0] != 0xff {
+	// We negotiate CLIENT_PROTOCOL_41. A truncated ERR packet or a
+	// progress notification cannot authorize restoring certificate files.
+	if len(p) < 9 || p[0] != 0xff || p[3] != '#' || binary.LittleEndian.Uint16(p[1:3]) == 0 || binary.LittleEndian.Uint16(p[1:3]) == 0xffff {
 		return ErrProtocol
 	}
 	return &ServerError{Code: int(binary.LittleEndian.Uint16(p[1:3]))}

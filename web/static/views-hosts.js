@@ -665,8 +665,8 @@
   /** What the agent does if a database does not take the files, and what a person can do then. */
   const databaseHelp = (s) => s.id === 'mysql' && html`<details><summary>How a delivery ends</summary>
     <p>VERNIMP does not check this service over the network, so a delivery is never verified from there. To install only the files, choose “Linux PEM certificate and key files” for the place.</p>
-    <p>If the server did not load the files, the agent restores the previous ones.</p>
-    <p>If the result is unclear, deliveries to this computer wait. This command settles it, or says what it waits for:</p><div><code class="break">sudo vernimp-agent recover-files</code></div></details>`;
+    <p>If the database rejects the first reload, the agent restores the previous files.</p>
+    <p>If the reload is unconfirmed, the new files stay in place. The agent checks again and retries if needed. If retries end, check the agent’s journal on the computer.</p><div><code class="break">sudo journalctl -u vernimp-agent.service -n 20</code></div></details>`;
   const linuxActivation = (s, u) => u.container ? containerActivation(s, u) : s.check === 'none' ? uncheckedActivation(s, u) : !s.action ? '' : (s.id === 'gitlab' ? 'A delivery reloads the nginx of GitLab. The other parts of GitLab keep running. If GitLab renews this certificate through its own Let\u2019s Encrypt integration, turn that off first.'
     : s.action === 'reload' ? `A delivery reloads ${s.unit || s.label}.`
     : `A delivery restarts ${s.unit || s.label}, which interrupts its connections.`) +

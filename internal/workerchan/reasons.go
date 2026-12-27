@@ -11,6 +11,10 @@ import (
 // sent instead is not kept.
 const UnknownReason = "unknown"
 
+// DatabaseUnconfirmed says that the files are being delivered and the agent
+// still needs the database to confirm them on a new connection.
+const DatabaseUnconfirmed = "linux_database_unconfirmed"
+
 // The reason codes an agent reports: WorkerFailureCodes in worker/windows/State.ps1.
 // A test keeps the two lists together. The pattern,
 // where there is one, is what the detail of that reason has to match, as the
@@ -264,7 +268,7 @@ const maxReasonDetail = 2048
 func KnownReason(code string) bool {
 	switch code {
 	case "path_not_allowed", "unit_not_allowed", "linux_config_test_failed", "linux_activation_unknown", "linux_activation_failed", "linux_file_set_changed", "linux_first_certificate_is_ca", "linux_previous_files_not_restorable", "linux_password_unavailable",
-		"linux_file_owner_not_allowed", "linux_chain_not_allowed", "linux_container_not_ready", "linux_certificate_not_seen",
+		"linux_file_owner_not_allowed", "linux_chain_not_allowed", "linux_container_not_ready", "linux_certificate_not_seen", DatabaseUnconfirmed, "linux_database_needs_attention",
 		cause.TrustPermissionOff, cause.TrustUnsupported, cause.TrustRecordUnclear:
 		return true
 	}

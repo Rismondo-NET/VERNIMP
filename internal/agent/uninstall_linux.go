@@ -20,7 +20,7 @@ var errLinuxUninstallUsage = errors.New("usage: vernimp-agent uninstall [--silen
 // watchdog to commit or roll back. Uninstall leaves both to their owners.
 var linuxInFlight = []string{"files-pending.json", "update-ready", "update-plan.json", "update-ack"}
 
-const linuxUnfinished = "unfinished agent work (%s). Let the agent finish, or use vernimp-agent recover-files for an interrupted file change, then run %s again. Nothing was removed"
+const linuxUnfinished = "unfinished agent work (%s). Check sudo vernimp-agent diagnostics and let the agent finish. For interrupted file changes outside MySQL and MariaDB you can use vernimp-agent recover-files. Then run %s again. Nothing was removed"
 
 func (h linuxHost) inFlight() error {
 	for _, name := range linuxInFlight {
