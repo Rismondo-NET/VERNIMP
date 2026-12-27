@@ -471,6 +471,7 @@ func (s linuxFiles) settleDatabase(ctx context.Context, tx linuxTransaction, cau
 	ctx, cancel := clock.WithTimeout(context.WithoutCancel(ctx), 2*linuxMySQLBudget)
 	defer cancel()
 	hold := func(why string) error {
+		why = strings.TrimSuffix(why, ".") // a sentence of the server client ends with one
 		s.say("Deliveries to this computer wait: " + why + ".")
 		return linuxHold{why}
 	}
