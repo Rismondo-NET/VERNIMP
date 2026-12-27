@@ -3,7 +3,7 @@
   'use strict';
   const V = window.Vernimp;
   const { api, views } = V;
-  const { $, html, title, panel, table, fit, empty, chip, environment, date, dateTime, linkButton, button, openModal, closeModal, toast, may } = V.ui;
+  const { $, html, put, title, panel, table, fit, empty, chip, environment, date, dateTime, linkButton, button, openModal, closeModal, toast, may } = V.ui;
   const home = '#settings/scep';
   const profileHref = (id) => home + '/' + encodeURIComponent(id);
   const load = (name, id) => api.call(name, id ? { params: { id } } : {});
@@ -611,6 +611,7 @@
           ${button(p.challengeSet ? 'Replace challenge…' : 'Create challenge', { action: 'rotate-scep-challenge' })}`)}
         ${admin && p.authorization === 'one_time' && challengePanel(p, challenges)}
         ${p.authorization === 'intune' && p.status !== 'connect_needed' && intunePanel(p, ca, admin, script)}
+        ${admin && p.authorization === 'intune' && p.intune && profileNames(p)}
         ${attempts.length > 0 && deviceAttempts(attempts)}
         ${history(p, ca, requests, admin)}
         ${policy(p, ca, dnsProfiles)}
@@ -858,6 +859,118 @@
         </ol>
         ${!script?.missing && html`<h3>Certificate profiles in Intune</h3>${intuneProfiles(p, ca)}`}</details>`}
       ${!admin && connected && html`<details class="destination"><summary>Certificate profiles in Intune</summary>${intuneProfiles(p, ca)}</details>`}`);
+  }
+
+  // What the certificate profiles of Intune can request. It lasts for this visit only, because Intune can change at any
+  // time. The token of the page ends it, also when the tenant or the person changes. It belongs to one connection:
+  // another tenant, app registration or certificate ends it too, and so does an answer that names another one.
+  let reading = null;
+  const connectionKey = (c) => [c?.profileId, c?.tenantId, c?.clientId, c?.certificateSha256].join(' ');
+  const connectionOf = (p) => connectionKey({ profileId: p.id, ...p.intune, certificateSha256: p.intuneCertificate?.sha256 });
+  const readingOf = (p) => {
+    if (reading && (!p || reading.token !== V.current.token || reading.connection !== connectionOf(p))) reading = null;
+    return reading;
+  };
+  const NAME_CLASS = {
+    device_id: ['success', 'Always the device ID'], not_device_id: ['success', 'Never a device ID'],
+    open: ['warning', 'Could be the ID of another device'], unknown: ['neutral', 'Unknown'],
+  };
+  const PROFILE_NAMES = 'Names in the Intune profiles';
+  const profileNames = (p) => html`<div id="scep-intune-names">${profileNamesPanel(p)}</div><p class="visually-hidden" role="status" id="scep-intune-names-status"></p>`;
+  function profileNamesPanel(p) {
+    const now = readingOf(p);
+    const { busy, answer } = now || {};
+    // An earlier list stays below a failure. That there was none before says nothing then.
+    const list = now?.list && (now.list === answer || now.list.profiles.length) ? now.list : null;
+    return panel(PROFILE_NAMES, html`<p>See whether a SCEP certificate profile in Intune can request, as its common name, the ID that another device has in Entra ID. This matters if a system, for example network access, recognizes devices by that name. The list is information only and does not change what VERNIMP issues.</p>
+      ${busy && html`<p class="inspect-status"><span class="spinner" aria-hidden="true"></span> <span>Reading the profiles from Microsoft Graph…</span></p>`}
+      ${!busy && answer?.state === 'refused' && accessRefused(p, now)}
+      ${!busy && answer?.state === 'failed' && html`<div class="notice" role="group" aria-label="Reading failed"><p><strong>The profiles could not be read.</strong> ${answer.message}</p></div>`}
+      ${!busy && !answer && html`<p>Not read yet. VERNIMP does not store the profiles, so you see them until you leave this page.</p>`}
+      ${list && nameList(list, answer !== list)}`, {
+      count: list?.profiles.length,
+      actions: html`<button type="button" data-action="read-scep-intune-profiles" aria-disabled="${String(!!busy)}">${now ? 'Read again' : 'Read profiles'}</button>`,
+    });
+  }
+  function accessRefused(p, { answer, script }) {
+    return html`<div class="notice" role="group" aria-label="Access refused"><p><strong>The profiles could not be read.</strong> ${answer.message} Devices enroll without this list.</p></div>
+      <ol class="host-steps">
+        <li><h3>Check the permission</h3>
+          <p>In the <strong>Microsoft Entra admin center</strong>, under <strong>Enterprise apps</strong>, open the app with the client ID <code class="break">${p.intune.clientId}</code> and look at <strong>Permissions</strong>. If <code class="break">DeviceManagementConfiguration.Read.All</code> is there, do not grant it again. Check the Intune license and the policies of the tenant.</p></li>
+        <li><h3>If the permission is missing, grant it</h3>
+          <p>With it VERNIMP can read all device configuration and compliance policies of Intune with their assignments, at any time and without a signed-in user. It cannot change them. VERNIMP uses it only to read the device configurations when somebody asks for this list, and keeps only the SCEP profiles.</p>
+          ${script?.script ? html`<p>Paste the script into PowerShell 7 and sign in as Global Administrator of the Entra tenant that manages the devices. The sign-in can ask for your consent to read apps and to grant permissions in your name. The app itself gets no additional rights to read apps and none to grant permissions. The script shows the app, asks first, and adds only this permission.</p>
+            <div class="actions">${button('Copy script', { action: 'copy-scep-intune-read-script' })} ${button('Download script', { action: 'download-scep-intune-read-script' })}</div>`
+            : script?.problem && html`<p>The script could not be created. ${script.problem}</p>`}
+          <details class="destination" data-detail="intune-read-by-hand"><summary>Grant it by hand</summary>
+            <ol>
+              <li>In the <strong>Microsoft Entra admin center</strong>, under <strong>App registrations</strong>, open the app with the client ID above.</li>
+              <li>Under <strong>API permissions</strong>, add only the <strong>application permission</strong> <code class="break">DeviceManagementConfiguration.Read.All</code> of <strong>Microsoft Graph</strong>.</li>
+              <li>Compare this list with what the app has now, under <strong>Enterprise apps</strong> › <strong>Permissions</strong>. <strong>Grant admin consent</strong> covers the whole list and can take away a permission that is not in it. If any other permission would be added or lost, stop and ${script?.script ? 'use the script above' : html`choose <strong>Read again</strong> to get the script`}: it only adds this one.</li>
+              <li>If nothing else differs, choose <strong>Grant admin consent</strong>.</li>
+            </ol></details></li>
+        <li><h3>Read the profiles</h3><p>Entra ID can need a few minutes. Then choose <strong>Read again</strong> above.</p></li>
+      </ol>`;
+  }
+  const CERTIFICATE_TYPE = { machine: 'Device certificate', user: 'User certificate' };
+  function nameList({ profiles, readAt }, old) {
+    const scope = html`<p>The list holds the SCEP profiles that Microsoft Graph returned for this app in device configurations. Certificate requests in custom profiles and in other lists of Intune do not show here.</p>`;
+    if (!profiles.length) return html`<p>Read ${dateTime(readAt)}.</p>${scope}${empty('No SCEP profiles returned')}`;
+    const unsettled = profiles.some((i) => i.remedy);
+    return html`<p>${old && 'This is the earlier result. '}Read ${dateTime(readAt)}. Later changes in Intune show when you read again.</p>
+      ${scope}
+      ${unsettled && html`<p><strong>Before you change a profile in Intune:</strong> Intune then requests new certificates for all its devices. The SCEP server of that profile has to allow the new names first.</p>`}
+      ${table(['Intune profile', 'Subject name format', 'Common name'], profiles.map((i, n) => [
+        html`<strong class="break">${i.name || 'Without a name'}</strong><small>${[i.platform, CERTIFICATE_TYPE[i.certificateType]].filter(Boolean).join(' · ') || 'Unknown kind'}</small>${i.here && html`<small>Uses this SCEP profile</small>`}`,
+        i.format ? html`<code class="break">${i.format}</code>` : 'Not readable',
+        html`${chip(...(NAME_CLASS[i.class] || NAME_CLASS.unknown))}<small>${i.reason}</small>
+          ${i.remedy && html`<details class="name-remedy" data-detail="intune-name-${n}"><summary>${i.class === 'open' ? 'What would settle it' : 'What you can do'}<span class="visually-hidden"> for ${i.name}</span></summary><small>${i.remedy}</small></details>`}`,
+      ]), PROFILE_NAMES)}`;
+  }
+  async function readProfileNames() {
+    const { profile: p } = V.current.data;
+    if (readingOf(p)?.busy) return;
+    const mine = reading = { ...reading, token: V.current.token, connection: connectionOf(p), busy: true };
+    const wanted = () => readingOf(V.current.data?.profile) === mine;
+    // Somebody else changed the connection or removed the profile, and this page still shows the earlier one. A 409 can
+    // have another reason, which the server names. Either way nothing that belongs to the earlier state stays.
+    const RELOAD = 'Reload the page and read the profiles again.';
+    const elsewhere = (result) => connectionKey(result.connection) !== mine.connection && `The connection to Intune changed. ${RELOAD}`;
+    const ended = (error) => {
+      if (![400, 404, 409].includes(error.status)) return '';
+      const reason = error.status === 409 ? V.forms.explain(error, { write: false }) : 'The connection to Intune changed.';
+      return reason.includes('Reload the page') ? reason : `${reason} ${RELOAD}`;
+    };
+    const show = (words) => {
+      const host = $('#scep-intune-names');
+      if (!wanted() || !host) return;
+      const back = host.contains(document.activeElement);
+      const open = [...host.querySelectorAll('details[open]')].map((d) => d.dataset.detail);
+      put(host, profileNamesPanel(V.current.data.profile));
+      for (const d of host.querySelectorAll('details')) d.open = open.includes(d.dataset.detail);
+      if (back) $('[data-action=read-scep-intune-profiles]', host).focus({ preventScroll: true });
+      $('#scep-intune-names-status').textContent = words;
+    };
+    show('Reading the profiles.');
+    try {
+      const answer = await api.call('readSCEPIntuneProfiles', { params: { id: p.id }, body: {} });
+      if (!wanted()) return;
+      let message = elsewhere(answer);
+      if (!message && answer.state === 'refused') {
+        mine.script = await api.call('getSCEPIntuneScript', { params: { id: p.id }, query: { for: 'reading' } })
+          .catch((error) => ({ ended: ended(error), problem: V.forms.explain(error, { write: false }) }));
+        message = mine.script.script ? elsewhere(mine.script) : mine.script.ended;
+      }
+      mine.answer = message ? { state: 'failed', message } : answer;
+      if (message) mine.list = mine.script = null;
+      if (mine.answer.state === 'read') mine.list = answer;
+    } catch (error) {
+      const message = ended(error);
+      if (message) mine.list = mine.script = null;
+      mine.answer = { state: 'failed', message: message || V.forms.explain(error, { write: false }) };
+    }
+    mine.busy = false;
+    show(mine.answer.state === 'read' ? `${plural(mine.answer.profiles.length, 'profile')} read.` : mine.answer.state === 'failed' ? 'The profiles could not be read.' : 'Microsoft Graph refused access.');
   }
 
   // What to enter in Intune for a profile that leaves names to it.
@@ -1130,10 +1243,15 @@
   }
   V.actions.register('download-scep-intune-certificate', () => download('vernimp-intune.cer', V.current.data.profile.intuneCertificate.pem, 'application/x-pem-file'));
   V.actions.register('download-scep-intune-script', () => download('vernimp-intune.ps1', V.current.data.script.script, 'text/plain'));
-  V.actions.register('copy-scep-intune-script', async () => {
-    try { await navigator.clipboard.writeText(V.current.data.script.script); toast('Script copied.'); }
+  const copyScript = async (text) => {
+    try { await navigator.clipboard.writeText(text); toast('Script copied.'); }
     catch { toast('Could not copy. Download the script instead.'); }
-  });
+  };
+  V.actions.register('copy-scep-intune-script', () => copyScript(V.current.data.script.script));
+  V.actions.register('read-scep-intune-profiles', readProfileNames);
+  const readScript = (use) => () => { const script = readingOf(V.current.data.profile)?.script?.script; if (script) use(script); };
+  V.actions.register('download-scep-intune-read-script', readScript((text) => download('vernimp-intune-read.ps1', text, 'text/plain')));
+  V.actions.register('copy-scep-intune-read-script', readScript(copyScript));
 
   // script is given right after the IDs were saved. Entra ID can then still need a moment, and the profiles wait for their group.
   async function checkIntune(id, script, approve) {
