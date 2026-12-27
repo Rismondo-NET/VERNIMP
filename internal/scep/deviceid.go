@@ -387,7 +387,11 @@ func (s *Server) recheck(ctx context.Context, tx *sql.Tx, row *record) (waits bo
 		return false, err
 	}
 	reason := "mark"
-	if row.signedMark == digestOf([]byte(p.proven.mark)) {
+	switch {
+	case row.signedMark != digestOf([]byte(p.proven.mark)):
+	case p.proven.lost != "": // a list from afterwards does not repair the request
+		reason = "lost"
+	default:
 		reason = p.allowsDeviceID(row.identity.Subject[0].Value, s.now())
 	}
 	switch {

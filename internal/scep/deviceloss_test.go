@@ -76,6 +76,27 @@ func TestAReadingProvesOnlyItsOwnProfile(t *testing.T) {
 	w.wantState(p, proofNewMark, proofChanged)
 }
 
+// A reading that fails says nothing about the profile that waits for a yes.
+func TestAFailedReadingOfAnotherProfileKeepsTheQuestion(t *testing.T) {
+	t.Parallel()
+	w, service, p, second := twoProven(t)
+	service.Assign("own", pilotGroup, thirdGroup)
+	w.check(second)
+	w.wantState(p, proofConfirm, "")
+	question := w.asked(p)
+	service.Fail("deviceConfigurations", http.StatusServiceUnavailable)
+	w.clk.Advance(time.Minute)
+	w.check(second)
+	w.wantState(second, proofFailed, "")
+	w.wantState(p, proofConfirm, "")
+	if w.asked(p) != question {
+		t.Fatal("the question changed")
+	}
+	service.Fail("deviceConfigurations", 0)
+	w.ok(w.accept(w.ctx, p, question))
+	w.wantState(p, proofOn, "")
+}
+
 // Whoever asked for a reading may be gone when it ends. What it found counts,
 // but it approves nothing in the name of that person.
 func TestAFindingCountsWithoutItsCaller(t *testing.T) {

@@ -178,7 +178,7 @@ func (d *deviceProof) take(r deviceReading, itself bool) {
 		}
 	}
 	if !itself {
-		if d.asking && (d.problem == "" || d.problem == proofAssign || d.problem == proofConfirm) {
+		if len(own) == 1 && d.asking && (d.problem == "" || d.problem == proofAssign || d.problem == proofConfirm) {
 			d.problem, d.about = d.asks(), shown(own[0].Name, 256)
 		}
 		return

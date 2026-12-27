@@ -71,7 +71,13 @@ func TestACertificateIsCheckedAgainBeforeItsFirstRelease(t *testing.T) {
 		in.WithoutList, in.Names.CommonNames = false, []string{deviceTwo}
 		_, _, err := w.s.UpdateProfile(w.ctx, "admin", p.ID, in)
 		w.ok(err)
-	}, "not_listed"}} {
+	}, "not_listed"}, "a lost mark and then a list with the device": {func(w *world, service *intunedouble.Double, p Profile) {
+		loses(w, service, p)
+		in := ProfileInput{Name: p.Name, CAID: p.CAID, Settings: p.Settings}
+		in.WithoutList, in.Names.CommonNames = false, []string{deviceOne}
+		_, _, err := w.s.UpdateProfile(w.ctx, "admin", p.ID, in)
+		w.ok(err)
+	}, "lost"}} {
 		for _, told := range []bool{false, true} {
 			for path, ask := range map[string]func(*client) answer{"a poll": (*client).poll, "GetCert": (*client).lookup, "the same request": (*client).enroll, "after the sweep": func(d *client) answer {
 				d.w.ok(d.w.s.Sweep(d.w.ctx))
