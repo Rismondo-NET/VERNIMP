@@ -157,6 +157,8 @@ func (c *client) failure(r *refusal, action string, write bool) error {
 		return c.missing(e, action)
 	case r.status == http.StatusNotFound && r.code == "":
 		return cause.With(e, c.p.cause(cause.FLYTIMPVersionUnsupported), map[string]any{"endpoint": c.host})
+	case r.code == "HOSTNAME_NOT_SET":
+		return c.hostnameNotSet()
 	case r.code == "HTTPS_NOT_MANAGED":
 		return cause.With(e, c.p.cause(cause.FLYTIMPHTTPSNotManaged), map[string]any{"endpoint": c.host})
 	}

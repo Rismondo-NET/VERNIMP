@@ -136,6 +136,9 @@ func TestDeliveryAndRepeat(t *testing.T) {
 	if err != nil || p.ObjectExists || p.ObjectName != f.change.To || len(p.Places) != 1 || p.Places[0].Replaces != f.change.From || *p.Places[0].Endpoint != *f.req.Endpoint {
 		t.Fatalf("plan %+v: %v", p, err)
 	}
+	if want := "Replace the HTTPS certificate of the FLYTIMP console for " + hostname + ". FLYTIMP does not restart; sessions and running jobs continue."; len(p.Changes) != 1 || p.Changes[0] != want {
+		t.Fatalf("%q", p.Changes)
+	}
 	if f.Counts().Deliveries != 0 {
 		t.Fatal("planning wrote to FLYTIMP")
 	}

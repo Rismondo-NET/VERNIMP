@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
@@ -41,7 +42,7 @@ func (a *Adapter) Manifest() adapters.Manifest {
 		Type:   a.p.kind, DisplayName: a.p.name + " console",
 		BindingKinds: []adapters.BindingKind{{Kind: KindConsole, Description: "Console HTTPS certificate",
 			Params: []string{}, AffectsControlChannel: true, EndpointFromTarget: true,
-			Effect: a.p.name + " does not restart. " + a.p.keeps + "."}},
+			Effect: a.p.name + " does not restart. " + strings.ToUpper(a.p.keeps[:1]) + a.p.keeps[1:] + "."}},
 		Capabilities: adapters.Capabilities{
 			ReceivesPrivateKey: true, BindingAffectsControlChannel: true, CanRollback: true, SupportsDryRun: true,
 			CompensateOnProbeMismatch: true, VerificationPropagationDelay: 30 * time.Second,
@@ -230,7 +231,7 @@ func (a *Adapter) Plan(ctx context.Context, t adapters.Target, req adapters.Requ
 	out.ObjectExists = p.fingerprint == name
 	if !out.ObjectExists {
 		place.Replaces, place.ReplacesFingerprint, place.ReplacesNotAfter = p.fingerprint, p.fingerprint, p.leaf.NotAfter.UTC()
-		out.Changes = append(out.Changes, "Replace the HTTPS certificate of the "+c.p.name+" console for "+p.names()+". "+c.p.name+" does not restart. "+c.p.keeps+".")
+		out.Changes = append(out.Changes, "Replace the HTTPS certificate of the "+c.p.name+" console for "+p.names()+". "+c.p.name+" does not restart; "+c.p.keeps+".")
 	}
 	if e := p.credentialExpires; !e.IsZero() && e.Before(req.Bundle.Leaf.NotAfter) {
 		out.Changes = append(out.Changes, "The "+c.p.name+" credential of this connection expires on "+e.UTC().Format(time.DateOnly)+

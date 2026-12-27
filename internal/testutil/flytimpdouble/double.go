@@ -53,6 +53,11 @@ type Faults struct {
 	Accepted, Polls int
 	// State and Code end the next delivery as restored or failed.
 	State, Code string
+	// SavedDiffers: the pair on the disk of a STYRIMP is not the one it serves.
+	SavedDiffers bool
+	// WebStatus: the web server in front of the API answers the next delivery
+	// with this status and no code, after the API has it for 502.
+	WebStatus int
 	// Proxy: a system in front of FLYTIMP answers with its own certificate.
 	Proxy bool
 }
@@ -86,6 +91,7 @@ type Double struct {
 	clk         clock.Clock
 	mu          sync.Mutex
 	external    string
+	styrimp     bool
 	instance    string
 	hostname    string
 	actions     []string
@@ -112,7 +118,9 @@ func Start(t testing.TB, clk clock.Clock, hostname string) *Double {
 // other tokens and, after SetExternal, a second host name.
 func StartSTYRIMP(t testing.TB, clk clock.Clock, hostname string) *Double {
 	t.Helper()
-	return start(t, clk, hostname, "/api/v1/platform-certificate", "stycert_")
+	d := start(t, clk, hostname, "/api/v1/platform-certificate", "stycert_")
+	d.styrimp = true
+	return d
 }
 
 func start(t testing.TB, clk clock.Clock, hostname, path, token string) *Double {
@@ -316,6 +324,10 @@ func (d *Double) read(w http.ResponseWriter, _ *http.Request) {
 		refuse(w, http.StatusConflict, "This installation has no HTTPS listener of its own", "HTTPS_NOT_MANAGED")
 		return
 	}
+	if d.styrimp && d.hostname == "" {
+		refuse(w, http.StatusConflict, "Configure the console host name before deploying", "HOSTNAME_NOT_SET")
+		return
+	}
 	var chain []*x509.Certificate
 	for _, der := range d.served.Certificate {
 		c, _ := x509.ParseCertificate(der)
@@ -383,7 +395,13 @@ func (d *Double) deliver(w http.ResponseWriter, r *http.Request) {
 	if lost {
 		d.faults.LostRequest--
 	}
+	web := d.faults.WebStatus
+	d.faults.WebStatus = 0
 	d.mu.Unlock()
+	if web != 0 && web != http.StatusBadGateway {
+		refuse(w, web, "The web server refused the request", "")
+		return
+	}
 	if before != nil {
 		before()
 	}
@@ -436,7 +454,7 @@ func (d *Double) deliver(w http.ResponseWriter, r *http.Request) {
 		status, message, code = http.StatusUnprocessableEntity, "The certificate does not cover the console host name", "HOSTNAME_MISMATCH"
 	}
 	served := pki.Fingerprint(d.served.Leaf)
-	if code == "" && served != body.Fingerprint && served != body.ExpectedFingerprint {
+	if code == "" && (d.faults.SavedDiffers || served != body.Fingerprint && served != body.ExpectedFingerprint) {
 		status, message, code = http.StatusConflict, "The console serves another certificate", "CERTIFICATE_CHANGED"
 	}
 	if code != "" {
@@ -481,6 +499,10 @@ func (d *Double) deliver(w http.ResponseWriter, r *http.Request) {
 	}
 	if lostAnswer {
 		panic(http.ErrAbortHandler)
+	}
+	if web != 0 {
+		refuse(w, web, "The API did not answer", "")
+		return
 	}
 	respond(w, status, x)
 }

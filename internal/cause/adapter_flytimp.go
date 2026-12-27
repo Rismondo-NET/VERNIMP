@@ -26,6 +26,7 @@ type certificateConsole struct {
 	unsupported string // what to update
 	notManaged  string
 	noHostname  string // where the host name is set
+	changed     string
 	actions     string // how to create the credential
 	names       string // what else corrects a missing name
 	log         string
@@ -37,6 +38,7 @@ func init() {
 		unsupported: "Update FLYTIMP to version 0.57.0 or later, then try again.",
 		notManaged:  "This FLYTIMP has no HTTPS listener of its own, so it cannot take a certificate. Install the certificate on the system in front of it that serves HTTPS.",
 		noHostname:  "FLYTIMP has no Console HTTPS address. Set it in the FLYTIMP settings, then deliver again. Nothing was changed.",
+		changed:     "FLYTIMP served a different certificate than the one this delivery was planned to replace. It was not overwritten. Check who changed it, then deliver again.",
 		actions:     "Create a credential with platform-certificate:read and platform-certificate:write in FLYTIMP and replace the one stored here.",
 		names:       "Add the name to the certificate or correct the Console HTTPS address in FLYTIMP.",
 		log:         "Check the FLYTIMP log, then retry.",
@@ -51,7 +53,7 @@ func registerCertificateConsole(prefix string, p certificateConsole) {
 		code(FLYTIMPHTTPSNotManaged):      p.notManaged,
 		code(FLYTIMPNotDirect):            "The certificate at this address is not the one " + p.name + " reports, so another system answers in front of it. Use the address of the " + p.name + " listener itself.",
 		code(FLYTIMPHostnameNotSet):       p.noHostname,
-		code(FLYTIMPCertificateChanged):   p.name + " served a different certificate than the one this delivery was planned to replace. It was not overwritten. Check who changed it, then deliver again.",
+		code(FLYTIMPCertificateChanged):   p.changed,
 		code(FLYTIMPBusy):                 p.name + " is running an update, a restore or a storage operation. Nothing was changed. The delivery waits and tries again.",
 		code(FLYTIMPDeploymentRunning):    p.name + " is installing another certificate. Nothing was changed by this delivery. It waits and tries again.",
 		code(FLYTIMPInstalling):           p.name + " has accepted the certificate and is still installing it. VERNIMP asks for the result and does not send it again.",

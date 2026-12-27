@@ -23,7 +23,7 @@ const TypeSTYRIMP = "styrimp"
 func flytimp() product {
 	return product{
 		kind: Type, name: "FLYTIMP", path: "/api/automation/v1/platform-certificate", port: 8443, token: "pfa_",
-		keeps: "Sessions and running jobs continue",
+		keeps: "sessions and running jobs continue",
 		setup: []string{
 			"In FLYTIMP 0.57.0 or later, open Automation → API access & reviews → Create credential. Select only platform-certificate:read and platform-certificate:write.",
 			"Copy the token. FLYTIMP shows it once, and it expires after 366 days at most.",
@@ -35,7 +35,7 @@ func flytimp() product {
 func styrimp() product {
 	return product{
 		kind: TypeSTYRIMP, name: "STYRIMP", path: "/api/v1/platform-certificate", port: 443, token: "stycert_",
-		keeps: "Sessions continue",
+		keeps: "sessions continue",
 		setup: []string{
 			"In STYRIMP 0.2.0 or later, open Settings → Certificate as Partner.Admin and create a credential with Read and Replace.",
 			"Copy the token. STYRIMP shows it once, and it expires after one year at most.",

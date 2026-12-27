@@ -189,8 +189,6 @@ func (c *client) refusedWrite(r *refusal, p platform) error {
 		return c.changed("")
 	case "DEPLOYMENT_CONFLICT":
 		return c.conflict()
-	case "HOSTNAME_NOT_SET":
-		return c.hostnameNotSet()
 	case "HOSTNAME_MISMATCH":
 		return c.hostnameMismatch(p.names())
 	case "CERTIFICATE_INVALID", "FINGERPRINT_MISMATCH":

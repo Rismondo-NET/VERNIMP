@@ -1,6 +1,7 @@
 package flytimp
 
 import (
+	"net/http"
 	"strings"
 	"testing"
 
@@ -24,7 +25,7 @@ func TestSTYRIMPDelivery(t *testing.T) {
 		t.Fatalf("identity %q: %v", id, err)
 	}
 	p, err := f.plan()
-	if err != nil || len(p.Changes) != 1 || !strings.Contains(p.Changes[0], "the STYRIMP console for "+hostname+". STYRIMP does not restart. Sessions continue.") {
+	if err != nil || len(p.Changes) != 1 || !strings.Contains(p.Changes[0], "the STYRIMP console for "+hostname+". STYRIMP does not restart; sessions continue.") {
 		t.Fatalf("plan %+v: %v", p, err)
 	}
 	for range 2 { // a repeat installs nothing
@@ -55,6 +56,7 @@ func TestSTYRIMPFailuresHaveTheirOwnCause(t *testing.T) {
 		"installing": {func(f *fixture) { f.SetFaults(flytimpdouble.Faults{Accepted: 1, Polls: 1}) }, remote.Unknown, cause.STYRIMPInstalling},
 		"changed":    {func(f *fixture) { f.Replace(f.t) }, remote.Conflict, cause.STYRIMPCertificateChanged},
 		"no host":    {func(f *fixture) { f.SetHostname("") }, remote.Terminal, cause.STYRIMPHostnameNotSet},
+		"saved":      {func(f *fixture) { f.SetFaults(flytimpdouble.Faults{SavedDiffers: true}) }, remote.Conflict, cause.STYRIMPCertificateChanged},
 		"chain":      {func(f *fixture) { f.req.Roots = nil }, remote.Terminal, cause.STYRIMPCertificateRefused},
 		"no write":   {func(f *fixture) { f.SetActions(flytimpdouble.ActionRead) }, remote.Unauthorized, cause.STYRIMPActionMissing},
 		"old":        {func(f *fixture) { f.SetFaults(flytimpdouble.Faults{Old: true}) }, remote.Terminal, cause.STYRIMPVersionUnsupported},
@@ -84,6 +86,35 @@ func TestSTYRIMPFailuresHaveTheirOwnCause(t *testing.T) {
 	f.change.From, f.change.To = f.change.To, f.FactoryFingerprint()
 	_, err := f.outcome()
 	f.want(err, remote.Conflict, cause.STYRIMPDeploymentConflict)
+}
+
+// STYRIMP refuses every read while it has no host name, and the first contact already says so.
+func TestSTYRIMPWithoutHostnameIsNamedAtTheFirstRead(t *testing.T) {
+	f := startSTYRIMP(t)
+	f.SetHostname("")
+	_, identity := f.a.Identity(t.Context(), f.target)
+	_, plan := f.plan()
+	for _, err := range []error{identity, plan} {
+		f.want(err, remote.Terminal, cause.STYRIMPHostnameNotSet)
+	}
+	if f.Counts().Deliveries != 0 {
+		t.Fatal("wrote")
+	}
+}
+
+// The web server of STYRIMP answers without a code. After a 502 the delivery may have happened.
+func TestSTYRIMPWebServerAnswers(t *testing.T) {
+	for status, kind := range map[int]remote.Kind{http.StatusRequestEntityTooLarge: remote.Terminal, http.StatusUnsupportedMediaType: remote.Terminal, http.StatusBadGateway: remote.Unknown} {
+		f := startSTYRIMP(t)
+		f.SetFaults(flytimpdouble.Faults{WebStatus: status})
+		if err := f.upload(); remote.KindOf(err) != kind {
+			t.Fatalf("%d: %v", status, err)
+		}
+		o, err := f.outcome()
+		if installed := kind == remote.Unknown; err != nil || o.Ended != installed || (f.Counts().Installs == 1) != installed {
+			t.Fatalf("%d: %+v, %v", status, o, err)
+		}
+	}
 }
 
 // STYRIMP needs its external host name in the certificate too. The preview
