@@ -7,7 +7,7 @@
 param(
     [switch] $InChild,
     [string] $ShardSpec = '',
-    # '1/2' runs the first half of the parallel suite and '2/2' the rest, for two machines.
+    # '1/2' runs the first half of the parallel suite and '2/2' the rest, for two machines as in CI.
     [ValidatePattern('\A[1-9]/[1-9]\z')] [string] $Part = '1/1',
     # Below the limit of the workflow, so that the suite can still say what it stopped.
     [ValidateRange(1, 240)] [int] $LimitMinutes = 20

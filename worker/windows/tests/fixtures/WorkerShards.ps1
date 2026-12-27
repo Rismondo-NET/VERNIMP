@@ -3,56 +3,56 @@
 # execution of the Windows worker Pester suite (VERNIMP_LOCAL_QA_FAST=1).
 
 # Seconds under Windows PowerShell 5.1 and PowerShell 7 on the four cores of a CI
-# machine, from three green runs of 2026-12-25. The suite prints the seconds of every
+# machine, from two green runs of 2026-12-27. The suite prints the seconds of every
 # file, so a later run can replace these.
 function Get-WorkerTestShardWeights([string] $Shell = 'powershell.exe') {
     $seconds = @{
-        'ServiceTargets'        = @(735, 157)
-        'Binary-Takeover'       = @(430, 0)
-        'Binary-Journal'        = @(381, 366)
-        'ExchangeDelivery'      = @(233, 45)
-        'SetupLook'             = @(176, 127)
-        'Upgrade'               = @(69, 40)
-        'SetupWizard'           = @(58, 20)
-        'Nps'                   = @(57, 15)
-        'Exchange'              = @(55, 44)
-        'SetupAside'            = @(55, 18)
-        'InventoryCapacity'     = @(47, 19)
-        'HoldTools'             = @(45, 26)
-        'SystemPaths'           = @(44, 29)
-        'Transport'             = @(38, 21)
-        'AgentRoot'             = @(36, 29)
-        'HttpSysApp'            = @(36, 14)
-        'LdapsRecovery'         = @(32, 11)
-        'WindowsTargets'        = @(31, 9)
-        'LdapsInitialization'   = @(26, 15)
-        'AdcsDevices'           = @(23, 20)
-        'Discovery'             = @(21, 11)
-        'Guards'                = @(21, 12)
-        'Roles'                 = @(19, 6)
-        'Safety'                = @(18, 6)
-        'ClockWait'             = @(15, 11)
-        'Services'              = @(15, 4)
-        'IisWrites'             = @(14, 5)
-        'SetupLdapsConsent'     = @(13, 7)
-        'Pfx'                   = @(13, 12)
-        'LocalKeys'             = @(4, 4)
-        'AdcsDirectory'         = @(12, 6)
-        'Adcs'                  = @(11, 9)
-        'Operations'            = @(10, 2)
-        'SetupAdcsConsent'      = @(7, 6)
-        'Dns'                   = @(6, 3)
-        'FailureReasons'        = @(5, 5)
-        'Roots'                 = @(4, 2)
-        'UnattendedSetup'       = @(4, 2)
-        'CertificateDetails'    = @(3, 2)
-        'LoadedFunctions'       = @(3, 1)
-        'Bindings'              = @(3, 2)
-        'InventoryDetailsFit'   = @(2, 1)
+        'ServiceTargets'        = @(324, 91)
+        'Binary-Takeover'       = @(247, 0)
+        'Binary-Journal'        = @(222, 214)
+        'SetupAside'            = @(214, 126)
+        'ExchangeDelivery'      = @(156, 48)
+        'SetupLook'             = @(124, 130)
+        'Exchange'              = @(39, 32)
+        'Upgrade'               = @(38, 24)
+        'SetupWizard'           = @(36, 14)
+        'Nps'                   = @(29, 11)
+        'HoldTools'             = @(28, 25)
+        'InventoryCapacity'     = @(26, 8)
+        'AgentRoot'             = @(25, 20)
+        'SystemPaths'           = @(25, 13)
+        'Transport'             = @(21, 18)
+        'HttpSysApp'            = @(20, 7)
+        'LdapsRecovery'         = @(18, 14)
+        'AdcsDevices'           = @(16, 11)
+        'LdapsInitialization'   = @(16, 10)
+        'WindowsTargets'        = @(16, 5)
+        'Guards'                = @(12, 10)
+        'Discovery'             = @(11, 4)
+        'SetupLdapsConsent'     = @(10, 4)
+        'Services'              = @(9, 4)
+        'Safety'                = @(8, 6)
+        'Roles'                 = @(8, 4)
+        'SetupAdcsConsent'      = @(8, 3)
+        'IisWrites'             = @(8, 2)
+        'Adcs'                  = @(7, 6)
+        'Pfx'                   = @(6, 9)
+        'ClockWait'             = @(6, 5)
+        'AdcsDirectory'         = @(5, 6)
+        'LocalKeys'             = @(4, 3)
+        'Operations'            = @(4, 2)
+        'FailureReasons'        = @(3, 4)
+        'CertificateDetails'    = @(2, 2)
+        'Bindings'              = @(2, 1)
+        'Dns'                   = @(2, 1)
+        'LoadedFunctions'       = @(2, 1)
+        'Roots'                 = @(2, 1)
+        'UnattendedSetup'       = @(2, 1)
+        'WorkerShards'          = @(2, 1)
         'HeldBindings'          = @(1, 1)
-        'WindowsTargetsNative'  = @(1, 1)
-        'WorkerShards'          = @(1, 1)
+        'InventoryDetailsFit'   = @(1, 1)
         'SetupAgent'            = @(1, 1)
+        'WindowsTargetsNative'  = @(1, 1)
     }
     $weights = @{}
     foreach ($name in $seconds.Keys) { $weights[$name + '.Tests.ps1'] = [double]$seconds[$name][[int]($Shell -ceq 'pwsh.exe')] }
@@ -165,8 +165,11 @@ function Split-WorkerTestShards {
 }
 
 function Get-WorkerTestPlan {
-    # The shards of both shells, the longest first. With parts, each machine
-    # makes the same plan and takes its own shards.
+    # The shards of both shells, the longest first. With parts, each machine makes the
+    # same division of the files and takes its own. Tests on different machines cannot
+    # disturb each other, so the files of the serial group are divided as well.
+    # Nothing here may sort text by the culture of the machine: two machines with a
+    # different order would divide the files differently and lose one.
     param(
         [Parameter(Mandatory)] [string[]] $TestFiles,
         [string] $Part = '1/1'
@@ -174,21 +177,41 @@ function Get-WorkerTestPlan {
     $number, $parts = $Part.Split('/') | ForEach-Object { [int]$_ }
     if ($number -lt 1 -or $number -gt $parts) { throw "There is no part $Part." }
     $oneShell = Get-WorkerOneShellTestNames
-    $all = @(foreach ($shell in @(
-        @{ Name = 'powershell.exe'; Label = 'ps51'; Shards = 5; Files = $TestFiles },
-        @{ Name = 'pwsh.exe'; Label = 'ps7'; Shards = 3; Files = @($TestFiles | Where-Object { $oneShell -notcontains [IO.Path]::GetFileName($_) }) }
+    $serialNames = Get-WorkerHostStateTestNames
+    $total = [double[]]::new($parts)
+    $sorted = [string[]]@($TestFiles)
+    [Array]::Sort($sorted, [StringComparer]::Ordinal)
+    $order = 0
+    $entries = @(foreach ($shell in @(
+        @{ Name = 'powershell.exe'; Label = 'ps51'; Shards = 5; Files = $sorted },
+        @{ Name = 'pwsh.exe'; Label = 'ps7'; Shards = 3; Files = @($sorted | Where-Object { $oneShell -notcontains [IO.Path]::GetFileName($_) }) }
     )) {
-        foreach ($shard in @(Split-WorkerTestShards -TestFiles $shell.Files -PureShardCount $shell.Shards -Weights (Get-WorkerTestShardWeights $shell.Name))) {
+        $weights = Get-WorkerTestShardWeights $shell.Name
+        foreach ($file in $shell.Files) {
+            $leaf = [IO.Path]::GetFileName($file)
+            $known = $weights.ContainsKey($leaf)
+            [PSCustomObject]@{ Order = $order++; Shell = $shell; File = $file; Weight = $(if ($known) { $weights[$leaf] } else { 5.0 }); Serial = !$known -or $serialNames -contains $leaf }
+        }
+    })
+    # The serial files of a shell are one shard on each machine and have to be even among
+    # themselves. The other files then even out what the machines have to do in all.
+    $serial = @{ 'ps51' = [double[]]::new($parts); 'ps7' = [double[]]::new($parts) }
+    $own = @(foreach ($entry in @($entries | Sort-Object @{ Expression = 'Serial'; Descending = $true }, @{ Expression = 'Weight'; Descending = $true }, @{ Expression = 'Order' })) {
+        $load = $total
+        if ($entry.Serial) { $load = $serial[$entry.Shell.Label] }
+        $least = 0
+        for ($i = 1; $i -lt $parts; $i++) { if ($load[$i] -lt $load[$least]) { $least = $i } }
+        $total[$least] += $entry.Weight
+        if ($entry.Serial) { $load[$least] += $entry.Weight }
+        if ($least -eq $number - 1) { $entry }
+    })
+    $shards = @(foreach ($group in @($own | Group-Object { $_.Shell.Label })) {
+        $shell = $group.Group[0].Shell
+        foreach ($shard in @(Split-WorkerTestShards -TestFiles @($group.Group.File) -PureShardCount $shell.Shards -Weights (Get-WorkerTestShardWeights $shell.Name))) {
             [PSCustomObject]@{ Shell = $shell.Name; ShardId = '{0}-s{1}' -f $shell.Label, $shard.Index; Kind = $shard.Kind; Weight = $shard.Weight; Files = $shard.Files }
         }
     })
-    $load = [double[]]::new($parts)
-    foreach ($shard in @($all | Sort-Object @{ Expression = 'Weight'; Descending = $true }, @{ Expression = 'ShardId' })) {
-        $least = 0
-        for ($i = 1; $i -lt $parts; $i++) { if ($load[$i] -lt $load[$least]) { $least = $i } }
-        $load[$least] += $shard.Weight
-        if ($least -eq $number - 1) { $shard }
-    }
+    return @($shards | Sort-Object @{ Expression = 'Weight'; Descending = $true }, @{ Expression = 'ShardId' })
 }
 
 function Format-WorkerTestFiles([string[]] $Files) {
