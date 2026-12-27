@@ -294,16 +294,12 @@ func (s linuxFiles) database(ctx context.Context, tx linuxTransaction, first boo
 	// A restart can pick up these files before the agent sends anything.
 	// Check the proposed metadata, including a reverse delivery's saved
 	// owners and modes, before publishing intent or completing a partial pair.
-	for _, c := range tx.Changes {
-		if (c.Path == target.Cert || c.Path == target.Key) && !unit.canRead(c.After) {
-			if s.log != nil {
-				s.log(fmt.Sprintf("%s cannot read %q with the proposed owner and mode. Check UID %d and GID %d.", tx.Unit, c.Path, unit.UID, unit.GID))
-			}
-			if first {
-				return errLinuxOwnership
-			}
-			return errDatabaseAttention
+	// After a rejection the pair to keep is known only from the live server.
+	if tx.Phase != linuxDatabaseRejected && !s.databaseReadable(tx, target) {
+		if first {
+			return errLinuxOwnership
 		}
+		return errDatabaseAttention
 	}
 	if first {
 		if err := linuxWriteJSON(s.pending(), tx); err != nil {
@@ -381,6 +377,21 @@ func (s linuxFiles) database(ctx context.Context, tx linuxTransaction, first boo
 	return s.confirmDatabase(tx)
 }
 
+// databaseReadable says whether the approved reader can open the pair that tx
+// leaves on disk, and names the file if not.
+func (s linuxFiles) databaseReadable(tx linuxTransaction, target mysqlwire.Target) bool {
+	unit := s.units[tx.Unit]
+	for _, c := range tx.Changes {
+		if (c.Path == target.Cert || c.Path == target.Key) && !unit.canRead(c.After) {
+			if s.log != nil {
+				s.log(fmt.Sprintf("%s cannot read %q with the proposed owner and mode. Check UID %d and GID %d.", tx.Unit, c.Path, unit.UID, unit.GID))
+			}
+			return false
+		}
+	}
+	return true
+}
+
 // A failed observation uses the same durable wait and limit as a reload.
 // Polls can still prove the result during the wait and after the limit.
 func (s linuxFiles) databaseAttempt(tx *linuxTransaction, observation error) error {
@@ -408,7 +419,8 @@ func (tx linuxTransaction) unconfirmed() error {
 // Only an observation after the last write, followed by a disk check, can
 // close a rejection. A restart can pick up the new pair while we restore
 // the old one. We can then put the new pair back, but never switch again
-// in this poll. No path here sends another statement.
+// in this poll. After the last attempt one poll writes at most once. No path
+// here sends another statement.
 func (s linuxFiles) rejectedDatabase(ctx context.Context, tx linuxTransaction, selected linuxbinding.Selection, leaf *x509.Certificate) error {
 	d := linuxDelivery{files: s, units: s.units}
 	old := tx.reverse()
@@ -429,7 +441,13 @@ func (s linuxFiles) rejectedDatabase(ctx context.Context, tx linuxTransaction, s
 		if live {
 			want, undo = &tx, &old
 		}
-		if written == want || written == nil && d.matches(*want) == nil {
+		done := written == want || written == nil && d.matches(*want) == nil
+		// The former pair can stay as it was. Nothing else is written or
+		// confirmed that the server could not read at its next start.
+		if (live || !done) && !s.databaseReadable(*want, s.target(selected)) {
+			return errDatabaseAttention
+		}
+		if done {
 			if live {
 				return s.confirmDatabase(tx)
 			}
@@ -438,8 +456,9 @@ func (s linuxFiles) rejectedDatabase(ctx context.Context, tx linuxTransaction, s
 			}
 			return errLinuxActivation
 		}
-		if written == &tx {
-			return tx.unconfirmed()
+		if written == &tx || written != nil && tx.Attempts >= longRetries {
+			return s.databaseAttempt(&tx, &mysqlwire.Refusal{Code: mysqlwire.CodePresented,
+				Text: "The server changed its certificate while the agent checked the files. Check what else reloads or restarts it."})
 		}
 		if s.restoreFiles(*undo) != nil {
 			return errDatabaseAttention

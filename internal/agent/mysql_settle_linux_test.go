@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -262,6 +263,123 @@ func TestLinuxMySQLRejectionOutage(t *testing.T) {
 	h.state.Store("active")
 	h.check(h.poll(), nil, h.new, h.new, "", 1)
 	h.selects(h.new, nil)
+}
+
+// A rejected pair that the approved account cannot read must not keep the
+// former pair from coming back. Neither may it be written or confirmed.
+func TestLinuxMySQLRejectionChecksThePairItKeeps(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		before, after uint32 // modes of the certificate files; the keys are 0640
+		disk, live    string
+		want          error
+		file          string
+	}{
+		"former pair readable":          {0640, 0604, "new", "old", errLinuxActivation, "old"},
+		"former pair is there already":  {0604, 0640, "old", "old", errLinuxActivation, "old"},
+		"former pair not readable":      {0604, 0640, "new", "old", errDatabaseAttention, "new"},
+		"requested pair not readable":   {0640, 0604, "old", "new", errDatabaseAttention, "old"},
+		"requested pair stays unproven": {0640, 0604, "new", "new", errDatabaseAttention, "new"},
+		"requested pair readable":       {0604, 0640, "old", "new", nil, "new"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newMySQLHost(t)
+			pairs := map[string]*tls.Certificate{"old": h.old, "new": h.new}
+			tx := h.transaction()
+			tx.Phase, tx.Attempts, tx.Sent = linuxDatabaseRejected, 1, true
+			for i, mode := range []uint32{tc.before, tc.after} {
+				for j := range tx.Changes {
+					file := []*linuxSnapshot{&tx.Changes[j].Before, &tx.Changes[j].After}[i]
+					file.Mode = 0640
+					if tx.Changes[j].Path == "/certs/db.pem" {
+						file.Mode = mode
+					}
+				}
+			}
+			for _, c := range tx.Changes {
+				file := c.Before
+				if tc.disk == "new" {
+					file = c.After
+				}
+				path := h.file(filepath.Base(c.Path))
+				if err := errors.Join(os.WriteFile(path, file.Data, 0600), os.Chmod(path, os.FileMode(file.Mode))); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := linuxWriteJSON(h.d.files.pending(), tx); err != nil {
+				t.Fatal(err)
+			}
+			// The administrator corrected the account to one in the group.
+			u := h.d.units[mysqlUnit]
+			u.UID++
+			h.d.units[mysqlUnit] = u
+			h.present(pairs[tc.live])
+			cause := ""
+			if errors.Is(tc.want, errDatabaseAttention) {
+				cause = "cannot read"
+			}
+			h.check(h.poll(), tc.want, pairs[tc.file], pairs[tc.live], cause, 0)
+		})
+	}
+}
+
+// Something else keeps reloading the server between the checks. That uses up
+// the attempts like an outage, and afterwards a poll writes at most once.
+func TestLinuxMySQLRejectionWhileTheServerKeepsChanging(t *testing.T) {
+	t.Parallel()
+	h := newMySQLHost(t)
+	tx := h.transaction()
+	tx.Phase, tx.Attempts, tx.Sent = linuxDatabaseRejected, 1, true
+	if err := linuxWriteJSON(h.d.files.pending(), tx); err != nil {
+		t.Fatal(err)
+	}
+	// Every check sees the pair that is not on disk and loads the other one.
+	show, changing := h.d.files.mysql.show, true
+	disk, writes := h.onDisk(), 0
+	look := func() {
+		if now := h.onDisk(); now != disk {
+			disk = now
+			writes++
+		}
+	}
+	h.d.files.mysql.show = func(ctx context.Context, args []string) ([]byte, error) {
+		if args[2] == "list-units" && changing {
+			look()
+			if disk == h.old {
+				h.present(h.new)
+			} else {
+				h.present(h.old)
+			}
+		}
+		return show(ctx, args)
+	}
+	for attempt := 2; attempt <= longRetries+2; attempt++ {
+		h.present(h.new)
+		want := errDatabasePending
+		if attempt >= longRetries {
+			want = errDatabaseAttention
+		}
+		if err := h.poll(); !errors.Is(err, want) {
+			t.Fatalf("attempt %d: %v", attempt, err)
+		}
+		look()
+		if writes > 2 || attempt > longRetries && writes > 1 {
+			t.Errorf("attempt %d: %d writes in one poll", attempt, writes)
+		}
+		writes = 0
+		got, err := linuxReadTransaction(h.d.files.pending())
+		got.zero()
+		if err != nil || got.Attempts != min(attempt, longRetries) {
+			t.Errorf("attempt %d is counted as %d, %v", attempt, got.Attempts, err)
+		}
+	}
+	if n := strings.Count(h.journal.String(), "Automatic retries ended"); n != 1 || !strings.Contains(h.journal.String(), "code 21") {
+		t.Errorf("%d times: %s", n, h.journal.String())
+	}
+	changing = false
+	h.write(h.new)
+	h.present(h.new)
+	h.check(h.poll(), nil, h.new, h.new, "", 0)
 }
 
 func TestLinuxMySQLChangedPin(t *testing.T) {

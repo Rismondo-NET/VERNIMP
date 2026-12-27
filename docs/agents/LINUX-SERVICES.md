@@ -447,7 +447,7 @@ The agent records the wait before each attempt. The waits increase with jitter u
 | 14 | The agent could not reach the unit on its socket |
 | 15 | A file also serves as a trust or revocation file or belongs to the administrative interface |
 | 20 | The database rejected the reload. Check the reload privilege and read access to the key |
-| 21 | A different certificate was presented after the reload |
+| 21 | A different certificate was presented after the reload, or it kept changing while the agent checked the files |
 | 22 | No clear answer, including a change of certificate between observation and sign-in |
 
 #### The account for the agent
