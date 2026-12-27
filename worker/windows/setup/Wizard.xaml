@@ -576,6 +576,7 @@
           <TextBlock Style="{StaticResource Section}">LDAPS on this domain controller</TextBlock>
           <TextBlock Name="DcNoteText" Margin="0,2,0,0"/>
         </StackPanel>
+        <Button Name="ShowRelease" HorizontalAlignment="Left" Margin="0,12,0,8" Visibility="Collapsed">Review removal...</Button>
       </StackPanel>
     </ScrollViewer>
 
@@ -593,6 +594,7 @@
           <Button Name="RevokeLdaps" Margin="8,8,0,0" Visibility="Collapsed">Revoke consent</Button>
           <Button Name="RevokeAdcs" Margin="8,8,0,0" Visibility="Collapsed">Stop allowing</Button>
           <Button Name="RevokeDelivery" Margin="8,8,0,0" Visibility="Collapsed">Stop delivery</Button>
+          <Button Name="Release" Margin="8,8,0,0" Visibility="Collapsed">Release agent</Button>
           <Button Name="CloseSetup" Content="Cancel" IsCancel="True" Margin="8,8,0,0"/>
           <Button Name="Action" Style="{StaticResource Primary}" Margin="8,8,0,0" IsDefault="True" IsEnabled="False" Visibility="Collapsed"/>
           <Button Name="AllowLdaps" Style="{StaticResource Primary}" Margin="8,8,0,0" Visibility="Collapsed">Allow for 24 hours</Button>

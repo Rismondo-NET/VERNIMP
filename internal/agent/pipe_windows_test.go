@@ -7713,6 +7713,116 @@ func TestTrayHistoryFileProtection(t *testing.T) {
 	}
 }
 
+func TestWindowsCodeRemoval(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), agentCode)
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	check := func(string, bool, bool, bool, bool) error { return nil }
+	write := func(name string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte("old"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	script := write(bridgeEntry)
+	write(".agent-0")
+	write(".agent-4294967295")
+	for _, name := range []string{"notes.txt", "Start-Worker.ps1", "Wire\u200b.ps1", ".agent-1.old", ".agent-update-42",
+		".agent-0001", ".agent-4294967296", ".agent-9999999999", "adcs-backup.json.old", "local-key-notes.json.new"} {
+		path := write(name)
+		if files, err := reviewCode(dir, check); err == nil || !strings.Contains(err.Error(), path) {
+			files.close()
+			t.Fatalf("unexpected file %s: %v", name, err)
+		}
+		if data, err := os.ReadFile(path); err != nil || string(data) != "old" {
+			t.Fatalf("unexpected file changed: %s: %v", path, err)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files, err := reviewCode(dir, check)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer files.close()
+	if os.WriteFile(script, []byte("changed"), 0600) == nil || os.Rename(script, script+".old") == nil {
+		t.Fatal("reviewed code was replaceable")
+	}
+	late := write("Wire.ps1")
+	if err := files.removeCode(dir); err == nil || !strings.Contains(err.Error(), late) {
+		t.Fatalf("new file accepted: %v", err)
+	}
+	if err := os.Remove(late); err != nil {
+		t.Fatal(err)
+	}
+	if err := files.removeCode(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("code directory remains: %v", err)
+	}
+}
+
+func TestWindowsRemovalGuard(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "redırected")
+	p := agentPaths{program: filepath.Join(root, "VERNIMP Agent")}
+	path := removalGuardPath(p)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	// The production ACL checks must reject this unprotected test directory.
+	if release, err := openRemovalGuard(p); err == nil {
+		release()
+		t.Fatal("accepted unprotected maintenance directory")
+	}
+	// Exercise the real path and lock primitives in both languages. Only the
+	// system folder and ACLs are fakes, confined to this temporary directory.
+	script := `
+param([string] $Root, [int] $Holder)
+$ErrorActionPreference = 'Stop'
+. ../../worker/windows/Wire.ps1
+. ../../worker/windows/State.ps1
+if ($Holder) {
+    Initialize-WorkerTls
+    if ([Vernimp.Windows.InstanceLock]::Owner((Join-Path $Root 'VERNIMP Agent Maintenance/removal.lock')) -ne $Holder) { exit 4 }
+}
+function Get-WorkerSystemFolder($Name) { if ($Name -ne 'ProgramFiles') { throw 'folder' }; $Root }
+function Assert-WorkerAncestors {}
+function Initialize-WorkerDirectory {}
+function Assert-WorkerAcl {}
+try { $lock = Open-WorkerRemovalGuard }
+catch [IO.IOException] { exit 3 }
+$lock.Dispose()
+`
+	file := filepath.Join(root, "guard.ps1")
+	if err := os.WriteFile(file, []byte(script), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(want int) {
+		holder := 0
+		if want == 3 {
+			holder = os.Getpid()
+		}
+		cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-File", file, root, fmt.Sprint(holder))
+		out, err := cmd.CombinedOutput()
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != want {
+			t.Fatalf("guard expected exit %d: %v %s", want, err, out)
+		}
+	}
+	release, err := openMigrationLock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	func() {
+		defer release()
+		run(3)
+	}()
+	run(0)
+}
+
 func TestUninstallRemovesTrayHistory(t *testing.T) {
 	t.Parallel()
 	p := agentPaths{state: t.TempDir()}

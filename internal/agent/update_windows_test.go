@@ -1042,7 +1042,8 @@ func TestEmbeddedBridgeKnowsTheAgentProofAction(t *testing.T) {
 func TestUpdateTempNameIsExact(t *testing.T) {
 	t.Parallel()
 	for name, want := range map[string]bool{
-		".agent-update-1": true, ".agent-update-4294967295": true, ".agent-update-0123456789": true,
+		".agent-update-1": true, ".agent-update-4294967295": true, ".agent-update-0": true,
+		".agent-update-0123456789": false, ".agent-update-4294967296": false, ".agent-update-9999999999": false,
 		".agent-update-": false, ".agent-update-12a": false, ".agent-update-123.tmp": false, ".agent-update-12345678901": false,
 		"agent-update-123": false, "x.agent-update-1": false, ".AGENT-UPDATE-1": false, ".agent-update- 1": false,
 		"agent-update.json": false, "agent-update-ack": false, "agent-update-refusal": false, "agent-request-history.json.tmp": false,
@@ -1086,7 +1087,7 @@ func TestCleanupAfterValidationRemovesInterruptedUpdateTemps(t *testing.T) {
 		}
 	}
 	gone := []string{".agent-update-123", ".agent-update-4294967295"}
-	kept := []string{".agent-update-", ".agent-update-12a", ".agent-update-123.tmp", ".agent-update-12345678901", "agent-update-123",
+	kept := []string{".agent-update-0001", ".agent-update-4294967296", ".agent-update-", ".agent-update-12a", ".agent-update-123.tmp", ".agent-update-12345678901", "agent-update-123",
 		"agent-update.json", "agent-update-ack", "agent-request-history.json.tmp", ".agent-update-5/inside", "agent-code/.agent-update-9"}
 	for _, name := range append(slices.Clone(gone), kept...) {
 		write(filepath.Join(state, filepath.FromSlash(name)))

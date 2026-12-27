@@ -221,16 +221,22 @@ function Assert-WorkerAcl([string] $Path, [switch] $Root) {
     $full = [int][Security.AccessControl.FileSystemRights]::FullControl
     foreach ($id in $sids) { if (([int]$allow[$id] -band $full) -ne $full) { throw 'state_acl' } }
 }
-function Assert-WorkerStateTree([string] $Path, [switch] $ServiceInstalled, [switch] $AllowHistoryRename) {
+function Assert-WorkerStateTree([string] $Path, [switch] $ServiceInstalled, [switch] $AllowHistoryRename, [switch] $Removal) {
     Assert-WorkerAcl $Path -Root
     # Local consent and IIS hold checks can inspect the installed service's code directory.
     # Reject junctions before enumerating any child. Never load code from here.
     foreach ($entry in Get-ChildItem -LiteralPath $Path -Force -ErrorAction Stop) {
         if ($entry.PSIsContainer) {
-            if (!$ServiceInstalled -or $entry.Name -cne 'agent-code') { throw 'state_subdirectory' }
+            if (!$ServiceInstalled -or !$entry.Name.Equals('agent-code')) {
+                if ($Removal) { Stop-WorkerRemovalUnexpected $entry.FullName }
+                throw 'state_subdirectory'
+            }
             Assert-WorkerAcl $entry.FullName -Root
             foreach ($file in Get-ChildItem -LiteralPath $entry.FullName -Force -ErrorAction Stop) {
-                if ($file.PSIsContainer) { throw 'state_subdirectory' }
+                if ($file.PSIsContainer) {
+                    if ($Removal) { Stop-WorkerRemovalUnexpected $file.FullName }
+                    throw 'state_subdirectory'
+                }
                 Assert-WorkerAcl $file.FullName
             }
             continue
@@ -282,7 +288,7 @@ function Assert-WorkerSystem {
 }
 function Install-WorkerTask([string] $Path, $Clock) {
     $scriptFile = [IO.Path]::Combine($Path, 'Bootstrap-Worker.ps1')
-    $existing = Get-ScheduledTask -TaskName 'VERNIMP Worker' -TaskPath '\' -ErrorAction SilentlyContinue
+    $existing = Get-OwnedWorkerTask $Path
     if ($null -ne $existing) { throw 'worker_task_already_exists' }
     $target = [IO.Path]::Combine([Environment]::SystemDirectory, 'WindowsPowerShell\v1.0\powershell.exe')
     $action = New-ScheduledTaskAction -Execute $target -Argument ('-NoLogo -NoProfile -NonInteractive -File "' + $scriptFile + '"') -WorkingDirectory $Path
@@ -297,12 +303,56 @@ function Install-WorkerTask([string] $Path, $Clock) {
 }
 function Start-WorkerTask { Start-ScheduledTask -TaskName 'VERNIMP Worker' -TaskPath '\' }
 function Get-OwnedWorkerTask([string] $Path) {
-    $task = Get-ScheduledTask -TaskName 'VERNIMP Worker' -TaskPath '\' -ErrorAction SilentlyContinue
+    # Enumerate rather than guessing which provider error IDs mean absence.
+    # Only a successful query with no matching root task establishes that.
+    try { $task = Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.TaskPath -eq '\' -and $_.TaskName -eq 'VERNIMP Worker' } }
+    catch { throw 'worker_task_query_failed' }
     if ($null -eq $task) { return }
     $expected = @('Bootstrap-Worker.ps1','Start-Worker.ps1') | ForEach-Object { '-NoLogo -NoProfile -NonInteractive -File "' + [IO.Path]::Combine($Path, $_) + '"' }
     $target = [IO.Path]::Combine([Environment]::SystemDirectory, 'WindowsPowerShell\v1.0\powershell.exe')
-    if (@($task.Actions).Count -ne 1 -or $task.Actions[0].Arguments -cnotin $expected -or $task.Actions[0].Execute -ine $target -or $task.Actions[0].WorkingDirectory -ine $Path -or $task.Principal.UserId -notin @('SYSTEM','NT AUTHORITY\SYSTEM','S-1-5-18')) { throw 'worker_task_not_owned' }
+    if (@($task).Count -ne 1 -or @($task.Actions).Count -ne 1 -or $task.Actions[0].Arguments -cnotin $expected -or $task.Actions[0].Execute -ine $target -or $task.Actions[0].WorkingDirectory -ine $Path -or $task.Principal.UserId -notin @('SYSTEM','NT AUTHORITY\SYSTEM','S-1-5-18')) { throw 'worker_task_not_owned' }
     return $task
+}
+function Get-WorkerRemovalHolder([string] $Path) { [Vernimp.Windows.InstanceLock]::Owner($Path) }
+function Get-WorkerRemovalTaskProcess {
+    $scheduler = New-Object -ComObject 'Schedule.Service'
+    $scheduler.Connect()
+    $runs = $scheduler.GetFolder('\').GetTask('VERNIMP Worker').GetInstances(0)
+    if ($runs.Count -eq 1) { return $runs.Item(1).EnginePID }
+}
+# The service runs Binary-Worker.ps1 in a dedicated child. Task Scheduler
+# reports either the action itself or the engine that launched the action.
+function Test-WorkerRemovalOwner([string] $Directory, [string] $Path) {
+    if ($Directory -ine (Get-WorkerDirectory)) { return $false }
+    $owner = Get-WorkerRemovalHolder $Path
+    if (!$owner -or $owner -eq $PID) { return $false }
+    $process = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$owner" -ErrorAction Stop
+    if (!$process) { return $false }
+    $task = Get-OwnedWorkerTask $Directory
+    if ($task -and $task.State -eq 'Running') {
+        $engine = Get-WorkerRemovalTaskProcess
+        if ($engine -and $engine -in $owner,$process.ParentProcessId) {
+            $exe = $task.Actions[0].Execute
+            $arguments = $task.Actions[0].Arguments
+            if ($process.ExecutablePath -ieq $exe -and $process.CommandLine -in "$exe $arguments",('"' + $exe + '" ' + $arguments)) {
+                return ($owner -eq (Get-WorkerRemovalHolder $Path))
+            }
+        }
+    }
+    $service = Get-CimInstance -ClassName Win32_Service -Filter "Name='VERNIMPAgent'" -ErrorAction Stop
+    if (!$service -or $service.State -ne 'Running' -or !(Test-WorkerRemovalService $service) -or
+        !$service.ProcessId -or $process.ParentProcessId -ne $service.ProcessId) { return $false }
+    $parent = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$($service.ProcessId)" -ErrorAction Stop
+    $exe = [IO.Path]::Combine([Environment]::SystemDirectory, 'WindowsPowerShell\v1.0\powershell.exe')
+    $scriptFile = [IO.Path]::Combine($Directory, 'agent-code', 'Binary-Worker.ps1')
+    $command = $exe + ' -NoLogo -NoProfile -NonInteractive -File '
+    if ($exe.Contains(' ')) { $command = '"' + $exe + '" -NoLogo -NoProfile -NonInteractive -File ' }
+    return $parent -and $parent.CreationDate -le $process.CreationDate -and $process.ExecutablePath -ieq $exe -and
+        $process.CommandLine -in ($command + $scriptFile),($command + '"' + $scriptFile + '"') -and $owner -eq (Get-WorkerRemovalHolder $Path)
+}
+function Test-WorkerRemovalService($Config) {
+    $exe = [IO.Path]::Combine((Get-WorkerSystemFolder ProgramFiles), 'VERNIMP Agent', 'vernimp-agent.exe')
+    return $Config -and $Config.PathName -ieq ('"' + $exe + '" service') -and $Config.StartName -ieq 'LocalSystem' -and $Config.ServiceType -ieq 'Own Process'
 }
 function Stop-WorkerTask([string] $Path) {
     # Stops the owned task only. The caller must still wait for the process to
@@ -1129,22 +1179,49 @@ function Save-WorkerClientCertificate($Leaf, $Key, [bool] $Machine = $true, [str
         $rsa.Dispose()
     }
 }
-function Remove-WorkerIdentity([string] $Name, [bool] $Machine = $true, [string] $StoreName = 'My') {
+function Get-WorkerRemovalKeyNames { [Vernimp.Windows.AgentKeyNames]::Read() }
+function Get-WorkerRemovalFingerprint($Key) {
+    $rsa = [Security.Cryptography.RSACng]::new($Key)
+    try { return Get-WorkerSha256 (Get-WorkerSpki $rsa) } finally { $rsa.Dispose() }
+}
+# The caller owns this verified handle. Never look up a key by name again to delete it.
+function Open-WorkerRemovalKey([string] $Name, [string] $Fingerprint) {
+    if (!$Name -or !$Fingerprint) { return }
+    $key = $null
+    try {
+        $key = Open-WorkerKey $Name
+        if ($key.ExportPolicy -eq 'None' -and $key.KeyUsage -eq 'Signing' -and $key.IsMachineKey -and
+            $key.KeyName -ceq $Name -and (Get-WorkerRemovalFingerprint $key) -ceq $Fingerprint) {
+            $verified = $key; $key = $null
+            return $verified
+        }
+    } catch { return } finally { if ($key) { $key.Dispose() } }
+}
+function Remove-WorkerRemovalCertificates($Key, [bool] $Machine = $true, [string] $StoreName = 'My') {
     $store = Open-WorkerStore $StoreName $true $Machine
     $certs = @()
     try {
+        $rsa = [Security.Cryptography.RSACng]::new($Key)
+        try { $expected = $rsa.ExportParameters($false) } finally { $rsa.Dispose() }
         $certs = $store.Certificates
         foreach ($cert in $certs) {
-            if (Test-WorkerKeyOwner $cert $Name $Machine) { $store.Remove($cert) }
+            if (!(Test-WorkerKeyOwner $cert $Key.KeyName $Machine)) { continue }
+            $public = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($cert)
+            try { $actual = $public.ExportParameters($false) } finally { $public.Dispose() }
+            if ([Convert]::ToBase64String($actual.Modulus) -cne [Convert]::ToBase64String($expected.Modulus) -or
+                [Convert]::ToBase64String($actual.Exponent) -cne [Convert]::ToBase64String($expected.Exponent)) { continue }
+            $store.Remove($cert)
         }
     } finally {
         foreach ($cert in $certs) { $cert.Dispose() }
         $store.Dispose()
     }
+}
+function Remove-WorkerIdentity([string] $Name, [bool] $Machine = $true, [string] $StoreName = 'My') {
     $options = if ($Machine) { [Security.Cryptography.CngKeyOpenOptions]::MachineKey } else { [Security.Cryptography.CngKeyOpenOptions]::None }
     if ([Security.Cryptography.CngKey]::Exists($Name, [Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider, $options)) {
         $key = Open-WorkerKey $Name $Machine
-        try { $key.Delete() } finally { $key.Dispose() }
+        try { Remove-WorkerRemovalCertificates $key $Machine $StoreName; $key.Delete() } finally { $key.Dispose() }
     }
 }
 function Remove-WorkerPriorClient($Client, [string] $Name) {

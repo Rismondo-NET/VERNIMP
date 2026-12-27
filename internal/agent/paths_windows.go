@@ -5,6 +5,8 @@ package agent
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"unsafe"
@@ -273,20 +275,79 @@ func codeEntries(paths agentPaths) ([]os.DirEntry, error) {
 	return entries, nil
 }
 
-func removeCode(paths agentPaths) error {
-	entries, err := codeEntries(paths)
-	if errors.Is(err, os.ErrNotExist) {
+// Pin the entire installed set before stopping the service. No writer or
+// replacement can intervene between this review and the disposition calls.
+type codeRemoval map[string]windows.Handle
+
+func (files codeRemoval) close() {
+	for _, h := range files {
+		_ = windows.CloseHandle(h)
+	}
+}
+
+func reviewCode(dir string, check agentPathCheck) (codeRemoval, error) {
+	if err := check(dir, true, true, false, false); updateMissing(err) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	files := make(codeRemoval)
+	for _, entry := range entries {
+		name := entry.Name()
+		path := filepath.Join(dir, name)
+		if _, err := fs.Stat(worker.Files, name); err != nil && !agentTempName(name, ".agent-") {
+			files.close()
+			return nil, fmt.Errorf("move %s to a protected backup before uninstalling", path)
+		}
+		if err := check(path, false, false, false, false); err != nil {
+			files.close()
+			return nil, fmt.Errorf("check %s: %w", path, err)
+		}
+		h, err := openRemovalFile(path, 0)
+		if err != nil {
+			files.close()
+			return nil, fmt.Errorf("cannot open %s: %w", path, err)
+		}
+		files[name] = h
+	}
+	return files, nil
+}
+
+func (files codeRemoval) removeCode(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if files == nil && updateMissing(err) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
 	for _, entry := range entries {
-		if err := os.Remove(filepath.Join(paths.code(), entry.Name())); err != nil {
-			return err
+		if _, ok := files[entry.Name()]; !ok {
+			return fmt.Errorf("move %s to a protected backup before uninstalling", filepath.Join(dir, entry.Name()))
 		}
 	}
-	return os.Remove(paths.code())
+	if files == nil {
+		return fmt.Errorf("check the new folder %s before uninstalling", dir)
+	}
+	if len(entries) != len(files) {
+		return fmt.Errorf("the contents of %s changed during uninstall", dir)
+	}
+	for name, h := range files {
+		if err := deleteRemovalFile(h); err != nil {
+			return fmt.Errorf("cannot remove %s: %w", filepath.Join(dir, name), err)
+		}
+		_ = windows.CloseHandle(h)
+		delete(files, name)
+	}
+	name, err := windows.UTF16PtrFromString(dir)
+	if err != nil {
+		return err
+	}
+	return windows.RemoveDirectory(name)
 }
 
 func openMigrationLock(path string) (func(), error) {
