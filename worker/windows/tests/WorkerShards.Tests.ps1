@@ -64,7 +64,7 @@ Describe 'Worker test shard planner and result aggregator' {
     }
 
     It 'gives every file to both shells once over all parts, and what tests only Windows PowerShell to that one' {
-        $testFiles = @(Get-ChildItem -LiteralPath $PSScriptRoot -File -Filter '*.Tests.ps1' | ForEach-Object FullName)
+        $testFiles = @(Get-ChildItem -LiteralPath $PSScriptRoot -Recurse -File -Filter '*.Tests.ps1' | ForEach-Object FullName)
         $oneShell = @($testFiles | Where-Object { (Get-WorkerOneShellTestNames) -contains [IO.Path]::GetFileName($_) })
         $oneShell.Count | Should -Be @(Get-WorkerOneShellTestNames).Count
         # The state that one shell writes and the other reads needs both of them as the writer.
@@ -72,14 +72,51 @@ Describe 'Worker test shard planner and result aggregator' {
         $oneShell | Should -Not -Contain (Join-Path $PSScriptRoot 'Binary-Journal.Tests.ps1')
         (Get-WorkerTestShardWeights 'pwsh.exe')['Binary-Journal.Tests.ps1'] | Should -BeGreaterThan 0
         foreach ($parts in 1, 2, 3) {
-            $shards = @(foreach ($number in 1..$parts) { Get-WorkerTestPlan $testFiles "$number/$parts" })
-            @($shards.ShardId | Sort-Object -Unique).Count | Should -Be $shards.Count
+            $shards = @(foreach ($number in 1..$parts) {
+                $own = @(Get-WorkerTestPlan $testFiles "$number/$parts")
+                @($own.ShardId | Sort-Object -Unique).Count | Should -Be $own.Count
+                # On one machine, what changes the computer runs one after another in each shell.
+                @($own | Where-Object Kind -CEQ 'host-state-serial' | ForEach-Object Shell | Sort-Object) | Should -Be @('powershell.exe', 'pwsh.exe')
+                $own
+            })
             @($shards | Where-Object Shell -CEQ 'powershell.exe' | ForEach-Object Files | Sort-Object) | Should -Be @($testFiles | Sort-Object)
             @($shards | Where-Object Shell -CEQ 'pwsh.exe' | ForEach-Object Files | Sort-Object) | Should -Be @($testFiles | Where-Object { $oneShell -notcontains $_ } | Sort-Object)
         }
         $first = @(Get-WorkerTestPlan $testFiles)
         @($first.Weight) | Should -Be @($first.Weight | Sort-Object -Descending)
         { Get-WorkerTestPlan $testFiles '3/2' } | Should -Throw 'There is no part 3/2.'
+    }
+
+    It 'gives two machines about the same work, also in the group that runs one after another' {
+        $testFiles = @(Get-ChildItem -LiteralPath $PSScriptRoot -Recurse -File -Filter '*.Tests.ps1' | ForEach-Object FullName)
+        $whole = @(Get-WorkerTestPlan $testFiles)
+        $half = @(foreach ($number in 1, 2) { , @(Get-WorkerTestPlan $testFiles "$number/2") })
+        $all = ($whole | Measure-Object Weight -Sum).Sum
+        foreach ($shell in 'powershell.exe', 'pwsh.exe') {
+            $serial = ($whole | Where-Object { $_.Shell -ceq $shell -and $_.Kind -ceq 'host-state-serial' }).Weight
+            foreach ($part in $half) { ($part | Where-Object { $_.Shell -ceq $shell -and $_.Kind -ceq 'host-state-serial' }).Weight | Should -BeLessThan (0.6 * $serial) }
+        }
+        foreach ($part in $half) { ($part | Measure-Object Weight -Sum).Sum | Should -BeLessThan (0.55 * $all) }
+    }
+
+    It 'divides the files alike on machines with another culture, order of files or folder' {
+        $here = @(Get-ChildItem -LiteralPath $PSScriptRoot -Recurse -File -Filter '*.Tests.ps1' | ForEach-Object { $_.FullName.Substring($PSScriptRoot.Length) })
+        $before = [Threading.Thread]::CurrentThread.CurrentCulture
+        try {
+            $plans = @(foreach ($machine in @('en-US', 'one'), @('th-TH', 'two/below'), @('da-DK', 'Three')) {
+                [Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]::GetCultureInfo($machine[0])
+                $root = [IO.Path]::GetFullPath((Join-Path $TestDrive $machine[1]))
+                $files = @($here | ForEach-Object { $root + $_ })
+                [Array]::Reverse($here)
+                $lines = @(foreach ($number in 1, 2) {
+                    foreach ($shard in Get-WorkerTestPlan $files "$number/2") { foreach ($file in $shard.Files) { "$number $($shard.Shell) $($file.Substring($root.Length))" } }
+                })
+                [Array]::Sort($lines, [StringComparer]::Ordinal)
+                $lines -join "`n"
+            })
+        } finally { [Threading.Thread]::CurrentThread.CurrentCulture = $before }
+        $plans[1] | Should -BeExactly $plans[0]
+        $plans[2] | Should -BeExactly $plans[0]
     }
 
     It 'names the file that a stopped shard was in' {

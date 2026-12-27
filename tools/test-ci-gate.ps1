@@ -13,7 +13,7 @@ $suites = @(
     './tools/e2e-shards.ps1 -ShardIndex ${{ matrix.shard }} -ShardCount ${{ strategy.job-total }} -WorkersPerShard 3'
     './tools/check-console.ps1'
     'go test ./internal/agent ./cmd/vernimp-agent -count=1'
-    './worker/windows/Test-Worker.ps1'
+    './worker/windows/Test-Worker.ps1 -Part ''${{ matrix.part }}/${{ strategy.job-total }}'''
 )
 
 function Get-GateFault([string] $Text) {
