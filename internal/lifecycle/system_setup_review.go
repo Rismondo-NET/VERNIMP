@@ -64,6 +64,9 @@ type SetupPlaceFacts struct {
 	// Before is the certificate that the services at this place use now, if the
 	// person chose it from several.
 	Before *store.SetupBefore `json:"before"`
+	// Window is the own maintenance window that the certificate already has on
+	// this system. The place gets it too. Without one it follows the system.
+	Window *SwitchWindow `json:"window,omitempty"`
 }
 
 // SetupReplaces is a certificate that VERNIMP has no key for. The fingerprint is
@@ -209,6 +212,15 @@ func (a Acting) setupReview(ctx context.Context, n *setupNow) (*SetupReview, err
 		}
 		f := SetupPlaceFacts{Kind: p.want.Kind, Params: placeSelector(p.kind, p.want.Params), Options: map[string]string{}, Endpoints: append([]store.Endpoint{}, p.want.Endpoints...),
 			Replaces: setupReplaces(n.setup.Plan.Places[i].Replaced), Before: n.setup.Plan.Places[i].Before}
+		if p.consumer != "" && n.cert.ID != "" {
+			rule, err := ScheduleIn(ctx, s.DB.SQL(), store.Consumer{ID: p.consumer}, n.cert.ID)
+			if err != nil {
+				return r, err
+			}
+			if rule.Own() {
+				f.Window = switchWindow(rule)
+			}
+		}
 		for _, o := range p.kind.Options {
 			if o.Unlisted && (p.lost == nil || len(p.lost.Current) != 0) {
 				continue // it is about a place that is not there

@@ -73,27 +73,27 @@ func (s *Server) previewDeliveryWindow(c *call) (int, any, error) {
 		}
 	}
 	out := windowPreview{CheckedAt: s.Service.Clock.Now().UTC(), Paused: consumer.Paused, Review: []windowReview{}}
-	out.EarliestAt, out.ClosesAt, err = w.AdmissionInterval(out.CheckedAt)
+	var period *store.Blackout
+	if out.EarliestAt, out.ClosesAt, period, err = lifecycle.ProposedDelivery(consumer, w, out.CheckedAt); err != nil {
+		return failed(err)
+	}
+	if period != nil {
+		out.Blackout = period.Name
+	}
+	scheduleOf, err := lifecycle.Schedules(ctx, db)
 	if err != nil {
 		return failed(err)
 	}
-	if opens, period := lifecycle.WindowWithBlackouts(lifecycle.SystemSchedule(consumer), w, out.CheckedAt); period != nil {
-		out.EarliestAt, out.Blackout = opens, period.Name
-		if _, out.ClosesAt, err = w.AdmissionInterval(opens); err != nil {
-			return failed(err)
-		}
-	}
 	seen := map[string]bool{}
 	for _, b := range bindings {
-		// The certificates that keep to the window asked about.
-		if place.ID != "" && b.CertificateID != place.CertificateID ||
-			place.ID == "" && lifecycle.CertificateSchedule(consumer, bindings, b.CertificateID).Place != "" {
-			seen[b.CertificateID] = true
-		}
 		if seen[b.CertificateID] {
 			continue
 		}
 		seen[b.CertificateID] = true
+		// Only the certificates that keep to the window asked about.
+		if place.ID != "" && b.CertificateID != place.CertificateID || place.ID == "" && scheduleOf(consumer, b.CertificateID).Own() {
+			continue
+		}
 		cert, err := store.GetCertificate(ctx, db, b.CertificateID)
 		if err != nil {
 			return failed(err)

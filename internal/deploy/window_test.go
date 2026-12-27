@@ -46,7 +46,7 @@ func newWindowFixture(t *testing.T, window func(store.Consumer, time.Time) (time
 	f := windowFixture{t: t, db: db, clk: clk, jobs: engine.New(db, clk, audit.New(db, clk), nil)}
 	f.d = &Deployer{DB: db, Clock: clk, Jobs: f.jobs}
 	if window != nil {
-		f.d.DeliveryWindow = func(c store.Consumer, _ []store.Binding, at time.Time) (time.Time, bool, bool) { return window(c, at) }
+		f.d.DeliveryWindow = func(c store.Consumer, _ string, at time.Time) (time.Time, bool, bool) { return window(c, at) }
 	}
 	q, now := db.SQL(), clk.Now()
 	f.must(store.CreateCAProfile(ctx, q, store.CAProfile{ID: "ca", Name: "CA", Environment: store.EnvLab, Created: now}))
@@ -228,35 +228,27 @@ func TestTheFirstOperationOfAnAgentIsTheStart(t *testing.T) {
 	}
 }
 
-// The deployer asks the rule with the places of its certificate on the system,
-// so that a place with its own window decides when the delivery starts.
-func TestTheRuleGetsThePlacesOfTheCertificate(t *testing.T) {
+// The deployer asks the rule with the own window of its certificate on the
+// system, so that it decides when the delivery starts.
+func TestTheRuleGetsTheWindowOfTheCertificate(t *testing.T) {
 	f := newWindowFixture(t, nil)
 	ctx, q, now := t.Context(), f.db.SQL(), f.clk.Now()
 	f.must(store.CreateCertificate(ctx, q, store.Certificate{ID: "other", Name: "mail", Names: []string{"mail.example.test"}, CAProfileID: "ca", Environment: store.EnvLab, KeyPolicy: "ecdsa-p256", Created: now}))
-	f.must(store.CreateBinding(ctx, q, store.Binding{ID: "site", ConsumerID: "cons", ConnectionProfileID: "conn", CertificateID: "cert", Kind: "web", Created: now, DeliveryWindow: `{"days":"off"}`}))
-	f.must(store.CreateBinding(ctx, q, store.Binding{ID: "mail", ConsumerID: "cons", ConnectionProfileID: "conn", CertificateID: "other", Kind: "smtp", Created: now}))
+	mine, other := store.DeliveryPair{ConsumerID: "cons", CertificateID: "cert"}, store.DeliveryPair{ConsumerID: "cons", CertificateID: "other"}
+	f.must(store.SetPairWindow(ctx, q, mine, `{"days":"off"}`))
+	f.must(store.SetPairWindow(ctx, q, other, `{"days":"daily"}`))
 	f.read()
-	var asked []string
-	f.d.DeliveryWindow = func(c store.Consumer, places []store.Binding, at time.Time) (time.Time, bool, bool) {
-		asked = nil
-		for _, p := range places {
-			asked = append(asked, p.ID+"="+p.DeliveryWindow)
-		}
-		// The system is closed; the place of this certificate may be changed at any time.
-		own := len(places) == 1 && places[0].DeliveryWindow != ""
-		return at.Add(time.Hour), false, !own
+	asked := ""
+	f.d.DeliveryWindow = func(_ store.Consumer, own string, at time.Time) (time.Time, bool, bool) {
+		asked = own
+		return at.Add(time.Hour), false, own == "" // the system is closed
 	}
 	job := f.submit("scheduled", map[string]string{ParamScheduled: ForScheduler}).ID
-	if err := f.starts(job); err != nil {
-		t.Fatalf("the own window of the place: %v", err)
+	if err := f.starts(job); err != nil || asked != `{"days":"off"}` {
+		t.Fatalf("the own window: %q, %v", asked, err)
 	}
-	if len(asked) != 1 || asked[0] != `site={"days":"off"}` {
-		t.Fatalf("the places asked about: %v", asked)
-	}
-	_, err := q.ExecContext(ctx, `UPDATE bindings SET delivery_window='' WHERE id='site'`)
-	f.must(err)
+	f.must(store.SetPairWindow(ctx, q, mine, ""))
 	if err := f.starts(job); err == nil {
-		t.Fatal("started although the place follows its closed system again")
+		t.Fatal("started although it follows its closed system again")
 	}
 }

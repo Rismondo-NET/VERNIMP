@@ -74,7 +74,10 @@ before(async () => {
   await until('version 1 in use', () => get('consumers/' + at.consumer), (c) => c.bindings[0]?.deployment?.stage === 'verified');
   // The system may only be changed at night, in a window that is closed now.
   const hour = (new Date().getUTCHours() + 6) % 24, pad = (n) => String(n).padStart(2, '0');
-  await request(`consumers/${at.consumer}/delivery-window`, { current: 'off', days: 'daily', startUtc: `${pad(hour)}:00`, endUtc: `${pad((hour + 2) % 24)}:00`, timeZone: 'UTC' }, 'PUT');
+  const [startUtc, endUtc] = [`${pad(hour)}:00`, `${pad((hour + 2) % 24)}:00`];
+  await request(`consumers/${at.consumer}/delivery-window`, { current: 'off', days: 'daily', startUtc, endUtc, timeZone: 'UTC' }, 'PUT');
+  // Whether it ends the next day depends on the time of day of this run.
+  at.window = `Every day, ${startUtc} to ${endUtc} UTC${endUtc < startUtc ? ', ends the next day' : ''}`;
   at.place = (await get('consumers/' + at.consumer)).bindings[0].id;
   browser = await launch({ spki: s.tlsSpkiSha256, shots: process.env.VERNIMP_SHOTS || outDir });
   page = await browser.newPage();
@@ -94,14 +97,14 @@ after(async () => {
 test('a place follows its system until it gets a window of its own', async () => {
   await go('#systems/' + at.connection, /^Mail gateway/);
   assert.ok(await openPlace(), 'the place row');
-  await says('#main', /Maintenance window Same as the system Every day, \d\d:00 to \d\d:00 UTC\./);
+  await says('#main', new RegExp(`Maintenance window Same as the system ${at.window}\\.`));
   await page.eval(`document.querySelector('[popovertarget="place-more-${at.place}"]').click()`);
   await wait('[data-action=delivery-window][data-place]');
   await shot('01-place-follows');
   await page.click('[data-action=delivery-window][data-place]');
   await wait('#delivery-window-form form');
-  await says('#modal', /Its own window replaces the one of the system\. Blackout periods still apply\./);
-  await says('#modal', /Same as the system: Every day, \d\d:00 to \d\d:00 UTC\./);
+  await says('#modal', /Its own window replaces the one of the system\. Blackout periods still apply\. A change that has started is finished\. A service that is delivered apart/);
+  await says('#modal', new RegExp(`Same as the system: ${at.window}\\.`));
   await says('#window-impact', /Earliest queue entry/);
   await shot('02-dialog-follows');
   await page.eval(`(() => { const f = document.querySelector('#delivery-window-form [name$=days]'); f.value = 'off'; f.dispatchEvent(new Event('change', { bubbles: true })); })()`);
@@ -119,6 +122,9 @@ test('the place and the system say which window applies', async () => {
   assert.ok(await openPlace(), 'the place row');
   await says('#main', /Maintenance window Any time Its own window, instead of the system’s\./);
   await shot('04-place-own');
+  // The closed settings speak for the whole system, so they do not say that nothing new comes before the night.
+  await says('#system-settings > summary', /maintenance windows differ by place/);
+  assert.doesNotMatch(await page.eval(`document.querySelector('#system-settings > summary').innerText`), /nothing new before/);
   await page.eval(`document.querySelector('#system-settings').open = true`);
   await says('#main', /One place has a window of its own: .*\(any time\)\. Change it at the place\./);
   await page.eval(`document.querySelector('#system-settings').scrollIntoView()`);
@@ -128,4 +134,53 @@ test('the place and the system say which window applies', async () => {
   await says('#modal', /for the places without their own window/);
   await says('#window-impact', /Every certificate here keeps to the window of its own place\./);
   await shot('06-system-dialog');
+});
+
+test('the page of the certificate does not show the window of the system for a place with its own', async () => {
+  await go('#certificates/' + at.certificate, /^mail\./);
+  await page.wait(`/Mail gateway/.test(document.querySelector('#main').innerText)`, 'its system');
+  assert.doesNotMatch(await page.eval(`document.querySelector('#main').textContent`), /Outside maintenance window/);
+  await shot('11-certificate');
+});
+
+test('a window that somebody else changed meanwhile is shown before anything is saved', async () => {
+  await go('#systems/' + at.connection, /^Mail gateway/);
+  assert.ok(await openPlace(), 'the place row');
+  await page.eval(`document.querySelector('[popovertarget="place-more-${at.place}"]').click()`);
+  await page.click('[data-action=delivery-window][data-place]');
+  await wait('#delivery-window-form form');
+  const [b] = (await get('consumers/' + at.consumer)).bindings;
+  await request(`consumers/${at.consumer}/delivery-window`, { current: b.deliveryWindowReview, place: b.id, days: 'weekends', startUtc: '01:00', endUtc: '03:00', timeZone: 'UTC' }, 'PUT');
+  await page.eval(`(() => { const f = document.querySelector('#delivery-window-form [name$=days]'); f.value = 'system'; f.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await page.click('#delivery-window-form button[type=submit]');
+  await says('#modal', /This changed in the meantime\. The form shows what applies now\. Your entries were not saved\./);
+  assert.equal(await page.eval(`document.querySelector('#delivery-window-form [name$=days]').value`), 'weekends');
+  await says('#window-impact', /Earliest queue entry/);
+  await shot('12-dialog-changed');
+  assert.equal((await get('consumers/' + at.consumer)).bindings[0].deliveryWindow.days, 'weekends', 'nothing was saved over it');
+});
+
+test('the review of a new place and of a switch say which window applies afterwards', async () => {
+  const second = (await request('certificates', { name: `gate.${s.zone}`, names: [`mail.${s.zone}`], caProfileId: at.ca, dnsProfileId: at.dns, environment: 'lab', keyPolicy: 'ecdsa-p256' })).id;
+  await request(`certificates/${second}/issue`);
+  await until('its version', () => get('certificates/' + second), (c) => c.currentVersion === 1);
+  const draft = await request('system-setups', { connectionProfileId: at.connection, plan: { certificateId: at.certificate, unattended: true,
+    places: [{ kind: 'user.setting/auth-cert', params: {}, endpoints: [{ host: s.device.host, port: s.device.authPort, sni: `mail.${s.zone}` }] }] } });
+  await page.eval(`location.hash = ${js('#secure/' + draft.id)}`);
+  await says('#main', /Maintenance window: its own, Saturday and Sunday, 01:00 to 03:00 UTC\. The certificate already has it on this system\./);
+  await page.eval(`[...document.querySelectorAll('#main small')].find((e) => e.textContent.startsWith('Maintenance window')).scrollIntoView({ block: 'center' })`);
+  await shot('14-new-place-review');
+  // The other certificate is on no place here yet, so it takes the window along. With one place that follows the
+  // system it takes that rule, and the review says so.
+  await request('approvals', { kind: 'single_use', action: 'pair', password: admin.password, objects: [{ type: 'certificate', id: second }, { type: 'consumer', id: at.consumer }, { type: 'binding_place', id: 'user.setting/auth-cert {}' }] });
+  await request(`consumers/${at.consumer}/bindings`, { certificateId: second, kind: 'user.setting/auth-cert', params: {}, firstDelivery: 'hold', endpoints: [{ host: s.device.host, port: s.device.authPort, sni: `mail.${s.zone}` }] });
+  await go('#systems/' + at.connection, /^Mail gateway/);
+  assert.ok(await openPlace(), 'the place row');
+  await page.eval(`document.querySelector('[popovertarget="place-more-${at.place}"]').click()`);
+  await page.click(`#place-more-${at.place} [data-action=switch-binding]`);
+  await wait('#switch-form select');
+  await page.eval(`(() => { const f = document.querySelector('#switch-form select'); f.value = ${js(second)}; f.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await page.click('#switch-form button[type=submit]');
+  await says('#modal', new RegExp(`Maintenance window of this place afterwards Same as the system: ${at.window}`));
+  await shot('15-switch-review');
 });

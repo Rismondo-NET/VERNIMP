@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"encoding/asn1"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"math"
 	"mime"
@@ -80,6 +81,24 @@ func (s *Server) withoutLabel(ctx context.Context) (string, error) {
 	return id, err
 }
 
+// WithoutLabelProfile is the profile that has the address without a label. While
+// it is off, the address answers nobody.
+type WithoutLabelProfile struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Enabled bool   `json:"enabled"`
+}
+
+// WithoutLabelNow is the profile that had the address when p was read, nil for
+// none. It comes from the same read.
+func (p Profile) WithoutLabelNow() (*WithoutLabelProfile, error) {
+	if p.withoutLabelNow == "" {
+		return nil, nil
+	}
+	var out WithoutLabelProfile
+	return &out, json.Unmarshal([]byte(p.withoutLabelNow), &out)
+}
+
 // SetWithoutLabel lets one EST profile answer at the address without a label as
 // well, or no longer. current is the profile that answers there as the person
 // saw it, empty for none. Only the way to the profile changes: its checks,
@@ -102,6 +121,9 @@ func (s *Server) SetWithoutLabel(ctx context.Context, actor, id string, on bool,
 		}
 		if on == (now == id) {
 			return nil
+		}
+		if on && !p.Enabled {
+			return conflict("this profile is switched off, so no device would get an answer there. Choose Turn on for the profile first")
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE scep_profiles SET without_label=0 WHERE without_label=1`); err != nil {
 			return err

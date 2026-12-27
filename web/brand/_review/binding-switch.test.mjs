@@ -36,7 +36,7 @@ test('switch reviews one issued candidate and saves only the reviewed pairing', 
     assert.equal(name, 'previewBindingSwitch');
     assert.equal(options.body.certificateId, 'new');
     return { bindingReview: 'original-review', fromCertificateId: 'original', certificateId: 'new', versionId: 'v2',
-      fingerprint: 'ab'.repeat(32), reviewToken: 'exact-switch', previous: { bindingIds: ['old', 'elsewhere'] }, destination: {} };
+      fingerprint: 'ab'.repeat(32), reviewToken: 'exact-switch', window: { system: false, days: 'daily', startUtc: '22:00', endUtc: '04:00', timeZone: 'Europe/Vienna' }, previous: { bindingIds: ['old', 'elsewhere'] }, destination: {} };
   };
   await V.run('switch-binding');
   assert.equal(V.form.fields[0].options.length, 1);
@@ -44,6 +44,7 @@ test('switch reviews one issued candidate and saves only the reviewed pairing', 
   V.form.onSuccess(review);
   const spec = V.confirmation;
   assert.match(spec.body.text, /installed certificate stays in place/);
+  assert.match(spec.body.text, /Maintenance window of this place afterwards[^]*Its own window: Every day, 22:00 to 04:00 Europe\/Vienna, ends the next day/);
   assert.match(spec.body.text, /1 other place/);
   assert.match(spec.body.text, /excludes this new place/);
   assert.doesNotMatch(spec.body.text, /never-display/);

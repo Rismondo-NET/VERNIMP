@@ -562,8 +562,8 @@ func (a *App) wireCell(ctx context.Context, opt Options, envs authz.Environments
 	issuer := &acme.Issuer{DB: db, Clock: clk, Keys: keys, Guard: guard, DNS: opt.DNS, Audit: aud, Log: log, Environments: envs, Approvals: approvals, Resolver: resolver}
 	deployer := &deploy.Deployer{DB: db, Clock: clk, Keys: keys, Guard: guard, Adapters: opt.Adapters,
 		Prober: &tlsprobe.Prober{Now: clk.Now, Timeout: 10 * time.Second}, Audit: aud, Log: log, Pauses: eng, Environments: envs, Jobs: eng, Approvals: approvals,
-		PublicDNS: cfg.DNSResolvers, DeliveryWindow: func(c store.Consumer, places []store.Binding, at time.Time) (time.Time, bool, bool) {
-			return lifecycle.OutsideDeliveryWindow(lifecycle.ScheduleOf(c, places), at)
+		PublicDNS: cfg.DNSResolvers, DeliveryWindow: func(c store.Consumer, own string, at time.Time) (time.Time, bool, bool) {
+			return lifecycle.OutsideDeliveryWindow(lifecycle.ScheduleOf(c, own), at)
 		}}
 	deployer.FixedTests = opt.FixedTestNetwork
 	eng.Register(deploy.Kind, deployer)

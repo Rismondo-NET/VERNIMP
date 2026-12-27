@@ -360,7 +360,7 @@ func (x *repairs) continuable(ctx context.Context, item *repairItem, w lifecycle
 	}
 	if !waits && w.Job.Kind == deploy.Kind {
 		reason := ""
-		switch opens, short, closed := lifecycle.OutsideDeliveryWindow(w.Schedule(), x.f.now); {
+		switch opens, short, closed := lifecycle.OutsideDeliveryWindow(w.Schedule, x.f.now); {
 		case w.Consumer.Paused || x.f.certificates[w.Deployment.CertificateID].Paused:
 			reason = "paused"
 		case w.Missing || len(w.Destinations) == 0:

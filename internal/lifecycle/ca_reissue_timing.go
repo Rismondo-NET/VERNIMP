@@ -24,9 +24,12 @@ const endedReissues = 20
 // CAReissueSystem says when a system takes a certificate that is issued now.
 type CAReissueSystem struct {
 	Paused bool `json:"paused"`
-	// OpensAt is the next maintenance window. Without it, the system takes the
-	// certificate at once.
+	// OpensAt is when the system can have taken all certificates of the review,
+	// nil when none has to wait.
 	OpensAt *time.Time `json:"opensAt"`
+	// Opens says for each certificate that has to wait when a delivery may start
+	// next. The system takes the others at once.
+	Opens map[string]time.Time `json:"certificateOpensAt"`
 }
 
 // CAReissueSummary is one reissue in the list.
@@ -160,17 +163,13 @@ func nameSet(names []string) string {
 	return strings.Join(slices.Compact(set), " ")
 }
 
-func opensAt(rule Schedule, now time.Time) *time.Time {
-	if w := rule.Window(now); w != nil && w.State == "outside_window" {
-		return w.OpensAt
-	}
-	return nil
-}
-
 // reissueTiming adds to a review what decides how long its certificates take.
 type reissueTiming struct {
 	s   *Service
 	out *CAReissueReview
+	// scheduleOf and systems are read once, with the first system.
+	scheduleOf func(c store.Consumer, certificateID string) Schedule
+	systems    map[string]store.Consumer
 	// issued are the sets of names that each directory issued before.
 	issued map[string]map[string]bool
 	// first are the first CA profiles of each directory and account.
@@ -209,22 +208,30 @@ func (t *reissueTiming) add(ctx context.Context, q store.Querier, item *CAReissu
 			return err
 		}
 	}
-	for _, t := range item.Targets {
-		c, err := store.GetConsumer(ctx, q, t.ConsumerID)
-		if err != nil {
+	if len(item.Targets) != 0 && t.scheduleOf == nil {
+		var err error
+		if t.scheduleOf, err = Schedules(ctx, q); err != nil {
 			return err
 		}
-		rule, err := ScheduleIn(ctx, q, c, item.CertificateID)
-		if err != nil {
-			return err
+		t.systems = map[string]store.Consumer{}
+	}
+	for _, place := range item.Targets {
+		c, known := t.systems[place.ConsumerID]
+		if !known {
+			var err error
+			if c, err = store.GetConsumer(ctx, q, place.ConsumerID); err != nil {
+				return err
+			}
+			t.systems[c.ID], out.Systems[c.ID] = c, CAReissueSystem{Paused: c.Paused, Opens: map[string]time.Time{}}
 		}
-		// A place with its own window can make one certificate wait longer than
-		// another on the same system. The system shows the latest.
-		system := CAReissueSystem{Paused: c.Paused, OpensAt: opensAt(rule, s.Clock.Now())}
-		if known, ok := out.Systems[c.ID]; ok && (system.OpensAt == nil || known.OpensAt != nil && !known.OpensAt.Before(*system.OpensAt)) {
-			continue
+		if opens, _, closed := OutsideDeliveryWindow(t.scheduleOf(c, item.CertificateID), s.Clock.Now()); closed && !opens.IsZero() {
+			system := out.Systems[c.ID]
+			system.Opens[item.CertificateID] = opens
+			if system.OpensAt == nil || opens.After(*system.OpensAt) {
+				system.OpensAt = &opens
+			}
+			out.Systems[c.ID] = system
 		}
-		out.Systems[c.ID] = system
 	}
 	return nil
 }
@@ -279,8 +286,9 @@ func (t *reissueTiming) limit(ctx context.Context, q store.Querier, item *CAReis
 
 // reissueDelivery says how far the newest version of a certificate got. It is
 // delivering only while something goes on by itself. What ended without proof
-// needs a person. unstarted are its systems that no delivery was started for.
-func (s *Service) reissueDelivery(p *CAReissueProgress, version string, b reports.BindingCounts, unstarted []store.UnstartedDelivery, systems map[string]store.Consumer) {
+// needs a person. unstarted are its systems that no delivery was started for;
+// scheduleOf is only asked about those.
+func (s *Service) reissueDelivery(p *CAReissueProgress, version string, b reports.BindingCounts, unstarted []store.UnstartedDelivery, systems map[string]store.Consumer, scheduleOf func(store.Consumer, string) Schedule) {
 	p.Bindings, p.Verified = b.Total, b.Verified
 	if b.Verified+b.Unprobed == b.Total {
 		if p.State == "delivering" {
@@ -310,7 +318,7 @@ func (s *Service) reissueDelivery(p *CAReissueProgress, version string, b report
 			return
 		}
 		unproven -= d.Places
-		starts, at := s.startsByItself(c, version, d)
+		starts, at := s.startsByItself(scheduleOf(c, d.CertificateID), version, d)
 		if !starts {
 			needs("The delivery to %s does not start by itself. Open the certificate to see why.", c.Name)
 			return
@@ -328,17 +336,12 @@ func (s *Service) reissueDelivery(p *CAReissueProgress, version string, b report
 // version to a system, and when that may be if it has to wait for the time. The
 // scheduler decides, and this reads what it found: asking its rule again takes
 // some thirty reads for every certificate.
-func (s *Service) startsByItself(c store.Consumer, version string, d store.UnstartedDelivery) (bool, *time.Time) {
+func (s *Service) startsByItself(rule Schedule, version string, d store.UnstartedDelivery) (bool, *time.Time) {
 	pair := DeliveryPair{ConsumerID: d.ConsumerID, CertificateID: d.CertificateID}
 	if noted := s.refusedDeliveries.Load(); d.Held || d.Paused || noted != nil && (*noted)[pair] == version {
 		return false, nil
 	}
 	now := s.Clock.Now()
-	// The caller has no context to pass on; this is one short read.
-	rule, err := ScheduleIn(context.Background(), s.DB.SQL(), c, d.CertificateID)
-	if err != nil {
-		return false, nil
-	}
 	if opens, _, closed := OutsideDeliveryWindow(rule, now); closed {
 		return !opens.IsZero(), &opens
 	}

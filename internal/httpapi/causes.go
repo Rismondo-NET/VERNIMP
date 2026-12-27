@@ -303,6 +303,10 @@ func (s *Server) alertCause(ctx context.Context, delivery *alertDelivery, a stor
 		ev := map[string]any{"consumerId": a.ObjectID}
 		if rest != "" {
 			ev["bindingId"] = rest
+			if kind == "delivery_window_invalid" { // the own window of a certificate there
+				delete(ev, "bindingId")
+				ev["certificateId"] = rest
+			}
 		}
 		for _, key := range []string{"blackout", "startsAt", "opensAt", "endsAt"} {
 			if v, ok := a.RenewalEvidence[key]; ok {

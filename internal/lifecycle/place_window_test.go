@@ -2,52 +2,65 @@ package lifecycle
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/updates"
 )
 
 func init() { registerActionRoles(map[string]authz.Action{"SetPlaceWindow": authz.Manage}) }
 
-func (f series) places() map[string]string {
-	f.t.Helper()
-	all, err := store.ListConsumerBindings(f.t.Context(), f.db.SQL(), "cons")
-	f.must(err)
-	out := map[string]string{}
-	for _, b := range all {
-		out[b.ID] = b.DeliveryWindow
-	}
-	return out
-}
+var anyTime = DeliveryWindow{Days: "off"}
 
-func (f series) rule() Schedule {
+const anyTimeStored = `{"days":"off","startUtc":"","endUtc":""}`
+
+func (f *initFixture) ruleFor(certificate string) Schedule {
 	f.t.Helper()
-	rule, err := ScheduleIn(f.t.Context(), f.db.SQL(), f.consumer(), "cert")
+	c, err := store.GetConsumer(f.t.Context(), f.db.SQL(), "cons")
+	f.must(err)
+	rule, err := ScheduleIn(f.t.Context(), f.db.SQL(), c, certificate)
 	f.must(err)
 	return rule
+}
+
+// seen is what the dialog of a place showed.
+func (f *initFixture) seen(certificate string) string {
+	f.t.Helper()
+	places, err := store.ListBindings(f.t.Context(), f.db.SQL(), "cons", certificate)
+	f.must(err)
+	return PlaceWindowReview(f.ruleFor(certificate), certificate, places)
+}
+
+func (f *initFixture) placeWindow(place, certificate string, w DeliveryWindow) {
+	f.t.Helper()
+	f.must(f.admin().SetPlaceWindow(f.t.Context(), "cons", place, f.seen(certificate), w))
+}
+
+func (f *initFixture) windows() int {
+	f.t.Helper()
+	all, err := store.PairWindows(f.t.Context(), f.db.SQL())
+	f.must(err)
+	return len(all)
 }
 
 // A place with its own window keeps to it, not to the one of its system. The
 // scheduler, the shown hold and a person's "Deliver now" read the same rule.
 func TestAPlaceKeepsToItsOwnWindow(t *testing.T) {
 	f := newSeries(t)
-	ctx := t.Context()
-	admin := f.admin()
 	// It is 09:00. The system may be changed from 10:00 to 11:00.
-	f.must(admin.SetDeliveryWindow(ctx, "cons", "off", DeliveryWindow{"daily", "10:00", "11:00", ""}))
+	f.must(f.admin().SetDeliveryWindow(t.Context(), "cons", "off", DeliveryWindow{"daily", "10:00", "11:00", ""}))
 	f.pass()
 	if f.jobs() != 0 {
 		t.Fatal("a delivery started outside the window of the system")
 	}
-	// Its places with this certificate may be changed at any time.
-	f.must(admin.SetPlaceWindow(ctx, "cons", "bind", FollowSystem, DeliveryWindow{Days: "off"}))
-	if p := f.places(); p["bind"] != `{"days":"off","startUtc":"","endUtc":""}` || p["bind2"] != p["bind"] {
-		t.Fatalf("both places of the certificate get the window: %+v", p)
-	}
-	if rule := f.rule(); rule.Place != "bind" || ConsumerDeliveryHold(rule, f.clk.Now()).Closed {
+	f.placeWindow("bind", "cert", anyTime)
+	if rule := f.ruleFor("cert"); !rule.Own() || ConsumerDeliveryHold(rule, f.clk.Now()).Closed {
 		t.Fatalf("the rule of the place: %+v", rule)
 	}
 	if !ConsumerDeliveryHold(SystemSchedule(f.consumer()), f.clk.Now()).Closed {
@@ -62,10 +75,8 @@ func TestAPlaceKeepsToItsOwnWindow(t *testing.T) {
 // The other way round: the system is open, the place waits for its night.
 func TestAPlaceWaitsForItsOwnWindow(t *testing.T) {
 	f := newSeries(t)
-	ctx := t.Context()
-	admin := f.admin()
-	f.must(admin.SetPlaceWindow(ctx, "cons", "bind2", FollowSystem, DeliveryWindow{"daily", "22:00", "04:00", "Europe/Vienna"}))
-	opens, _, closed := OutsideDeliveryWindow(f.rule(), f.clk.Now())
+	f.placeWindow("bind2", "cert", DeliveryWindow{"daily", "22:00", "04:00", "Europe/Vienna"})
+	opens, _, closed := OutsideDeliveryWindow(f.ruleFor("cert"), f.clk.Now())
 	if !closed || !opens.Equal(time.Date(f.clk.Now().Year(), f.clk.Now().Month(), f.clk.Now().Day(), 21, 0, 0, 0, time.UTC)) {
 		t.Fatalf("the window of the place: closed %v, opens %v", closed, opens)
 	}
@@ -74,9 +85,9 @@ func TestAPlaceWaitsForItsOwnWindow(t *testing.T) {
 		t.Fatal("a delivery started outside the window of its place")
 	}
 	// Following the system again lets it start.
-	f.must(admin.SetPlaceWindow(ctx, "cons", "bind", "daily 22:00-04:00 Europe/Vienna", DeliveryWindow{Days: FollowSystem}))
-	if p := f.places(); p["bind"] != "" || p["bind2"] != "" {
-		t.Fatalf("follows the system again: %+v", p)
+	f.placeWindow("bind", "cert", DeliveryWindow{Days: FollowSystem})
+	if f.windows() != 0 {
+		t.Fatal("a window is left although the place follows its system")
 	}
 	f.pass()
 	if f.jobs() != 1 {
@@ -87,9 +98,9 @@ func TestAPlaceWaitsForItsOwnWindow(t *testing.T) {
 // A blackout period holds a place with its own window as well.
 func TestAPeriodHoldsAPlaceWithItsOwnWindow(t *testing.T) {
 	f := newSeries(t)
-	f.must(f.admin().SetPlaceWindow(t.Context(), "cons", "bind", FollowSystem, DeliveryWindow{Days: "off"}))
+	f.placeWindow("bind", "cert", anyTime)
 	f.blackout("Freeze", -time.Hour, 48*time.Hour)
-	if h := ConsumerDeliveryHold(f.rule(), f.clk.Now()); !h.Closed || h.Period == nil || h.Period.ID != "Freeze" {
+	if h := ConsumerDeliveryHold(f.ruleFor("cert"), f.clk.Now()); !h.Closed || h.Period == nil || h.Period.ID != "Freeze" {
 		t.Fatalf("hold: %+v", h)
 	}
 	f.pass()
@@ -101,27 +112,24 @@ func TestAPeriodHoldsAPlaceWithItsOwnWindow(t *testing.T) {
 func TestAPlaceWindowIsChecked(t *testing.T) {
 	f := newSeries(t)
 	ctx := t.Context()
-	admin := f.admin()
-	night := DeliveryWindow{"daily", "22:00", "04:00", ""}
-	if err := admin.SetPlaceWindow(approval.WithMCPToken(ctx, "synthetic", string(authz.Admin)), "cons", "bind", FollowSystem, night); !errors.Is(err, authz.ErrRole) {
+	admin, night := f.admin(), DeliveryWindow{"daily", "22:00", "04:00", ""}
+	seen := f.seen("cert")
+	if err := admin.SetPlaceWindow(approval.WithMCPToken(ctx, "synthetic", string(authz.Admin)), "cons", "bind", seen, night); !errors.Is(err, authz.ErrRole) {
 		t.Fatalf("an AI assistant: %v", err)
 	}
 	scoped := f.s.As(Actor{ID: "admin", Role: authz.Scoped, Teams: []store.TeamGrant{{TeamID: "team", Access: authz.TeamManage}}})
-	if err := scoped.SetPlaceWindow(ctx, "cons", "bind", FollowSystem, night); !errors.Is(err, authz.ErrRole) {
+	if err := scoped.SetPlaceWindow(ctx, "cons", "bind", seen, night); !errors.Is(err, authz.ErrRole) {
 		t.Fatalf("a team member: %v", err)
 	}
 	for _, bad := range []DeliveryWindow{{}, {"daily", "10:00", "10:10", ""}, {"weekly", "01:00", "02:00", ""}} {
-		if err := admin.SetPlaceWindow(ctx, "cons", "bind", FollowSystem, bad); !errors.Is(err, ErrInvalid) {
+		if err := admin.SetPlaceWindow(ctx, "cons", "bind", seen, bad); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("%v: %v", bad, err)
 		}
 	}
-	if err := admin.SetPlaceWindow(ctx, "other", "bind", FollowSystem, night); !errors.Is(err, store.ErrNotFound) {
+	if err := admin.SetPlaceWindow(ctx, "other", "bind", seen, night); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("another system: %v", err)
 	}
-	f.must(admin.SetPlaceWindow(ctx, "cons", "bind", FollowSystem, night))
-	if err := admin.SetPlaceWindow(ctx, "cons", "bind2", FollowSystem, DeliveryWindow{Days: "off"}); !errors.Is(err, ErrConflict) {
-		t.Fatalf("a stale edit: %v", err)
-	}
+	f.must(admin.SetPlaceWindow(ctx, "cons", "bind", seen, night))
 	var n int
 	f.must(f.db.SQL().QueryRowContext(ctx, `SELECT count(*) FROM audit_log WHERE action='binding.delivery_window_changed'`).Scan(&n))
 	if n != 1 {
@@ -129,22 +137,212 @@ func TestAPlaceWindowIsChecked(t *testing.T) {
 	}
 }
 
-// Two places of one certificate are one change. Should they differ anyway, the
-// older one decides, and a place of another certificate does not count.
-func TestScheduleOfPlaces(t *testing.T) {
+// An edit is of exactly what its dialog showed: the certificate, its places and
+// the rule that applies, which is the system's while they follow it.
+func TestAPlaceWindowEditIsBoundToWhatWasShown(t *testing.T) {
+	night := DeliveryWindow{"daily", "22:00", "04:00", ""}
+	for name, tc := range map[string]struct {
+		before, after func(*initFixture)
+		keeps         bool
+	}{
+		"another place joined": {after: func(f *initFixture) { f.addPlace("late", "cert") }},
+		"a place was removed":  {after: func(f *initFixture) { f.must(store.DeleteBinding(f.t.Context(), f.db.SQL(), "bind2")) }},
+		"the window changed":   {after: func(f *initFixture) { f.placeWindow("bind2", "cert", night) }},
+		"the followed system changed": {after: func(f *initFixture) {
+			f.must(f.admin().SetDeliveryWindow(f.t.Context(), "cons", "off", night))
+		}},
+		"the system changed, which it does not follow": {keeps: true,
+			before: func(f *initFixture) { f.placeWindow("bind", "cert", night) },
+			after: func(f *initFixture) {
+				f.must(f.admin().SetDeliveryWindow(f.t.Context(), "cons", "off", night))
+			}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newSeries(t)
+			if tc.before != nil {
+				tc.before(f.initFixture)
+			}
+			seen := f.seen("cert")
+			tc.after(f.initFixture)
+			own := f.ruleFor("cert").own
+			err := f.admin().SetPlaceWindow(t.Context(), "cons", "bind", seen, anyTime)
+			if tc.keeps {
+				f.must(err)
+				return
+			}
+			if !errors.Is(err, ErrConflict) || f.ruleFor("cert").own != own {
+				t.Fatalf("a stale edit: %v, window %q", err, f.ruleFor("cert").own)
+			}
+		})
+	}
+}
+
+func (f *initFixture) addPlace(id, certificate string) {
+	f.t.Helper()
+	f.must(store.CreateBinding(f.t.Context(), f.db.SQL(), store.Binding{ID: id, ConsumerID: "cons", ConnectionProfileID: "conn", CertificateID: certificate,
+		Kind: "service", Params: map[string]string{"slot": id}, Endpoints: []store.Endpoint{{Host: "10.10.0.10", Port: 443, SNI: initDC}}, Created: f.clk.Now()}))
+}
+
+// The window is of the certificate on the system. A place that joins has it, and
+// removing the others changes nothing for the one that stays. The last place
+// takes it along.
+func TestPlacesComeAndGoWithoutChangingTheWindow(t *testing.T) {
+	f := switchFixture(t)
+	ctx, admin := t.Context(), f.admin()
+	f.placeWindow("bind", "cert", DeliveryWindow{"daily", "22:00", "04:00", ""})
+	b, err := admin.CreateBinding(ctx, BindingInput{ConsumerID: "cons", CertificateID: "cert", Kind: "service", Params: map[string]string{"slot": "new"},
+		Endpoints: []store.Endpoint{{Host: "10.10.0.10", Port: 443, SNI: initDC}}})
+	if err != nil { // the pairing needs an approval of its own here
+		b.ID = "new"
+		f.addPlace(b.ID, "cert")
+	}
+	f.must(admin.RemoveBinding(ctx, "cons", "bind"))
+	if rule := f.ruleFor("cert"); rule.Window(f.clk.Now()) == nil || rule.Window(f.clk.Now()).StartUTC != "22:00" {
+		t.Fatalf("the place that stays lost the window: %+v", rule)
+	}
+	f.must(admin.RemoveBinding(ctx, "cons", b.ID))
+	if f.windows() != 0 {
+		t.Fatal("the window outlived its last place")
+	}
+	f.addPlace("again", "cert")
+	if f.ruleFor("cert").Own() {
+		t.Fatal("a new place has the window of removed ones")
+	}
+}
+
+// A place that is switched to a certificate already on the system takes its
+// rule. To a certificate that is new there it takes its own window along. The
+// review says what changes, and a change of it needs another review.
+func TestASwitchTakesTheRightWindow(t *testing.T) {
+	night := DeliveryWindow{"daily", "22:00", "23:00", ""}
+	for name, tc := range map[string]struct {
+		from, to    *DeliveryWindow // own windows, nil follows the system
+		there, left bool            // another place of the new, of the old certificate
+		want        string          // the start of the rule after it, "any" or "system"
+		shown       bool
+	}{
+		"to one that follows the system": {from: &anyTime, there: true, want: "system", shown: true},
+		"to one with a window":           {to: &night, there: true, want: "22:00", shown: true},
+		"to one with the same window":    {from: &night, to: &night, there: true, want: "22:00"},
+		"to a new certificate":           {from: &night, want: "22:00"},
+		"to a new one, others stay":      {from: &anyTime, left: true, want: "any"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := switchFixture(t)
+			ctx, admin := t.Context(), f.admin()
+			f.must(admin.SetDeliveryWindow(ctx, "cons", "off", DeliveryWindow{"daily", "10:00", "11:00", ""}))
+			if tc.there {
+				f.addPlace("there", "next")
+			}
+			if tc.left {
+				f.addPlace("left", "cert")
+			}
+			if tc.from != nil {
+				f.placeWindow("bind", "cert", *tc.from)
+			}
+			if tc.to != nil {
+				f.placeWindow("there", "next", *tc.to)
+			}
+			review, err := admin.PreviewBindingSwitch(ctx, "cons", "bind", "next")
+			f.must(err)
+			if (review.Window != nil) != tc.shown || tc.shown && (review.Window.System != (tc.want == "system") || tc.want == "22:00" && review.Window.StartUTC != "22:00") {
+				t.Fatalf("the review shows %+v", review.Window)
+			}
+			grant := switchGrant(f, review)
+			if tc.there {
+				// The rule of the other places changes after the review.
+				f.placeWindow("there", "next", DeliveryWindow{"daily", "01:00", "02:00", ""})
+				if _, err := admin.SwitchBinding(ctx, "cons", "bind", "next", review.ReviewToken); !errors.Is(err, ErrConflict) {
+					t.Fatalf("a stale review: %v (%s)", err, grant.ID)
+				}
+				if tc.to != nil {
+					f.placeWindow("there", "next", *tc.to)
+				} else {
+					f.placeWindow("there", "next", DeliveryWindow{Days: FollowSystem})
+				}
+			}
+			_, err = admin.SwitchBinding(ctx, "cons", "bind", "next", review.ReviewToken)
+			f.must(err)
+			rule, got := f.ruleFor("next"), "system"
+			if rule.Own() {
+				got = "any"
+				if w := rule.Window(f.clk.Now()); w != nil {
+					got = w.StartUTC
+				}
+			}
+			if got != tc.want {
+				t.Fatalf("the rule afterwards is %s, want %s", got, tc.want)
+			}
+			if old := f.ruleFor("cert"); old.Own() != (tc.left && tc.from != nil) {
+				t.Fatalf("the rule of the old certificate: %+v", old)
+			}
+		})
+	}
+}
+
+// A window of a place that cannot be read holds its deliveries. Somebody hears
+// about it, also without a date that a certificate ends, until it is corrected.
+func TestAnInvalidPlaceWindowIsReported(t *testing.T) {
+	for name, tc := range map[string]struct{ stored, says string }{
+		"unreadable": {`{`, "cannot be read"},
+		"too short":  {`{"days":"daily","startUtc":"10:00","endUtc":"10:01"}`, "shorter than 15 minutes"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newInitFixture(t)
+			ctx := t.Context()
+			held, dir := true, t.TempDir()
+			f.must(os.WriteFile(filepath.Join(dir, updates.HoldFile), nil, 0600))
+			f.s.UpdateHold = func() (bool, error) { return held, nil }
+			f.s.Updates = &updates.Service{Dir: dir}
+			f.exec(`DELETE FROM versions`)
+			f.exec(`INSERT INTO delivery_windows VALUES('cons','cert',?)`, tc.stored)
+			key := windowInvalid + ":cert"
+			f.must(f.s.Schedule(ctx))
+			if a := expiryAlert(f, key, true); !strings.Contains(a.Message, tc.says) {
+				t.Fatalf("the alert says %q", a.Message)
+			}
+			expiryAlert(f, windowInvalid, false)
+			f.clk.Advance(time.Minute)
+			f.must(f.s.Schedule(ctx)) // it stays one alert
+			expiryAlert(f, key, true)
+			if n := f.s.localWarningCounts(ctx); n == nil || n.WindowInvalid != 1 {
+				t.Fatalf("counts during an update: %+v", n)
+			}
+			if list, err := f.s.HeldExpiryWarnings(ctx); err != nil || len(list.Warnings) != 1 || list.Warnings[0].Kind != heldWindowInvalid || list.Warnings[0].CertificateName == "" || list.Warnings[0].ConsumerName == "" {
+				t.Fatalf("the list during an update: %+v, %v", list, err)
+			}
+			held = false
+			f.placeWindow("bind", "cert", DeliveryWindow{Days: FollowSystem})
+			f.clk.Advance(time.Minute)
+			f.must(f.s.Schedule(ctx))
+			expiryAlert(f, key, false)
+		})
+	}
+}
+
+func TestScheduleOf(t *testing.T) {
 	at := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
 	c := store.Consumer{ID: "cons", Config: []byte(`{"deliveryWindow":{"days":"daily","startUtc":"10:00","endUtc":"11:00"}}`)}
-	night := `{"days":"daily","startUtc":"22:00","endUtc":"23:00"}`
-	older := store.Binding{ID: "b", ConsumerID: "cons", CertificateID: "cert", Created: at.Add(-time.Hour), DeliveryWindow: `{"days":"off"}`}
-	newer := store.Binding{ID: "a", ConsumerID: "cons", CertificateID: "cert", Created: at, DeliveryWindow: night}
-	other := store.Binding{ID: "x", ConsumerID: "cons", CertificateID: "other", Created: at.Add(-2 * time.Hour), DeliveryWindow: night}
-	if rule := ScheduleOf(c, []store.Binding{newer, older}); rule.Place != "b" || rule.Window(at) != nil {
-		t.Fatalf("the older place: %+v", rule)
+	if rule := ScheduleOf(c, anyTimeStored); !rule.Own() || rule.Window(at) != nil || rule.OwnWindow(at).Days != "off" {
+		t.Fatalf("any time: %+v", rule)
 	}
-	if rule := CertificateSchedule(c, []store.Binding{other}, "cert"); rule.Place != "" || rule.Window(at).StartUTC != "10:00" {
-		t.Fatalf("another certificate: %+v", rule)
+	if rule := ScheduleOf(c, ""); rule.Own() || rule.OwnWindow(at) != nil || rule.Window(at).StartUTC != "10:00" {
+		t.Fatalf("the system's: %+v", rule)
 	}
-	if _, _, closed := OutsideDeliveryWindow(ScheduleOf(c, []store.Binding{{ID: "z", ConsumerID: "cons", DeliveryWindow: "{"}}), at); !closed {
-		t.Fatal("an unreadable window of a place lets deliveries start")
+	if _, _, closed := OutsideDeliveryWindow(ScheduleOf(c, "{"), at); !closed {
+		t.Fatal("an unreadable window lets deliveries start")
+	}
+}
+
+// The preview uses the rule that decides later: a window that closes before a
+// computer had its lease is closed already.
+func TestAProposedWindowFollowsTheRuleThatDecides(t *testing.T) {
+	noon := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	starts, closes, period, err := ProposedDelivery(store.Consumer{}, DeliveryWindow{"daily", "11:00", "12:01", ""}, noon)
+	if err != nil || period != nil || !starts.Equal(noon.Add(23*time.Hour)) || closes == nil || !closes.Equal(noon.Add(24*time.Hour+time.Minute)) {
+		t.Fatalf("starts %v, closes %v, %v", starts, closes, err)
+	}
+	if starts, closes, _, err = ProposedDelivery(store.Consumer{}, anyTime, noon); err != nil || !starts.Equal(noon) || closes != nil {
+		t.Fatalf("any time: %v %v %v", starts, closes, err)
 	}
 }

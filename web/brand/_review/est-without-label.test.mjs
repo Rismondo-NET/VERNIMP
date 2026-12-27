@@ -44,13 +44,13 @@ test('the address without a label is off by default and names the profile that a
   assert.match(off, /Off\./);
   assert.match(off, /No profile answers there now/);
   assert.match(off, /data-action="scep-without-label" data-on="1"/);
-  const taken = row(page(V, { ...est, withoutLabelNow: { id: 'est_2', name: '<Phones>' } }));
+  const taken = row(page(V, { ...est, withoutLabelNow: { id: 'est_2', name: '<Phones>', enabled: true } }));
   assert.match(taken, /href="#settings\/scep\/est_2">&lt;Phones&gt;<\/a> answers there now/);
 });
 
 test('a profile that answers there shows the address and can stop', () => {
   const { V } = load();
-  const on = row(page(V, { ...est, withoutLabel: true, withoutLabelNow: { id: 'est_1', name: 'Access points' } }));
+  const on = row(page(V, { ...est, withoutLabel: true, withoutLabelNow: { id: 'est_1', name: 'Access points', enabled: true } }));
   assert.match(on, /https:\/\/est\.example\.test:8443\/\.well-known\/est<\/code>/);
   assert.match(on, /Stop answering there/);
   assert.doesNotMatch(on, /answers there now/);
@@ -77,15 +77,40 @@ test('turning it on sends the profile that answers there now, so a stale page is
   const buttons = {};
   const { V, handlers } = load({ api: { setSCEPWithoutLabel: (o) => { calls.push(o); } }, overrides: {
     openModal: (content) => { shown = content.text; return {}; }, closeModal() {}, $: (selector) => (buttons[selector] ||= { focus() {} }) } });
-  V.current.data = { profile: { ...est, withoutLabelNow: { id: 'est_2', name: 'Phones' } }, ca };
+  V.current.data = { profile: { ...est, withoutLabelNow: { id: 'est_2', name: 'Phones', enabled: true } }, ca };
   handlers.get('scep-without-label')({ dataset: { on: '1' } });
   assert.match(shown, /Phones answers there now/);
   assert.equal(calls.length, 0, 'the dialog alone changes nothing');
   await buttons['#scep-decision-confirm'].onclick();
   assert.deepEqual(plain(calls[0]), { params: { id: 'est_1' }, body: { on: true, current: 'est_2' } });
-  V.current.data = { profile: { ...est, withoutLabel: true, withoutLabelNow: { id: 'est_1', name: 'Access points' } }, ca };
+  V.current.data = { profile: { ...est, withoutLabel: true, withoutLabelNow: { id: 'est_1', name: 'Access points', enabled: true } }, ca };
   handlers.get('scep-without-label')({ dataset: { on: '' } });
   assert.match(shown, /are then refused, as if the address did not exist/);
   await buttons['#scep-decision-confirm'].onclick();
   assert.deepEqual(plain(calls[1]), { params: { id: 'est_1' }, body: { on: false, current: 'est_1' } });
+});
+
+test('a profile that is off says that nobody gets an answer, and offers the way out', () => {
+  const { V } = load();
+  const own = row(page(V, { ...est, enabled: false, withoutLabel: true, withoutLabelNow: { id: 'est_1', name: 'Access points', enabled: false } }));
+  assert.match(own, /Nobody gets an answer there now/);
+  assert.match(own, /Stop answering there/);
+  const other = row(page(V, { ...est, withoutLabelNow: { id: 'est_2', name: 'Phones', enabled: false } }));
+  assert.match(other, /Phones<\/a> is chosen for it and turned off, so nobody gets an answer there now/);
+  assert.match(other, /data-on="1"/);
+  const off = row(page(V, { ...est, enabled: false, withoutLabelNow: { id: 'est_2', name: 'Phones', enabled: true } }));
+  assert.match(off, /Turn on this profile first/);
+  assert.match(off, /data-action="start-scep-profile"/);
+  assert.doesNotMatch(off, /data-action="scep-without-label"/);
+});
+
+test('a stored choice can be cleared where the server cannot answer there', () => {
+  const { V } = load();
+  const mine = { ...est, withoutLabel: true, withoutLabelNow: { id: 'est_1', name: 'Access points', enabled: true }, withoutLabelUrl: undefined };
+  const converted = row(page(V, { ...mine, withoutLabelOffered: false }));
+  assert.match(converted, /still chosen for the address from before\. It answers nobody there/);
+  assert.match(converted, /data-action="scep-without-label" data-on=""[^>]*>Clear the choice…/);
+  assert.match(row(page(V, mine)), /until the EST listener is set[^]*Stop answering there/);
+  const { V: viewer } = load({ role: 'viewer' });
+  assert.doesNotMatch(row(page(viewer, { ...mine, withoutLabelOffered: false })), /data-action/);
 });

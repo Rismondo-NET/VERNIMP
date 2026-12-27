@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"slices"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
@@ -247,20 +246,13 @@ func SystemWindow(c store.Consumer) DeliveryWindow {
 	return w
 }
 
-// placeRevision is the schedule of a place as its page shows it.
-func placeRevision(b store.Binding, at time.Time) string {
-	if v := PlaceWindow(b, at); v != nil {
-		return v.Revision
-	}
-	return FollowSystem
-}
-
 // SetPlaceWindow gives a place its own maintenance window, which then applies
 // instead of the one of its system, or lets it follow its system again with Days
 // "system". Days "off" lets deliveries there start at any time. The places of the
-// same certificate on that system are delivered in one change, so they all get
-// it. Blackout periods apply as before.
-func (a Acting) SetPlaceWindow(ctx context.Context, consumerID, placeID, current string, w DeliveryWindow) error {
+// same certificate on that system are delivered in one change, so they have one
+// window together. Blackout periods apply as before. review is PlaceWindowReview
+// of what the person saw.
+func (a Acting) SetPlaceWindow(ctx context.Context, consumerID, placeID, review string, w DeliveryWindow) error {
 	if err := a.allowWork(ctx, authz.Manage); err != nil {
 		return err
 	}
@@ -300,42 +292,37 @@ func (a Acting) SetPlaceWindow(ctx context.Context, consumerID, placeID, current
 		if err != nil {
 			return err
 		}
-		// The page shows the window of the place that decides.
-		at, previous := s.Clock.Now(), FollowSystem
-		if rule := ScheduleOf(c, places); rule.Place != "" {
-			owner := places[slices.IndexFunc(places, func(p store.Binding) bool { return p.ID == rule.Place })]
-			previous = placeRevision(owner, at)
+		rule, err := ScheduleIn(ctx, tx, c, b.CertificateID)
+		if err != nil {
+			return err
 		}
-		if current != previous {
-			return conflictf("the maintenance window of this place changed. Reload the system and review the current schedule")
+		if review != PlaceWindowReview(rule, b.CertificateID, places) {
+			return conflictf("the maintenance window or the places of this certificate changed. Review them again")
 		}
-		stored, next := "", FollowSystem
+		at, stored := s.Clock.Now(), ""
 		switch {
 		case w == (DeliveryWindow{Days: FollowSystem}):
-		case w == (DeliveryWindow{Days: "off"}):
-			stored, next = store.JSONString(w), "off"
+		case w.anyTime():
+			stored = store.JSONString(w)
 		default:
-			v, err := w.toSave(at)
-			if err != nil {
+			if _, err := w.toSave(at); err != nil {
 				return err
 			}
-			stored, next = store.JSONString(w), v.Revision
+			stored = store.JSONString(w)
+		}
+		if stored == rule.own {
+			return nil
+		}
+		if err := store.SetPairWindow(ctx, tx, DeliveryPair{ConsumerID: c.ID, CertificateID: b.CertificateID}, stored); err != nil {
+			return err
 		}
 		ids := []string{}
 		for _, p := range places {
-			if p.DeliveryWindow != stored {
-				ids = append(ids, p.ID)
-			}
-		}
-		if len(ids) == 0 {
-			return nil
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE bindings SET delivery_window=? WHERE id IN (SELECT value FROM json_each(?))`, stored, store.JSONString(ids)); err != nil {
-			return err
+			ids = append(ids, p.ID)
 		}
 		return s.Audit.AppendTx(ctx, tx, audit.Event{
 			Actor: a.who.ID, Action: "binding.delivery_window_changed", ObjectType: "binding", ObjectID: b.ID,
-			Detail: map[string]any{"consumer": c.ID, "certificate": b.CertificateID, "places": ids, "previous": previous, "schedule": next, "ownerTeamId": c.OwnerTeamID},
+			Detail: map[string]any{"consumer": c.ID, "certificate": b.CertificateID, "places": ids, "previous": rule.revision(at), "schedule": ScheduleOf(c, stored).revision(at), "ownerTeamId": c.OwnerTeamID},
 		})
 	})
 }

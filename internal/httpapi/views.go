@@ -322,10 +322,13 @@ type bindingView struct {
 	// of the system's.
 	DeliveryWindow *lifecycle.DeliveryWindowStatus `json:"deliveryWindow,omitempty"`
 	DeliveriesHeld *deliveryHoldView               `json:"deliveriesHeld,omitempty"`
-	KeyRefusals    map[string]string               `json:"keyRefusals,omitempty"`
-	SwitchPending  bool                            `json:"switchPending,omitempty"`
-	FirstDelivery  string                          `json:"firstDelivery,omitempty"`
-	NotOnNewDevice bool                            `json:"notOnNewDevice,omitempty"`
+	// DeliveryWindowReview identifies the window, the certificate and its places
+	// here for a change of the window.
+	DeliveryWindowReview string            `json:"deliveryWindowReview"`
+	KeyRefusals          map[string]string `json:"keyRefusals,omitempty"`
+	SwitchPending        bool              `json:"switchPending,omitempty"`
+	FirstDelivery        string            `json:"firstDelivery,omitempty"`
+	NotOnNewDevice       bool              `json:"notOnNewDevice,omitempty"`
 	// Waiting says what a requested first delivery waits for.
 	Waiting           *lifecycle.SetupStep `json:"waiting,omitempty"`
 	ReviewToken       string               `json:"reviewToken"`
@@ -398,6 +401,8 @@ type snapshot struct {
 	// separate is read once, when the first delivery is shown.
 	separate []store.SeparateDelivery
 	asked    bool
+	// scheduleOf is read once, with the first system that is described.
+	scheduleOf func(store.Consumer, string) lifecycle.Schedule
 }
 
 func (sn *snapshot) separated(ctx context.Context, q store.Querier, v *deploymentView) error {

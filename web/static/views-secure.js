@@ -1167,7 +1167,7 @@
         ${r.missingNames.length > 0 && html`<p class="notice"><strong>No longer in the certificate:</strong> <span class="break">${list(r.missingNames)}</span>. People who use ${r.missingNames.length === 1 ? 'this name' : 'these names'} get a warning.</p>`}
         ${r.places.some((p) => p.before?.moreNames) && html`<p class="notice">The old certificate has more names than the computer reported. Compare them before you go on.</p>`}`],
       ['Goes to', html`${r.system}${r.port > 0 && html` <small class="secure-inline"><code>${model.addressOf(r)}</code></small>`}
-        <ul class="plain">${r.places.map((p) => html`<li>${text(p)}${Object.entries(p.options).map(([k, v]) => html`<small>${k}: ${v}</small>`)}</li>`)}</ul>`],
+        <ul class="plain">${r.places.map((p) => html`<li>${text(p)}${Object.entries(p.options).map(([k, v]) => html`<small>${k}: ${v}</small>`)}${p.window && html`<small>Maintenance window: its own, ${V.systemParts.windowSummary(p.window.days ? p.window : { state: 'invalid' })}. The certificate already has it on this system.</small>`}</li>`)}</ul>`],
       ...r.places.filter((p) => p.before).map(({ before: b }) => ['Gets the new certificate', beforeFacts(b, r)]),
       r.keyOnComputer && ['Private key', html`Made on ${r.system} and never sent<small>VERNIMP cannot download or back up this key, and no other system can use it. If ${r.system} is lost, order a new certificate.</small>`],
       r.ownerTeam && ['Belongs to', html`${r.ownerTeam}${beyondTeam(r)}`],

@@ -583,3 +583,53 @@ func TestESTWithoutLabel(t *testing.T) {
 		t.Fatalf("%d audit events", n)
 	}
 }
+
+// A profile that is off cannot take the address: the one that answers there
+// would stop for nothing. Giving the address up is always possible.
+func TestESTWithoutLabelNeedsAnActiveProfile(t *testing.T) {
+	t.Parallel()
+	w := estWorld(t, 0, store.EnvLab)
+	p, off := w.estProfile("Switches", nil), w.estProfile("Phones", nil)
+	bare := p
+	bare.URL = w.s.ESTWithoutLabel()
+	w.ok(w.s.SetWithoutLabel(w.ctx, "admin", p.ID, true, ""))
+	enabled := func(id string, on int) {
+		t.Helper()
+		if _, err := w.s.db().ExecContext(w.ctx, `UPDATE scep_profiles SET enabled=? WHERE id=?`, on, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	enabled(off.ID, 0)
+	if err := w.s.SetWithoutLabel(w.ctx, "admin", off.ID, true, p.ID); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "Turn on") {
+		t.Fatalf("a profile that is off took the address: %v", err)
+	}
+	if status, _, _ := w.estGet(bare, "cacerts"); status != http.StatusOK {
+		t.Fatalf("the profile that has the address stopped answering: %d", status)
+	}
+	holder := func(want WithoutLabelProfile) {
+		t.Helper()
+		got, err := w.s.Profile(w.ctx, off.ID)
+		w.ok(err)
+		now, err := got.WithoutLabelNow()
+		if err != nil || now == nil || *now != want {
+			t.Fatalf("who has the address: %+v %v, want %+v", now, err, want)
+		}
+	}
+	holder(WithoutLabelProfile{p.ID, "Switches", true})
+	// The holder is switched off: it keeps the address, and the console can say
+	// that nobody gets an answer there.
+	enabled(p.ID, 0)
+	holder(WithoutLabelProfile{p.ID, "Switches", false})
+	// Another profile that cannot be read does not take the page of this one.
+	if _, err := w.s.db().ExecContext(w.ctx, `UPDATE scep_profiles SET policy='[]' WHERE id=?`, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	holder(WithoutLabelProfile{p.ID, "Switches", false})
+	enabled(off.ID, 1)
+	w.ok(w.s.SetWithoutLabel(w.ctx, "admin", off.ID, true, p.ID))
+	enabled(off.ID, 0)
+	w.ok(w.s.SetWithoutLabel(w.ctx, "admin", off.ID, false, off.ID))
+	if n := w.count("SELECT count(*) FROM scep_profiles WHERE without_label=1"); n != 0 {
+		t.Fatalf("%d profiles have the address after it was given up", n)
+	}
+}

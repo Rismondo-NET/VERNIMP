@@ -8,35 +8,35 @@ const night = { days: 'daily', startUtc: '22:00', endUtc: '04:00', timeZone: 'Eu
 const consumer = {
   id: 'gate', name: 'Mail gateway', deliveryWindow: night,
   bindings: [
-    { id: 'smtp', kind: 'smtp', label: 'SMTP service', certificateId: 'mail', certificateName: 'mail.example.test' },
-    { id: 'imap', kind: 'imap', label: 'IMAP service', certificateId: 'mail', certificateName: 'mail.example.test' },
+    { id: 'smtp', kind: 'smtp', label: 'SMTP service', certificateId: 'mail', certificateName: 'mail.example.test', deliveryWindowReview: 'seen-mail' },
+    { id: 'imap', kind: 'imap', label: 'IMAP service', certificateId: 'mail', certificateName: 'mail.example.test', deliveryWindowReview: 'seen-mail' },
     { id: 'site', kind: 'web', label: 'Intranet site', certificateId: 'intra', certificateName: 'intra.example.test',
-      deliveryWindow: { days: 'off', revision: 'off', state: 'open' } },
+      deliveryWindow: { days: 'off', startUtc: '', endUtc: '', revision: 'off', state: 'open' }, deliveryWindowReview: 'seen-intra' },
   ],
 };
 
 // The real dialog, API paths and model, with the form and the network replaced.
-function dialog(dataset) {
-  const calls = [], values = {};
+function dialog(dataset, { answer = () => ({}), changed } = {}) {
+  const calls = [], values = {}, headings = [];
   const listen = () => {};
   const preview = { isConnected: true };
-  const host = { addEventListener: listen, querySelector: (id) => id === '#window-impact' ? preview : { addEventListener: listen } };
+  const host = { isConnected: true, addEventListener: listen, querySelector: (id) => id === '#window-impact' ? preview : { addEventListener: listen } };
   let spec, heading = '', timer;
   const V = {
-    app: { session: { user: { role: 'admin' } }, reload: async () => {} }, views: {}, current: { data: consumer },
-    forms: { mount(_, s) { spec = s; for (const f of s.fields) values[f.name] = f.value; return { values: () => values }; } },
+    app: { session: { user: { role: 'admin' } }, reload: async () => { if (changed) V.current.data = changed; } }, views: {}, current: { data: consumer },
+    forms: { CANCELLED: 'cancelled', mount(_, s) { spec = s; for (const f of s.fields) values[f.name] = f.value; return { values: () => values }; } },
   };
   const ctx = vm.createContext({
     window: { Vernimp: V }, location: { protocol: 'https:' }, URLSearchParams, Intl, AbortSignal, crypto: webcrypto,
     setTimeout: (fn) => { timer = fn; }, clearTimeout: () => { timer = null; },
-    fetch: (url, options) => { calls.push({ url, options }); return Promise.resolve({ ok: true, status: 200, headers: { get: () => null }, text: async () => '{}' }); },
+    fetch: (url, options) => { calls.push({ url, options }); const { status = 200, ...body } = answer(options?.method || 'GET'); return Promise.resolve({ ok: status < 300, status, headers: { get: () => null }, text: async () => JSON.stringify(body) }); },
   });
   for (const script of ['api', 'ui', 'model', 'pieces', 'parts', 'views-certs']) {
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
-    if (script === 'ui') V.ui.openModal = (h) => { heading = h.text ?? String(h); return { querySelector: () => host }; };
+    if (script === 'ui') V.ui.closeModal = () => {}, V.ui.openModal = (h) => { heading = h.text ?? String(h); headings.push(heading); return { querySelector: () => host }; };
   }
   V.actions.run('delivery-window', { dataset });
-  return { V, calls, values, heading, get spec() { return spec; }, flush() { const next = timer; timer = null; return next?.(); } };
+  return { V, calls, values, heading, headings, get spec() { return spec; }, flush() { const next = timer; timer = null; return next?.(); } };
 }
 
 test('a place gets its own window, together with the places of the same certificate', async () => {
@@ -44,6 +44,9 @@ test('a place gets its own window, together with the places of the same certific
   assert.match(d.heading, /Maintenance window for/);
   assert.match(d.heading, /Its own window replaces the one of the system/);
   assert.match(d.heading, /Also for .*IMAP/);
+  // An AD FS farm that is planned already still waits at its own change, so the dialog does not promise more.
+  assert.match(d.heading, /A change that has started is finished\. A service that is delivered apart from the others, such as an AD FS farm, still waits before its own change\./);
+  assert.doesNotMatch(d.heading + d.spec.fields.map((f) => f.hint || '').join(' '), /goes on to its end|change that has started is finished\.'/);
   const days = d.spec.fields.find((f) => f.name === 'days');
   assert.equal(days.value, 'system');
   assert.equal(days.options[0].value, 'system');
@@ -55,7 +58,7 @@ test('a place gets its own window, together with the places of the same certific
   await d.spec.onSubmit(d.values);
   const put = d.calls.at(-1);
   assert.equal(put.options.method, 'PUT');
-  assert.deepEqual(JSON.parse(put.options.body), { current: 'system', days: 'off', place: 'smtp', startUtc: '', endUtc: '', timeZone: '' });
+  assert.deepEqual(JSON.parse(put.options.body), { current: 'seen-mail', days: 'off', place: 'smtp', startUtc: '', endUtc: '', timeZone: '' });
 });
 
 test('a place with its own window shows it, and the system dialog stays the system’s', async () => {
@@ -63,7 +66,7 @@ test('a place with its own window shows it, and the system dialog stays the syst
   assert.equal(d.spec.fields.find((f) => f.name === 'days').value, 'off');
   assert.doesNotMatch(d.heading, /Also for/);
   await d.spec.onSubmit({ ...d.values, days: 'system' });
-  assert.equal(JSON.parse(d.calls.at(-1).options.body).current, 'off');
+  assert.equal(JSON.parse(d.calls.at(-1).options.body).current, 'seen-intra');
   const s = dialog({ id: 'gate' });
   assert.match(s.heading, /for the places without their own window/);
   assert.ok(!s.spec.fields.find((f) => f.name === 'days').options.some((o) => o.value === 'system'));
@@ -77,4 +80,19 @@ test('what holds a place is its own rule', () => {
   assert.equal(V.model.ruleOf(held, consumer.bindings[2]).deliveriesHeld, undefined);
   assert.equal(V.model.ruleOf(held, consumer.bindings[2]).deliveryWindow, undefined);
   assert.equal(V.model.ruleOf(held, consumer.bindings[0]), held);
+});
+
+test('a place that changed meanwhile is shown again and nothing is saved over it', async () => {
+  const changed = { ...consumer, bindings: [{ ...consumer.bindings[0], certificateId: 'intra', certificateName: 'intra.example.test', deliveryWindow: consumer.bindings[2].deliveryWindow, deliveryWindowReview: 'seen-later' }, ...consumer.bindings.slice(1)] };
+  const answer = (method) => method === 'PUT' ? { status: 409, error: { message: 'the place changed' } } : {};
+  const d = dialog({ id: 'gate', place: 'smtp' }, { answer, changed });
+  assert.equal(await d.spec.onSubmit({ ...d.values, days: 'off' }), 'cancelled');
+  assert.equal(d.headings.length, 2);
+  assert.match(d.headings[1], /This changed in the meantime\. The form shows what applies now\. Your entries were not saved\./);
+  assert.match(d.headings[1], /intra\.example\.test[^]*Also for .*Intranet site/, 'the certificate and the places are the present ones');
+  assert.equal(d.spec.fields.find((f) => f.name === 'days').value, 'off');
+  // Refused for another reason: the dialog stays, with the words of the server.
+  const same = dialog({ id: 'gate', place: 'smtp' }, { answer });
+  await assert.rejects(same.spec.onSubmit({ ...same.values, days: 'off' }), { status: 409 });
+  assert.equal(same.headings.length, 1);
 });

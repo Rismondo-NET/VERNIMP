@@ -110,6 +110,13 @@ func (s *Service) HeldDeliveries(ctx context.Context) ([]HeldDelivery, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	if len(held) == 0 {
+		return nil, nil
+	}
+	scheduleOf, err := Schedules(ctx, s.DB.SQL())
+	if err != nil {
+		return nil, err
+	}
 	for i := range held {
 		x := &held[i]
 		j, err := s.Engine.Job(ctx, x.JobID)
@@ -121,10 +128,7 @@ func (s *Service) HeldDeliveries(ctx context.Context) ([]HeldDelivery, error) {
 			return nil, err
 		}
 		x.Next = j.Updated.Add(min(heldMaximum, heldWait<<min(j.Attempt, 5)))
-		rule, err := ScheduleIn(ctx, s.DB.SQL(), c, x.CertificateID)
-		if err != nil {
-			return nil, err
-		}
+		rule := scheduleOf(c, x.CertificateID)
 		// Whoever started it, the window decides when it goes on.
 		if opens, _, closed := OutsideDeliveryWindow(rule, later(x.Next, s.Clock.Now())); closed {
 			x.Next = opens

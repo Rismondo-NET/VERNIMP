@@ -215,7 +215,7 @@ test('maintenance window editor validates times and explicitly removes the displ
   V.current.data = detail();
   const edit = () => V.actions.run('delivery-window', { dataset: { id: 'dc' } });
   edit();
-  assert.match(V.modal, /all places on this system/);
+  assert.match(V.modal, /Limit when automatic deliveries start on this system\. A change that has started is finished\./);
   assert.equal(form.fields[1].showWhen({ days: 'off' }), false);
   for (const [startUtc, endUtc, fits] of [['01:00', '01:00', false], ['01:00', '01:14', false], ['01:00', '01:15', true], ['23:50', '00:04', false], ['23:50', '00:05', true]]) {
     assert.equal(form.fields[2].validate(endUtc, { startUtc }), fits ? '' : 'Choose an end time at least 15 minutes after the start.', `${startUtc} to ${endUtc}`);

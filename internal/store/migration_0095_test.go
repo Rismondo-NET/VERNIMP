@@ -155,8 +155,8 @@ func checkPlatformUpgrade94(t *testing.T, interrupt bool) {
 		if table == "scep_profiles" { // migrations 0123 and 0171
 			before.columns, added = append(before.columns, "stopped_ms", "without_label"), []any{nil, int64(0)}
 		}
-		if table == "bindings" { // migrations 0139 and 0171
-			before.columns, added = append(before.columns, "replaced", "delivery_window"), []any{"", ""}
+		if table == "bindings" { // migration 0139
+			before.columns, added = append(before.columns, "replaced"), []any{""}
 		}
 		if table == "mcp_tokens" { // migration 0158 marks every token that is there
 			before.columns, added = append(before.columns, "scopes"), []any{`["before-scopes"]`}

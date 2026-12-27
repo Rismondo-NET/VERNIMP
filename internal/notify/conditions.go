@@ -90,7 +90,9 @@ var explanations = map[string]explanation{
 	"delivery_window_expiry blackout": {"Certificate ends before deliveries resume", "A blackout period holds automatic deliveries until after this certificate has ended.",
 		"Before the period starts, open the certificate and choose {Renew now}. During the period, open the system and choose {Deliver now}, or end the period."},
 	"delivery_window_invalid": {"Invalid maintenance window", "The maintenance window is invalid.", "Open the system and choose {Change the maintenance window}. Automatic delivery waits until the window is correct."},
-	cause.HostInspectOnly:     {"Delivery to this computer is off", "The agent of this system only inspects, so automatic delivery to it is off.", "Open the computer and choose {Allow delivery}, or pause the system."},
+	"delivery_window_invalid place": {"Invalid maintenance window", "The maintenance window of one certificate on a system is invalid.",
+		"Open the system, find the certificate and choose {Change the maintenance window} at its place. Its automatic delivery waits until the window is correct."},
+	cause.HostInspectOnly: {"Delivery to this computer is off", "The agent of this system only inspects, so automatic delivery to it is off.", "Open the computer and choose {Allow delivery}, or pause the system."},
 	cause.PriorAtomicUploadUnresolved: {"Certificate upload unconfirmed", "An earlier upload to this device ended without a confirmed result. New deliveries wait.",
 		"Open the job, check the certificate on the device and record what you found."},
 

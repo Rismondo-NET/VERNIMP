@@ -74,16 +74,25 @@ func ConsumerDeliveryHold(s Schedule, at time.Time) DeliveryHold {
 	return DeliveryHold{Closed: closed, Until: opens, Period: period}
 }
 
-// WindowWithBlackouts is the first delivery with a proposed maintenance window,
-// and the period that puts it off, if one does.
-func WindowWithBlackouts(s Schedule, w DeliveryWindow, at time.Time) (time.Time, *store.Blackout) {
+// ProposedDelivery is when an automatic delivery may start with a window that
+// is not saved yet, by the rule that decides it later, and when that opening
+// closes, nil when nothing does. period is what puts it off, if one does.
+func ProposedDelivery(c store.Consumer, w DeliveryWindow, at time.Time) (starts time.Time, closes *time.Time, period *store.Blackout, err error) {
+	if _, _, err = w.AdmissionInterval(at); err != nil {
+		return time.Time{}, nil, nil, err
+	}
 	cfg := map[string]any{}
-	if w != (DeliveryWindow{Days: "off"}) {
+	if !w.anyTime() {
 		cfg["deliveryWindow"] = w
 	}
-	s.c.Config = json.RawMessage(store.JSONString(cfg))
-	opens, period, _, _ := nextDelivery(s, at)
-	return opens, period
+	c.Config = json.RawMessage(store.JSONString(cfg))
+	starts = at.UTC()
+	opens, period, _, closed := nextDelivery(Schedule{c: c}, starts)
+	if closed {
+		starts = opens
+	}
+	_, closes, err = w.AdmissionInterval(starts)
+	return starts, closes, period, err
 }
 
 // blackoutGap says whether a period keeps a certificate that ends at end from

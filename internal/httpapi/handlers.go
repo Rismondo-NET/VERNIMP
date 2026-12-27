@@ -1898,6 +1898,10 @@ func (s *Server) describeConsumer(c *call, sn *snapshot, consumer store.Consumer
 	for _, l := range marked {
 		leaked[l.VersionID] = true
 	}
+	windows, err := s.placeWindows(ctx, sn, consumer, bindings)
+	if err != nil {
+		return consumerDetail{}, err
+	}
 	for _, b := range bindings {
 		if _, ok := sn.certificates[b.CertificateID]; !ok {
 			continue
@@ -1914,14 +1918,8 @@ func (s *Server) describeConsumer(c *call, sn *snapshot, consumer store.Consumer
 			Versions:      []versionView{},
 			ForceRenew:    allowed(authz.Allow(role, authz.ForceRenew), "Only an administrator can force a renewal."),
 			Rollback:      allowed(false, rollbackReason(role))}
-		if rule := lifecycle.CertificateSchedule(consumer, bindings, b.CertificateID); rule.Place != "" {
-			owner := b
-			if i := slices.IndexFunc(bindings, func(p store.Binding) bool { return p.ID == rule.Place }); i >= 0 {
-				owner = bindings[i]
-			}
-			bv.DeliveryWindow = lifecycle.PlaceWindow(owner, sn.now)
-			_, bv.DeliveriesHeld = deliveryRules(rule, sn.now)
-		}
+		window := windows[b.CertificateID]
+		bv.DeliveryWindow, bv.DeliveriesHeld, bv.DeliveryWindowReview = window.own, window.held, window.review
 		if b.FirstDelivery == store.FirstDeliveryHold {
 			missing, err := store.MissingOnDevice(ctx, s.db(), consumer.ConnectionProfileID)
 			if err != nil {

@@ -57,6 +57,8 @@ type StoppedWork struct {
 	// its destinations no longer exists.
 	Destinations, Paired []store.Binding
 	Planned, Missing     bool
+	// Schedule is the time rule of the delivery.
+	Schedule Schedule
 }
 
 // ReadStoppedWork reads it through q.
@@ -70,6 +72,9 @@ func ReadStoppedWork(ctx context.Context, q store.Querier, jobID string) (Stoppe
 		return w, err
 	}
 	if w.Consumer, err = store.GetConsumer(ctx, q, w.Deployment.ConsumerID); err != nil {
+		return w, err
+	}
+	if w.Schedule, err = ScheduleIn(ctx, q, w.Consumer, w.Deployment.CertificateID); err != nil {
 		return w, err
 	}
 	plan, err := store.ListDeploymentBindings(ctx, q, w.Deployment.ID)
@@ -94,14 +99,11 @@ func ReadStoppedWork(ctx context.Context, q store.Querier, jobID string) (Stoppe
 	return w, err
 }
 
-// Schedule is the time rule of the delivery.
-func (w StoppedWork) Schedule() Schedule { return ScheduleOf(w.Consumer, w.Paired) }
-
 // Review identifies exactly this attempt with exactly these destinations and
 // the time at which they would get it. Work that went on, stopped again, got
 // another destination or would start at another time has another one.
 func (w StoppedWork) Review(now time.Time) string {
-	opens, short, closed := OutsideDeliveryWindow(w.Schedule(), now)
+	opens, short, closed := OutsideDeliveryWindow(w.Schedule, now)
 	sum := sha256.Sum256([]byte(store.JSONString([]any{w.Job.ID, w.Job.Attempt, w.Job.State, store.Ms(w.Job.Updated), w.Job.CauseCode, w.Planned, reviewTokens(w.Destinations),
 		w.Consumer.Paused, closed, short, opens.Unix()})))
 	return hex.EncodeToString(sum[:])
@@ -308,7 +310,7 @@ func (a Acting) startShown(ctx context.Context, tx *sql.Tx, r Repair, x ShownWor
 		if w.Missing || len(w.Destinations) == 0 {
 			return false, conflictf("a destination was removed. Review the bindings on the consumer")
 		}
-		opens, short, closed := OutsideDeliveryWindow(w.Schedule(), now)
+		opens, short, closed := OutsideDeliveryWindow(w.Schedule, now)
 		if closed && (short || opens.IsZero()) {
 			return false, conflictf("the maintenance window of %s has to be corrected first", w.Consumer.Name)
 		}

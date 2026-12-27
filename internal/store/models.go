@@ -1091,9 +1091,6 @@ type Binding struct {
 	// Replaced is what a person agreed to lose here, until VERNIMP's own
 	// certificate is in this place. Nil: nobody was asked.
 	Replaced *Replaced
-	// DeliveryWindow is the place's own maintenance window as stored, empty
-	// when it follows its system. Read it through lifecycle.ScheduleOf.
-	DeliveryWindow string
 }
 
 const (
@@ -1101,13 +1098,13 @@ const (
 	FirstDeliveryAutomatic = "automatic"
 )
 
-const bindCols = `id,consumer_id,connection_profile_id,certificate_id,kind,params,endpoints,created_ms,first_delivery,replaced,delivery_window`
+const bindCols = `id,consumer_id,connection_profile_id,certificate_id,kind,params,endpoints,created_ms,first_delivery,replaced`
 
 func scanBinding(r interface{ Scan(...any) error }) (Binding, error) {
 	var b Binding
 	var p, e, replaced string
 	var c int64
-	err := r.Scan(&b.ID, &b.ConsumerID, &b.ConnectionProfileID, &b.CertificateID, &b.Kind, &p, &e, &c, &b.FirstDelivery, &replaced, &b.DeliveryWindow)
+	err := r.Scan(&b.ID, &b.ConsumerID, &b.ConnectionProfileID, &b.CertificateID, &b.Kind, &p, &e, &c, &b.FirstDelivery, &replaced)
 	if replaced != "" {
 		decodeJSON(replaced, &b.Replaced)
 	}
@@ -1134,8 +1131,8 @@ func CreateBinding(ctx context.Context, q Querier, b Binding) error {
 	if b.Params == nil {
 		b.Params = map[string]string{}
 	}
-	_, err := q.ExecContext(ctx, `INSERT INTO bindings(`+bindCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-		b.ID, b.ConsumerID, b.ConnectionProfileID, b.CertificateID, b.Kind, jsonString(b.Params), jsonString(b.Endpoints), Ms(b.Created), b.FirstDelivery, b.Replaced.stored(), b.DeliveryWindow)
+	_, err := q.ExecContext(ctx, `INSERT INTO bindings(`+bindCols+`) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+		b.ID, b.ConsumerID, b.ConnectionProfileID, b.CertificateID, b.Kind, jsonString(b.Params), jsonString(b.Endpoints), Ms(b.Created), b.FirstDelivery, b.Replaced.stored())
 	return mapUnique(err)
 }
 

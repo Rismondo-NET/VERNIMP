@@ -181,18 +181,18 @@ func (d *Deployer) outsideWindow(ctx context.Context, q store.Querier, job engin
 	return nil
 }
 
-// windowWait is the wait for the window that applies to the places of the
-// certificate on the consumer, nil when the delivery may start.
+// windowWait is the wait for the window that applies to the certificate on the
+// consumer, nil when the delivery may start.
 func (d *Deployer) windowWait(ctx context.Context, q store.Querier, c store.Consumer, certificateID string, started, asked bool) (error, error) {
 	if d.DeliveryWindow == nil {
 		return nil, nil
 	}
-	places, err := store.ListBindings(ctx, q, c.ID, certificateID)
+	own, err := store.PairWindow(ctx, q, store.DeliveryPair{ConsumerID: c.ID, CertificateID: certificateID})
 	if err != nil {
 		return nil, err
 	}
 	now := d.Clock.Now()
-	opens, short, closed := d.DeliveryWindow(c, places, now)
+	opens, short, closed := d.DeliveryWindow(c, own, now)
 	if !closed {
 		return nil, nil
 	}

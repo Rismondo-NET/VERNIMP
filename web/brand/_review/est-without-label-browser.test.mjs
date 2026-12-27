@@ -111,6 +111,26 @@ test('another profile names the one that answers there, and stopping gives the o
   await says('#modal', /Access points answers there now\. Its clients that use this address then reach Desk phones/);
   await shot('10-est-replace-dialog');
   await page.eval(`document.querySelector('#scep-decision-cancel').click()`);
+  // The holder is turned off: both pages say that nobody gets an answer, and a profile that is off cannot take it.
+  const profile = async (id, enabled) => {
+    const { name, protocol, caId, authorization, names, keyTypes, keyUsages, extendedKeyUsages, validityDays, allowRenewal, renewalDays, maxPerHour } = await must('GET', 'scep-profiles/' + id);
+    await must('PUT', 'scep-profiles/' + id, { name, protocol, caId, authorization, names, keyTypes, keyUsages, extendedKeyUsages, validityDays, allowRenewal, renewalDays, maxPerHour, enabled });
+  };
+  await profile(at.points, false);
+  assert.equal(await cacerts(), 404, 'nobody answers there');
+  await go(at.points);
+  assert.match(await row(), /Nobody gets an answer there now, because this profile is turned off\./);
+  await page.eval(`document.querySelector('#main [data-action=scep-without-label]').scrollIntoView({ block: 'center' })`);
+  await shot('13-est-holder-off');
+  await go(at.phones);
+  assert.match(await row(), /Access points is chosen for it and turned off, so nobody gets an answer there now\./);
+  await profile(at.points, true);
+  await profile(at.phones, false);
+  await go(at.phones);
+  assert.match(await row(), /Turn on this profile first\. Then it can answer there\. Turn on$/);
+  const refused = await client.call('PUT', `/api/v1/scep-profiles/${at.phones}/without-label`, { on: true, current: at.points });
+  assert.equal(refused.status, 409);
+  assert.equal(await cacerts(), 200, 'the present one keeps answering');
   await go(at.points);
   await page.click('#main [data-action=scep-without-label]');
   await says('#modal', /Stop answering without a label/);

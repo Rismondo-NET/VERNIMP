@@ -152,7 +152,7 @@ func redeliveryWait(attempts int, left *time.Duration) time.Duration {
 }
 
 // DeliveryPair is a certificate at one of its consumers.
-type DeliveryPair struct{ ConsumerID, CertificateID string }
+type DeliveryPair = store.DeliveryPair
 
 // RedeliveryFacts names the newest deliveries of some pairs. Reading them takes
 // the same statements for one pair as for many. What follows a delivery that
@@ -192,7 +192,7 @@ func readRedeliveryFacts(ctx context.Context, q store.Querier, pairs []DeliveryP
 	}
 	var submitted []store.Binding
 	for _, b := range bindings {
-		pair := DeliveryPair{b.ConsumerID, b.CertificateID}
+		pair := DeliveryPair{ConsumerID: b.ConsumerID, CertificateID: b.CertificateID}
 		if !wanted[pair] || b.FirstDelivery != "" {
 			continue // its first delivery has not been submitted
 		}
@@ -230,7 +230,7 @@ func stoppedDelivery(d store.Deployment) bool {
 // served by the same delivery share one answer. q may be the admission
 // transaction: the same judgement decides there again.
 func (s *Service) redeliveries(ctx context.Context, q store.Querier, consumer store.Consumer, v store.Version) ([]*Redelivery, error) {
-	facts, err := readRedeliveryFacts(ctx, q, []DeliveryPair{{consumer.ID, v.CertificateID}})
+	facts, err := readRedeliveryFacts(ctx, q, []DeliveryPair{{ConsumerID: consumer.ID, CertificateID: v.CertificateID}})
 	if err != nil {
 		return nil, err
 	}
@@ -243,7 +243,7 @@ func (s *Service) judgeDeliveries(ctx context.Context, q store.Querier, facts Re
 	}
 	var deliveries []store.Deployment
 	places := map[string][]string{}
-	for _, b := range facts.bindings[DeliveryPair{consumer.ID, v.CertificateID}] {
+	for _, b := range facts.bindings[DeliveryPair{ConsumerID: consumer.ID, CertificateID: v.CertificateID}] {
 		d, attempted := facts.attempts[b.ID]
 		if !attempted {
 			continue
@@ -516,7 +516,7 @@ func (s *Service) holdRedelivery(ctx context.Context, q store.Querier, consumer 
 // RedeliveryStatus is what follows the newest deliveries of version v to the
 // consumer, for a reader, with how urgent the alert about each is.
 func (s *Service) RedeliveryStatus(ctx context.Context, consumer store.Consumer, v store.Version) ([]*Redelivery, error) {
-	facts, err := s.RedeliveryFacts(ctx, []DeliveryPair{{consumer.ID, v.CertificateID}})
+	facts, err := s.RedeliveryFacts(ctx, []DeliveryPair{{ConsumerID: consumer.ID, CertificateID: v.CertificateID}})
 	if err != nil || facts.newest[v.CertificateID].Version.ID != v.ID {
 		return nil, err
 	}

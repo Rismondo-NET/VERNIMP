@@ -628,17 +628,24 @@
   }
   // RFC 7030 3.2.2: a client that cannot enter a label uses the address without one. One profile can answer there.
   function withoutLabel(p) {
-    const admin = may('manage');
-    const other = p.withoutLabelNow && p.withoutLabelNow.id !== p.id && p.withoutLabelNow;
-    const row = (body) => html`<div><dt>Address without a label</dt><dd>${body}</dd></div>`;
-    if (p.withoutLabel && p.withoutLabelUrl) return row(html`<code class="break">${p.withoutLabelUrl}</code> ${copyButton('Address without a label', p.withoutLabelUrl)}
-      <small>EST clients that cannot enter a label reach this profile here. The secret, the names and the approvals are the same as at the EST URL.</small>
-      ${admin && html`<span class="actions">${button('Stop answering there…', { action: 'scep-without-label', data: { on: '' } })}</span>`}`);
+    const admin = may('manage'), now = p.withoutLabelNow, mine = p.withoutLabel || now?.id === p.id;
+    const row = (body, action) => html`<div><dt>Address without a label</dt><dd>${body}${admin && action && html`<span class="actions">${action}</span>`}</dd></div>`;
+    // What is stored can always be cleared, also where the server cannot answer there.
+    const stop = button('Stop answering there…', { action: 'scep-without-label', data: { on: '' } });
     if (!p.withoutLabelOffered) return row(html`Not offered on this server.
-      <small>Tenants share its EST address, and without a label a device cannot say which tenant it means. Enter the EST URL with the label.</small>`);
+      <small>Tenants share its EST address, and without a label a device cannot say which tenant it means. Enter the EST URL with the label.${mine ? ' This profile is still chosen for the address from before. It answers nobody there.' : ''}</small>`,
+    mine && button('Clear the choice…', { action: 'scep-without-label', data: { on: '' } }));
+    const address = p.withoutLabelUrl && html`<code class="break">${p.withoutLabelUrl}</code> ${copyButton('Address without a label', p.withoutLabelUrl)}`;
+    if (mine && !p.enabled) return row(html`${address || 'Chosen for this profile.'}
+      <small><strong>Nobody gets an answer there now,</strong> because this profile is turned off. Turn it on, or let another profile answer there.</small>`, stop);
+    if (mine && !address) return row(html`Chosen for this profile.<small>Nobody gets an answer there until the EST listener is set.</small>`, stop);
+    if (mine) return row(html`${address}
+      <small>EST clients that cannot enter a label reach this profile here. The secret, the names and the approvals are the same as at the EST URL.</small>`, stop);
     if (!p.withoutLabelUrl) return row(html`Off.<small>The address appears when the EST listener is set.</small>`);
-    return row(html`Off.<small>${other ? html`<a href="${profileHref(other.id)}">${other.name}</a> answers there now.` : 'No profile answers there now.'} Turn it on only for EST clients that cannot enter a label.</small>
-      ${admin && html`<span class="actions">${button('Answer there…', { action: 'scep-without-label', data: { on: '1' } })}</span>`}`);
+    const link = now && html`<a href="${profileHref(now.id)}">${now.name}</a>`;
+    return row(html`Off.<small>${!now ? 'No profile answers there now.' : now.enabled === false ? html`${link} is chosen for it and turned off, so nobody gets an answer there now.` : html`${link} answers there now.`}
+      ${p.enabled ? 'Turn it on only for EST clients that cannot enter a label.' : 'Turn on this profile first. Then it can answer there.'}</small>`,
+    p.enabled ? button('Answer there…', { action: 'scep-without-label', data: { on: '1' } }) : button('Turn on', { action: 'start-scep-profile' }));
   }
   const copyButton = (label, value) => button(html`Copy<span class="visually-hidden"> ${label}</span>`, { action: 'copy-scep-value', data: { value, label } });
 
@@ -1037,9 +1044,9 @@
     const other = p.withoutLabelNow && p.withoutLabelNow.id !== p.id && p.withoutLabelNow;
     const send = () => api.call('setSCEPWithoutLabel', { params: { id: p.id }, body: { on, current: p.withoutLabelNow?.id || '' } });
     if (on) return decide(`Let ${p.name} answer without a label`, html`<p>EST clients that cannot enter a label reach this profile at <code class="break">${p.withoutLabelUrl}</code>. They need the same secret, names and approvals as at its EST URL.</p>
-      ${other && html`<p>${other.name} answers there now. Its clients that use this address then reach ${p.name} and are refused unless this profile allows them. Its own EST URL keeps working.</p>`}`,
+      ${other && html`<p>${other.name} ${other.enabled === false ? 'is chosen for it and turned off, so nobody gets an answer there now. When it is on again, its clients that use this address' : 'answers there now. Its clients that use this address then'} reach ${p.name} and are refused unless this profile allows them. Its own EST URL keeps working.</p>`}`,
     'Answer there', send, { danger: Boolean(other) });
-    return decide(`Stop answering without a label`, html`<p>Clients that use <code class="break">${p.withoutLabelUrl}</code> are then refused, as if the address did not exist. Clients that use the EST URL of ${p.name} are not affected.</p>`,
+    return decide('Stop answering without a label', html`<p>Clients that use ${p.withoutLabelUrl ? html`<code class="break">${p.withoutLabelUrl}</code>` : 'the address without a label'} are then refused, as if the address did not exist. Clients that use the EST URL of ${p.name} are not affected.</p>`,
       'Stop answering', send);
   });
 
@@ -1051,7 +1058,8 @@
 
   V.actions.register('stop-scep-profile', () => {
     const { profile: p } = V.current.data;
-    decide('Turn off ' + p.name, html`<p>Devices can no longer enroll or renew through this profile. Certificates already issued stay valid.</p>`,
+    decide('Turn off ' + p.name, html`<p>Devices can no longer enroll or renew through this profile. Certificates already issued stay valid.</p>
+      ${p.withoutLabel && html`<p>The address without a label then answers nobody. It stays with this profile until another one answers there.</p>`}`,
       'Turn off', () => update(p, { enabled: false }));
   });
   V.actions.register('start-scep-profile', async () => {

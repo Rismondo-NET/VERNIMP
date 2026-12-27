@@ -1057,13 +1057,13 @@ The listener holds up to 256 open connections, 16 from one public address and 12
 
 Some EST clients only take a host and a port and use `/.well-known/est` without a label (RFC 7030, section 3.2.2). One EST profile can answer there as well. It is off by default.
 
-1. Open the EST profile. Under **Connection**, **Address without a label** says whether the server offers it and which profile answers there now.
+1. Open the EST profile. Under **Connection**, **Address without a label** says whether the server offers it, which profile has it and whether that one is on. A profile that is turned off cannot take the address: choose **Turn on** for it first.
 2. Choose **Answer there…** and confirm. Another profile that answered there stops answering there; its own EST URL keeps working.
 3. Enter the address without a label on the client. The secret, the allowed names, the approvals and every refusal are those of the profile.
 
-To stop, choose **Stop answering there…**. Clients that use that address then get the same answer as at an address that doesn't exist, and so do they while the profile is off or after it was deleted.
+To stop, choose **Stop answering there…**. Clients that use that address then get the same answer as at an address that doesn't exist, and so do they while the profile is off or after it was deleted. A profile that you turn off keeps the address, and the page says that nobody gets an answer there now.
 
-A server with tenants doesn't offer it: the tenants share the EST listener, and without a label a request doesn't say which tenant it is for. There the page says so, and clients need the EST URL with the label.
+A server with tenants doesn't offer it: the tenants share the EST listener, and without a label a request doesn't say which tenant it is for. There the page says so, and clients need the EST URL with the label. If a profile was chosen before the server got tenants, **Clear the choice…** removes that.
 
 ### Aruba access points
 
@@ -1359,8 +1359,10 @@ If the saved rule is invalid, automatic admission stops for this consumer. Edit 
 
 A place can have its own window, for example a mail gateway that may only change at night on a system whose intranet site may change at any time. Open the place on the page of the system and choose **Change the maintenance window…** in its menu. Choose **Same as the system** (the default), **Any time**, or days and times as above, and read the preview: it counts only the certificate of this place. The place's own window **replaces** the one of the system for it; the system's dialog then counts only the certificates that follow the system, and under **Maintenance window** the system names the places with a window of their own.
 
-- All places that get the **same certificate on the same system** share one window: they are written in one delivery. The dialog names them, and saving changes all of them. Should two of them differ anyway, for example after a place was switched to another certificate, the place created first decides, and the others show its window.
-- **Blackout periods apply to every place**, with or without its own window. Everything else is as for the system's window: the window decides when a delivery starts, a delivery that has started goes on to its end, **Deliver now…** delivers outside it, the warning about a certificate that expires before the next opening uses the place's window, and an AI assistant cannot change it.
+- All places that get the **same certificate on the same system** share one window: they are written in one delivery. The dialog names them, and saving changes all of them. If somebody changes one of these places, the certificate or the window meanwhile, the dialog saves nothing and shows what applies now.
+- A **new place** for a certificate that already has its own window on the system gets that window too. The review before you add it says so. Removing one of the places changes nothing for the others. The window goes with the last of them.
+- **Use another certificate…** at a place: if the new certificate is already on the system, the place takes over the rule that applies to it there, also when that is **Same as the system**. If it is new there, it gets the window of the place. The review names the window that applies afterwards if it changes.
+- **Blackout periods apply to every place**, with or without its own window. Everything else is as for the system's window: the window decides when a delivery starts, and a change that has started is finished. Only a service that is delivered apart from the others, such as an AD FS farm, still waits before its own change. **Deliver now…** delivers outside it, the warning about a certificate that expires before the next opening uses the place's window, and an AI assistant cannot change it.
 - Only the global administrator who may set the system's window may set a place's. Team members and viewers see it at the place. Changes are recorded in History as `binding.delivery_window_changed`. A server predating migration 0171 cannot open the upgraded database. To downgrade across it, restore the matching pre-upgrade backup, keys and binaries; the places then follow their systems again.
 
 To remove the restriction, choose **Maintenance window → Change… → No time restriction → Save window**. Pending work may enter the queue on the next pass. Before reverting to a build without this feature, pause affected consumers and review queued jobs. A server predating migration 0083 cannot open the upgraded database. To downgrade across 0083, restore the matching pre-upgrade backup, keys and binaries. The older server will have no maintenance windows.

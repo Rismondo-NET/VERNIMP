@@ -777,3 +777,11 @@ test('an installation without the agent channel starts with its connections inst
   // Every other failure stays a failure.
   await assert.rejects(flow({ answer: failure(503) }).V.views.secure.load());
 });
+
+test('the review of a new place names the window that the certificate already has there', () => {
+  const place = { kind: 'global/admin', params: {}, options: {}, endpoints: [{ host: 'fw.example.test', port: 8443 }], check: 'wire' };
+  const shown = (window) => words({ text: page(setup({ state: 'draft', version: 'v1', review: { places: [{ ...place, ...(window && { window }) }] } })) });
+  assert.match(shown({ system: false, days: 'daily', startUtc: '22:00', endUtc: '04:00', timeZone: 'Europe/Vienna' }), /Maintenance window: its own, Every day, 22:00 to 04:00 Europe\/Vienna, ends the next day\. The certificate already has it on this system\./);
+  assert.match(shown({ system: false, days: 'off', startUtc: '', endUtc: '' }), /Maintenance window: its own, any time\./);
+  assert.doesNotMatch(shown(), /Maintenance window/);
+});

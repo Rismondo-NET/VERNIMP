@@ -66,6 +66,7 @@ type Profile struct {
 	WithoutLabelURL string `json:"withoutLabelUrl,omitempty"`
 	GrantView
 	intuneEnd, stopped int64
+	withoutLabelNow    string // see WithoutLabelNow
 }
 
 // Settings are the parts of a profile an administrator edits.

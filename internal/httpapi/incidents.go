@@ -744,7 +744,7 @@ func (f *fleet) reach(m *member) (out reach) {
 			}
 		}
 	case m.object.Type == "connection_profile", m.object.Type == "worker_host" && m.connection != "" && !computerOnly(m.kind),
-		m.kind == cause.HostInspectOnly, m.kind == "delivery_window_invalid":
+		m.kind == cause.HostInspectOnly, m.kind == "delivery_window_invalid" && m.certificate == "":
 		if m.connection != "" && m.kind != "delivery_window_invalid" { // a window is of one consumer
 			out.consumers = f.members[m.connection]
 		}

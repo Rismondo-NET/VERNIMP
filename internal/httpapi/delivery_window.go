@@ -1,6 +1,42 @@
 package httpapi
 
-import "github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
+import (
+	"context"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
+)
+
+// placeWindow is the window of one certificate on a system, for its places there.
+type placeWindow struct {
+	own    *lifecycle.DeliveryWindowStatus
+	held   *deliveryHoldView // only with an own window
+	review string
+}
+
+// placeWindows are those of a system by certificate.
+func (s *Server) placeWindows(ctx context.Context, sn *snapshot, consumer store.Consumer, bindings []store.Binding) (map[string]placeWindow, error) {
+	if sn.scheduleOf == nil {
+		var err error
+		if sn.scheduleOf, err = lifecycle.Schedules(ctx, s.db()); err != nil {
+			return nil, err
+		}
+	}
+	places := map[string][]store.Binding{}
+	for _, b := range bindings {
+		places[b.CertificateID] = append(places[b.CertificateID], b)
+	}
+	out := map[string]placeWindow{}
+	for certificate, of := range places {
+		rule := sn.scheduleOf(consumer, certificate)
+		w := placeWindow{own: rule.OwnWindow(sn.now), review: lifecycle.PlaceWindowReview(rule, certificate, of)}
+		if rule.Own() {
+			_, w.held = deliveryRules(rule, sn.now)
+		}
+		out[certificate] = w
+	}
+	return out, nil
+}
 
 func (s *Server) setDeliveryWindow(c *call) (int, any, error) {
 	var in struct {

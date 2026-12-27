@@ -266,8 +266,18 @@ func TestReplaceProgressReadsOnceForAll(t *testing.T) {
 		f.exec(`UPDATE ca_reissue_items SET approval_id='' WHERE state=? AND rowid%6=2`, waiting)
 		r, err := store.GetCAReissue(ctx, q, "run")
 		f.must(err)
-		progress, err := f.s.reissueProgress(ctx, watchedQuerier{q, func(string) { statements++ }}, r)
+		f.exec(`INSERT INTO delivery_windows SELECT 'cons',id,'{"days":"off"}' FROM certificates WHERE rowid%2=0`)
+		windows := 0
+		progress, err := f.s.reissueProgress(ctx, watchedQuerier{q, func(sql string) {
+			statements++
+			if strings.Contains(sql, "delivery_windows") {
+				windows++
+			}
+		}}, r)
 		f.must(err)
+		if windows != 1 {
+			t.Fatalf("the windows were read %d times with the given querier", windows)
+		}
 		seen := map[string]int{}
 		for _, p := range progress {
 			seen[p.State+" "+p.Needs]++

@@ -288,7 +288,7 @@
   const page = (path, id) => `#${path}/${encodeURIComponent(id)}`;
   const connect = (data, label, action, more = {}) => data.profile && manages() && [label, { action, data: { id: data.profile.id, name: data.profile.name, ...more } }];
   const onHost = (data, label, action, more = {}) => data.host && manages() && [label, { action, data: { id: data.host.id, ...more } }];
-  const windowOf = (data) => data.id && manages() && !data.systemManaged && ['Change the maintenance window…', { action: 'delivery-window', data: { id: data.id } }];
+  const windowOf = (data, place) => data.id && manages() && !data.systemManaged && ['Change the maintenance window…', { action: 'delivery-window', data: { id: data.id, ...(place && { place: place.id }) } }];
   const REPAIRS = {
     device_identity: (d) => ['If the device was replaced, connect the new one here. If the address is wrong, correct it here.', connect(d, 'This is the replacement…', 'change-management-address')],
     connection_certificate_expiry: (d) => ['Prepare a new certificate for the sign-in, register it on the system, then activate it.', manages() && d.system.connectionId && ['Open the sign-in certificate', page('consumers/connections', d.system.connectionId)]],
@@ -306,7 +306,8 @@
         : `During the blackout period “${why.blackout}” nothing new is delivered by itself. Renew the certificate if needed, then choose Deliver now.`, open]
         : ['A certificate ends before the window opens again. Change the window, or deliver now.', windowOf(d)];
     },
-    delivery_window_invalid: (d) => ['Nothing is delivered by itself until the window is correct.', windowOf(d)],
+    // The window can be the own one of a certificate here. It is changed at one of its places.
+    delivery_window_invalid: (d, p, b, why) => [why?.certificateId ? 'The own window of this certificate cannot be used. Nothing of it is delivered here by itself until the window is correct.' : 'Nothing is delivered by itself until the window is correct.', windowOf(d, why?.certificateId && bindingsOf(d).find((x) => x.certificateId === why.certificateId))],
     live_stale: () => ['Check that the system can be reached. Then connect to it to see what it serves.', 'check'],
     not_serving: (d, p) => p?.seen === 'other' || p?.seen === 'old' ? ['Somebody changed it on the system, or another system answers at this address.', 'deliver']
       : ['Check on the system that the service runs and answers at this address. Then check live.'],
@@ -691,6 +692,12 @@
     const list = (c.bindings || []).filter((b) => b.deliveryWindow);
     return list.length > 0 && html`<p class="hint">${list.length === 1 ? 'One place has' : `${list.length} places have`} a window of ${list.length === 1 ? 'its' : 'their'} own: ${list.map((b) => `${parts.placeName(b, b.kind)} (${V.systemParts.windowSummary(b.deliveryWindow)})`).join('; ')}. Change it at the place.</p>`;
   }
+  /** The time rule of a system in the line of its closed settings. It speaks for all places only while none has its own window. */
+  function scheduleWords(data) {
+    if (data.paused) return 'deliveries are paused';
+    if ((data.bindings || []).some((b) => b.deliveryWindow)) return 'maintenance windows differ by place';
+    return data.deliveriesHeld?.until ? `nothing new before ${ui.dateTime(data.deliveriesHeld.until)}` : data.deliveryWindow ? 'maintenance window set' : '';
+  }
   function settingsPart(data) {
     const { system: s, parts: { consumer: c } } = data;
     const own = manages() && !data.systemManaged && s.via !== 'this_server';
@@ -905,7 +912,7 @@
             : connection ? parts.fold('system-access', 'How VERNIMP reaches it', accessWords(data), devicePart(data, params), params.open === 'access')
             : data.connection && data.connection !== s.name && parts.fold('system-access', 'How VERNIMP reaches it', '', html`<p>${data.connection}</p>`)}
           ${data.id && parts.fold('system-history', 'What happened here', '', html`<div id="system-feed"><p class="muted" role="status">Loading…</p></div>`)}
-          ${(data.id || manages()) && s.agent?.state !== 'pending' && s.via !== 'this_server' && parts.fold('system-settings', manages() ? 'Settings and removal' : 'Settings', data.paused ? 'deliveries are paused' : data.deliveriesHeld?.until ? `nothing new before ${ui.dateTime(data.deliveriesHeld.until)}` : data.deliveryWindow ? 'maintenance window set' : '', settings, params.open === 'settings')}
+          ${(data.id || manages()) && s.agent?.state !== 'pending' && s.via !== 'this_server' && parts.fold('system-settings', manages() ? 'Settings and removal' : 'Settings', scheduleWords(data), settings, params.open === 'settings')}
         </section>`;
     },
     bind(main, data, params) {

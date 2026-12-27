@@ -91,27 +91,23 @@ func (s *Server) scepProfile(c *call) (int, any, error) {
 	if p.Protocol != scep.ProtocolEST {
 		return ok(p)
 	}
-	all, err := s.as(c).SCEPProfiles(c.r.Context())
-	if err != nil {
-		return failed(err)
-	}
 	out := estProfileDetail{Profile: p, WithoutLabelOffered: s.withoutLabelOffered()}
 	if out.WithoutLabelOffered {
 		out.WithoutLabelURL = s.SCEP.ESTWithoutLabel()
 	}
-	if i := slices.IndexFunc(all, func(x scep.Profile) bool { return x.WithoutLabel }); i >= 0 {
-		out.WithoutLabelNow = &nameRef{ID: all[i].ID, Name: all[i].Name}
+	if out.WithoutLabelNow, err = p.WithoutLabelNow(); err != nil {
+		return failed(err)
 	}
 	return ok(out)
 }
 
-// estProfileDetail says who answers at the EST address without a label.
+// estProfileDetail says who has the EST address without a label.
 // WithoutLabelOffered is false where tenants share the EST listener: there the
 // label alone says which tenant a device means.
 type estProfileDetail struct {
 	scep.Profile
-	WithoutLabelOffered bool     `json:"withoutLabelOffered"`
-	WithoutLabelNow     *nameRef `json:"withoutLabelNow,omitempty"`
+	WithoutLabelOffered bool                      `json:"withoutLabelOffered"`
+	WithoutLabelNow     *scep.WithoutLabelProfile `json:"withoutLabelNow,omitempty"`
 }
 
 // withoutLabelOffered says that one tenant has the EST listener to itself.

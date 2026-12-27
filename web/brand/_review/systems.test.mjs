@@ -230,7 +230,8 @@ test('systems', async (t) => {
       ['delivery_window_expiry', { evidence: { blackout: 'Year end', startsAt: '2026-01-01T00:00:00Z' }, consumer: { deliveriesHeld: { until: '2042-02-05T10:00:00Z', blackout: { name: 'Year end' } } },
         binding: { id: 'b9', versions: [{ id: 'v9', number: 9, notAfter: '2043-01-01T00:00:00Z' }, { id: 'v8', number: 8, notAfter: '2042-02-04T10:00:00Z' }], deployment: { id: 'd8', state: 'succeeded', mode: 'deploy', versionNumber: 8, endpoints: [], bindings: [{ bindingId: 'b9' }] } } },
         ['*Deliver now…'], /Version 9 is ready and waits.*The one in use ends/],
-      ['delivery_window_invalid', {}, ['*Change the maintenance window…'], /window is correct/],
+      ['delivery_window_invalid', {}, ['*Change the maintenance window…'], /delivered by itself until the window is correct/],
+      ['delivery_window_invalid', { evidence: { certificateId: 'crt_fw' } }, ['*Change the maintenance window…'], /own window of this certificate cannot be used/],
       ['live_stale', { place: { seen: 'stale' } }, ['*Check live'], /can be reached/],
       ['not_serving', { place: { seen: 'other' } }, ['*Deliver the right one…'], /changed it on the system/],
       ['not_serving', { place: { seen: 'stale', error: 'timeout' } }, [], /service runs/],
@@ -366,7 +367,7 @@ test('systems', async (t) => {
   await t.test('the certificate that is served is one row with its three checks', async () => {
     const got = await run(`await make({ place: { chainResult: 'incomplete' }, status: { level: 'amber', code: 'not_accepted' } }); const box = (await show({ binding: world.place.bindingId })).querySelector('.place-rows > li');
       return [[...box.querySelectorAll(':scope > .fold > .fold-body > .definition dt')].map(words), [...box.querySelectorAll('.place-checks li')].map(words), (words(document.querySelector('#main')).match(/right certificate/gi) || []).length]`);
-    assert.deepEqual(got, [['Should be served', 'Is served', 'Since', 'Last delivery'], ['It is the right certificate', 'Its chain is incomplete', 'It covers fw.example.test'], 1]);
+    assert.deepEqual(got, [['Should be served', 'Is served', 'Since', 'Maintenance window', 'Last delivery'], ['It is the right certificate', 'Its chain is incomplete', 'It covers fw.example.test'], 1]);
   });
 
   await t.test('an administrator reads computer and system, never the words of the parts behind them', async () => {

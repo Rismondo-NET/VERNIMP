@@ -142,10 +142,10 @@ type Deployer struct {
 	Workers    *workerchan.Channel
 	FixedTests *FixedTestNetwork
 	PublicDNS  []string // explicitly configured recursive resolvers for public endpoints
-	// DeliveryWindow says whether the maintenance window that applies to the
-	// places of one certificate on a consumer is closed and when it opens. Nil
-	// means that there are no windows.
-	DeliveryWindow  func(c store.Consumer, places []store.Binding, at time.Time) (opens time.Time, short, closed bool)
+	// DeliveryWindow says whether the maintenance window that applies to one
+	// certificate on a consumer is closed and when it opens. own is the window
+	// that store.PairWindow reads. Nil means that there are no windows.
+	DeliveryWindow  func(c store.Consumer, own string, at time.Time) (opens time.Time, short, closed bool)
 	SelectPublicDNS func([]string) []string
 	// Local is this server's own handle, given to the adapters whose manifest
 	// says InProcess. It is never a network client.

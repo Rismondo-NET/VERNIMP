@@ -137,9 +137,9 @@
   function targets(item, r) {
     if (!item.targets.length) return html`<span class="muted">None</span>`;
     return html`${item.targets.map((t) => {
-      const system = r.systems[t.consumerId] || {};
+      const system = r.systems[t.consumerId] || {}, opensAt = system.certificateOpensAt?.[item.certificateId];
       return html`<span class="break reissue-target">${t.consumerName}${!item.blocker && system.paused ? html`<small>Paused: waits until it is resumed</small>`
-        : !item.blocker && system.opensAt && html`<small>From ${V.ui.when(system.opensAt)}</small>`}</span>`;
+        : !item.blocker && opensAt && html`<small>From ${V.ui.when(opensAt)}</small>`}</span>`;
     })}`;
   }
 
@@ -180,7 +180,9 @@
   }
   function systemWords(r, items) {
     const ids = [...new Set(items.flatMap((i) => i.targets.map((t) => t.consumerId)))];
-    const later = ids.map((id) => r.systems[id]).filter((s) => s && !s.paused && s.opensAt).map((s) => s.opensAt).sort();
+    // A system counts with the last of the chosen certificates it takes. Others on it do not matter.
+    const last = (id) => items.filter((i) => i.targets.some((t) => t.consumerId === id)).map((i) => r.systems[id]?.certificateOpensAt?.[i.certificateId]).filter(Boolean).sort().at(-1);
+    const later = ids.filter((id) => !r.systems[id]?.paused).map(last).filter(Boolean).sort();
     const paused = ids.filter((id) => r.systems[id]?.paused).length;
     const parts = [ids.length - later.length - paused > 0 && `${ids.length - later.length - paused} at once`, later.length > 0 && html`${later.length} in their maintenance window, the last on ${date(later.at(-1))}`,
       paused > 0 && `${paused} paused`].filter(Boolean);

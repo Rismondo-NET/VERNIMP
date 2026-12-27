@@ -17,7 +17,7 @@ import (
 const (
 	liveStale     = "live_stale:"
 	windowExpiry  = "delivery_window_expiry:"
-	windowInvalid = "delivery_window_invalid"
+	windowInvalid = "delivery_window_invalid" // with ":" and a certificate for its own window
 )
 
 type expiryScan struct {
@@ -288,7 +288,7 @@ func (s *Service) bindingExpiry(ctx context.Context, tx *sql.Tx, policy store.Po
 	if err != nil {
 		return err
 	}
-	scheduleOf, err := Schedules(ctx, tx)
+	own, err := store.PairWindows(ctx, tx)
 	if err != nil {
 		return err
 	}
@@ -318,13 +318,36 @@ func (s *Service) bindingExpiry(ctx context.Context, tx *sql.Tx, policy store.Po
 	stillStale := map[expiryKey]string{}
 	for _, c := range consumers {
 		byID[c.ID] = c
-		// The window of the system itself; one of a place is checked when it is saved.
 		switch opens, short, closed := OutsideDeliveryWindow(SystemSchedule(c), now); {
 		case short:
 			warnings[expiryKey{c.ID, windowInvalid}] = "Automatic delivery is blocked. The maintenance window of this consumer is shorter than 15 minutes, so no change fits. Make it longer."
 		case closed && opens.IsZero():
 			warnings[expiryKey{c.ID, windowInvalid}] = "Automatic delivery is blocked. Correct the maintenance window on this consumer."
 		}
+	}
+	for pair, window := range own {
+		c, active := byID[pair.ConsumerID]
+		if !active {
+			continue
+		}
+		opens, short, closed := OutsideDeliveryWindow(ScheduleOf(c, window), now)
+		if !closed || !short && !opens.IsZero() {
+			continue
+		}
+		cert, err := store.GetCertificate(ctx, tx, pair.CertificateID)
+		if err != nil {
+			return err
+		}
+		if cert.Archived {
+			continue
+		}
+		what := "cannot be read. Correct it"
+		if short {
+			what = "is shorter than 15 minutes, so no change fits. Make it longer"
+		}
+		key := expiryKey{c.ID, windowInvalid + ":" + cert.ID}
+		evidence[key] = map[string]any{"certificateId": cert.ID}
+		warnings[key] = fmt.Sprintf("Automatic delivery of %s to this system is blocked. Its own maintenance window there %s, or let it follow the system.", store.CertificateDisplayName(cert.ID, cert.Name), what)
 	}
 	for _, b := range dates {
 		if b.stale != "" {
@@ -350,7 +373,7 @@ func (s *Service) bindingExpiry(ctx context.Context, tx *sql.Tx, policy store.Po
 		if c.Paused {
 			c.Blackouts = nil // it is the pause that holds deliveries there
 		}
-		rule := scheduleOf(c, b.certificate)
+		rule := ScheduleOf(c, own[DeliveryPair{ConsumerID: b.consumer, CertificateID: b.certificate}])
 		opens, period, _, closed := nextDelivery(rule, now)
 		if at := end.Add(renewals[b.certificate].shift); !closed || opens.IsZero() || opens.Before(at) {
 			if _, opens, period = blackoutGap(rule, at, b.replaced(renewals), now, blackoutLead); period == nil {
@@ -382,7 +405,7 @@ func (s *Service) bindingExpiry(ctx context.Context, tx *sql.Tx, policy store.Po
 			}
 			continue
 		}
-		if a.Condition == windowInvalid || strings.HasPrefix(a.Condition, windowExpiry) || strings.HasPrefix(a.Condition, liveStale) || strings.HasPrefix(a.Condition, liveExpiring) {
+		if strings.HasPrefix(a.Condition, windowInvalid) || strings.HasPrefix(a.Condition, windowExpiry) || strings.HasPrefix(a.Condition, liveStale) || strings.HasPrefix(a.Condition, liveExpiring) {
 			// Offline too the end of a warning that was sent goes to the outbox, so
 			// that a return is a new warning.
 			if err := s.Audit.CloseAlert(telling(key, false), tx, "consumer", key.consumer, key.condition); err != nil {
