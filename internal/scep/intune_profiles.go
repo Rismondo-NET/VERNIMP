@@ -16,6 +16,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
 	"github.com/Rismondo-NET/VERNIMP/internal/scep/intune"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
 // How a reading of the Intune profiles ended.
@@ -102,20 +103,25 @@ func (s *Server) ReadIntuneProfiles(ctx context.Context, actor, id string) (Intu
 
 func (s *Server) readIntuneProfiles(ctx context.Context, p Profile) (IntuneProfiles, error) {
 	var found []intune.CertificateProfile
-	_, err := s.withIntuneCredential(ctx, p, func(ctx context.Context, app intune.App) (err error) {
+	ask, cancel := clock.WithTimeout(ctx, intuneTimeout)
+	defer cancel()
+	_, err := s.withIntuneCredential(ask, p, func(ctx context.Context, app intune.App) (err error) {
 		found, err = s.opts.Intune.CertificateProfiles(ctx, app)
 		return err
 	})
+	// A connection that is gone has changed too. That comes before any fault,
+	// which can be its consequence.
+	now, e := s.connectedToIntune(ctx, p.ID)
+	gone := errors.Is(e, store.ErrNotFound) || errors.Is(e, ErrInput) || errors.Is(e, ErrConflict)
+	if e != nil && !gone {
+		return IntuneProfiles{}, e
+	}
+	if gone || *now.intuneConnection() != *p.intuneConnection() {
+		return IntuneProfiles{}, conflict("the connection to Intune changed while VERNIMP read the profiles. Reload the page and read them again")
+	}
 	var down *intune.Unavailable
 	if err != nil && !errors.As(err, &down) {
 		return IntuneProfiles{}, err
-	}
-	now, e := s.connectedToIntune(ctx, p.ID)
-	if e != nil {
-		return IntuneProfiles{}, e
-	}
-	if *now.intuneConnection() != *p.intuneConnection() {
-		return IntuneProfiles{}, conflict("the connection to Intune changed while VERNIMP read the profiles. Reload the page and read them again")
 	}
 	out := IntuneProfiles{Connection: p.intuneConnection(), State: profilesRead, ReadAt: s.now().UTC(), Items: []IntuneProfile{}}
 	if err != nil {

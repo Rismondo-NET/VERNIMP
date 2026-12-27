@@ -196,7 +196,7 @@ func TestIntuneReadScriptAddsOnePermission(t *testing.T) {
 	}
 	// Before the question the person sees which app gets what.
 	first := strings.Join(got[1].Runs[0].Output, "\n")
-	for _, words := range []string{"VERNIMP Laptops", intunedouble.Client, "DeviceManagementConfiguration.Read.All", "compliance policies", "assignments", "without a signed-in user"} {
+	for _, words := range []string{"VERNIMP Laptops", intunedouble.Client, "DeviceManagementConfiguration.Read.All", "compliance policies", "assignments", "without a signed-in user", "no additional rights to read apps"} {
 		if !strings.Contains(first, words) {
 			t.Errorf("the script does not say %q:\n%s", words, first)
 		}
@@ -253,18 +253,48 @@ func TestReadIntuneProfilesBelongsToAConnection(t *testing.T) {
 			t.Errorf("no %s in %.300s", want, raw)
 		}
 	}
-	release := d.Hold()
-	defer release()
-	done := make(chan error, 1)
-	go func() { _, err := w.s.ReadIntuneProfiles(w.ctx, "admin", p.ID); done <- err }()
-	d.Arrived()
-	in := ProfileInput{Name: p.Name, CAID: p.CAID, Settings: p.Settings}
-	in.Intune = &Intune{TenantID: intunedouble.Tenant, ClientID: "00000000-0000-4000-8000-000000000009"}
-	_, _, err = w.s.UpdateProfile(w.ctx, "admin", p.ID, in)
-	w.ok(err)
-	release()
-	if err := <-done; !errors.Is(err, ErrConflict) {
-		t.Errorf("after another app registration: %v", err)
+	// Whatever ends the connection meanwhile is a changed connection.
+	change := func(app *Intune, authorization string) func(*world, Profile) error {
+		return func(w *world, p Profile) error {
+			in := ProfileInput{Name: p.Name, CAID: p.CAID, Settings: p.Settings}
+			in.Intune, in.Authorization = app, authorization
+			_, _, err := w.s.UpdateProfile(w.ctx, "admin", p.ID, in)
+			return err
+		}
+	}
+	for name, change := range map[string]func(*world, Profile) error{
+		"another app registration": change(&Intune{TenantID: intunedouble.Tenant, ClientID: "00000000-0000-4000-8000-000000000009"}, AuthIntune),
+		"another tenant":           change(&Intune{TenantID: "00000000-0000-4000-8000-0000000000bb", ClientID: intunedouble.Client}, AuthIntune),
+		"without Intune":           change(nil, AuthManual),
+		"another certificate": func(w *world, p Profile) error {
+			_, err := w.s.ReplaceIntuneCertificate(w.ctx, "admin", p.ID)
+			return err
+		},
+		"deleted": func(w *world, p Profile) error { return w.s.DeleteProfile(w.ctx, "admin", p.ID) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w, d, p := managed(t, 0)
+			d.Configurations("", []any{configuration("one", "CN={{AAD_Device_ID}}")})
+			release := d.Hold()
+			defer release()
+			type result struct {
+				out IntuneProfiles
+				err error
+			}
+			done := make(chan result, 1)
+			go func() { out, err := w.s.ReadIntuneProfiles(w.ctx, "admin", p.ID); done <- result{out, err} }()
+			d.Arrived()
+			w.ok(change(w, p))
+			release()
+			got := <-done
+			if !errors.Is(got.err, ErrConflict) || !strings.Contains(got.err.Error(), "changed while VERNIMP read") || len(got.out.Items) != 0 {
+				t.Errorf("answer = %+v, %v", got.out, got.err)
+			}
+			if n := w.count(`SELECT count(*) FROM audit_log WHERE action='scep.intune_profiles_read' AND detail LIKE '%"failed"%'`); n != 1 {
+				t.Errorf("%d ends in the audit log", n)
+			}
+		})
 	}
 }
 

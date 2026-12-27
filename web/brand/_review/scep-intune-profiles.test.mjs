@@ -8,6 +8,7 @@ import { SPACING } from './geometry-walk.mjs';
 const at = '2026-12-11T09:00:00Z';
 const ID = 'scp_0123456789abcdef01234567';
 const item = (name, format, cls, reason, more = {}) => ({ name, format, class: cls, reason, platform: 'Windows', certificateType: 'machine', here: false, ...more });
+const SCOPE = /returned for this app in device configurations.*custom profiles and in other lists of Intune do not show here/s;
 const REMEDY = 'For device certificates, make the common name {{AAD_Device_ID}} and nothing else. For user certificates, add fixed text with an @ to the common name, for example CN={{UserName}}@users.example.test.';
 const profiles = [
   item('VERNIMP Laptops, device certificate', `CN={{AAD_Device_ID}},OU=${ID}`, 'device_id', 'The common name is always the ID that the device itself has in Entra ID.', { here: true }),
@@ -33,11 +34,11 @@ test('the names in the Intune profiles are read on demand and explained', () => 
   const connection = () => ({ profileId: ID, ...stored.intune, certificateSha256: stored.intuneCertificate.sha256 });
   const REFUSED = 'Microsoft Graph refused access. The app registration may lack the application permission DeviceManagementConfiguration.Read.All with admin consent, or Entra ID does not apply it yet. The cause can also be a missing Intune license or a policy of the tenant.';
   let result = { state: 'refused', message: REFUSED, readAt: at, profiles: [] };
-  let foreign = {};
+  let foreign = {}, lost = null; // lost: how the server answers for the script
   await page.size(1280, 900);
   await page.rules([
     { match: (url, m) => m === 'POST' && path(url) === `scep-profiles/${ID}/intune-profiles`, get fulfill() { return result.refused || { body: { connection: { ...connection(), ...foreign }, ...result } }; } },
-    { match: (url, m) => m === 'GET' && path(url) === `scep-profiles/${ID}/intune-script` && new URL(url).searchParams.get('for') === 'reading', get fulfill() { return { body: { script: 'reading script', connection: { ...connection(), ...foreign } } }; } },
+    { match: (url, m) => m === 'GET' && path(url) === `scep-profiles/${ID}/intune-script` && new URL(url).searchParams.get('for') === 'reading', get fulfill() { return lost || { body: { script: 'reading script', connection: { ...connection(), ...foreign } } }; } },
     { match: (url, m) => m === 'GET' && path(url) === `scep-profiles/${ID}/intune-script`, fulfill: { body: { script: 'x', subject: 'CN=Device-{{AAD_Device_ID}}', certificateProfiles: ['Root'], scepProfile: 'Laptops' } } },
     ...Object.entries(answers).map(([name, body]) => ({ match: (url, m) => m === 'GET' && path(url) === name, get fulfill() { return { body: answers[name] ?? body }; } })),
     { match: (url, m) => m === 'GET' && new URL(url).pathname.startsWith('/api/v1/'), fulfill: { body: {} } },
@@ -73,7 +74,9 @@ test('the names in the Intune profiles are read on demand and explained', () => 
   assert.match(await names(), /If the permission is missing/, 'nobody is told to grant what may be there');
   assert.match(await names(), /all device configuration and compliance policies.*assignments.*without a signed-in user/s);
   assert.match(await names(), /00000000-0000-4000-8000-000000000002/, 'the app that gets the permission');
-  assert.match(await names(), /every permission in that list.*nobody expects/s);
+  assert.match(await names(), /no additional rights to read apps/);
+  // The comparison stands before the consent that can take a permission away.
+  assert.match(await names(), /Enterprise apps.*Permissions.*Compare.*added or lost.*use the script.*choose Grant admin consent/s);
   assert.equal(await page.eval(`document.activeElement.dataset.action`), 'read-scep-intune-profiles', 'the focus stays on the button');
   await page.eval(`navigator.clipboard.writeText = async (text) => { window.copied = text; }`);
   await page.click('[data-action=copy-scep-intune-read-script]');
@@ -97,6 +100,7 @@ test('the names in the Intune profiles are read on demand and explained', () => 
   assert.equal(await page.text('#scep-intune-names-status'), '4 profiles read.');
   assert.match(await names(), /Always the device ID.*Uses this SCEP profile|Uses this SCEP profile.*Always the device ID/s);
   assert.match(await names(), /Could be the ID of another device.*Somebody who holds the device can influence/s);
+  assert.match(await names(), SCOPE, 'four settled profiles are not all requests of the tenant');
   assert.match(await names(), /Kiosks <b>north<\/b>/, 'a name of Intune is text');
   assert.match(await names(), /Before you change a profile in Intune.*Kiosks/s, 'the warning comes before the first remedy');
   await looks('read');
@@ -112,12 +116,23 @@ test('the names in the Intune profiles are read on demand and explained', () => 
   result = { state: 'failed', message: 'Microsoft Graph limits the number of requests at the moment. Wait a few minutes. Then read the profiles again.', readAt: at, profiles: [] };
   await read('could not be read');
   assert.match(await names(), /limits the number of requests.*This is the earlier result.*Kiosks/s);
+  assert.match(await names(), SCOPE);
   await looks('failed');
   result = { refused: { code: 502, body: { error: 'unavailable' } } };
   await read('could not be read');
+  assert.match(await names(), /Kiosks/, 'an ordinary error keeps the earlier list');
+  // The server may need 25 seconds for Microsoft and 5 for its audit log. Only this call waits longer than others.
+  await page.eval(`(() => { const plain = window.plainTimeout = AbortSignal.timeout; window.waits = []; AbortSignal.timeout = (ms) => { window.waits.push(ms); return plain.call(AbortSignal, ms); }; })()`);
+  await read('could not be read');
+  assert.deepEqual(await page.eval('window.waits'), [60000]);
+  // A call that takes longer than that says so and keeps the earlier list.
+  await page.eval(`AbortSignal.timeout = () => AbortSignal.abort(); true`);
+  await read('No answer from the server');
+  assert.match(await names(), /This is the earlier result.*Kiosks/s);
+  await page.eval('AbortSignal.timeout = window.plainTimeout; true');
   result = { state: 'read', readAt: at, profiles: [] };
   await read('No SCEP profiles returned');
-  assert.match(await names(), /for this app in device configurations/);
+  assert.match(await names(), SCOPE);
   assert.doesNotMatch(await names(), /Kiosks/);
   await looks('none');
   // An empty result is no news after a failure.
@@ -149,6 +164,28 @@ test('the names in the Intune profiles are read on demand and explained', () => 
     assert.doesNotMatch(await names(), /Kiosks|Copy script/);
   }
   foreign = {};
+  // So does the loss of the connection or of the profile, at either request.
+  const words = { 400: 'this profile does not use Intune', 404: 'not found', 409: 'the certificate for the app registration has expired. Create a new one first' };
+  for (const step of ['reading', 'script']) for (const code of [400, 404, 409]) {
+    const error = { code, body: { error: words[code] } };
+    lost = null;
+    result = { state: 'read', readAt: at, profiles };
+    await read('Kiosks');
+    result = { state: 'refused', message: REFUSED, readAt: at, profiles: [] };
+    await read('refused access');
+    if (step === 'script') lost = error; else result = { refused: error };
+    await read('Reload the page');
+    assert.match(await names(), code === 409 ? /certificate for the app registration has expired\. Create a new one first\. Reload the page/ : /connection to Intune changed\. Reload the page/, `${step} ${code}`);
+    assert.doesNotMatch(await names(), /Kiosks|Copy script|Grant it by hand|DeviceManagementConfiguration|earlier result/, `${step} ${code}`);
+    assert.equal(await page.text('#scep-intune-names-status'), 'The profiles could not be read.');
+  }
+  await looks('changed');
+  // Another fault of the script leaves the way by hand.
+  lost = { code: 500, body: { error: 'internal error' } };
+  result = { state: 'refused', message: REFUSED, readAt: at, profiles: [] };
+  await read('refused access');
+  assert.match(await names(), /The script could not be created.*Grant it by hand.*stop and choose Read again to get the script/s);
+  lost = null;
   // A reading that is still on its way when the connection changes.
   result = { state: 'read', readAt: at, profiles };
   await page.eval(`Vernimp.api.call = async (name, ...rest) => { const out = await window.plainCall(name, ...rest); if (name === 'readSCEPIntuneProfiles') await new Promise((go) => { window.go = go; }); return out; }; window.go = null; true`);

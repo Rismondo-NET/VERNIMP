@@ -717,7 +717,7 @@ ${JSON.stringify(body)}`);
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
 
-    const timeout = AbortSignal.timeout((file && params.platform) || name === 'uploadAdcsRevocationList' ? 300000 : ['createBackup', 'createInstallationBackup', 'startTenantConversion', 'sendCustomerReport'].includes(name) ? 60000 : TIMEOUT_MS);
+    const timeout = AbortSignal.timeout((file && params.platform) || name === 'uploadAdcsRevocationList' ? 300000 : ['createBackup', 'createInstallationBackup', 'startTenantConversion', 'sendCustomerReport', 'readSCEPIntuneProfiles', 'checkSCEPIntune'].includes(name) ? 60000 : TIMEOUT_MS);
     let response;
     let text = '';
     try {

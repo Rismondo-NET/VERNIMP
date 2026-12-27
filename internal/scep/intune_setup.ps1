@@ -133,7 +133,7 @@
     if ($v.ReadProfiles) {
         $role = 'dc377aa6-52d8-4e23-b271-2a7ae04cedf3'
         Write-Host 'Sign in with an administrator of the tenant that manages the devices.'
-        Write-Host 'Microsoft can ask you to let the Graph command line tools read apps and grant permissions in your name. The app of VERNIMP does not get these rights.'
+        Write-Host 'Microsoft can ask you to let the Graph command line tools read apps and grant permissions in your name. The app of VERNIMP gets no additional rights to read apps and none to grant permissions.'
         $null = Connect-MgGraph -Scopes 'Application.Read.All', 'AppRoleAssignment.ReadWrite.All', 'User.Read' -ContextScope Process -NoWelcome -TenantId $v.TenantId
         try {
             $tenant = @((Graph GET 'v1.0/organization?$select=id,displayName').value)[0]
