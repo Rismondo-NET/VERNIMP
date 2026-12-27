@@ -468,8 +468,11 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 	if err != nil {
 		return m, err
 	}
-	if kind == CustomerReport {
+	switch kind {
+	case CustomerReport:
 		object.route, cert = object.route+"/"+url.PathEscape(cert), "" // The suffix is a period.
+	case "system":
+		cert = "" // The suffix is a backup folder.
 	}
 	o.Name, m.removed = object.name, object.removed
 	page, err := s.page(ctx, q, code, o, object.route, detail)

@@ -264,7 +264,7 @@ func (c *command) examine(ctx context.Context, i systemInfo, b *Bundle, a *Answe
 		for _, p := range fixed {
 			if _, err := c.host.inspect(p); !errors.Is(err, fs.ErrNotExist) && !(p == optDir && c.emptyOwn(p)) {
 				action := "Choose an unused data path or inspect the existing installation; nothing will be adopted."
-				if own, _, err := c.ownRemovalTool(); p == optDir && err == nil && own {
+				if p == optDir && c.usableRemovalTool() != "" {
 					action = "An earlier removal was interrupted. Finish it with: sudo " + removalTool + " uninstall --purge"
 				}
 				add("STOP", fmt.Sprintf("The fresh-install path %s already exists or cannot be inspected.", p), action)

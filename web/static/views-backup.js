@@ -14,6 +14,10 @@
   const createCall = () => whole() ? 'createInstallationBackup' : 'createBackup';
   const mayCreate = () => whole() || !ui.inTenant() && may('manage');
 
+  // The open alert of each backup folder whose last cleanup stopped, in the words of the alert.
+  const stoppedCleanups = (alerts = []) => alerts.filter((a) => a.state === 'open' && String(a.condition).split(':')[0] === 'backup_retention')
+    .map((a) => html`<p class="notice break" data-alert="backup_retention"><strong>Backup cleanup stopped.</strong> ${a.message}</p>`);
+
   function manualResult(result, incomplete) {
     if (incomplete) return html`<p class="notice"><strong>Last backup incomplete.</strong> ${incomplete}</p>`;
     if (!result) return '';
@@ -26,13 +30,13 @@
         Compare the folder with <a href="#history">audit history</a> before starting another backup.</p>
     </div>`;
     if (result.outcome === 'failed') return html`<p class="notice"><strong>Last manual backup failed.</strong> ${when(result.recordedAt)}
-      Check the audit history, available disk space and service account access on the server.</p>`;
+      Keep earlier backups. Check the audit history, disk space and service account access. For an issuing CA error, review CA generations and pending requests.</p>`;
     if (whole()) return ''; // the time of the last complete backup stands below
     if (result.outcome === 'created') return html`<p>Last manual backup recorded ${when(result.recordedAt)}. ${name}</p>`;
     return '';
   }
 
-  function backupControls(status, review) {
+  function backupControls(status, review, installationAlerts) {
     if (!status || api.isSample()) return '';
     if (!mayCreate()) return html`<p class="hint">A console administrator can create a backup here.</p>`;
     const manual = status.manualBackup;
@@ -53,6 +57,7 @@
       : whole() ? 'VERNIMP backs up the installation and every tenant each day and keeps the last 14 complete backups in the backups folder on this server. Copy the whole folder to another computer.'
       : 'Save a verified archive in the backups folder on this server. Copy it to another computer separately.';
     return panel(whole() ? 'Backup of the installation' : 'Manual backup', html`<div id="backup-controls">
+      ${stoppedCleanups(installationAlerts)}
       <div class="break" role="status" id="backup-result">
         ${!creating && manualResult(manual?.lastResult, status.incomplete)}
         ${!creating && warning && html`<p class="notice"><strong>The backup is complete.</strong> ${warning}</p>`}
@@ -172,8 +177,9 @@
     holdRefresh: () => creating,
     busy: ({ status, installation }) => (installation || status)?.manualBackup?.state === 'running',
     async load() {
-      const installation = whole() ? await read('installationBackup') : undefined;
-      if (['scoped', 'requester'].includes(ui.role())) return { installation }; // no role that reads this tenant
+      const [installation, shared] = whole() ? await Promise.all([read('installationBackup'), read('installationAlerts')]) : [];
+      const installationAlerts = shared?.alerts;
+      if (['scoped', 'requester'].includes(ui.role())) return { installation, installationAlerts }; // no role that reads this tenant
       // An unreadable status leaves the rest of the page usable and says so; a session or update hold still stops it.
       const status = await read('backupStatus').catch((error) => {
         if (error.status === 401 || error.updateHold) throw error;
@@ -181,15 +187,15 @@
       });
       const [policy, { alerts }] = await Promise.all([read('policy'), read('alerts')]);
       const restored = alerts.some((a) => a.condition === 'restored');
-      if (!restored) return { status, policy, installation };
+      if (!restored) return { status, policy, installation, installationAlerts, alerts };
       const [{ certificates }, { consumers }, { jobs }, { connectionProfiles }, { hosts }, names, settings] = await Promise.all([...['certificates', 'consumers', 'jobs', 'connectionProfiles', 'hosts'].map((n) => read(n)), jobWords().jobSubjects(), V.serverSettings?.restored()]);
       const [certs, systems] = await Promise.all([
         Promise.all(certificates.map((c) => read('certificate', c.id))),
         Promise.all(consumers.map((c) => read('consumer', c.id))),
       ]);
-      return { status, policy, installation, review: { open: restoreIsOpen(alerts), certs, systems, jobs, connectionProfiles, hosts, names, settings } };
+      return { status, policy, installation, installationAlerts, alerts, review: { open: restoreIsOpen(alerts), certs, systems, jobs, connectionProfiles, hosts, names, settings } };
     },
-    render({ status, policy, installation, review }) {
+    render({ status, policy, installation, installationAlerts, alerts, review }) {
       const paused = review?.systems.filter((c) => c.paused) || [];
       const uncontacted = review?.connectionProfiles.filter((p) => p.notContactedSinceRestore) || [];
       const suspended = review?.hosts.filter((h) => h.state === 'suspended') || [];
@@ -225,17 +231,20 @@
           ${review.open && button('Review acknowledgement…', { action: 'acknowledge-restore', allowed: may('manage') && !!status, tone: 'primary',
             reason: may('manage') ? 'Backup status could not be read, so the revocation check is unknown. Read the status again before acknowledging.' : roleReason('manage') })}
         </section>`, { tone: review.open ? 'warning' : '' })}
-        ${ui.inTenant() ? installation && backupControls(installation, { open: installation.quarantined }) : [backupControls(status, review), maintenance(status, policy, review)]}
-        ${status !== undefined && panel(ui.inTenant() ? 'Backups of this tenant' : 'Backup history', html`${backupSummary(status, !ui.inTenant() && policy)}
+        ${ui.inTenant() ? installation && backupControls(installation, { open: installation.quarantined }, installationAlerts) : [backupControls(status, review), maintenance(status, policy, review)]}
+        ${status !== undefined && panel(ui.inTenant() ? 'Backups of this tenant' : 'Backup history', html`${stoppedCleanups(alerts)}${backupSummary(status, !ui.inTenant() && policy)}
           ${ui.inTenant() && !whole() && html`<p>VERNIMP backs up all tenants together every day. Ask a platform administrator for a backup or a restore.</p>`}`)}
-        ${ui.inTenant() ? whole() && panel('Restore a lost server', html`<p><strong>Keep two things off this server, in two different places:</strong> the whole folder <code class="break">backups</code> beside the database, and the key <code class="break">/etc/vernimp/kek</code>. The folder contains host names and audit history of every tenant.</p>
-          <p>Install the same version of VERNIMP on a new server and run <code class="break">sudo /opt/vernimp/current/vernimp-installer restore --archive FOLDER</code> there. All tenants come back together. It cannot add one tenant later or replace a server that already has separate tenants. The lost server must not run again.</p>`)
-        : [panel('External backup', html`<p><strong>Keep two files off this server, in two different places:</strong> the newest <code class="break">.vbackup</code> file from the folder <code class="break">backups</code> beside the database, and the key <code class="break">/etc/vernimp/kek</code>. With both, one command brings a lost server back. Exclude the key from the external backup job and save it once.</p>
+        ${ui.inTenant() ? whole() && panel('Restore a lost server', html`<p>Protect the whole <code class="break">backups</code> folder off the server. It contains computer names and audit history for every tenant. Store <code class="break">/etc/vernimp/kek</code> and its version separately.</p>
+          <p>Keep the old server offline. Install the same version on a new server with the old console name and standard data folder. Before creating an administrator or separating tenants, run <code class="break">sudo /opt/vernimp/current/vernimp-installer restore --archive FOLDER</code>.</p>
+          <p><strong>Check every tenant before confirming.</strong> If a part is missing or damaged, stop and get an intact copy. Any tenant left out stays closed and cannot be added later.</p>`)
+        : [panel('External backup', html`<p>Copy verified <code class="break">.vbackup</code> files from <code class="break">backups</code> beside the database, the configuration and the latest <code class="break">vernimp.db.erasures</code> if present. Without that list, keys deleted after the backup can return.</p>
+          <p><strong>Keep the key separate.</strong> Save <code class="break">/etc/vernimp/kek</code> and its <code class="break">kek_version</code> if set. Exclude the key from the external backup job.</p>
           ${status?.hookAvailable ? html`<p>For the standard data directory, have the server administrator run <code class="break">/bin/sh /opt/vernimp/current/deploy/backup-hook.sh</code> as root before the external job. Stop the job if the hook fails. With a custom data directory, check the hook’s output location first.</p>`
             : status && html`<p>The backup hook is unavailable on this server. Check the installed release before scheduling an external job.</p>`}
-          <p>Copy the archives and configuration to protected, versioned storage. The archive contains computer names and audit history. Check the external job separately.</p>`),
-        panel('Restore an archive', html`<p>Install VERNIMP on a new server and run <code class="break">sudo /opt/vernimp/current/vernimp-installer restore --archive FILE</code> there. It asks for the key file. The lost server must not run again.</p>
-          <p>Keep the original archive intact. Return here after the restore to compare live systems and certificate records before lifting quarantine.</p>`)]}`;
+          <p>Use protected, versioned storage off this server. Archives contain computer names and audit history. Check the external job separately.</p>`),
+        panel('Restore an archive', html`<p>Keep the old server offline. Install the backup’s version or later on a new server with the same console name and port. Set the original key version if needed. Do not create an administrator.</p>
+          <p>Run <code class="break">sudo /opt/vernimp/current/vernimp-installer restore --archive FILE</code>. Give the paths to the matching key and latest list of deleted keys. Check the instance and time before confirming.</p>
+          <p>Keep the original archive intact. Sign in with your previous account and compare live systems and certificate records here before lifting quarantine.</p>`)]}`;
     },
   };
 

@@ -128,6 +128,23 @@ func TestConsoleBackupReportsCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A key that cannot be proven is no storage problem, and its text stays out.
+	finish := s.ConsoleBackup.create
+	s.ConsoleBackup.create = func(context.Context, string) (backup.Record, error) {
+		return backup.Record{}, cause.With(errors.New("fixture-private-error"), "restore_issuing_ca_key_unavailable", nil)
+	}
+	if _, err = actor.CreateBackup(ctx, status.Revision); !errors.Is(err, ErrConflict) || strings.Contains(err.Error(), "fixture-private-error") || strings.Contains(err.Error(), "free space") {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"issuing CA key", "certificate or signing request", "No backup was saved", "Keep earlier backups", "CA generations and pending requests"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("missing %q in %v", want, err)
+		}
+	}
+	s.ConsoleBackup.create = finish
+	if status, err = actor.ConsoleBackupStatus(ctx); err != nil {
+		t.Fatal(err)
+	}
 	rec, err := actor.CreateBackup(ctx, status.Revision)
 	if err != nil || rec.Name != "finished" || !strings.Contains(rec.Warning, "could not be removed") {
 		t.Fatalf("%+v (%v)", rec, err)
