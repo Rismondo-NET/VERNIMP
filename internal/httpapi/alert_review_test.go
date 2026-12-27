@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
+	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
 	"github.com/Rismondo-NET/VERNIMP/internal/notify"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
@@ -16,7 +17,7 @@ func TestExpirySummaryKeepsReportedDate(t *testing.T) {
 	const date = "2027-01-03T10:00:00Z"
 	a := store.Alert{ObjectType: "certificate", ObjectID: "0", Condition: cause.Expiring, State: "open",
 		Message: "The newest manual certificate version is due to expire.", RenewalEvidence: map[string]any{"expires_at": date}}
-	cv, _, _, err := s.describeAlert(t.Context(), a)
+	cv, _, _, err := s.describeAlert(t.Context(), a, lifecycle.Schedules(t.Context(), s.db()))
 	if err != nil {
 		t.Fatal(err)
 	}
