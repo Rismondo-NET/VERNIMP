@@ -220,7 +220,7 @@ func (t Target) resolve(name, datadir string) string {
 // on a fresh connection. Only an ERR response to Exec on the sending connection
 // is CodeReload. A login, settings or read-back failure cannot reject a reload.
 func Load(ctx context.Context, t Target) error {
-	c, err := t.open(ctx, nil)
+	c, err := t.observed(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -266,27 +266,39 @@ func Load(ctx context.Context, t Target) error {
 // the running server uses exactly these, each in its role. A known certificate
 // saves a second connection.
 func Look(ctx context.Context, t Target, known *x509.Certificate) (leaf *x509.Certificate, uses bool, err error) {
+	c, err := t.observed(ctx, known)
+	if err != nil {
+		return nil, false, err
+	}
+	defer c.Close()
+	if t.Cert == "" {
+		return c.Presented(), false, nil
+	}
+	err = t.settings(c)
+	return c.Presented(), err == nil, err
+}
+
+// observed signs in over TLS with the known pin or the one the unit just
+// presented on its local socket. The reload uses this same connection.
+func (t Target) observed(ctx context.Context, known *x509.Certificate) (*Conn, error) {
 	c, err := (*Conn)(nil), error(netguard.ErrUntrusted)
 	if known != nil {
 		c, err = t.pinned(ctx, known)
 	}
 	if errors.Is(err, netguard.ErrUntrusted) {
-		var conn net.Conn
-		if conn, err = dial(ctx, t.Dial); err != nil {
-			return nil, false, err
+		conn, err := dial(ctx, t.Dial)
+		if err != nil {
+			return nil, err
 		}
-		if _, leaf, err = Observe(ctx, conn); errors.Is(err, ErrNoTLS) {
-			return nil, false, noTLS()
+		_, leaf, err := Observe(ctx, conn)
+		if errors.Is(err, ErrNoTLS) {
+			return nil, noTLS()
 		} else if err != nil {
-			return nil, false, unclear("to a connection with TLS", err)
+			return nil, unclear("to a connection with TLS", err)
 		}
-		c, err = t.pinned(ctx, leaf)
+		return t.pinned(ctx, leaf)
 	}
-	if err != nil {
-		return nil, false, err
-	}
-	defer c.Close()
-	return c.Presented(), t.Cert != "" && t.settings(c) == nil, nil
+	return c, err
 }
 
 // pinned signs in over TLS to a server that presents the key of this certificate.

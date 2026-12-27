@@ -503,6 +503,13 @@ func TestDatabaseStepsPlanTheRestart(t *testing.T) {
 		u := use("/etc/ssl/private/db.pem", "/etc/ssl/private/db.key", "shared_directory", "unit_not_allowed")
 		u.Config, u.Kind = "/etc/mysql/my.cnf", "unchecked_unit"
 		p := plans(t, service("mysql", unit, u))[0]
+		if !slices.ContainsFunc(p.Steps, func(s Step) bool {
+			return s.Undo != nil && strings.Contains(s.Undo.Text, "database administrator") &&
+				strings.Contains(s.Undo.Text, "vernimp") && strings.Contains(s.Undo.Text, "root") &&
+				strings.Contains(s.Undo.Text, "plugins") && strings.Contains(s.Undo.Text, "last delivery")
+		}) {
+			t.Errorf("%s: no dedicated account cleanup in Undo", unit)
+		}
 		if text := fmt.Sprint(p.Steps); !strings.Contains(text, "new files stay in place") || !strings.Contains(text, "Keep the previous renewal") {
 			t.Error(text)
 		}
@@ -522,6 +529,26 @@ func TestDatabaseStepsPlanTheRestart(t *testing.T) {
 		}
 		if all := fmt.Sprintf("%+v", p.Steps); strings.Contains(all, "VERNIMP cannot see which certificate") || strings.Contains(all, "lets it reload") {
 			t.Errorf("steps contradict the check of the agent: %s", all)
+		}
+	}
+}
+
+func TestDatabaseRecoveryGuides(t *testing.T) {
+	for _, file := range []string{"LINUX-SERVICES.md", "README.md"} {
+		raw, err := os.ReadFile("../../docs/agents/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if file == "LINUX-SERVICES.md" {
+			if !strings.Contains(string(raw), "dedicated account") || !strings.Contains(string(raw), "shared plugins") {
+				t.Error("guide omits cleanup of the dedicated account")
+			}
+			continue
+		}
+		_, bullet, _ := strings.Cut(string(raw), "**A failed reload or restart on Linux**")
+		bullet, _, _ = strings.Cut(bullet, "\n")
+		if !strings.Contains(bullet, "[MySQL and MariaDB](../RUNBOOK.md#check-a-mysql-or-mariadb-binding)") || !strings.Contains(bullet, "no second reload") {
+			t.Error("Linux recovery advice promises a second activation for a database")
 		}
 	}
 }

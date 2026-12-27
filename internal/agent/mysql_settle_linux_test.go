@@ -102,6 +102,112 @@ func TestLinuxMySQLBeforeSending(t *testing.T) {
 	}
 }
 
+func TestLinuxMySQLRejectedRestart(t *testing.T) {
+	t.Parallel()
+	for _, when := range []string{"before reload", "after error", "unavailable", "during restore"} {
+		t.Run(when, func(t *testing.T) {
+			h := newMySQLHost(t)
+			h.reload(func() int { return 1227 })
+			show := h.d.files.mysql.show
+			rejected, restarted := false, false
+			h.d.files.mysql.show = func(ctx context.Context, args []string) ([]byte, error) {
+				if args[2] == "list-units" && !restarted {
+					if when == "before reload" && h.onDisk() == h.new || when == "during restore" && rejected && h.onDisk() == h.old {
+						h.present(h.new)
+						restarted = true
+					}
+				}
+				return show(ctx, args)
+			}
+			log := h.d.files.log
+			h.d.files.log = func(msg string) {
+				log(msg)
+				if strings.Contains(msg, "code 20") {
+					rejected = true
+					switch when {
+					case "after error":
+						h.load()
+					case "unavailable":
+						h.state.Store("inactive")
+					}
+				}
+			}
+			err := h.bind(h.old, h.new)
+			if when == "unavailable" {
+				h.check(err, errDatabasePending, h.new, h.old, "code 20", 1)
+				h.state.Store("active")
+				h.load()
+				err = h.poll()
+			}
+			h.check(err, nil, h.new, h.new, "code 20", 1)
+			h.selects(h.new, nil)
+		})
+	}
+}
+
+func TestLinuxMySQLReadAccess(t *testing.T) {
+	t.Parallel()
+	for _, role := range []string{"fullchain", "key", "combined", "return", "group", "wrong group"} {
+		t.Run(role, func(t *testing.T) {
+			h := newMySQLHost(t)
+			u := h.d.units[mysqlUnit]
+			u.UID, u.GID = os.Getuid()+1, os.Getgid()
+			if role == "wrong group" {
+				u.GID++
+			}
+			from, to, count := h.old, h.new, 0
+			if role == "return" {
+				h.binding.Params["key_mode"], h.binding.Params["fullchain_mode"] = "0640", "0640"
+				h.check(h.bind(from, to), nil, to, to, "", 1)
+				from, to, count = to, from, 1
+			} else if role == "combined" {
+				h.binding.Params = map[string]string{"unit": mysqlUnit, "combined_path": "/certs/db.pem",
+					"combined_uid": h.binding.Params["key_uid"], "combined_gid": h.binding.Params["key_gid"]}
+				h.variable("ssl_key", "/certs/db.pem")
+				if err := os.WriteFile(h.file("db.pem"), append(mysqlPEM(h.old), h.key(h.old)...), 0600); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				for _, r := range []string{"fullchain", "key"} {
+					if r != role {
+						h.binding.Params[r+"_mode"] = "0640"
+					}
+				}
+			}
+			h.d.units[mysqlUnit] = u
+			err := h.bind(from, to)
+			if role == "group" {
+				h.check(err, nil, to, to, "", 1)
+				return
+			}
+			h.check(err, errLinuxOwnership, from, from, "cannot read", count)
+		})
+	}
+}
+
+func TestLinuxMySQLJournal(t *testing.T) {
+	t.Parallel()
+	h := newMySQLHost(t)
+	h.variable("ssl_ca", "/certs/db.pem")
+	h.check(h.bind(h.old, h.new), errLinuxNotSeen, h.old, h.old, "code 15", 0)
+	h.variable("ssl_ca", "")
+	h.reload(func() int { return mysqldouble.Lost })
+	h.check(h.bind(h.old, h.new), errDatabasePending, h.new, h.old, "code 22", 1)
+	h.journal.Reset()
+	h.variable("ssl_ca", "/certs/db.pem")
+	for i := 2; i <= longRetries; i++ {
+		want := errDatabasePending
+		if i == longRetries {
+			want = errDatabaseAttention
+		}
+		h.check(h.poll(), want, h.new, h.old, "code 15", 1)
+	}
+	h.check(h.poll(), errDatabaseAttention, h.new, h.old, "Automatic retries ended", 1)
+	if strings.Count(h.journal.String(), "code 15") != 2 {
+		t.Errorf("want one change and one final cause, got %s", h.journal.String())
+	}
+}
+
 func TestLinuxMySQLForward(t *testing.T) {
 	t.Parallel()
 	for _, problem := range []string{"answer lost after load", "answer lost before load", "another leaf", "restart", "permission removed", "permission changed", "bad paths", "incomplete files", "second delivery", "retry rejected", "retries spent"} {
@@ -248,6 +354,13 @@ func TestLinuxMySQLInterrupted(t *testing.T) {
 					disk, live = h.new, h.new
 				}
 				if disk == h.old {
+					if mode == "computer restarted" && point == "restoring" {
+						// The mixed pair prevented startup. Finish restoration,
+						// then wait for live proof before reporting the failure.
+						h.check(h.poll(), errDatabasePending, h.old, h.old, "", 0)
+						h.state.Store("active")
+						h.load()
+					}
 					h.check(h.poll(), errLinuxActivation, disk, live, "", 0)
 					return
 				}

@@ -44,6 +44,17 @@ type mysqlHost struct {
 func newMySQLHost(t *testing.T) *mysqlHost {
 	t.Helper()
 	s := newLinuxFileTest(t)
+	// Linux limits the entire Unix socket path to 107 bytes. Keep the
+	// socket and its configuration independent of the subtest name.
+	root, err := os.MkdirTemp("", "db-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(root); err != nil {
+			t.Error(err)
+		}
+	})
 	h := &mysqlHost{t: t, binding: workerchan.Binding{Kind: linuxbinding.Unchecked, Params: map[string]string{
 		"unit": mysqlUnit, "fullchain_path": "/certs/db.pem", "key_path": "/certs/db.key", "key_mode": "0600", "fullchain_mode": "0600",
 		"fullchain_uid": strconv.Itoa(os.Getuid()), "fullchain_gid": strconv.Itoa(os.Getgid()), "key_uid": strconv.Itoa(os.Getuid()), "key_gid": strconv.Itoa(os.Getgid())}}}
@@ -56,32 +67,32 @@ func newMySQLHost(t *testing.T) *mysqlHost {
 		}
 	}
 	for _, dir := range []string{"etc/mysql", "run"} {
-		if err := os.MkdirAll(filepath.Join(s.state, dir), 0700); err != nil {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0700); err != nil {
 			t.Fatal(err)
 		}
 	}
 	// The configuration names the socket alone. The paths came with SET PERSIST.
-	if err := os.WriteFile(filepath.Join(s.state, "etc/mysql/my.cnf"), []byte("[mysqld]\nsocket=/run/db.sock\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "etc/mysql/my.cnf"), []byte("[mysqld]\nsocket=/run/db.sock\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	h.server = &mysqldouble.Server{Version: "11.8.2-MariaDB", Certificate: h.old, Users: []string{"vernimp"},
 		Variables: map[string]string{"ssl_cert": "/certs/db.pem", "ssl_key": "/certs/db.key", "datadir": "/var/lib/mysql/",
 			"ssl_ca": "", "ssl_crl": "", "ssl_capath": "", "ssl_crlpath": ""}}
 	h.server.Reload = func(string) int { h.load(); return 0 }
-	l, err := net.Listen("unix", filepath.Join(s.state, "run", "db.sock"))
+	l, err := net.Listen("unix", filepath.Join(root, "run", "db.sock"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(h.server.ServeAll(l))
 	s.show = h.show
-	s.mysql = linuxMySQL{root: s.state, peer: linuxPeerPID, parent: linuxParentPID, show: h.show}
+	s.mysql = linuxMySQL{root: root, peer: linuxPeerPID, parent: linuxParentPID, show: h.show}
 	_, unit, err := (linuxServiceOptions{id: "mysql", unit: mysqlUnit, account: s.mysql.account}).grant(t.Context(), nil, func([]string) bool { return false })
 	if err != nil || unit.Account != "vernimp" || !unit.mysql(mysqlUnit) {
 		t.Fatalf("grant %+v, %v", unit, err)
 	}
 	s.units = map[string]linuxUnit{mysqlUnit: unit}
 	s.clock = clock.NewFake(time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC))
-	s.log = func(msg string) { h.journal.WriteString(msg + "\n") }
+	s.log = linuxDatabaseLogger(func(msg string) { h.journal.WriteString(msg + "\n") })
 	key, err := vault.New(1, bytes.Repeat([]byte{7}, vault.KeySize))
 	if err != nil {
 		t.Fatal(err)
@@ -144,6 +155,12 @@ func (h *mysqlHost) onDisk() *tls.Certificate {
 	cert, _ := os.ReadFile(h.file("db.pem"))
 	key, _ := os.ReadFile(h.file("db.key"))
 	for _, c := range []*tls.Certificate{h.old, h.new, h.other} {
+		if h.binding.Params["combined_path"] != "" {
+			if bytes.Equal(cert, append(mysqlPEM(c), h.key(c)...)) {
+				return c
+			}
+			continue
+		}
 		if bytes.Equal(cert, mysqlPEM(c)) && bytes.Equal(key, h.key(c)) {
 			return c
 		}
@@ -483,10 +500,18 @@ func TestLinuxMySQLGrantWithoutEffectIsKeptUntilRemoved(t *testing.T) {
 
 // The services of the agent have a /tmp of their own, so a socket there gets a
 // clear answer.
+func TestLinuxMySQLSocketPath(t *testing.T) {
+	t.Parallel()
+	t.Run("a long test name must not push the local socket past the Linux path length limit even when TMPDIR also has a long name", func(t *testing.T) {
+		h := newMySQLHost(t)
+		h.check(h.bind(h.old, h.new), nil, h.new, h.new, "", 1)
+	})
+}
+
 func TestLinuxMySQLSocketInTmp(t *testing.T) {
 	t.Parallel()
 	h := newMySQLHost(t)
-	if err := os.WriteFile(filepath.Join(h.d.files.state, "etc/mysql/my.cnf"), []byte("[mysqld]\nsocket=/tmp/mysql.sock\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(h.d.files.mysql.root, "etc/mysql/my.cnf"), []byte("[mysqld]\nsocket=/tmp/mysql.sock\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.d.files.mysql.account(t.Context(), mysqlUnit, "vernimp"); err == nil || !strings.Contains(err.Error(), "/tmp/mysql.sock is in a directory for temporary files") {

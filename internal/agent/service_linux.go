@@ -457,7 +457,7 @@ func linuxRun(ctx context.Context, c clock.Clock, version string, config linuxCo
 		return err
 	}
 	refused := func(code string) { _, _ = fmt.Fprintln(os.Stderr, code) }
-	t.delivery.files.log = refused
+	t.delivery.files.log = linuxDatabaseLogger(refused)
 	cacheCtx, cancelCache := context.WithCancel(ctx)
 	defer cancelCache()
 	go t.delivery.reapExpiredObjects(cacheCtx, refused)

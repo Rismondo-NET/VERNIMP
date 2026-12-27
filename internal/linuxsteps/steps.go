@@ -777,7 +777,7 @@ func (j *job) grantStep(dir string, scope *linuxbinding.HostScope, uids, gids []
 					unit = append(unit, "--profile", linuxbinding.PFXUnit)
 				}
 				if j.service.Delivery.Local != "" {
-					text = "The agent signs in to the server as the account vernimp, without a password. If the account is missing, the command changes nothing and shows how to create it."
+					text = "The agent signs in as vernimp without a password. If the account is missing, the command changes nothing and shows how to create it. A successful sign-in does not test the reload privilege."
 				}
 				if effect := j.service.Delivery.Confirm; effect != "" {
 					unit = append(unit, "--action", j.service.Delivery.Action)
@@ -809,6 +809,9 @@ func (j *job) grantStep(dir string, scope *linuxbinding.HostScope, uids, gids []
 	step := Step{Title: "Allow the agent to deliver here", Text: text, Commands: commands}
 	if len(undo) > 0 {
 		step.Undo = &Undo{Text: "Withdraw the permission. Keep it if another certificate of this service uses it.", Commands: undo}
+		if grantedUnit && j.service.Delivery.Local == linuxservices.LocalMySQL {
+			step.Undo.Text = "Finish the last delivery before withdrawing permission. Keep it if another certificate uses it. Removing permission or uninstalling the agent leaves database privileges in place. Ask the database administrator to remove vernimp@localhost only if created solely for this agent and no longer used. Leave root, shared accounts and plugins alone."
+		}
 	}
 	return step
 }

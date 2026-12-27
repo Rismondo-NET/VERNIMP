@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -140,10 +141,13 @@ func TestLinuxMySQLPollConfirmsDelivery(t *testing.T) {
 	w.worker.Faults = workerdouble.Faults{FailAfterWrite: workerchan.Bind, Reason: workerchan.DatabaseUnconfirmed}
 	w.issue()
 	w.run(func() bool { return w.worker.Writes[workerchan.Bind] == 1 })
+	at := len(w.worker.Trace)
+	w.worker.Faults = workerdouble.Faults{Refuse: workerchan.ReadBinding, RefuseReason: workerchan.DatabaseUnconfirmed}
+	w.run(func() bool { return slices.Contains(w.worker.Trace[at:], workerchan.ReadBinding) })
 	w.worker.Faults = workerdouble.Faults{}
 	w.run(w.ended)
-	if d := w.dep(); d.State != "succeeded" || d.Stage != "bound" {
-		t.Fatalf("after poll: %s %s %v", d.State, d.Stage, d.FailureEvidence)
+	if d := w.dep(); d.State != "succeeded" || d.Stage != "bound" || w.binds() != 2 || w.worker.Writes[workerchan.Bind] != 1 {
+		t.Fatalf("after poll: %s %s %v, binds %d, writes %d", d.State, d.Stage, d.FailureEvidence, w.binds(), w.worker.Writes[workerchan.Bind])
 	}
 }
 

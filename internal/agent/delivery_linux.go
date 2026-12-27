@@ -531,7 +531,7 @@ func (d linuxDelivery) selected(ctx context.Context, b workerchan.Binding, passw
 		if leaf == nil {
 			return nil, errLinuxNotSeen
 		}
-		live, err := d.files.databaseLive(ctx, s, leaf)
+		live, err := d.files.databaseSelection(ctx, s, leaf)
 		if !d.files.pair(s, leaf) {
 			return nil, errLinuxNotSeen
 		}
@@ -573,7 +573,7 @@ func (d linuxDelivery) bind(ctx context.Context, o workerchan.Operation, passwor
 		if leaf == nil {
 			return errLinuxNotSeen
 		}
-		live, err := d.files.databaseLive(ctx, s, leaf)
+		live, err := d.files.databaseSelection(ctx, s, leaf)
 		if err != nil || !d.files.pair(s, leaf) {
 			return errLinuxNotSeen
 		}

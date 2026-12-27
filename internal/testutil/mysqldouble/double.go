@@ -35,6 +35,8 @@ type Server struct {
 	Certificate *tls.Certificate
 	// Users that sign in without a password. Any other name is refused.
 	Users []string
+	// RequireTLS refuses a login that omitted SSLRequest.
+	RequireTLS bool
 	// AuthSwitch asks the client to change the method once, as MariaDB does
 	// for root with mysql_native_password OR unix_socket.
 	AuthSwitch bool
@@ -134,6 +136,9 @@ func (s *Server) Serve(conn net.Conn) {
 	allowed := false
 	for _, u := range s.Users {
 		allowed = allowed || u == name
+	}
+	if s.RequireTLS && c.rw == conn {
+		allowed = false
 	}
 	unlock()
 	if switching {

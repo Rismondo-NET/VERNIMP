@@ -420,13 +420,13 @@ sudo vernimp-agent allow --service mysql --unit mysql.service
 **The agent checks on the computer instead.** It connects to the local socket of the server, starts TLS there and signs in completely with [an account for the agent](#the-account-for-the-agent), without a password. Connections through the socket do not use the [host cache](https://dev.mysql.com/doc/refman/8.4/en/host-cache.html), so no address is counted or blocked. A delivery then goes like this:
 
 1. The agent checks the certificate presented on the socket and the running settings. The certificate and key paths must match this place, including their roles. The agent checks the exact pair saved for recovery and the new pair against their expected fingerprints. If any check fails, it writes nothing.
-2. It records the delivery, replaces the files and checks the running settings again. If interrupted between writes, it finishes the pair on a delivery poll. It never overwrites an unrelated edit.
+2. It records the delivery, replaces the files and checks the running settings again. If interrupted between writes, it finishes the pair on a delivery poll. It checks each file before replacing it. Avoid other writers during delivery because a change between that check and the rename can be lost.
 3. It sends [`ALTER INSTANCE RELOAD TLS`](https://dev.mysql.com/doc/refman/8.4/en/alter-instance.html) for MySQL and Percona Server or [`FLUSH LOCAL SSL`](https://mariadb.com/docs/server/reference/sql-statements/administrative-sql-statements/flush-commands/flush) for MariaDB.
 4. A new connection must present the entire delivered certificate, even when a renewal keeps the key. The running settings must still name these files, and the complete files must still match the delivery. Read-back and repeat deliveries also check the running paths and key.
 
 | Result | What happens next |
 | --- | --- |
-| The database answers the first reload with an error on the same connection | The agent restores the previous files and reports `linux_activation_failed`. It sends no second reload |
+| The database answers the first reload with an error on the same connection | The agent checks again without a second reload. If a restart already loaded the new certificate, it confirms the new files. Otherwise it restores the previous files and reports `linux_activation_failed` after checking the result. If it cannot check, the delivery stays open |
 | The server stops, the login fails or the settings change after writing but before the statement | The checked files stay. Correct the cause. A server starting with these files can already present the new certificate |
 | No reply, a lost connection, or another certificate presented | The delivery is unconfirmed. The files stay. The agent checks again on delivery polls and retries the reload when the files and settings match |
 | A repeated reload is rejected after a lost reply | The earlier statement could still load the new files, so they stay |
@@ -434,7 +434,7 @@ sudo vernimp-agent allow --service mysql --unit mysql.service
 
 The agent records the wait before each attempt. The waits increase with jitter up to five minutes. After eight attempts it stops sending reloads and needs attention. It can still observe a successful load. Resolve an open delivery before another file change, uninstall or release. See [the runbook](../RUNBOOK.md#check-a-mysql-or-mariadb-binding).
 
-**Agent journal.** Run `sudo journalctl -u vernimp-agent.service -n 20`. For a failed load the agent records its own explanation and, when available, the error number from the database. It discards the database’s error text.
+**Agent journal.** Run `sudo journalctl -u vernimp-agent.service -n 20`. The agent records its own explanation when the initial check fails, the cause changes or automatic retries end. It keeps the database error number when available and discards the database’s error text.
 
 | Code | Meaning |
 | --- | --- |
@@ -450,7 +450,7 @@ The agent records the wait before each attempt. The waits increase with jitter u
 
 #### The account for the agent
 
-The agent signs in as `vernimp`. A database administrator creates this account once. It has no password and one right, the one that the statement needs. `allow --service mysql` signs in once. If that does not work, it changes nothing and shows what to do. VERNIMP never asks for a database password and never stores one.
+The agent signs in as `vernimp`. A database administrator creates this account once. It has no password and one right, the one that the statement needs. `allow --service mysql` tests the socket login over TLS. If that fails, it changes nothing and shows what to do. The first delivery tests the reload privilege. VERNIMP never asks for a database password and never stores one.
 
 - **MySQL and Percona Server:**
 
@@ -480,14 +480,16 @@ The agent signs in as `vernimp`. A database administrator creates this account o
 
   This option also works for the MySQL packages of Debian and Ubuntu, where `root` signs in with `auth_socket`. The account above is the better choice there. VERNIMP never changes how `root` signs in.
 
-`sudo vernimp-agent status` shows the account under `database_accounts`. If you remove it later, the agent can no longer ask the server, and deliveries end with `linux_certificate_not_seen` until it exists again.
+`sudo vernimp-agent status` shows the account under `database_accounts`. Keep it until the last delivery has finished. The agent needs it to confirm any open delivery.
+
+**Removing access.** Withdrawing the unit permission or uninstalling the agent leaves the database account and its privileges in place. Ask a database administrator to check for other uses and remove the dedicated account `'vernimp'@'localhost'` only if it was created solely for this agent and is no longer needed. Leave `root`, shared accounts and shared plugins alone.
 
 #### Limits of MySQL and MariaDB
 
 - **The certificate and the key must exist before the first delivery**, and the server must use them. A new server gets its first pair by hand.
 - **Changing the account while a delivery is open.** The next poll uses the currently allowed account. Restore the permission if you removed it. The agent needs to sign in to confirm the new certificate.
 - **Installing an earlier agent.** Finish an open delivery first. Check `sudo vernimp-agent diagnostics`. Agent 0.1.51 leaves an unfamiliar pending transaction in place and reports `local_hold`. Reinstall the current agent to finish it. Older agents can drop the database permission when saving settings, so check the permission after updating.
-- **The server must read the key.** `mysqld` runs as `mysql`. **Manage with VERNIMP** fills in the owner, group and mode of the current files. AppArmor on Ubuntu and SELinux on RHEL allow MySQL to read only some directories. For a new directory, add a rule there first. Otherwise the server can refuse the statement (code 20) and keeps its certificate.
+- **The service must be able to read both files.** Before writing, the agent checks the proposed owner, group and mode against the user and group allowed for the unit. This also applies to combined files and to the saved pair when going back. **Manage with VERNIMP** keeps group read access on a key, suggesting `0640` for `0440`. For example, a key owned by `root:mysql` needs group read access for a service running as `mysql`. Check the directory and any AppArmor or SELinux rules separately. The agent cannot prove access under those policies.
 - **New paths need a restart.** Moving the files to another directory changes `ssl_cert` and `ssl_key`. **Steps for the computer…** therefore contains one restart, which ends all connections. Plan a time for it. Deliveries after that need none.
 - **Only `mysql.service`, `mysqld.service` and `mariadb.service`.** Instances of `mysqld@`, `mariadb@` and `mysqld_multi`, and servers in containers, are reported without a delivery. The agent uses only a socket whose server is the main process of the unit or its child, from `socket` in a server group of the configuration or a standard place.
 - **A socket in `/tmp` or `/var/tmp`** is refused, because the services of the agent have a `/tmp` of their own. Set `socket` to a path below `/run/mysqld` or `/var/lib/mysql`.

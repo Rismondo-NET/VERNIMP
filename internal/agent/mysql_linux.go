@@ -157,16 +157,52 @@ func (s linuxFiles) target(selected linuxbinding.Selection) mysqlwire.Target {
 	return t
 }
 
+// The delivery loop is serial. A long outage should leave one explanation
+// per change of cause, plus a final one when automatic retries end.
+func linuxDatabaseLogger(write func(string)) func(string) {
+	var last string
+	return func(message string) {
+		if message != "" && message != last {
+			write(message)
+		}
+		last = message
+	}
+}
+
+func (s linuxFiles) databaseFailure(unit string, err error, exhausted bool) {
+	if s.log == nil {
+		return
+	}
+	var cause *mysqlwire.Refusal
+	if !errors.As(err, &cause) {
+		return // Only the protocol's own sanitized explanations are local log data.
+	}
+	message := fmt.Sprintf("%s (code %d). %s", unit, cause.Code, cause)
+	if exhausted {
+		message += " Automatic retries ended."
+	}
+	s.log(message)
+}
+
 // databaseLive checks the running paths as well as the leaf, even for
 // read-back and receipt replay. A different leaf selects nothing.
 func (s linuxFiles) databaseLive(ctx context.Context, selected linuxbinding.Selection, leaf *x509.Certificate) (bool, error) {
 	ctx, cancel := clock.WithTimeout(ctx, linuxMySQLBudget)
 	defer cancel()
 	live, uses, err := mysqlwire.Look(ctx, s.target(selected), leaf)
-	if err != nil || !uses {
+	return uses && live.Equal(leaf), err
+}
+
+func (s linuxFiles) databaseSelection(ctx context.Context, selected linuxbinding.Selection, leaf *x509.Certificate) (bool, error) {
+	live, err := s.databaseLive(ctx, selected, leaf)
+	if err != nil {
+		s.databaseFailure(selected.Unit, err, false)
 		return false, errLinuxNotSeen
 	}
-	return live.Equal(leaf), nil
+	if s.log != nil {
+		s.log("")
+	}
+	return live, nil
 }
 
 // databasePair checks the exact bytes that will be written or restored. The
@@ -246,7 +282,8 @@ func (s linuxFiles) pollFiles(ctx context.Context) error {
 func (s linuxFiles) database(ctx context.Context, tx linuxTransaction, first bool) error {
 	d := linuxDelivery{files: s, units: s.units}
 	selected, ok := d.recordSelection(tx)
-	if !ok || !s.units[tx.Unit].mysql(tx.Unit) {
+	unit := s.units[tx.Unit]
+	if !ok || !unit.mysql(tx.Unit) {
 		return errDatabaseAttention
 	}
 	target := s.target(selected)
@@ -254,17 +291,29 @@ func (s linuxFiles) database(ctx context.Context, tx linuxTransaction, first boo
 	if target.Want == nil {
 		return errLinuxNotSeen
 	}
+	// A restart can pick up these files before the agent sends anything.
+	// Check the proposed metadata, including a reverse delivery's saved
+	// owners and modes, before publishing intent or completing a partial pair.
+	for _, c := range tx.Changes {
+		if (c.Path == target.Cert || c.Path == target.Key) && !unit.canRead(c.After) {
+			if s.log != nil {
+				s.log(fmt.Sprintf("%s cannot read %q with the proposed owner and mode. Check UID %d and GID %d.", tx.Unit, c.Path, unit.UID, unit.GID))
+			}
+			if first {
+				return errLinuxOwnership
+			}
+			return errDatabaseAttention
+		}
+	}
 	if first {
 		if err := linuxWriteJSON(s.pending(), tx); err != nil {
 			return errLinuxUnknown
 		}
 	}
-	if tx.Phase == linuxDatabaseRejected && d.matches(tx) != nil {
-		// Once restoration has started, finish it. restoreFiles checks each
-		// snapshot again and never overwrites an unrelated edit.
-		return s.restoreDatabase(tx)
+	if tx.Phase == linuxDatabaseRejected {
+		return s.rejectedDatabase(ctx, tx, selected, target.Want)
 	}
-	if tx.Attempts == 0 && tx.Phase == linuxDatabasePending {
+	if tx.Attempts == 0 {
 		// After a crash between renames complete only our own partial write.
 		// Once a reload is possible, never rewrite a changed file on a poll.
 		for _, c := range tx.Changes {
@@ -276,29 +325,19 @@ func (s linuxFiles) database(ctx context.Context, tx linuxTransaction, first boo
 	if d.matches(tx) != nil {
 		return errDatabaseAttention
 	}
-	var unavailable bool
+	var observation error
 	if !first {
 		live, err := s.databaseLive(ctx, selected, target.Want)
-		unavailable = err != nil
+		observation = err
 		if d.matches(tx) != nil {
 			return errDatabaseAttention
 		}
 		if live {
 			return s.confirmDatabase(tx)
 		}
-		if tx.Phase == linuxDatabaseRejected {
-			// A restart between the refusal and the first restore can
-			// already have loaded this pair. Check before taking it away.
-			if unavailable {
-				return errDatabaseAttention
-			}
-			return s.restoreDatabase(tx)
-		}
-		if tx.Attempts >= longRetries {
-			return errDatabaseAttention
-		}
-		if s.clock.Now().UnixNano() < tx.Next {
-			return errDatabasePending
+		if tx.Attempts >= longRetries || s.clock.Now().UnixNano() < tx.Next {
+			s.databaseFailure(tx.Unit, err, tx.Attempts >= longRetries)
+			return tx.unconfirmed()
 		}
 	}
 
@@ -310,7 +349,8 @@ func (s linuxFiles) database(ctx context.Context, tx linuxTransaction, first boo
 	if linuxWriteJSON(s.pending(), tx) != nil {
 		return errDatabasePending
 	}
-	if unavailable {
+	if observation != nil {
+		s.databaseFailure(tx.Unit, observation, tx.Attempts >= longRetries)
 		return tx.unconfirmed()
 	}
 	repeat := tx.Sent
@@ -326,15 +366,14 @@ func (s linuxFiles) database(ctx context.Context, tx linuxTransaction, first boo
 		}
 		return nil
 	}
-	ctx, cancel := clock.WithTimeout(ctx, linuxMySQLBudget)
-	defer cancel()
-	if err := mysqlwire.Load(ctx, target); err != nil {
+	loadCtx, cancel := clock.WithTimeout(ctx, linuxMySQLBudget)
+	err := mysqlwire.Load(loadCtx, target)
+	cancel()
+	if err != nil {
 		if errors.Is(err, errDatabaseAttention) || errors.Is(err, errDatabasePending) {
 			return err
 		}
-		if s.log != nil {
-			s.log(fmt.Sprintf("%s (code %d). %s", tx.Unit, mysqlwire.CodeOf(err), err))
-		}
+		s.databaseFailure(tx.Unit, err, tx.Attempts >= longRetries)
 		// A rejection of a repeat says nothing about an earlier unanswered
 		// reload. It might still load the pair, so keep going forward.
 		if !repeat && mysqlwire.CodeOf(err) == mysqlwire.CodeReload {
@@ -342,7 +381,7 @@ func (s linuxFiles) database(ctx context.Context, tx linuxTransaction, first boo
 			if linuxWriteJSON(s.pending(), tx) != nil {
 				return errDatabasePending
 			}
-			return s.restoreDatabase(tx)
+			return s.rejectedDatabase(ctx, tx, selected, target.Want)
 		}
 		return tx.unconfirmed()
 	}
@@ -353,14 +392,43 @@ func (s linuxFiles) database(ctx context.Context, tx linuxTransaction, first boo
 }
 
 func (tx linuxTransaction) unconfirmed() error {
-	if tx.Attempts >= longRetries || tx.Phase == linuxDatabaseRejected {
+	if tx.Phase == linuxDatabasePending && tx.Attempts >= longRetries {
 		return errDatabaseAttention
 	}
 	return errDatabasePending
 }
 
-func (s linuxFiles) restoreDatabase(tx linuxTransaction) error {
-	if s.restoreFiles(tx) != nil || linuxWriteJSON(s.refusal(tx.Binding), linuxRefusal{tx.To}) != nil || linuxRemove(s.pending()) != nil {
+// A restart can load the new pair before the ERR or while we put the old
+// files back. Check both boundaries and keep the rejection open if we cannot
+// observe the result. No second reload is needed in this phase.
+func (s linuxFiles) rejectedDatabase(ctx context.Context, tx linuxTransaction, selected linuxbinding.Selection, leaf *x509.Certificate) error {
+	d := linuxDelivery{files: s, units: s.units}
+	for check := range 2 {
+		live, err := s.databaseLive(ctx, selected, leaf)
+		if err != nil {
+			s.databaseFailure(tx.Unit, err, false)
+			// A crash can strand a mixed pair that prevents startup.
+			// Finish an interrupted restore, but leave a complete pair alone.
+			if check == 0 && d.matches(tx) != nil && d.matches(tx.reverse()) != nil && s.restoreFiles(tx) != nil {
+				return errDatabaseAttention
+			}
+			return errDatabasePending
+		}
+		if live {
+			// restoreFiles checks all snapshots before touching either file.
+			if d.matches(tx) != nil && s.restoreFiles(tx.reverse()) != nil {
+				return errDatabaseAttention
+			}
+			if d.matches(tx) != nil {
+				return errDatabaseAttention
+			}
+			return s.confirmDatabase(tx)
+		}
+		if check == 0 && s.restoreFiles(tx) != nil {
+			return errDatabaseAttention
+		}
+	}
+	if d.matches(tx.reverse()) != nil || linuxWriteJSON(s.refusal(tx.Binding), linuxRefusal{tx.To}) != nil || linuxRemove(s.pending()) != nil {
 		return errDatabaseAttention
 	}
 	return errLinuxActivation

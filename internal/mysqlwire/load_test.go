@@ -98,6 +98,7 @@ func TestLoadSendsExactlyTheseStatements(t *testing.T) {
 		t.Run(tc.version, func(t *testing.T) {
 			w := newWorld(t, tc.version)
 			w.server.AuthSwitch = tc.switching
+			w.server.RequireTLS = true
 			target := w.target()
 			if err := mysqlwire.Load(t.Context(), target); err != nil {
 				t.Fatalf("load: %v", err)
@@ -273,7 +274,9 @@ func TestLook(t *testing.T) {
 		look(known, true)
 	}
 	w.server.Set(func(s *mysqldouble.Server) { s.Variables["ssl_key"] = "/srv/other.key" })
-	look(w.old.Leaf, false)
+	if leaf, uses, err := mysqlwire.Look(t.Context(), target, w.old.Leaf); uses || !leaf.Equal(w.old.Leaf) || mysqlwire.CodeOf(err) != mysqlwire.CodeFiles {
+		t.Fatalf("changed key path: uses %v, %v", uses, err)
+	}
 	target.Cert = "" // nobody asks for the files
 	ran := len(w.server.Ran())
 	look(w.old.Leaf, false)
