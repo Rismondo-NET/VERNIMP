@@ -477,7 +477,7 @@ func checkGo(path string, src []byte) []Violation {
 		switch path {
 		case "internal/agent/pipe_windows_test.go", "internal/agent/tray_consent_windows_test.go", "internal/agent/update_windows_test.go":
 			// The worker-windows job runs the Win32 probes explicitly.
-		case "internal/agent/files_linux_test.go", "internal/updates/trust_linux_test.go":
+		case "internal/agent/files_linux_test.go", "internal/agent/mysql_linux_test.go", "internal/agent/mysql_settle_linux_test.go", "internal/updates/trust_linux_test.go":
 			// The Linux race job runs the Linux file transaction and trust probes.
 		case "internal/httpapi/agent_setup_linux_test.go":
 			// The Linux race job runs the setup script in a shell.

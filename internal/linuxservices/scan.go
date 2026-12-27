@@ -87,6 +87,9 @@ type Found struct {
 	Loaded  bool // systemd knows a unit for it
 	Reasons []string
 	Uses    []Use
+	// Socket is the local socket that the server settings name, also if they
+	// name no certificate: the server can have that from elsewhere.
+	Socket string
 }
 
 type scan struct {
@@ -102,6 +105,7 @@ type scan struct {
 	seen         map[string]bool
 	base         string // directory of the main configuration file
 	uses         []Use
+	socket       string
 }
 
 func (s *scan) note(reason string) {
@@ -189,8 +193,14 @@ func inspect(ctx context.Context, files *Reader, service *Service, units []Unit)
 			s.note(ReasonNoConfig)
 		}
 	}
-	out.Reasons, out.Uses = s.reasons, s.uses
+	out.Reasons, out.Uses, out.Socket = s.reasons, s.uses, s.socket
 	return out, true
+}
+
+// Inspect reads the configuration of one service, as Discover does.
+func Inspect(ctx context.Context, files *Reader, service *Service, units []Unit) Found {
+	found, _ := inspect(ctx, files, service, units)
+	return found
 }
 
 // selectUnits prefers units with a main process: Debian starts postgresql and
@@ -719,6 +729,11 @@ func (s *scan) apply(rule Rule) {
 			order = append(order, x.group)
 		}
 		byGroup[x.group] = append(byGroup[x.group], x)
+	}
+	for _, x := range s.doc.settings {
+		if in[x.group] && len(x.values) > 0 && x.values[0] != "" && slices.ContainsFunc(rule.Socket, x.matches) {
+			s.socket, _ = s.location(x.values[0], x.file)
+		}
 	}
 	keysOf, chainsOf, skipOf := s.inherited(byGroup, rule.Key), s.inherited(byGroup, rule.Chain), s.inherited(byGroup, rule.Skip)
 	namesOf, portsOf := s.inherited(byGroup, rule.Names), s.inherited(byGroup, rule.Port)

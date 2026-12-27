@@ -11,6 +11,7 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/remote"
+	"github.com/Rismondo-NET/VERNIMP/internal/workerchan/linuxbinding"
 )
 
 func reportedOperationFailure(kind, result string) error {
@@ -82,7 +83,7 @@ type BindOutcome struct {
 
 // Unconfirmed reports that the selection being in place does not show the bind
 // ended well: the host has to be asked again.
-func (o BindOutcome) Unconfirmed() bool { return o.Failed || o.Lost }
+func (o BindOutcome) Unconfirmed() bool { return o.Failed || o.Lost || o.Reason == DatabaseUnconfirmed }
 
 // LastBind looks up the newest bind the host of a connection received for the
 // binding, whatever job gave it. Offers that were never leased did not reach the
@@ -125,6 +126,12 @@ func (c *Channel) LastBind(ctx context.Context, connectionID string, binding Bin
 		if out.Failed {
 			if err := json.Unmarshal([]byte(result), &out.FailureReason); err != nil {
 				return out, ErrUnavailable
+			}
+			// A later poll can confirm the pending reload. Require a fresh
+			// bind report then, just as for a lost reply. A definitive refusal
+			// or a failed check on another kind still parks the delivery.
+			if o.Binding.Kind == linuxbinding.Unchecked && out.Reason == DatabaseUnconfirmed {
+				out.Failed = false
 			}
 		}
 		return out, nil

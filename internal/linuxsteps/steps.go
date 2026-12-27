@@ -504,6 +504,14 @@ func (j *job) loads() string {
 	return j.found.Unit
 }
 
+// does says in words what the agent may do to activate a delivery.
+func (j *job) does() string {
+	if j.service.Delivery.Local != "" {
+		return "load new files into " + j.found.Unit + " while it runs"
+	}
+	return j.service.Delivery.Action + " " + j.loads()
+}
+
 // gitlabSetting is the prefix in gitlab.rb for the part of GitLab whose nginx
 // file this is, or "" for a file that GitLab does not generate.
 func gitlabSetting(config string) string {
@@ -645,7 +653,39 @@ func savedCopy(name string) string {
 	return "/root/before-vernimp_" + flat[max(0, len(flat)-200):]
 }
 
+// restartDatabase is the one restart that a move of the files needs. Later
+// deliveries replace the files in place and need none. A server can run without
+// TLS after it, so "active" and the paths prove nothing: a client must connect
+// with TLS and see the certificate of the new file.
+func (j *job) restartDatabase() Step {
+	unit, client := j.found.Unit, "mysql"
+	tls := "--ssl-mode=REQUIRED"
+	if unit == "mariadb.service" {
+		client, tls = "mariadb", "--ssl"
+	}
+	ask := func(options string) string {
+		return sudo(client) + " " + options + " " + tls + " -e " +
+			quote("SELECT @@GLOBAL.ssl_cert, @@GLOBAL.ssl_key, @@GLOBAL.socket; SHOW SESSION STATUS LIKE 'Ssl_cipher'")
+	}
+	const leaf = "openssl x509 -noout -fingerprint -sha256"
+	restart := sudo("systemctl", "restart", "--", unit)
+	return Step{Title: "Restart the server at a planned time",
+		Text: "The server reads the new paths when it starts. The restart ends all connections, and the databases are not available until the server runs again. Clients then see the same certificate as before. Later deliveries load their files without a restart. Continue with the next step only if every check below succeeds. Otherwise undo this step.",
+		Commands: []Command{{Text: "First make sure that the server may read " + directory(j.found.ID) + ". AppArmor on Ubuntu and SELinux on Red Hat Enterprise Linux allow only some directories. Without a rule for this one, the server can fail to start, or start without TLS. Then restart it.", Command: restart},
+			{Text: "Check that it runs. This does not show yet whether TLS works.", Command: sudo("systemctl", "is-active", "--", unit)},
+			{Text: "Sign in as a database administrator with TLS. Use this command if the database account root signs in through the socket, which is the default on Debian and Ubuntu and for MariaDB. If the server uses a socket of its own, add --socket=PATH. The result must name the new files, and Ssl_cipher must have a value. If the result names the previous files, another setting takes precedence, for example one from SET PERSIST.",
+				Command: ask("--protocol=socket -u root")},
+			{Text: "Use this one instead if root has a password.", Command: ask("--protocol=socket -u root -p")},
+			{Text: "Show the certificate that the server presents. If the server uses another socket, put its path from the check above into the command.",
+				Command: "sudo openssl s_client -starttls mysql -unix /run/mysqld/mysqld.sock </dev/null 2>/dev/null | " + leaf},
+			{Text: "Show the certificate in the new file. Both fingerprints must be the same.", Command: "sudo " + leaf + " -in " + quote(j.files[0].to)}},
+		Undo: &Undo{Text: "Undo the change in the configuration, then restart the server again. This interrupts it a second time. Check with the commands above that it presents its certificate from the previous files.", Commands: []string{restart}}}
+}
+
 func (j *job) activate() Step {
+	if j.service.Delivery.Local != "" {
+		return j.restartDatabase()
+	}
 	unit, action := j.found.Unit, j.service.Delivery.Action
 	step := Step{Title: "Test and " + action + " the service", Undo: &Undo{Text: "Undo the change in the configuration, then run the commands of this step again."}}
 	tests := j.service.TestCommands()
@@ -736,6 +776,9 @@ func (j *job) grantStep(dir string, scope *linuxbinding.HostScope, uids, gids []
 				if keystore || j.use.Kind == linuxbinding.PFXUnit {
 					unit = append(unit, "--profile", linuxbinding.PFXUnit)
 				}
+				if j.service.Delivery.Local != "" {
+					text = "The agent signs in as vernimp without a password. If the account is missing, the command changes nothing and shows how to create it. A successful sign-in does not test the reload privilege."
+				}
 				if effect := j.service.Delivery.Confirm; effect != "" {
 					unit = append(unit, "--action", j.service.Delivery.Action)
 					text = "Every delivery then needs a " + j.service.Delivery.Action + ", which " + effect + ". Run this command only if that is acceptable."
@@ -755,9 +798,9 @@ func (j *job) grantStep(dir string, scope *linuxbinding.HostScope, uids, gids []
 	}
 	text := "This gives the agent write access to the new directory. It does not start a delivery."
 	if grantedDir && grantedUnit {
-		text = "This gives the agent write access to the new directory and lets it " + j.service.Delivery.Action + " " + j.loads() + ". It does not start a delivery."
+		text = "This gives the agent write access to the new directory and lets it " + j.does() + ". It does not start a delivery."
 	} else if grantedUnit {
-		text = "This lets the agent " + j.service.Delivery.Action + " " + j.loads() + ". It does not start a delivery."
+		text = "This lets the agent " + j.does() + ". It does not start a delivery."
 	}
 	if len(held) > 0 {
 		text += " " + plainList(held) + " " + isAre(held) + " already allowed on this computer, so check the existing entry with sudo vernimp-agent status before changing it." + need + " " + replaces
@@ -766,6 +809,9 @@ func (j *job) grantStep(dir string, scope *linuxbinding.HostScope, uids, gids []
 	step := Step{Title: "Allow the agent to deliver here", Text: text, Commands: commands}
 	if len(undo) > 0 {
 		step.Undo = &Undo{Text: "Withdraw the permission. Keep it if another certificate of this service uses it.", Commands: undo}
+		if grantedUnit && j.service.Delivery.Local == linuxservices.LocalMySQL {
+			step.Undo.Text = "Finish the last delivery before withdrawing permission. Keep it if another certificate uses it. Removing permission or uninstalling the agent leaves database privileges in place. Ask the database administrator to remove vernimp@localhost only if created solely for this agent and no longer used. Leave root, shared accounts and plugins alone."
+		}
 	}
 	return step
 }
@@ -782,6 +828,10 @@ func lineage(name string) string {
 // retireStep says when the previous files are no longer the way back. Without
 // a live check only a person can tell.
 func (j *job) retireStep() Step {
+	if j.service.Delivery != nil && j.service.Delivery.Local != "" {
+		return Step{Title: "After the first delivery, stop the previous renewal",
+			Text: "Wait until the agent confirms that the database uses the new files and presents the new certificate. If the reload is unconfirmed, the new files stay in place and the agent checks again. Keep the previous renewal until delivery succeeds. Then stop it for this certificate."}
+	}
 	if j.service.Delivery.Unchecked() {
 		return Step{Title: "After the first delivery, check the service and stop the previous renewal",
 			Text: "VERNIMP cannot see which certificate this service uses. Connect a client after the first delivery and check the certificate there. Until then, the previous files and their renewal are the way back. If a script or another client renews the previous files, stop it for this certificate."}

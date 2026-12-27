@@ -263,7 +263,7 @@ func TestStepsNeedCompleteFacts(t *testing.T) {
 		"no RADIUS unit":   {"freeradius", "", "No single systemd unit", func(*workerchan.LinuxServiceUse) {}},
 		"keys stay":        {"strongswan", "strongswan.service", "reads private keys only from its own directories", func(*workerchan.LinuxServiceUse) {}},
 		"reported only":    {"389ds", "dirsrv@a.service", "does not deliver", func(*workerchan.LinuxServiceUse) {}},
-		"no live check":    {"mysql", "mysql.service", "does not deliver", func(*workerchan.LinuxServiceUse) {}},
+		"MySQL instance":   {"mysql", "mariadb@a.service", "no verified test", func(*workerchan.LinuxServiceUse) {}},
 		"container":        {"nginx", "nginx.service", "does not deliver", func(u *workerchan.LinuxServiceUse) { u.Container = "web" }},
 		"combined Postfix": {"postfix", "postfix.service", "separate files", func(u *workerchan.LinuxServiceUse) { u.Layout, u.Key, u.KeyFile = "combined", "", nil }},
 		"unknown layout":   {"nginx", "nginx.service", "format", func(u *workerchan.LinuxServiceUse) { u.Layout = "unknown" }},
@@ -492,6 +492,64 @@ func TestOpenVPNStepsNameTheInstanceAndTheRestart(t *testing.T) {
 	keystore.Layout, keystore.Key, keystore.KeyFile, keystore.Certificate, keystore.Blockers = "pkcs12", "", nil, "/etc/openvpn/server/vpn.p12", []string{"no_live_check"}
 	if got := plans(t, service("openvpn", "", keystore)); len(got) != 0 {
 		t.Errorf("steps for a file that is only reported: %+v", got)
+	}
+}
+
+// A running database does not take new paths from its configuration, so the
+// move needs a restart, and the steps say what that interrupts.
+func TestDatabaseStepsPlanTheRestart(t *testing.T) {
+	t.Parallel()
+	for unit, client := range map[string]string{"mariadb.service": "sudo mariadb --protocol=socket -u root%s --ssl -e ", "mysqld.service": "sudo mysql --protocol=socket -u root%s --ssl-mode=REQUIRED -e "} {
+		u := use("/etc/ssl/private/db.pem", "/etc/ssl/private/db.key", "shared_directory", "unit_not_allowed")
+		u.Config, u.Kind = "/etc/mysql/my.cnf", "unchecked_unit"
+		p := plans(t, service("mysql", unit, u))[0]
+		if !slices.ContainsFunc(p.Steps, func(s Step) bool {
+			return s.Undo != nil && strings.Contains(s.Undo.Text, "database administrator") &&
+				strings.Contains(s.Undo.Text, "vernimp") && strings.Contains(s.Undo.Text, "root") &&
+				strings.Contains(s.Undo.Text, "plugins") && strings.Contains(s.Undo.Text, "last delivery")
+		}) {
+			t.Errorf("%s: no dedicated account cleanup in Undo", unit)
+		}
+		if text := fmt.Sprint(p.Steps); !strings.Contains(text, "new files stay in place") || !strings.Contains(text, "Keep the previous renewal") {
+			t.Error(text)
+		}
+		has(t, p, "sudo systemctl restart -- "+unit, "sudo openssl x509 -noout -fingerprint -sha256 -in /etc/mysql-tls/db.pem", "sudo openssl s_client -starttls mysql -unix /run/mysqld/mysqld.sock </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256", "sudo vernimp-agent allow --service mysql --unit "+unit)
+		if all := strings.Join(commands(p), "\n"); strings.Contains(all, "systemctl reload") {
+			t.Errorf("commands:\n%s", all)
+		}
+		i := slices.IndexFunc(p.Steps, func(s Step) bool { return s.Title == "Restart the server at a planned time" })
+		if i < 0 || !strings.Contains(p.Steps[i].Text, "ends all connections") || !strings.Contains(p.Steps[i].Commands[0].Text, "may read /etc/mysql-tls") ||
+			p.Steps[i].Undo == nil || !slices.Contains(p.Steps[i].Undo.Commands, "sudo systemctl restart -- "+unit) {
+			t.Errorf("steps: %+v", p.Steps)
+		}
+		// "active" and two paths do not show that TLS works. The step says when to stop, and what then.
+		if all := strings.Join(commands(p), "\n"); !strings.Contains(all, fmt.Sprintf(client, "")) || !strings.Contains(all, fmt.Sprintf(client, " -p")) || !strings.Contains(all, "Ssl_cipher") ||
+			!strings.Contains(p.Steps[i].Text, "only if every check below succeeds. Otherwise undo this step") {
+			t.Errorf("no proof of TLS: %s\n%s", p.Steps[i].Text, all)
+		}
+		if all := fmt.Sprintf("%+v", p.Steps); strings.Contains(all, "VERNIMP cannot see which certificate") || strings.Contains(all, "lets it reload") {
+			t.Errorf("steps contradict the check of the agent: %s", all)
+		}
+	}
+}
+
+func TestDatabaseRecoveryGuides(t *testing.T) {
+	for _, file := range []string{"LINUX-SERVICES.md", "README.md"} {
+		raw, err := os.ReadFile("../../docs/agents/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if file == "LINUX-SERVICES.md" {
+			if !strings.Contains(string(raw), "dedicated account") || !strings.Contains(string(raw), "shared plugins") {
+				t.Error("guide omits cleanup of the dedicated account")
+			}
+			continue
+		}
+		_, bullet, _ := strings.Cut(string(raw), "**A failed reload or restart on Linux**")
+		bullet, _, _ = strings.Cut(bullet, "\n")
+		if !strings.Contains(bullet, "[MySQL and MariaDB](../RUNBOOK.md#check-a-mysql-or-mariadb-binding)") || !strings.Contains(bullet, "no second reload") {
+			t.Error("Linux recovery advice promises a second activation for a database")
+		}
 	}
 }
 

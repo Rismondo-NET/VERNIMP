@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
@@ -84,6 +86,68 @@ func TestLinuxServiceWithoutLiveCheckIsNeverVerified(t *testing.T) {
 	backupOK(t, w.app.DB.SQL().QueryRow(`SELECT state FROM deployment_bindings WHERE deployment_id=?`, w.dep().ID).Scan(&state))
 	if state != "bound" {
 		t.Fatalf("the binding is %q", state)
+	}
+}
+
+// MySQL and MariaDB: the agent proves the certificate on the computer, so its
+// refusals reach the person with the place where the cause is named.
+func TestLinuxMySQLDeliveryNamesItsRefusals(t *testing.T) {
+	binding := adapters.Binding{Kind: linuxbinding.Unchecked, Params: map[string]string{"unit": "mariadb.service", "fullchain_path": "/etc/web-tls/db.pem", "key_path": "/etc/web-tls/db.key"}}
+	w := workerSetupBinding(t, false, binding)
+	for _, refusal := range []struct{ code, words string }{
+		{"linux_activation_failed", "rejected the reload"},
+		{"linux_database_needs_attention", "automatic retries ended"},
+	} {
+		w.worker.Faults = workerdouble.Faults{Refuse: workerchan.Bind, RefuseReason: refusal.code}
+		if refusal.code == "linux_activation_failed" {
+			w.issue()
+		} else {
+			w.retry()
+		}
+		w.run(w.ended)
+		d := w.dep()
+		said := cause.Sentence(cause.Cause{Code: cause.WorkerRefusedByHost, Evidence: d.FailureEvidence}, false)
+		if d.State != "needs_attention" || d.FailureEvidence["hostReason"] != refusal.code || !strings.Contains(said, refusal.words) {
+			t.Fatalf("%s: %s %v: %s", refusal.code, d.State, d.FailureEvidence, said)
+		}
+	}
+	// The agent could not ask the server which certificate it presents.
+	w.worker.Faults = workerdouble.Faults{Refuse: workerchan.ReadBinding, RefuseReason: "linux_certificate_not_seen"}
+	w.retry()
+	w.run(w.ended)
+	d := w.dep()
+	if said := cause.Sentence(cause.Cause{Code: cause.WorkerRefusedByHost, Evidence: d.FailureEvidence}, false); d.State != "needs_attention" || !strings.Contains(said, "nothing was changed") || !strings.Contains(said, "--database-account") {
+		t.Fatalf("not seen: %s %v: %s", d.State, d.FailureEvidence, said)
+	}
+	w.worker.Faults = workerdouble.Faults{}
+	w.retry()
+	w.run(w.ended)
+	if d := w.dep(); d.State != "succeeded" || d.Stage != "bound" || w.worker.Writes[workerchan.Bind] != 1 {
+		t.Fatalf("delivery: %s %s, writes=%d", d.State, d.Stage, w.worker.Writes[workerchan.Bind])
+	}
+	// The file has a certificate that the server does not present. The agent
+	// then reports none as selected, and the same version is delivered again.
+	w.worker.Select(binding, "")
+	w.admin().must(202, "POST", "/api/v1/consumers/"+w.consumer+"/redeploy", map[string]any{"bindingId": w.binding, "versionNumber": 1})
+	w.run(func() bool { return w.worker.Writes[workerchan.Bind] == 2 && w.ended() })
+	if d := w.dep(); d.State != "succeeded" || d.Stage != "bound" {
+		t.Fatalf("delivery after a load outside VERNIMP: %s %s", d.State, d.Stage)
+	}
+}
+
+func TestLinuxMySQLPollConfirmsDelivery(t *testing.T) {
+	binding := adapters.Binding{Kind: linuxbinding.Unchecked, Params: map[string]string{"unit": "mariadb.service", "fullchain_path": "/etc/web-tls/db.pem", "key_path": "/etc/web-tls/db.key"}}
+	w := workerSetupBinding(t, false, binding)
+	w.worker.Faults = workerdouble.Faults{FailAfterWrite: workerchan.Bind, Reason: workerchan.DatabaseUnconfirmed}
+	w.issue()
+	w.run(func() bool { return w.worker.Writes[workerchan.Bind] == 1 })
+	at := len(w.worker.Trace)
+	w.worker.Faults = workerdouble.Faults{Refuse: workerchan.ReadBinding, RefuseReason: workerchan.DatabaseUnconfirmed}
+	w.run(func() bool { return slices.Contains(w.worker.Trace[at:], workerchan.ReadBinding) })
+	w.worker.Faults = workerdouble.Faults{}
+	w.run(w.ended)
+	if d := w.dep(); d.State != "succeeded" || d.Stage != "bound" || w.binds() != 2 || w.worker.Writes[workerchan.Bind] != 1 {
+		t.Fatalf("after poll: %s %s %v, binds %d, writes %d", d.State, d.Stage, d.FailureEvidence, w.binds(), w.worker.Writes[workerchan.Bind])
 	}
 }
 

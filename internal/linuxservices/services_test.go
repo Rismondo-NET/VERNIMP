@@ -868,7 +868,7 @@ func TestDeliveryIsOfferedOnlyWithACheckAndKnownCommands(t *testing.T) {
 		{"nginx", "nginx.service", ""}, {"openresty", "openresty.service", ""}, {"angie", "angie.service", ""}, {"haproxy", "", ""},
 		{"haproxy", "haproxy.service", ""}, {"haproxy", "haproxy@web.service", BlockUnit}, {"caddy", "caddy-api.service", BlockUnit},
 		{"postfix", "postfix@-.service", BlockUnit}, {"prometheus", "node_exporter.service", BlockUnit}, {"cockpit", "cockpit.service", BlockUnit},
-		{"mysql", "mariadb.service", BlockCheck}, {"freeradius", "", ""}, {"freeradius", "radiusd.service", ""}, {"openvpn", "", ""}, {"openvpn", "openvpn-server@a.service", ""}, {"strongswan", "", ""}, {"strongswan", "strongswan-swanctl.service", ""}, {"strongswan", "strongswan-starter.service", BlockUnit},
+		{"mysql", "mariadb.service", ""}, {"freeradius", "", ""}, {"freeradius", "radiusd.service", ""}, {"openvpn", "", ""}, {"openvpn", "openvpn-server@a.service", ""}, {"strongswan", "", ""}, {"strongswan", "strongswan-swanctl.service", ""}, {"strongswan", "strongswan-starter.service", BlockUnit},
 		{"zabbix-server", "zabbix-server.service", ""}, {"zabbix-agent", "zabbix-agent.service", ""},
 		{"gitlab", "gitlab-runsvdir.service", ""}, {"harbor", "", BlockContainer}, {"containers", "", ""}, {"containers", "docker.service", BlockContainer}, {"containers", "podman.service", BlockContainer}, {"proxmox", "pveproxy.service", BlockAdapter},
 	} {
@@ -1073,5 +1073,31 @@ func TestMountedFollowsTheDeepestMount(t *testing.T) {
 		if got := Mounted("/srv/a/x.pem", tt.mounts); got != tt.want {
 			t.Errorf("%s: %t", label, got)
 		}
+	}
+}
+
+// The agent finds the socket of MySQL or MariaDB in the server groups, also in
+// another group than the certificate. The socket of a client group does not
+// count, and a delivery is offered for the three single units only.
+func TestMySQLSocketFromTheServerGroups(t *testing.T) {
+	t.Parallel()
+	m := &maker{t: t, made: map[string]issued{}}
+	for name, c := range map[string]struct{ text, want string }{
+		"same group":    {"[mysqld]\nsocket = /run/db/a.sock\nssl_cert = " + c1 + "\nssl_key = " + k1 + "\n", "/run/db/a.sock"},
+		"other group":   {"[client]\nsocket = /run/client.sock\n[mariadb]\nsocket=/run/db/b.sock\n[mysqld]\nssl-cert = " + c1 + "\nssl-key = " + k1 + "\n", "/run/db/b.sock"},
+		"client only":   {"[client]\nsocket = /run/client.sock\n[mysqld]\nssl_cert = " + c1 + "\nssl_key = " + k1 + "\n", ""},
+		"relative path": {"[mysqld]\ndatadir = /srv/db\nsocket = db.sock\nssl_cert = " + c1 + "\nssl_key = " + k1 + "\n", "/srv/db/db.sock"},
+		// The paths of the certificate can come from SET PERSIST.
+		"socket alone": {"[mysqld]\nsocket = /run/db/c.sock\n", "/run/db/c.sock"},
+	} {
+		root := hostRoot(t, m, pair(map[string]string{"/etc/mysql/my.cnf": c.text}))
+		found := Inspect(t.Context(), &Reader{Root: root}, Lookup("mysql"), nil)
+		if found.Socket != c.want || strings.Contains(c.text, c1) != (len(found.Uses) == 1 && found.Uses[0].Cert == c1) {
+			t.Errorf("%s: %+v", name, found)
+		}
+	}
+	d := Lookup("mysql").Delivery
+	if !d.Unchecked() || d.Action != "reload" || d.Local != LocalMySQL || len(d.Activate) != 0 {
+		t.Errorf("delivery %+v", d)
 	}
 }
