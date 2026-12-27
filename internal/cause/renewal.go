@@ -42,6 +42,9 @@ func init() {
 		},
 		CAAForbidden: func(c Cause, _ bool) string {
 			ev := c.Evidence
+			if text(ev, "name") == "" || text(ev, "record") == "" {
+				return "A DNS CAA record prevented this certificate authority from issuing the certificate."
+			}
 			return fmt.Sprintf("CAA forbids issuance for %s (%s). %s", text(ev, "name"), text(ev, "record"), text(ev, "detail"))
 		},
 	})

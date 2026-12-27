@@ -29,7 +29,7 @@ func init() {
 		ACMARNOwnedBySlot:         "This ARN belongs to a VERNIMP slot. Use the slot so delivery cannot bypass the original place.",
 		ACMAccountChanged:         "The AWS account or region differs from the profile. Check the credential, role and certificate ARN.",
 		ACMCertificateNotImported: "The ARN must name an imported ACM certificate before VERNIMP can replace it.",
-		ACMSelectionChanged:       "ACM reports a different certificate now. Preview the current selection before attempting another delivery.",
+		ACMSelectionChanged:       "ACM reported a different certificate. Preview the current selection before attempting another delivery.",
 		ACMResponseInvalid:        "AWS did not return consistent certificate or identity metadata. Inspect the certificate and connection.",
 		ACMUnavailable:            "The cloud service did not answer the read or sign-in. Check service and network availability.",
 		ACMOperationRefused:       "The cloud service refused the certificate operation. Check the certificate configuration and permissions.",

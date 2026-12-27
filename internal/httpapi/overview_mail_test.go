@@ -298,3 +298,70 @@ func TestOverviewMailKeepsTheOtherEndsOfOneFailure(t *testing.T) {
 		t.Fatalf("unplanned %q", v)
 	}
 }
+
+// The mail goes to a channel, and a rule for a team can use the same one. Team
+// access opens no settings.
+func TestOverviewMailLeadsATeamToItsCertificate(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		team string
+		want bool
+	}{"no team": {"", false}, "its team": {"red", true}, "another team": {"blue", false}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := servedServer(t)
+			ctx := t.Context()
+			run(t, s, `DELETE FROM alerts`)
+			run(t, s, `INSERT OR IGNORE INTO teams(id,name) VALUES('red','Red'),('blue','Blue')`)
+			run(t, s, `UPDATE certificates SET name='app.example.test',owner_team_id='red' WHERE id='0'`)
+			run(t, s, `INSERT INTO notification_channels(id,name,kind,settings) VALUES('relay','Relay','syslog','{"host":"relay.example.test","port":6514}')`)
+			n := s.Service.Notifications
+			monday := 1
+			weekly, err := n.SaveRule(ctx, "admin", "", notify.RuleInput{Name: "Weekly", Events: []string{notify.Summary}, ChannelIDs: []string{"relay"}, Delivery: notify.Collected,
+				Schedule: &notify.Schedule{Frequency: "weekly", TimeZone: "UTC", Weekday: &monday, Hour: 7}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.team != "" {
+				if _, err := n.SaveRule(ctx, "admin", "", notify.RuleInput{Name: "Team", Events: []string{notify.Failure}, ChannelIDs: []string{"relay"}, TeamID: tc.team, Delivery: notify.Immediately}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			raise(t, s, "certificate", "0", "issuance_failed", map[string]any{"orderJob": "first", "orderCause": "secret_store_unreachable"})
+			w := mailWindow(s)
+			w.Channel = "relay"
+			mail := func() string {
+				t.Helper()
+				m, err := n.PreviewOverview(ctx, weekly, s.Overview(ctx, w))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return m.HTML + m.Text
+			}
+			check := func(state string) {
+				t.Helper()
+				if m := mail(); strings.Contains(m, "#certificates/0") != tc.want || strings.Contains(m, "#settings/secret-stores") == tc.want {
+					t.Errorf("%s: %s", state, m[strings.Index(m, "app.example.test"):])
+				}
+			}
+			check("open")
+			run(t, s, `UPDATE alerts SET state='closed',closed_ms=?,renewal_evidence=?`, store.Ms(w.Through.Add(-time.Hour)),
+				`{"orderJob":"first","profileCause":"dns_provider_authentication_failed","profileEvidence":{"dnsProfileId":"dns","dnsProfile":"Example zone"}}`)
+			if m := mail(); !strings.Contains(m, "was solved") || strings.Contains(m, "#settings/dns") == tc.want {
+				t.Errorf("solved: %s", m[strings.Index(m, "app.example.test"):])
+			}
+			// While open, failures are grouped by the DNS profile that blocks them.
+			n.SetMessageHint("north east")
+			run(t, s, `UPDATE alerts SET state='open',closed_ms=NULL`)
+			if m := mail(); strings.Contains(m, "#settings/dns") == tc.want || strings.Contains(m, "#certificates/0?linkHint=north+east") != tc.want {
+				t.Errorf("one certificate, team %q: DNS settings %v, certificate %v", tc.team, strings.Contains(m, "#settings/dns"), strings.Contains(m, "#certificates/0"))
+			}
+			run(t, s, `UPDATE certificates SET owner_team_id='red' WHERE id='1'`)
+			raise(t, s, "certificate", "1", "issuance_failed", map[string]any{"orderJob": "second", "profileCause": "dns_provider_authentication_failed",
+				"profileEvidence": map[string]any{"dnsProfileId": "dns", "dnsProfile": "Example zone"}})
+			if m := mail(); strings.Contains(m, "#settings/dns") == tc.want || tc.want && !strings.Contains(m, "#alerts?linkHint=north+east") {
+				t.Errorf("group, team %q: DNS settings %v, alerts %v", tc.team, strings.Contains(m, "#settings/dns"), strings.Contains(m, "#alerts"))
+			}
+		})
+	}
+}

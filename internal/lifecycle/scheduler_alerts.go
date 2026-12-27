@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/acmeserver"
@@ -15,12 +16,12 @@ import (
 // rows, including on the first pass after restart. A failed read falls back
 // to normal audited writes and is reported as a failed pass.
 type scheduledAlert struct{ certificate, condition string }
-type scheduledAlerts map[scheduledAlert]string
+type scheduledAlerts map[scheduledAlert]string // the message and the date in its facts
 
 func (s *Service) openScheduledAlerts(ctx context.Context) (scheduledAlerts, error) {
 	// A held check updates the console but cannot queue a notification.
 	rows, err := s.DB.SQL().QueryContext(ctx, `SELECT object_id,condition,
-		CASE WHEN json_extract(renewal_evidence,'$.deviceWindow')='due' THEN '' ELSE message END FROM alerts
+		CASE WHEN json_extract(renewal_evidence,'$.deviceWindow')='due' THEN '' ELSE message||' '||COALESCE(json_extract(renewal_evidence,'$.expires_at'),'') END FROM alerts
 		WHERE object_type='certificate' AND state='open' AND condition IN (?,?,?,?,?,?)`,
 		ConditionExpiring, conditionRenewalTooSoon, conditionClockSkew, conditionRenewalNotExtended, ConditionApprovalDue, ConditionApproval)
 	if err != nil {
@@ -108,7 +109,7 @@ func (s *Service) checkExpiry(ctx context.Context, open scheduledAlerts, policy 
 			message = "The newest manual certificate version has ended."
 		}
 	}
-	if open[scheduledAlert{v.CertificateID, ConditionExpiring}] == message {
+	if open[scheduledAlert{v.CertificateID, ConditionExpiring}] == fmt.Sprint(message, " ", facts["expires_at"]) {
 		return nil
 	}
 	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
@@ -162,6 +163,7 @@ func deviceWindowNotice(ctx context.Context, tx *sql.Tx, id string, facts map[st
 func expiryWarning(ctx context.Context, q store.Querier, id, version string, end time.Time, left time.Duration, report string) (string, map[string]any, error) {
 	ended := left <= 0
 	facts := expiryEvidence(ended)
+	facts["expires_at"] = end.UTC().Format(time.RFC3339)
 	var profile, protocol, auth, fingerprint string
 	var enabled, renew, missingCA bool
 	var days int
@@ -195,7 +197,7 @@ func expiryWarning(ctx context.Context, q store.Querier, id, version string, end
 	case left > time.Duration(days)*24*time.Hour:
 		reason = "early"
 	}
-	facts["deviceRenewal"], facts["scepProfileId"], facts["expires_at"] = reason, profile, end.UTC().Format(time.RFC3339)
+	facts["deviceRenewal"], facts["scepProfileId"] = reason, profile
 	if reason == "est" {
 		facts["deviceFingerprint"] = fingerprint // our issued leaf, never data from the listener
 	}

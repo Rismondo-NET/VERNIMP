@@ -17,6 +17,7 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
+	"github.com/Rismondo-NET/VERNIMP/internal/deploy"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -177,6 +178,11 @@ func (s *Service) observeAlert(ctx context.Context, tx *sql.Tx, a audit.Event, a
 	err := tx.QueryRowContext(ctx, `SELECT code,severity,payload FROM notification_alert_state WHERE object_type=? AND object_id=? AND condition=?`, args...).Scan(&beforeCode, &beforeSeverity, &old)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
+	}
+	// The scheduler repeats a failure to update its attempt count. What was
+	// said about the failure stays.
+	if a.Action == "alert.updated" && beforeCode != "" && a.Detail[audit.AlertRefreshed] == true {
+		return nil
 	}
 	m, err := s.alert(ctx, tx, a.ObjectType, a.ObjectID, condition, a.Detail)
 	if err != nil {
@@ -389,6 +395,10 @@ func (s *Service) route(ctx context.Context, tx *sql.Tx, m Message, condition *s
 				continue
 			}
 			sent[id] = true
+			m, err := forReaders(ctx, tx, rs, id, m)
+			if err != nil {
+				return err
+			}
 			var also []Rule
 			if aboutSilence(m) {
 				if also, err = alsoSending(ctx, tx, rs[i+1:], id, m); err != nil {
@@ -503,6 +513,9 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 	if err != nil {
 		return m, err
 	}
+	if bindingScoped && cert != "" && !object.removed {
+		page += "?binding=" + url.QueryEscape(cert)
+	}
 	m.URL = s.consoleLink(page)
 	o.Name = display(o.Name, 128)
 	if cert == "" {
@@ -545,12 +558,24 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 	}
 	ev := map[string]any{}
 	maps.Copy(ev, detail)
+	if code == "expiring" && kind == "certificate" && stringField(ev, "expires_at") == "" {
+		v, err := store.CurrentVersion(ctx, q, id)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return m, err
+		}
+		if err == nil && !v.NotAfter.IsZero() {
+			ev["expires_at"] = v.NotAfter.UTC().Format(time.RFC3339)
+		}
+	}
 	sev := "error"
 	rolledBack := false
-	var services, host string
+	var services, host, certificateName string
 	switch code {
 	case cause.ManualCSRReady, "chain_problem", "name_mismatch", "expiring", cause.UnmanagedExpiring, cause.RenewalUnseen, cause.FoundExpiring, "live_stale", "live_expiring", "delivery_window_expiry", "delivery_window_invalid", "renewal_not_extended", cause.ApprovalMissing, ApprovalDue, cause.HostIdentityExpiring, cause.HostIdentityCopied, cause.HostIdentityReturned, cause.NameUnreachable:
 		sev = "warning"
+		if (code == cause.ApprovalMissing || code == ApprovalDue) && cert != "" && cert == stringField(detail, "certificate") {
+			certificateName = stringField(detail, "certificateName")
+		}
 	case cause.ADCSListUnknown:
 		sev = "warning"
 	case cause.SetupWaits:
@@ -586,41 +611,50 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 			m.NextAction = "Ask a global administrator to re-confirm, replace or revoke the renewal approval."
 		}
 	case "issuance_failed":
-		if err := q.QueryRowContext(ctx, `SELECT cause_code,cause_evidence FROM jobs WHERE subject_type='certificate' AND subject_id=? AND state IN ('failed','needs_attention') AND cause_code<>'' ORDER BY updated_ms DESC,rowid DESC LIMIT 1`, id).Scan(&code, newEvidence{&ev}); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		problem := orderProblem(detail)
+		if problem.Code != "" {
+			code, summary = problem.Code, problem.Summary
+			maps.Copy(ev, problem.Evidence)
+		}
+		if problem.Next != "" {
+			m.NextAction = problem.Next
+		}
+		if problem.Page != "" && !object.removed {
+			m.URL = s.consoleLink(problem.Page)
+		}
+	case "not_serving":
+		problem, deployment, err := s.servingProblem(ctx, q, id, cert)
+		if err != nil {
 			return m, err
 		}
-		if code != "issuance_failed" {
-			summary = ""
+		if deployment != "" {
+			if services, host, err = s.openPlaces(ctx, q, deployment); err != nil {
+				return m, err
+			}
 		}
-	case "deploy_failed", "not_serving":
-		var deployment, state, typed string
-		err := q.QueryRowContext(ctx, `SELECT id,state,failure_code,failure_evidence FROM deployments d WHERE consumer_id=? AND certificate_id=?
+		ev = problem.Evidence
+		switch problem.Code {
+		case cause.ServedOtherCertificate:
+			code, summary = problem.Code, "A live check found a different certificate."
+			m.Title = "Endpoint does not serve the certificate"
+		case cause.EndpointNotObservable:
+			code, summary = problem.Code, "The TLS check did not return a certificate. Check DNS, connectivity and the listener."
+			m.Title = "Could not check the endpoint certificate"
+		}
+		if binding := stringField(ev, "bindingId"); binding != "" && !object.removed {
+			m.URL = s.consoleLink(page + "?binding=" + url.QueryEscape(binding))
+		}
+	case "deploy_failed":
+		var deployment, state, typed, adapter string
+		err := q.QueryRowContext(ctx, `SELECT d.id,d.state,d.failure_code,d.failure_evidence,c.name,u.adapter FROM deployments d
+			JOIN consumers u ON u.id=d.consumer_id
+			JOIN certificates c ON c.id=d.certificate_id WHERE d.consumer_id=? AND d.certificate_id=?
 			AND NOT EXISTS (SELECT 1 FROM retired_deliveries r WHERE r.id=d.id)
-			ORDER BY created_ms DESC,(failure_code<>'') DESC,rowid DESC LIMIT 1`, id, cert).Scan(&deployment, &state, &typed, newEvidence{&ev})
+			ORDER BY d.created_ms DESC,(d.failure_code<>'') DESC,d.rowid DESC LIMIT 1`, id, cert).Scan(&deployment, &state, &typed, newEvidence{&ev}, &certificateName, &adapter)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return m, err
 		}
-		if code == "not_serving" {
-			code = cause.ServedOtherCertificate
-			if deployment != "" {
-				var endpoint, served, expected string
-				var port int
-				err = q.QueryRowContext(ctx, `SELECT o.host,o.port,o.served_leaf_fp,o.expected_fp FROM observations o
-     JOIN deployment_bindings p ON p.deployment_id=o.deployment_id AND p.binding_id=o.binding_id
-     JOIN consumers c ON c.id=?
-     WHERE o.deployment_id=? AND o.purpose='deploy' AND o.fingerprint_match=0
-       AND json_array(c.adapter,p.kind) NOT IN (SELECT value FROM json_each(?))
-     ORDER BY o.checked_ms DESC,o.rowid DESC LIMIT 1`, id, deployment, s.Adapters.ReadBackOnlyKinds()).Scan(&endpoint, &port, &served, &expected)
-				if err == nil {
-					ev["endpoint"] = net.JoinHostPort(endpoint, strconv.Itoa(port))
-					ev["servedFingerprint"] = served
-					ev["expectedFingerprint"] = expected
-				}
-				if err != nil && !errors.Is(err, sql.ErrNoRows) {
-					return m, err
-				}
-			}
-		} else if typed != "" {
+		if typed != "" {
 			code, summary = typed, ""
 			if slices.Contains(cause.HeldServices(), typed) {
 				policy, err := store.GetPolicy(ctx, q)
@@ -636,22 +670,45 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 			}
 		}
 		if state == "rolled_back" {
-			var unproved int
-			if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM deployment_bindings p JOIN consumers c ON c.id=?
-    WHERE p.deployment_id=? AND p.state='restored' AND (p.replaces_fp='' OR json_array_length(p.endpoints)=0 OR json_array(c.adapter,p.kind) IN (SELECT value FROM json_each(?)))`, id, deployment, s.Adapters.ReadBackOnlyKinds()).Scan(&unproved); err != nil {
+			places, err := store.ListDeploymentBindings(ctx, q, deployment)
+			if err != nil {
 				return m, err
 			}
-			if unproved == 0 {
+			deploy.ApplyProbePolicy(s.Adapters, adapter, places)
+			m.Title = "Delivery failed and rollback could not be verified"
+			m.NextAction = "Open the system and check the previous selection before attempting another delivery."
+			if !slices.ContainsFunc(places, store.DeploymentBinding.RestoredUnverified) {
 				rolledBack = true
 				sev = "warning"
+				m.Title = "Delivery failed and was rolled back"
+				m.NextAction = "Open the system and choose Check live to see what the service serves."
 			}
 		}
-		if note := cause.RedeliveryNote(stringField(detail, "redelivery"), stringField(detail, "redeliveryReason")); note != "" {
-			m.NextAction = note
+		retry, reason := stringField(detail, "redelivery"), stringField(detail, "redeliveryReason")
+		switch {
+		case state == "rolling_back":
+			m.NextAction = "VERNIMP requested restoration of the previous certificate. Open the system to check whether it succeeded."
+		case retry == "scheduled":
+			m.NextAction = "VERNIMP scheduled another attempt. Open the system to check the result."
+		case retry == "held" && reason == "approval":
+			m.NextAction = "An automatic attempt needed approval. Ask an administrator to review delivery on the system."
+		default:
+			if note := cause.RedeliveryNote(retry, reason); note != "" {
+				m.NextAction = note
+			}
 		}
 	case ConditionFailed:
 		if reason := stringField(detail, "delivery_cause"); knownDeliveryCode.MatchString(reason) {
 			ev["deliveryCause"] = reason
+			switch reason {
+			case "notification_auth_failed":
+				summary = "The receiver refused authentication or access, or did not offer authentication. The notification could not be delivered."
+			case "notification_outcome_unknown":
+				summary = "The receiver may have accepted the notification."
+				m.NextAction = "Check the destination before sending again to avoid a duplicate."
+			case "notification_rejected":
+				summary = "The receiver rejected the notification. Messages on this channel may not reach you."
+			}
 		}
 	}
 	// A producer may provide a structured classification for its own condition.
@@ -674,6 +731,9 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 		sev = severity
 	}
 	safe := evidence(ev)
+	if certificateName != "" {
+		safe["certificateName"] = display(certificateName, 128)
+	}
 	if summary == "" {
 		causeEv := map[string]any{}
 		for k, v := range safe {

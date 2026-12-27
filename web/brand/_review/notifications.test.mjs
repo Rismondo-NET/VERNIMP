@@ -23,9 +23,39 @@ function editor(manage = true, tenant = false) {
     tables: { time: () => ({}), readPages: async () => ({ messages: [], total: 0, all: 0 }) },
   };
   vm.runInNewContext(readFileSync(new URL('../../static/views-notifications.js', import.meta.url), 'utf8'), { window: { Vernimp: V } });
-  return { calls, data, closed: () => closed, load: V.views['settings-notifications'].load, page: (values, embedded = true) => V.views['settings-notifications'].render(values, { embedded }),
+  return { V, calls, data, closed: () => closed, load: V.views['settings-notifications'].load, page: (values, embedded = true) => V.views['settings-notifications'].render(values, { embedded }),
     open(name, id = '') { handlers.get(name)({ dataset: { id } }); return spec; } };
 }
+
+test('queued and cancelled messages cannot hide the latest attempted result or retry date', async () => {
+  const { V, load, page, data } = editor();
+  V.causes = { block: (c) => c.summary };
+  const events = [
+    { state: 'cancelled' }, { state: 'pending' },
+    { state: 'parked', result: { cause: { summary: 'Authentication refused.' } } },
+    { state: 'retrying', next_at: 'later' },
+  ].map((m, i) => ({ ...m, channel_id: 'ch', id: String(i) }));
+  V.api.call = async (name) => name === 'notificationOutbox' ? { messages: events } : data;
+  for (const params of [{ id: 'ch' }, {}]) {
+    const body = page(await load(params), false);
+    assert.match(body, /Authentication refused/);
+    assert.match(body, /Queued/);
+    assert.match(body, /Next attempt: later/);
+  }
+});
+
+test('a failed supplemental lookup leaves the channel, history and test controls usable', async () => {
+  const { V, load, page, data } = editor();
+  V.api.call = async (name, args) => {
+    if (name === 'notificationOutbox' && args?.query) throw Error('timeout');
+    return data;
+  };
+  const body = page(await load({ id: 'ch' }), false);
+  assert.match(body, /Result unavailable/);
+  assert.match(body, /Relay/);
+  assert.match(body, /Send a test message/);
+  assert.match(body, /Recent messages/);
+});
 
 test('notification modal owns Cancel across changes to kind and delivery', () => {
   const view = editor();

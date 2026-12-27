@@ -134,7 +134,10 @@
     chain_problem: { icon: 'certificate', headline: 'detail' },
     name_mismatch: { icon: 'certificate', headline: 'detail' },
     issuance_failed: { icon: 'alert', headline: 'detail' },
-    expiring: { icon: 'expired', headline: 'detail' },
+    expiring: {
+      icon: 'expired',
+      headline: (c) => c.evidence?.expiresAt ? `${c.summary} Expiry date ${c.evidence.expiresAt}.` : c.summary,
+    },
     deploy_failed: { icon: 'alert', headline: 'detail' },
     not_serving: { icon: 'certificate', headline: 'detail' },
     sign_in_certificate_expiry: plain('expired', 'the sign-in certificate is about to expire', 'Prepare the next certificate, register it on the app registration, test the sign-in and activate it. The old one keeps working until then.', '#settings/signin', 'Open the sign-in settings'),

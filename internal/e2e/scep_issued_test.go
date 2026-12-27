@@ -296,8 +296,10 @@ func TestWithheldRenewalKeepsDeviceExpiry(t *testing.T) {
 		t.Fatal("another order was allowed during the hold")
 	}
 	expiry := openAlertFor(admin, id, "expiring")
-	if !strings.Contains(expiry["cause"].(map[string]any)["summary"].(string), "current") {
-		t.Error("expiry warning must refer to the current certificate")
+	why := expiry["cause"].(map[string]any)
+	if ends := why["evidence"].(map[string]any)["expiresAt"]; ends != cert.NotAfter.UTC().Format(time.RFC3339) ||
+		why["summary"] != "VERNIMP had no accepted replacement for this EST certificate." {
+		t.Errorf("expiry warning must be about the accepted certificate that ends %v: %v", cert.NotAfter, why)
 	}
 	admin.must(409, "POST", "/api/v1/alerts/"+expiry["id"].(string)+"/resume-enrollment", map[string]any{"clearToken": expiry["clearToken"]})
 	resumeDevice(admin, openAlertFor(admin, id, "scep_acme_withheld"))

@@ -84,7 +84,7 @@ func (a *Authority) Finished(ctx context.Context, job engine.Job, step string, e
 	if job.CauseCode == cause.ApprovalMissing && job.Params["action"] == approval.ActionRenew {
 		return nil
 	}
-	return a.Audit.RaiseAlert(ctx, a.DB.SQL(), "certificate", job.SubjectID, conditionIssuance, fmt.Sprintf("step %s: %v", step, err))
+	return a.Audit.RaiseIssuanceFailure(ctx, a.DB.SQL(), job.SubjectID, job.ID, fmt.Sprintf("step %s: %v", step, err), nil)
 }
 
 func (a *Authority) issue(ctx context.Context, job engine.Job) error {

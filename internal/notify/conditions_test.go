@@ -35,12 +35,12 @@ func (c alertCase) evidence() map[string]any {
 var raisedAlerts = map[string][]alertCase{
 	`acme/issuer.go | "job" | approvalMissing`:                                 {{"job", "issue-a", cause.ApprovalMissing}},
 	`acme/issuer.go | objectType | store.StatusCredentialRejected`:             {{"ca_profile", "ca", cause.CredentialRejected}, {"dns_profile", "dns", cause.CredentialRejected}},
-	`acme/profile_failure.go | "certificate" | ConditionIssuance`:              {{"certificate", "a", "issuance_failed"}},
+	`acme/profile_failure.go | RaiseIssuanceFailure`:                           {{"certificate", "a", cause.IssuanceFailed}},
 	`acmeserver/maintenance.go | validationAlertObject | grantExpiryCondition`: {{"acme_profile_account", "enroll/account-1", "acme_grant_expiring"}},
 	`acmeserver/validation.go | validationAlertObject | validationCondition`:   {{"acme_profile_account", "enroll/account-1", "acme_validation_failed"}},
 	`adcs/issuer.go | "certificate" | condition`: {{"certificate", "a", cause.ADCSCAError}, {"certificate", "a", cause.ADCSIssuedOutOfBand},
 		{"certificate", "a", cause.ADCSRevoked}, {"certificate", "a", cause.ADCSInvalidCertificate}, {"certificate", "a", cause.ADCSProfileChanged}},
-	`adcs/issuer.go | "certificate" | conditionIssuance`:                                       {{"certificate", "a", "issuance_failed"}},
+	`adcs/issuer.go | RaiseIssuanceFailure`:                                                    {{"certificate", "a", cause.IssuanceFailed}},
 	`app/anchor.go | "system" | ConditionAuditChain`:                                           {{"system", "audit", "audit_chain"}},
 	`app/anchor.go | "tenant" | ConditionTenantAuditChain`:                                     {{"tenant", "tenant-1", "tenant_audit_chain"}},
 	`app/contain.go | "system" | engine.ConditionPassPanicked`:                                 {{"system", "task:cleanup", "pass_panicked"}},
@@ -95,11 +95,12 @@ var raisedAlerts = map[string][]alertCase{
 	`issuingca/expiry.go | "ca_profile" | cause.IssuingCAExpiring`:                             {{"ca_profile", "issuing", cause.IssuingCAExpiring}},
 	`issuingca/expiry.go | "ca_profile" | cause.IssuingCAExpiryCheckFailed`:                    {{"ca_profile", "issuing", cause.IssuingCAExpiryCheckFailed}},
 	`issuingca/expiry.go | "certificate" | cause.IssuingCARetired`:                             {{"certificate", "a", cause.IssuingCARetired}},
-	`issuingca/issuer.go | "certificate" | conditionIssuance`:                                  {{"certificate", "a", "issuance_failed"}},
+	`issuingca/issuer.go | RaiseIssuanceFailure`:                                               {{"certificate", "a", cause.IssuanceFailed}},
 	`lifecycle/adcs_crl.go | "ca_profile" | listUnknown`:                                       {{"ca_profile", "ca", cause.ADCSListUnknown}},
 	`lifecycle/adcs_crl.go | "ca_profile" | cause.ADCSListInUse`:                               {{"ca_profile", "ca", cause.ADCSListInUse}},
 	`lifecycle/actions.go | "ca_profile" | causes.IssuingCATrustChanged`:                       {{"ca_profile", "issuing", cause.IssuingCATrustChanged}},
-	`lifecycle/actions.go | "certificate" | condition`:                                         {{"certificate", "a", cause.ADCSCAError}, {"certificate", "a", "issuance_failed"}},
+	`lifecycle/actions.go | "certificate" | known`:                                             {{"certificate", "a", cause.ADCSCAError}},
+	`lifecycle/actions.go | RefreshIssuanceFailure`:                                            {{"certificate", "a", cause.IssuanceFailed}},
 	`lifecycle/actions.go | "consumer" | causes.HostInspectOnly`:                               {{"consumer", "target", cause.HostInspectOnly}},
 	`lifecycle/actions.go | "consumer" | why.Code`:                                             {{"consumer", "target", cause.PriorAtomicUploadUnresolved}},
 	`lifecycle/approval_parking.go | kind | condition`:                                         {{"certificate", "a", ApprovalDue}, {"certificate", "a", cause.ApprovalMissing}, {"consumer", "target", cause.ApprovalMissing}},
@@ -160,6 +161,10 @@ var alertLinks = map[string]string{
 	"tenant": "settings/tenants", "worker_host": "hosts/host-1",
 }
 
+// issuanceFailure ends the names of the two functions of the audit writer that
+// may raise a failed order. They replace or keep its facts as one unit.
+const issuanceFailure = "IssuanceFailure"
+
 // raisingCalls finds the calls that open an alert, by file and by the source
 // text of the object type and the condition.
 func raisingCalls(t *testing.T) []string {
@@ -196,6 +201,9 @@ func raisingCalls(t *testing.T) []string {
 				return true
 			}
 			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if ok && strings.HasSuffix(sel.Sel.Name, issuanceFailure) {
+				found[rel+" | "+sel.Sel.Name] = true
+			}
 			if !ok || !strings.HasPrefix(sel.Sel.Name, "RaiseAlert") {
 				return true
 			}
@@ -221,7 +229,7 @@ func alertFixture(t *testing.T) *Service {
  INSERT INTO system_setups(id,author_id,connection_profile_id,plan,state,created_ms,updated_ms) VALUES('setup','requester','p','{}','open',0,0);
  INSERT INTO worker_hosts(id,hostname,display_name,address,environment,fingerprint,state,created_ms,csr) VALUES('host-1','web-01.example.test','Web 01','192.0.2.10','lab','f1','active',0,'');
  INSERT INTO dns_profiles(id,name,provider,credential_secret_id,environment,created_ms) VALUES('dns','Example zone','test','','lab',0);
- INSERT INTO jobs(id,kind,idempotency_key,subject_type,subject_id,state,next_run_ms,created_ms,updated_ms) VALUES('issue-a','issue_certificate','issue-a','certificate','a','needs_attention',0,0,0);
+ INSERT INTO jobs(id,kind,idempotency_key,subject_type,subject_id,state,next_run_ms,created_ms,updated_ms) VALUES('issue-a','issue','issue-a','certificate','a','needs_attention',0,0,0);
  INSERT INTO acme_orders(id,certificate_id,job_id,ca_profile_id,state,key_secret_id,created_ms,updated_ms) VALUES('order','a','issue-a','ca','failed','',0,0);
  INSERT INTO dns_records(id,order_id,dns_profile_id,name,value,state,created_ms,updated_ms) VALUES('record','order','dns','_acme-challenge.example.test','v','created',0,0);
  INSERT INTO approvals(id,kind,certificate_id,state,created_by,created_ms,expires_ms) VALUES('grant','standing','a','active','requester',0,1);
@@ -268,6 +276,11 @@ func TestEveryRaisedAlertIsExplained(t *testing.T) {
 	for call := range raisedAlerts {
 		if !slices.Contains(found, call) {
 			t.Errorf("%s no longer opens an alert", call)
+		}
+		for _, c := range raisedAlerts[call] {
+			if (c.condition == cause.IssuanceFailed) != strings.HasSuffix(call, issuanceFailure) {
+				t.Errorf("%s raises %s. Only the functions of the audit writer for failed orders may do that, or the alert keeps facts of another order.", call, c.condition)
+			}
 		}
 	}
 

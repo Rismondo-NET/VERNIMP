@@ -3,8 +3,10 @@ package audit
 import (
 	"context"
 	"database/sql"
+	"maps"
 	"time"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -34,6 +36,45 @@ func (w *Writer) RaiseAlertWithEvidence(ctx context.Context, q store.Querier, ob
 // whose occurrences count episodes, with the usual audit and notification events.
 func (w *Writer) RaiseAlertEpisode(ctx context.Context, q store.Querier, objectType, objectID, condition, message string, evidence map[string]any) error {
 	return w.raiseAlert(ctx, q, objectType, objectID, condition, message, evidence, store.RaiseAlertEpisode)
+}
+
+// AlertRefreshed marks an update that repeats a failure already reported.
+const AlertRefreshed = "refreshed"
+
+// RaiseIssuanceFailure is the only way an issuer reports a failed order. The
+// facts of this job replace all facts stored with the alert, also when it opens
+// again: another job, or another issuer, may have raised it before.
+func (w *Writer) RaiseIssuanceFailure(ctx context.Context, q store.Querier, certificateID, jobID, message string, facts map[string]any) error {
+	own := map[string]any{}
+	maps.Copy(own, facts)
+	own["orderJob"] = jobID
+	return w.inTx(ctx, q, func(tx *sql.Tx) error {
+		if err := w.RaiseAlertWithEvidence(ctx, tx, "certificate", certificateID, cause.IssuanceFailed, message, own); err != nil {
+			return err
+		}
+		return store.SetAlertEvidence(ctx, tx, "certificate", certificateID, cause.IssuanceFailed, own)
+	})
+}
+
+// RefreshIssuanceFailure updates only the text of this job's alert. A closed
+// alert opens again and then knows only the job.
+func (w *Writer) RefreshIssuanceFailure(ctx context.Context, q store.Querier, certificateID, jobID, message string) error {
+	return w.inTx(ctx, q, func(tx *sql.Tx) error {
+		facts, open, err := store.OpenAlertEvidence(ctx, tx, "certificate", certificateID, cause.IssuanceFailed)
+		if err != nil {
+			return err
+		}
+		if !open {
+			return w.RaiseIssuanceFailure(ctx, tx, certificateID, jobID, message, nil)
+		}
+		if owner, _ := facts["orderJob"].(string); owner != "" && owner != jobID {
+			return nil
+		}
+		detail := map[string]any{}
+		maps.Copy(detail, facts)
+		detail[AlertRefreshed] = true
+		return w.RaiseAlertEpisode(ctx, tx, "certificate", certificateID, cause.IssuanceFailed, message, detail)
+	})
 }
 
 func (w *Writer) raiseAlert(ctx context.Context, q store.Querier, objectType, objectID, condition, message string, evidence map[string]any,

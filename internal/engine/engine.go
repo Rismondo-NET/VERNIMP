@@ -1283,6 +1283,25 @@ func (e *Engine) finishObserved(ctx context.Context, h Handler, job Job, rec Ste
 	return e.finish(ctx, h, job, rec.Name, JobNeedsAttention, failure)
 }
 
+// DiagnosticLimit keeps the terminal outcome of a step when a subsequent
+// read to explain that outcome hit a rate limit. Only the read sets a pause.
+// It is for Do, not for Reconcile: an exhausted read-back does not look at it.
+type DiagnosticLimit struct {
+	Failure error
+	Limit   *remote.Error
+}
+
+func (d *DiagnosticLimit) Error() string { return d.Failure.Error() }
+func (d *DiagnosticLimit) Unwrap() error { return d.Failure }
+
+func (e *Engine) pauseRead(ctx context.Context, rec StepRecord, limit *remote.Error, reason string) error {
+	if limit.Host == "" {
+		return nil
+	}
+	delay := max(e.Policy.Backoff(rec.Attempts+1, e.Random()), limit.RetryAfter)
+	return e.PauseHost(ctx, limit.PauseKey(), e.Clock.Now().Add(delay), reason)
+}
+
 func (e *Engine) finishReadFailure(ctx context.Context, h Handler, job Job, rec StepRecord, refusal, readErr error) error {
 	if refused, ok := remote.As(readErr); ok {
 		switch refused.Kind {
@@ -1291,11 +1310,8 @@ func (e *Engine) finishReadFailure(ctx context.Context, h Handler, job Job, rec 
 				return err
 			}
 		case remote.RateLimited:
-			if refused.Host != "" {
-				delay := max(e.Policy.Backoff(rec.Attempts+1, e.Random()), refused.RetryAfter)
-				if err := e.PauseHost(ctx, refused.PauseKey(), e.Clock.Now().Add(delay), readErr.Error()); err != nil {
-					return err
-				}
+			if err := e.pauseRead(ctx, rec, refused, readErr.Error()); err != nil {
+				return err
 			}
 		}
 	}
@@ -1370,6 +1386,12 @@ func (e *Engine) failed(ctx context.Context, h Handler, job Job, rec StepRecord,
 	}
 	switch kind {
 	case remote.Terminal, remote.Conflict, remote.Unauthorized:
+		var diagnostic *DiagnosticLimit
+		if errors.As(cause, &diagnostic) {
+			if err := e.pauseRead(ctx, rec, diagnostic.Limit, diagnostic.Limit.Msg); err != nil {
+				return err
+			}
+		}
 		if wasUnknown {
 			// A refused read-back gives no evidence about the earlier write.
 			if kind == remote.Unauthorized {

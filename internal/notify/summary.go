@@ -144,6 +144,10 @@ func (s *Service) scheduleRule(ctx context.Context, tx *sql.Tx, r Rule, now time
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM notification_outbox WHERE event='summary' AND instr(event_id,?)=1 AND state='sending')`, prefix).Scan(&sending); err != nil || sending {
 		return err
 	}
+	all, err := rules(ctx, tx, ` ORDER BY r.id`)
+	if err != nil {
+		return err
+	}
 	for _, channel := range channels {
 		start, err := summaryStart(ctx, tx, r.ID, channel)
 		if err != nil {
@@ -160,6 +164,18 @@ func (s *Service) scheduleRule(ctx context.Context, tx *sql.Tx, r Rule, now time
 		}
 		d.OpenAlerts = withoutChannel(d.OpenAlerts, channel)
 		d.CollectedEvents = withoutChannel(d.CollectedEvents, channel)
+		for _, items := range [][]DigestItem{d.OpenAlerts, d.CollectedEvents} {
+			for i, item := range items {
+				if item.Object.Type != "certificate" {
+					continue
+				}
+				m, err := forReaders(ctx, tx, all, channel, Message{Object: &item.Object, CertificateIDs: []string{item.Object.ID}, Cause: item.Cause, URL: item.URL})
+				if err != nil {
+					return err
+				}
+				items[i].URL = m.URL
+			}
+		}
 		m := Message{Version: 1, Event: Summary, EventID: eventID(r.ID, now), OccurredAt: now, Subject: "VERNIMP summary: " + r.Name,
 			URL: s.consoleLink("alerts"), Summary: &d}
 		if o := overviews[channel]; o != nil {

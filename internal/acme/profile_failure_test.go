@@ -41,7 +41,7 @@ func TestIssuanceAddressRefusalReachesJobAndAlert(t *testing.T) {
 			t.Fatal("job or alert exposed the DNS answer")
 		}
 		if code == "" {
-			if len(a.RenewalEvidence) != 0 {
+			if a.RenewalEvidence["profileCause"] != nil || a.RenewalEvidence["profileEvidence"] != nil || a.RenewalEvidence["orderJob"] != job.ID {
 				t.Fatal("an unrelated failure retained the previous profile")
 			}
 			return

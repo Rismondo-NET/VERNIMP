@@ -362,8 +362,9 @@ func (s *Server) incidentMembers(c *call, f *fleet) ([]member, error) {
 		return nil, err
 	}
 	var out []member
+	manage := authz.Allow(authz.Role(c.user.Role), authz.Manage)
 	for i, a := range alerts {
-		cv, _, words, err := s.describeAlertWith(ctx, deliveries[i], a)
+		cv, _, words, err := s.describeAlertWith(ctx, deliveries[i], a, manage)
 		if err != nil {
 			return nil, err
 		}

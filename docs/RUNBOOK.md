@@ -3333,9 +3333,32 @@ Automatic endpoint checks and stale-reading warnings follow the latest delivery 
 
 Enter the server or URL of a channel and save it. A server in your own network needs no extra permission, and neither does the receiver of the external heartbeat under **Settings → Monitoring**. VERNIMP refuses only addresses that are never a receiver: loopback, link-local and other special-purpose addresses, and those of cloud metadata services. An added tenant also reaches only the networks assigned to it. Messages that an earlier version held back for a missing entry in **Allowed private addresses** are sent after the update. Mail, webhooks and the heartbeat always need TLS with a certificate that is valid for the server name.
 
-Every alert message names the object, says what is wrong and what to do, and links to the page of that object, on every kind of channel. An agent that stops reporting is named by its host name with its last contact, for example. A resolved message repeats the problem that ended. Messages never quote text from a device or a CA. Open the link for those details. Alerts that were open before the upgrade use the new text in their next reminder and when they resolve.
+Every alert message names the object, says what happened and what to do, and links to the console. An agent that stops reporting is named by its host name with its last contact, for example. A resolved message repeats the problem that ended. Messages never quote text from a device or a CA. Open the link for those details. A message already queued can retain its original wording. Check the console for the current result.
 
-When four or more alerts of the same kind wait for a channel, they are sent as one message, for example **Failure: 12 systems**. It lists up to 50 objects with their own links. The same applies to reminders and resolved alerts. **Recent messages** shows the shared message and each alert it covered. If one of the alerts no longer qualifies for the channel before a retry, the shared message is cancelled and the others are sent again. The attempts already made still count. A webhook receives the list in `group`, and `object` is absent.
+- For a stopped order, **Alerts** keeps the cause and **Details** beside any new attempt. Choose **Open order** to check its result. An overdue attempt has missed its scheduled time. If processing is paused, an administrator must check the server. A new failure replaces the earlier cause, details and link, also after a change of certificate authority. A scheduler update for a different order leaves them alone.
+- The authority’s reason for refusing an order takes precedence. For a CAA refusal, check the CAA record for the affected name. If the authority gives no reason, VERNIMP checks whether it rejected the selected validation method. A rate limit on that check pauses the directory. The order stays failed and VERNIMP never repeats issuance to diagnose it. Without evidence of a cause the advice stays general.
+- A DNS credential alert leads to its provider. An administrator can test an unavailable secret store in **Settings → Secret stores**. In the console readers without that access get the certificate link instead.
+- A team rule on a channel changes Settings links for certificates owned by that team, even when the rule selects fewer certificates or environments. Messages, reminders and summaries from any rule on that channel lead to the certificate. For a DNS or CA profile affecting several certificates, the overview mail leads the team to **Alerts**. Each rule still applies its own delivery filters.
+- An expiry warning for the newest version can appear before delivery. To see which certificate a service presents, use **Check live**.
+- A live comparison links to the affected binding. A different fingerprint means the endpoint served another certificate. If the check returned no certificate, check the address and connectivity first. After rollback, use **Check live** to see what the service presents before deciding whether to deliver again.
+- A channel alert opens **Settings → Notifications** with that channel first. Its last result, queued work and next retry are separate. If the result is unavailable, check **Recent messages**. For an unknown outcome, check the destination before resending to avoid a duplicate. After correcting the settings, choose **Send a test message**. An accepted test closes the channel alert. Check the destination to confirm receipt.
+
+When four or more alerts of the same kind with the same title and next step wait for a channel, they are sent as one message, for example **Failure: 12 systems**. It lists up to 50 objects with their own links. The same applies to reminders and resolved alerts. **Recent messages** shows the shared message and each alert it covered. If one of the alerts no longer qualifies for the channel before a retry, the shared message is cancelled and the others are sent again. The attempts already made still count. A webhook receives the list in `group`, and `object` is absent.
+
+### Webhook v1 live check and delivery codes
+
+If a receiver used `served_other_certificate` for every failed live check, match all three live check codes after upgrading. The payload version stays 1.
+
+| Observation or alert | `cause.code` | Optional `cause.evidence` |
+| --- | --- | --- |
+| The endpoint served a different leaf | `served_other_certificate` | `expectedFingerprint` and `servedFingerprint` |
+| The check timed out or returned no usable leaf | `endpoint_not_observable` | Endpoint without fingerprints |
+| No failed comparison is available for this alert | `not_serving` | No fingerprints |
+| Delivery failed | The specific failure code or `deploy_failed` | `certificateName` identifies the certificate on a shared system |
+
+The console URL can include `?binding=` to select the affected service. Use the complete URL, including any tenant hint. A delivery for which VERNIMP requested rollback needs a check on the system to confirm the result.
+
+### Silent computers
 
 An agent counts as silent five minutes after its last contact, or five minutes after the server started if that is later. A restart or an outage of the server therefore does not report every agent. Only agents that stay away afterwards are reported.
 

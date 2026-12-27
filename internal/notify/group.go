@@ -74,7 +74,8 @@ func (s *Service) group(ctx context.Context, tx *sql.Tx, id string) (string, err
 	// a message again, but not with those that have not been tried yet.
 	rows, err := tx.QueryContext(ctx, `SELECT id,payload,next_ms<=? FROM notification_outbox WHERE channel_id=? AND event=? AND `+waiting+` AND next_ms<=max(?,created_ms+?) AND attempts=?
  AND (instr(event_id,'reminder:')=1)=? AND json_extract(payload,'$.object.type')=? AND json_extract(payload,'$.cause.code')=?
- ORDER BY rowid LIMIT ?`, store.Ms(now), channel, event, store.Ms(now.Add(wait)), store.Ms(now), wait.Milliseconds(), attempts, reminder, first.Object.Type, first.Cause.Code, limit)
+ AND coalesce(json_extract(payload,'$.title'),'')=? AND coalesce(json_extract(payload,'$.next_action'),'')=?
+ ORDER BY rowid LIMIT ?`, store.Ms(now), channel, event, store.Ms(now.Add(wait)), store.Ms(now), wait.Milliseconds(), attempts, reminder, first.Object.Type, first.Cause.Code, first.Title, first.NextAction, limit)
 	if err != nil {
 		return "", err
 	}
@@ -126,7 +127,7 @@ func (s *Service) group(ctx context.Context, tx *sql.Tx, id string) (string, err
 			if event == Resolved {
 				c.Summary = "These alerts are no longer open."
 			} else if entry, _ := explain(c.Code, first.Object.Type, nil); entry.summary != "" {
-				m.Title, c.Summary, m.NextAction = entry.title, entry.summary, s.nextStep(c.Code, first.Object.Type, nil)
+				c.Summary = entry.summary
 			} else {
 				c.Summary = "Several alerts of the same kind are open."
 			}
