@@ -895,7 +895,7 @@ The server opens HTTPS connections to `login.microsoftonline.com`, `graph.micros
 5. Check the tenant name and answer `yes`. The script creates the app registration without a password, uploads the public certificate of the profile and grants admin consent for `scep_challenge_provider` and `Application.Read.All`. For a [device identity profile without a list](#certificates-with-the-entra-device-id) it also grants `DeviceManagementConfiguration.Read.All`. It creates a **Trusted certificate** profile for each CA certificate and a **SCEP certificate** profile for Windows devices. It assigns them to nobody and names them with their IDs at the end. With Microsoft AD CS the script takes the validity of the template from the newest reading of each agent, and the profile page says when that was. If no agent read it, if two agents read different values or if the CA no longer offers the template in a newest reading, VERNIMP does not know the validity. Then the page and the script say so, and the script assumes one year. In that case edit the profile, read the templates from Active Directory and copy the script again, or correct the validity period and the renewal threshold in the SCEP profile before you assign it. The profile page says when Windows starts to renew. The production grant has to be valid then, so extend it in time.
 6. Paste the last line of the script under **Result of the script**. VERNIMP saves the two IDs, leaves all other settings as they are and checks the connection. For a new app registration Entra ID can need a few minutes. Then choose **Check connection** again.
 7. A production profile needs its approval now. An approval before the connection is refused, because saving the IDs would end it.
-8. In Intune, assign the new profiles to the same group. Start with one device. The certificate can take some minutes: a sync on the device right after the assignment can end without it, and Intune then starts the next one by itself.
+8. In Intune, assign the new profiles to the same group. Start with one device. Only a [device identity profile without a list](#certificates-with-the-entra-device-id) waits here: assign nothing before its page asks for it, and go on there with step 2. The certificate can take some minutes: a sync on the device right after the assignment can end without it, and Intune then starts the next one by itself.
 
 The script holds no secret. Run it again after an interruption, or when a certificate was replaced. It adds what is missing. It knows the app registration by its unique name and its Intune profiles by the profile ID in their description, so keep that text. If Microsoft Graph does not answer while the script creates the app registration or an Intune profile, the script looks for it for up to a minute, also while reading fails, and uses it instead of sending the creation again. For these creations it turns off the Graph module's own repeat after a server error (`Set-MgRequestContext -MaxRetry 0`) and sets your value back afterwards. If the object is still not shown, the script stops without a further change and asks you to run it again in a few minutes. Wait that long: a run that starts while Intune does not list the new profile yet makes a second one, and a run that starts while Entra ID does not show the new app registration yet gives it its first name and sign-in audience again and says so. If Intune has two profiles of the script, the script stops and names both. It never changes an Intune profile that exists. If one has another subject, alternative name, key usage or extended key usage than this profile needs, the script stops and names the difference. Correct it in Intune, or delete it there and run the script again.
 
@@ -914,6 +914,8 @@ The script covers Windows devices. Profiles for macOS, iOS and Android, and cert
 5. Choose **Check connection**. It proves the sign-in and finds the validation service. Whether Intune accepts `scep_challenge_provider` shows only with the first device.
 
 For the profiles in Intune:
+
+A [device identity profile without a list](#certificates-with-the-entra-device-id) is different: create exactly one **SCEP certificate** profile, for Windows, with its trusted certificate profiles, and assign nothing. Then go on there with step 2.
 
 1. Create a **Trusted certificate** profile for each platform with the root certificate of the issuing CA, and another one for each CA between the root and the device certificate.
 2. Create a **SCEP certificate** profile for each platform and assign it to the same groups. Select the trusted certificate profile of the root under **Root certificate**.
@@ -963,9 +965,9 @@ A new profile needs no list of devices. Every device that gets the Intune profil
 **Set up a profile without a list**
 
 1. Create the profile, run the script and paste its last line, as under [Connect with the script](#devices-managed-by-intune). The script asks for one permission more than for other profiles, `DeviceManagementConfiguration.Read.All`.
-2. Wait until the profile page asks you to assign the Intune profile. Assign it only then. If a device could get it before VERNIMP has checked the other SCEP profiles, the profile needs a new mark.
-3. Assign the profile and its trusted certificate profiles to a group with one device. When the page no longer says **Devices get no certificates from this profile now**, sync the device and compare the ID in its certificate with Entra ID. Add more devices only after that.
-4. A production profile needs its approval as well.
+2. If the profile has the status **Needs approval**, choose **Approve enrollment…**. Until then the page does not ask for the next step. A profile outside production needs none.
+3. Wait until the profile page asks you to assign the Intune profile. Assign it only then. If a device could get it before VERNIMP has checked the other SCEP profiles, the profile needs a new mark.
+4. Assign the profile and its trusted certificate profiles to a group with one device. When the profile is **Active**, sync the device and compare the ID in its certificate with Entra ID. Add more devices only after that.
 
 **What VERNIMP checks for each certificate**
 
@@ -1001,7 +1003,7 @@ If several profiles belong to the same Entra tenant, every reading counts agains
 
 1. Choose **New mark…** on the profile page. The old mark never counts again.
 2. In Intune, replace the **Subject name format** with the new value from the page. Or delete the old profile and run the script again: it never changes a profile that exists.
-3. Sync one device and check its certificate before the others follow. VERNIMP accepts requests with the new mark as soon as the page says that enrollment is on. When Intune makes the devices ask again was not tested. The certificates they have stay valid until they expire or you revoke them.
+3. Sync one device and check its certificate before the others follow. VERNIMP accepts requests with the new mark as soon as the profile is **Active** again. When Intune makes the devices ask again was not tested. The certificates they have stay valid until they expire or you revoke them.
 
 **With a list.** Choose **Only the devices on a list** and enter the IDs as Entra ID shows them under **Devices**. Then only these devices get a certificate, renewals included, and VERNIMP does not depend on the other Intune profiles. The mark is needed here too. **Remove the list…** on the page of an existing profile switches it. VERNIMP then makes a new mark and accepts requests again once the app registration has the third permission and the Intune profile has the new mark. Run the script again: it grants the permission and says what to correct in the Intune profile, which it does not change itself. Wait with that until the page says that no Intune profile has the mark, or the new mark can be lost. The page names each step. In production, approve the profile again too. **Edit…** can add a list again.
 

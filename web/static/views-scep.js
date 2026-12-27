@@ -538,7 +538,7 @@
   views['settings-scep-new'] = {
     base: home, opener: choosePurpose,
     forPage: (data, { purpose }) => (purpose === 'est' && needsEST(data) && estSetup)
-      || (purpose === 'device-id' && { ...views['settings-scep-new'], forPage: undefined, description: 'Intune devices get a certificate with their Entra device ID.' }),
+      || (purpose === 'device-id' && { ...views['settings-scep-new'], forPage: undefined, description: 'Intune devices request a certificate with their Entra device ID. Test one device first.' }),
     title: ({ purpose } = {}) => purpose === 'est' ? 'New EST profile' : purpose === 'printer' ? 'SCEP for printers and other devices' : purpose === 'intune' ? 'SCEP for Microsoft Intune' : purpose === 'device-id' ? 'Entra device ID for Intune devices' : 'New SCEP or EST profile',
     description: 'Choose the names a device may request and the certificate it receives.',
     wide: true,
@@ -905,7 +905,7 @@
     return panel('Microsoft Intune', html`${connected && html`<dl class="facts">
         <div><dt>Directory (tenant) ID</dt><dd><code class="break">${p.intune.tenantId}</code></dd></div>
         <div><dt>Application (client) ID</dt><dd><code class="break">${p.intune.clientId}</code></dd></div>
-        ${p.deviceEnrollment && html`<div><dt>Check of the Intune profiles</dt><dd>${chip(...(p.deviceEnrollment.state === 'on' ? ['success', 'Enrollment is on'] : ['warning', 'Enrollment is off']))}<small>${p.deviceEnrollment.readAt ? 'Last check ' + dateTime(p.deviceEnrollment.readAt) : 'Not checked yet'}</small></dd></div>`}
+        ${p.deviceEnrollment && html`<div><dt>Check of the Intune profiles</dt><dd>${chip(...(p.deviceEnrollment.state === 'on' ? ['success', 'Passed'] : ['warning', 'Not passed']))}<small>${p.deviceEnrollment.readAt ? 'Last check ' + dateTime(p.deviceEnrollment.readAt) : 'Not checked yet'}</small></dd></div>`}
         ${c && html`<div><dt>Certificate for the app</dt><dd>Expires ${dateTime(c.expiresAt)}<small class="break">SHA-256 ${c.sha256}</small></dd></div>`}
       </dl>`}
       ${managedKinds(p).length > 0 && html`<p>Intune manages these names and confirms them for every request: ${managedText(p)}.</p>`}
@@ -1274,7 +1274,8 @@
       id: 'scep-profile-edit', labelledBy: 'modal-title', submit: 'Save profile', columns: true,
       fields: (values) => isDevice(p) ? deviceFields(p, data, values) : profileFields(p, data, values), redrawOn: ['authorization'],
       onCancel: () => V.ui.requestModalClose(),
-      onSubmit: (v) => update(p, isDevice(p) ? deviceBody(v, p) : profileBody(v, p, data)),
+      // A list ends the time without one, so the old value must not come along.
+      onSubmit: (v) => update(p, isDevice(p) ? { withoutList: false, ...deviceBody(v, p) } : profileBody(v, p, data)),
       async onSuccess(result) {
         const secret = take(result);
         if (!root.isConnected) return;
@@ -1391,7 +1392,7 @@
     const now = p?.withoutList && V.current.data?.profile?.id === id && V.current.data.profile;
     const root = openModal(html`<h2 id="modal-title">${ok ? 'VERNIMP can sign in' : 'The connection does not work yet'}</h2><p>${message}</p>
       ${script && !ok && html`<p>The IDs are saved. Entra ID can need a few minutes for a new app registration. Then choose <strong>Check connection</strong> again.</p>`}
-      ${ok && !approve && now && (now.status === 'proof_needed' ? html`<p>${enrollmentStep(now.deviceEnrollment).why}</p><p><strong>Next:</strong> ${enrollmentStep(now.deviceEnrollment).next}</p>` : now.deviceEnrollment?.state === 'on' && html`<p>The Intune profile is right. Enrollment is on.</p>`)}
+      ${ok && !approve && now && (now.status === 'proof_needed' ? html`<p>${enrollmentStep(now.deviceEnrollment).why}</p><p><strong>Next:</strong> ${enrollmentStep(now.deviceEnrollment).next}</p>` : now.deviceEnrollment?.state === 'on' && html`<p>The Intune profile is right.${now.status === 'active' ? ' Devices can enroll.' : ' Devices cannot enroll yet. The profile page says why.'}</p>`)}
       ${script && ok && approve && html`<p><strong>Next:</strong> approve the enrollment on this page. Devices get no certificate before that.${script.scepProfile && !now && ' Then assign the profiles that the script named in Intune.'}</p>`}
       ${script?.scepProfile && ok && !approve && !now && html`<p><strong>Next:</strong> in Intune, assign the profiles that the script named to the same group of Windows devices. Start with one device.</p>`}
       <div class="dialog-footer"><button type="button" class="primary" id="close-scep-check">Done</button></div>`);

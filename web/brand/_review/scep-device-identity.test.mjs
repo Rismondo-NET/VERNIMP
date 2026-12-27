@@ -24,7 +24,8 @@ test('a device identity profile asks only for what an administrator decides', ()
   const subject = `CN=${'A2'.repeat(13)}-{{AAD_Device_ID}}`;
   const script = { script: 'x', subject, appName: 'VERNIMP All laptops', certificateProfiles: ['Root'], scepProfile: 'All laptops' };
   let enrollment = { state: 'on', markLost: false, readAt: at };
-  const shownOpen = () => ({ ...open, status: enrollment.state === 'on' ? 'active' : 'proof_needed', deviceEnrollment: enrollment });
+  let overall = 'active'; // what the profile says once the check has passed
+  const shownOpen = () => ({ ...open, status: enrollment.state === 'on' ? overall : 'proof_needed', deviceEnrollment: enrollment });
   const answers = {
     health: { status: 'ok', bootstrapRequired: false }, session: { user: { id: 'u', name: 'Administrator', role: 'admin', source: 'local' }, version: 'test', serverTime: at },
     'console/names': { names: [] }, 'setup-guide': { finished: true }, updates: { hold: { active: false }, installedVersion: 'test' }, 'team-access': { teams: [] }, alerts: { alerts: [] }, jobs: { jobs: [] },
@@ -77,7 +78,7 @@ test('a device identity profile asks only for what an administrator decides', ()
   await page.click('a[href$="purpose=device-id"]');
   await page.wait(`!!document.querySelector('#scep-profile [name=caId]')`, 'the form', 8000);
   const form = inside('#scep-profile');
-  assert.match(await page.text('#modal'), /Intune devices get a certificate with their Entra device ID/);
+  assert.match(await page.text('#modal'), /Intune devices request a certificate with their Entra device ID\. Test one device first/);
   assert.deepEqual(await page.eval(`[...document.querySelectorAll('#scep-profile [name=caId] option')].map((o) => o.value).filter(Boolean)`), ['own'], 'VERNIMP CAs only');
   for (const name of ['dns', 'ipRanges', 'subject', 'extendedKeyUsages', 'keyUsage', 'allowHttp', 'allow3des', 'authorization', 'nameSource', 'intuneKinds', 'protocol'])
     assert.equal(await form.exists(name), false, `${name} is fixed`);
@@ -219,7 +220,7 @@ test('a device identity profile asks only for what an administrator decides', ()
   await looks('new-mark');
   enrollment = { state: 'on', markLost: false, readAt: at };
   await page.click('#scep-decision-confirm');
-  await page.wait(`!document.querySelector('#main .notice') && document.querySelector('#main').textContent.includes('Enrollment is on')`, 'enrollment to be on', 8000);
+  await page.wait(`!document.querySelector('#main .notice') && document.querySelector('#main').textContent.includes('Check of the Intune profilesPassed')`, 'the check to pass', 8000);
   assert.ok(page.requests.some((r) => r.method === 'POST' && path(r.url) === 'scep-profiles/scp3/intune-mark'));
   await page.eval(`document.querySelectorAll('#main details').forEach((d) => { d.open = true; })`);
   assert.match(await page.text('#main'), /Limit of this check: .*settings catalog.*does not protect/s);
@@ -228,6 +229,27 @@ test('a device identity profile asks only for what an administrator decides', ()
   assert.match(await page.text('#main'), /exactly one SCEP certificate profile, for Windows\. Do not assign it yet.*Wait until this page asks you to assign the profile/s);
   assert.doesNotMatch(await page.text('#main'), /each platform|Android|macOS/);
   await looks('on', '#main details');
+  // The check can pass while the profile is off or waits for its approval. The page then promises nothing.
+  for (const status of ['disabled', 'grant_needed']) {
+    overall = status;
+    await page.goto(dev.info.url + `/?fixture=names&by=${status}#settings/scep/scp3`);
+    await page.wait(`document.querySelector('#main').textContent.includes('Check of the Intune profilesPassed')`, 'the check of a profile that is not active', 8000);
+    assert.doesNotMatch(await page.text('#main'), /Enrollment is on|Devices can enroll\./);
+    await looks('passed-' + status);
+  }
+  overall = 'active';
+  // A list can be added again: the change says so itself, because the profile had none.
+  await page.goto(dev.info.url + '/?fixture=names&by=list#settings/scep/scp3');
+  await page.wait(`!!document.querySelector('[data-action=edit-scep-profile]')`, 'the profile without a list', 8000);
+  await page.click('[data-action=edit-scep-profile]');
+  await page.wait(`!!document.querySelector('#scep-profile-edit [name=devices][value=list]')`, 'the choice of devices', 8000);
+  await page.click('#scep-profile-edit [name=devices][value=list]');
+  await page.wait(`document.querySelector('#scep-profile-edit [data-field=commonNames]')?.checkVisibility()`, 'the list', 8000);
+  await page.fill('#scep-profile-edit [name=commonNames]', DEVICE);
+  await looks('edit-relist', '#scep-profile-edit [data-field=devices]');
+  await edit.submit();
+  await page.wait(`!document.querySelector('#modal').open`, 'the list to be saved', 8000);
+  assert.deepEqual([sent('PUT').withoutList, sent('PUT').names.commonNames], [false, [DEVICE]]);
   // Where the script cannot create the profile, the steps by hand have the subject with the mark all the same.
   Object.assign(script, { missing: 'For RSA 4096 in software, create the Intune profile by hand.', certificateProfiles: undefined, scepProfile: undefined });
   await page.goto(dev.info.url + '/?fixture=names&by=missing#settings/scep/scp3');
