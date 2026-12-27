@@ -7714,21 +7714,51 @@ func TestTrayHistoryFileProtection(t *testing.T) {
 }
 
 func TestWindowsRemovalGuard(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "test-worker")
-	if err := checkRemovalGuard(dir); err != nil {
+	root := filepath.Join(t.TempDir(), "redırected")
+	p := agentPaths{program: filepath.Join(root, "VERNIMP Agent")}
+	path := removalGuardPath(p)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		t.Fatal(err)
 	}
-	h, err := windows.CreateMutex(nil, false, windows.StringToUTF16Ptr(removalGuardName(dir)))
+	// The production ACL checks must reject this unprotected test directory.
+	if release, err := openRemovalGuard(p); err == nil {
+		release()
+		t.Fatal("accepted unprotected maintenance directory")
+	}
+	// Exercise the real path and lock primitives in both languages. Only the
+	// system folder and ACLs are fakes, confined to this temporary directory.
+	script := `
+param([string] $Root)
+$ErrorActionPreference = 'Stop'
+. ../../worker/windows/State.ps1
+function Get-WorkerSystemFolder($Name) { if ($Name -ne 'ProgramFiles') { throw 'folder' }; $Root }
+function Assert-WorkerAncestors {}
+function Initialize-WorkerDirectory {}
+function Assert-WorkerAcl {}
+try { $lock = Open-WorkerRemovalGuard }
+catch [IO.IOException] { exit 3 }
+$lock.Dispose()
+`
+	file := filepath.Join(root, "guard.ps1")
+	if err := os.WriteFile(file, []byte(script), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(want int) {
+		cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-File", file, root)
+		out, err := cmd.CombinedOutput()
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != want {
+			t.Fatalf("guard expected exit %d: %v %s", want, err, out)
+		}
+	}
+	release, err := openMigrationLock(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer windows.CloseHandle(h)
-	if checkRemovalGuard(dir) == nil {
-		t.Fatal("installation admitted while the removal guard spans the directory rename")
-	}
-	if err := checkRemovalGuard(dir + "-other"); err != nil {
-		t.Fatal(err)
-	}
+	func() {
+		defer release()
+		run(3)
+	}()
+	run(0)
 }
 
 func TestUninstallRemovesTrayHistory(t *testing.T) {

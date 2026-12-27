@@ -62,7 +62,7 @@ $pages = [ordered]@{
     Done = { Set-SetupResult @{ Step = 'Done'; Known = $true; Delivery = 'Console'; DomainController = $true; Tray = 'Started' } }
     Other = { Set-SetupResult @{ Step = 'Other'; Address = 'https://old.example.test:8444/'; Root = $agent.Key; Server = $server; Agent = 'Service' } }
     Release = { Set-SetupResult @{ Step = 'Release'; Release = @{ Name = $agent.Name; Address = $agent.Address; Fingerprint = $agent.Key; Moved = $false; Unreadable = $false; Present = $true } } }
-    ConfirmRelease = { Set-SetupResult @{ Step = 'ConfirmRelease'; Release = @{ Digest = $agent.Key; Fingerprint = $agent.Key; Moved = $false; Unreadable = $true; Second = $true; Present = $true } } }
+    ConfirmRelease = { Set-SetupResult @{ Step = 'ConfirmRelease'; Release = @{ Digest = $agent.Key; Fingerprint = ''; Moved = $false; Unreadable = $true; Second = $true; Present = $false } } }
     ReleaseBlocked = { Set-SetupResult @{ Step = 'ReleaseBlocked'; Message = 'A certificate import is unfinished.' } }
     Released = { Set-SetupResult @{ Step = 'Released' } }
     Failure = { Set-SetupResult @{ Step = 'Failure'; Message = 'It did not finish.' } }
@@ -203,6 +203,25 @@ foreach ($name in 'Ask', 'Connect', 'Waiting', 'Adcs', 'AdcsAllowed', 'Done') {
     Set-View 'Light' 1 624 621
     if ($controls.Page.ScrollableHeight -gt 0) { throw "$name scrolls by $($controls.Page.ScrollableHeight)" }
 }
+'@ | Should -BeExactly 'success'
+    }
+
+    It 'keeps removal away from fresh enrollment and offers it when reopening' {
+        Invoke-Wizard @'
+foreach ($fresh in $true, $false) {
+    Set-SetupResult (@{ Step = 'Review'; Fresh = $fresh } + $agent)
+    if (($controls.ShowRelease.Visibility -eq 'Visible') -eq $fresh -or $state.CanReview -eq $fresh) { throw "fresh review: $fresh" }
+}
+'@ | Should -BeExactly 'success'
+    }
+
+    It 'names the possible retained keys after a release and clears the notice on the next page' {
+        Invoke-Wizard @'
+$name = 'VernimpWorker-' + '3' * 32
+Set-SetupResult @{ Step = 'Released'; Message = "Windows kept $name." }
+if ($controls.FileRow.Visibility -ne 'Visible' -or !$controls.File.IsReadOnly -or !$controls.File.Text.Contains($name)) { throw 'missing retained key' }
+& $pages.Released
+if ($controls.FileRow.Visibility -ne 'Collapsed') { throw 'stale retained key' }
 '@ | Should -BeExactly 'success'
     }
 

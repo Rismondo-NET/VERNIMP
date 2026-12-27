@@ -5,7 +5,6 @@ package agent
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -379,21 +378,30 @@ func automaticService(s *mgr.Service, config mgr.Config) error {
 	return s.UpdateConfig(config)
 }
 
-// Open-WorkerRemovalGuard in State.ps1 spans the brief interval where
-// Windows requires all handles inside the state directory to be closed.
-func removalGuardName(dir string) string {
-	return fmt.Sprintf(`Global\VERNIMPAgentRemoval-%x`, sha256.Sum256([]byte(strings.ToUpper(dir))))
+// Open-WorkerRemovalGuard in State.ps1 uses the same fixed machine location.
+// Its handle spans the point where Windows requires all state files closed.
+func removalGuardPath(p agentPaths) string {
+	return filepath.Join(filepath.Dir(p.program), "VERNIMP Agent Maintenance", "removal.lock")
 }
 
-func checkRemovalGuard(dir string) error {
-	h, err := windows.OpenMutex(windows.SYNCHRONIZE, false, windows.StringToUTF16Ptr(removalGuardName(dir)))
-	if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
-		return nil
+func openRemovalGuard(p agentPaths) (func(), error) {
+	path := removalGuardPath(p)
+	dir := filepath.Dir(path)
+	if err := checkAncestors(dir); err != nil {
+		return nil, err
 	}
-	if err == nil {
-		windows.CloseHandle(h)
+	if err := createProtectedDirectory(dir, privateACL); err != nil {
+		return nil, err
 	}
-	return errors.New("agent removal may still be in progress. Wait for it to finish, then run setup again")
+	release, err := openMigrationLock(path)
+	if err != nil {
+		return nil, fmt.Errorf("cannot lock %s. Check permissions or wait for removal to finish: %w", path, err)
+	}
+	if err := checkPath(path, false, false, false, false); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
 }
 
 // Install takes over from the legacy task, then registers the tray and the
@@ -405,9 +413,11 @@ func Install(c clock.Clock, version string) error {
 		return err
 	}
 	defer release()
-	if err := checkRemovalGuard(p.state); err != nil {
+	unlock, err := openRemovalGuard(p)
+	if err != nil {
 		return err
 	}
+	defer unlock()
 	if err := installService(c, p, version); err != nil {
 		return err
 	}

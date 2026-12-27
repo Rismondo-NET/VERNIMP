@@ -115,7 +115,8 @@ function Invoke-SetupUnattended {
     catch { return $script:SetupExit.Requirements }
     try {
         $directory = Get-WorkerDirectory
-        if (Test-Path -LiteralPath ($directory + '.removing') -ErrorAction Stop) { return $script:SetupExit.Existing }
+        if ((Test-Path -LiteralPath ($directory + '.removing') -ErrorAction Stop) -and (Test-WorkerRemovalPending ($directory + '.removing')) -and
+            ![IO.File]::Exists((Join-Path $directory 'identity.json'))) { return $script:SetupExit.Existing }
         if ((Get-WorkerLocalService 'VERNIMPAgent') -or (Get-OwnedWorkerTask $directory)) { return $script:SetupExit.Existing }
         # Uninstalling keeps the identity.
         $kept = Get-SetupKept $directory

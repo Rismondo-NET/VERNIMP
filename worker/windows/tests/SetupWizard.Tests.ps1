@@ -794,6 +794,7 @@ function Get-SetupDeliveryConsent { return @{ Step = 'Delivery' } }
 function Set-SetupDeliveryConsent($Directory, $Allow, $Fields) { Note "delivery $Allow $($Fields.Confirmation)"; return @{ Step = 'Delivery' } }
 function Open-WorkerOperationLock { if (Test-Flag 'busy') { throw 'in use' }; return [IO.MemoryStream]::new() }
 function Open-WorkerRemovalGuard { return [IO.MemoryStream]::new() }
+function Test-WorkerRemovalPending { return $true }
 function Open-WorkerJournal { if (Test-Flag 'damaged') { throw 'journal_invalid' }; return @{ Import = $null } }
 function Get-WorkerUnsettled($Directory, $Journal) { if (Test-Flag 'open') { 'One change is open.'; 'Another one too.' } }
 function Get-WorkerRequestReceipts {}
@@ -924,6 +925,24 @@ function Clear-SetupMarker { Note 'clear' }
                 }
             }
             $seen | Should -Be ($sources.Count * $pages.Count)
+        }
+
+        It 'keeps active management working with a populated removal sibling' {
+            $data = @{ Server = @{ ServerUrl = 'https://new.example.test:8444/'; Fingerprint = 'b' * 64 } }
+            $sibling = [IO.Directory]::CreateDirectory("$folder/state.removing").FullName
+            [IO.File]::WriteAllText("$sibling/identity.json",'prior')
+            try {
+                Set-Computer 'service own old'
+                (Invoke-Phase 'Check' $data).Step | Should -BeExactly 'Update'
+                (Invoke-Phase 'Update' $data).Step | Should -BeExactly 'Adcs'
+                $script:Calls | Should -BeExactly 'install;'
+                (Invoke-Phase 'ShowAdcs' $data).Step | Should -BeExactly 'Adcs'
+                Set-Computer 'own'
+                (Invoke-Phase 'Return' $data).Step | Should -BeExactly 'Done'
+                Set-Computer ''
+                (Invoke-Phase 'Enrol' $data).Step | Should -BeExactly 'ReleaseBlocked'
+                [IO.File]::ReadAllText("$sibling/identity.json") | Should -BeExactly 'prior'
+            } finally { [IO.File]::Delete("$sibling/identity.json"); [IO.Directory]::Delete($sibling) }
         }
 
         It 'changes nothing when the root of the agent is another one than on the page before' {
@@ -1191,7 +1210,7 @@ try {
         Copy-Item -LiteralPath "$worker/Uninstall-Worker.ps1" -Destination $folder
         foreach ($name in @('Clock','Wire')) { [IO.File]::WriteAllText("$folder/$name.ps1", '') }
         $functions = [Management.Automation.Language.Parser]::ParseFile("$worker/State.ps1", [ref]$null, [ref]$null)
-        $shared = $functions.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -match 'Removal|^Get-WorkerSha256$' }, $false)
+        $shared = $functions.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -match 'Removal|^Get-WorkerSha256$|^Write-Worker(Text|Atomic)$' }, $false)
         [IO.File]::WriteAllText("$folder/State.ps1", (@($shared | ForEach-Object { $_.Extent.Text }) -join [Environment]::NewLine))
         [IO.File]::WriteAllText("$folder/Windows.ps1", @'
 function Note([string] $What) { [IO.File]::AppendAllText((Join-Path $PSScriptRoot 'calls.txt'), $What + ';') }
@@ -1202,6 +1221,17 @@ function Initialize-WorkerTls {}
 function New-WorkerClock {}
 function Stop-WorkerTask { Note 'stop' }
 function Get-WorkerDirectory { return (Join-Path $PSScriptRoot 'state') }
+function Get-WorkerSystemFolder { return $PSScriptRoot }
+function Assert-WorkerAncestors {}
+function Initialize-WorkerDirectory([string] $Path) { [void][IO.Directory]::CreateDirectory($Path) }
+function Assert-WorkerAcl {}
+function Open-WorkerRemovalKey {
+    $item = [pscustomobject]@{}
+    $item | Add-Member ScriptMethod Dispose {}
+    $item | Add-Member ScriptMethod Delete { Remove-WorkerIdentity 'key-name' }
+    return $item
+}
+function Remove-WorkerRemovalCertificates {}
 function Assert-WorkerStateTree {}
 function Get-WorkerLocalService { if (Test-Flag 'service') { @{ Status = 'Running' } } }
 function Get-OwnedWorkerTask { if (Test-Flag 'task') { @{} } }
@@ -1269,9 +1299,14 @@ function Remove-WorkerIdentity([string] $Key) {
             [IO.File]::Exists("$folder/state/journal.json") | Should -BeTrue
         } finally { [IO.File]::SetAttributes("$folder/state/identity.json", 'Normal') }
         $held = [IO.File]::Open("$folder/state/operation.lock", 'OpenOrCreate', 'ReadWrite', 'None')
-        try { & $run @() @{ Force = $true } | Should -BeExactly '1 operation;identity.json,journal.json,protected.json' } finally { $held.Dispose() }
+        try {
+            & $run @() @{ Force = $true } | Should -BeExactly '1 operation;identity.json,journal.json,protected.json'
+            $script:said | Should -Match 'operation.lock.*permissions'
+        } finally { $held.Dispose() }
+        Rename-Item "$folder/state/identity.json" -NewName 'saved'
+        Rename-Item "$folder/state/saved" -NewName 'Identity.json'
         & $run @('blocked-key') @{ Force = $true } | Should -BeExactly '1 operation;enter;stop;unregister;gone'
-        [IO.File]::Exists("$folder/state.removing/identity.json") | Should -BeTrue
+        ((Get-ChildItem "$folder/state.removing" -Force).Name -ccontains 'Identity.json') | Should -BeTrue
         [IO.File]::Delete("$folder/blocked-key")
         $resume = & "$folder/Uninstall-Worker.ps1" 6>&1
         $global:LASTEXITCODE | Should -Be 0 -Because "$resume"
@@ -1328,7 +1363,7 @@ function Remove-WorkerIdentity([string] $Key) {
         [IO.Directory]::Delete($former)
         # A lock that a program holds, a registered task or records without an identity: everything stays, and the script says why.
         & $leftover @('instance.lock', 'operation.lock') -held 'operation.lock' | Should -BeExactly '1 instance.lock,operation.lock'
-        $script:said | Should -BeLike 'A program holds *operation.lock, so the agent can still be running. Nothing was removed.*'
+        $script:said | Should -BeLike 'Cannot open *operation.lock. Check its permissions and whether the agent is still running. Nothing was removed.'
         & $leftover @('instance.lock') @('task', 'unreadable') | Should -BeExactly '1 instance.lock,operation.lock'
         $script:said | Should -BeLike 'The identity of the agent in *state is missing or can''t be read. Nothing was removed*'
         & $leftover @('journal.jsonl') @('unreadable') | Should -BeExactly '1 journal.jsonl,operation.lock'

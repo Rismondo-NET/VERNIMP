@@ -43,15 +43,32 @@ function Assert-WorkerInstallationPolicy {}
 function Get-WorkerDirectory { return (Join-Path $PSScriptRoot 'VERNIMP-Worker') }
 function Get-WorkerLocalService {
     if (Test-Flag 'service') {
-        return [pscustomobject]@{ StartType = 'Automatic'; Status = $(if (Test-Flag 'stopped') { 'Stopped' } else { 'Running' })
-            DependentServices = @(if (Test-Flag 'dependent') { @{ Status = 'Running' } }) } | Add-Member -MemberType ScriptMethod -Name Dispose -Value {} -PassThru
+        $service = [pscustomobject]@{ StartType = 'Automatic'; Status = $(if (Test-Flag 'stopped') { 'Stopped' } else { 'Running' })
+            DependentServices = @(if (Test-Flag 'dependent') { @{ Status = 'Running' } }) }
+        $service | Add-Member ScriptMethod Dispose {}
+        $service | Add-Member ScriptMethod Stop {
+            Note "pause $(Test-Locked 'agent-install.lock') $(Test-Locked 'operation.lock')"
+            [IO.File]::WriteAllText("$PSScriptRoot/stopped", '')
+            if (Test-Flag 'late') { [IO.File]::AppendAllText("$PSScriptRoot/VERNIMP-Worker/journal.jsonl", '{"phase":"intent","id":"op_late"}' + [Environment]::NewLine) }
+        }
+        $service | Add-Member ScriptMethod Refresh {
+            if (Test-Flag 'stop-error') { throw 'refresh_failed' }
+            $this.Status = 'Stopped'
+        }
+        $service | Add-Member ScriptMethod Start {
+            Note 'restart'
+            if (Test-Flag 'restart-error') { throw 'cannot_start' }
+            [IO.File]::Delete("$PSScriptRoot/stopped")
+        }
+        return $service
     }
 }
 function Get-CimInstance {
     $path = [IO.Path]::Combine($PSScriptRoot, 'VERNIMP Agent', 'vernimp-agent.exe')
     return @{ PathName = '"' + $path + '" service'; StartName = $(if (Test-Flag 'foreign') { 'Other' } else { 'LocalSystem' }); ServiceType = 'Own Process' }
 }
-function Assert-WorkerAcl([string] $Path) { if ($Path -like '*unsafe*') { throw 'state_acl' } }
+function Assert-WorkerAncestors([string] $Path) { if (!$Path.StartsWith($PSScriptRoot)) { throw 'outside_test' } }
+function Assert-WorkerAcl([string] $Path) { if ($Path -like '*unsafe*' -or ($Path -like '*removal.lock' -and (Test-Flag 'foreign-lock'))) { throw 'state_acl' } }
 function Open-WorkerOperationLock([string] $Directory) { if ($global:SetupAsideOpening) { & $global:SetupAsideOpening }; return [IO.File]::Open((Join-Path $Directory 'operation.lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
 function Get-WorkerSystemFolder { return $PSScriptRoot }
 function Initialize-WorkerDirectory([string] $Path) { [void][IO.Directory]::CreateDirectory($Path) } # its owner needs an elevated test
@@ -61,13 +78,21 @@ function Stop-WorkerTask { Note 'stop' }
 function Unregister-WorkerTask { Note "unregister $(Test-Locked 'operation.lock') $(Test-Locked 'instance.lock')"; [IO.File]::Delete((Join-Path $PSScriptRoot 'task')) }
 function Get-SetupSettings([string] $ServerUrl) { if ($global:SetupAsideLoading) { & $global:SetupAsideLoading }; return @{ ServerUrl = $ServerUrl; Fingerprint = 'b' * 64 } }
 function Get-SetupKeyAnswer { return $(if (Test-Flag 'accepted') { 'Known' } else { 'Refused' }) }
-function Get-SetupAgentKeys { 'VernimpWorker-' + '3' * 32; if (Test-Flag 'two') { 'VernimpWorker-' + '6' * 32 } }
-function Get-SetupKeyFingerprint { if (Test-Flag 'different') { '8' * 64 } else { '4' * 64 } }
-function Stop-SetupReleaseService {
-    Note "pause $(Test-Locked 'agent-install.lock') $(Test-Locked 'operation.lock')"
-    if (Test-Flag 'late') { [IO.File]::AppendAllText("$PSScriptRoot/VERNIMP-Worker/journal.jsonl", '{"phase":"intent","id":"op_late"}' + [Environment]::NewLine) }
+function Get-WorkerRemovalKeyNames { if (!(Test-Flag 'missing')) { 'VernimpWorker-' + '3' * 32 }; if (Test-Flag 'two') { 'VernimpWorker-' + '6' * 32 } }
+function Open-WorkerKey([string] $Name) {
+    if (Test-Flag 'missing') { throw 'no_key' }
+    $item = [pscustomobject]@{ KeyName = $Name; ExportPolicy = 'None'; KeyUsage = 'Signing'; IsMachineKey = $true; Fingerprint = $(if (Test-Flag 'different') { '8' * 64 } else { '4' * 64 }) }
+    $item | Add-Member ScriptMethod Dispose {}
+    $item | Add-Member ScriptMethod Delete {
+        if ($this.Fingerprint -ne ('4' * 64)) { throw 'wrong_handle' }
+        Remove-WorkerIdentity $this.KeyName
+        [IO.File]::WriteAllText("$PSScriptRoot/missing", '')
+        if (Test-Flag 'after-key') { throw 'cut_off' }
+    }
+    return $item
 }
-function Restart-SetupReleaseService { Note 'restart' }
+function Get-WorkerRemovalFingerprint($Key) { $Key.Fingerprint }
+function Remove-WorkerRemovalCertificates($Key) { if ($Key.Fingerprint -ne ('4' * 64)) { throw 'wrong_credentials' } }
 function Start-WorkerTask { Note 'start task' }
 function Remove-WorkerIdentity([string] $Key) {
     if ([IO.Directory]::Exists("$PSScriptRoot/VERNIMP-Worker") -or !(Test-Flag 'VERNIMP-Worker.removing\identity.json') -or (Test-Flag 'VERNIMP-Worker.removing\journal.jsonl')) { throw 'wrong_order' }
@@ -75,7 +100,18 @@ function Remove-WorkerIdentity([string] $Key) {
     Note "key $Key"
 }
 function Remove-WorkerNpsFiles {}
-function Clear-SetupMarker {}
+function Clear-SetupMarker {
+    if (Test-Flag 'disappear') { [IO.File]::WriteAllText("$PSScriptRoot/missing", '') }
+    if (Test-Flag 'swap') { [IO.File]::WriteAllText("$PSScriptRoot/different", '') }
+    if (Test-Flag 'appear') { [IO.File]::Delete("$PSScriptRoot/missing") }
+}
+function Remove-WorkerRemovalFile([string] $Path) {
+    [IO.File]::Delete($Path)
+    if (Test-Flag 'interrupt') {
+        [IO.File]::AppendAllText("$PSScriptRoot/order.txt", [IO.Path]::GetFileName($Path) + ';')
+        throw 'power_interrupted'
+    }
+}
 function New-WorkerClock {
     $now = @{ At = [datetime]::new(2026, 12, 24, 9, 0, 0, [DateTimeKind]::Utc) }
     return @{ Utc = { $now.At }.GetNewClosure(); Elapsed = { 0.0 }; Wait = { param($Seconds) $now.At = $now.At.AddSeconds($Seconds); if ($now.At.Second -eq 3 -and $global:SetupAsideWaited) { & $global:SetupAsideWaited } }.GetNewClosure() }
@@ -191,7 +227,7 @@ function New-WorkerClock {
         }
     }
 
-    It 'requires a second confirmation of exactly the damaged file and refuses ambiguous keys' {
+    It 'requires a second confirmation of exactly the damaged file and leaves every candidate key' {
         [IO.File]::WriteAllText("$state/identity.json", 'damaged')
         $page = Invoke-Phase 'ShowRelease'
         $page.Step | Should -BeExactly 'Release'
@@ -207,11 +243,155 @@ function New-WorkerClock {
         (Invoke-Phase 'Release' $confirmation).Step | Should -BeExactly 'ReleaseBlocked'
         [IO.File]::WriteAllText("$state/identity.json", 'damaged')
         Set-Flag 'two'
-        (Invoke-Phase 'Release' $confirmation).Step | Should -BeExactly 'ReleaseBlocked'
+        $result = Invoke-Phase 'Release' $confirmation
+        $result.Step | Should -BeExactly 'Released'
+        $script:Calls | Should -Not -Match 'key '
+        foreach ($n in '3','6') { $result.Message | Should -Match ('VernimpWorker-' + $n * 32) }
+    }
+
+    It 'never deletes the sole remaining key for a damaged identity' {
+        [IO.File]::WriteAllText("$state/identity.json", 'damaged')
+        $page = Invoke-Phase 'ShowRelease'
+        $result = Invoke-Phase 'Release' (Invoke-Phase 'ConfirmRelease' $page)
+        $result.Step | Should -BeExactly 'Released'
+        $script:Calls | Should -Not -Match 'key '
+        $result.Message | Should -Match ('VernimpWorker-' + '3' * 32)
+    }
+
+    It 'keeps a key changed or newly present at the last step <change>' -ForEach @(@{change='swap'},@{change='appear'}) {
+        if ($change -eq 'appear') { Set-Flag 'missing' }
+        Set-Flag $change
+        $result = Invoke-Phase 'Release' (Invoke-Phase 'ShowRelease')
+        $result.Step | Should -BeExactly 'Released'
+        $script:Calls | Should -Not -Match 'key '
+        $result.Message | Should -Match ('VernimpWorker-' + '3' * 32)
+    }
+
+    It 'does not authorize a later key when the reviewed key vanished before the decision' {
+        Set-Flag @('disappear','interrupt')
+        (Invoke-Phase 'Release' (Invoke-Phase 'ShowRelease')).Step | Should -BeExactly 'ReleaseBlocked'
+        [IO.File]::Delete("$folder/interrupt")
+        [IO.File]::Delete("$folder/missing")
+        $result = Invoke-Phase 'Check'
+        $result.Step | Should -BeExactly 'Released'
+        $result.Message | Should -Match 'VernimpWorker-'
         $script:Calls | Should -BeExactly ''
-        [IO.File]::Delete("$folder/two")
-        (Invoke-Phase 'Release' $confirmation).Step | Should -BeExactly 'Released'
-        $script:Calls | Should -BeLike '*key VernimpWorker-*'
+    }
+
+    It 'refuses duplicate case variants even on a case-sensitive directory' {
+        { Get-WorkerRemovalIdentityFile $state @('identity.json','Identity.json') } | Should -Throw '*identity_missing_or_ambiguous*'
+    }
+
+    It 'retains a restored Identity.json when the key is busy and finishes on retry' {
+        Rename-Item -LiteralPath "$state/identity.json" -NewName 'restored'
+        Rename-Item -LiteralPath "$state/restored" -NewName 'Identity.json'
+        Set-Flag 'blocked'
+        (Invoke-Phase 'Release' (Invoke-Phase 'ShowRelease')).Step | Should -BeExactly 'ReleaseBlocked'
+        [IO.File]::Exists("$state.removing/Identity.json") | Should -BeTrue
+        [IO.File]::Delete("$folder/blocked")
+        (Invoke-Phase 'Check').Step | Should -BeExactly 'Released'
+        $script:Calls | Should -Match 'key '
+    }
+
+    It 'resumes after each actual deletion, including journal before local key and the final decision' {
+        $at = ConvertTo-WorkerUtc (& (New-WorkerClock).Utc)
+        $record = @{ job = 'job_1'; at = $at; spec = 'a' * 64; public = ''; csr = ''
+            expired = $false; linked = $true; request_hash = ''; key_id = ''; server_at = '' }
+        Write-WorkerText "$state/local-key-job_1.json" (ConvertTo-Json -Compress $record)
+        $id = Start-Operation $journal
+        Add-WorkerJournal $journal @{ phase = 'import_intent'; id = $id; fingerprint = $new; key = Get-WorkerLocalKeyName 'job_1'; had_leaf = $false; prior_key = $null; intermediates = @() }
+        Add-WorkerJournal $journal @{ phase = 'result'; id = $id; report = @{ id = $id; lease = 'lease_1'; status = 'ok'; result = @{} }
+            effect = @{ kind = 'import_pfx'; fingerprint = $new; at = $at } }
+        [IO.File]::WriteAllText("$folder/order.txt", '')
+        Set-Flag 'interrupt'
+        $page = Invoke-Phase 'ShowRelease'
+        $page.Step | Should -BeExactly 'Release'
+        $result = Invoke-Phase 'Release' $page
+        $result.Step | Should -BeExactly 'ReleaseBlocked'
+        $order = "$folder/order.txt"
+        for ($i = 0; $i -lt 12 -and $result.Step -ne 'Released'; $i++) {
+            $deleted = [IO.File]::ReadAllText($order)
+            $deleted | Should -Not -BeNullOrEmpty
+            if ($deleted -notlike '*removal.json;') { [IO.File]::Exists("$state.removing/removal.json") | Should -BeTrue }
+            $result = Invoke-Phase 'Check'
+        }
+        $result.Step | Should -BeExactly 'Released'
+        [IO.File]::ReadAllText($order) | Should -Match 'journal.jsonl;.*local-key-job_1.json;.*Identity.json;removal.json;$'
+        [IO.Directory]::Exists("$state.removing") | Should -BeFalse
+    }
+
+    It 'retries after key deletion with a replacement key and the original identity still there' {
+        Set-Flag 'after-key'
+        (Invoke-Phase 'Release' (Invoke-Phase 'ShowRelease')).Step | Should -BeExactly 'ReleaseBlocked'
+        $script:Calls | Should -Match 'key VernimpWorker'
+        [IO.File]::Delete("$folder/missing")
+        Set-Flag 'different'
+        $resume = Invoke-Phase 'Check'
+        $resume.Step | Should -BeExactly 'Released'
+        $resume.Message | Should -Match 'VernimpWorker-'
+        $script:Calls | Should -BeExactly ''
+    }
+
+    It 'refuses a changed or unexpected survivor after a partial deletion' {
+        # A detached tree never needs instance.lock. It must not be added on resume.
+        [IO.File]::Delete("$folder/service")
+        [IO.Directory]::Move($state, "$state.removing")
+        Set-Flag 'interrupt'
+        (Invoke-Phase 'Release' (Invoke-Phase 'ShowRelease')).Step | Should -BeExactly 'ReleaseBlocked'
+        [IO.File]::Delete("$folder/interrupt")
+        foreach ($file in 'unexpected','mode.json','identity.json','removal.json','instance.lock') {
+            $path = "$state.removing/$file"
+            $before = if ([IO.File]::Exists($path)) { [IO.File]::ReadAllBytes($path) }
+            [IO.File]::WriteAllText($path,$(if ($file -eq 'instance.lock') { '' } else { 'changed' }))
+            (Invoke-Phase 'Check').Step | Should -BeExactly 'ReleaseBlocked' -Because $file
+            $script:Calls | Should -BeExactly ''
+            if ($before) { [IO.File]::WriteAllBytes($path,$before) } else { [IO.File]::Delete($path) }
+        }
+    }
+
+    It 'checks the protected machine file and refuses contention before release' {
+        $homeDir = [IO.Directory]::CreateDirectory("$folder/VERNIMP Agent Maintenance").FullName
+        $held = [IO.File]::Open("$homeDir/removal.lock", 'OpenOrCreate', 'ReadWrite', 'None')
+        try { (Invoke-Phase 'ShowRelease').Step | Should -BeExactly 'ReleaseBlocked' } finally { $held.Dispose() }
+        Set-Flag 'foreign-lock'
+        (Invoke-Phase 'ShowRelease').Step | Should -BeExactly 'ReleaseBlocked'
+        $script:Calls | Should -BeExactly ''
+    }
+
+    It 'cleans empty remnants beside an active agent and isolates populated ones' {
+        $pending = [IO.Directory]::CreateDirectory("$state.removing")
+        [IO.File]::WriteAllText("$state.removing/operation.lock",'')
+        (Invoke-Phase 'Check').Step | Should -BeExactly 'Again'
+        [IO.Directory]::Exists($pending.FullName) | Should -BeFalse
+        $pending.Create()
+        [IO.File]::WriteAllText("$state.removing/identity.json",'prior')
+        (Invoke-Phase 'Check').Step | Should -BeExactly 'Again'
+        $blocked = Invoke-Phase 'ShowRelease'
+        $blocked.Step | Should -BeExactly 'ReleaseBlocked'
+        $blocked.Message | Should -Match 'VERNIMP-Worker\.removing'
+        [IO.File]::ReadAllText("$state.removing/identity.json") | Should -BeExactly 'prior'
+    }
+
+    It 'reconciles an accepted stop even if waiting failed' {
+        Set-Flag 'stop-error'
+        $result = Invoke-Phase 'Release' (Invoke-Phase 'ShowRelease')
+        $script:Calls | Should -BeExactly 'pause True True;restart;'
+        $result.Message | Should -Match 'Running'
+    }
+
+    It 'recovers the task independently after a failed service restart' {
+        Set-Flag @('task','stays','restart-error')
+        $result = Invoke-Phase 'Release' (Invoke-Phase 'ShowRelease')
+        $script:Calls | Should -Match 'restart;start task;'
+        $result.Message | Should -Match 'service is Stopped.*task is Running'
+    }
+
+    It 'reports a deleted service and restarts the task' {
+        Set-Flag @('task','older')
+        $result = Invoke-Phase 'Release' (Invoke-Phase 'ShowRelease')
+        $script:Calls | Should -Match 'start task;'
+        $result.Message | Should -Match 'missing|removed'
+        $result.Message | Should -Match 'install'
     }
 
     It 'leaves a task and the records alone if the supplied uninstaller fails' {
@@ -240,15 +420,13 @@ function New-WorkerClock {
         (Invoke-Phase 'Release' $page).Step | Should -BeExactly 'ReleaseBlocked'
         [IO.File]::Exists("$state.removing/identity.json") | Should -BeTrue
         [IO.File]::Delete("$folder/blocked")
-        $resume = Invoke-Phase 'Check'
-        $resume.Step | Should -BeExactly 'Release'
         [void][IO.Directory]::CreateDirectory($state)
         Save-Agent '9'
-        (Invoke-Phase 'Release' $resume).Step | Should -BeExactly 'ReleaseBlocked'
+        (Invoke-Phase 'Release' $page).Step | Should -BeExactly 'ReleaseBlocked'
         $script:Calls | Should -BeExactly ''
         [IO.File]::Delete("$state/identity.json")
         [IO.Directory]::Delete($state)
-        (Invoke-Phase 'Release' $resume).Step | Should -BeExactly 'Released'
+        (Invoke-Phase 'Check').Step | Should -BeExactly 'Released'
         $script:Calls | Should -BeExactly ('key VernimpWorker-' + '3' * 32 + ';')
     }
 

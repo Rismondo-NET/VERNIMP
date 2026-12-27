@@ -453,6 +453,7 @@ function Assert-WorkerInstallationPolicy {}
 function Assert-WorkerRuntime {}
 function Assert-WorkerAdmin {}
 function Get-WorkerDirectory { Join-Path $PSScriptRoot 'installed' }
+function Test-WorkerRemovalPending { return $true }
 function Get-WorkerLocalService {}
 function Assert-WorkerDNS {}
 function ConvertTo-WorkerOrigin { [uri]'https://test.invalid/' }
@@ -483,11 +484,7 @@ function Update-WorkerInstallation($Source, $Directory, $Clock, $Mode, $Downgrad
             $code = $LASTEXITCODE
         } finally { Pop-Location }
         $call = Join-Path $fixture 'update-call'
-        if ($pending) {
-            $code | Should -Be 1
-            ($output | Out-String) | Should -Match 'removal.*\.removing'
-            [IO.File]::Exists($call) | Should -BeFalse
-        } elseif ($allow) {
+        if ($allow) {
             $code | Should -Be 0 -Because ($output | Out-String)
             [IO.File]::ReadAllLines($call) | Should -Be @($source, $installed, 'True', 'keep')
         } else {

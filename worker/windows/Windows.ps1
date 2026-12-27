@@ -1129,22 +1129,49 @@ function Save-WorkerClientCertificate($Leaf, $Key, [bool] $Machine = $true, [str
         $rsa.Dispose()
     }
 }
-function Remove-WorkerIdentity([string] $Name, [bool] $Machine = $true, [string] $StoreName = 'My') {
+function Get-WorkerRemovalKeyNames { [Vernimp.Windows.AgentKeyNames]::Read() }
+function Get-WorkerRemovalFingerprint($Key) {
+    $rsa = [Security.Cryptography.RSACng]::new($Key)
+    try { return Get-WorkerSha256 (Get-WorkerSpki $rsa) } finally { $rsa.Dispose() }
+}
+# The caller owns this verified handle. Never look up a key by name again to delete it.
+function Open-WorkerRemovalKey([string] $Name, [string] $Fingerprint) {
+    if (!$Name -or !$Fingerprint) { return }
+    $key = $null
+    try {
+        $key = Open-WorkerKey $Name
+        if ($key.ExportPolicy -eq 'None' -and $key.KeyUsage -eq 'Signing' -and $key.IsMachineKey -and
+            $key.KeyName -ceq $Name -and (Get-WorkerRemovalFingerprint $key) -ceq $Fingerprint) {
+            $verified = $key; $key = $null
+            return $verified
+        }
+    } catch { return } finally { if ($key) { $key.Dispose() } }
+}
+function Remove-WorkerRemovalCertificates($Key, [bool] $Machine = $true, [string] $StoreName = 'My') {
     $store = Open-WorkerStore $StoreName $true $Machine
     $certs = @()
     try {
+        $rsa = [Security.Cryptography.RSACng]::new($Key)
+        try { $expected = $rsa.ExportParameters($false) } finally { $rsa.Dispose() }
         $certs = $store.Certificates
         foreach ($cert in $certs) {
-            if (Test-WorkerKeyOwner $cert $Name $Machine) { $store.Remove($cert) }
+            if (!(Test-WorkerKeyOwner $cert $Key.KeyName $Machine)) { continue }
+            $public = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($cert)
+            try { $actual = $public.ExportParameters($false) } finally { $public.Dispose() }
+            if ([Convert]::ToBase64String($actual.Modulus) -cne [Convert]::ToBase64String($expected.Modulus) -or
+                [Convert]::ToBase64String($actual.Exponent) -cne [Convert]::ToBase64String($expected.Exponent)) { continue }
+            $store.Remove($cert)
         }
     } finally {
         foreach ($cert in $certs) { $cert.Dispose() }
         $store.Dispose()
     }
+}
+function Remove-WorkerIdentity([string] $Name, [bool] $Machine = $true, [string] $StoreName = 'My') {
     $options = if ($Machine) { [Security.Cryptography.CngKeyOpenOptions]::MachineKey } else { [Security.Cryptography.CngKeyOpenOptions]::None }
     if ([Security.Cryptography.CngKey]::Exists($Name, [Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider, $options)) {
         $key = Open-WorkerKey $Name $Machine
-        try { $key.Delete() } finally { $key.Dispose() }
+        try { Remove-WorkerRemovalCertificates $key $Machine $StoreName; $key.Delete() } finally { $key.Dispose() }
     }
 }
 function Remove-WorkerPriorClient($Client, [string] $Name) {

@@ -120,12 +120,12 @@ catch { Write-Host $_.Exception.Message; exit 1 }
 $lock = $null; $root = $null; $key = $null; $operationLock = $null; $fileCode = $null; $adoption = [bool]$RequestAdoption
 $cleanup = $false; $owned = [Collections.Generic.List[string]]::new(); $enrolmentFailure = ''
 $directory = Get-WorkerDirectory
-if (Test-Path -LiteralPath ($directory + '.removing')) {
+# An existing installation: this run upgrades it or changes its mode.
+$existing = [IO.File]::Exists((Join-Path $directory 'identity.json'))
+if ((Test-Path -LiteralPath ($directory + '.removing')) -and (Test-WorkerRemovalPending ($directory + '.removing')) -and !$existing) {
     Write-Host "An earlier removal did not finish in $directory.removing. Run the Windows setup to finish it before installing an agent."
     exit 1
 }
-# An existing installation: this run upgrades it or changes its mode.
-$existing = [IO.File]::Exists((Join-Path $directory 'identity.json'))
 if ($FreshInstallOnly) {
     if (!$ReadOnly -or $EnableDelivery -or $AllowDowngrade -or $ReleaseDirectory) {
         Write-Host 'Fresh setup requires -ReadOnly and cannot change delivery or install a different release.'

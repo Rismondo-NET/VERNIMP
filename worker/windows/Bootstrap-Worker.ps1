@@ -108,14 +108,7 @@ function Resume-WorkerCode([string] $Directory) {
     Write-Host 'An unfinished upgrade was undone; the previous code runs.'
     return $true
 }
-if ($DefineOnly) { return }
-$ErrorActionPreference = 'Stop'
-
-# This is the task's entry point. Do not load any other release file until
-# the code directory, all its files, and every ancestor have been checked.
-try {
-    if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { throw 'worker_language_mode' }
-    $expected = Get-WorkerDirectory
+function Assert-WorkerAncestors([string] $Expected) {
     $trusted = @('S-1-5-18','S-1-5-32-544')
     $owners = $trusted + 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464' # TrustedInstaller
     # Delete or rename an ancestor, delete a child regardless of its DACL,
@@ -133,6 +126,17 @@ try {
                 (([int]$rule.FileSystemRights -band $dangerous) -ne 0)) { throw 'worker_code_ancestor' }
         }
     }
+}
+if ($DefineOnly) { return }
+$ErrorActionPreference = 'Stop'
+
+# This is the task's entry point. Do not load any other release file until
+# the code directory, all its files, and every ancestor have been checked.
+try {
+    if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { throw 'worker_language_mode' }
+    $expected = Get-WorkerDirectory
+    $trusted = @('S-1-5-18','S-1-5-32-544')
+    Assert-WorkerAncestors $expected
     if ($CheckAncestorsOnly -and ![IO.Directory]::Exists($expected)) { exit 0 }
     if (!$CheckAncestorsOnly -and $PSScriptRoot -ine $expected) { throw 'worker_not_installed' }
     $root = Get-Item -LiteralPath $expected -Force

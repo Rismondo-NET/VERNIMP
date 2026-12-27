@@ -220,6 +220,7 @@ exit ([int][IO.File]::ReadAllText((Join-Path $PSScriptRoot 'installer-exit.txt')
             function Assert-WorkerRuntime { }
             function Assert-WorkerInstallationPolicy { }
             function Get-WorkerDirectory { return (Join-Path $script:Flow 'state') }
+            function Test-WorkerRemovalPending { return $true }
             function Get-WorkerLocalService([string] $Name) { return $script:Fake.Service }
             function Get-OwnedWorkerTask([string] $Path) { return $script:Fake['Task'] }
             function Read-SetupConfiguration([string] $Path, [string] $Folder) {
@@ -366,10 +367,11 @@ exit ([int][IO.File]::ReadAllText((Join-Path $PSScriptRoot 'installer-exit.txt')
 
         It 'does not install over an interrupted release' {
             $pending = [IO.Directory]::CreateDirectory((Join-Path $script:Flow 'state.removing'))
+            [IO.File]::WriteAllText((Join-Path $pending.FullName 'identity.json'), 'damaged')
             try {
                 Invoke-Case "/S /ROOTSHA256=$script:Root" | Should -Be 16
                 Get-InstallerCall | Should -BeExactly ''
-            } finally { $pending.Delete() }
+            } finally { [IO.File]::Delete((Join-Path $pending.FullName 'identity.json')); $pending.Delete() }
         }
 
         It 'takes an empty folder for no agent, and anything in it or a link for one' {

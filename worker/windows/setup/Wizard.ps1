@@ -431,7 +431,7 @@ function Set-SetupResult($Result) {
         $state.ExitCode = 1602
         $watch.Stop()
         Clear-SetupOffer
-        $state.CanReview = !$installedPage -and $Result.Step -cin @('Unreadable','Return','Again','Adcs','Ldaps','Delivery','Update','Review')
+        $state.CanReview = !$installedPage -and !$Result['Fresh'] -and $Result.Step -cin @('Unreadable','Return','Again','Adcs','Ldaps','Delivery','Update','Review')
         # Keep the choice in reach even with two complete root fingerprints or a waiting request to compare.
         if (!$installedPage -and $Result.Step -cin @('Other','Waiting')) { $state.Other = 'ShowRelease' }
         $controls.ShowRelease.Visibility = if ($state.CanReview) { 'Visible' } else { 'Collapsed' }
@@ -571,7 +571,7 @@ function Set-SetupResult($Result) {
             }
             Set-SetupText $controls.Advice (@(
                 $(if ($item.Present) { 'Setup removes the agent, its key and sign-in certificate, local permissions and delivery records.' }
-                  else { 'The key is already missing. Setup removes the agent, its local permissions and delivery records.' })
+                  else { 'Setup removes the agent, its local permissions and delivery records. It cannot verify the key, so all Windows keys and certificates stay.' })
                 'Certificates in use and their settings stay. The entry under **Systems**, **Agents** stays until an administrator removes it there.'
             ) -join ([Environment]::NewLine + [Environment]::NewLine))
             if (!$state.Next) { $controls.Release.Visibility = 'Visible' }
@@ -591,6 +591,7 @@ function Set-SetupResult($Result) {
             $controls.Heading.Text = 'This computer is ready to connect'
             Set-SetupState 'State' 'Ok' 'Agent removed'
             Set-SetupText $controls.Intro 'Certificates in use and their settings are unchanged. Remove the old entry in VERNIMP under **Systems**, **Agents** when you no longer need it.'
+            if ($Result['Message']) { Show-SetupFile 'Windows keys' $Result.Message }
             $controls.Action.Content = 'Connect...'
             $controls.CloseSetup.Content = 'Close'
         }
