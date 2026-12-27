@@ -226,7 +226,7 @@ The restored database lacks changes after the backup. Orders already placed at a
 | Liveness, version, instance | `GET /api/v1/health` over HTTPS with the internal CA |
 | Installation drift | `/opt/vernimp/current/vernimp-installer status` as root |
 | Server log | `journalctl -u vernimpd.service -b` |
-| Backups | `journalctl -u vernimpd-backup.service` and the `backup_stale` alert |
+| Backups | `journalctl -u vernimpd-backup.service` and the alerts `backup_stale` and `backup_retention` |
 | External heartbeat | **Settings → Monitoring**, with an HTTPS push URL from your monitor |
 | Prometheus metrics | **Settings → Monitoring** creates a bearer token that enables `GET /metrics` on the console listener |
 

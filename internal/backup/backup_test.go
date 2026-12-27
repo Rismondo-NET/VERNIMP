@@ -490,6 +490,11 @@ func TestRetentionAfterClockCorrection(t *testing.T) {
 	}
 }
 
+const brokenIssuingRequest = `INSERT INTO ca_profiles(id,name,directory_url,environment,created_ms) VALUES('ca_broken','broken','','lab',0);
+		INSERT INTO issuing_ca_profiles(ca_profile_id,kind,policy) VALUES('ca_broken','subordinate','{}');
+		INSERT INTO issuing_ca_requests(ca_profile_id,generation,csr_der,key_secret_id,issuer_url,crl_url)
+		SELECT 'ca_broken',1,X'00',id,'','' FROM secrets WHERE object_id='generated-test-key'`
+
 func TestBackupRefusesAnIssuingKeyThatWouldPreventRollback(t *testing.T) {
 	limitBackup(t)
 	f := newFixture(t, "")
@@ -497,11 +502,24 @@ func TestBackupRefusesAnIssuingKeyThatWouldPreventRollback(t *testing.T) {
 	f.clk.Advance(time.Hour)
 	// A damaged pending request does not prevent opening the installation key.
 	// But neither restore path can use a snapshot containing it.
-	_, err := f.db.SQL().ExecContext(f.ctx, `INSERT INTO ca_profiles(id,name,directory_url,environment,created_ms) VALUES('ca_broken','broken','','lab',0);
-		INSERT INTO issuing_ca_profiles(ca_profile_id,kind,policy) VALUES('ca_broken','subordinate','{}');
-		INSERT INTO issuing_ca_requests(ca_profile_id,generation,csr_der,key_secret_id,issuer_url,crl_url)
-		SELECT 'ca_broken',1,X'00',id,'','' FROM secrets WHERE object_id='generated-test-key'`)
+	_, err := f.db.SQL().ExecContext(f.ctx, brokenIssuingRequest)
 	must(t, err)
+
+	// An earlier version still wrote such an archive. The restore refuses it.
+	snapshot := filepath.Join(t.TempDir(), databaseName)
+	m, anchor, err := unpack(f.ctx, good, snapshot, f.vault, false)
+	must(t, err)
+	old, err := store.OpenExisting(f.ctx, snapshot)
+	must(t, err)
+	_, err = old.SQL().ExecContext(f.ctx, brokenIssuingRequest)
+	must(t, err)
+	must(t, old.Close())
+	m.SHA256[databaseName], err = fileDigest(f.ctx, snapshot)
+	must(t, err)
+	from := filepath.Join(t.TempDir(), "earlier")
+	must(t, os.WriteFile(from, writeTestArchive(t, f, m, snapshot, anchor, f.vault), 0o600))
+	assertRefused(t, f, from, f.keyPath, "restore_issuing_ca_key_unavailable")
+
 	rec, err := Create(f.ctx, CreateOptions{Database: f.dbPath, Out: f.out, Keep: 1, Clock: f.clk, ServerVersion: "test", KEKFile: f.keyPath})
 	if cause.Of(err).Code != "restore_issuing_ca_key_unavailable" || rec.Name != "" {
 		t.Fatalf("unrestorable backup reported as verified: %q, %v", rec.Name, err)

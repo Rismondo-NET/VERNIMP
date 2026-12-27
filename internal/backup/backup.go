@@ -304,8 +304,9 @@ func createArchive(ctx context.Context, opt CreateOptions, live *store.DB, v *va
 	}
 	opt.Progress.say("Backup recorded in the live audit log.")
 	if opt.Keep > 0 {
+		result := retentionResult{actor: event.Actor, instance: m.InstanceID, folder: retentionFolder(opt.Out), name: name}
 		if listErr != nil {
-			return out, wrap("backup_retention_failed", "the backup succeeded, but the backups folder could not be listed", listErr)
+			return out, result.stopped(ctx, aud, folderUnreadable, 0, wrap("backup_retention_failed", "the backup succeeded, but the backups folder could not be listed", listErr))
 		}
 		pass := retention{dir: opt.Out, instance: m.InstanceID, existing: existing, published: out, verified: checked}
 		n, err := pass.prune(ctx, opt.Keep)
@@ -314,12 +315,15 @@ func createArchive(ctx context.Context, opt CreateOptions, live *store.DB, v *va
 				opt.Progress.say("A later verified backup replaced this archive. Retention stopped.")
 				return out, nil
 			}
-			return out, wrap("backup_retention_failed", "retention stopped because "+name+" could no longer be verified. Keep earlier backups and check the backups folder", err)
+			return out, result.stopped(ctx, aud, archiveUnverified, n, wrap("backup_retention_failed", "retention stopped because "+name+" could no longer be verified. Keep earlier backups and check the backups folder", err))
 		}
 		if err != nil {
-			return out, wrap("backup_retention_failed", "the backup succeeded, but the retention pass did not finish", err)
+			return out, result.stopped(ctx, aud, deleteFailed, n, wrap("backup_retention_failed", "the backup succeeded, but the retention pass did not finish", err))
 		}
 		opt.Progress.say(fmt.Sprintf("Retention removed %d older archive(s).", n))
+		if err := result.finished(ctx, live.SQL(), aud); err != nil {
+			return out, wrap("backup_audit_failed", "the backup and its retention pass finished, but the result of the pass could not be recorded in the live audit log", err)
+		}
 	}
 	return out, nil
 }

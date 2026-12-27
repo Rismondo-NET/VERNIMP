@@ -14,6 +14,10 @@
   const createCall = () => whole() ? 'createInstallationBackup' : 'createBackup';
   const mayCreate = () => whole() || !ui.inTenant() && may('manage');
 
+  // The open alert of each backup folder whose last cleanup stopped, in the words of the alert.
+  const stoppedCleanups = (alerts = []) => alerts.filter((a) => a.state === 'open' && String(a.condition).split(':')[0] === 'backup_retention')
+    .map((a) => html`<p class="notice break" data-alert="backup_retention"><strong>Backup cleanup stopped.</strong> ${a.message}</p>`);
+
   function manualResult(result, incomplete) {
     if (incomplete) return html`<p class="notice"><strong>Last backup incomplete.</strong> ${incomplete}</p>`;
     if (!result) return '';
@@ -32,7 +36,7 @@
     return '';
   }
 
-  function backupControls(status, review) {
+  function backupControls(status, review, installationAlerts) {
     if (!status || api.isSample()) return '';
     if (!mayCreate()) return html`<p class="hint">A console administrator can create a backup here.</p>`;
     const manual = status.manualBackup;
@@ -53,6 +57,7 @@
       : whole() ? 'VERNIMP backs up the installation and every tenant each day and keeps the last 14 complete backups in the backups folder on this server. Copy the whole folder to another computer.'
       : 'Save a verified archive in the backups folder on this server. Copy it to another computer separately.';
     return panel(whole() ? 'Backup of the installation' : 'Manual backup', html`<div id="backup-controls">
+      ${stoppedCleanups(installationAlerts)}
       <div class="break" role="status" id="backup-result">
         ${!creating && manualResult(manual?.lastResult, status.incomplete)}
         ${!creating && warning && html`<p class="notice"><strong>The backup is complete.</strong> ${warning}</p>`}
@@ -172,8 +177,9 @@
     holdRefresh: () => creating,
     busy: ({ status, installation }) => (installation || status)?.manualBackup?.state === 'running',
     async load() {
-      const installation = whole() ? await read('installationBackup') : undefined;
-      if (['scoped', 'requester'].includes(ui.role())) return { installation }; // no role that reads this tenant
+      const [installation, shared] = whole() ? await Promise.all([read('installationBackup'), read('installationAlerts')]) : [];
+      const installationAlerts = shared?.alerts;
+      if (['scoped', 'requester'].includes(ui.role())) return { installation, installationAlerts }; // no role that reads this tenant
       // An unreadable status leaves the rest of the page usable and says so; a session or update hold still stops it.
       const status = await read('backupStatus').catch((error) => {
         if (error.status === 401 || error.updateHold) throw error;
@@ -181,15 +187,15 @@
       });
       const [policy, { alerts }] = await Promise.all([read('policy'), read('alerts')]);
       const restored = alerts.some((a) => a.condition === 'restored');
-      if (!restored) return { status, policy, installation };
+      if (!restored) return { status, policy, installation, installationAlerts, alerts };
       const [{ certificates }, { consumers }, { jobs }, { connectionProfiles }, { hosts }, names, settings] = await Promise.all([...['certificates', 'consumers', 'jobs', 'connectionProfiles', 'hosts'].map((n) => read(n)), jobWords().jobSubjects(), V.serverSettings?.restored()]);
       const [certs, systems] = await Promise.all([
         Promise.all(certificates.map((c) => read('certificate', c.id))),
         Promise.all(consumers.map((c) => read('consumer', c.id))),
       ]);
-      return { status, policy, installation, review: { open: restoreIsOpen(alerts), certs, systems, jobs, connectionProfiles, hosts, names, settings } };
+      return { status, policy, installation, installationAlerts, alerts, review: { open: restoreIsOpen(alerts), certs, systems, jobs, connectionProfiles, hosts, names, settings } };
     },
-    render({ status, policy, installation, review }) {
+    render({ status, policy, installation, installationAlerts, alerts, review }) {
       const paused = review?.systems.filter((c) => c.paused) || [];
       const uncontacted = review?.connectionProfiles.filter((p) => p.notContactedSinceRestore) || [];
       const suspended = review?.hosts.filter((h) => h.state === 'suspended') || [];
@@ -225,8 +231,8 @@
           ${review.open && button('Review acknowledgement…', { action: 'acknowledge-restore', allowed: may('manage') && !!status, tone: 'primary',
             reason: may('manage') ? 'Backup status could not be read, so the revocation check is unknown. Read the status again before acknowledging.' : roleReason('manage') })}
         </section>`, { tone: review.open ? 'warning' : '' })}
-        ${ui.inTenant() ? installation && backupControls(installation, { open: installation.quarantined }) : [backupControls(status, review), maintenance(status, policy, review)]}
-        ${status !== undefined && panel(ui.inTenant() ? 'Backups of this tenant' : 'Backup history', html`${backupSummary(status, !ui.inTenant() && policy)}
+        ${ui.inTenant() ? installation && backupControls(installation, { open: installation.quarantined }, installationAlerts) : [backupControls(status, review), maintenance(status, policy, review)]}
+        ${status !== undefined && panel(ui.inTenant() ? 'Backups of this tenant' : 'Backup history', html`${stoppedCleanups(alerts)}${backupSummary(status, !ui.inTenant() && policy)}
           ${ui.inTenant() && !whole() && html`<p>VERNIMP backs up all tenants together every day. Ask a platform administrator for a backup or a restore.</p>`}`)}
         ${ui.inTenant() ? whole() && panel('Restore a lost server', html`<p>Protect the whole <code class="break">backups</code> folder off the server. It contains computer names and audit history for every tenant. Store <code class="break">/etc/vernimp/kek</code> and its version separately.</p>
           <p>Keep the old server offline. Install the same version on a new server with the old console name and standard data folder. Before creating an administrator or separating tenants, run <code class="break">sudo /opt/vernimp/current/vernimp-installer restore --archive FOLDER</code>.</p>

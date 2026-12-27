@@ -2235,8 +2235,25 @@ The first command shows phase `installed`, the second names `/var/lib/vernimp/ve
 
    **If a move or copy failed**, stay offline. Inspect all three path pairs and preserve any partial new configuration separately. For each check below, run step 3 with the same independent digests and set `check_only` to the folder. This exits before removal.
 
-   - Before returning a moved configuration, check it with `check_only=$src`. Keep any rejected source as evidence. Never put it back. Instead rebuild a separate private folder from the verified configuration and matching key in step 2 and check that folder first.
-   - Return only the folders just moved or their checked replacements, only into absent paths. Check again with `check_only=/etc/vernimp`. Resume on the original data with verified media for the version you left only after this check succeeds. Otherwise keep the server offline.
+   - Before returning a moved configuration, check it with `check_only=$src`. Keep any rejected source as evidence. Never change it or put it back.
+   - **Only the publisher files were rejected.** Repair a private copy of that folder. Do not return the copy from step 2: its installer record predates the removal, and the installer would not set up the service again. Set `saved` to that copy, use it only to compare, and run these commands with the version you left:
+
+     ```sh
+     src=/etc/vernimp.0.1.51 new=/etc/vernimp.recovered saved=REPLACE_WITH_FOLDER
+     sudo mkdir -m 700 $new && sudo cp -aT $src $new &&
+       sudo grep -E '"(version|phase)"' $new/.install-state.json && sudo diff -qr "$saved" $new
+     ```
+
+     Go on only if the record names the version you left and phase `removed`, and nothing differs except the publisher files, `kek`, `.install-state.json`, `.release-history.json` and `update`. Compare `kek` with your separate copy using `sudo cmp`. Then remove each rejected publisher file from the copy and put the one from your independent records in its place. The commands show the pins. Use `release-rotation.json` the same way. If the records expect no such file, only remove it:
+
+     ```sh
+     sudo rm -f $new/release-keys.json
+     sudo install -m 644 REPLACE_WITH_RECORDED_FILE $new/release-keys.json
+     ```
+
+     Check the copy with `check_only=/etc/vernimp.recovered`, then return it with `sudo mv -nT $new /etc/vernimp`.
+   - **The record is missing, names another phase, or anything else differs.** Stay offline and [restore a verified backup on a clean replacement](#the-server-is-lost).
+   - Return only the folders just moved or the checked copy, only into absent paths. Check again with `check_only=/etc/vernimp`. Resume on the original data with verified media for the version you left only after this check succeeds. Otherwise keep the server offline.
 
 5. Install 0.1.50 with the same console name and port, also if the backup is from an older version. 0.1.49 and earlier can put an old certificate over a newer one after a restore. Do not create an administrator.
 
@@ -2328,6 +2345,8 @@ The alert names the directory, its free space at that moment and the threshold. 
 **How many archives to keep.** On an ordinary installation, a manual backup never removes earlier archives. The next scheduled pass counts manual archives too. By default it keeps the newest 14 through the new backup’s time, including that backup even on a tie. After a clock correction it also keeps up to 14 with later dates, newest first. Further corrections share the same limit. Allow space for both groups and the next snapshot. Other instances, unreadable manifests and archives published after this run are outside its count. A readable manifest alone does not establish that an older backup will restore.
 
 If retention stops because the new archive could no longer be verified, keep earlier backups. Compare the named file with **History** and check storage before relying on it. A recorded creation alone cannot prove the file still exists. If an overlapping run has already replaced it with a verified archive, use the later copy.
+
+A cleanup that stops opens the alert **Backup cleanup stopped**. The page **Backup** shows it too. It names the archive that was just made, the folder, what was deleted and what to check. Backups fill that storage until a later cleanup succeeds. There is one alert for each backup folder. The next stopped cleanup of the folder updates it, and the next successful scheduled cleanup closes it. A manual backup on an ordinary installation removes nothing, so it leaves the alert as it is. For a folder that you no longer use, run the scheduled backup once more with that folder to close it.
 
 **Last manual backup unconfirmed** means an archive may already exist. Preserve it and compare the displayed filename with the server directory and the administrator’s `backup.requested` and `backup.unconfirmed` events in **History**. A request without an outcome also shows this warning, with no filename. Investigate disk space, directory access and the audit log before asking for a new copy. Only a matching `backup.created` records success. A file alone cannot establish that result. Scheduled jobs, refreshing the page and restarting the server leave the manual result intact. A new console attempt replaces it. Restore starts a new history for manual attempts.
 
@@ -3183,6 +3202,7 @@ Some alerts concern the server and not a tenant. In a tenant installation, platf
 | Console certificate needs attention, Console names without a certificate | the certificate is renewed or covers the names |
 | Sign-in certificate needs renewal | the certificate is valid long enough again; it cannot be replaced in tenant mode yet |
 | Backup needed | the service starts after a new export, or the limit is raised or turned off |
+| Backup cleanup stopped | a later backup of the installation removes the older ones from the same folder |
 | Tenant is closed | the tenant passes its checks at a start |
 | Tenant audit log does not verify | the tenant is restored |
 | Files of a deleted tenant remain | the folder named in the alert could be removed; VERNIMP tries again by itself |

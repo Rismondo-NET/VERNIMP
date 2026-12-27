@@ -83,8 +83,16 @@ func CreateInstallation(ctx context.Context, opt InstallationOptions) (Record, e
 	if e := RecordCopy(ctx, opt.Platform, opt.Audit, opt.Clock, set.Created); e != nil {
 		return Record{}, e
 	}
+	alert := retentionAlert(retentionFolder(opt.Out))
 	if err != nil {
-		return s.record, wrap("backup_retention_failed", "the backup succeeded, but older backups could not be removed", err)
+		err = wrap("backup_retention_failed", "the backup succeeded, but older backups could not be removed", err)
+		if ctx.Err() == nil { // an interrupted pass says nothing about the folder
+			err = errors.Join(err, opt.Audit.RaiseAlert(ctx, opt.Platform.SQL(), "system", backupID, alert, retentionMessage(s.record.Name, retentionFolder(opt.Out), deleteFailed, -1)))
+		}
+		return s.record, err
+	}
+	if err := opt.Audit.CloseAlert(ctx, opt.Platform.SQL(), "system", backupID, alert); err != nil {
+		return s.record, wrap("backup_retention_failed", "the backup and its cleanup succeeded, but the alert about an earlier cleanup could not be closed", err)
 	}
 	return s.record, nil
 }
