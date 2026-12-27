@@ -866,6 +866,9 @@ func (b *builder) deliveries(ctx context.Context) error {
 			superseded = d.superseded || d.places[binding] || d.To == deploy.StateSuperseded
 			retired = retired && d.retired
 			probes = b.proof.probes[[2]string{deployment, binding}]
+			if plan, ok := b.formerPlan(deployment, binding); ok {
+				list = plan
+			}
 		}
 		// The system can belong to another team than the certificate.
 		if b.ShowTargets && (b.Scope != ScopeTeam || team == b.TeamID) {

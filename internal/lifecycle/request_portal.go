@@ -403,6 +403,13 @@ func (a Acting) ReviewCertificateRequest(ctx context.Context, id string, approve
 			if err := s.checkRequestInput(ctx, tx, req); err != nil {
 				return err
 			}
+			// The CA can allow fewer names since the request: refuse before an
+			// approval is spent. The order asks the same question again.
+			if req.Kind == store.RequestRenew {
+				if err := s.checkOrderNames(ctx, tx, req.Input.CertificateID, ""); err != nil {
+					return err
+				}
+			}
 			if req.Kind == store.RequestNew && req.Production {
 				if save == nil {
 					return authz.ErrRole

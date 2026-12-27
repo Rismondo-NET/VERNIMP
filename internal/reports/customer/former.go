@@ -54,6 +54,30 @@ type historyProof struct {
 	inherited      map[string]string // Certificate to the leaf in force at first assignment.
 	deliveries     map[string]deliveryRecord
 	probes         map[[2]string][]probe // deployment and binding
+	// replanned has, for each binding, the changes of its addresses in order:
+	// when, and what they were before. A change rewrites the plan of the
+	// deliveries that may still act there, also of a former team's.
+	replanned map[string][]replan
+}
+
+type replan struct {
+	seq    int64
+	before []store.Endpoint
+}
+
+// formerPlan is what the delivery of a former team was to check at a place
+// when its state was recorded, if the addresses changed since.
+func (b *builder) formerPlan(dep, binding string) ([]store.Endpoint, bool) {
+	d, ok := b.proof.deliveries[dep]
+	if !ok {
+		return nil, false
+	}
+	for _, r := range b.proof.replanned[binding] {
+		if r.seq > d.seq {
+			return r.before, true
+		}
+	}
+	return nil, false
 }
 
 type deliveryRecord struct {
@@ -216,6 +240,25 @@ func (b *builder) formerHistory(ctx context.Context, departed []string) error {
 	b.proof.jobs = map[string]int64{}
 	b.proof.deliveries = map[string]deliveryRecord{}
 	b.proof.probes = map[[2]string][]probe{}
+	b.proof.replanned = map[string][]replan{}
+	// Every change counts, whenever it was and whatever its time says.
+	if err := b.rows(ctx, func(rows *sql.Rows) error {
+		var seq int64
+		var binding, before string
+		if err := rows.Scan(&seq, &binding, &before); err != nil {
+			return err
+		}
+		r := replan{seq: seq}
+		if err := json.Unmarshal([]byte(before), &r.before); err != nil {
+			return err
+		}
+		b.proof.replanned[binding] = append(b.proof.replanned[binding], r)
+		return nil
+	}, `SELECT a.seq,a.object_id,COALESCE(a.detail->>'before','[]') FROM audit_log a JOIN bindings p ON p.id=a.object_id
+    WHERE a.object_type='binding' AND a.action='binding.endpoints_changed' AND a.outcome='ok'
+       AND p.certificate_id IN (SELECT value FROM json_each(?)) ORDER BY a.seq`, store.JSONString(departed)); err != nil {
+		return err
+	}
 	return b.rows(ctx, func(rows *sql.Rows) error {
 		var seq, ms int64
 		var action, id, detail, cert string

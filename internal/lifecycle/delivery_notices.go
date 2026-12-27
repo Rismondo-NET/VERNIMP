@@ -16,7 +16,7 @@ import (
 // An adapter can describe effects outside the requested place even before
 // there is a certificate to deliver. These words never enter approval.Scope.
 type deliveryReviewer interface {
-	DeliveryNotice(kind string, names []string, seen workerchan.ServiceInspection, now time.Time, services bool) string
+	DeliveryNotice(kind string, names, earlier []string, seen workerchan.ServiceInspection, now time.Time, services bool) string
 }
 
 type deliveryReview struct {
@@ -69,8 +69,24 @@ func (review deliveryReview) forTeam(notes []string) (out []string) {
 	return out
 }
 
+// earlierVersions are the fingerprints of the versions of a certificate other
+// than the delivered one. A service that still uses one can take the new one.
+func earlierVersions(ctx context.Context, db store.Querier, certificateID, delivered string) ([]string, error) {
+	if certificateID == "" {
+		return nil, nil
+	}
+	all, err := store.ListVersions(ctx, db, certificateID)
+	var out []string
+	for _, v := range all {
+		if v.ID != delivered {
+			out = append(out, v.Fingerprint)
+		}
+	}
+	return out, err
+}
+
 // One inspection per connection, within the caller's tenant and snapshot.
-func (s *Service) deliveryReview(ctx context.Context, db store.Querier, names []string) deliveryReview {
+func (s *Service) deliveryReview(ctx context.Context, db store.Querier, names, earlier []string) deliveryReview {
 	seen := map[string]workerchan.ServiceInspection{}
 	now := s.Clock.Now()
 	return deliveryReview{general: map[string]string{}, note: func(adapter, connection, kind string, services bool) (string, error) {
@@ -91,7 +107,7 @@ func (s *Service) deliveryReview(ctx context.Context, db store.Querier, names []
 			}
 			seen[connection] = report
 		}
-		return reviewer.DeliveryNotice(kind, names, report, now, services), nil
+		return reviewer.DeliveryNotice(kind, names, earlier, report, now, services), nil
 	}}
 }
 
@@ -112,14 +128,18 @@ func (s *Service) ApprovalDeliveryNotices(ctx context.Context, q ApprovalQuestio
 	if err != nil {
 		return nil, err
 	}
-	var pem string
+	var pem, delivered string
 	if (q.Action == approval.ActionDeliver || q.Action == approval.ActionPair && q.BindingID != "") && q.VersionID != "" {
 		// An older version can predate a change to the requested names.
 		if v, err := store.GetVersion(ctx, db, q.VersionID); err == nil && v.CertificateID == c.ID {
-			pem = v.LeafPEM
+			pem, delivered = v.LeafPEM, v.ID
 		}
 	}
-	review := s.deliveryReview(ctx, db, deliveryNames(c, pem))
+	earlier, err := earlierVersions(ctx, db, c.ID, delivered)
+	if err != nil {
+		return nil, err
+	}
+	review := s.deliveryReview(ctx, db, deliveryNames(c, pem), earlier)
 	if !authz.VisibleOwner(ctx, "") {
 		defer func() { notes = review.forTeam(notes) }()
 	}

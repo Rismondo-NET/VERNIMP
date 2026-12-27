@@ -161,6 +161,7 @@ var agentFailureSentences = map[string]string{
 	"binding_nps_not_applied":                 "Network Policy Server did not take the change. Its configuration is the one from before. Check the policy in nps.msc.",
 	NetworkPolicyServerStopped:                "The agent selected the certificate in the network policy, but Network Policy Server did not run afterwards, and then nobody can sign in through it. The agent never starts it. Start it on the computer with Start-Service -Name IAS. If it does not keep running, read its event log.",
 	NetworkPolicyServerReplaced:               "The agent selected the certificate, but afterwards the network policy had another one or was gone. Somebody else changed it. Check the policy in nps.msc and decide which certificate belongs there.",
+	BindingReplaced:                           "The agent selected the certificate, but afterwards the service had another one. Somebody else changed it, perhaps back to the former certificate on purpose, so VERNIMP did not select it again. Check the service on the computer and decide which certificate belongs there.",
 	"binding_nps_differs":                     "The configuration of Network Policy Server is not the one from before the change and not exactly the one that the agent wrote. Somebody edited it during the delivery, or the import changed more than the certificate. The agent changes no policy on this computer until this is released. In nps.msc compare the network policies, RADIUS clients and connection request policies with your documentation or a backup, and select the certificate you want in the policy. Then run " + HostScript("Clear-WorkerHold", "-ServiceChange") + " in an elevated console on this computer.",
 	"binding_nps_changed":                     "Somebody changed the configuration of Network Policy Server directly before the import. The agent changed nothing. Finish the work in nps.msc first.",
 	"binding_nps_held":                        "A change of a network policy on this computer is not settled. Each import replaces the whole configuration, so the agent changes no policy until then. To see the change and why it is open, run " + HostScript("Status-Worker") + " in an elevated console on the computer. Compare the policy in nps.msc, then run " + HostScript("Clear-WorkerHold", "-ServiceChange") + " there to release the change.",
@@ -256,7 +257,7 @@ func init() {
 	for code, sentence := range agentFailureSentences {
 		registerSentence(code, func(c Cause, _ bool) string {
 			s := sentence
-			if restore, _ := c.Evidence["restore"].(bool); restore && !SaysWritten(code) && code != NetworkPolicyServerReplaced {
+			if restore, _ := c.Evidence["restore"].(bool); restore && !SaysWritten(code) && code != NetworkPolicyServerReplaced && code != BindingReplaced {
 				s = "The worker could not restore the previous certificate. " + s
 			}
 			// The agent sends names with these reasons only.
