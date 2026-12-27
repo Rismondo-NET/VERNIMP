@@ -33,11 +33,13 @@ const SecretStoreChange = "secret_store.change"
 const (
 	maxSecretStores = 50
 	// How often the scheduler looks whether refused credentials were changed in
-	// their stores, how long it starts to look for another one, and how long one
-	// may take.
+	// their stores, how long one pass may take, and what of it is kept to sign out
+	// of the store after the last read. A read with less time than storeCheckLeast
+	// waits for the next pass.
 	storeCheckEvery = 5 * time.Minute
 	storeCheckPass  = 15 * time.Second
-	storeCheckLimit = 10 * time.Second
+	storeCheckEnd   = 5 * time.Second
+	storeCheckLeast = 2 * time.Second
 	// How many stopped orders one pass looks at. The next one goes on after them.
 	continuedOrders = 20
 )
@@ -536,17 +538,28 @@ func (s *Service) checkStoredCredentials(ctx context.Context) error {
 	})
 	unusable := map[string]bool{}
 	var errs []error
+	var first string
+	if len(refused) > 0 {
+		first = refused[0].ID
+	}
 	for _, u := range refused {
 		if unusable[u.StoreID] {
 			continue
 		}
-		if s.Clock.Now().Sub(now) >= storeCheckPass {
+		// Only the first read has all the time of a pass.
+		left := storeCheckPass - storeCheckEnd - s.Clock.Now().Sub(now)
+		if left < storeCheckLeast {
+			break
+		}
+		limited, cancel := clock.WithTimeout(ctx, left)
+		version, err := s.SecretStores.Version(limited, s.DB.SQL(), u.StoreCredential)
+		cutShort := err != nil && u.ID != first && limited.Err() != nil
+		cancel()
+		if cutShort {
+			// It keeps its turn, and is among the first of the next pass.
 			break
 		}
 		asked[u.ID] = now
-		limited, cancel := clock.WithTimeout(ctx, storeCheckLimit)
-		version, err := s.SecretStores.Version(limited, s.DB.SQL(), u.StoreCredential)
-		cancel()
 		if err != nil {
 			// The alert about the refused credential is open, and the next pass
 			// asks again.

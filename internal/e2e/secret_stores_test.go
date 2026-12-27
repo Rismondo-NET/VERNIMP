@@ -755,6 +755,72 @@ func TestOneSecretDoesNotHideTheOthers(t *testing.T) {
 	}
 }
 
+// A pass of 15 seconds keeps its limit also when its last read is slow. That read
+// says nothing about its secret, and gets its turn in the next pass.
+func TestASlowReadDoesNotStretchThePass(t *testing.T) {
+	w, b, storeID := storeWorld(t)
+	c := w.admin()
+	for _, name := range []string{"one", "two", "three"} {
+		b.Set("network/"+name, map[string]any{"api_token": cloudflaredouble.Token})
+		c.must(201, "POST", "/api/v1/dns-profiles", map[string]any{"name": name, "provider": "cloudflare", "zones": []string{name + ".test"},
+			"allowLoopback": true, "fromStore": fromStore(storeID, "network/"+name, map[string]string{"api_token": "api_token"})})
+	}
+	w.exec(`UPDATE dns_profiles SET status='credential_rejected' WHERE name IN ('one','two','three')`)
+	w.exec(`UPDATE secret_store_credentials SET refused_version='1@' WHERE path IN ('one','two','three')`)
+	left := func() int {
+		return w.count(`SELECT count(*) FROM dns_profiles WHERE status='credential_rejected'`)
+	}
+
+	var read []string
+	stuck := true
+	b.Fail = func(_ http.ResponseWriter, r *http.Request) bool {
+		if !strings.Contains(r.URL.Path, "/data/") {
+			return false
+		}
+		read = append(read, r.URL.Path)
+		switch {
+		case len(read) == 1:
+			w.clk.Advance(7500 * time.Millisecond)
+		case stuck:
+			select {
+			case <-r.Context().Done():
+			case <-time.After(20 * time.Second):
+			}
+			return true
+		}
+		return false
+	}
+	began := time.Now()
+	w.storeCheck()
+	if took := time.Since(began); took > 9*time.Second {
+		t.Fatalf("the pass went on for %v after its first read had used half of it", took)
+	}
+	if len(read) != 2 || left() != 2 {
+		t.Fatalf("read %v, %d are refused, want the first one done and the second one cut short", read, left())
+	}
+	stuck = false
+	w.storeCheck()
+	if left() != 0 || len(read) != 4 {
+		t.Fatalf("read %v, %d are refused, want both in the next pass", read, left())
+	}
+
+	// With too little time left nothing is started.
+	w.exec(`UPDATE dns_profiles SET status='credential_rejected' WHERE name IN ('one','two','three')`)
+	w.exec(`UPDATE secret_store_credentials SET refused_version='1@' WHERE path IN ('one','two','three')`)
+	read = nil
+	b.Fail = func(_ http.ResponseWriter, r *http.Request) bool {
+		if strings.Contains(r.URL.Path, "/data/") {
+			read = append(read, r.URL.Path)
+			w.clk.Advance(9 * time.Second)
+		}
+		return false
+	}
+	w.storeCheck()
+	if len(read) != 1 || left() != 2 {
+		t.Fatalf("read %v, %d are refused, want one read", read, left())
+	}
+}
+
 // Only a version and a time are saved of what a store says about a secret.
 func TestTheSavedVersionHasNoTextOfTheStore(t *testing.T) {
 	w, b, _ := storeWorld(t)
