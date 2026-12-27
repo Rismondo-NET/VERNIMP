@@ -167,8 +167,8 @@ func (v orderedVersion) late(previous orderedVersion) bool {
 }
 
 // recentVersions returns the newest versions of each certificate, newest first.
-func (s *Issuer) recentVersions(ctx context.Context, certificateIDs []string, limit int) (map[string][]orderedVersion, error) {
-	rows, err := s.DB.SQL().QueryContext(ctx, `SELECT v.certificate_id,v.not_before_ms,v.not_after_ms,v.early_replacement,v.clock_setback_ms,o.finalize_sent_ms,j.params
+func recentVersions(ctx context.Context, q store.Querier, certificateIDs []string, limit int) (map[string][]orderedVersion, error) {
+	rows, err := q.QueryContext(ctx, `SELECT v.certificate_id,v.not_before_ms,v.not_after_ms,v.early_replacement,v.clock_setback_ms,o.finalize_sent_ms,j.params
 		FROM json_each(?) wanted JOIN versions v ON v.rowid IN (
 			SELECT rowid FROM versions WHERE certificate_id=wanted.value ORDER BY created_ms DESC,rowid DESC LIMIT ?)
 		LEFT JOIN acme_orders o ON o.id=v.order_id LEFT JOIN jobs j ON j.id=o.job_id
@@ -219,8 +219,8 @@ func nameSet(names []string) string {
 // milliseconds, before when. Profiles that share a server share its orders. An
 // order that changes a certificate was for its new names. Those before the
 // change were for the names in the certificate they brought.
-func (s *Issuer) ordersForNames(ctx context.Context, until map[string]int64, now time.Time) ([]sentOrder, error) {
-	rows, err := s.DB.SQL().QueryContext(ctx, `SELECT asked.id,COALESCE(j.params->>?1->>'$.names',CASE WHEN EXISTS(SELECT 1 FROM jobs l WHERE l.kind='issue' AND l.subject_id=c.id
+func ordersForNames(ctx context.Context, q store.Querier, until map[string]int64, now time.Time) ([]sentOrder, error) {
+	rows, err := q.QueryContext(ctx, `SELECT asked.id,COALESCE(j.params->>?1->>'$.names',CASE WHEN EXISTS(SELECT 1 FROM jobs l WHERE l.kind='issue' AND l.subject_id=c.id
 			AND l.state='succeeded' AND l.rowid>j.rowid AND l.params->>?1->>'$.names' IS NOT NULL) THEN '[]' ELSE c.names END),COALESCE(v.leaf_pem,''),o.finalize_sent_ms
 		FROM acme_orders o JOIN certificates c ON c.id=o.certificate_id
 		JOIN ca_profiles p ON p.id=o.ca_profile_id JOIN ca_profiles asked ON asked.directory_url=p.directory_url
@@ -261,7 +261,7 @@ func (s *Issuer) ordersForNames(ctx context.Context, until map[string]int64, now
 
 // CheckClock is CheckClocks for one certificate.
 func (s *Issuer) CheckClock(ctx context.Context, c store.Certificate) (ClockCheck, error) {
-	all, err := s.CheckClocks(ctx, []store.Certificate{c})
+	all, err := s.CheckClocks(ctx, s.DB.SQL(), []store.Certificate{c})
 	return all[c.ID], err
 }
 
@@ -269,13 +269,13 @@ func (s *Issuer) CheckClock(ctx context.Context, c store.Certificate) (ClockChec
 // of the versions, whether this clock is wrong and whether an unattended order
 // may be placed for each certificate. It reads only what is stored. A
 // certificate without a version has nothing to renew and is not checked.
-func (s *Issuer) CheckClocks(ctx context.Context, certs []store.Certificate) (map[string]ClockCheck, error) {
+func (s *Issuer) CheckClocks(ctx context.Context, q store.Querier, certs []store.Certificate) (map[string]ClockCheck, error) {
 	now := s.Clock.Now()
 	ids := make([]string, len(certs))
 	for i, c := range certs {
 		ids[i] = c.ID
 	}
-	recent, err := s.recentVersions(ctx, ids, 4*orderLimit)
+	recent, err := recentVersions(ctx, q, ids, 4*orderLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -290,7 +290,7 @@ func (s *Issuer) CheckClocks(ctx context.Context, certs []store.Certificate) (ma
 			continue
 		}
 		if _, read := clocks[c.CAProfileID]; !read {
-			reading, measured, err := ReadClock(ctx, s.DB.SQL(), c.CAProfileID, now)
+			reading, measured, err := ReadClock(ctx, q, c.CAProfileID, now)
 			if err != nil {
 				return nil, err
 			}
@@ -302,7 +302,7 @@ func (s *Issuer) CheckClocks(ctx context.Context, certs []store.Certificate) (ma
 	}
 	sent := map[[2]string][]time.Time{}
 	if len(until) > 0 {
-		orders, err := s.ordersForNames(ctx, until, now)
+		orders, err := ordersForNames(ctx, q, until, now)
 		if err != nil {
 			return nil, err
 		}

@@ -62,14 +62,22 @@ func (s *Server) scepProfiles(c *call) (int, any, error) {
 		return !slices.ContainsFunc(items, func(p scep.Profile) bool { return p.ID == row.ProfileID })
 	})
 	out := map[string]any{"profiles": items, "estAvailable": s.SCEP.ESTAddress("") != "", "serverAddressSet": s.SCEP.HasAddress(), "intuneNames": s.SCEP.OffersIntuneNames(), "attempts": rows}
-	// Only the listener knows about connections that never named a profile.
-	// Never infer platform access from the role in the selected tenant.
-	if c.edge != nil && c.platformAdmin() {
-		out["unmatchedAttempts"] = c.edge.Unmatched.Recent()
-	} else if c.tenant.ActiveTenantID == "" && s.CellID == "" && s.settingsAdmin(c) == nil {
-		out["unmatchedAttempts"] = s.Unmatched.Recent()
+	if unmatched := s.unmatchedAttempts(c); unmatched != nil {
+		out["unmatchedAttempts"] = unmatched.Recent()
 	}
 	return ok(out)
+}
+
+// Only the listener knows about connections that never named a profile.
+// Never infer platform access from the role in the selected tenant.
+func (s *Server) unmatchedAttempts(c *call) *scep.Attempts {
+	if c.edge != nil && c.platformAdmin() {
+		return &c.edge.Unmatched
+	}
+	if c.tenant.ActiveTenantID == "" && s.CellID == "" && s.settingsAdmin(c) == nil {
+		return &s.Unmatched
+	}
+	return nil
 }
 
 func (s *Server) scepProfile(c *call) (int, any, error) {

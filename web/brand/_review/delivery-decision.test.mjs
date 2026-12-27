@@ -98,6 +98,16 @@ test('an approval of delivery starts with every place, and is never saved withou
   assert.deepEqual(d.actions, ['issue', 'renew']);
 });
 
+test('the standing approval names the effect once next to the affected destinations', async () => {
+  const deliveryNotice = 'Exchange may use this certificate after each renewal. <label>';
+  const bindings = ['iis', 'rdp'].map((id) => ({ ...row(id, 'Web'), consumerId: 'web', deliveryNotice }));
+  const { form } = await standing({ bindings: [...bindings, row('b3', 'Other')] });
+  const [web, other] = form.fields.find((f) => f.name === 'bindingIds').groupChoices(['A', 'B', 'C']);
+  assert.equal(web.text.match(/Exchange may use/g)?.length, 1);
+  assert.match(web.text, /class="notice[^"]*"[^>]*>Exchange may use this certificate after each renewal\. &lt;label&gt;/);
+  assert.doesNotMatch(other.text, /Exchange/);
+});
+
 test('who approved renewal alone keeps that until a delivery is what it is about', async () => {
   const previous = { bindingIds: [], actions: ['issue', 'renew'] };
   let d = await standing({ bindings: [row('b1', 'Portal')], previous });

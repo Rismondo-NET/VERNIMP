@@ -635,6 +635,7 @@ type RenewalBinding struct {
 	ConsumerName         string                `json:"consumerName"`
 	Place                string                `json:"-"` // how a sentence names it
 	ReceivesPrivateKey   bool                  `json:"receivesPrivateKey"`
+	DeliveryNotice       string                `json:"deliveryNotice,omitempty"`
 	Endpoints            []store.Endpoint      `json:"endpoints,omitempty"`
 	PublishedApplication *PublishedApplication `json:"publishedApplication,omitempty"`
 }
@@ -723,6 +724,10 @@ func (s *Service) renewalCoverage(ctx context.Context, db store.Querier, certs [
 			return nil, err
 		}
 		bindings := []RenewalBinding{}
+		var review deliveryReview
+		if preview {
+			review = s.deliveryReview(ctx, db, deliveryNames(c, ""))
+		}
 		for _, pair := range pairings[c.ID] {
 			cn := pair.consumer
 			if cn.Paused && !preview {
@@ -743,6 +748,12 @@ func (s *Service) renewalCoverage(ctx context.Context, db store.Querier, certs [
 					ReceivesPrivateKey: receivesKey, Endpoints: b.Endpoints}
 				if s.Adapters.ReadBackOnly(cn.Adapter, b.Kind, b.Params) {
 					item.Endpoints = nil
+				}
+				if preview {
+					item.DeliveryNotice, err = review.note(cn.Adapter, cn.ConnectionProfileID, b.Kind, true)
+					if err != nil {
+						return nil, err
+					}
 				}
 				if preview && publisher != nil {
 					target := adapters.Binding{Kind: b.Kind, Params: b.Params}

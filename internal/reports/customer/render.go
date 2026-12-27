@@ -192,6 +192,12 @@ func (r *Report) ForProvider() (out []Point) {
 			out = append(out, Point{Subject: r.ServiceName(s), Text: r.T("do.service", r.T("service."+s.Result), r.Date(s.Checked))})
 		}
 	}
+	// Another certificate can have the same first name. Both points count.
+	for _, c := range r.current {
+		if c.NotAfter != nil && !c.NotAfter.After(r.At) {
+			out = append(out, Point{r.Title(c), r.T("do.expired", r.Date(c.NotAfter)), true})
+		}
+	}
 	return out
 }
 
@@ -233,9 +239,16 @@ func (r *Report) WriteCSV(w io.Writer) error {
 		return out.Write(row)
 	}
 	names := func(c *Certificate) string { return strings.Join(c.names, " ") }
-	for _, c := range r.Certificates {
-		if err := write("certificate", map[string]string{"col.certificate": r.Title(c), "col.names": names(c), "col.result": r.T("cert." + r.Status(c)),
-			"col.expiry": stamp(c.NotAfter), "col.next": r.NextStep(c), "col.live": r.Use(c), "col.checked": stamp(c.newestLive()), "col.issuer": strings.TrimSuffix(c.Issuer+", "+c.Authority, ", "), "col.serial": c.Serial}); err != nil {
+	for _, c := range r.inventory() {
+		values := map[string]string{"col.certificate": r.Title(c), "col.names": names(c), "col.expiry": stamp(c.NotAfter),
+			"col.issuer": strings.TrimSuffix(c.Issuer+", "+c.Authority, ", "), "col.serial": c.Serial}
+		if r.currentOnly[c.id] {
+			values["col.result"] = r.currentState(c)
+		} else {
+			values["col.result"], values["col.next"] = r.T("cert."+r.Status(c)), r.NextStep(c)
+			values["col.live"], values["col.checked"] = r.Use(c), stamp(c.newestLive())
+		}
+		if err := write("certificate", values); err != nil {
 			return err
 		}
 	}

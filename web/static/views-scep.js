@@ -804,7 +804,7 @@
         ${p.allowRenewal && !isOrdered(ca) && renewalShare(p) > 0 && html`<li>Set <strong>Renewal threshold</strong> to at most ${renewalShare(p)} %. This profile renews from ${plural(p.renewalDays, 'day')} before expiry.</li>`}
         <li>Enter the SCEP URL of this profile under <strong>SCEP Server URLs</strong>. Android requires HTTPS, and the devices must trust the certificate of this address.</li>
       </ol>
-      <p>Enrollment decisions appear under Enrollments. The device receives its certificate after Intune has the report about it.</p>`;
+      <p>Enrollment decisions appear under Enrollments. VERNIMP can return the certificate once Intune accepts the report.</p>`;
   }
 
   const allowedList = (names) => [...NAMES.map(([key, label]) => [label, names[key]]), ['Other subject fields', subjectLines(names.subject)]].filter(([, values]) => values?.length);
@@ -902,10 +902,11 @@
       <details class="attempt-note" data-detail="missing-request"><summary>Missing a request?</summary>
         <p class="hint">${V.ui.inTenant() ? 'A platform administrator' : 'An administrator'} can check <a href="${home}">the list of attempts</a> for connections that ended before the server could identify a profile.</p>
       </details>
+      ${requests.some((r) => r.state === 'issued' && !r.revoked && !REPORT[r.report]) && html`<p class="hint attempt-note">Issued means the CA signed the certificate. Check installation on the device.</p>`}
       ${requests.length ? table(['Requested names', fit('Outcome'), 'Cause', fit('Received'), ''], requests.map((r) => [
       html`<strong class="break">${r.certificateId ? html`<a href="#certificates/${r.certificateId}">${requested(r)}</a>` : requested(r)}</strong>
         <small>${r.renewal ? 'Renewal' : 'New enrollment'}${r.keyType && ' · ' + labels(keyChoices, [r.keyType])}</small>${r.namesConfirmedByIntune && html`<small>Name confirmed by Intune</small>`}`,
-      html`${requestStatus(r, ca)}${r.state === 'issued' && r.notAfter && html`<small>Expires ${dateTime(r.notAfter)}</small>`}`,
+      html`${requestStatus(r, ca)}${r.state === 'issued' && r.report === 'sent' && html`<small>Reported to Intune</small>`}${r.state === 'issued' && r.notAfter && html`<small>${Date.parse(r.notAfter) <= V.ui.clock.now() ? 'Expired' : 'Expires'} ${dateTime(r.notAfter)}</small>`}`,
       html`${r.message || (r.renewsRevoked && !r.revoked && 'A certificate that this one was renewed from is revoked. VERNIMP does not hand out this one any more. Revoke it too.') ||
         (r.state === 'issued' && !r.revoked && r.report === 'pending' && 'VERNIMP retries the report for up to 7 days after receiving the request.') ||
         (r.state !== 'issuing' ? '–' : r.adcsRequestId ? 'A CA manager may have to issue the request at the CA.' : `The ${isADCS(ca) ? 'request' : 'order'} is running. Open the certificate for its steps.`)}${r.adcsRequestId && (r.caMessage || !r.message?.includes(`request ${r.adcsRequestId}`)) && html`<small class="break">AD CS request ${r.adcsRequestId}${r.caMessage && ': ' + r.caMessage}</small>`}${r.decidedBy && html`<small>${r.state === 'denied' ? 'Denied' : 'Approved'} by ${r.decidedBy}</small>`}`,

@@ -12580,6 +12580,7 @@ paths:
     get:
       summary: Alerts, open first
       description: >-
+        For SCEP and EST the expiring alert covers the current version of the inventory entry. While an Intune report holds back a replacement, it follows the last version available to the device. It updates in place and clears on the next check outside the warning period. Only readers of unassigned attempts can see a recent EST key proof failure for that exact certificate. A failed proof does not identify the sender.
         An issuing CA with an unreadable policy or chain raises an issuing_ca_expiry_check_failed alert. Expiry checks continue for other CAs. If a CA retires without a successor, its expiry alert closes and its managed certificates receive issuing_ca_retired alerts.
         Local expiring alerts continue during restore quarantine and update holds. This request is refused during an update hold; GET /api/v1/updates/expiry-warnings lists the stored expiry warnings until the hold ends.
         Consumer warnings include delivery_window_invalid and the binding-specific conditions delivery_window_expiry, live_expiring and live_stale, each of the latter suffixed with a colon and the binding ID.
@@ -17026,7 +17027,7 @@ components:
         caMessage: {type: string, description: The reason the AD CS CA gave for a denial.}
         decidedBy: {type: string}
         namesConfirmedByIntune: {type: boolean, description: 'Intune confirmed the names of this accepted request under a profile with managed names. It does not say which variable of Intune a name comes from. Omitted otherwise.'}
-        report: {type: string, enum: [pending, sent, failed], description: Only requests confirmed by Intune are reported. A manual approval after connecting the profile has no report. A pending report is retried for up to 7 days from createdAt. For confirmed requests the device receives the certificate only after the report unless the profile was switched away from Intune.}
+        report: {type: string, enum: [pending, sent, failed], description: Only requests confirmed by Intune are reported. A manual approval after connecting the profile has no report. A pending report is retried for up to 7 days from createdAt. For confirmed requests VERNIMP can return the certificate only after the report unless the profile was switched away from Intune. The value sent means Intune accepted the report. It does not confirm installation or use.}
         createdAt: {type: string, format: date-time}
         updatedAt: {type: string, format: date-time}
     EnrollmentProfileInput:
@@ -19011,7 +19012,7 @@ components:
     CertificateLifecycleState:
       type: string
       enum: [valid, renewal_due, expired, not_issued, paused, client_renewed, revoked]
-      description: Certificate lifecycle as of the server clock. An issued, unexpired ACME-server or CSR enrollment is client_renewed. This field is independent of alerts, approval coverage and delivery.
+      description: Certificate lifecycle as of the server clock. For ACME-server, CSR, SCEP (including Intune) and EST enrollments, client_renewed means the client initiates renewal. It applies even on first issue and does not confirm renewal, installation or use. This field is independent of alerts, approval coverage and delivery.
     CertificateReportRow:
       type: object
       additionalProperties: false
@@ -20058,6 +20059,7 @@ components:
               consumerId: {type: string}
               consumerName: {type: string}
               receivesPrivateKey: {type: boolean}
+              deliveryNotice: {type: string, description: Possible effects of importing each renewal at this destination. Advisory only and outside the approval scope hash.}
               publishedApplication:
                 type: object
                 description: A published HTTPS application. The origin comes from this binding's most recent delivery plan. Reading the preview does not contact the directory. Match the inventory key only within this connection to read the full external URL.
@@ -22418,6 +22420,10 @@ components:
         ownerTeam: {type: string}
         certificate: {$ref: '#/components/schemas/SystemSetupCertificate'}
         keyOnComputer: {type: boolean, description: True if the computer makes the private key and never sends it. Omitted otherwise.}
+        deliveryNotices:
+          type: array
+          description: Possible effects on other services from the last inspection or a notice that they are unknown. Part of the review revision.
+          items: {type: string}
         missingNames:
           type: array
           description: Names in use on the system that the certificate does not cover.
@@ -23974,6 +23980,10 @@ components:
         environment: {type: string}
         production: {type: boolean, description: The order needs the confirmation of an administrator.}
         renews: {type: boolean, description: The changed certificate renews without a further approval.}
+        deliveryNotices:
+          type: array
+          description: Possible effects of importing the changed certificate at its destinations. Included in the review.
+          items: {type: string}
         approval:
           type: object
           additionalProperties: false
@@ -24023,6 +24033,10 @@ components:
           description: renewal and delivery have failed. change is an order that was to change the certificate and stopped, while the certificate renews as before. old_served and wrong_served say what a check saw at the place instead. not_accepted is the right certificate that clients can refuse, with chainResult or name as its code. Any other value is the condition of an open alert or the cause of a stopped job.
         code: {type: string, description: Cause to repair. Omitted when no failure was recorded.}
         title: {type: string, description: Title of the alert or the stopped job. Omitted when no failure was recorded.}
+        cause:
+          description: For a device expiry warning, the diagnosis and next step visible to this reader. The evidence field expiresAt gives the end of the certificate being monitored, which can precede the end of the newest issued version.
+          allOf:
+            - $ref: '#/components/schemas/Cause'
     NextStep:
       type: object
       additionalProperties: false
@@ -25687,6 +25701,10 @@ components:
       type: object
       additionalProperties: false
       properties:
+        deliveryNotices:
+          type: array
+          description: Possible effects on other services to show before confirmation. These do not change the named objects or actions.
+          items: {type: string}
         reissue:
           type: object
           additionalProperties: false

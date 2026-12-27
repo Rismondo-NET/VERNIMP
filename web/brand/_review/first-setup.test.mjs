@@ -487,7 +487,7 @@ test('certificate page: once delivered, the store binding says its key is instal
   const deployment = { id: 'd', mode: 'deploy', state: 'succeeded', stage: 'bound', versionNumber: 1, bindings: [{ bindingId: 'store', state: 'bound' }], endpoints: [] };
   const page = certificatePage('admin', [{ ...store(deployment), versions: [{ number: 1, fingerprint: fp('a'), notAfter: '2030-01-01T00:00:00Z' }] }],
     { mode: 'deliver', versions: [{ id: 'v1', number: 1, fingerprint: fp('a'), notAfter: '2030-01-01T00:00:00Z', issuedAt: '2026-12-01T00:00:00Z' }] });
-  assert.match(page, /Private key installed · no service changed/);
+  assert.match(page, /Private key installed · no service settings changed/);
   assert.doesNotMatch(page, /inspect-only mode/i);
   // Version ready, host inspect only: the page's primary action is Allow delivery, so the panel does not repeat it.
   const ready = { number: 1, fingerprint: fp('a'), notAfter: '2030-01-01T00:00:00Z' };

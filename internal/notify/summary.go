@@ -242,7 +242,9 @@ func (s *Service) digest(ctx context.Context, q store.Querier, r Rule, from, due
 		return items, err
 	}
 	kinds := s.Adapters.ReadBackOnlyKinds()
-	d.Renewals, err = section("certificate", `SELECT c.id,c.name,CASE WHEN EXISTS (SELECT 1 FROM notification_renewal_bindings b WHERE b.version_id=n.version_id AND `+notProbed+`)
+	d.Renewals, err = section("certificate", `SELECT c.id,c.name,CASE
+   WHEN EXISTS (SELECT 1 FROM scep_requests WHERE certificate_id=c.id) THEN 'Issued for a device. Device installation is unconfirmed'
+   WHEN EXISTS (SELECT 1 FROM notification_renewal_bindings b WHERE b.version_id=n.version_id AND `+notProbed+`)
    THEN 'Renewed; bound, not probed (no endpoint)' ELSE 'Renewed and required deliveries verified' END,n.completed_ms
   FROM notification_renewals n JOIN certificates c ON c.id=n.certificate_id WHERE n.completed_ms>=? AND n.completed_ms<?`+allow+`ORDER BY n.completed_ms,n.version_id`, kinds, fromMS, dueMS, scope, scope)
 	if err != nil {

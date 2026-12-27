@@ -319,10 +319,11 @@ type needView struct {
 	Named             []approval.Ref `json:"named"`
 	PolicyVersion     string         `json:"policyVersion,omitempty"`
 	// Places are what a rollback restores: every place the delivery changed.
-	Places  []approval.Place      `json:"places"`
-	Message string                `json:"message"`
-	Limits  approvalLimits        `json:"limits"`
-	Reissue *approval.ReissuePlan `json:"reissue,omitempty"`
+	Places          []approval.Place      `json:"places"`
+	DeliveryNotices []string              `json:"deliveryNotices,omitempty"`
+	Message         string                `json:"message"`
+	Limits          approvalLimits        `json:"limits"`
+	Reissue         *approval.ReissuePlan `json:"reissue,omitempty"`
 	// EnrollmentAgent is the agent that gets a resubmitted AD CS request.
 	EnrollmentAgent *adcsAgentView `json:"enrollmentAgent,omitempty"`
 
@@ -422,6 +423,9 @@ func (s *Server) previewApproval(c *call) (int, any, error) {
 		}
 		v := viewNeed(approval.Scope{Action: in.Action}, approval.Need{Production: plan.Production, Named: plan.Objects, Required: required})
 		v.Reissue = &plan
+		if v.DeliveryNotices, err = s.Service.ApprovalDeliveryNotices(c.r.Context(), question, approval.Scope{}, plan.Targets); err != nil {
+			return failed(err)
+		}
 		if v.PolicyVersion, err = s.Service.Approvals.PolicyVersion(c.r.Context(), s.db(), in.Action, plan.Objects); err != nil {
 			return failed(err)
 		}
@@ -432,6 +436,9 @@ func (s *Server) previewApproval(c *call) (int, any, error) {
 		return failed(err)
 	}
 	v := viewNeed(sc, n)
+	if v.DeliveryNotices, err = s.Service.ApprovalDeliveryNotices(c.r.Context(), question, sc, nil); err != nil {
+		return failed(err)
+	}
 	if v.PolicyVersion, err = s.Service.Approvals.PolicyVersion(c.r.Context(), s.db(), sc.Action, n.Named); err != nil {
 		return failed(err)
 	}

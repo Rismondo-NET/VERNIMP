@@ -55,7 +55,7 @@ func TestOrdersForNamesCountWhatEachOrderAskedFor(t *testing.T) {
 	}
 	want := func(when string) {
 		t.Helper()
-		orders, err := s.ordersForNames(ctx, map[string]int64{"ca": store.Ms(now.Add(time.Hour))}, now.Add(time.Minute))
+		orders, err := ordersForNames(ctx, q, map[string]int64{"ca": store.Ms(now.Add(time.Hour))}, now.Add(time.Minute))
 		if err != nil {
 			t.Fatal(err)
 		}

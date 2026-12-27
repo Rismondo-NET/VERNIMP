@@ -75,7 +75,7 @@
         return html`Certificate object <code>${d.objectName}</code> is on the system.`;
       case 'bound':
         if (store)
-          return html`Installed with its private key and read back on the computer. No service was changed.
+          return html`Installed with its private key and read back on the computer. The agent changed no service settings.
             ${place.configuredFingerprint && html`Read-back SHA-256 <code title="${place.configuredFingerprint}">${shortFp(place.configuredFingerprint)}…</code>.`}`;
         return place
           ? html`Selected in <code>${place.binding}</code>.

@@ -67,6 +67,7 @@ type speaker interface {
 
 	nextTitle(p Period) string
 	due(ours, theirs int, asks []Ask) string
+	stillOpen(n int) string
 	cutoff(time.Time) string
 	pages() (page, of string)
 	annexTitle(n int) string
@@ -85,6 +86,7 @@ type headline struct {
 	unknown         int
 	from            time.Time // Records begin here, within the period.
 	gaps            bool      // Other records of this time are missing.
+	others          bool      // Speaks of the others: some certificates show only current details.
 	seen, checkable int
 	open            int
 	marks           int

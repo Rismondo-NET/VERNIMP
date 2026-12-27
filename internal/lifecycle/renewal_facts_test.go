@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"context"
+	"database/sql"
 	"reflect"
 	"testing"
 	"time"
@@ -9,6 +10,35 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/acme"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
+
+func TestCustomerRenewalReadsTheReportSnapshot(t *testing.T) {
+	f, certs, heads, _ := renewalKinds(t)
+	ctx, now := t.Context(), f.clk.Now()
+	src := f.s.CustomerReportSource(now)
+	f.must(f.db.Read(ctx, func(tx *sql.Tx) error {
+		before, err := f.s.renewalPlansForReport(ctx, tx, certs, heads, now)
+		if err != nil {
+			return err
+		}
+		f.exec("UPDATE policy SET renewal_share=60")
+		f.exec("UPDATE adcs_profiles SET renewal_days=20")
+		f.exec("UPDATE renewal_info SET pick_ms=pick_ms+3600000 WHERE version_id='v-window'")
+		for _, c := range certs {
+			if c.ID != "plain" && c.ID != "template" && c.ID != "window" {
+				continue
+			}
+			v, want := heads[c.ID].Version, before[c.ID].OrderAt()
+			got, _, err := src.Renewal(ctx, tx, c, v, now)
+			f.must(err)
+			fresh, err := f.s.RenewalPlanForReport(ctx, c, v, now)
+			f.must(err)
+			if !got.Equal(want) || fresh.OrderAt().Equal(want) {
+				t.Errorf("%s renewed on %v, snapshot %v, new reading %v", c.ID, got, want, fresh.OrderAt())
+			}
+		}
+		return nil
+	}))
+}
 
 // datedPlan is the plan on the CA's dates, before the clock is considered, with
 // the clock evidence the scheduler stores.

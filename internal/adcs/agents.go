@@ -249,14 +249,20 @@ func (s *Issuer) notSubmitted(ctx context.Context, job engine.Job, sub subject, 
 }
 
 // refusedByAll reports whether no approved agent is left for the request once
-// this one refused. It also names the agents that the approval does not cover.
+// this one refused. An agent that was removed can never answer, so it is not
+// waited for. It also names the agents that the approval does not cover.
 func (s *Issuer) refusedByAll(ctx context.Context, job engine.Job, sub subject, r request) (bool, []string, error) {
 	agents, err := s.approvedAgents(ctx, s.DB.SQL(), job, sub, r.host)
 	if err != nil {
 		return false, nil, err
 	}
-	if slices.ContainsFunc(agents, func(host string) bool { return host != r.host && !r.refused(host) }) {
-		return false, nil, nil
+	for _, host := range agents {
+		if host == r.host || r.refused(host) {
+			continue
+		}
+		if gone, err := s.revoked(ctx, s.DB.SQL(), host); err != nil || !gone {
+			return false, nil, err
+		}
 	}
 	var rest []string
 	for _, host := range sub.profile.HostIDs {

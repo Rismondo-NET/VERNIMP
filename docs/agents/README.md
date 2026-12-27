@@ -846,6 +846,14 @@ What to know:
 - Do not change connectors or certificates in Exchange during a delivery. The agent reads everything again before each step. If the old certificate must not be hidden any more, it goes back.
 - Exchange authentication (OAuth), federation certificates and Edge servers are not covered.
 
+##### A certificate for another service on the same computer
+
+When the agent installs a certificate for IIS, Remote Desktop, WinRM, HTTP.sys or the Windows certificate store, Exchange can see it too. Mail services can start serving it within seconds, even if the agent has no permission to change Exchange. This can happen again at each renewal. Only a delivery to **Mail services of Exchange** starts with a hidden import and checks what the mail services would take.
+
+If the certificate covers the computer’s registered name, the review and the standing approval list the mail services that might switch. An exact name can match a receive connector, IMAP or POP. A wildcard counts only for IMAP and POP. The inspection reports connector ports and labels, without the DNS name each connector uses. A connector that names its certificate selects by issuer and subject. Exchange decides what it serves.
+
+Open the computer and choose **Inspect now** if the list is incomplete, missing or at least eight days old. An agent before version 1.1.46 does not report Exchange: update it first. A member of a team sees the warning without the mail services, because the inventory of the computer is closed to teams. If the last inspection found no Exchange installation, there is no warning, however old that inspection is. Inspect again after installing Exchange. Check any other names used by the mail services yourself. To manage the switch, deliver to **Mail services of Exchange** on purpose. Otherwise use a certificate that does not cover the names used for mail, or continue if a switch is acceptable.
+
 ##### Connectors that name their certificate
 
 An administrator can name a certificate at a connector, by its issuer and subject (`TlsCertificateName`). The Hybrid Configuration Wizard does this. VERNIMP does not write to connectors. If the new certificate has the same issuer and subject, everything works. If not, the agent refuses before it imports or changes anything, and names the connectors.

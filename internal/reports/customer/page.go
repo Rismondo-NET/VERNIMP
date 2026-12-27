@@ -194,15 +194,34 @@ func (r *Report) nothing() bool {
 	return r.Total == 0 && r.Checkable == 0 && len(r.Rows)+len(r.Lapsed)+len(r.Unknown)+len(r.Marks)+len(r.Open) == 0
 }
 
+// noOthers says that the headline has no certificate to speak of besides those
+// with current details only.
+func (r *Report) noOthers() bool {
+	return r.Total == 0 && r.Checkable == 0 && len(r.Down)+len(r.Rows)+len(r.Lapsed)+len(r.Unknown)+len(r.Marks) == 0
+}
+
 func (r *Report) head() (state []string, asked string) {
 	say := r.say()
+	// Without its history nobody can say that such a certificate asks nothing of the reader.
+	if !r.limited || len(r.Asks) > 0 {
+		asked = say.asked(len(r.Asks))
+	}
 	switch {
-	case !r.nothing():
-		return say.headline(headline{period: r.Period, own: r.Own, partial: r.Partial(), down: r.Down, lapsed: r.Lapsed, unknown: len(r.Unknown), from: r.recordsStart(),
-			gaps: r.Incomplete || r.Unproven > 0, marks: len(r.Marks),
-			seen: r.Seen, checkable: r.Checkable, open: len(r.Open), due: r.due()}), say.asked(len(r.Asks))
+	case r.limited && r.noOthers():
+		if n := len(r.Open); n > 0 {
+			state = append(state, say.stillOpen(n))
+		}
+		return append(state, r.T("domains.history")), asked
+	case r.limited || !r.nothing():
+		state = say.headline(headline{period: r.Period, own: r.Own, partial: r.Partial(), down: r.Down, lapsed: r.Lapsed, unknown: len(r.Unknown), from: r.recordsStart(),
+			gaps: r.Incomplete || r.Unproven > 0, marks: len(r.Marks), others: r.limited,
+			seen: r.Seen, checkable: r.Checkable, open: len(r.Open), due: r.due()})
+		if r.limited {
+			state = append(state, r.T("domains.history"))
+		}
+		return state, asked
 	case r.Later > 0:
-		return []string{say.early(r.Period)}, say.asked(len(r.Asks))
+		return []string{say.early(r.Period)}, asked
 	case r.Former > 0:
 		return []string{say.gone()}, ""
 	}
@@ -249,7 +268,7 @@ func (r *Report) lead() [][]words {
 			first = append(first, strings.Join(strings.Fields(r.Note.Cause), " "))
 		}
 	} else if r.Total > 0 {
-		second = append(second, say.care(r.Total, r.Customer, r.Own))
+		second = append(second, say.care(r.Total+len(r.current), r.Customer, r.Own))
 	}
 	if r.Seen < r.Checkable && len(r.Down) == 0 && (len(r.Lapsed) > 0 || len(r.Open) > 0 || r.Incomplete || r.Unproven > 0 || !r.recordsStart().IsZero()) {
 		second = append(second, say.checked(r.Seen, r.Checkable)) // Otherwise the headline says it.
@@ -370,7 +389,7 @@ func (r *Report) lead() [][]words {
 	}
 	if n := len(replaced) + len(issued); n > 0 {
 		second = append(second, say.seen(n, missing, len(confirmed) > 0))
-	} else if r.due() == 0 && r.Total > 0 {
+	} else if r.due() == 0 && r.Total > 0 && !r.limited {
 		second = append(second, say.none(r.Period))
 	}
 	if len(r.Unknown) > 0 {
@@ -391,11 +410,14 @@ func (r *Report) lead() [][]words {
 			rest++
 		}
 	}
-	if rest > 0 && !r.Partial() {
+	if rest > 0 && !r.Partial() && !r.limited {
 		second = append(second, say.rest(rest, rest == r.Total, r.Period, r.recordsStart()))
 	}
 	if r.Partial() {
 		second = append(second, say.soFar(r.StillDue))
+		if len(r.current) > 0 {
+			second = append(second, r.T("domains.due"))
+		}
 	}
 	out := [][]words{}
 	if len(first) > 0 {
@@ -452,17 +474,23 @@ func (r *Report) view(l Layout) (*view, error) {
 		v.Graph = r.graph(l.Tight)
 	}
 	// Written after the next period, there is nothing to announce.
-	if next := r.Period.next(); r.Total+r.Later > 0 && next.To.After(r.At) {
+	if next := r.Period.next(); r.Total+r.Later > 0 && next.To.After(r.At) && (!r.limited || r.Due+r.Theirs+len(r.Asks) > 0) {
 		v.NextTitle, v.Next = say.nextTitle(next), say.due(r.Due, r.Theirs, r.Asks)
+		if len(r.current) > 0 {
+			v.Next += " " + r.T("domains.due")
+		}
 	}
-	if r.Annex && !l.WithoutAnnex && len(r.Certificates) > 0 {
-		v.Annex = &annex{Title: say.annexTitle(len(r.Certificates)), Columns: say.annexColumns()}
-		for _, c := range r.Certificates {
+	if r.Annex && !l.WithoutAnnex && len(r.Certificates)+len(r.current) > 0 {
+		all := r.inventory()
+		v.Annex = &annex{Title: say.annexTitle(len(all)), Columns: say.annexColumns()}
+		for _, c := range all {
 			row := annexRow{lines(r.Title(c), nameShown+6), c.Issuer, r.T("unknown"), say.notSeen()}
 			if at := cmp.Or(c.Served, c.NotAfter); at != nil {
 				row.Expires = say.date(*at)
 			}
-			if c.LastLive != nil {
+			if r.currentOnly[c.id] {
+				row.Living = r.currentState(c)
+			} else if c.LastLive != nil {
 				row.Living = say.date(*c.LastLive)
 			} else if c.seenAt > 0 {
 				row.Living = say.places(c.seenAt, c.seenOf)

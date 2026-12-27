@@ -138,12 +138,22 @@ func (s *Service) completeRenewal(ctx context.Context, tx *sql.Tx, v string, at 
 		return err
 	}
 	var total, unprobed int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(`+notProbed+`),0) FROM notification_renewal_bindings b WHERE b.version_id=?`, kinds, v).Scan(&total, &unprobed); err != nil {
+	var device bool
+	// A local CA emits version.issued before the new request has its version
+	// ID. The previous request already identifies this inventory entry.
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(`+notProbed+`),0),
+		EXISTS(SELECT 1 FROM scep_requests WHERE certificate_id=?)
+		FROM notification_renewal_bindings b WHERE b.version_id=?`, kinds, id, v).Scan(&total, &unprobed, &device); err != nil {
 		return err
 	}
 	code, text := "renewal_verified", "The certificate was renewed and every required delivery was verified."
 	next := "No action is required."
-	if unprobed > 0 {
+	subject := "Renewal complete"
+	if device {
+		subject = "Device certificate issued"
+		code, text = "device_certificate_issued", "VERNIMP issued a new certificate. Device installation is unconfirmed."
+		next = "Compare the fingerprint on the device with the new certificate."
+	} else if unprobed > 0 {
 		code = "renewal_bound_not_probed"
 		next = "Check the services without a live check yourself, for example by connecting a client."
 		text = fmt.Sprintf("The certificate was renewed. Bound, not probed (no endpoint): %d of %d required deliveries.", unprobed, total)
@@ -153,7 +163,7 @@ func (s *Service) completeRenewal(ctx context.Context, tx *sql.Tx, v string, at 
 	}
 	o := Object{Type: "certificate", ID: id, Name: display(name, 64)}
 	m := Message{Version: 1, Event: Success, EventID: "renewal:" + v, OccurredAt: at.UTC(), Object: &o, CertificateIDs: []string{id},
-		Subject: "Renewal complete: " + o.Name, URL: s.link(o), Cause: &MessageCause{Code: code, Severity: "info", Summary: text, Evidence: evidence(map[string]any{"version": v, "expectedFingerprint": fp})},
+		Subject: subject + ": " + o.Name, URL: s.link(o), Cause: &MessageCause{Code: code, Severity: "info", Summary: text, Evidence: evidence(map[string]any{"version": v, "expectedFingerprint": fp})},
 		NextAction: next}
 	return s.route(ctx, tx, m, nil)
 }
@@ -221,7 +231,7 @@ func (s *Service) observeAlert(ctx context.Context, tx *sql.Tx, a audit.Event, a
 			m.Cause.Summary = "VERNIMP does not warn about this any more. It reported: " + strings.TrimPrefix(m.Cause.Summary, "The alert is no longer open. It reported: ")
 			m.NextAction = "VERNIMP does not know whether the certificate was renewed. No action is required if somebody else takes care of it."
 		}
-	} else if !firstLive && a.Action == "alert.updated" && m.Cause.Code == beforeCode && m.Cause.Severity == beforeSeverity {
+	} else if !firstLive && a.Detail["deviceWindow"] != "opened" && a.Action == "alert.updated" && m.Cause.Code == beforeCode && m.Cause.Severity == beforeSeverity {
 		// Preserve current safe evidence for a later resolution or summary without
 		// treating a change in the detail alone as a new notification.
 		body, err := jsonText(m)

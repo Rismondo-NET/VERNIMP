@@ -280,14 +280,15 @@ func (g german) calm(x headline, in string) []string {
 		return []string{up(g.num(n)) + " Zertifikate sind abgelaufen" + g.late(x.lapsed), g.unseen(n)}
 	}
 	clean := x.open == 0 && x.marks == 0 && x.unknown == 0 && x.checkable > 0 && x.seen == x.checkable
-	none := fmt.Sprintf("%s ist kein verwendetes Zertifikat abgelaufen.", up(in))
+	other := pick(x.others, "anderes ", "")
+	none := fmt.Sprintf("%s ist kein %sverwendetes Zertifikat abgelaufen.", up(in), other)
 	if x.unknown > 0 || x.seen < x.checkable {
-		none = fmt.Sprintf("Uns ist kein verwendetes Zertifikat bekannt, das %s abgelaufen ist.", in)
+		none = fmt.Sprintf("Uns ist kein %sverwendetes Zertifikat bekannt, das %s abgelaufen ist.", other, in)
 	}
 	if x.gaps || !x.from.IsZero() {
-		known := fmt.Sprintf("Soweit aufgezeichnet, waren %s Zertifikate %s in Ordnung.", pick(x.own, "unsere", "Ihre"), in)
+		known := fmt.Sprintf("Soweit aufgezeichnet, waren %s Zertifikate %s in Ordnung.", pick(x.others, "die übrigen", pick(x.own, "unsere", "Ihre")), in)
 		if !clean {
-			known = fmt.Sprintf("Soweit aufgezeichnet, ist %s kein verwendetes Zertifikat abgelaufen.", in)
+			known = fmt.Sprintf("Soweit aufgezeichnet, ist %s kein %sverwendetes Zertifikat abgelaufen.", in, other)
 		}
 		if !x.from.IsZero() {
 			return []string{known, fmt.Sprintf("Unsere Aufzeichnungen beginnen am %s.", g.day(x.from))}
@@ -295,7 +296,7 @@ func (g german) calm(x headline, in string) []string {
 		return []string{known, "Einige Aufzeichnungen aus dieser Zeit fehlen."}
 	}
 	if x.open > 0 {
-		return []string{none, pick(x.open == 1, "Ein Punkt ist noch offen.", up(g.num(x.open))+" Punkte sind noch offen.")}
+		return []string{none, g.stillOpen(x.open)}
 	}
 	if x.seen < x.checkable {
 		return []string{none, g.checked(x.seen, x.checkable)}
@@ -303,7 +304,7 @@ func (g german) calm(x headline, in string) []string {
 	if !clean {
 		return []string{none}
 	}
-	own := pick(x.own, "Unsere", "Ihre")
+	own := pick(x.others, "Die übrigen", pick(x.own, "Unsere", "Ihre"))
 	if x.partial {
 		return []string{fmt.Sprintf("%s Zertifikate waren %s bisher in Ordnung.", own, in)}
 	}
@@ -312,6 +313,10 @@ func (g german) calm(x headline, in string) []string {
 		out = append(out, "Keines musste ersetzt werden.")
 	}
 	return out
+}
+
+func (g german) stillOpen(n int) string {
+	return pick(n == 1, "Ein Punkt ist noch offen.", up(g.num(n))+" Punkte sind noch offen.")
 }
 
 func (g german) asked(n int) string {

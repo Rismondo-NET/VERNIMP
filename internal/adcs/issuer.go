@@ -861,7 +861,7 @@ func (*Issuer) StopsAutomaticRetry(job engine.Job) bool {
 	return false
 }
 
-func (s *Issuer) RenewalPeriod(ctx context.Context, caProfileID string) (time.Duration, error) {
-	profile, err := store.GetADCSProfile(ctx, s.DB.SQL(), caProfileID)
+func (s *Issuer) RenewalPeriod(ctx context.Context, q store.Querier, caProfileID string) (time.Duration, error) {
+	profile, err := store.GetADCSProfile(ctx, q, caProfileID)
 	return time.Duration(profile.RenewalDays) * 24 * time.Hour, err
 }

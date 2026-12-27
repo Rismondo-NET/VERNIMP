@@ -136,16 +136,22 @@ test('the shell can detect a rename and new jobs during its ordinary JSON compar
   assert.match(view.render(data).text, /href="#jobs\/job_next"/);
 });
 
-test('re-confirmation reads a fresh scope and one certificate, refusing an inactive grant', async () => {
-  const { calls, handlers, standing } = fixture('admin', 100);
+test('re-confirmation shows notices only for approved destinations and refuses an inactive grant', async () => {
+  const { calls, handlers, standing, lists } = fixture('admin', 100);
+  lists.approvalPreview = { certificateName: 'Site', certificateNames: ['site.example.test'], environment: 'lab', bindings: [
+    { id: 'b_0', consumerName: 'Web', deliveryNotice: 'Exchange may use this certificate.' },
+    { id: 'extra', consumerName: 'Other', deliveryNotice: 'Outside the grant.' },
+  ] };
   const confirm = () => handlers.get('confirm-standing-approval')({ dataset: { id: standing.id } });
   const body = await confirm();
   assert.match(body.text, /Server 99: HTTPS/);
   assert.match(body.text, /Test CA/);
-  assert.deepEqual(calls, ['approvals', 'certificate']);
+  assert.match(body.text, /Web — Exchange may use this certificate/);
+  assert.doesNotMatch(body.text, /Outside the grant/);
+  assert.deepEqual(calls, ['approvals', 'approvalPreview']);
   standing.state = 'revoked';
   await assert.rejects(confirm(), /no longer active/);
-  assert.deepEqual(calls, ['approvals', 'certificate', 'approvals']);
+  assert.deepEqual(calls, ['approvals', 'approvalPreview', 'approvals']);
 });
 
 test('a standing approval lists the Windows agents that may send its requests', async () => {

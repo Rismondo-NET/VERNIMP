@@ -52,14 +52,14 @@ type RenewalInfo struct {
 }
 
 func (s *Issuer) CachedRenewalInfo(ctx context.Context, versionID string) (RenewalInfo, error) {
-	all, err := s.CachedRenewalInfos(ctx, []string{versionID})
+	all, err := CachedRenewalInfos(ctx, s.DB.SQL(), []string{versionID})
 	return all[versionID], err
 }
 
 // CachedRenewalInfos is CachedRenewalInfo for several versions. One the CA was
 // never asked about has no entry.
-func (s *Issuer) CachedRenewalInfos(ctx context.Context, versionIDs []string) (map[string]RenewalInfo, error) {
-	rows, err := s.DB.SQL().QueryContext(ctx, `SELECT version_id,read_ms,window_start_ms,window_end_ms,pick_ms,problem FROM renewal_info
+func CachedRenewalInfos(ctx context.Context, q store.Querier, versionIDs []string) (map[string]RenewalInfo, error) {
+	rows, err := q.QueryContext(ctx, `SELECT version_id,read_ms,window_start_ms,window_end_ms,pick_ms,problem FROM renewal_info
 		WHERE version_id IN (SELECT value FROM json_each(?))`, store.JSONString(versionIDs))
 	if err != nil {
 		return nil, err

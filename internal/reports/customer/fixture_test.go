@@ -268,7 +268,7 @@ func (f *fixture) story() {
 }
 
 func (f *fixture) source() Source {
-	return Source{DB: f.db.SQL(), Now: f.clk.Now(), Renewal: func(_ context.Context, _ store.Certificate, v store.Version, _ time.Time) (time.Time, string, error) {
+	return Source{DB: f.db, Now: f.clk.Now(), Renewal: func(_ context.Context, _ store.Querier, _ store.Certificate, v store.Version, _ time.Time) (time.Time, string, error) {
 		return v.NotAfter.AddDate(0, 0, -20), "expiry", nil
 	}}
 }

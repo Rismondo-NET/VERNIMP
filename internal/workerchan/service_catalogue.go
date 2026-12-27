@@ -1,11 +1,18 @@
 package workerchan
 
 import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
 // ServiceCatalogueFeature asks a Windows agent for the services on the host
@@ -28,6 +35,50 @@ const ExchangeFeature = "service-exchange"
 // ExchangePlanFeature asks for the plan of Exchange beside what its ports
 // present (ServiceCertificates.Plan). A server before it refuses a report with it.
 const ExchangePlanFeature = "exchange-plan"
+
+// ServiceInspection contains only display facts from the host behind one
+// connection. Permission to change a service says nothing about its presence.
+type ServiceInspection struct {
+	Hostname   string
+	ObservedAt time.Time
+	Services   []ServiceCertificates
+}
+
+// Inspecting a delivery must also work before the first inventory. As in
+// Observations, take the last accepted report, even after a clock correction.
+// ErrServiceReport comes with the name of the host and without any service.
+func LastServiceInspection(ctx context.Context, db store.Querier, connectionID string) (ServiceInspection, error) {
+	var out ServiceInspection
+	var ms int64
+	var raw string
+	err := db.QueryRowContext(ctx, `SELECT h.hostname, COALESCE(o.observed_ms,0), COALESCE(o.result,'{}')
+		FROM worker_hosts h LEFT JOIN worker_observations o ON o.rowid=(
+			SELECT rowid FROM worker_observations WHERE host_id=h.id AND kind=? AND binding='' ORDER BY rowid DESC LIMIT 1)
+		WHERE h.connection_id=? AND h.deleted_ms IS NULL`, Inventory, connectionID).Scan(&out.Hostname, &ms, &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return out, nil
+	}
+	if err != nil {
+		return out, err
+	}
+	var result struct {
+		Discovery struct {
+			Services []ServiceCertificates `json:"services"`
+		} `json:"discovery"`
+	}
+	if err := json.Unmarshal([]byte(raw), &result); err != nil {
+		return out, fmt.Errorf("%w: %w", ErrServiceReport, err)
+	}
+	if ms != 0 {
+		out.ObservedAt = store.T(ms)
+	}
+	out.Services = result.Discovery.Services
+	return out, nil
+}
+
+// ErrServiceReport refuses a stored inspection that cannot be read. The next
+// inspection replaces it.
+var ErrServiceReport = errors.New("the stored inspection cannot be read")
 
 const (
 	maxServiceUses       = 24
@@ -119,6 +170,9 @@ func mailPort(place string) string {
 	_, port, _ := strings.Cut(mailConnector.FindString(place), " on port ")
 	return strings.TrimSuffix(port, ": ")
 }
+
+// MailPort is the receive port of an observed connector, if any.
+func (u ServiceUseSeen) MailPort() string { return mailPort(u.Place) }
 
 // connectorPort is what a place of a receive connector is: this connector and this
 // port, whatever name and role it has. It is empty for every other place.

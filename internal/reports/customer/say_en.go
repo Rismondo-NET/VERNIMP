@@ -100,7 +100,7 @@ func (e english) flag(d *Interruption) string {
 }
 
 func (e english) headline(x headline) []string {
-	in, own := e.in(x.period), pick(x.own, "Our", "Your")
+	in, own := e.in(x.period), pick(x.others, "The other", pick(x.own, "Our", "Your"))
 	k := services(x.down)
 	switch len(k) {
 	case 0:
@@ -253,10 +253,13 @@ func (e english) calm(x headline, in, own string) []string {
 	}
 	clean := x.open == 0 && x.marks == 0 && x.unknown == 0 && x.checkable > 0 && x.seen == x.checkable
 	none := fmt.Sprintf(pick(x.unknown == 0 && x.seen == x.checkable, "No certificate in use expired %s.", "We know of no certificate in use that expired %s."), in)
+	if x.others {
+		none = fmt.Sprintf(pick(x.unknown == 0 && x.seen == x.checkable, "No other certificate in use expired %s.", "We know of no other certificate in use that expired %s."), in)
+	}
 	if x.gaps || !x.from.IsZero() {
 		known := fmt.Sprintf("As far as we recorded, %s certificates were in order %s.", strings.ToLower(own), in)
 		if !clean {
-			known = fmt.Sprintf("As far as we recorded, no certificate in use expired %s.", in)
+			known = fmt.Sprintf("As far as we recorded, no "+pick(x.others, "other ", "")+"certificate in use expired %s.", in)
 		}
 		if !x.from.IsZero() {
 			return []string{known, fmt.Sprintf("Our records begin on %s.", e.day(x.from))}
@@ -264,7 +267,7 @@ func (e english) calm(x headline, in, own string) []string {
 		return []string{known, "Some records of this time are missing."}
 	}
 	if x.open > 0 {
-		return []string{none, pick(x.open == 1, "One point is still open.", up(e.num(x.open))+" points are still open.")}
+		return []string{none, e.stillOpen(x.open)}
 	}
 	if x.seen < x.checkable {
 		return []string{none, e.checked(x.seen, x.checkable)}
@@ -280,6 +283,10 @@ func (e english) calm(x headline, in, own string) []string {
 		out = append(out, "None was due for replacement.")
 	}
 	return out
+}
+
+func (e english) stillOpen(n int) string {
+	return pick(n == 1, "One point is still open.", up(e.num(n))+" points are still open.")
 }
 
 func (e english) asked(n int) string {

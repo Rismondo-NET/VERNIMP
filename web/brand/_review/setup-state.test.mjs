@@ -172,6 +172,64 @@ test('sign-in is open while a directory is set up and not switched on', async ()
   assert.deepEqual((await said())[0], undefined, 'unknown settings are not called done');
 });
 
+test('domain proof explains staging before credentials and keeps server settings with the server administrator', async () => {
+  const answers = { setupGuide: { step: 'dns', steps: {} },
+    caProfiles: { caProfiles: [{ id: 'c', name: 'Test CA', source: 'acme', environment: 'staging' }] },
+    dnsProfiles: { dnsProfiles: [] }, dnsProviders: { providers: [{ id: 'web', challenge: 'http-01' }] } };
+  const { V } = fixture(answers);
+  V.views['settings-server'] = {};
+  const view = V.views['settings-setup'];
+  const show = async () => view.render(await view.load()).text;
+  const first = (await show()).split('id="setup-dns-title"')[0];
+  assert.match(first, /href="#settings\/server\/dns\?setting=staging_zones"/);
+  assert.match(first, /HTTP-01 through this server/);
+  assert.match(first, /wildcard/i);
+  answers.dnsProfiles.dnsProfiles.push({ id: 'p', name: 'Live', zones: ['example.test'], environment: 'production' });
+  assert.match(await show(), /only production providers/i);
+  V.app.session.activeTenantId = 'tenant';
+  const tenant = await show();
+  assert.match(tenant, /Staging zones apply only to the first tenant/);
+  assert.match(tenant, /use a CA of your own/);
+  assert.doesNotMatch(tenant, /HTTP-01 through this server|ask the server administrator/i, 'neither works in an added tenant');
+  assert.doesNotMatch(tenant, /href="#settings\/server/);
+});
+
+test('a partial read leaves the other sources available and an older backup cannot confirm a new one', async () => {
+  const answers = { setupGuide: { step: 'sources', steps: {} }, hosts: { hosts: [] }, caCatalogue: new Error('offline'),
+    backupStatus: { lastBackup: { authenticated: true }, manualBackup: { lastResult: { outcome: 'unconfirmed' } } } };
+  const { V } = fixture(answers);
+  const view = V.views['settings-setup'];
+  const sources = view.render(await view.load()).text;
+  assert.match(sources, /href="#settings\/ca">Open Certificate authorities/);
+  assert.doesNotMatch(sources, /data-setup-editor-host="(ca|issuing-ca)"/);
+  assert.match(sources, /data-setup-editor-host="adcs"/);
+  answers.setupGuide.step = 'platform';
+  const backup = view.render(await view.load()).text;
+  assert.match(backup, /Last manual backup unconfirmed/);
+  assert.match(backup, /href="#settings\/backup"/);
+  assert.doesNotMatch(backup, /data-setup-action="continue"/);
+  // A backup made after the uncertain one settles it, one made before does not.
+  const { lastBackup, manualBackup } = answers.backupStatus;
+  manualBackup.lastResult.recordedAt = '2026-03-02T10:00:00Z';
+  lastBackup.createdAt = '2026-03-02T09:00:00Z';
+  assert.match(view.render(await view.load()).text, /Last manual backup unconfirmed/);
+  lastBackup.createdAt = '2026-03-03T01:00:00Z';
+  const settled = view.render(await view.load()).text;
+  assert.doesNotMatch(settled, /unconfirmed/);
+  assert.match(settled, /data-setup-action="continue"/);
+});
+
+test('a port for agents that is off reads as no computers, a failed list as a failure', async () => {
+  const answers = { setupGuide: { step: 'sources', steps: {} }, hosts: Object.assign(new Error('off'), { status: 404 }) };
+  const { V } = fixture(answers);
+  const view = V.views['settings-setup'];
+  const off = view.render(await view.load()).text;
+  assert.match(off, /data-setup-editor-host="adcs"/);
+  assert.doesNotMatch(off, /Could not load the computers/);
+  answers.hosts = Object.assign(new Error('offline'), { status: 500 });
+  assert.match(view.render(await view.load()).text, /Could not load the computers/);
+});
+
 test('a step reads as done only when the settings show it, and the last step names what was skipped', async () => {
   const setupGuide = { step: 'sources', steps: { platform: 'saved', dns: 'deferred' } };
   const answers = { setupGuide, caProfiles: { caProfiles: [] }, dnsProfiles: { dnsProfiles: [{ id: 'd', name: 'Test zone', zones: ['example.test'] }] } };

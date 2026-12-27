@@ -65,7 +65,7 @@ What you leave out takes the value the installer would propose. The one-time lin
 
 ## Without an internet connection
 
-On a computer with a connection, open the [Releases page](https://github.com/Rismondo-NET/VERNIMP/releases), download `vernimp-X.Y.Z.tar.gz` and note the SHA-256 shown beside it. Download [the script](https://github.com/Rismondo-NET/VERNIMP/blob/main/deploy/get-vernimp.sh) as well. Copy both files to the server and run:
+On a computer with a connection, open the [Releases page](https://github.com/Rismondo-NET/VERNIMP/releases), download `vernimp-X.Y.Z.tar.gz` and note the SHA-256 shown beside it. Save [the script](https://raw.githubusercontent.com/Rismondo-NET/VERNIMP/main/deploy/get-vernimp.sh) as `get-vernimp.sh`. Copy both files to the server. Replace `X.Y.Z` with the release version and `THE_64_CHARACTERS` with its SHA-256 before running this command.
 
 ```sh
 sudo sh get-vernimp.sh --archive ./vernimp-X.Y.Z.tar.gz --sha256 THE_64_CHARACTERS

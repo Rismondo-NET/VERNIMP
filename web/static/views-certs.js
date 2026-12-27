@@ -35,7 +35,7 @@
   const endWords = (at) => html`${Date.parse(at) <= V.ui.clock.now() ? 'expired' : 'expires'} ${when(at)}`;
   function renewalTiming(c) {
     if (c.source === 'acme_server') return 'Renewed by the ACME client.';
-    if (enrolled(c)) return `Renewed by the device through ${c.source.toUpperCase()}.`;
+    if (enrolled(c)) return `The device requests renewal through ${c.source.toUpperCase()}.`;
     if (c.source === 'csr') return 'Renew by submitting a CSR.';
     const mismatch = c.renewalOverrideDoesNotFit && html`<small class="error-text">The chosen number of days does not fit this certificate’s lifetime. VERNIMP uses a share of the lifetime instead.</small>`;
     if (c.paused) return html`Automatic renewal and delivery are paused. Work already queued can continue.${mismatch}`;
@@ -522,8 +522,8 @@
     if (model.isStore({ kind: b.kind })) {
       const p = b.params || {};
       // Only a delivery that succeeded installed the key; before that the store holds nothing from VERNIMP.
-      const state = model.storeInstalled(b) ? 'Private key installed · no service changed'
-        : model.isActive(model.bindingDelivery(b)) ? 'Installing · changes no service' : 'Not installed yet · changes no service';
+      const state = model.storeInstalled(b) ? 'Private key installed · no service settings changed'
+        : model.isActive(model.bindingDelivery(b)) ? 'Installing · changes no service settings' : 'Not installed yet · changes no service settings';
       return { title: 'Windows Certificate Store (LocalMachine\\My)', detail: [state, p.friendly_name].filter(Boolean).join(' · ') };
     }
     const endpoints = (b.endpoints || []).map(e => {
@@ -2288,7 +2288,7 @@
         ${elsewhere.length > 0 && html`<p class="hint">${elsewhere.length === 1 ? `${model.ownConsumerName(elsewhere[0])} is not listed, because it needs a system of its own.`
           : `Not listed, because each needs a system of its own: ${elsewhere.map(model.ownConsumerName).join(', ')}.`} ${another(elsewhere.length === 1 ? elsewhere[0] : null)}</p>`}
         ${store && kind !== store.kind && !draft && html`<p class="next-step"><strong>Only need the certificate on this computer?</strong>
-          The Windows Certificate Store installs it with its private key and changes no service.
+          The Windows Certificate Store installs it with its private key and changes no service settings.
           <a href="#consumers/${encodeURIComponent(consumer.id)}/bind?${storeQuery}">Use Windows Certificate Store</a></p>`}
         ${draft && html`<p class="next-step break"><a href="#discovery/sightings/${encodeURIComponent(sighting)}">Discovery draft</a> · ${draft.host}:${draft.port} (${draft.protocol.toUpperCase().replaceAll('_', ' ')}).
           Review the service and TLS name before pairing. ${draft.protocol !== 'tls' && 'This protocol needs a separate endpoint review. The address was not copied.'}</p>`}
@@ -2356,7 +2356,7 @@
         const here = stored.find((b) => b.certificateId === certificateId);
         const others = stored.filter((b) => b.certificateId !== certificateId).map((b) => b.certificateName).filter(Boolean);
         return html`Installs the certificate and its private key in the certificate store of this computer: Local Computer → Personal.
-          No service is changed or restarted. After each delivery the agent reads the store back on the computer. There is no live check, so this place is never shown as verified.
+          The agent changes no service settings and restarts no service. After each delivery the agent reads the store back on the computer. There is no live check, so this place is never shown as verified.
           ${here ? html` <strong>This certificate is already in this store.</strong> <a href="${bindingHref(consumer, here)}">Open its place</a> to deliver or review it.`
             : others.length ? ` Already in this store: ${others.join(', ')}. Each certificate is its own place and renews on its own.` : ''}`;
       };
@@ -2769,8 +2769,9 @@
 
   // The plain notes also serve older clients. Keep any note outside the
   // bounded review, including when a device reports more uses than fit.
-  function previewNotes(preview) {
+  function previewNotes(preview, need) {
     const shown = new Set(may('manage') ? preview.coverage?.objects?.flatMap(o => o.other || []) : []);
+    for (const note of need?.deliveryNotices || []) shown.add(note);
     const notes = preview.notes.filter(note => !shown.has(note));
     return notes.length ? html`<ul class="plain spaced">${notes.map(n => html`<li class="break">${n}</li>`)}</ul>` : '';
   }
@@ -2832,7 +2833,7 @@
   }
 
   function deliveryDetails({ consumer, binding, version, expectedFingerprint }) {
-    return async () => {
+    return async (_, need) => {
       const number = typeof version === 'function' ? version() : version;
       const [p, policy] = await Promise.all([
         api.call('preview', { params: { id: consumer.id }, body: { bindingId: binding.id, versionNumber: number } }),
@@ -2869,7 +2870,7 @@
           <input type="checkbox" required id="rollback-${id}-${receipt}" data-lossy-rollback="${id}" value="${receipt}" />
           <span>I accept this rollback for ${consumer.bindings.find((b) => b.id === id)?.label || id}.</span>
         </label>`)}
-        ${previewNotes(p)}`;
+        ${previewNotes(p, need)}`;
     };
   }
 
@@ -3008,6 +3009,7 @@
       heading: `Renew ${c.name} now`,
       body: html`<p>${issueText} VERNIMP then delivers the new version to <strong>${names}</strong> (${count} ${count === 1 ? 'place' : 'places'}) and checks what is served there.</p>
         ${newKeyMade(c)}
+        ${!combined && preview?.deliveryNotices?.length && V.approvals.deliveryNotices(preview.deliveryNotices)}
         ${plan.mode === 'standing' && html`<p>Standing approval covers delivery. This confirmation covers the order.</p>`}`,
       confirm: 'Renew and deliver',
       question: combined ? previewQuestion : later.question,
@@ -3245,7 +3247,7 @@
     const what = shared
       ? html`<p>VERNIMP delivers stored version ${version} of <strong>${binding.certificateName}</strong> to the destinations below. Review each service and its check before continuing.</p>`
       : model.isStore(manifestKind || { kind: binding.kind })
-      ? html`<p>VERNIMP installs stored version ${version} of <strong>${binding.certificateName}</strong> and its private key in LocalMachine\\My on <strong>${where}</strong>, then reads the store back. No service is changed, and there is no live TLS check.</p>`
+      ? html`<p>VERNIMP installs stored version ${version} of <strong>${binding.certificateName}</strong> and its private key in LocalMachine\\My on <strong>${where}</strong>, then reads the store back. The agent changes no service settings and makes no live TLS check.</p>`
       : binding.verification === 'probe' || manifestKind?.endpoint_from_target || binding.endpoints?.length
         ? html`<p>VERNIMP uses the stored version ${version} of <strong>${binding.certificateName}</strong> on <strong>${consumer.name}</strong> and checks the endpoints live.</p>`
         : html`<p>VERNIMP uses the stored version ${version} of <strong>${binding.certificateName}</strong> on <strong>${consumer.name}</strong>. This service has no live check configured.</p>`;
@@ -3495,11 +3497,13 @@
       noDefault: true,
       done: 'Redeployment started.',
       question: { action: 'deliver', certificateId: binding.certificateId, consumerId: consumer.id, ...(version && { versionId: version.id }) },
+      // Earlier versions can have different names and affect different services.
+      selectedQuestion: !version ? () => ({ ...spec.question, versionId: binding.versions.find((v) => v.number === chosen())?.id }) : null,
       subjects: subjectsOf({ certificate: { id: binding.certificateId, name: binding.certificateName }, consumer, binding }),
       confirmObject: { type: 'consumer', id: consumer.id },
-      details: () => {
+      details: (map, need) => {
         if (change?.step.attempted) throw new api.ApiError('Close this review and check Jobs before making another change.', { status: 409 });
-        return details();
+        return details(map, need);
       },
       detailsRequired: !!change || !!rollbackNotice(consumer) || !!consumer.manifest?.capabilities.in_process,
       detailsOn: version ? null : '#version-select',

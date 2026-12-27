@@ -25,24 +25,21 @@ VERNIMP is a self-hosted TLS certificate manager. It orders certificates, delive
 
 ## Your first certificate
 
-On a fresh Debian, Ubuntu or RHEL-family server, one command installs VERNIMP. It asks at most three questions and prints the link to the console:
+On a fresh Linux server, [check the requirements](docs/installation/README.md#what-you-need), then run the guided installer.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Rismondo-NET/VERNIMP/main/deploy/get-vernimp.sh | sudo sh
 ```
 
-[The installation guide](docs/installation/README.md) says what the command checks and how to install without it. Then start with a test domain you control and a service that can safely serve an untrusted staging certificate.
+The script checks the release against GitHub’s SHA-256 digest. You can also [check and install the archive by hand](docs/installation/REFERENCE.md#install-by-hand).
 
-| Step | What you do | What to check |
-| --- | --- | --- |
-| 1 · [Install the server](docs/installation/README.md) | Open the printed link and create the first administrator. | The setup guide opens at **Backup**. Keep the archive and its key separately off the server. |
-| 2 · [Issue a test certificate](docs/issuers/README.md#walkthrough-lets-encrypt-staging-with-cloudflare-dns) | Use a staging CA and a DNS provider for your test zone. | The certificate covers the requested names and temporary DNS records are gone. |
-| 3 · [Choose a system](docs/consumers/README.md#add-a-certificate-in-one-go) | On the issued certificate choose **Add to a system…**. | The review names the intended service, the endpoints to check and any restart. |
-| 4 · [Verify and renew](docs/operations/README.md#from-order-to-verified-delivery) | Confirm delivery and follow it in **Activity → Deliveries**. | The live fingerprint matches. Check name, chain trust and the next renewal separately. |
+1. [Check the printed fingerprint and create the first administrator](docs/installation/README.md#3-open-the-link). The setup guide opens at **Backup**.
+2. [Issue a test certificate](docs/installation/README.md#4-issue-a-test-certificate) for a service that can safely serve an untrusted certificate. For an internal test, **A CA of my own, here** needs no public domain.
+3. [Deliver it to the system](docs/installation/README.md#5-deliver-it-and-check-the-live-service). Check what clients receive and when it renews. In production, [approve unattended renewal and delivery](docs/installation/README.md#6-check-renewal-and-alerts) for the places you choose.
 
 ## Where it fits
 
-- **Issuance** · Use ACME with DNS-01, Microsoft AD CS or a VERNIMP issuing CA. Import existing certificates or handle a manual CSR. The [issuer guide](docs/issuers/README.md) walks through Let's Encrypt staging with Cloudflare and explains which sources renew automatically.
+- **Issuance** · Use ACME with DNS, HTTP or TLS checks, Microsoft AD CS or a VERNIMP issuing CA. Import existing certificates or handle a manual CSR. The [issuer guide](docs/issuers/README.md) explains which sources renew automatically.
 - **Appliances and cloud services** · Connect directly to systems such as FortiGate, MikroTik RouterOS, TrueNAS, Proxmox, Kubernetes, FLYTIMP and Microsoft Entra Application Proxy. The [consumer matrix](docs/consumers/README.md) lists supported operations, verification, rollback limits and which integrations have only been exercised with simulators.
 - **Windows and Linux** · Download a configured [agent](docs/agents/README.md). A computer can ask to join, use a one-time code or join with its whole fleet. Confirmed computers start in inspection mode. Grant delivery separately.
 - **Operations** · See [what needs attention](docs/operations/README.md), review production changes and retry a failed delivery using the same certificate version. A failed destination can be handled independently of the others.
@@ -71,7 +68,7 @@ VERNIMP is in active development, with 0.1.x releases. Some integrations have be
 
 ## Before production
 
-Use a separate test environment to qualify each binding on the exact product version you run. Check how to recover access if the management certificate changes. Keep the backup decryption key separate from the archive and rehearse a restore.
+Test each service in isolation on the exact product version you run. Check how to recover access if the management certificate changes. Keep the backup decryption key separate from the archive and rehearse a restore.
 
 Release checks and downloads from [Rismondo-NET/VERNIMP](https://github.com/Rismondo-NET/VERNIMP/releases) work without a GitHub account or access token. An administrator chooses when to install an update. See [updates and recovery](docs/operations/README.md#platform-updates) for the verification steps and signing status.
 

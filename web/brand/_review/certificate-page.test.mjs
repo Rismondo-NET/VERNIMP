@@ -66,6 +66,30 @@ const has = (page, name) => page.controls.some((x) => x.action === name || x.hre
 const manual = (o = {}, m = {}) => certificate({ renewalSource: 'manual', next: { kind: 'by_hand', at: null }, status: { level: 'amber', code: 'act' }, trouble: { kind: 'manual_csr_ready', code: 'manual_csr_ready', title: 'CSR ready' }, manual: { environment: 'production', pending: { id: 'r1', createdAt: at(-2) }, ...m }, ...o });
 const adcs = (state, code, request, o = {}) => certificate({ ...failed, trouble: { kind: 'renewal', code }, issueJob: order({ cause: code ? cause(code) : null }), adcsRequest: { jobId: 'j1', state, hostId: 'h1', hostName: 'ca01.example.test', ...request }, ...o });
 
+test('device issuance does not prove installation, and renewal happens on the device', () => {
+  for (const source of ['scep', 'est']) {
+    const data = clientHeld(source, { scepProfileId: 'p1', status: { level: 'amber', code: 'act' }, trouble: { kind: 'expiring' } });
+    const out = pageOf(data);
+    assert.match(out.words, /Check installation on the device/);
+    assert.doesNotMatch(out.words, /device holds it|held by its device|Renew now/);
+    assert.match(V.ui.certificateStatus({ source, state: 'client_renewed' }).text, /Device handles renewal/);
+  }
+});
+
+test('a device warning shows its diagnosis and the permitted next step above Technical details', () => {
+  const cause = { summary: 'The report to Intune is pending.', nextStep: 'Check Enrollments.', page: 'settings/scep/p1', evidence: { expiresAt: at(-1) } };
+  const c = clientHeld('scep', { scepProfileId: 'p1', status: { level: 'amber', code: 'act' }, trouble: { kind: 'expiring', cause } });
+  const body = pageOf(c).text.split('Technical details')[0];
+  assert.match(body, /report to Intune is pending/);
+  assert.match(body, /last certificate available to the device ended/);
+  assert.match(body, /Check Enrollments\.[\s\S]*href="#settings\/scep\/p1">Open enrollment profile/);
+  cause.page = 'certificates/c1';
+  cause.nextStep = 'Ask an administrator to do this.';
+  const team = pageOf(c, {}, consoleOf('scoped'));
+  assert.match(team.words, /Ask an administrator/);
+  assert.doesNotMatch(team.text, /#settings\/scep/);
+});
+
 test('a withheld device version stays visible for revocation without becoming the current certificate', () => {
   for (const source of ['scep', 'est']) {
     const withheld = version(1, -2, 88, { deviceCheck: 'withheld', ownedAcme: true });

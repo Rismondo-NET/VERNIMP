@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
+	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/remote"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
@@ -16,7 +17,7 @@ type inspectionTransport interface {
 	Observations(context.Context, string) (workerchan.InspectionView, error)
 }
 
-func (*Adapter) PreviewFromInspection(ctx context.Context, t adapters.Target, req adapters.Request, bindings []adapters.Binding) (adapters.Plan, adapters.Inventory, time.Time, error) {
+func (a *Adapter) PreviewFromInspection(ctx context.Context, t adapters.Target, req adapters.Request, bindings []adapters.Binding) (adapters.Plan, adapters.Inventory, time.Time, error) {
 	var plan adapters.Plan
 	var inv adapters.Inventory
 	var at time.Time
@@ -53,7 +54,7 @@ func (*Adapter) PreviewFromInspection(ctx context.Context, t adapters.Target, re
 		if err := checkServiceScope(h, b); err != nil {
 			return plan, inv, at, err
 		}
-		if err := (&Adapter{}).CheckPlaceNames(b, h.Hostname, adapters.LeafNames(req.Bundle.Leaf)); err != nil {
+		if err := a.CheckPlaceNames(b, h.Hostname, adapters.LeafNames(req.Bundle.Leaf)); err != nil {
 			return plan, inv, at, err
 		}
 		if storePlace(b) {
@@ -87,6 +88,27 @@ func (*Adapter) PreviewFromInspection(ctx context.Context, t adapters.Target, re
 	// agent's imports, so a store place is planned as a change.
 	plan, err = planPlaces(req, shown, inv, false)
 	if err == nil {
+		seen := workerchan.ServiceInspection{Hostname: h.Hostname, ObservedAt: view.Inventory.ObservedAt}
+		if result.Discovery != nil {
+			seen.Services = result.Discovery.Services
+		}
+		now := seen.ObservedAt
+		if t.Now != nil {
+			now = t.Now()
+		}
+		names := adapters.LeafNames(req.Bundle.Leaf)
+		if leaf := req.Bundle.Leaf; leaf != nil && leaf.Subject.CommonName != "" {
+			// Exchange considers the simple name even beside DNS SANs.
+			names = append(names, leaf.Subject.CommonName)
+		}
+		// What else runs on the computer is not the business of a team.
+		services := authz.VisibleOwner(ctx, "")
+		for _, b := range shown {
+			if note := a.DeliveryNotice(b.Kind, names, seen, now, services); note != "" && slices.Contains(plan.Changes, b.Key()) {
+				plan.Changes = append(plan.Changes, note)
+				break // one import for the whole delivery
+			}
+		}
 		err = nameServiceEffects(ctx, c, &plan, h, req.Bundle.Leaf, bindings)
 	}
 	return plan, inv, view.Inventory.ObservedAt, err
