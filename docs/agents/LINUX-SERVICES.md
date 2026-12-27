@@ -415,6 +415,8 @@ sudo vernimp-agent allow --path /etc/mysql/tls
 sudo vernimp-agent allow --service mysql --unit mysql.service
 ```
 
+**Who reads the files.** With a static systemd account such as `User=mysql`, the agent looks up the user and group. If the unit starts as root and drops privileges, add `--uids UID --gids GID` to the service command with the actual reader’s numeric IDs. The reader must have a nonzero UID. For `DynamicUser=yes`, configure a static service account first. The database login below is separate.
+
 **Why the VERNIMP server does not check it.** These servers count connections that end before a sign-in. After `max_connect_errors` of them in a row, they block the address; the lowest value is 1. A check from the network without an account cannot avoid that, so the VERNIMP server never connects to these ports. A delivery ends with **Delivered, never verified**, as for the other [services without a live check](#services-without-a-live-check).
 
 **The agent checks on the computer instead.** It connects to the local socket of the server, starts TLS there and signs in completely with [an account for the agent](#the-account-for-the-agent), without a password. Connections through the socket do not use the [host cache](https://dev.mysql.com/doc/refman/8.4/en/host-cache.html), so no address is counted or blocked. A delivery then goes like this:
@@ -426,13 +428,13 @@ sudo vernimp-agent allow --service mysql --unit mysql.service
 
 | Result | What happens next |
 | --- | --- |
-| The database answers the first reload with an error on the same connection | The agent checks again without a second reload. If a restart already loaded the new certificate, it confirms the new files. Otherwise it restores the previous files and reports `linux_activation_failed` after checking the result. If it cannot check, the delivery stays open |
+| The database answers the first reload with an error on the same connection | The agent checks again without a second reload. It keeps the new pair if the server already presents it and otherwise restores the previous pair. After each repair it opens a fresh connection and checks the files again. If it cannot confirm the result, the delivery stays open |
 | The server stops, the login fails or the settings change after writing but before the statement | The checked files stay. Correct the cause. A server starting with these files can already present the new certificate |
 | No reply, a lost connection, or another certificate presented | The delivery is unconfirmed. The files stay. The agent checks again on delivery polls and retries the reload when the files and settings match |
 | A repeated reload is rejected after a lost reply | The earlier statement could still load the new files, so they stay |
 | The agent confirms the certificate, settings and files | Delivery succeeds locally. To go back, deliver the earlier certificate |
 
-The agent records the wait before each attempt. The waits increase with jitter up to five minutes. After eight attempts it stops sending reloads and needs attention. It can still observe a successful load. Resolve an open delivery before another file change, uninstall or release. See [the runbook](../RUNBOOK.md#check-a-mysql-or-mariadb-binding).
+The agent records the wait before each attempt. The waits increase with jitter up to five minutes. After eight attempts it stops sending reloads and needs attention. Failed checks after a rejection count toward the same limit. The agent can still finish when it observes the result. Resolve an open delivery before another file change, uninstall or release. See [the runbook](../RUNBOOK.md#check-a-mysql-or-mariadb-binding).
 
 **Agent journal.** Run `sudo journalctl -u vernimp-agent.service -n 20`. The agent records its own explanation when the initial check fails, the cause changes or automatic retries end. It keeps the database error number when available and discards the database’s error text.
 
@@ -446,7 +448,7 @@ The agent records the wait before each attempt. The waits increase with jitter u
 | 15 | A file also serves as a trust or revocation file or belongs to the administrative interface |
 | 20 | The database rejected the reload. Check the reload privilege and read access to the key |
 | 21 | A different certificate was presented after the reload |
-| 22 | No clear answer |
+| 22 | No clear answer, including a change of certificate between observation and sign-in |
 
 #### The account for the agent
 

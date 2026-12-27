@@ -82,6 +82,26 @@ func code(t *testing.T, err error, want int) {
 	}
 }
 
+func TestLoadChangedPin(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, "8.4.3")
+	target := w.target()
+	dial := target.Dial
+	count := 0
+	target.Dial = func(ctx context.Context) (net.Conn, error) {
+		count++
+		if count == 2 {
+			w.present(w.new)
+		}
+		return dial(ctx)
+	}
+	err := mysqlwire.Load(t.Context(), target)
+	var cause *mysqlwire.Refusal
+	if !errors.As(err, &cause) || cause.Code != mysqlwire.CodeAnswer || !strings.Contains(err.Error(), "changed its certificate") || len(w.server.Ran()) != 0 {
+		t.Fatalf("changed pin: %v, statements %v", err, w.server.Ran())
+	}
+}
+
 // These are all statements that a delivery sends, in this order.
 func TestLoadSendsExactlyTheseStatements(t *testing.T) {
 	for _, tc := range []struct {

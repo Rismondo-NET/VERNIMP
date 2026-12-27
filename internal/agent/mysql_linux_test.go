@@ -90,6 +90,7 @@ func newMySQLHost(t *testing.T) *mysqlHost {
 	if err != nil || unit.Account != "vernimp" || !unit.mysql(mysqlUnit) {
 		t.Fatalf("grant %+v, %v", unit, err)
 	}
+	unit.UID, unit.GID = os.Getuid(), os.Getgid()
 	s.units = map[string]linuxUnit{mysqlUnit: unit}
 	s.clock = clock.NewFake(time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC))
 	s.log = linuxDatabaseLogger(func(msg string) { h.journal.WriteString(msg + "\n") })
@@ -403,7 +404,7 @@ func TestLinuxMySQLFilesThatWereNotLoaded(t *testing.T) {
 // agent says so. Nothing else changes for other units.
 func TestLinuxMySQLGrantIsCompleteOrNamed(t *testing.T) {
 	t.Parallel()
-	const good = `{"profile":"unchecked_unit","action":"reload","test":["/usr/bin/true"],"service":"mysql","account":"vernimp"}`
+	const good = `{"profile":"unchecked_unit","action":"reload","test":["/usr/bin/true"],"service":"mysql","account":"vernimp","uid":101}`
 	read := func(own, units string) linuxConfig {
 		t.Helper()
 		var c linuxConfig
@@ -419,6 +420,7 @@ func TestLinuxMySQLGrantIsCompleteOrNamed(t *testing.T) {
 		"own test, no account": `{"profile":"unchecked_unit","action":"reload","test":["/usr/bin/true"]}`,
 		"earlier restart":      `{"profile":"unchecked_unit","action":"restart","test":["/usr/bin/true"]}`,
 		"account missing":      strings.Replace(good, `,"account":"vernimp"`, "", 1),
+		"unknown file reader":  strings.Replace(good, `,"uid":101`, "", 1),
 		"another account":      strings.Replace(good, "vernimp", "admin", 1),
 		"another service":      strings.Replace(good, `"mysql"`, `"gitlab"`, 1),
 		"from a later version": strings.Replace(good, `"account"`, `"added":1,"account"`, 1),

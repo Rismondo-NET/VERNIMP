@@ -335,23 +335,13 @@ func (s linuxFiles) database(ctx context.Context, tx linuxTransaction, first boo
 		if live {
 			return s.confirmDatabase(tx)
 		}
-		if tx.Attempts >= longRetries || s.clock.Now().UnixNano() < tx.Next {
-			s.databaseFailure(tx.Unit, err, tx.Attempts >= longRetries)
-			return tx.unconfirmed()
-		}
 	}
 
 	// Record intent before the send, including the wait across restarts.
 	// A repeated reload just rereads the same checked files for new TLS
 	// connections. It neither issues a certificate nor restarts the server.
-	tx.Attempts++
-	tx.Next = s.clock.Now().Add(retryDelay(tx.Attempts, 0)).UnixNano()
-	if linuxWriteJSON(s.pending(), tx) != nil {
-		return errDatabasePending
-	}
-	if observation != nil {
-		s.databaseFailure(tx.Unit, observation, tx.Attempts >= longRetries)
-		return tx.unconfirmed()
+	if err := s.databaseAttempt(&tx, observation); err != nil {
+		return err
 	}
 	repeat := tx.Sent
 	target.BeforeReload = func() error {
@@ -391,47 +381,71 @@ func (s linuxFiles) database(ctx context.Context, tx linuxTransaction, first boo
 	return s.confirmDatabase(tx)
 }
 
+// A failed observation uses the same durable wait and limit as a reload.
+// Polls can still prove the result during the wait and after the limit.
+func (s linuxFiles) databaseAttempt(tx *linuxTransaction, observation error) error {
+	if tx.Attempts < longRetries && s.clock.Now().UnixNano() >= tx.Next {
+		tx.Attempts++
+		tx.Next = s.clock.Now().Add(retryDelay(tx.Attempts, 0)).UnixNano()
+		if linuxWriteJSON(s.pending(), tx) != nil {
+			return errDatabasePending
+		}
+		if observation == nil {
+			return nil
+		}
+	}
+	s.databaseFailure(tx.Unit, observation, tx.Attempts >= longRetries)
+	return tx.unconfirmed()
+}
+
 func (tx linuxTransaction) unconfirmed() error {
-	if tx.Phase == linuxDatabasePending && tx.Attempts >= longRetries {
+	if tx.Attempts >= longRetries {
 		return errDatabaseAttention
 	}
 	return errDatabasePending
 }
 
-// A restart can load the new pair before the ERR or while we put the old
-// files back. Check both boundaries and keep the rejection open if we cannot
-// observe the result. No second reload is needed in this phase.
+// Only an observation after the last write, followed by a disk check, can
+// close a rejection. A restart can pick up the new pair while we restore
+// the old one. We can then put the new pair back, but never switch again
+// in this poll. No path here sends another statement.
 func (s linuxFiles) rejectedDatabase(ctx context.Context, tx linuxTransaction, selected linuxbinding.Selection, leaf *x509.Certificate) error {
 	d := linuxDelivery{files: s, units: s.units}
-	for check := range 2 {
+	old := tx.reverse()
+	var written *linuxTransaction
+	for {
 		live, err := s.databaseLive(ctx, selected, leaf)
-		if err != nil {
-			s.databaseFailure(tx.Unit, err, false)
-			// A crash can strand a mixed pair that prevents startup.
-			// Finish an interrupted restore, but leave a complete pair alone.
-			if check == 0 && d.matches(tx) != nil && d.matches(tx.reverse()) != nil && s.restoreFiles(tx) != nil {
-				return errDatabaseAttention
-			}
-			return errDatabasePending
-		}
-		if live {
-			// restoreFiles checks all snapshots before touching either file.
-			if d.matches(tx) != nil && s.restoreFiles(tx.reverse()) != nil {
-				return errDatabaseAttention
-			}
-			if d.matches(tx) != nil {
-				return errDatabaseAttention
-			}
-			return s.confirmDatabase(tx)
-		}
-		if check == 0 && s.restoreFiles(tx) != nil {
+		if written != nil && d.matches(*written) != nil {
 			return errDatabaseAttention
 		}
+		if err != nil {
+			// Complete only an interrupted pair that could prevent startup.
+			if written == nil && d.matches(tx) != nil && d.matches(old) != nil && s.restoreFiles(tx) != nil {
+				return errDatabaseAttention
+			}
+			return s.databaseAttempt(&tx, err)
+		}
+		want, undo := &old, &tx
+		if live {
+			want, undo = &tx, &old
+		}
+		if written == want || written == nil && d.matches(*want) == nil {
+			if live {
+				return s.confirmDatabase(tx)
+			}
+			if linuxWriteJSON(s.refusal(tx.Binding), linuxRefusal{tx.To}) != nil || linuxRemove(s.pending()) != nil {
+				return errDatabaseAttention
+			}
+			return errLinuxActivation
+		}
+		if written == &tx {
+			return tx.unconfirmed()
+		}
+		if s.restoreFiles(*undo) != nil {
+			return errDatabaseAttention
+		}
+		written = want
 	}
-	if d.matches(tx.reverse()) != nil || linuxWriteJSON(s.refusal(tx.Binding), linuxRefusal{tx.To}) != nil || linuxRemove(s.pending()) != nil {
-		return errDatabaseAttention
-	}
-	return errLinuxActivation
 }
 
 func (s linuxFiles) confirmDatabase(tx linuxTransaction) error {
@@ -444,7 +458,7 @@ func (s linuxFiles) confirmDatabase(tx linuxTransaction) error {
 		}
 	}
 	if tx.Again {
-		if linuxRemove(s.pending()) != nil {
+		if s.reported(tx.Binding) != nil || linuxRemove(s.pending()) != nil {
 			return errDatabasePending
 		}
 		return nil

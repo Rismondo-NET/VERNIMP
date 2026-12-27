@@ -165,6 +165,9 @@ func (u linuxUnit) actionFault(name string) error {
 				// loaded, and the console says that the agent does.
 				return fmt.Errorf("a delivery to %s signs in to the server. Allow it with: vernimp-agent allow --service %s --unit %s", row.Label, row.ID, name)
 			}
+			if row.Delivery.Local == linuxservices.LocalMySQL && u.UID == 0 {
+				return errDatabaseReader
+			}
 			return linuxUncheckedAction(&row, u.Action)
 		}
 	}

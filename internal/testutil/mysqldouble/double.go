@@ -43,6 +43,8 @@ type Server struct {
 	// Variables answer SELECT @@GLOBAL.<name>. A missing one is an unknown
 	// system variable, and Null is NULL.
 	Variables map[string]string
+	// BeforeSettings runs once, after login and before returning SELECT rows.
+	BeforeSettings func()
 	// Reload runs for the reload statement of the flavour. It returns the
 	// error code it fails with, 0, or Lost to end the connection without an
 	// answer.
@@ -176,8 +178,10 @@ func (s *Server) query(c *session, statement string) error {
 		flavour = "mariadb"
 	}
 	var values []string
+	var before func()
 	unknown := ""
 	if rest, ok := strings.CutPrefix(statement, "SELECT "); ok {
+		before, s.BeforeSettings = s.BeforeSettings, nil
 		for _, item := range strings.Split(rest, ", ") {
 			name, ok := strings.CutPrefix(item, "@@GLOBAL.")
 			value, known := s.Variables[name]
@@ -191,6 +195,9 @@ func (s *Server) query(c *session, statement string) error {
 	unlock()
 	switch {
 	case strings.HasPrefix(statement, "SELECT "):
+		if before != nil {
+			before()
+		}
 		if unknown != "" {
 			return c.fail(1193, "HY000", "Unknown system variable '"+unknown+"'")
 		}

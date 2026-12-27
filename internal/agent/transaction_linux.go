@@ -608,8 +608,16 @@ func (s linuxFiles) reconcile() error {
 // canRead uses the service identity approved for the unit. A directory grant
 // authorizes ownership changes but does not confer group membership.
 func (unit linuxUnit) canRead(file linuxSnapshot) bool {
-	return unit.UID == 0 || file.UID == unit.UID && file.Mode&0400 != 0 ||
-		file.GID == unit.GID && file.Mode&0040 != 0 || file.Mode&0004 != 0
+	switch {
+	case unit.UID == 0:
+		return true
+	case file.UID == unit.UID:
+		return file.Mode&0400 != 0
+	case file.GID == unit.GID:
+		return file.Mode&0040 != 0
+	default:
+		return file.Mode&0004 != 0
+	}
 }
 
 // A watching gateway can adopt a new pair as soon as the second file is

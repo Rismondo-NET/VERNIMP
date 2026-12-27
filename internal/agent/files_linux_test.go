@@ -6051,6 +6051,7 @@ func TestLinuxServiceGrantUsesFixedCommands(t *testing.T) {
 		}
 		if row.Delivery.Local != "" {
 			got.Account = mysqlwire.Accounts()[0] // found by asking the server, see grant
+			got.UID = 101                         // static service user from linuxUnitAccounts
 		}
 		config := linuxConfig{Server: "https://vernimp.example.test:8443", Hostname: "host.example.test", Paths: []string{"/certs"}, Units: map[string]linuxUnit{unit: got}}
 		if err := config.validate(); err != nil {

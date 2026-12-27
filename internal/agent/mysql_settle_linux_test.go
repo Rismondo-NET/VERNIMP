@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -28,7 +29,7 @@ func (h *mysqlHost) variable(name, value string) {
 func (h *mysqlHost) account(name string) {
 	h.d.units = nil
 	if name != "" {
-		h.d.units = map[string]linuxUnit{mysqlUnit: {Profile: linuxbinding.Unchecked, Action: "reload", Test: []string{"/usr/bin/true"}, Service: "mysql", Account: name}}
+		h.d.units = map[string]linuxUnit{mysqlUnit: {Profile: linuxbinding.Unchecked, Action: "reload", Test: []string{"/usr/bin/true"}, Service: "mysql", Account: name, UID: os.Getuid(), GID: os.Getgid()}}
 	}
 	h.d.files.units = h.d.units
 }
@@ -142,6 +143,230 @@ func TestLinuxMySQLRejectedRestart(t *testing.T) {
 			h.check(err, nil, h.new, h.new, "code 20", 1)
 			h.selects(h.new, nil)
 		})
+	}
+}
+
+func TestLinuxMySQLRepairProof(t *testing.T) {
+	t.Parallel()
+	for _, when := range []string{"bind", "poll", "offline after repair", "files changed during proof"} {
+		t.Run(when, func(t *testing.T) {
+			h := newMySQLHost(t)
+			// While the connection that saw B answers SELECT, another
+			// local reload picks up A. Only a new client sees the change.
+			restart := func() {
+				h.present(h.new)
+				h.server.Set(func(s *mysqldouble.Server) { s.BeforeSettings = h.load })
+			}
+			show := h.d.files.mysql.show
+			if when == "bind" {
+				h.reload(func() int { return 1227 })
+				h.d.files.mysql.show = func(ctx context.Context, args []string) ([]byte, error) {
+					if args[2] == "list-units" && h.loads() == 1 && h.onDisk() == h.old {
+						h.d.files.mysql.show = show
+						restart()
+					}
+					return show(ctx, args)
+				}
+				h.check(h.bind(h.old, h.new), errDatabasePending, h.new, h.old, "code 20", 1)
+				h.load()
+				h.check(h.poll(), nil, h.new, h.new, "", 1)
+				return
+			}
+			tx := h.transaction()
+			tx.Phase, tx.Attempts, tx.Sent = linuxDatabaseRejected, 1, true
+			if err := linuxWriteJSON(h.d.files.pending(), tx); err != nil {
+				t.Fatal(err)
+			}
+			h.present(h.new)
+			if when == "poll" {
+				restart()
+			} else {
+				h.d.files.mysql.show = func(ctx context.Context, args []string) ([]byte, error) {
+					if args[2] == "list-units" && h.onDisk() == h.new {
+						h.d.files.mysql.show = show
+						if when == "offline after repair" {
+							h.state.Store("inactive")
+						} else {
+							h.server.Set(func(s *mysqldouble.Server) { s.BeforeSettings = func() { h.write(h.other) } })
+						}
+					}
+					return show(ctx, args)
+				}
+			}
+			switch when {
+			case "poll":
+				h.check(h.poll(), errDatabasePending, h.new, h.old, "", 0)
+			case "offline after repair":
+				h.check(h.poll(), errDatabasePending, h.new, h.new, "not running", 0)
+				h.state.Store("active")
+			default:
+				h.check(h.poll(), errDatabaseAttention, h.other, h.new, "", 0)
+				return
+			}
+			h.load()
+			h.check(h.poll(), nil, h.new, h.new, "", 0)
+		})
+	}
+}
+
+func TestLinuxMySQLReplayAfterRefusal(t *testing.T) {
+	t.Parallel()
+	h := newMySQLHost(t)
+	h.check(h.bind(h.old, h.new), nil, h.new, h.new, "", 1)
+	// A repeat was refused. The agent died after saving the refusal,
+	// before clearing pending. The server then started on B.
+	tx := h.transaction().again()
+	tx.Phase, tx.Attempts, tx.Sent = linuxDatabaseRejected, 1, true
+	if err := linuxWriteJSON(h.d.files.pending(), tx); err != nil {
+		t.Fatal(err)
+	}
+	if err := linuxWriteJSON(h.d.files.refusal(tx.Binding), linuxRefusal{tx.To}); err != nil {
+		t.Fatal(err)
+	}
+	h.check(h.poll(), nil, h.new, h.new, "", 1)
+	h.check(h.bind(h.new, h.new), nil, h.new, h.new, "", 1)
+	h.check(h.bind(h.new, h.old), nil, h.old, h.old, "", 2)
+}
+
+func TestLinuxMySQLRejectionOutage(t *testing.T) {
+	t.Parallel()
+	h := newMySQLHost(t)
+	h.reload(func() int { h.state.Store("inactive"); return 1227 })
+	h.check(h.bind(h.old, h.new), errDatabasePending, h.new, h.old, "code 20", 1)
+	for attempt := 1; attempt <= longRetries; attempt++ {
+		want := errDatabasePending
+		if attempt == longRetries {
+			want = errDatabaseAttention
+		}
+		if attempt > 1 {
+			h.check(h.poll(), want, h.new, h.old, "not running", 1)
+		}
+		h.check(h.d.files.pollFiles(t.Context()), want, h.new, h.old, "not running", 1)
+		tx, err := linuxReadTransaction(h.d.files.pending())
+		tx.zero()
+		if err != nil || tx.Attempts != attempt || tx.Phase != linuxDatabaseRejected {
+			t.Errorf("attempt %d, got %d, phase %s, error %v", attempt, tx.Attempts, tx.Phase, err)
+		}
+	}
+	h.selects(nil, errDatabaseAttention)
+	h.check(h.bind(h.old, h.new), errDatabaseAttention, h.new, h.old, "", 1)
+	h.check(h.poll(), errDatabaseAttention, h.new, h.old, "Automatic retries ended", 1)
+	if strings.Count(h.journal.String(), "Automatic retries ended") != 1 {
+		t.Error(h.journal.String())
+	}
+	var out strings.Builder
+	if _, ok := h.d.diagnosticPending(&out); !ok || !strings.Contains(out.String(), "Automatic retries ended") || !strings.Contains(out.String(), "without another reload") {
+		t.Error(out.String())
+	}
+	h.load()
+	h.state.Store("active")
+	h.check(h.poll(), nil, h.new, h.new, "", 1)
+	h.selects(h.new, nil)
+}
+
+func TestLinuxMySQLChangedPin(t *testing.T) {
+	t.Parallel()
+	h := newMySQLHost(t)
+	show := h.d.files.mysql.show
+	calls := 0
+	h.d.files.mysql.show = func(ctx context.Context, args []string) ([]byte, error) {
+		if args[2] == "list-units" && h.onDisk() == h.new {
+			calls++
+			if calls == 2 {
+				h.present(h.other)
+			}
+		}
+		return show(ctx, args)
+	}
+	h.check(h.bind(h.old, h.new), errDatabasePending, h.new, h.other, "changed its certificate", 0)
+	h.check(h.poll(), nil, h.new, h.new, "code 22", 1)
+}
+
+func TestLinuxMySQLReader(t *testing.T) {
+	t.Parallel()
+	resolve := func(name, settings string, ids ...int) (int, int, error) {
+		var uids, gids []int
+		if len(ids) != 0 {
+			uids, gids = ids[:1], ids[1:]
+		}
+		return linuxUnitAccounts(t.Context(), name, linuxbinding.Unchecked, uids, gids, func(context.Context, []string) ([]byte, error) {
+			return []byte("LoadState=loaded\n" + settings), nil
+		})
+	}
+	for _, name := range []string{mysqlUnit, "mysql.service", "mysqld.service"} {
+		for _, settings := range []string{"DynamicUser=yes\nUser=mysql", "User=root", "User=0", ""} {
+			if _, _, err := resolve(name, settings); err == nil || !strings.Contains(err.Error(), "--uids") || !strings.Contains(err.Error(), "--gids") {
+				t.Errorf("%s %q missing reader guidance: %v", name, settings, err)
+			}
+		}
+		if _, _, err := resolve(name, "DynamicUser=yes", 101, 102); err == nil {
+			t.Errorf("%s accepted a dynamic reader with an override", name)
+		}
+		if _, _, err := resolve(name, "User=root", 0, 0); err == nil {
+			t.Errorf("%s accepted root override", name)
+		}
+		if uid, gid, err := resolve(name, "User=root", 101, 102); err != nil || uid != 101 || gid != 102 {
+			t.Errorf("explicit reader %d:%d %v", uid, gid, err)
+		}
+		if uid, gid, err := resolve(name, "User="+strconv.Itoa(os.Getuid())+"\nGroup=102"); err != nil || uid != os.Getuid() || gid != 102 {
+			t.Errorf("static reader %d:%d %v", uid, gid, err)
+		}
+	}
+	if uid, gid, err := resolve("openvpn-server@tcp.service", "DynamicUser=yes"); err != nil || uid != 0 || gid != 0 {
+		t.Errorf("unrelated unit changed %d:%d %v", uid, gid, err)
+	}
+	h := newMySQLHost(t)
+	u := h.d.units[mysqlUnit]
+	u.UID, u.GID = 0, 0
+	h.d.units[mysqlUnit] = u
+	h.check(h.bind(h.old, h.new), errLinuxUnit, h.old, h.old, "--uids", 0)
+}
+
+func TestLinuxMySQLPermissionClasses(t *testing.T) {
+	t.Parallel()
+	h := newMySQLHost(t)
+	h.binding.Params["fullchain_mode"], h.binding.Params["key_mode"] = "0604", "0640"
+	u := h.d.units[mysqlUnit]
+	u.UID++
+	h.d.units[mysqlUnit] = u
+	h.check(h.bind(h.old, h.new), errLinuxOwnership, h.old, h.old, "cannot read", 0)
+
+	h = newMySQLHost(t)
+	h.check(h.bind(h.old, h.new), nil, h.new, h.new, "", 1)
+	path := h.d.files.receipt(h.transaction().Binding)
+	tx, err := linuxReadTransaction(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx.Changes[0].Before.Mode = 0044
+	if err := linuxWriteJSON(path, tx); err != nil {
+		t.Fatal(err)
+	}
+	h.check(h.bind(h.new, h.old), errLinuxOwnership, h.new, h.new, "cannot read", 1)
+}
+
+func TestLinuxOpenClawPermissionClasses(t *testing.T) {
+	t.Parallel()
+	tx := newMySQLHost(t).transaction()
+	u := linuxUnit{Profile: linuxbinding.OpenClaw, Action: "watch", UID: 101, GID: 102}
+	classes := []struct {
+		uid, gid int
+		read     uint32
+	}{{101, 102, 0400}, {101, 999, 0400}, {999, 102, 0040}, {999, 999, 0004}}
+	chain, secret := &tx.Changes[0].After, &tx.Changes[1].After
+	for _, owner := range classes {
+		for _, mode := range []uint32{0600, 0640, 0604, 0644, 0044} {
+			chain.UID, chain.GID, chain.Mode = owner.uid, owner.gid, mode
+			for _, reader := range classes {
+				for _, key := range []uint32{0600, 0640, 0400, 0440} {
+					secret.UID, secret.GID, secret.Mode = reader.uid, reader.gid, key
+					readable := mode&owner.read != 0 && key&reader.read != 0
+					if err := tx.checkGateway(u); (err == nil) != readable {
+						t.Errorf("chain %d:%d %04o key %d:%d %04o: %v", owner.uid, owner.gid, mode, reader.uid, reader.gid, key, err)
+					}
+				}
+			}
+		}
 	}
 }
 

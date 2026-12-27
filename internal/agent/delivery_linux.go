@@ -423,6 +423,12 @@ func (d linuxDelivery) selector(b workerchan.Binding) (linuxbinding.Selection, l
 	if s.Unit != "" && unit.Profile != b.Kind {
 		return s, unit, errLinuxUnit
 	}
+	if unit.UID == 0 && unit.mysql(s.Unit) {
+		if d.files.log != nil {
+			d.files.log(s.Unit + ": " + errDatabaseReader.Error())
+		}
+		return s, unit, errLinuxUnit
+	}
 	// An unattended gateway usually runs as a dedicated service account.
 	// Default only a completely unspecified key owner to the locally approved
 	// account. Explicit ownership and directory restrictions still take priority.

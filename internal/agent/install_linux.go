@@ -744,6 +744,7 @@ func linuxParseIDs(list string) ([]int, error) {
 }
 
 var errLinuxUnitAccount = errors.New("unit_account_unresolved: use --uids and --gids with the service's numeric IDs")
+var errDatabaseReader = errors.New("the database needs a static non-root file reader. Disable DynamicUser and set User to that account, or for a root launcher give the reader's numeric IDs with --uids and --gids")
 
 func linuxUnitShow(ctx context.Context, args []string) ([]byte, error) {
 	return linuxExec(ctx, args).Output()
@@ -770,6 +771,10 @@ func linuxUnitAccounts(ctx context.Context, name, profile string, owners, groups
 		return 0, 0, errors.New("OpenClaw TLS requires a static service account so the key stays readable after a restart")
 	}
 	override := len(owners) == 1 && len(groups) == 1
+	database := profile == linuxbinding.Unchecked && linuxservices.Lookup("mysql").Matches(name)
+	if database && (values["DynamicUser"] == "yes" || override && owners[0] == 0) {
+		return 0, 0, errDatabaseReader
+	}
 	if override && profile != linuxbinding.OpenClaw {
 		return owners[0], groups[0], nil
 	}
@@ -808,6 +813,9 @@ func linuxUnitAccounts(ctx context.Context, name, profile string, owners, groups
 	gid, gErr := strconv.Atoi(group)
 	if uErr != nil || gErr != nil || !linuxValidID(uid) || !linuxValidID(gid) {
 		return 0, 0, errLinuxUnitAccount
+	}
+	if database && uid == 0 {
+		return 0, 0, errDatabaseReader
 	}
 	// The gateway reads the key itself. Its file access check must use the
 	// service identity, even when the administrator supplied explicit IDs.

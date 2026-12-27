@@ -186,7 +186,11 @@ func (d linuxDelivery) diagnosticPending(out *strings.Builder) (map[string]bool,
 			out.WriteString("    Database reload not confirmed. The agent checks again on delivery polls. Check sudo journalctl -u vernimp-agent.service -n 20.\n")
 		}
 	case linuxDatabaseRejected:
-		out.WriteString("    The database rejected the reload. The agent needs to check the running server before it can finish. Check the service and socket login.\n")
+		out.WriteString("    The database rejected the reload. ")
+		if tx.Attempts >= longRetries {
+			out.WriteString("Automatic retries ended. ")
+		}
+		out.WriteString("Check the service, socket login and running settings. The agent will check again without another reload.\n")
 	case "applied":
 		out.WriteString("    Waiting for the agent to finish recording the change.\n")
 	}

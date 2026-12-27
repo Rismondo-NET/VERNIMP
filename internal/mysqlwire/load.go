@@ -296,7 +296,17 @@ func (t Target) observed(ctx context.Context, known *x509.Certificate) (*Conn, e
 		} else if err != nil {
 			return nil, unclear("to a connection with TLS", err)
 		}
-		return t.pinned(ctx, leaf)
+		return t.signInObserved(ctx, leaf)
+	}
+	return c, err
+}
+
+// A stale saved pin can trigger observation. A mismatch immediately after
+// observation is a change during the check and must end this attempt.
+func (t Target) signInObserved(ctx context.Context, leaf *x509.Certificate) (*Conn, error) {
+	c, err := t.pinned(ctx, leaf)
+	if errors.Is(err, netguard.ErrUntrusted) {
+		return nil, refuse(CodeAnswer, "The server changed its certificate during the check. Run the command again.")
 	}
 	return c, err
 }
@@ -335,10 +345,8 @@ func Account(ctx context.Context, connect func(context.Context) (net.Conn, error
 	case err != nil:
 		return unclear("to a connection with TLS", err)
 	}
-	c, err := Target{User: user, Dial: connect}.pinned(ctx, leaf)
+	c, err := Target{User: user, Dial: connect}.signInObserved(ctx, leaf)
 	switch {
-	case errors.Is(err, netguard.ErrUntrusted):
-		return refuse(CodeAnswer, "The server changed its certificate during the check. Run the command again.")
 	case CodeOf(err) == CodeSignIn:
 		return refuse(CodeSignIn, "%s %s", err.Error(), SignInHelp(s, user))
 	case err != nil:
