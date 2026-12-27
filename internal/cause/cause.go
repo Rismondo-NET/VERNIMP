@@ -212,7 +212,7 @@ func Sentence(c Cause, rolledBack bool) string {
 	case DeviceStateChanged:
 		s = subject(ev) + " holds something that would be overwritten, so nothing was changed" + at
 	case DeviceIdentityChanged:
-		s = "The address now answers as a different device than the one this connection was made for, so nothing was written"
+		s = "The address answered as a different device than the one this connection was made for, so nothing was written"
 		if name := text(ev, "connectionProfile"); name != "" {
 			s = "The address of the connection " + name + " answers as another device, so nothing was written"
 		}
@@ -254,7 +254,7 @@ func Sentence(c Cause, rolledBack bool) string {
 	case IssuanceFailed:
 		return "The certificate could not be issued."
 	case Expiring:
-		return "The current certificate version is close to expiry."
+		return "The certificate version in use when this was reported is close to expiry."
 	case ChainProblem:
 		return "The endpoint serves the intended certificate, but its chain could not be verified."
 	case NameMismatch:

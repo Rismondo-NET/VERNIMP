@@ -76,7 +76,7 @@ func init() {
 		KubernetesSecretImmutable: about(" is immutable, so Kubernetes accepts no new certificate for it. Replace it with a secret that can be changed."),
 		KubernetesSecretDeleting:  about(" is being deleted. Nothing was changed. Try again when the deletion has finished."),
 		KubernetesSecretChanged:   about(" was changed at the same moment. Nothing was overwritten. VERNIMP reads it again before the next attempt."),
-		KubernetesSecretAppeared:  about(" did not exist when this delivery was planned, and exists now. VERNIMP did not change it. Check who created it. To replace its content, preview and deliver again."),
+		KubernetesSecretAppeared:  about(" did not exist when this delivery was planned, but existed when it ran. VERNIMP did not change it. Check who created it. To replace its content, preview and deliver again."),
 		KubernetesSecretCreated:   about(" did not exist before this delivery. VERNIMP created it, so there is no earlier certificate to go back to. VERNIMP does not delete it. Nothing was changed."),
 		KubernetesSecretReplaced: since(
 			" was deleted and created again after this delivery was planned. It is another secret with the same name, so VERNIMP did not change it. Check who replaced it, then preview and deliver again.",

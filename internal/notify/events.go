@@ -179,9 +179,9 @@ func (s *Service) observeAlert(ctx context.Context, tx *sql.Tx, a audit.Event, a
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	// A renewal episode can update just the attempt count. A new failure
-	// from the issuer always supplies its job, even without a known cause.
-	if condition == cause.IssuanceFailed && a.Action == "alert.updated" && beforeCode != "" && beforeCode != condition && len(a.Detail) == 1 {
+	// The scheduler repeats a failure to update its attempt count. What was
+	// said about the failure stays.
+	if a.Action == "alert.updated" && beforeCode != "" && a.Detail[audit.AlertRefreshed] == true {
 		return nil
 	}
 	m, err := s.alert(ctx, tx, a.ObjectType, a.ObjectID, condition, a.Detail)
@@ -371,6 +371,10 @@ func (s *Service) route(ctx context.Context, tx *sql.Tx, m Message, condition *s
 				continue
 			}
 			sent[id] = true
+			m, err := forReaders(ctx, tx, rs, id, m)
+			if err != nil {
+				return err
+			}
 			var also []Rule
 			if aboutSilence(m) {
 				if also, err = alsoSending(ctx, tx, rs[i+1:], id, m); err != nil {
@@ -601,7 +605,7 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 		ev = problem.Evidence
 		switch problem.Code {
 		case cause.ServedOtherCertificate:
-			code, summary = problem.Code, "The latest live check found a different certificate."
+			code, summary = problem.Code, "A live check found a different certificate."
 			m.Title = "Endpoint does not serve the certificate"
 		case cause.EndpointNotObservable:
 			code, summary = problem.Code, "The TLS check did not return a certificate. Check DNS, connectivity and the listener."
@@ -647,7 +651,7 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 				rolledBack = true
 				sev = "warning"
 				m.Title = "Delivery failed and was rolled back"
-				m.NextAction = "Open the system and choose Check live to confirm what the service now serves."
+				m.NextAction = "Open the system and choose Check live to see what the service serves."
 			}
 		}
 		retry, reason := stringField(detail, "redelivery"), stringField(detail, "redeliveryReason")
@@ -668,7 +672,7 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 			ev["deliveryCause"] = reason
 			switch reason {
 			case "notification_auth_failed":
-				summary = "The receiver refused authentication. The notification could not be delivered."
+				summary = "The receiver refused authentication or access, or did not offer authentication. The notification could not be delivered."
 			case "notification_outcome_unknown":
 				summary = "The receiver may have accepted the notification."
 				m.NextAction = "Check the destination before sending again to avoid a duplicate."

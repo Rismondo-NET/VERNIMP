@@ -1,6 +1,7 @@
 package notify
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -29,6 +30,9 @@ func (h stoppedOrder) Steps(engine.Job) []engine.Step {
 		if h.code == cause.DNSProviderAuth {
 			facts["dnsProfileId"] = "dns"
 			facts["dnsProfile"] = "Example zone"
+		}
+		if h.code == cause.DeviceRefused {
+			facts["challengeRefused"] = true
 		}
 		return cause.With(remote.Errorf(remote.Terminal, "private"), h.code, facts)
 	}}}
@@ -67,7 +71,7 @@ func TestOrderFailureFromEngineToOutbox(t *testing.T) {
 				t.Fatalf("alerts: %d", len(alerts))
 			}
 			a := alerts[0]
-			if a.RenewalEvidence["orderJob"] != job.ID || a.RenewalEvidence["orderStep"] != tc.step || a.RenewalEvidence["orderCause"] != tc.code || strings.Contains(store.JSONString(a.RenewalEvidence), "private") {
+			if a.RenewalEvidence["orderJob"] != job.ID || cmp.Or(a.RenewalEvidence["orderCause"], a.RenewalEvidence["profileCause"]) != any(tc.code) || strings.Contains(store.JSONString(a.RenewalEvidence), "private") {
 				t.Errorf("stored facts: %v", a.RenewalEvidence)
 			}
 			_, err = s.db.SQL().ExecContext(ctx, `INSERT INTO jobs(id,kind,idempotency_key,subject_type,subject_id,state,next_run_ms,created_ms,updated_ms,cause_code) VALUES('later','issue','later','certificate','a','failed',0,?1,?1,'secret_store_unreachable')`, store.Ms(clk.Now())+1)
@@ -79,11 +83,16 @@ func TestOrderFailureFromEngineToOutbox(t *testing.T) {
 			}
 			// The renewal scheduler later adds its attempt count to the same
 			// episode, without a new failure. Reminders must keep the cause.
-			checkRouting(t, s.aud.RaiseAlertEpisode(ctx, s.db.SQL(), "certificate", "a", cause.IssuanceFailed, "renewal attempt limit", nil))
+			checkRouting(t, s.aud.RefreshIssuanceFailure(ctx, s.db.SQL(), "a", "later", "renewal attempt limit"))
 			var code string
 			checkRouting(t, s.db.SQL().QueryRowContext(ctx, "SELECT code FROM notification_alert_state WHERE object_id='a'").Scan(&code))
 			if code != tc.code {
 				t.Errorf("scheduler lost %s, got %s", tc.code, code)
+			}
+			alerts, err = store.ListAlerts(ctx, s.db.SQL())
+			checkRouting(t, err)
+			if len(alerts) != 1 || alerts[0].Message != "renewal attempt limit" || store.JSONString(alerts[0].RenewalEvidence) != store.JSONString(a.RenewalEvidence) {
+				t.Errorf("the refresh changed the facts: %+v", alerts)
 			}
 		})
 	}

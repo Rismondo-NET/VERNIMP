@@ -1,6 +1,8 @@
 package lifecycle
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"log/slog"
 	"path/filepath"
@@ -402,6 +404,32 @@ func TestRenewalResumesFailedDownloadAndKeepsLastCause(t *testing.T) {
 	alerts, err := store.ListAlerts(ctx, q)
 	if err != nil || len(alerts) != 1 || alerts[0].Condition != acme.ConditionIssuance || !strings.Contains(alerts[0].Message, reason) {
 		t.Fatalf("lost the original failure: %v, %v", alerts, err)
+	}
+	if got := store.JSONString(alerts[0].RenewalEvidence); got != `{"orderJob":"`+job.ID+`"}` {
+		t.Fatalf("an alert that the scheduler opened knows %s", got)
+	}
+	// The next pass only counts the attempts. The facts of the failure stay, and
+	// whoever sends messages is told that nothing new happened.
+	facts := map[string]any{"orderCause": cause.SecretStoreUnreachable}
+	if err := s.Audit.RaiseIssuanceFailure(ctx, q, "cert", job.ID, "another text", facts); err != nil {
+		t.Fatal(err)
+	}
+	var told []audit.Event
+	s.Audit.Observe(func(_ context.Context, _ *sql.Tx, e audit.Event, _ time.Time) error {
+		if strings.HasPrefix(e.Action, "alert.") {
+			told = append(told, e)
+		}
+		return nil
+	})
+	if err := s.renew(ctx, &approvalPass{}, "cert", "version", false, nil); err != nil {
+		t.Fatal(err)
+	}
+	alerts, err = store.ListAlerts(ctx, q)
+	if err != nil || len(alerts) != 1 || !strings.Contains(alerts[0].Message, reason) || alerts[0].RenewalEvidence["orderCause"] != cause.SecretStoreUnreachable || alerts[0].RenewalEvidence["orderJob"] != job.ID {
+		t.Fatalf("the scheduler changed the facts: %v, %v", alerts, err)
+	}
+	if len(told) != 1 || told[0].Detail[audit.AlertRefreshed] != true || told[0].Detail["orderCause"] != cause.SecretStoreUnreachable {
+		t.Fatalf("told %v", told)
 	}
 }
 

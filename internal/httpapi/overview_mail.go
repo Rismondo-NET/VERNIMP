@@ -88,6 +88,9 @@ func addNeeds(out *notify.Overview, rows []*incidentView, certificates []certifi
 		title, said := row.heading()
 		item := notify.OverviewItem{Title: title, URL: cmp.Or(row.Page, "overview"), Page: cmp.Or(row.PageName, "Overview")}
 		var text []string
+		if row.Object.Type == "certificate" {
+			item.Certificate = row.Object.ID
+		}
 		if row.Page == "alerts" && len(row.Alerts) > 0 {
 			item.URL += "?alert=" + url.QueryEscape(row.Alerts[0].ID)
 		}
@@ -422,7 +425,11 @@ func (s *Server) solved(c *call, w notify.OverviewWindow) (out notify.OverviewPa
 		} else if failed(a) {
 			text = "was solved"
 		}
-		out.Items = append(out.Items, notify.OverviewItem{Title: title, Text: text, At: &at, URL: cmp.Or(a.Page, "alerts")})
+		item := notify.OverviewItem{Title: title, Text: text, At: &at, URL: cmp.Or(a.Page, "alerts")}
+		if a.ObjectType == "certificate" {
+			item.Certificate = a.ObjectID
+		}
+		out.Items = append(out.Items, item)
 	}
 	out.Count = len(out.Items)
 	return out, nil

@@ -13,26 +13,29 @@ import (
 )
 
 func TestOrderFailureTellsTheNextStep(t *testing.T) {
-	for _, tc := range []struct{ code, step, why, next string }{
-		{cause.CAAForbidden, "order", "CAA", "CAA record"},
-		{cause.DeviceRefused, "validate", "validation", "DNS"},
-		{cause.DeviceRateLimited, "order", "rate limit", "before retrying"},
-		{cause.SecretStoreUnreachable, "authorize", "secret store", "Secret stores"},
-		{cause.DNSProviderAuth, "authorize", "Example zone", "Replace credential"},
-		{cause.CredentialRejected, "authorize", "DNS provider Example zone", "Replace credential"},
+	for _, tc := range []struct{ code, why, next string }{
+		{cause.CAAForbidden, "CAA", "CAA record"},
+		{cause.DeviceRefused, "validation", "DNS"},
+		{cause.DeviceRateLimited, "rate limit", "before retrying"},
+		{cause.SecretStoreUnreachable, "secret store", "Secret stores"},
+		{cause.DNSProviderAuth, "Example zone", "Replace credential"},
+		{cause.CredentialRejected, "DNS provider Example zone", "Replace credential"},
 	} {
 		t.Run(tc.code, func(t *testing.T) {
 			s := alertFixture(t)
 			ctx := t.Context()
-			facts := map[string]any{"orderJob": "issue-a", "orderCause": tc.code, "orderStep": tc.step}
-			if tc.code == cause.DNSProviderAuth || tc.code == cause.CredentialRejected {
-				facts["profileCause"], facts["profileEvidence"] = tc.code, map[string]any{"dnsProfileId": "dns", "dnsProfile": "Example zone"}
+			facts := map[string]any{"orderJob": "issue-a", "orderCause": tc.code}
+			switch tc.code {
+			case cause.DeviceRefused:
+				facts["challengeRefused"] = true
+			case cause.DNSProviderAuth, cause.CredentialRejected:
+				facts = map[string]any{"orderJob": "issue-a", "profileCause": tc.code, "profileEvidence": map[string]any{"dnsProfileId": "dns", "dnsProfile": "Example zone"}}
 			}
 			m, err := s.alert(ctx, s.db.SQL(), "certificate", "a", "issuance_failed", facts)
 			checkRouting(t, err)
 			words, err := s.Explain(ctx, s.db.SQL(), store.Alert{ObjectType: "certificate", ObjectID: "a", Condition: "issuance_failed", State: "open", RenewalEvidence: facts})
 			checkRouting(t, err)
-			if words.NextStep != m.NextAction || !strings.HasSuffix(m.URL, "#"+words.Page) || (facts["profileCause"] == nil && words.Summary != m.Cause.Summary) {
+			if words.NextStep != m.NextAction || !strings.HasSuffix(m.URL, "#"+words.Page) || words.Summary != m.Cause.Summary {
 				t.Errorf("console contradicts order alert: %+v", words)
 			}
 			if !strings.Contains(m.Cause.Summary, tc.why) || !strings.Contains(m.NextAction, tc.next) ||

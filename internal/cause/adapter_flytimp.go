@@ -23,7 +23,7 @@ func init() {
 		FLYTIMPHTTPSNotManaged:      "This FLYTIMP has no HTTPS listener of its own, so it cannot take a certificate. Install the certificate on the system in front of it that serves HTTPS.",
 		FLYTIMPNotDirect:            "The certificate at this address is not the one FLYTIMP reports, so another system answers in front of it. Use the address of the FLYTIMP listener itself.",
 		FLYTIMPHostnameNotSet:       "FLYTIMP has no Console HTTPS address. Set it in the FLYTIMP settings, then deliver again. Nothing was changed.",
-		FLYTIMPCertificateChanged:   "FLYTIMP now serves a different certificate than the one this delivery was planned to replace. It was not overwritten. Check who changed it, then deliver again.",
+		FLYTIMPCertificateChanged:   "FLYTIMP served a different certificate than the one this delivery was planned to replace. It was not overwritten. Check who changed it, then deliver again.",
 		FLYTIMPBusy:                 "FLYTIMP is running an update, a restore or a storage operation. Nothing was changed. The delivery waits and tries again.",
 		FLYTIMPDeploymentRunning:    "FLYTIMP is installing another certificate. Nothing was changed by this delivery. It waits and tries again.",
 		FLYTIMPInstalling:           "FLYTIMP has accepted the certificate and is still installing it. VERNIMP asks for the result and does not send it again.",

@@ -1676,6 +1676,21 @@ func SetAlertEvidence(ctx context.Context, q Querier, objectType, objectID, cond
 	return err
 }
 
+// OpenAlertEvidence reads the facts stored with an alert, and whether it is open.
+func OpenAlertEvidence(ctx context.Context, q Querier, objectType, objectID, condition string) (evidence map[string]any, open bool, err error) {
+	var raw string
+	err = q.QueryRowContext(ctx, `SELECT renewal_evidence FROM alerts WHERE object_type=? AND object_id=? AND condition=? AND state='open'`,
+		objectType, objectID, condition).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	decodeJSON(raw, &evidence)
+	return evidence, true, nil
+}
+
 // NameRemovedObject keeps the name of an object that is being removed with its
 // alerts, so that the history still says what they were about.
 func NameRemovedObject(ctx context.Context, q Querier, objectType, objectID, name string) error {

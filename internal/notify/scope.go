@@ -120,24 +120,60 @@ func (r Rule) covers(ctx context.Context, q store.Querier, m Message) (bool, err
 	return ok, err
 }
 
+// teamHandoff leads from a settings page to the certificate. Team access opens
+// no settings, and the console tells its readers the same.
+func teamHandoff(m Message) Message {
+	if m.Object == nil || m.Object.Type != "certificate" {
+		return m
+	}
+	base, page, found := strings.Cut(m.URL, "#settings/")
+	if !found {
+		return m
+	}
+	page, query, _ := strings.Cut(page, "?")
+	m.URL = base + "#certificates/" + url.PathEscape(m.Object.ID)
+	if values, err := url.ParseQuery(query); err == nil && values.Get("linkHint") != "" {
+		m.URL += "?linkHint=" + url.QueryEscape(values.Get("linkHint"))
+	}
+	switch {
+	case m.Event == Resolved || m.NextAction == "":
+	case page == "secret-stores":
+		m.NextAction = StoreHandoff
+	default:
+		m.NextAction = AskAdministrator + m.NextAction
+	}
+	return m
+}
+
+// forReaders returns the message as everybody who reads the channel can use it.
+// A channel gets one message, although several of its rules can match. If one
+// of them is for a team, its members read the message of the others too. rs has
+// to hold every rule of the channel, whatever its events, delivery or reminders.
+func forReaders(ctx context.Context, q store.Querier, rs []Rule, channel string, m Message) (Message, error) {
+	team := teamHandoff(m)
+	if team.URL == m.URL {
+		return m, nil
+	}
+	for _, r := range rs {
+		if r.TeamID == "" || !slices.Contains(r.ChannelIDs, channel) {
+			continue
+		}
+		if ok, err := r.covers(ctx, q, m); err != nil {
+			return m, err
+		} else if ok {
+			return team, nil
+		}
+	}
+	return m, nil
+}
+
 // limit returns the message as this rule may send it. A connection can serve
 // several teams. A rule that asks for shared systems receives its alerts, but
 // without the certificates on it, because some belong to others.
 func (r Rule) limit(ctx context.Context, q store.Querier, m Message) (Message, bool, error) {
 	ok, err := r.covers(ctx, q, m)
-	if ok && r.TeamID != "" && m.Object != nil && m.Object.Type == "certificate" && m.Cause != nil {
-		// A team rule cannot send readers to installation settings.
-		if base, suffix, found := strings.Cut(m.URL, "#settings/secret-stores"); found {
-			m.URL = base + "#certificates/" + url.PathEscape(m.Object.ID) + suffix
-			if m.Event != Resolved {
-				m.NextAction = StoreHandoff
-			}
-		} else if base, profile, found := strings.Cut(m.URL, "#settings/scep/"); found && m.Cause.Code == "expiring" {
-			m.URL = base + "#certificates/" + url.PathEscape(m.Object.ID)
-			if _, hint, hasHint := strings.Cut(profile, "?"); hasHint {
-				m.URL += "?" + hint
-			}
-		}
+	if ok && r.TeamID != "" {
+		m = teamHandoff(m)
 	}
 	if ok || err != nil || !r.InstallationWide || m.Object == nil || m.Object.Type != "connection_profile" || len(m.CertificateIDs) == 0 {
 		return m, ok, err

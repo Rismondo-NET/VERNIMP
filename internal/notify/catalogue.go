@@ -213,21 +213,21 @@ func deviceExpiry(reason string, ended bool) explanation {
 		if reason == "intune" {
 			next = "Check the profile assignment in Intune and sync the device for a new challenge."
 		}
-		return explanation{title, "The current device certificate ended without a replacement.", next}
+		return explanation{title, "The device certificate ended without a replacement.", next}
 	}
 	switch reason {
 	case "enroll_again":
-		return explanation{title, "The profile does not allow renewal with the current certificate.", "Enroll the device again before the certificate expires."}
+		return explanation{title, "The profile does not allow a renewal that uses the existing certificate.", "Enroll the device again before the certificate expires."}
 	case "early":
 		return explanation{title, "The profile’s renewal window has not opened yet.", "Check that the device renews once the window opens. If it does not, check Enrollments."}
 	case "intune":
-		return explanation{title, "VERNIMP has no replacement for the current SCEP certificate managed through Intune.", "Check Enrollments and the device’s profile assignment in Intune. Each renewal needs a new challenge."}
+		return explanation{title, "VERNIMP had issued no replacement for this SCEP certificate, which is managed through Intune.", "Check Enrollments and the device’s profile assignment in Intune. Each renewal needs a new challenge."}
 	case "est":
-		return explanation{title, "VERNIMP has no replacement for the current EST certificate.", "Check Enrollments and early attempts. If no request arrived, check that the device signs with its current certificate’s key."}
+		return explanation{title, "VERNIMP had issued no replacement for this EST certificate.", "Check Enrollments and early attempts. If no request arrived, check that the device signs with its current certificate’s key."}
 	case "est_key":
 		return explanation{title, "An EST handshake presented this certificate but failed to prove possession of its key. This does not identify the sender.", "Check that the device signs the handshake with its current certificate’s private key, even when requesting a new key. Also check Enrollments."}
 	default:
-		return explanation{title, "VERNIMP has no replacement for the current SCEP certificate.", "Check Enrollments and early attempts, then check renewal on the device."}
+		return explanation{title, "VERNIMP had issued no replacement for this SCEP certificate.", "Check Enrollments and early attempts, then check renewal on the device."}
 	}
 }
 
@@ -352,7 +352,10 @@ func (s *Service) Explain(ctx context.Context, q store.Querier, a store.Alert) (
 	if code == cause.IssuanceFailed && a.ObjectType == "certificate" && a.State == "open" {
 		problem := orderProblem(a.RenewalEvidence)
 		if problem.Summary != "" {
-			out.Summary, out.NextStep = problem.Summary, problem.Next
+			out.Summary = problem.Summary
+		}
+		if problem.Next != "" {
+			out.NextStep = problem.Next
 		}
 		if problem.Page != "" {
 			out.Page = problem.Page

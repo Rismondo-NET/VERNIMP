@@ -86,6 +86,8 @@ type OverviewItem struct {
 	// Alert is the alert whose sentence comes before Text. The console may
 	// quote a device or a CA there, a message never does.
 	Alert *store.Alert `json:"-"`
+	// Certificate is the one that the line is about, if there is just one.
+	Certificate string `json:"-"`
 }
 
 const (
@@ -164,6 +166,10 @@ func (s *Service) finishOverview(ctx context.Context, r Rule, o *Overview) error
 	} else {
 		o.addDigest(d)
 	}
+	all, err := rules(ctx, s.db.SQL(), ` ORDER BY r.id`)
+	if err != nil {
+		return err
+	}
 	parts := []*OverviewPart{&o.Needs, &o.Done, &o.Solved, &o.Coming, &o.Unplanned, &o.Also}
 	if o.Devices != nil {
 		parts = append(parts, &o.Devices.Profiles)
@@ -184,6 +190,16 @@ func (s *Service) finishOverview(ctx context.Context, r Rule, o *Overview) error
 				item.Text = strings.TrimSpace(said + " " + item.Text)
 			}
 			item.Title, item.Text, item.URL = display(item.Title, 200), display(item.Text, 600), s.consoleLink(item.URL)
+			if item.Certificate == "" || o.Channel == "" {
+				continue
+			}
+			m, err := forReaders(ctx, s.db.SQL(), all, o.Channel, Message{Object: &Object{Type: "certificate", ID: item.Certificate}, CertificateIDs: []string{item.Certificate}, URL: item.URL})
+			if err != nil {
+				return err
+			}
+			if m.URL != item.URL {
+				item.URL, item.Page = m.URL, "certificate"
+			}
 		}
 		if part.Items == nil {
 			part.Items = []OverviewItem{}

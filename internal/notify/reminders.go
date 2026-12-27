@@ -52,7 +52,7 @@ func (s *Service) releaseReminders(ctx context.Context, tx *sql.Tx, now time.Tim
 	if err != nil || len(due) == 0 {
 		return err
 	}
-	rs, err := rules(ctx, tx, ` WHERE json_extract(r.spec,'$.reminder_hours')>0 ORDER BY r.id`)
+	rs, err := rules(ctx, tx, ` ORDER BY r.id`)
 	if err != nil {
 		return err
 	}
@@ -65,7 +65,7 @@ func (s *Service) releaseReminders(ctx context.Context, tx *sql.Tx, now time.Tim
 		var allowed Message
 		var next time.Time
 		for _, r := range rs {
-			if !canRemind(m) || !slices.Contains(r.ChannelIDs, c.channel) {
+			if r.ReminderHours == 0 || !canRemind(m) || !slices.Contains(r.ChannelIDs, c.channel) {
 				continue
 			}
 			limited, ok, err := r.limit(ctx, tx, m)
@@ -87,7 +87,9 @@ func (s *Service) releaseReminders(ctx context.Context, tx *sql.Tx, now time.Tim
 			}
 			continue
 		}
-		m = allowed
+		if m, err = forReaders(ctx, tx, rs, c.channel, allowed); err != nil {
+			return err
+		}
 		m.EventID = "reminder:" + c.id
 		m.Subject = "Still open: " + m.Object.Name
 		m.OccurredAt = now.UTC()

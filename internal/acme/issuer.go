@@ -1236,7 +1236,7 @@ func (s *Issuer) validate(ctx context.Context, job engine.Job) error {
 	}
 	switch so.Status {
 	case legoacme.StatusInvalid:
-		return cl.orderProblem(so)
+		return cl.refusedOrder(so, o.AuthzURLs)
 	case legoacme.StatusReady, legoacme.StatusProcessing, legoacme.StatusValid:
 		return nil
 	}
@@ -1272,7 +1272,7 @@ func (s *Issuer) validate(ctx context.Context, job engine.Job) error {
 		default:
 			ch, _ := offered(a, method)
 			err := remote.Errorf(remote.Terminal, "validation of %s failed: %s", a.Identifier.Value, problemText(ch.Error))
-			return cl.withIssuanceProblem(err, ch.Error)
+			return refusedChallenge(cl.withIssuanceProblem(err, ch.Error), ch)
 		}
 	}
 	if pending {
@@ -1286,7 +1286,7 @@ func (s *Issuer) validate(ctx context.Context, job engine.Job) error {
 	case legoacme.StatusPending:
 		return &engine.Wait{Reason: "the order is not ready yet"}
 	case legoacme.StatusInvalid:
-		return cl.orderProblem(so)
+		return cl.refusedOrder(so, o.AuthzURLs)
 	}
 	return nil
 }

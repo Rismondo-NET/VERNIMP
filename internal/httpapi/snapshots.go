@@ -263,7 +263,7 @@ func (s *Server) describeAlertWith(ctx context.Context, evidence *alertDelivery,
 	} else if a.ObjectType == "certificate" && strings.HasPrefix(words.Page, "settings/") && !authz.VisibleOwner(ctx, "") {
 		// Team access opens no settings page.
 		words.Page, words.PageName = "certificates/"+a.ObjectID, "certificate"
-		words.NextStep = "Ask an administrator to do this. " + words.NextStep
+		words.NextStep = notify.AskAdministrator + words.NextStep
 	}
 	if slices.Contains(cause.HeldServices(), cv.Code) {
 		policy, err := store.GetPolicy(ctx, s.db())

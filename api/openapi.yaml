@@ -26418,7 +26418,7 @@ components:
       type: object
       additionalProperties: false
       properties:
-        orderJob: {type: string, description: 'The issue job that raised this failure, when recorded.'}
+        orderJob: {type: string, description: 'The issue job that raised this failure, for every kind of certificate authority. A later note by the scheduler about the same failure does not change it. Absent for alerts of earlier versions.'}
         orderAttempt:
           type: object
           description: The first running or queued issue job for a certificate with an open order failure. Held means the server cannot dispatch work.

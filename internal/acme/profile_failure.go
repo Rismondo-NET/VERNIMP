@@ -2,8 +2,10 @@ package acme
 
 import (
 	"context"
-	"database/sql"
+	"errors"
 	"fmt"
+
+	legoacme "github.com/go-acme/lego/v4/acme"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
@@ -32,22 +34,53 @@ func addressRefusal(e *remote.Error, key, id string) error {
 	return cause.With(e, cause.IssuanceAddressRefused, map[string]any{key: id, "reason": reason})
 }
 
+// challengeRefused is the evidence of an order whose challenge the CA checked
+// and rejected. The step alone proves nothing: a gate can stop it before it runs.
+const challengeRefused = "challengeRefused"
+
+// refusedChallenge attaches that fact. A cause that is already known says more,
+// and a CAA record is not corrected at the challenge.
+func refusedChallenge(err error, ch legoacme.Challenge) error {
+	var known cause.Causer
+	if ch.Status != legoacme.StatusInvalid || errors.As(err, &known) || (ch.Error != nil && ch.Error.Type == errNS+"caa") {
+		return err
+	}
+	return cause.With(err, cause.DeviceRefused, map[string]any{challengeRefused: true})
+}
+
+// refusedOrder is the problem of an order that turned invalid while the CA
+// validated it. The order does not say why, only its authorizations do.
+func (c *client) refusedOrder(so legoacme.ExtendedOrder, authorizations []string) error {
+	err := c.orderProblem(so)
+	for _, u := range authorizations {
+		a, readErr := c.authorization(u)
+		if readErr != nil {
+			return err // without the answer nothing is claimed
+		}
+		for _, ch := range a.Challenges {
+			if ch.Status == legoacme.StatusInvalid {
+				return refusedChallenge(err, ch)
+			}
+		}
+	}
+	return err
+}
+
 // Keep the alert tied to this failure even after another job starts. Persist
-// only known steps, causes and profile routing facts. The engine has not yet
+// only confirmed causes and profile routing facts. The engine has not yet
 // committed the terminal state when the alert observer builds its message.
 func (s *Issuer) raiseIssuanceAlert(ctx context.Context, certID string, job engine.Job, step string, failure error) error {
 	message := fmt.Sprintf("step %s: %v", step, failure)
-	facts := map[string]any{"orderJob": job.ID}
-	switch step {
-	case stepAccount, stepOrder, stepAuthorize, stepValidate, stepFinalize, stepDownload, stepCleanup:
-		facts["orderStep"] = step
-	}
+	facts := map[string]any{}
 	switch job.CauseCode {
-	case cause.CAAForbidden, cause.DeviceRefused, cause.DeviceRateLimited, cause.SecretStoreUnreachable:
+	case cause.CAAForbidden, cause.DeviceRateLimited, cause.SecretStoreUnreachable:
 		facts["orderCause"] = job.CauseCode
+	case cause.DeviceRefused:
+		if job.CauseEvidence[challengeRefused] == true {
+			facts["orderCause"], facts[challengeRefused] = job.CauseCode, true
+		}
 	case cause.IssuanceAddressRefused, cause.CredentialRejected, cause.DNSProviderAuth, cause.DNSKeyRejected,
 		cause.DNSProviderUnreachable, cause.DNSProviderUnavailable:
-		facts["orderCause"] = job.CauseCode
 		ev := map[string]any{}
 		for _, key := range []string{"dnsProfileId", "caProfileId"} {
 			if id, _ := job.CauseEvidence[key].(string); id != "" {
@@ -73,10 +106,5 @@ func (s *Issuer) raiseIssuanceAlert(ctx context.Context, certID string, job engi
 			facts["profileCause"], facts["profileEvidence"] = job.CauseCode, ev
 		}
 	}
-	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
-		if err := s.Audit.RaiseAlertWithEvidence(ctx, tx, "certificate", certID, ConditionIssuance, message, facts); err != nil {
-			return err
-		}
-		return store.SetAlertEvidence(ctx, tx, "certificate", certID, ConditionIssuance, facts)
-	})
+	return s.Audit.RaiseIssuanceFailure(ctx, s.DB.SQL(), certID, job.ID, message, facts)
 }
