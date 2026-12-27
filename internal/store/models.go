@@ -826,7 +826,7 @@ type Version struct {
 	// Number counts from the certificate's first version. Deleting an older
 	// version does not change it. Only ListVersions fills it in.
 	Number int
-	// ListVersions includes ACME results awaiting or refused by the device
+	// ListVersions includes certificates awaiting or refused by the device
 	// enrollment check, so an administrator can revoke them.
 	DeviceCheck string `json:"-"` // pending or withheld, empty for an accepted version
 }
@@ -935,10 +935,11 @@ func ListVersions(ctx context.Context, q Querier, certificateID string) ([]Versi
 
 // UnreleasedDeviceVersion is a predicate on the versions table. A device
 // order is current only after the enrollment has accepted that exact version.
+// A certificate of a VERNIMP CA that the enrollment withheld never is.
 const UnreleasedDeviceVersion = `EXISTS(SELECT 1 ` + unreleasedDeviceOrder + `)`
 
-const unreleasedDeviceOrder = `FROM acme_orders o JOIN scep_requests r ON r.job_id=o.job_id
-	WHERE o.id=versions.order_id AND r.certificate_id=versions.certificate_id AND r.version_id IS NOT versions.id`
+const unreleasedDeviceOrder = `FROM scep_requests r WHERE r.certificate_id=versions.certificate_id AND r.version_id IS NOT versions.id
+	AND (r.job_id=(SELECT job_id FROM acme_orders WHERE id=versions.order_id) OR 'scep:'||r.id=versions.order_id)`
 
 // CurrentVersionID selects the current version of certificate c for read models.
 const CurrentVersionID = `(SELECT id FROM versions WHERE certificate_id=c.id AND NOT ` + UnreleasedDeviceVersion + ` ORDER BY created_ms DESC,rowid DESC LIMIT 1)`
@@ -953,6 +954,12 @@ func CurrentVersion(ctx context.Context, q Querier, certificateID string) (Versi
 func LatestVersion(ctx context.Context, q Querier, certificateID string) (Version, error) {
 	v, err := scanVersion(q.QueryRowContext(ctx, `SELECT `+verCols+` FROM versions WHERE certificate_id=? ORDER BY created_ms DESC, rowid DESC LIMIT 1`, certificateID))
 	return v, notFound(err)
+}
+
+// VersionUnreleased says that a device enrollment has not accepted this version.
+func VersionUnreleased(ctx context.Context, q Querier, id string) (unreleased bool, err error) {
+	err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM versions WHERE id=? AND `+UnreleasedDeviceVersion+`)`, id).Scan(&unreleased)
+	return unreleased, err
 }
 
 // VersionLifetimes maps the fingerprint of each version to how long it is valid.

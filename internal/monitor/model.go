@@ -246,7 +246,7 @@ func (s *Service) Detail(ctx context.Context, id string) (Endpoint, error) {
 		return e, err
 	}
 	if o.Status == "observed" && o.VersionID != "" && e.CertificateID != "" {
-		v, err := store.LatestVersion(ctx, db, e.CertificateID)
+		v, err := store.CurrentVersion(ctx, db, e.CertificateID)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return e, err
 		}

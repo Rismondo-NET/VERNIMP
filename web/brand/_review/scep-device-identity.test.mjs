@@ -135,6 +135,25 @@ test('a device identity profile asks only for what an administrator decides', ()
   const put = sent('PUT');
   assert.deepEqual([put.kind, put.names.commonNames, put.intune.tenantId], ['device_identity', [DEVICE], stored.intune.tenantId]);
 
+  // The switch from a list says that the devices have to enroll again, in the form and in the question.
+  await page.click('[data-action=edit-scep-profile]');
+  await page.wait(`!!document.querySelector('#scep-profile-edit [name=devices][value=all]')`, 'the choice of devices', 8000);
+  assert.equal(await edit.shown('unlistedInfo'), false);
+  await page.click('#scep-profile-edit [name=devices][value=all]');
+  await page.wait(`document.querySelector('#scep-profile-edit [data-field=unlistedInfo]')?.checkVisibility()`, 'what changes', 8000);
+  assert.match(await edit.text('unlistedInfo'), /new mark/);
+  await looks('edit-unlist', '#scep-profile-edit [data-field=devices]');
+  await edit.submit();
+  await page.wait(`!document.querySelector('#modal').open`, 'the list to be removed', 8000);
+  assert.deepEqual([sent('PUT').withoutList, sent('PUT').names.commonNames], [true, []]);
+  await page.click('[data-action=unlist-scep-profile]');
+  await page.wait(`document.querySelector('#modal').open`, 'the question about the list', 8000);
+  assert.match(await page.text('#modal'), /Every device that Intune assigns the profile to/);
+  await looks('unlist');
+  await page.click('#scep-decision-confirm');
+  await page.wait(`!document.querySelector('#modal').open`, 'the list to be removed', 8000);
+  assert.deepEqual([sent('PUT').withoutList, sent('PUT').names.commonNames], [true, []]);
+
   // After a withheld certificate the page says what happened with this kind, not with AD CS.
   await page.eval(`location.hash = 'settings/scep/scp2'`);
   await page.wait(`document.querySelector('#main').textContent.includes('issues no certificates')`, 'the stopped notice', 8000);
@@ -165,9 +184,11 @@ test('a device identity profile asks only for what an administrator decides', ()
 
   // Each state names one thing, and offers the button that settles it.
   const states = [
-    ['refused', {}, /adds the permission that is missing/, 'check-scep-intune'], ['missing', {}, /(A2){13}/, 'check-scep-intune', 'copy-scep-value'], ['assign', { intuneProfile: 'All laptops' }, /assign the profile All laptops/, 'check-scep-intune'],
+    ['unread', {}, /VERNIMP reads them by itself/, 'check-scep-intune'], ['failed', { detail: 'Microsoft Graph did not answer in time.' }, /did not answer in time\..*VERNIMP tries again/s, 'check-scep-intune'],
+    ['format', { intuneProfile: 'All laptops' }, /has the mark, but other settings.*(A2){13}/s, 'check-scep-intune', 'copy-scep-value'], ['copy', { intuneProfile: 'All laptops (copy)' }, /Another Intune profile has the same mark/, 'check-scep-intune'],
+    ['refused', {}, /adds the permission that is missing/, 'check-scep-intune'], ['missing', {}, /(A2){13}/, 'check-scep-intune', 'copy-scep-value'], ['assign', { intuneProfile: 'All laptops' }, /All laptops is assigned to nobody/, 'check-scep-intune'],
     ['confirm', { intuneProfile: 'All laptops' }, /accept them/, 'confirm-scep-intune-assignments'],
-    ['open', { intuneProfile: 'Old Wi-Fi', detail: 'The common name has a variable.', markLost: true, cause: 'open' }, /Old Wi-Fi could request the ID of any device\. .*new mark after that/, 'check-scep-intune'],
+    ['open', { intuneProfile: 'Old Wi-Fi', detail: 'Somebody who holds the device can influence {{DeviceName}}, so the common name could be the ID of another device. For device certificates, make the common name {{AAD_Device_ID}} and nothing else. For user certificates, add fixed text with an @ to the common name, for example CN={{UserName}}@users.example.test.', markLost: true, cause: 'open' }, /Old Wi-Fi could request the ID of any device\. .*new mark after that/s, 'check-scep-intune'],
     ['new_mark', { markLost: true, cause: 'restored' }, /restored from a backup/, 'new-scep-intune-mark'],
   ];
   for (const [state, more, says, ...actions] of states) {
@@ -176,7 +197,7 @@ test('a device identity profile asks only for what an administrator decides', ()
     await page.wait(`!!document.querySelector('#main .notice')`, state, 8000);
     assert.match(await page.text('#main .notice'), says, state);
     assert.deepEqual(await page.eval(`[...document.querySelectorAll('#main .notice .actions button')].map((b) => b.dataset.action)`), actions, state);
-    if (['missing', 'open'].includes(state)) await looks('state-' + state);
+    await looks('state-' + state);
   }
   await page.click('#main .notice [data-action=new-scep-intune-mark]');
   await page.wait(`document.querySelector('#modal').open`, 'the question', 8000);

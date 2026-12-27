@@ -738,7 +738,7 @@ VERNIMP can take the request of a device and order the certificate from an ACME 
 - If the public CA refuses an order for good, the device gets a refusal, the certificate alert opens once and **Enrollments** names the cause. VERNIMP orders nothing more for this device for an hour, then for 2, 4, 8, 16 and at most 24 hours after each further refusal. Correct the cause at the CA or in DNS. A device that keeps asking then gets its certificate without further help. The same request may use its spent one-time challenge again until 7 days after the challenge expired. To order at once, create a new challenge for the device. That works for every device, also for one that keeps its key or signs with the certificate it has. A new Intune challenge that Intune accepts orders at once too. With manual approval your approval orders at once. Every order counts towards the hourly limit, also a refused one.
 - SCEP needs a certificate to encrypt requests to. A public CA provides none, so devices receive a registration certificate of VERNIMP as the CA certificate. Once the CA has issued a certificate through VERNIMP, devices also receive its issuing certificates. Compare its fingerprint with **Registration certificate fingerprint (SHA-256)**. VERNIMP renews it. Devices that stored the old one can use it until it expires, and then have to fetch the new one.
 - **The SCEP client of Windows cannot use such a profile, and neither can Windows devices managed by Intune.** Windows accepts a certificate only if exactly the same issuing certificate also signed the registration certificate. A public CA such as Let's Encrypt issues from several intermediate certificates in turn, and VERNIMP cannot choose which one signs. Use a VERNIMP CA or Microsoft AD CS for them.
-- Under **Versions**, **Checking** means VERNIMP is still checking the certificate. **Withheld** identifies a refusal. **Newest** marks the latest accepted version. Its expiry warning still applies. Only accepted versions can supply the CA chain to devices or count as completed renewals in notifications and summaries.
+- Under **Versions**, **Checking** means VERNIMP is still checking the certificate. **Withheld** identifies a refusal. Neither can be downloaded. **Newest** marks the latest accepted version. Its expiry warning still applies. Only accepted versions can supply the CA chain to devices or count as completed renewals in notifications and summaries.
 - If you revoke a withheld certificate for **Key compromise**, the device needs a new key. **Resume enrollment** leaves the compromised key blocked.
 - A private ACME directory must also return a chain valid for server authentication. If that check fails, the order can stop before VERNIMP stores a version. Check the order and confirm issuance with the CA before closing it.
 
@@ -892,7 +892,7 @@ The server opens HTTPS connections to `login.microsoftonline.com`, `graph.micros
 2. If the issuing CA is Microsoft AD CS, choose a **Registration certificate** in the profile first. Without one, Windows devices cannot enroll, see [Registration certificate for Windows and Intune](#registration-certificate-for-windows-and-intune). A VERNIMP CA needs none. Windows devices cannot use a profile with a public CA.
 3. On the profile page, choose **Copy script** and paste it into PowerShell 7 on your computer. It needs the module `Microsoft.Graph.Authentication`. Install it with `Install-Module Microsoft.Graph.Authentication -Scope CurrentUser`. Windows can block a downloaded script. Read it, then start it with `pwsh -ExecutionPolicy Bypass -File vernimp-intune.ps1`, or copy it instead.
 4. Sign in as a Global Administrator of the tenant that manages the devices. Privileged Role Administrator, Cloud Application Administrator and Intune Administrator together are enough too. The sign-in ends with the script.
-5. Check the tenant name and answer `yes`. The script creates the app registration without a password, uploads the public certificate of the profile and grants admin consent for `scep_challenge_provider` and `Application.Read.All`. It creates a **Trusted certificate** profile for each CA certificate and a **SCEP certificate** profile for Windows devices. It assigns them to nobody and names them with their IDs at the end. With Microsoft AD CS the script takes the validity of the template from the newest reading of each agent, and the profile page says when that was. If no agent read it, if two agents read different values or if the CA no longer offers the template in a newest reading, VERNIMP does not know the validity. Then the page and the script say so, and the script assumes one year. In that case edit the profile, read the templates from Active Directory and copy the script again, or correct the validity period and the renewal threshold in the SCEP profile before you assign it. The profile page says when Windows starts to renew. The production grant has to be valid then, so extend it in time.
+5. Check the tenant name and answer `yes`. The script creates the app registration without a password, uploads the public certificate of the profile and grants admin consent for `scep_challenge_provider` and `Application.Read.All`. For a [device identity profile without a list](#certificates-with-the-entra-device-id) it also grants `DeviceManagementConfiguration.Read.All`. It creates a **Trusted certificate** profile for each CA certificate and a **SCEP certificate** profile for Windows devices. It assigns them to nobody and names them with their IDs at the end. With Microsoft AD CS the script takes the validity of the template from the newest reading of each agent, and the profile page says when that was. If no agent read it, if two agents read different values or if the CA no longer offers the template in a newest reading, VERNIMP does not know the validity. Then the page and the script say so, and the script assumes one year. In that case edit the profile, read the templates from Active Directory and copy the script again, or correct the validity period and the renewal threshold in the SCEP profile before you assign it. The profile page says when Windows starts to renew. The production grant has to be valid then, so extend it in time.
 6. Paste the last line of the script under **Result of the script**. VERNIMP saves the two IDs, leaves all other settings as they are and checks the connection. For a new app registration Entra ID can need a few minutes. Then choose **Check connection** again.
 7. A production profile needs its approval now. An approval before the connection is refused, because saving the IDs would end it.
 8. In Intune, assign the new profiles to the same group. Start with one device. The certificate can take some minutes: a sync on the device right after the assignment can end without it, and Intune then starts the next one by itself.
@@ -909,7 +909,7 @@ The script covers Windows devices. Profiles for macOS, iOS and Android, and cert
 
 1. In the Microsoft Entra admin center of the tenant that manages the devices, create an app registration. Microsoft's guide selects **Accounts in any organizational directory**, but an app registration for this directory alone works too. A redirect URI and a client secret are not needed.
 2. On the profile page, open **Set up by hand** and choose **Download certificate**. Upload the file to the app registration under **Certificates & secrets**, **Certificates**. The private key stays in VERNIMP.
-3. Under **API permissions**, add two application permissions: `scep_challenge_provider` of **Microsoft Intune API** and `Application.Read.All` of **Microsoft Graph**. Grant admin consent.
+3. Under **API permissions**, add two application permissions: `scep_challenge_provider` of **Microsoft Intune API** and `Application.Read.All` of **Microsoft Graph**. A device identity profile without a list needs a third one, `DeviceManagementConfiguration.Read.All` of **Microsoft Graph**. Grant admin consent.
 4. Edit the profile, choose **Use an existing one** and enter the **Directory (tenant) ID** and the **Application (client) ID** from the overview of the app registration.
 5. Choose **Check connection**. It proves the sign-in and finds the validation service. Whether Intune accepts `scep_challenge_provider` shows only with the first device.
 
@@ -941,14 +941,14 @@ A system that recognizes devices by the common name, for example network access,
 | **Could be the ID of another device** | Everything else, with the reason. Whoever holds a device can influence for example `{{DeviceName}}` and `{{SerialNumber}}`. The ready-made formats of Intune are here too, because Microsoft does not document what they never become. |
 | **Unknown** | VERNIMP cannot judge the format or does not know the kind of profile, or Intune does not support a variable there, for example `{{UserName}}` in a device certificate. |
 
-The list is information only. VERNIMP does not store it, and nothing that issues, checks or approves a certificate reads it. It covers the common name, not the alternative names. It holds the SCEP profiles that Microsoft Graph returned for this app in device configurations. It does not show certificate requests in custom profiles or in other lists of Intune, for example the settings catalog. So neither an empty list nor one with only good results proves that the tenant has no other requests. If VERNIMP cannot read the whole list, it shows none of it. Only administrators of the tenant see it. The audit log records who started to read it and how it ended, without names of profiles. If somebody changes the tenant, the app registration or its certificate, turns off Intune for the profile or deletes it, the page drops the list and asks to reload. Before you change a profile in Intune: Intune then requests new certificates for all its devices, and the SCEP server has to allow the new names first.
+The list is information only. VERNIMP does not store it, and nothing that issues, checks or approves a certificate reads it. A [device identity profile without a list](#certificates-with-the-entra-device-id) does depend on the same Intune profiles, but VERNIMP reads them for it separately and by itself. It covers the common name, not the alternative names. It holds the SCEP profiles that Microsoft Graph returned for this app in device configurations. It does not show certificate requests in custom profiles or in other lists of Intune, for example the settings catalog. So neither an empty list nor one with only good results proves that the tenant has no other requests. If VERNIMP cannot read the whole list, it shows none of it. Only administrators of the tenant see it. The audit log records who started to read it and how it ended, without names of profiles. If somebody changes the tenant, the app registration or its certificate, turns off Intune for the profile or deletes it, the page drops the list and asks to reload. Before you change a profile in Intune: Intune then requests new certificates for all its devices, and the SCEP server has to allow the new names first.
 
-Reading needs one more permission, the application permission `DeviceManagementConfiguration.Read.All` of **Microsoft Graph**. It lets the app registration read all device configuration and compliance policies of Intune with their assignments, at any time and without a signed-in user. It can change none. VERNIMP itself reads only the device configurations, only when somebody asks for the list, and keeps only the SCEP profiles. Nothing else in VERNIMP needs it, and the setup script does not ask for it.
+Reading needs one more permission, the application permission `DeviceManagementConfiguration.Read.All` of **Microsoft Graph**. It lets the app registration read all device configuration and compliance policies of Intune with their assignments, at any time and without a signed-in user. It can change none. VERNIMP itself reads only the device configurations and keeps only the SCEP profiles. It reads them when somebody asks for the list and, for a device identity profile without a list, every few minutes. Only such a profile needs the permission to issue certificates, and only for it the setup script asks for the permission. Every other profile works without it.
 
 - Microsoft Graph can refuse access because the permission is missing, but also because of the Intune license or a policy of the tenant. First look in the Microsoft Entra admin center under **Enterprise apps** at **Permissions** of the app. If the permission is there, do not grant it again.
 - To grant it with the script that the page then offers: the script needs the app registration with exactly the client ID of the profile. It shows the name and the client ID, asks, and assigns only this permission. It creates and changes no app, certificate, other permission or Intune profile, and stops with the reason if something is missing. It can be run again. You sign in with your own account, and Microsoft can ask you to let the Graph command line tools read apps and grant permissions in your name. The app itself gets no additional rights to read apps and none to grant permissions.
 - To grant it by hand: open the app registration, add only this permission under **API permissions** as an application permission, and compare the list with what the app has now under **Enterprise apps** › **Permissions**. **Grant admin consent** covers every permission in the list and [can also take away one that is granted but not in it](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/grant-admin-consent). If any other permission would be added or lost, stop and use the script: it only adds this one. Otherwise choose **Grant admin consent**. Entra ID can need a few minutes. The script does not add the permission to that list, so after a later **Grant admin consent** read the profiles once to see whether it is still there.
-- To remove only this permission: under **Enterprise apps** open the app, then **Permissions** › **Admin consent**, and choose [**Revoke permission**](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/manage-application-permissions) in the menu of this permission. If it is also in the list under **API permissions** of the app registration, remove it there, or the next consent brings it back. Devices keep enrolling. A sign-in from before that can still read for about an hour, but VERNIMP keeps none for this list.
+- To remove only this permission: under **Enterprise apps** open the app, then **Permissions** › **Admin consent**, and choose [**Revoke permission**](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/manage-application-permissions) in the menu of this permission. If it is also in the list under **API permissions** of the app registration, remove it there, or the next consent brings it back. Devices keep enrolling, except through a device identity profile without a list: that one stops within a few minutes. A sign-in from before that can still read for about an hour, but VERNIMP keeps none for this list.
 
 VERNIMP reads this list through the beta version of Microsoft Graph, because Microsoft documents these profile types only there. It was tested against a local double, not with a live tenant.
 
@@ -956,15 +956,61 @@ The certificate of the app registration is valid for one year. VERNIMP raises an
 
 #### Certificates with the Entra device ID
 
-For Wi-Fi, VPN and other network sign-in that checks which device signs in, choose **Intune devices: certificate with the Entra device ID** under **New profile**. Each certificate then has the subject `CN=<device ID>` and nothing else: no alternative names, client authentication alone, digital signature alone, not a CA, and the key of the request. Only devices whose ID is on the list of the profile get one, renewals included. Enter the IDs as Entra ID shows them under **Devices**.
+For Wi-Fi, VPN and other network sign-in that checks which device signs in, choose **Intune devices: certificate with the Entra device ID** under **New profile**. Each certificate then has the subject `CN=<device ID>` and nothing else: no alternative names, client authentication alone, digital signature alone, not a CA, and the key of the request.
+
+A new profile needs no list of devices. Every device that gets the Intune profile can enroll. Whom you assign it to in Intune decides who that is, so somebody who can change profiles or assignments in Intune can also decide it.
+
+**Set up a profile without a list**
+
+1. Create the profile, run the script and paste its last line, as under [Connect with the script](#devices-managed-by-intune). The script asks for one permission more than for other profiles, `DeviceManagementConfiguration.Read.All`.
+2. Wait until the profile page asks you to assign the Intune profile. Assign it only then. If a device could get it before VERNIMP has checked the other SCEP profiles, the profile needs a new mark.
+3. Assign the profile and its trusted certificate profiles to a group with one device. When the page no longer says **Devices get no certificates from this profile now**, sync the device.
+4. A production profile needs its approval as well.
+
+**What VERNIMP checks for each certificate**
+
+- The profile has a **mark**, 26 random letters and digits. The Intune profile requests `CN=<mark>-{{AAD_Device_ID}}`, and VERNIMP refuses every request without exactly this form. The mark is never in a certificate. Administrators see it on the profile page. Treat it as internal, but not as a password: every device with the Intune profile can read it.
+- VERNIMP reads the SCEP profiles that Microsoft Graph returns under device configurations. It issues only if the last reading is at most 5 minutes old, exactly one of them has the mark, that one is unchanged, and no other can request a name with the mark.
+- Other SCEP profiles are no problem if their name comes only from IDs, such as `CN={{AAD_Device_ID}}`, or is a user name with fixed text that rules out the form, such as `CN={{UserName}}@example.test`. Further VERNIMP profiles of this kind are no problem either.
+- **A profile such as `CN={{DeviceName}}` or `CN={{UserName}}` stops the issuing**, also when it uses another SCEP server. A person with administrator rights on one device can give it the name `<mark>-<ID of another device>`, and Intune does not tell VERNIMP which profile a request came from. A user account can have such a name as well. The same goes for serial numbers, other values that a device reports, and formats that VERNIMP cannot judge. Fixed text beside such a device value does not help, because the value can end the name early. Request an ID or a user name with fixed text there instead, delete that Intune profile, or use a list of devices here. Changing a profile makes Intune request new certificates for its devices.
+
+**What it cannot see.** VERNIMP does not see certificate requests in custom profiles or in other lists of Intune, for example the settings catalog. The mark stops those that do not contain it. Administrators and devices with the profile can know the mark, and VERNIMP does not notice a copy of it in such a place. It also does not notice a profile that somebody opens and closes again between two readings. If that is not enough for you, use a list.
+
+**If devices get no certificates**, the profile page names one next step. The profile shows **Check Intune** until it is done, and the alert **Intune devices get no certificates** opens. Issued certificates stay valid.
+
+| The page says | What to do |
+| --- | --- |
+| VERNIMP has not read the profiles yet, or not for a while | Wait, or choose **Check now**. |
+| The app registration may not read the profiles | Run the script again. It adds the missing permission. |
+| The profiles could not be read | VERNIMP tries again by itself. Look at the reason if it stays. |
+| No Intune profile has the mark | Run the script, or set the **Subject name format** of your profile to the value shown. |
+| Assign the profile | Assign it in Intune, first to one device. |
+| The assignments changed | Compare the groups in Intune, then choose **Accept assignments…**. |
+| Another profile could request the ID of any device | Correct or delete that one in Intune, or use a list. |
+| The profile has the mark, but other settings | Correct the subject name format and the certificate type, and remove the alternative names. |
+| Another profile has the same mark | Keep one and delete the others. |
+| The mark no longer counts | Create a new mark, see below. |
+
+A device that asks while a reading is missing or too old gets the answer to try again later. If the mark no longer counts, its request is refused, and it needs a new Intune challenge.
+
+**New mark.** A mark no longer counts once a device could know it while VERNIMP had no proof. That happens if another profile was open, if the Intune profile was changed or replaced, even harmlessly, if another profile changed while VERNIMP could not read Intune for a while, and after a restore. Solve what the page names first. Then:
+
+1. Choose **New mark…** on the profile page. The old mark never counts again.
+2. In Intune, replace the **Subject name format** with the new value from the page. Or delete the old profile and run the script again: it never changes a profile that exists.
+3. Intune requests new certificates for all devices of the profile. The certificates they have stay valid until they expire or you revoke them.
+
+**With a list.** Choose **Only the devices on a list** and enter the IDs as Entra ID shows them under **Devices**. Then only these devices get a certificate, renewals included, and VERNIMP does not depend on the other Intune profiles. The mark is needed here too. **Remove the list…** on the page of an existing profile switches it. VERNIMP then makes a new mark. Devices enroll again once the app registration has the third permission and the Intune profile has the new mark. The page names each step. In production, approve the profile again too. **Edit…** can add a list again.
+
+**For all profiles of this kind**
 
 - It needs a VERNIMP CA. Microsoft AD CS and public CAs are refused, and so is a CA whose policy lists allowed names, issues only server certificates or whose chain limits names. VERNIMP checks the CA again before each certificate.
 - The kind, the CA and the tenant stay. The list, the app registration, the validity, the hourly limit and renewal can change. Create another profile for anything else.
-- In Intune, set **Subject name format** to `CN={{AAD_Device_ID}}`, leave **Subject alternative name** empty and choose client authentication and digital signature. The setup script does this.
+- In Intune, set **Certificate type** to Device and **Subject name format** to the value on the profile page, leave **Subject alternative name** empty and choose client authentication and digital signature. The setup script does this.
 - **No sign-in to Active Directory.** The certificate has no account identifier (SID), so it gives no SID-based Kerberos mapping. Microsoft adds the SID only if `{{OnPremisesSecurityIdentifier}}` is set in the Intune profile. VERNIMP refuses such a request, as it refuses any request with an alternative name.
-- If the profile or its app registration changes while Intune checks a request, the request is refused and the device tries again.
-- VERNIMP checks the signed certificate before the device gets it. If it has more than the device ID or another use, VERNIMP records it as revoked, keeps it from the device, reports the failure to Intune, opens an alert and stops the profile. Retries of the same request get the same refusal. Check the CA, then choose **Go on…** on the profile page. A VERNIMP CA does not sign such a certificate, so this was only tested with a test double.
-- Like every Intune profile, this was tested against a local double of Intune, not a live tenant. Try one device first.
+- If the profile, its app registration, its CA or its production grant changes while Intune checks a request, nothing is issued.
+- VERNIMP checks the signed certificate before the device gets it. If it has more than the device ID or another use, VERNIMP keeps it from the device, reports the failure to Intune, opens an alert and stops the profile. It does not revoke it: open the certificate from the profile page and revoke it there. Then correct the CA and choose **Go on…**. The refusal of the old request stays, and the device needs a new Intune challenge. A VERNIMP CA does not sign such a certificate, so this was only tested with a test double.
+- A certificate that VERNIMP kept from its device stays on the server. **Versions** lists it as **Withheld**. Nobody can download it, it goes to no system, and reports, expiry warnings and notifications do not count it. The encrypted backup contains it.
+- This kind of profile was only tested against a local double of Intune and Microsoft Graph, not in a live tenant. Two things rest on Microsoft and are not documented: that Intune compares the whole common name of a request with its profile, and that a device accepts a certificate whose subject lacks the mark it asked with. Try one device first, and compare the ID in its certificate with Entra ID.
 
 ### How SCEP tells tenants apart
 
@@ -2175,7 +2221,7 @@ A managed update holds new work, drains active operations, stops the server, tak
 
 ### Go back from 0.1.52
 
-0.1.52 changes the database (migrations `0169` and `0170`). No earlier version can use it afterwards, so the way back is 0.1.51 with a backup from before the update. If an update fails before it is finished, the updater goes back by itself. This section is for later.
+0.1.52 changes the database (all migrations from `0169` on). No earlier version can use it afterwards, so the way back is 0.1.51 with a backup from before the update. If an update fails before it is finished, the updater goes back by itself. This section is for later.
 
 **What you lose.** Everything after the backup is missing: certificates, systems, settings, users and history. Certificates that 0.1.52 issued stay on your systems, but VERNIMP no longer has them or their keys. Orders at a CA and changes on systems are not undone. If you can wait for a correction, stay on 0.1.52.
 
@@ -2185,6 +2231,15 @@ A managed update holds new work, drains active operations, stops the server, tak
 - You install **0.1.51** as the way back (step 5), with the same console name and port.
 - The checks, the restore command, the key `/etc/vernimp/kek` and the erasure ledger `vernimp.db.erasures` are the same.
 - The note in step 5 about 0.1.49 and earlier putting an older certificate over a newer one does not apply here, because you return to 0.1.51.
+
+**If you have a profile for certificates with the Entra device ID**, do this before step 3. 0.1.51 does not know this kind, its mark or a profile without a list. A profile of this kind that reached 0.1.51 would be an ordinary Intune profile there: without a list it issues nothing, and with a list it issues for a listed device ID without checking the mark. The backup from before the update cannot contain one, so use only that backup. Never change the schema number in the database to make 0.1.51 start.
+
+1. In Intune, remove the assignments of the SCEP profiles that belong to these profiles. Devices would only get errors, because their address no longer exists after the way back.
+2. Turn off these profiles in VERNIMP and wait until **Enrollments** has no open request.
+3. Revoke what must not sign in any more, and write down the serial number and the CA of **every** certificate of these profiles that is still valid. After the way back, VERNIMP does not know them. It cannot revoke them, and its revocation list no longer has what you revoked since the backup.
+4. After the restore, compare your notes before you choose **Review acknowledgement…**. If a revoked certificate must stay refused, the systems that check it have to refuse it themselves, or stop trusting that CA. Otherwise stay on 0.1.52.
+
+Do not build a replacement in 0.1.51 with an allowed name that fits every device ID. There, any other Intune profile with a name that a device can choose could get the ID of another device.
 
 **Go forward again** with a normal update to 0.1.52 or later. It keeps the restored data.
 
@@ -2459,9 +2514,10 @@ In **Settings → Backup**, check **Restore review** or, for a tenant, **Restore
 4. Choose **Review acknowledgement…**. Confirm the checks you completed.
 5. Choose **Acknowledge restore**. Expect **Quarantine was acknowledged**. Deliveries stay paused.
 6. Recreate required approvals and bulk codes. Pending receipts from the backup cannot complete an enrollment.
-7. For each paused computer, compare its key fingerprint before **Compare and resume…**. Review the agent in inspection mode before allowing delivery.
-8. Resume deliveries one system at a time. Check each live endpoint.
-9. Replace any metrics token and enable the external heartbeat again if used. Verify the next backup and its off-server copy.
+7. A device identity profile without a list issues nothing until it has a [new mark](#certificates-with-the-entra-device-id), because VERNIMP does not know what happened in Intune since the backup. One with a list goes on.
+8. For each paused computer, compare its key fingerprint before **Compare and resume…**. Review the agent in inspection mode before allowing delivery.
+9. Resume deliveries one system at a time. Check each live endpoint.
+10. Replace any metrics token and enable the external heartbeat again if used. Verify the next backup and its off-server copy.
 
 ### Move the server or plan an outage
 

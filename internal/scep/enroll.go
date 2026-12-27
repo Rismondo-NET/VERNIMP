@@ -857,6 +857,13 @@ func (s *Server) issue(ctx context.Context, tx *sql.Tx, p Profile, row *record, 
 	if p.deviceIdentity() {
 		leaf.Enrolled.RawSubject, leaf.Enrolled.SAN = built, nil
 	}
+	if p.deviceIdentity() {
+		// The CA reports the new version before the check below. With the link to
+		// its request, the version is unreleased until the check accepts it.
+		if _, err := tx.ExecContext(ctx, "UPDATE scep_requests SET certificate_id=? WHERE id=?", c.ID, row.id); err != nil {
+			return err
+		}
+	}
 	v, err := s.ca.IssueEnrolled(ctx, tx, "scep:"+row.id, c, leaf)
 	if err != nil {
 		return err
@@ -877,6 +884,12 @@ func (s *Server) issue(ctx context.Context, tx *sql.Tx, p Profile, row *record, 
 	if _, err := tx.ExecContext(ctx, `UPDATE scep_requests SET state='issued',certificate_id=?1,version_id=?2,report_state=?3,
 		material=CASE WHEN ?3='pending' THEN material END,updated_ms=?4 WHERE id=?5`, c.ID, v.ID, row.report, store.Ms(s.now()), row.id); err != nil {
 		return err
+	}
+	if p.deviceIdentity() {
+		// Only now can the renewal of the certificate be announced.
+		if err := s.event(ctx, tx, "system", p.Protocol+".request_issued", p.ID, map[string]any{"request": row.id, "certificate": c.ID, "version": v.ID}); err != nil {
+			return err
+		}
 	}
 	if grant != "" {
 		return s.ca.Approvals.RecordSCEPEnrollment(ctx, tx, p.actor(), grant, p.ID, row.id, c.ID)

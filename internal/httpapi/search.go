@@ -32,6 +32,8 @@ type searchVersion struct {
 	ID      string `json:"id"`
 	Number  int    `json:"number"`
 	Matched string `json:"matched"`
+	// Unreleased says that VERNIMP keeps this version from its device.
+	Unreleased bool `json:"unreleased,omitempty"`
 }
 
 type searchResult struct {
@@ -329,7 +331,11 @@ func (s *Server) searchCertificates(c *call, q searchQuery) ([]searchResult, err
 			if err != nil {
 				return nil, err
 			}
-			r.rank, r.Version, matched = 0, &searchVersion{m.ID, number, "serial"}, true
+			held, err := store.VersionUnreleased(ctx, s.db(), m.ID)
+			if err != nil {
+				return nil, err
+			}
+			r.rank, r.Version, matched = 0, &searchVersion{m.ID, number, "serial", held}, true
 			if len(q.digits) >= searchMinDigits && strings.HasPrefix(m.Fingerprint, q.digits) {
 				r.Version.Matched = "fingerprint"
 			}

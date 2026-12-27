@@ -50,7 +50,6 @@ const (
 	proofMissing  = "missing"  // no Intune profile has the mark
 	proofAssign   = "assign"   // it is assigned to nobody
 	proofConfirm  = "confirm"  // it is assigned to others than before
-	proofOther    = "other"    // a profile has the mark of another VERNIMP profile
 	proofNewMark  = "new_mark" // the mark is lost and nothing else is in the way
 	proofOpen     = "open"
 	proofFormat   = "format"  // a profile has the mark in another format
@@ -62,9 +61,6 @@ const (
 	markLength    = 26
 	markSeparator = "-"
 )
-
-// markedName is a mark with the variable of the device ID and nothing else.
-var markedName = regexp.MustCompile(`^CN=[A-Z2-7]{26}-\{\{AAD_Device_ID\}\}$`)
 
 type deviceProof struct {
 	mark                  string
@@ -112,7 +108,6 @@ func (d *deviceProof) take(r deviceReading) {
 	older := r.started < d.tried
 	d.tried = max(d.tried, r.started)
 	var own []intune.CertificateProfile
-	var other *intune.CertificateProfile
 	var found, about, detail string
 	find := func(code, name, text string) {
 		if found == "" {
@@ -142,9 +137,7 @@ func (d *deviceProof) take(r deviceReading) {
 		switch {
 		case holds:
 			find(proofFormat, f.Name, "")
-		case v.KeepsOut():
-		case f.Format == "custom" && markedName.MatchString(f.Custom):
-			other = &f
+		case v.KeepsOut(d.mark):
 		default:
 			find(proofOpen, f.Name, strings.TrimSpace(v.Reason+" "+v.Remedy))
 		}
@@ -184,8 +177,6 @@ func (d *deviceProof) take(r deviceReading) {
 	d.covered = d.covered || !exposed
 	d.others, d.read, d.gap, d.problem, d.about, d.detail = others, r.started, false, "", "", ""
 	switch {
-	case other != nil:
-		d.problem, d.about = proofOther, shown(other.Name, 256)
 	case len(own) == 0:
 		d.problem = proofMissing
 	case own[0].ID == "" || own[0].Version == "" || own[0].Modified == "":
@@ -229,7 +220,7 @@ func (d *deviceProof) refuses(app *Intune, now time.Time) string {
 
 // state is the one thing to do next, or proofOn.
 func (d *deviceProof) state(now time.Time) string {
-	repair := []string{proofOpen, proofFormat, proofCopy, proofOther, proofRefused, proofFailed}
+	repair := []string{proofOpen, proofFormat, proofCopy, proofRefused, proofFailed}
 	switch {
 	case d.lost != "" && !slices.Contains(repair, d.problem):
 		return proofNewMark

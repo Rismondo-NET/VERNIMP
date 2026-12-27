@@ -407,7 +407,7 @@
 
   // The form of a device identity profile: only what an administrator decides. The rest is fixed and shown once.
   const deviceIDs = (lines = []) => lines.map((line) => line.trim()).filter(Boolean);
-  const UNLISTED = 'VERNIMP makes a new mark, so devices enroll again after you run the script on this page and the Intune profile has the new mark. In production, approve the profile again too. Issued certificates stay as they are.';
+  const UNLISTED = 'VERNIMP makes a new mark. Devices enroll again once the Intune profile has it. The profile page names each step. In production, approve the profile again too. Issued certificates stay as they are.';
   function deviceFields(p, { caProfiles }, values = {}) {
     const ca = caProfiles.find((c) => c.id === (p ? p.caId : values.caId));
     const number = (name, label, extra) => ({ name, label, type: 'number', min: 1, value: p?.[name], column: 'right', half: true, ...extra });
@@ -700,28 +700,28 @@
   function enrollmentStep(e, script) {
     const name = html`<strong class="break">${e.intuneProfile || 'without a name'}</strong>`;
     const check = button('Check now', { action: 'check-scep-intune', tone: 'primary' });
-    const step = (text, action = check) => ({ text, action });
+    const step = (why, next, action = check) => ({ why, next, action });
+    const format = script?.subject ? html`: <code class="break">${script.subject}</code>` : ', shown below under Set up by hand.';
     switch (e.state) {
-      case 'unread': return step('VERNIMP has not read the SCEP profiles in Intune yet, or not for a while. It does so by itself.');
-      case 'refused': return step(html`the app registration may not read the profiles in Intune. Run the script below again. It adds the permission that is missing. Entra ID can then need a few minutes.`);
-      case 'failed': return step(html`the profiles in Intune could not be read. ${e.detail} VERNIMP tries again by itself.`);
-      case 'missing': return step(html`no Intune profile has the mark of this profile yet. Run the script below, which creates it. If you have one already, set its <strong>Subject name format</strong> to the current value${script?.subject ? html`: <code class="break">${script.subject}</code>` : ', shown below under Set up by hand.'}`);
-      case 'assign': return step(html`in Intune, assign the profile ${name} and its trusted certificate profiles to the same group of devices. Start with one device. VERNIMP then notices it by itself.`);
-      case 'confirm': return step(html`the assignments of the Intune profile ${name} changed. Compare its groups in Intune, then accept them.`, button('Accept assignments…', { action: 'confirm-scep-intune-assignments', tone: 'primary' }));
-      case 'other': return step(html`the Intune profile ${name} belongs to another VERNIMP profile, or has an old mark. Only one can work without a list in an Entra tenant. Delete it in Intune, or use a list of devices here.`);
-      case 'open': return step(html`the Intune profile ${name} could request the ID of any device. ${e.detail} Correct or delete it in Intune.`);
-      case 'format': return step(html`the Intune profile ${name} has the mark, but other settings. It needs a device certificate, the exact subject name format from below and no alternative names. Correct it in Intune.`);
-      case 'copy': return step(html`another Intune profile has the same mark: ${name}. Keep one and delete the others in Intune.`);
-      case 'changed': return step('the Intune profile was changed, replaced or deleted.');
-      case 'new_mark': return step(html`the mark no longer counts. ${MARK_LOST[e.cause] || ''} Create a new one, then set it in Intune.`, button('New mark…', { action: 'new-scep-intune-mark', tone: 'primary' }));
+      case 'unread': return step('VERNIMP has not read the SCEP profiles in Intune yet, or not for a while.', 'Wait, VERNIMP reads them by itself. Or check now.');
+      case 'refused': return step('The app registration may not read the profiles in Intune.', 'Run the script below again. It adds the permission that is missing. Entra ID can then need a few minutes.');
+      case 'failed': return step(html`The profiles in Intune could not be read. ${e.detail}`, 'Wait, VERNIMP tries again by itself. Or check now.');
+      case 'missing': return step('No Intune profile has the mark of this profile yet.', html`Run the script below, which creates it. If you have one already, set its <strong>Subject name format</strong> to the current value${format}`);
+      case 'assign': return step(html`The Intune profile ${name} is assigned to nobody.`, html`In Intune, assign it and its trusted certificate profiles to the same group of devices. Start with one device. VERNIMP then notices it by itself.`);
+      case 'confirm': return step(html`The assignments of the Intune profile ${name} changed.`, 'Compare its groups in Intune, then accept them.', button('Accept assignments…', { action: 'confirm-scep-intune-assignments', tone: 'primary' }));
+      case 'open': return step(html`The Intune profile ${name} could request the ID of any device. ${e.detail}`, 'Correct or delete it in Intune, or use a list of devices here.');
+      case 'format': return step(html`The Intune profile ${name} has the mark, but other settings.`, html`Correct it in Intune. It needs a device certificate, no alternative names and exactly this <strong>Subject name format</strong>${format}`);
+      case 'copy': return step(html`Another Intune profile has the same mark: ${name}.`, 'Keep one and delete the others in Intune.');
+      case 'changed': return step('The Intune profile was changed, replaced or deleted.', 'Check now to see what is missing.');
+      case 'new_mark': return step(html`The mark no longer counts. ${MARK_LOST[e.cause] || ''}`, 'Create a new mark, then set it in Intune.', button('New mark…', { action: 'new-scep-intune-mark', tone: 'primary' }));
     }
-    return step('VERNIMP has to check the profiles in Intune.');
+    return step('VERNIMP has not checked the profiles in Intune.', 'Check now.');
   }
   function enrollmentNotice(p, admin, script) {
     const e = p.deviceEnrollment || {};
-    const { text, action } = enrollmentStep(e, script);
-    return html`<div class="notice" role="status"><p><strong>Devices get no certificates from this profile now.</strong></p>
-      ${admin ? html`<p><strong>Next:</strong> ${text}${e.markLost && e.state !== 'new_mark' && ' This profile needs a new mark after that.'}</p><div class="actions">${action}${e.state === 'missing' && script?.subject && html` ${button('Copy subject name format', { action: 'copy-scep-value', data: { value: script.subject, label: 'Subject name format' } })}`}</div>`
+    const { why, next, action } = enrollmentStep(e, script);
+    return html`<div class="notice" role="status"><p><strong>Devices get no certificates from this profile now.</strong>${admin && html` ${why}`}</p>
+      ${admin ? html`<p><strong>Next:</strong> ${next}${e.markLost && e.state !== 'new_mark' && ' This profile needs a new mark after that.'}</p><div class="actions">${action}${['missing', 'format'].includes(e.state) && script?.subject && html` ${button('Copy subject name format', { action: 'copy-scep-value', data: { value: script.subject, label: 'Subject name format' } })}`}</div>`
         : html`<p>An administrator sees on this page what is missing. Issued certificates stay valid.</p>`}</div>`;
   }
 
@@ -892,7 +892,7 @@
         ${isDevice(p) && button('New mark…', { action: 'new-scep-intune-mark' })}</div>`}
       ${p.withoutList && html`<details class="destination"><summary>What VERNIMP checks</summary>
         <p>The mark is a random text in the subject name format of the Intune profile. VERNIMP refuses every request without it and never puts it into a certificate.</p>
-        <p>VERNIMP also reads the SCEP profiles that Microsoft Graph returns under device configurations. It issues only while exactly one has the mark and no other can request a device ID.</p>
+        <p>VERNIMP also reads the SCEP profiles that Microsoft Graph returns under device configurations. It issues only while exactly one has the mark and no other can request a name with it. Other SCEP profiles, also those of other VERNIMP profiles, are no problem if their names come from the device ID or have fixed text that rules it out.</p>
         <p><strong>What it cannot see:</strong> certificate requests in custom profiles and in other lists of Intune. The mark stops those that do not contain it. Administrators and devices with the profile can know the mark, and VERNIMP does not notice a copy of it in such a place.</p></details>`}
       ${script && (connected ? html`<details class="destination" ${['missing', 'refused'].includes(p.deviceEnrollment?.state) && 'open'}><summary>Set up again with a script</summary>${scriptSteps(p, script)}</details>` : html`${scriptSteps(p, script)}${renewalStart(p, script)}`)}
       ${script?.missing && html`<h3>Certificate profiles in Intune</h3><p><strong>The script cannot create them for this profile.</strong> ${script.missing}</p>${intuneProfiles(p, ca, script)}`}
@@ -1340,7 +1340,7 @@
     const now = p?.withoutList && V.current.data?.profile?.id === id && V.current.data.profile;
     const root = openModal(html`<h2 id="modal-title">${ok ? 'VERNIMP can sign in' : 'The connection does not work yet'}</h2><p>${message}</p>
       ${script && !ok && html`<p>The IDs are saved. Entra ID can need a few minutes for a new app registration. Then choose <strong>Check connection</strong> again.</p>`}
-      ${ok && !approve && now && (now.status === 'proof_needed' ? html`<p><strong>Next:</strong> ${enrollmentStep(now.deviceEnrollment).text}</p>` : now.deviceEnrollment?.state === 'on' && html`<p>The Intune profile is right. Enrollment is on.</p>`)}
+      ${ok && !approve && now && (now.status === 'proof_needed' ? html`<p>${enrollmentStep(now.deviceEnrollment).why}</p><p><strong>Next:</strong> ${enrollmentStep(now.deviceEnrollment).next}</p>` : now.deviceEnrollment?.state === 'on' && html`<p>The Intune profile is right. Enrollment is on.</p>`)}
       ${script && ok && approve && html`<p><strong>Next:</strong> approve the enrollment on this page. Devices get no certificate before that.${script.scepProfile && !now && ' Then assign the profiles that the script named in Intune.'}</p>`}
       ${script?.scepProfile && ok && !approve && !now && html`<p><strong>Next:</strong> in Intune, assign the profiles that the script named to the same group of Windows devices. Start with one device.</p>`}
       <div class="dialog-footer"><button type="button" class="primary" id="close-scep-check">Done</button></div>`);

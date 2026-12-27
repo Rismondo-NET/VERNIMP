@@ -10,8 +10,8 @@ import (
 // Class says what a certificate profile of Intune can put into the common name
 // of a request. It describes a profile as it was when it was read, not the one
 // that a challenge came from. So it never allows a certificate: for a device
-// identity profile without a list of IDs, one profile that is not settled
-// stops the issuing, see KeepsOut.
+// identity profile without a list of IDs, one profile that can ask for its
+// names, or that cannot be judged, stops the issuing, see KeepsOut.
 type Class string
 
 const (
@@ -32,15 +32,42 @@ type Verdict struct {
 	Class  Class
 	Reason string
 	Remedy string
-	// intuneID is an open common name that is always the ID that Intune gives
-	// the device, and nothing else.
-	intuneID bool
+	// name is an open common name in which only IDs and the names of users
+	// stand beside fixed text, so that the fixed text is certain to stay.
+	name string
 }
 
-// KeepsOut says that the common name can never be fixed text followed by a
-// device ID: it is one ID and nothing else, or it always holds an @.
-func (v Verdict) KeepsOut() bool {
-	return v.Class == ClassDeviceID || v.Class == ClassNotDeviceID || v.intuneID
+// KeepsOut says that the common name can never be this mark, a hyphen and a
+// device ID, whatever the values of its variables are. Where a device or an
+// unknown variable can fill the name, or it cannot be judged, the answer is no.
+func (v Verdict) KeepsOut(mark string) bool {
+	if v.Class == ClassDeviceID || v.Class == ClassNotDeviceID {
+		return true
+	}
+	if v.name == "" {
+		return false
+	}
+	fixed, inName, form := variable.Split(v.name, -1), variablesOf(v.name), strings.ToUpper(mark)+"-"
+	other := func(extra string) func(rune) bool {
+		return func(r rune) bool { return !strings.ContainsRune("0123456789-abcdefABCDEF"+extra, r) }
+	}
+	if strings.ContainsFunc(strings.Join(fixed, ""), other("ghijklmnopqrstuvwxyzGHIJKLMNOPQRSTUVWXYZ")) {
+		return true // neither the mark nor an ID has this character
+	}
+	start, end := strings.ToUpper(fixed[0]), fixed[len(fixed)-1]
+	if len(inName) == 0 {
+		return !strings.HasPrefix(start, form)
+	}
+	if !slices.Contains(plainUser, inName[0]) {
+		start += "????????-" // how an ID begins
+	}
+	for i := range min(len(start), len(form)) {
+		if start[i] != '?' && start[i] != form[i] {
+			return true
+		}
+	}
+	// The form ends with an ID, which has 36 characters.
+	return strings.ContainsFunc(end[max(0, len(end)-36):], other(""))
 }
 
 // kind is a documented type of a SCEP certificate profile.
@@ -242,16 +269,18 @@ func classifyCustom(custom string) Verdict {
 		return open("{{" + free + "}} comes from the directory and can hold characters that end the common name early, so no text around it is certain to stay.")
 	case strings.Contains(variable.ReplaceAllString(name, ""), "@"):
 		return Verdict{Class: ClassNotDeviceID, Reason: "The common name always contains an @, and a device ID never does."}
-	case user != "":
-		return open("{{" + user + "}} comes from the directory and not from the device. Nothing in the format rules out that it looks like the ID of a device.")
-	case len(inName) == 0:
-		return open("The common name is the same fixed text for every device.")
-	case len(inName) == 1 && name == "{{"+varIntuneID+"}}":
-		v := open("{{" + varIntuneID + "}} is the ID that Intune gives the device. It looks like the ID of Entra ID, but it is another one.")
-		v.intuneID = true
-		return v
 	}
-	return open("The common name has more than the ID of the device in it.")
+	v := open("The common name has more than the ID of the device in it.")
+	switch {
+	case user != "":
+		v = open("{{" + user + "}} comes from the directory and not from the device. Nothing in the format rules out that it looks like the ID of a device.")
+	case len(inName) == 0:
+		v = open("The common name is the same fixed text for every device.")
+	case name == "{{"+varIntuneID+"}}":
+		v = open("{{" + varIntuneID + "}} is the ID that Intune gives the device. It looks like the ID of Entra ID, but it is another one.")
+	}
+	v.name = name
+	return v
 }
 
 func variablesOf(text string) (out []string) {

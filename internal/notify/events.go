@@ -61,8 +61,9 @@ func (s *Service) Observe(ctx context.Context, tx *sql.Tx, a audit.Event, at tim
 	case "alert.opened", "alert.updated", "alert.closed":
 		return s.observeAlert(ctx, tx, a, at)
 	case "version.issued", "scep.request_issued", "est.request_issued":
-		// An ACME device version is stored before its release check. Only
-		// acceptance can complete the renewal. A withheld predecessor also
+		// The version of an ACME order for a device, and that of a device
+		// identity profile, is stored before its release check. Only acceptance
+		// can complete the renewal. A withheld predecessor also
 		// cannot turn the first accepted certificate into a renewal.
 		v, _ := a.Detail["version"].(string)
 		if _, err := tx.ExecContext(ctx, `INSERT INTO notification_renewals(version_id,certificate_id)

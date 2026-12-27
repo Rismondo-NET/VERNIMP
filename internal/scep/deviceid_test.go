@@ -2,9 +2,11 @@ package scep
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"database/sql"
 	"encoding/asn1"
 	"errors"
 	"math/big"
@@ -17,6 +19,7 @@ import (
 
 	wire "github.com/smallstep/scep"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/issuingca"
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
@@ -408,9 +411,29 @@ func TestASignedCertificateWithMoreIsWithheld(t *testing.T) {
 	t.Parallel()
 	w, service, p := devices(t, 0, store.EnvLab, nil)
 	w.s.leafCheck = func(*x509.Certificate, string, []byte) string { return "usage" }
+	// The CA reports the version before the check. Whoever hears of it then
+	// must already see that it is not released.
+	signed, accepted := []bool{}, 0
+	w.s.ca.Audit.Observe(func(ctx context.Context, tx *sql.Tx, e audit.Event, _ time.Time) error {
+		id, _ := e.Detail["version"].(string)
+		held, err := store.VersionUnreleased(ctx, tx, id)
+		switch e.Action {
+		case "version.issued":
+			signed = append(signed, held)
+		case "scep.request_issued":
+			accepted++
+			if held {
+				t.Error("an accepted version counts as unreleased")
+			}
+		}
+		return err
+	})
 	d := w.asking(p, service, 1, "withheld", identityRequest(deviceOne))
 	cause := causeDeviceID + ":certificate:usage"
 	d.wantRefusal(d.enroll(), wire.BadRequest, cause)
+	if !slices.Equal(signed, []bool{true}) || accepted != 0 {
+		t.Fatalf("signed as unreleased: %v, accepted: %d", signed, accepted)
+	}
 	if w.count("SELECT count(*) FROM versions") != 1 || w.count("SELECT count(*) FROM issuing_ca_revocations") != 0 ||
 		w.count("SELECT count(*) FROM scep_requests WHERE state='refused' AND cause=? AND certificate_id IS NOT NULL AND report_state='pending'", cause) != 1 {
 		t.Fatal("the certificate is not stored and waiting for its report, or VERNIMP revoked it by itself")
@@ -445,6 +468,9 @@ func TestASignedCertificateWithMoreIsWithheld(t *testing.T) {
 	f := w.asking(p, service, 3, "after", identityRequest(deviceTwo))
 	if got := f.enroll(); got.status != wire.SUCCESS {
 		t.Fatalf("after going on: %+v", got)
+	}
+	if accepted != 1 {
+		t.Fatalf("%d certificates announced as accepted", accepted)
 	}
 	// The device whose certificate was withheld gets one with a new challenge.
 	g := w.asking(p, service, 1, "once more", identityRequest(deviceOne))

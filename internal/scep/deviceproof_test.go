@@ -248,8 +248,9 @@ func TestWhatEndsTheProof(t *testing.T) {
 		{"a profile of an unknown kind", after(reading(2, "group", bare, own, with(own, func(p *intune.CertificateProfile) {
 			p.ID, p.Type, p.Custom = "x", "#microsoft.graph.newScepProfile", ""
 		}))), proofOpen, proofOpen, "lost", 2},
-		{"the mark of another VERNIMP profile", after(reading(2, "group", bare, own, named("x", "CN="+other+"-{{AAD_Device_ID}}"))), proofOther, "", "unproven", 2},
-		{"that one deleted", after(reading(2, "group", bare, own, named("x", "CN="+other+"-{{AAD_Device_ID}}")), reading(3, "group", bare, own)), proofOn, "", "", 3},
+		{"the mark of another VERNIMP profile", after(reading(2, "group", bare, own, named("x", "CN="+other+"-{{AAD_Device_ID}}"))), proofOn, "", "", 2},
+		{"ordinary profiles whose names cannot have the mark", after(reading(2, "group", bare, own, named("x", "CN=PC-{{AAD_Device_ID}}"), named("y", "CN=wifi-client"))), proofOn, "", "", 2},
+		{"that other profile takes the mark", after(reading(2, "group", bare, own, named("x", "CN="+other+"-{{AAD_Device_ID}}")), reading(3, "group", bare, own, named("x", own.Custom))), proofCopy, proofCopy, "lost", 3},
 		{"another mark before the name of the device", after(reading(2, "group", bare, own, named("x", "CN="+other+"-{{DeviceName}}"))), proofOpen, proofOpen, "lost", 2},
 		{"a copy", after(reading(2, "group", bare, own, named("copy", own.Custom))), proofCopy, proofCopy, "lost", 2},
 		{"a replacement", after(reading(2, "group", bare, named("new", own.Custom))), proofNewMark, proofChanged, "lost", 2},
@@ -309,8 +310,75 @@ func TestWhatEndsTheProof(t *testing.T) {
 	}
 }
 
+// Two profiles without a list in one Entra tenant, beside ordinary SCEP
+// profiles. Each device's request counts only where its Intune profile belongs.
+func TestTwoProfilesWithoutAListInOneTenant(t *testing.T) {
+	t.Parallel()
+	w, service, p := proven(t, 0, store.EnvLab)
+	second, _ := w.profile("Printers sign-in", AuthIntune, func(in *ProfileInput) {
+		in.Kind, in.Names = KindDeviceIdentity, Names{}
+		in.Intune = &Intune{TenantID: intunedouble.Tenant, ClientID: intunedouble.Client}
+	})
+	second = w.load(second)
+	service.Register(p.IntuneCertificate.PEM, second.IntuneCertificate.PEM)
+	theirs := markedProfile("second", w.mark(second))
+	service.Configurations("", []any{markedProfile("own", w.mark(p)), theirs, otherProfile("wifi", "CN=wifi-client"), otherProfile("names", "CN=PC-{{AAD_Device_ID}}")})
+	w.check(second)
+	w.wantState(second, proofAssign, "")
+	service.Assign("second", pilotGroup)
+	w.check(second)
+	w.check(p)
+	w.wantState(second, proofOn, "")
+	w.wantState(p, proofOn, "")
+	for i, own := range []Profile{p, second} {
+		d := w.asking(own, service, 2*i+1, "own"+own.ID, identityRequest(deviceOne))
+		if got := d.enroll(); got.status != wire.SUCCESS || got.cert.Subject.CommonName != deviceOne {
+			t.Fatalf("%s: %+v", own.Name, got)
+		}
+		other := []Profile{second, p}[i]
+		e := w.asking(own, service, 2*i+2, "other"+own.ID, only(w.mark(other)+"-"+deviceTwo))
+		e.wantRefusal(e.enroll(), wire.BadRequest, causeDeviceID+":mark")
+	}
+	// An ordinary profile that takes the name from the device ends both.
+	service.Configurations("", []any{markedProfile("own", w.mark(p)), theirs, otherProfile("wide", "CN={{DeviceName}}")})
+	w.check(second)
+	w.check(p)
+	w.wantState(second, proofOpen, proofOpen)
+	w.wantState(p, proofOpen, proofOpen)
+}
+
 // What was issued is handed out again to the same request. Nothing new is
 // signed, whatever happened to the mark or the proof.
+// Each condition of the decision counts alone, also where a reading never
+// leaves only that one open.
+func TestEachConditionOfTheProofCounts(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 27, 9, 0, 0, 0, time.UTC)
+	app := Intune{TenantID: "tenant", ClientID: "client"}
+	for name, tt := range map[string]struct {
+		change func(*deviceProof)
+		want   string
+	}{
+		"all proven":         {func(*deviceProof) {}, ""},
+		"never clean before": {func(d *deviceProof) { d.covered = false }, "unproven"},
+		"no Intune profile":  {func(d *deviceProof) { d.pinned = nil }, "unproven"},
+		"another app":        {func(d *deviceProof) { d.pinned.Client = "other" }, "unproven"},
+		"another tenant":     {func(d *deviceProof) { d.pinned.Tenant = "other" }, "unproven"},
+		"a finding":          {func(d *deviceProof) { d.problem = proofAssign }, "unproven"},
+		"a lost mark":        {func(d *deviceProof) { d.lost = lostGap }, "lost"},
+		"just too old":       {func(d *deviceProof) { d.read -= proofLife.Milliseconds() + 1 }, "stale"},
+		"from the future":    {func(d *deviceProof) { d.read++ }, "stale"},
+	} {
+		d := &deviceProof{covered: true, exposed: true, read: store.Ms(now), pinned: &pinnedProfile{Tenant: app.TenantID, Client: app.ClientID}}
+		if tt.change(d); d.refuses(&app, now) != tt.want {
+			t.Errorf("%s: %q, want %q", name, d.refuses(&app, now), tt.want)
+		}
+	}
+	if (&deviceProof{covered: true}).refuses(nil, now) == "" || (*deviceProof)(nil).refuses(&app, now) == "" {
+		t.Error("a profile without an app or a proof may issue")
+	}
+}
+
 func TestAfterTheProofIsLost(t *testing.T) {
 	t.Parallel()
 	w, service, p := proven(t, 0, store.EnvLab)
@@ -355,7 +423,7 @@ func TestAfterTheProofIsLost(t *testing.T) {
 	if w.mark(p) == old {
 		t.Fatal("the mark is the old one")
 	}
-	w.wantState(p, proofOther, "")
+	w.wantState(p, proofMissing, "") // the Intune profile still has the old mark
 	again("after the new mark")
 	if w.count("SELECT count(*) FROM audit_log WHERE action='scep.device_mark_replaced' AND actor='admin'") != 1 {
 		t.Fatal("the audit log does not name who made the mark")
@@ -494,6 +562,20 @@ func TestTheCAOrTheGrantChangesWhileIntuneIsAsked(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A profile that is turned off meanwhile answers like one that does not exist.
+func TestTheProfileIsTurnedOffWhileIntuneIsAsked(t *testing.T) {
+	t.Parallel()
+	w, service, p := proven(t, 0, store.EnvLab)
+	off := false
+	status := w.whileIntuneIsAsked(p, service, func() {
+		_, _, err := w.s.UpdateProfile(w.ctx, "admin", p.ID, ProfileInput{Name: p.Name, CAID: p.CAID, Settings: p.Settings, Enabled: &off})
+		w.ok(err)
+	})
+	if status != http.StatusNotFound || w.count("SELECT count(*) FROM versions") != 0 {
+		t.Fatalf("status = %d, %d certificates", status, w.count("SELECT count(*) FROM versions"))
 	}
 }
 
