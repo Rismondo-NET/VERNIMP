@@ -49,7 +49,7 @@ type Server struct {
 	// Signins counts sign-in attempts by user name.
 	Signins map[string]int
 	last    uint32
-	open    map[uint32]bool
+	open    map[uint32]string // the account of each connection
 }
 
 const (
@@ -139,10 +139,10 @@ func (s *Server) Serve(conn net.Conn) {
 		allowed = allowed || u == name
 	}
 	if s.open == nil {
-		s.open = map[uint32]bool{}
+		s.open = map[uint32]string{}
 	}
 	if allowed {
-		s.open[id] = true
+		s.open[id] = name
 	}
 	unlock()
 	defer func() { defer s.lock()(); delete(s.open, id) }()
@@ -183,10 +183,13 @@ func (s *Server) query(c *session, id uint32, statement string) error {
 	var values []string
 	unknown := ""
 	var connection uint32
+	var user string
 	if statement == "SELECT CONNECTION_ID()" {
 		values = []string{fmt.Sprint(id)}
-	} else if _, err := fmt.Sscanf(statement, "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = %d AND USER = ", &connection); err == nil {
-		values = []string{map[bool]string{false: "0", true: "1"}[s.open[connection]]}
+	} else if _, err := fmt.Sscanf(statement, "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = %d AND USER = %s", &connection, &user); err == nil {
+		// Without the right PROCESS, an account sees only its own connections.
+		seen := s.open[connection] != "" && user == "'"+s.open[connection]+"'" && s.open[id] == s.open[connection]
+		values = []string{map[bool]string{false: "0", true: "1"}[seen]}
 	} else if rest, ok := strings.CutPrefix(statement, "SELECT "); ok {
 		for _, item := range strings.Split(rest, ", ") {
 			name, ok := strings.CutPrefix(item, "@@GLOBAL.")

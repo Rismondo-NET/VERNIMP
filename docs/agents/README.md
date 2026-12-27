@@ -1175,7 +1175,7 @@ Every agent contains its license, the copyright notice and the licenses of the t
 - **A failed configuration test on Linux** restores the previous files before any reload.
 - **A failed reload or restart on Linux** restores the previous files and activates the unit once more. For a service without a live check, a unit that does not keep running after the restart counts as failed too. The delivery then ends with `linux_activation_failed`, and the previous certificate is in use again. Check the unit with `systemctl status` before you retry. The agent does not repeat the failed activation until the server has confirmed its report.
 - **An approved rollback** puts back the previous certificate set. It changes nothing if the files or binding were changed outside VERNIMP since the last delivery. On Linux the agent then reports `linux_file_set_changed`. On Windows it refuses the rollback.
-- **An interrupted service reload or restart on Linux**, or one that also fails with the previous files, holds further writes as `linux_activation_unknown`. Check the files and the service. For Java, follow [Java recovery](#recover-a-java-keystore). To restore a pending activation, `sudo vernimp-agent recover-files` stops the agent and restores only files that still match the recorded change. Files absent before delivery are removed. Check that the restored configuration is usable before reloading or restarting the service yourself. Confirm the served certificate before starting the agent again.
+- **An interrupted service reload or restart on Linux**, or one that also fails with the previous files, holds further writes as `linux_activation_unknown`. Check the files and the service. For Java, follow [Java recovery](#recover-a-java-keystore). To restore a pending activation, `sudo vernimp-agent recover-files` stops the agent and restores only files that still match the recorded change. Files absent before delivery are removed. Check that the restored configuration is usable before reloading or restarting the service yourself. Confirm the served certificate before starting the agent again. MySQL and MariaDB are different: `recover-files` first proves what the server does, see [the runbook](../RUNBOOK.md#check-a-mysql-or-mariadb-binding).
 - **To stop deliveries**, [switch the computer back to inspection](#inspect-and-confirm-before-delivery). This affects every place on the computer. Check any work already under way.
 
 Retry and redeploy never issue a new certificate.
@@ -1259,7 +1259,7 @@ Reports that the old server does not have yet do not stop a release, also if tha
 
 | It says | What to do |
 | --- | --- |
-| Unfinished agent work (`files-pending.json`) | A delivery changed files and is neither finished nor taken back. Run `sudo vernimp-agent recover-files`, then release again. |
+| Unfinished agent work (`files-pending.json`) | A delivery changed files and is neither finished nor taken back. Run `sudo vernimp-agent recover-files`, then release again. For MySQL and MariaDB, the command can answer that the delivery is still open, and says what it waits for. |
 | The agent service is still running | A process of the agent runs outside its service. Stop it or restart the computer. |
 | A mount point | A folder of the agent, or something in it, is a file system of its own, so it cannot be renamed. Move its files into a normal folder of the same name. |
 | An update is in progress | Wait until it has ended, at most a few minutes, and run it again. |

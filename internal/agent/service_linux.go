@@ -457,6 +457,13 @@ func linuxRun(ctx context.Context, c clock.Clock, version string, config linuxCo
 		return err
 	}
 	refused := func(code string) { _, _ = fmt.Fprintln(os.Stderr, code) }
+	said := "" // a hold is looked at with every poll and named once
+	t.delivery.files.log = func(text string) {
+		if text != said {
+			said = text
+			refused(text)
+		}
+	}
 	cacheCtx, cancelCache := context.WithCancel(ctx)
 	defer cancelCache()
 	go t.delivery.reapExpiredObjects(cacheCtx, refused)

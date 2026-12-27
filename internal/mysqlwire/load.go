@@ -1,7 +1,6 @@
 package mysqlwire
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -96,10 +95,14 @@ func SignInHelp(s Server, user string) string {
 			"CREATE USER 'vernimp'@'localhost' IDENTIFIED VIA unix_socket AS 'root'; " +
 			"GRANT RELOAD ON *.* TO 'vernimp'@'localhost';"
 	}
-	return "Let a database administrator create the account. The root user of this computer can use it, and so can an operating system user named vernimp, so never create one: " +
-		"INSTALL PLUGIN auth_socket SONAME 'auth_socket.so'; " +
+	return "Let a database administrator create the account. The root user of this computer can use it, and so can an operating system user named vernimp. " +
+		"First run on this computer: getent passwd vernimp. If it prints a line, that user exists: do not create the account. " +
+		"Otherwise run in the database: " +
 		"CREATE USER 'vernimp'@'localhost' IDENTIFIED WITH auth_socket AS 'root'; " +
-		"GRANT CONNECTION_ADMIN ON *.* TO 'vernimp'@'localhost';"
+		"GRANT CONNECTION_ADMIN ON *.* TO 'vernimp'@'localhost'; " +
+		"Only if the plugin auth_socket is not active yet (SHOW PLUGINS lists it), run this before them: " +
+		"INSTALL PLUGIN auth_socket SONAME 'auth_socket.so'; " +
+		"Never create an operating system user named vernimp later."
 }
 
 // Target is one delivery to one server.
@@ -228,7 +231,7 @@ func Check(ctx context.Context, t Target) error {
 
 // Load sends the statement once and then proves on a new connection that the
 // server presents the certificate of this delivery. An error with CodeAnswer
-// after Sending says nothing about what the server did: Look tells.
+// after Sending says nothing about what the server did: Ended and Look tell.
 func Load(ctx context.Context, t Target) error {
 	c, err := t.open(ctx, nil)
 	if err != nil {
@@ -263,60 +266,75 @@ func Load(ctx context.Context, t Target) error {
 		return refuse(CodeReload, "The server refused %s with error %d. Its error log has the reason. Often the server cannot read the key.", statement, s.Code)
 	}
 	c.Close()
-	i, err := t.look(ctx, t.Want)
-	if err == nil && i < 0 {
-		err = refuse(CodePresented, "After loading, the server presents another certificate than the one of this delivery.")
+	seen, err := t.pinned(ctx, t.Want)
+	if err == nil {
+		defer seen.Close()
+	}
+	// A renewal can keep the key, so the whole certificate counts.
+	if errors.Is(err, netguard.ErrUntrusted) || err == nil && !seen.Presented().Equal(t.Want) {
+		return refuse(CodePresented, "After loading, the server presents another certificate than the one of this delivery.")
 	}
 	return err
 }
 
-// ErrRunning says that the statement of an earlier connection has not ended.
+// ErrRunning says that the connection that sent a statement is still there.
 var ErrRunning = errors.New("the server is still loading the files")
 
-// Look says which of these certificates the server presents to a new
-// connection, or -1 for another one. It changes nothing. If connection is the
-// number of one that sent the statement, the server must first have ended it:
-// until then, what it presents can still change. An account sees its own
-// connections without a further right.
-func Look(ctx context.Context, t Target, connection uint64, certs ...*x509.Certificate) (int, error) {
-	if connection != 0 {
-		c, err := t.open(ctx, nil)
-		if err != nil {
-			return -1, err
-		}
-		row, err := c.Row(fmt.Sprintf("SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = %d AND USER = '%s'", connection, t.User), 1)
-		c.Close()
-		if err != nil {
-			return -1, unclear("to the question for its connections", err)
-		}
-		if row[0] != "0" {
-			return -1, ErrRunning
-		}
-	}
-	return t.look(ctx, certs...)
-}
-
-func (t Target) look(ctx context.Context, certs ...*x509.Certificate) (int, error) {
-	var pins []string
-	for _, cert := range certs {
-		pins = append(pins, pki.SPKIFingerprint(cert))
-	}
-	config, err := netguard.DeviceTLS("", pins, "", nil)
+// Ended returns nil if the server has ended this connection of t.User, and
+// ErrRunning if not. Until then its statement can still take effect. Without a
+// further right, an account sees only its own connections, so t.User must be
+// the account that sent the statement.
+func Ended(ctx context.Context, t Target, connection uint64) error {
+	c, err := t.open(ctx, nil)
 	if err != nil {
-		return -1, err
-	}
-	c, err := t.open(ctx, config)
-	if errors.Is(err, netguard.ErrUntrusted) {
-		return -1, nil
-	}
-	if err != nil {
-		return -1, err
+		return err
 	}
 	defer c.Close()
-	// A renewal can keep the key, so the whole certificate counts.
-	return slices.IndexFunc(certs, func(cert *x509.Certificate) bool {
-		return c.Presented() != nil && bytes.Equal(c.Presented().Raw, cert.Raw)
-	}), nil
+	row, err := c.Row(fmt.Sprintf("SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = %d AND USER = '%s'", connection, t.User), 1)
+	if err != nil {
+		return unclear("to the question for its connections", err)
+	}
+	if row[0] != "0" {
+		return ErrRunning
+	}
+	return nil
+}
+
+// Look returns the certificate that the server presents to a new connection. It
+// changes nothing. If t names the files of a delivery, it also reports whether
+// the running server uses exactly these, each in its role. A known certificate
+// saves a second connection.
+func Look(ctx context.Context, t Target, known *x509.Certificate) (leaf *x509.Certificate, uses bool, err error) {
+	c, err := (*Conn)(nil), error(netguard.ErrUntrusted)
+	if known != nil {
+		c, err = t.pinned(ctx, known)
+	}
+	if errors.Is(err, netguard.ErrUntrusted) {
+		var conn net.Conn
+		if conn, err = dial(ctx, t.Dial); err != nil {
+			return nil, false, err
+		}
+		if _, leaf, err = Observe(ctx, conn); errors.Is(err, ErrNoTLS) {
+			return nil, false, noTLS()
+		} else if err != nil {
+			return nil, false, unclear("to a connection with TLS", err)
+		}
+		c, err = t.pinned(ctx, leaf)
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	defer c.Close()
+	return c.Presented(), t.Cert != "" && t.settings(c) == nil, nil
+}
+
+// pinned signs in over TLS to a server that presents the key of this certificate.
+func (t Target) pinned(ctx context.Context, cert *x509.Certificate) (*Conn, error) {
+	config, err := netguard.DeviceTLS("", []string{pki.SPKIFingerprint(cert)}, "", nil)
+	if err != nil {
+		return nil, err
+	}
+	return t.open(ctx, config)
 }
 
 func label(s Server) string {
@@ -344,15 +362,15 @@ func Account(ctx context.Context, connect func(context.Context) (net.Conn, error
 	case err != nil:
 		return unclear("to a connection with TLS", err)
 	}
-	i, err := Target{User: user, Dial: connect}.look(ctx, leaf)
-	if err != nil {
-		if CodeOf(err) == CodeSignIn {
-			return refuse(CodeSignIn, "%s %s", err.Error(), SignInHelp(s, user))
-		}
+	c, err := Target{User: user, Dial: connect}.pinned(ctx, leaf)
+	switch {
+	case errors.Is(err, netguard.ErrUntrusted):
+		return refuse(CodeAnswer, "The server changed its certificate during the check. Run the command again.")
+	case CodeOf(err) == CodeSignIn:
+		return refuse(CodeSignIn, "%s %s", err.Error(), SignInHelp(s, user))
+	case err != nil:
 		return err
 	}
-	if i < 0 {
-		return refuse(CodeAnswer, "The server changed its certificate during the check. Run the command again.")
-	}
+	c.Close()
 	return nil
 }

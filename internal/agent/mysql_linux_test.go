@@ -39,6 +39,9 @@ type mysqlHost struct {
 	old, new, other *tls.Certificate
 	journal         strings.Builder
 	state           atomic.Value       // of the unit of the server
+	process         atomic.Value       // the process of the server, new after each start
+	tested          func()             // runs when the test of a delivery is over
+	stepped         func()             // runs when its activation is over
 	root            string             // answer about the root service after its step
 	killed          context.CancelFunc // ends the root service that runs now
 }
@@ -50,6 +53,7 @@ func newMySQLHost(t *testing.T) *mysqlHost {
 		"unit": mysqlUnit, "fullchain_path": "/certs/db.pem", "key_path": "/certs/db.key", "key_mode": "0600", "fullchain_mode": "0600",
 		"fullchain_uid": strconv.Itoa(os.Getuid()), "fullchain_gid": strconv.Itoa(os.Getgid()), "key_uid": strconv.Itoa(os.Getuid()), "key_gid": strconv.Itoa(os.Getgid())}}}
 	h.state.Store("active")
+	h.process.Store("first")
 	for i, c := range []**tls.Certificate{&h.old, &h.new, &h.other} {
 		var err error
 		if *c, err = mysqldouble.Certificate("db.example.test", int64(i+1)); err != nil {
@@ -75,7 +79,7 @@ func newMySQLHost(t *testing.T) *mysqlHost {
 	}
 	t.Cleanup(h.server.ServeAll(l))
 	s.show = h.show
-	s.mysql = linuxMySQL{root: s.state, peer: linuxPeerPID, parent: linuxParentPID, show: h.show}
+	s.mysql = linuxMySQL{root: s.state, peer: linuxPeerPID, parent: linuxParentPID, show: h.show, start: func(int) string { return h.process.Load().(string) }}
 	_, unit, err := (linuxServiceOptions{id: "mysql", unit: mysqlUnit, account: s.mysql.account}).grant(t.Context(), nil, func([]string) bool { return false })
 	if err != nil || unit.Account != "vernimp" || !unit.mysql(mysqlUnit) {
 		t.Fatalf("grant %+v, %v", unit, err)
@@ -103,7 +107,11 @@ func (h *mysqlHost) run(ctx context.Context, args []string) error {
 	}
 	ctx, h.killed = context.WithCancel(ctx)
 	defer h.killed()
-	if h.d.files.mysql.step(ctx, h.d.files, name, unit, activate, &h.journal) != nil {
+	err := h.d.files.mysql.step(ctx, h.d.files, name, unit, activate, &h.journal)
+	if after := map[bool]func(){false: h.tested, true: h.stepped}[activate]; after != nil {
+		after()
+	}
+	if err != nil {
 		return refused
 	}
 	return nil
@@ -231,12 +239,15 @@ func (h *mysqlHost) check(err, want error, disk, presented *tls.Certificate, jou
 	if strings.Contains(h.journal.String(), mysqldouble.Diagnostic) {
 		h.t.Errorf("the text of the server is in the journal:\n%s", h.journal.String())
 	}
+	if raw, _ := os.ReadFile(h.d.files.pending()); want != nil && errors.Is(want, errLinuxUnknown) && !strings.Contains(string(raw), `"phase":"database-`) {
+		h.t.Errorf("an agent from before this would act on the record %.200s", raw)
+	}
 	if _, held := os.Stat(h.d.files.pending()); (held == nil) != errors.Is(want, errLinuxUnknown) {
 		h.t.Errorf("held: %v", held)
 	}
 }
 
-// settle is the next poll, repeated until the outcome is known.
+// settle is the next poll, repeated while the server still has the connection.
 func (h *mysqlHost) settle() {
 	h.t.Helper()
 	for {
@@ -244,7 +255,7 @@ func (h *mysqlHost) settle() {
 		if err == nil {
 			return
 		}
-		if !errors.Is(err, errLinuxUnknown) || h.t.Context().Err() != nil {
+		if !strings.Contains(err.Error(), "still works on the statement") || h.t.Context().Err() != nil {
 			h.t.Fatal(err)
 		}
 	}
@@ -318,7 +329,7 @@ func TestLinuxMySQLDelivery(t *testing.T) {
 	t.Run("step out of turn", func(t *testing.T) { // the files are not all written yet
 		h := newMySQLHost(t)
 		tx := h.transaction()
-		tx.Phase = "writing"
+		tx.Phase = linuxDatabaseWriting
 		if err := linuxWriteJSON(h.d.files.pending(), tx); err != nil {
 			t.Fatal(err)
 		}
@@ -331,7 +342,7 @@ func TestLinuxMySQLDelivery(t *testing.T) {
 // transaction is a delivery of new, as the agent writes it down.
 func (h *mysqlHost) transaction() linuxTransaction {
 	raw, _ := json.Marshal(h.binding)
-	return linuxTransaction{Binding: string(raw), From: mysqlPrint(h.old), To: mysqlPrint(h.new), Unit: mysqlUnit, Phase: "activating", Changes: []linuxChange{
+	return linuxTransaction{Binding: string(raw), From: mysqlPrint(h.old), To: mysqlPrint(h.new), Unit: mysqlUnit, Phase: linuxDatabaseActivating, Live: mysqlPrint(h.old), Attempt: "now", Changes: []linuxChange{
 		{Path: "/certs/db.pem", Before: linuxTestSnapshot(string(mysqlPEM(h.old))), After: linuxTestSnapshot(string(mysqlPEM(h.new)))},
 		{Path: "/certs/db.key", Before: linuxTestSnapshot(string(h.key(h.old))), After: linuxTestSnapshot(string(h.key(h.new)))}}}
 }

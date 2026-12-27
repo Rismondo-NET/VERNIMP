@@ -56,15 +56,6 @@ var (
 	ErrProtocol = errors.New("the server answered outside the MySQL protocol")
 )
 
-// SignInError is a refused sign-in, with what the handshake said.
-type SignInError struct {
-	Server Server
-	err    error
-}
-
-func (e *SignInError) Error() string { return e.err.Error() }
-func (e *SignInError) Unwrap() error { return e.err }
-
 // ServerError is an error packet of the server. Its text is left out on
 // purpose: it can quote configuration, and nothing may copy it into a journal.
 type ServerError struct{ Code int }
@@ -155,9 +146,6 @@ func Open(ctx context.Context, conn net.Conn, user string, config *tls.Config) (
 		_ = conn.Close()
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
-		}
-		if errors.Is(err, ErrSignIn) {
-			return nil, &SignInError{Server: c.server, err: err}
 		}
 		return nil, err
 	}

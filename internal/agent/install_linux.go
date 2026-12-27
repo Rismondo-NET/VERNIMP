@@ -1046,7 +1046,7 @@ func linuxRecoverFiles(ctx context.Context, c clock.Clock, out io.Writer) error 
 	if err != nil {
 		return err
 	}
-	files := linuxFiles{scope: config.scope(), state: linuxState, units: config.Units}
+	files := linuxFiles{scope: config.scope(), state: linuxState, units: config.Units, show: linuxUnitShow}
 	return files.recover(ctx, out, linuxSystemd)
 }
 
@@ -1065,6 +1065,21 @@ func (files linuxFiles) recover(ctx context.Context, out io.Writer, manage func(
 	if tx.Phase == "applied" {
 		return errors.Join(errors.New("transaction is already applied and will be settled on the next delivery poll"),
 			manage(ctx, "start", linuxServiceName))
+	}
+	if tx.database() {
+		text := "The server presents the new certificate and uses the files of the delivery. The delivery is complete, and no file was restored."
+		err := files.settleDatabase(ctx, tx, errLinuxActivation, true)
+		switch {
+		case errors.Is(err, errLinuxActivation):
+			text, err = "Restored the previous files. The server was not asked to load them. If it is stopped, you can start it now.", nil
+			if tx.From != tx.Live {
+				text += " Before the delivery, it presented another certificate than the one in these files."
+			}
+		case err != nil:
+			text = "The delivery is still open, and no file was restored. It settles by itself when the reason below ends. To give it up instead, stop the server at a planned time, run this command again, then start the server."
+		}
+		_, _ = fmt.Fprintln(out, text)
+		return errors.Join(err, manage(ctx, "start", linuxServiceName))
 	}
 	if err := files.restore(tx); err != nil {
 		return err

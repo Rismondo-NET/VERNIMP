@@ -495,7 +495,7 @@ func (d linuxDelivery) read(b workerchan.Binding, passwords map[string]string) (
 	defer tx.zero()
 	// Until an activation is settled, the files can be new, restored or mixed,
 	// and what the service runs with is not known.
-	if err == nil && (tx.Phase == "writing" || tx.Phase == "activating") {
+	if err == nil && tx.Phase != "applied" {
 		for _, output := range s.Files {
 			for _, pending := range tx.Changes {
 				if output.Path == pending.Path {
@@ -525,7 +525,7 @@ func (d linuxDelivery) selected(ctx context.Context, b workerchan.Binding, passw
 		return nil, err
 	}
 	if unit.mysql(s.Unit) {
-		if same, err := d.files.reach().presents(ctx, s.Unit, unit.Account, leaf); err != nil || !same {
+		if live, err := d.files.reach().live(ctx, s.Unit, unit.Account, leaf); err != nil || !live.Equal(leaf) {
 			return nil, err
 		}
 	}
@@ -558,38 +558,43 @@ func (d linuxDelivery) bind(ctx context.Context, o workerchan.Operation, passwor
 		return err
 	}
 	from := linuxFingerprint(leaf)
-	mixed := false
-	if leaf != nil && unit.mysql(s.Unit) {
-		same, err := d.files.reach().presents(ctx, s.Unit, unit.Account, leaf)
+	live := ""
+	if unit.mysql(s.Unit) {
+		// Without a server that answers and a pair to go back to, nothing is written.
+		if leaf == nil || !d.files.pair(s) {
+			return errLinuxNotSeen
+		}
+		cert, err := d.files.reach().live(ctx, s.Unit, unit.Account, leaf)
 		if err != nil {
 			return err
 		}
-		mixed = !same
+		live = linuxFingerprint(cert)
 	}
+	mixed := live != "" && live != from
 	last, lastErr := linuxReadTransaction(d.files.receipt(binding))
 	defer last.zero()
 	if lastErr != nil && !errors.Is(lastErr, os.ErrNotExist) {
 		return lastErr
 	}
-	if from == o.Fingerprint {
-		if lastErr == nil && last.To == from {
-			if err := d.matches(last); err != nil || !mixed {
-				return err
-			}
-			return d.files.apply(ctx, last.again(), s.Unit, unit)
+	again := from == o.Fingerprint && lastErr == nil && last.To == from
+	if again {
+		if err := d.matches(last); err != nil || !mixed {
+			return err
 		}
+	} else if from == o.Fingerprint && !mixed {
 		// An existing file with the same leaf does not prove that the
 		// configured file set and its private key belong to this binding.
-		if !mixed {
-			return errLinuxDrift
-		}
+		return errLinuxDrift
 	}
 	// See selected: files that the database does not present select nothing.
 	if was := map[bool]string{false: from}[mixed]; was != *o.Previous {
 		return errLinuxDrift
 	}
+	last.Live = live
+	if again {
+		return d.files.apply(ctx, last.again(), s.Unit, unit)
+	}
 	if lastErr == nil && last.To == from && last.From == o.Fingerprint && from != o.Fingerprint {
-		last.Mixed = mixed
 		return d.reverse(ctx, last, s, unit)
 	}
 	if o.Fingerprint == "" {
@@ -606,7 +611,7 @@ func (d linuxDelivery) bind(ctx context.Context, o workerchan.Operation, passwor
 	defer secret.Zero()
 	password := vault.SecretString(passwords[s.PasswordRef])
 	defer password.Zero()
-	tx := linuxTransaction{Binding: binding, From: from, To: o.Fingerprint, Mixed: mixed}
+	tx := linuxTransaction{Binding: binding, From: from, To: o.Fingerprint, Live: live}
 	for _, f := range s.Files {
 		before, err := d.files.snapshot(f.Path)
 		if err != nil {

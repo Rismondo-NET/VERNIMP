@@ -119,7 +119,7 @@ func linuxDiagnosticStatus(out *strings.Builder, state string) {
 // recheck the current local grants. A rollback may restore different owners.
 func (d linuxDelivery) diagnosticSelection(tx linuxTransaction) (linuxbinding.Selection, bool) {
 	var binding workerchan.Binding
-	if len(tx.Binding) > linuxWireLease || tx.To == tx.From ||
+	if len(tx.Binding) > linuxWireLease ||
 		tx.To != "" && !agentrelease.ValidSHA256(tx.To) || tx.From != "" && !agentrelease.ValidSHA256(tx.From) ||
 		json.Unmarshal([]byte(tx.Binding), &binding) != nil {
 		return linuxbinding.Selection{}, false
@@ -129,7 +129,8 @@ func (d linuxDelivery) diagnosticSelection(tx linuxTransaction) (linuxbinding.Se
 		return linuxbinding.Selection{}, false
 	}
 	s, unit, err := d.selector(binding)
-	if err != nil || s.Unit != tx.Unit || len(s.Files) != len(tx.Changes) {
+	// A database can get the certificate that its file already holds.
+	if err != nil || tx.To == tx.From && (tx.To == "" || tx.Live == "" || !unit.mysql(s.Unit)) || s.Unit != tx.Unit || len(s.Files) != len(tx.Changes) {
 		return linuxbinding.Selection{}, false
 	}
 	for i, file := range s.Files {
@@ -170,10 +171,12 @@ func (d linuxDelivery) diagnosticPending(out *strings.Builder) (map[string]bool,
 	out.WriteString("\nPending change")
 	linuxDiagnosticLocation(out, s)
 	switch tx.Phase {
-	case "writing":
+	case "writing", linuxDatabaseWriting:
 		out.WriteString("    File change unfinished. Installation unconfirmed.\n")
 	case "activating":
 		out.WriteString("    Service activation unconfirmed. Check the service before recovery.\n")
+	case linuxDatabaseActivating:
+		out.WriteString("    Unconfirmed whether the server loaded the files. sudo vernimp-agent recover-files says what it waits for.\n")
 	case "applied":
 		out.WriteString("    Waiting for the agent to finish recording the change.\n")
 	}

@@ -417,18 +417,21 @@ sudo vernimp-agent allow --service mysql --unit mysql.service
 
 **The agent checks on the computer instead.** It connects to the local socket of the server, starts TLS there and signs in completely with [an account for the agent](#the-account-for-the-agent), without a password. Connections through the socket do not use the [host cache](https://dev.mysql.com/doc/refman/8.4/en/host-cache.html), so no address is counted or blocked. A delivery then goes like this:
 
-1. The agent asks the server which certificate it presents. If that is not the certificate in the file, the server has not loaded the file yet, and the agent delivers even if the file is already right. If the server cannot be asked, nothing changes and the delivery ends with `linux_certificate_not_seen`.
+1. The agent asks the server which certificate it presents. If that is not the certificate in the file, the server has not loaded the file yet, and the agent delivers even if the file is already right. If the server cannot be asked, or the files do not hold a certificate with its key, nothing changes and the delivery ends with `linux_certificate_not_seen`. Without both, there would be nothing to go back to.
 2. The agent writes the files and runs the test below. If the test fails, the previous files come back, and the server was not asked to load anything.
 3. It runs [`ALTER INSTANCE RELOAD TLS`](https://dev.mysql.com/doc/refman/8.4/en/alter-instance.html) for MySQL and Percona Server, or [`FLUSH LOCAL SSL`](https://mariadb.com/docs/server/reference/sql-statements/administrative-sql-statements/flush-commands/flush) for MariaDB, once.
 4. On a new connection it compares the certificate that the server presents with the one of this delivery, byte for byte. A renewal with the same key counts only if the whole certificate matches.
 
-**If step 3 or 4 does not succeed**, the agent looks at the server again and never repeats the statement:
+**One rule decides how a delivery ends**, whether it succeeded, failed or was interrupted. The agent never repeats the statement. It first waits until its own test or activation and the connection that sent the statement have ended. Then it looks at the server:
 
-| The server presents | What the agent does |
+| What the agent finds | What it does |
 | --- | --- |
-| The new certificate | The delivery is done. Only the answer was lost |
-| The previous certificate | It puts the previous files back, so that they match the server again. The delivery ends with `linux_activation_failed` |
-| Another certificate, or no answer, or the statement still runs | It changes nothing, holds further writes on this computer as `linux_activation_unknown` and looks again at every poll |
+| The test or the activation was refused before the statement went out | It restores the files as they were. The delivery failed, whatever the server presents |
+| The server presents the new certificate, the files are those of the delivery, and the server still uses exactly these files | The delivery is done, also if only the answer was lost |
+| The server presents the certificate that it presented before | It restores the files as they were. The delivery ends with `linux_activation_failed` |
+| Anything else: another certificate, no answer, or a statement that has not ended | It changes no file, holds further writes on this computer as `linux_activation_unknown` and looks again at every poll |
+
+If the file and the server had different certificates before the delivery, they have them again afterwards. The journal of `vernimp-agent.service` then says so. It also names what a hold waits for. `sudo vernimp-agent recover-files` settles a delivery by the same rule and prints the reason if it cannot, see [the runbook](../RUNBOOK.md#check-a-mysql-or-mariadb-binding).
 
 **The test before the load** needs all of these. The failed delivery shows the number as **exit status**. `sudo journalctl -u 'vernimp-config-test@*' -n 20` names the cause in words. It shows the number of an error of the server, never its text.
 
@@ -457,12 +460,13 @@ The agent signs in as `vernimp`. A database administrator creates this account o
 - **MySQL and Percona Server:**
 
   ```sql
-  INSTALL PLUGIN auth_socket SONAME 'auth_socket.so';
   CREATE USER 'vernimp'@'localhost' IDENTIFIED WITH auth_socket AS 'root';
   GRANT CONNECTION_ADMIN ON *.* TO 'vernimp'@'localhost';
   ```
 
-  Leave out the first line if the plugin is active. [`auth_socket`](https://dev.mysql.com/doc/refman/8.4/en/socket-pluggable-authentication.html) admits two operating system users to this account: `root`, and a user with the name of the account. **Do not create an operating system user named `vernimp`.** `CONNECTION_ADMIN` also lets the account end connections of others and connect when all connections are in use. MySQL has no smaller right for this statement.
+  First run `getent passwd vernimp` on the computer. If it prints a line, an operating system user of that name exists: do not create the account. If the plugin `auth_socket` is not active yet (`SHOW PLUGINS` lists it), run `INSTALL PLUGIN auth_socket SONAME 'auth_socket.so';` before the two statements.
+
+  [`auth_socket`](https://dev.mysql.com/doc/refman/8.4/en/socket-pluggable-authentication.html) admits two operating system users to this account: `root`, and a user with the name of the account. **Do not create an operating system user named `vernimp`.** `CONNECTION_ADMIN` also lets the account end connections of others and connect when all connections are in use. MySQL has no smaller right for this statement.
 
 - **MariaDB 11.6 or later:**
 
@@ -485,6 +489,9 @@ The agent signs in as `vernimp`. A database administrator creates this account o
 
 #### Limits of MySQL and MariaDB
 
+- **The certificate and the key must exist before the first delivery**, and the server must use them. A new server gets its first pair by hand.
+- **Changing the account while a delivery is open.** Only the account that sent the statement can see whether it ended. `linux_activation_unknown` then stays until the unit is allowed with that account again, or the server was restarted.
+- **Installing an earlier agent.** Finish an open delivery first: `sudo vernimp-agent recover-files` must report no open delivery. An earlier agent does not know the record of a database. It changes nothing on this computer while the record is there, and only a current agent can settle it. It also ignores the permission for the database and can drop it, so allow the unit again after the update.
 - **The server must read the key.** `mysqld` runs as `mysql`. **Manage with VERNIMP** fills in the owner, group and mode of the current files. AppArmor on Ubuntu and SELinux on RHEL allow MySQL to read only some directories. For a new directory, add a rule there first. Otherwise the server refuses the statement (exit 20) and keeps its certificate.
 - **New paths need a restart.** Moving the files to another directory changes `ssl_cert` and `ssl_key`. **Steps for the computer…** therefore contains one restart, which ends all connections. Plan a time for it. Deliveries after that need none.
 - **Only `mysql.service`, `mysqld.service` and `mariadb.service`.** Instances of `mysqld@`, `mariadb@` and `mysqld_multi`, and servers in containers, are reported without a delivery. The agent uses only a socket whose server is the main process of the unit or its child, from `socket` in a server group of the configuration or a standard place.

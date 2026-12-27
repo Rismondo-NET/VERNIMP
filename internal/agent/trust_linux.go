@@ -171,7 +171,8 @@ func linuxRenameNew(dir int, from, to string) error {
 	return unix.Renameat2(dir, from, dir, to, unix.RENAME_NOREPLACE)
 }
 
-// holdRoots keeps the root step out and waits for one that runs. Whoever changes
+// holdRoots keeps the root step for trusted roots and for databases out and waits
+// for one that runs. Whoever changes
 // the permission, the identity or the program of the agent holds this lock until
 // the last write. Order: admin.lock first, then the service is stopped, then
 // this lock, then service.lock, which is only tried. The service never takes
@@ -181,29 +182,38 @@ func linuxRenameNew(dir int, from, to string) error {
 func (h linuxHost) holdRoots(ctx context.Context, c clock.Clock) (func(), error) {
 	unlock, err := linuxWaitLock(ctx, c, h.paths.rootsLock, linuxTrustWait+5*time.Second)
 	if err != nil {
-		return nil, fmt.Errorf("a change of the trusted roots of this computer is still running: %w. Try again in a minute", err)
+		return nil, fmt.Errorf("a change that the agent makes as root is still running: %w. Try again in a minute", err)
 	}
 	return sync.OnceFunc(unlock), nil
 }
 
-// trustStep is the root step: permission, identity and request count only as
+// rootStep begins a root step: permission, identity and request count only as
 // they are under the lock. An uninstall or a release that was faster leaves no
 // unit, and then this process, which began before it, changes nothing at all.
-func (h linuxHost) trustStep(ctx context.Context, c clock.Clock, out io.Writer) error {
+func (h linuxHost) rootStep(out io.Writer, what string, refused error) (linuxConfig, func(), error) {
 	unlock, err := linuxTryLock(h.paths.rootsLock)
 	if err != nil {
-		_, _ = fmt.Fprintln(out, "Trusted roots not changed: an administrator is changing this agent.")
-		return errLinuxTrust
+		_, _ = fmt.Fprintln(out, what+": an administrator is changing this agent.")
+		return linuxConfig{}, nil, refused
 	}
-	defer unlock()
 	if !h.registered() {
-		_, _ = fmt.Fprintln(out, "Trusted roots not changed: this agent is not installed any more.")
-		return errLinuxTrust
+		unlock()
+		_, _ = fmt.Fprintln(out, what+": this agent is not installed any more.")
+		return linuxConfig{}, nil, refused
 	}
 	config, err := h.load()
 	if err != nil {
+		unlock()
+	}
+	return config, unlock, err
+}
+
+func (h linuxHost) trustStep(ctx context.Context, c clock.Clock, out io.Writer) error {
+	config, unlock, err := h.rootStep(out, "Trusted roots not changed", errLinuxTrust)
+	if err != nil {
 		return err
 	}
+	defer unlock()
 	return h.trust(c, config).step(ctx, out)
 }
 

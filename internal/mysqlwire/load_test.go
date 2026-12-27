@@ -244,8 +244,8 @@ func TestLoadFailures(t *testing.T) {
 		w.server.Reload = func(string) int { w.present(w.new); return mysqldouble.Lost }
 		target := w.target()
 		code(t, mysqlwire.Load(t.Context(), target), mysqlwire.CodeAnswer)
-		if i, err := mysqlwire.Look(t.Context(), target, w.sent[0], w.new.Leaf, w.old.Leaf); i != 0 || err != nil {
-			t.Fatalf("look %d, %v", i, err)
+		if leaf, uses, err := mysqlwire.Look(t.Context(), target, w.new.Leaf); !leaf.Equal(w.new.Leaf) || !uses || err != nil {
+			t.Fatalf("look %v, %v", uses, err)
 		}
 	})
 	t.Run("not recorded", func(t *testing.T) {
@@ -276,26 +276,35 @@ func TestLoadFailures(t *testing.T) {
 func TestLook(t *testing.T) {
 	w := newWorld(t, "8.0.36")
 	target := w.target()
-	look := func(connection uint64, certs ...*x509.Certificate) (int, error) {
-		return mysqlwire.Look(t.Context(), target, connection, certs...)
-	}
-	if i, err := look(0, w.new.Leaf, w.old.Leaf); i != 1 || err != nil {
-		t.Fatalf("previous: %d, %v", i, err)
-	}
-	if i, err := look(0, w.new.Leaf); i != -1 || err != nil {
-		t.Fatalf("another one: %d, %v", i, err)
-	}
-	renewed, err := mysqldouble.Renew(w.old, 3)
+	renewed, err := mysqldouble.Renew(w.old, 3) // the same key
 	if err != nil {
 		t.Fatal(err)
 	}
-	if i, err := look(0, renewed.Leaf); i != -1 || err != nil {
-		t.Fatalf("same key: %d, %v", i, err)
+	look := func(known *x509.Certificate, uses bool) {
+		t.Helper()
+		if leaf, got, err := mysqlwire.Look(t.Context(), target, known); !leaf.Equal(w.old.Leaf) || got != uses || err != nil {
+			t.Fatalf("%v, uses %v, %v", leaf, got, err)
+		}
 	}
-	if len(w.server.Ran()) != 0 {
+	for _, known := range []*x509.Certificate{nil, w.old.Leaf, w.new.Leaf, renewed.Leaf} {
+		look(known, true)
+	}
+	w.server.Set(func(s *mysqldouble.Server) { s.Variables["ssl_key"] = "/srv/other.key" })
+	look(w.old.Leaf, false)
+	target.Cert = "" // nobody asks for the files
+	ran := len(w.server.Ran())
+	look(w.old.Leaf, false)
+	if len(w.server.Ran()) != ran {
 		t.Fatalf("ran %q", w.server.Ran())
 	}
-	// A statement that is still running can change the answer.
+	w.server.Set(func(s *mysqldouble.Server) { s.Certificate = nil })
+	_, _, err = mysqlwire.Look(t.Context(), target, w.old.Leaf)
+	code(t, err, mysqlwire.CodeNoTLS)
+}
+
+func TestEnded(t *testing.T) {
+	w := newWorld(t, "8.0.36")
+	target := w.target()
 	entered, leave := make(chan struct{}), make(chan struct{})
 	w.server.Set(func(s *mysqldouble.Server) {
 		s.Reload = func(string) int { close(entered); <-leave; w.present(w.new); return mysqldouble.Lost }
@@ -303,7 +312,7 @@ func TestLook(t *testing.T) {
 	done := make(chan error)
 	go func() { done <- mysqlwire.Load(context.Background(), target) }()
 	<-entered
-	if _, err := look(w.sent[0], w.new.Leaf, w.old.Leaf); !errors.Is(err, mysqlwire.ErrRunning) {
+	if err := mysqlwire.Ended(t.Context(), target, w.sent[0]); !errors.Is(err, mysqlwire.ErrRunning) {
 		t.Fatalf("while it runs: %v", err)
 	}
 	if ran := w.server.Ran(); !strings.HasPrefix(ran[len(ran)-1], "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = ") || !strings.HasSuffix(ran[len(ran)-1], " AND USER = 'vernimp'") {
@@ -312,14 +321,11 @@ func TestLook(t *testing.T) {
 	close(leave)
 	code(t, <-done, mysqlwire.CodeAnswer)
 	for { // the double forgets the connection just after it closed it
-		i, err := look(w.sent[0], w.new.Leaf, w.old.Leaf)
-		if errors.Is(err, mysqlwire.ErrRunning) {
-			continue
+		if err := mysqlwire.Ended(t.Context(), target, w.sent[0]); err == nil {
+			return
+		} else if !errors.Is(err, mysqlwire.ErrRunning) {
+			t.Fatal(err)
 		}
-		if i != 0 || err != nil {
-			t.Fatalf("after it: %d, %v", i, err)
-		}
-		break
 	}
 }
 
@@ -350,7 +356,8 @@ func TestAccount(t *testing.T) {
 	t.Run("too old", func(t *testing.T) { code(t, account(t, newWorld(t, "5.7.44"), "root"), mysqlwire.CodeVersion) })
 	for _, tc := range []struct{ version, user, want string }{
 		{"8.0.36", "vernimp", "CREATE USER 'vernimp'@'localhost' IDENTIFIED WITH auth_socket AS 'root'; GRANT CONNECTION_ADMIN ON *.* TO"},
-		{"8.0.36", "vernimp", "an operating system user named vernimp, so never create one"},
+		{"8.0.36", "vernimp", "Only if the plugin auth_socket is not active yet (SHOW PLUGINS lists it), run this before them: INSTALL PLUGIN"},
+		{"8.0.36", "vernimp", "First run on this computer: getent passwd vernimp."},
 		{"11.8.2-MariaDB", "vernimp", "IDENTIFIED VIA unix_socket AS 'root'; GRANT RELOAD ON *.* TO"},
 		{"5.5.5-10.11.6-MariaDB", "vernimp", "add --database-account root"},
 		{"5.5.5-10.11.6-MariaDB", "root", "Ask the database administrator"},

@@ -499,7 +499,6 @@
   // What a restart does to the users. The host administrator has to name it in the command.
   const linuxInterrupts = { openvpn: 'ends the connections of all users', freeradius: 'stops sign-ins to the network for a moment' };
   const linuxUncheckedNotes = {
-    mysql: ' Existing connections stay. The agent then checks on the computer that the server presents the new certificate. If the server keeps the previous one, the agent restores the previous files. If the result is unclear, the agent holds further deliveries to this computer until it is known.',
     strongswan: ' Existing tunnels keep running with the previous certificate until they authenticate again. The reload also succeeds if strongSwan cannot use the certificate or key.',
     freeradius: ' Devices check the issuer and the name of this certificate when they sign in. If they do not trust the new one, they lose access to the network.',
   };
@@ -654,14 +653,20 @@
   function uncheckedActivation(s, u) {
     const unit = linuxUnit(s, u) || s.label;
     const others = [...new Set((s.uses || []).filter((x) => x.unit && x.unit !== u.unit && x.certificate === u.certificate).map((x) => x.unit))];
-    return (s.id === 'mysql' ? `A delivery loads the new files into ${unit} while it runs.` : s.action === 'reload' ? `A delivery reloads ${unit}.` : `A delivery restarts ${unit}, which ${linuxInterrupts[s.id] || 'interrupts its connections'}.`) +
-      (others.length ? ` ${others.join(', ')} ${others.length > 1 ? 'read' : 'reads'} the same file and must be ${s.action}ed by hand.` : '') +
+    const byHand = others.length ? ` ${others.join(', ')} ${others.length > 1 ? 'read' : 'reads'} the same file and must be ${s.action}ed by hand.` : '';
+    if (s.id === 'mysql') return `A delivery loads the new files into ${unit} while it runs. Existing connections stay. The agent checks on the computer that the server presents the new certificate.` + byHand;
+    return (s.action === 'reload' ? `A delivery reloads ${unit}.` : `A delivery restarts ${unit}, which ${linuxInterrupts[s.id] || 'interrupts its connections'}.`) + byHand +
       (linuxUncheckedNotes[s.id] || '') +
       (s.config_test ? '' : ' The agent cannot test this configuration first.') +
       (s.action === 'reload' ? '' : ' If the service does not keep running for 8 seconds after that, the agent restores the previous files. If systemd gives no clear answer, the agent changes nothing more on this computer until you check it.') +
-      (s.id === 'mysql' ? ' VERNIMP does not check this service over the network, so a delivery is never verified from there.' : ' VERNIMP cannot see over the network which certificate this service uses, so a delivery is never verified.') +
+      ' VERNIMP cannot see over the network which certificate this service uses, so a delivery is never verified.' +
       ' To install only the files, choose “Linux PEM certificate and key files” for the place.';
   }
+  /** What the agent does if a database does not take the files, and what a person can do then. */
+  const databaseHelp = (s) => s.id === 'mysql' && html`<details><summary>How a delivery ends</summary>
+    <p>VERNIMP does not check this service over the network, so a delivery is never verified from there. To install only the files, choose “Linux PEM certificate and key files” for the place.</p>
+    <p>If the server did not load the files, the agent restores the previous ones.</p>
+    <p>If the result is unclear, deliveries to this computer wait. This command settles it, or says what it waits for:</p><div><code class="break">sudo vernimp-agent recover-files</code></div></details>`;
   const linuxActivation = (s, u) => u.container ? containerActivation(s, u) : s.check === 'none' ? uncheckedActivation(s, u) : !s.action ? '' : (s.id === 'gitlab' ? 'A delivery reloads the nginx of GitLab. The other parts of GitLab keep running. If GitLab renews this certificate through its own Let\u2019s Encrypt integration, turn that off first.'
     : s.action === 'reload' ? `A delivery reloads ${s.unit || s.label}.`
     : `A delivery restarts ${s.unit || s.label}, which interrupts its connections.`) +
@@ -739,7 +744,7 @@
     const delivery = (s, u) => {
       if (u.blockers?.length) return u.blockers.map((b) => html`<div>${linuxBlocker(s, b)}</div>`);
       if (!u.kind) return 'Not available';
-      return linuxSuggestion(s, u).reason || html`${chip('success', 'Allowed on this computer')}<small>${linuxActivation(s, u)}</small>`;
+      return linuxSuggestion(s, u).reason || html`${chip('success', 'Allowed on this computer')}<small>${linuxActivation(s, u)}</small>${databaseHelp(s)}`;
     };
     const rows = report.services.flatMap((s) => (s.uses || []).map((u) => {
       const access = linuxAccess(h, s, u);

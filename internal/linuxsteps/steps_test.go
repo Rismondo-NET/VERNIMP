@@ -499,11 +499,11 @@ func TestOpenVPNStepsNameTheInstanceAndTheRestart(t *testing.T) {
 // move needs a restart, and the steps say what that interrupts.
 func TestDatabaseStepsPlanTheRestart(t *testing.T) {
 	t.Parallel()
-	for unit, client := range map[string]string{"mariadb.service": "mariadb", "mysqld.service": "mysql"} {
+	for unit, client := range map[string]string{"mariadb.service": "sudo mariadb --protocol=socket -u root%s --ssl -e ", "mysqld.service": "sudo mysql --protocol=socket -u root%s --ssl-mode=REQUIRED -e "} {
 		u := use("/etc/ssl/private/db.pem", "/etc/ssl/private/db.key", "shared_directory", "unit_not_allowed")
 		u.Config, u.Kind = "/etc/mysql/my.cnf", "unchecked_unit"
 		p := plans(t, service("mysql", unit, u))[0]
-		has(t, p, "sudo systemctl restart -- "+unit, client+" -u root -p -e 'SELECT @@GLOBAL.ssl_cert, @@GLOBAL.ssl_key'", "sudo vernimp-agent allow --service mysql --unit "+unit)
+		has(t, p, "sudo systemctl restart -- "+unit, "sudo openssl x509 -noout -fingerprint -sha256 -in /etc/mysql-tls/db.pem", "sudo openssl s_client -starttls mysql -unix /run/mysqld/mysqld.sock </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256", "sudo vernimp-agent allow --service mysql --unit "+unit)
 		if all := strings.Join(commands(p), "\n"); strings.Contains(all, "systemctl reload") {
 			t.Errorf("commands:\n%s", all)
 		}
@@ -511,6 +511,11 @@ func TestDatabaseStepsPlanTheRestart(t *testing.T) {
 		if i < 0 || !strings.Contains(p.Steps[i].Text, "ends all connections") || !strings.Contains(p.Steps[i].Commands[0].Text, "may read /etc/mysql-tls") ||
 			p.Steps[i].Undo == nil || !slices.Contains(p.Steps[i].Undo.Commands, "sudo systemctl restart -- "+unit) {
 			t.Errorf("steps: %+v", p.Steps)
+		}
+		// "active" and two paths do not show that TLS works. The step says when to stop, and what then.
+		if all := strings.Join(commands(p), "\n"); !strings.Contains(all, fmt.Sprintf(client, "")) || !strings.Contains(all, fmt.Sprintf(client, " -p")) || !strings.Contains(all, "Ssl_cipher") ||
+			!strings.Contains(p.Steps[i].Text, "only if every check below succeeds. Otherwise undo this step") {
+			t.Errorf("no proof of TLS: %s\n%s", p.Steps[i].Text, all)
 		}
 		if all := fmt.Sprintf("%+v", p.Steps); strings.Contains(all, "VERNIMP cannot see which certificate") || strings.Contains(all, "lets it reload") {
 			t.Errorf("steps contradict the check of the agent: %s", all)

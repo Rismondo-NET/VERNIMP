@@ -5,6 +5,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -140,9 +141,8 @@ func (c linuxConfig) activationArgs(instance string) []string {
 }
 
 func linuxRunConfigTest(ctx context.Context, config linuxConfig, instance string, out io.Writer) error {
-	if name, unit, activate, ok := config.mysqlStep(instance); ok {
-		files := linuxFiles{scope: config.scope(), state: linuxState, units: config.Units}
-		return linuxSystemMySQL().step(ctx, files, name, unit, activate, out)
+	if _, _, _, ok := config.mysqlStep(instance); ok {
+		return linuxSystemHost.databaseStep(ctx, instance, out)
 	}
 	if args := config.activationArgs(instance); len(args) > 0 {
 		if err := linuxCommand(ctx, args); err != nil {
@@ -254,16 +254,18 @@ type linuxTransaction struct {
 	Phase   string        `json:"phase"`
 	Unit    string        `json:"unit,omitempty"`
 	Changes []linuxChange `json:"changes"`
-	// Mixed says that a database presented another certificate than the one in
-	// its file when this began.
-	Mixed bool `json:"mixed,omitempty"`
+	// Live is what a database presented when this began. From is what its file
+	// held, which can be another one.
+	Live string `json:"live,omitempty"`
+	// Attempt ties the record of the root service to this delivery alone.
+	Attempt string `json:"attempt,omitempty"`
 	// Again loads the files of the last delivery once more. Its receipt stays,
 	// because the way back is still the one from that delivery.
 	Again bool `json:"again,omitempty"`
 }
 
 func (t linuxTransaction) again() linuxTransaction {
-	t.From, t.Mixed, t.Again = t.To, true, true
+	t.From, t.Again = t.To, true
 	t.Changes = slices.Clone(t.Changes)
 	for i := range t.Changes {
 		t.Changes[i].Before = t.Changes[i].After
@@ -287,6 +289,10 @@ func (t linuxTransaction) valid() bool {
 	}
 	switch t.Phase {
 	case "writing", "activating", "applied":
+	case linuxDatabaseWriting, linuxDatabaseActivating:
+		if t.Unit == "" || t.Live == "" || t.Attempt == "" {
+			return false
+		}
 	default:
 		return false
 	}
@@ -313,6 +319,7 @@ type linuxFiles struct {
 	show  func(context.Context, []string) ([]byte, error)
 	units map[string]linuxUnit
 	mysql linuxMySQL // the zero value is this computer, see reach
+	log   func(text string)
 }
 
 func linuxAtomic(path string, data []byte, mode os.FileMode) error {
@@ -652,8 +659,12 @@ func (tx linuxTransaction) checkGateway(unit linuxUnit) error {
 }
 
 func (s linuxFiles) apply(ctx context.Context, tx linuxTransaction, name string, unit linuxUnit) error {
-	tx.Phase = "writing"
-	tx.Unit = name
+	tx.Phase, tx.Unit = "writing", name
+	abort := func(cause error) error { return s.abort(tx, cause) }
+	if unit.mysql(name) {
+		tx.Phase, tx.Attempt = linuxDatabaseWriting, rand.Text()
+		abort = func(cause error) error { return s.settleDatabase(ctx, tx, cause, false) }
+	}
 	if !tx.valid() {
 		return errors.New("invalid Linux file transaction")
 	}
@@ -688,10 +699,10 @@ func (s linuxFiles) apply(ctx context.Context, tx linuxTransaction, name string,
 	}
 	for _, c := range tx.Changes {
 		if err := ctx.Err(); err != nil {
-			return s.abort(tx, err)
+			return abort(err)
 		}
 		if err := s.change(c, false); err != nil {
-			return s.abort(tx, err)
+			return abort(err)
 		}
 	}
 	if name != "" && !(gateway && unit.Action == "watch") {
@@ -700,13 +711,16 @@ func (s linuxFiles) apply(ctx context.Context, tx linuxTransaction, name string,
 				if unit.Container != nil {
 					err = errLinuxContainer // the journal of the root service has the cause
 				}
-				return s.abort(tx, err)
+				return abort(err)
 			}
 		}
 		if err := ctx.Err(); err != nil {
-			return s.abort(tx, err)
+			return abort(err)
 		}
 		tx.Phase = "activating"
+		if unit.mysql(name) {
+			tx.Phase = linuxDatabaseActivating
+		}
 		if err := linuxWriteJSON(s.pending(), tx); err != nil {
 			return errLinuxUnknown
 		}
@@ -717,8 +731,8 @@ func (s linuxFiles) apply(ctx context.Context, tx linuxTransaction, name string,
 			// lease expires in the meantime.
 			err = s.settle(context.WithoutCancel(ctx), name, unit, before)
 		}
-		if err != nil && unit.mysql(name) {
-			return s.settleDatabase(ctx, tx, unit)
+		if tx.database() {
+			return abort(errLinuxActivation) // success is decided there too
 		}
 		if err != nil {
 			return s.undoActivation(ctx, tx, name, unit, before.runs() || before.kind == "", err)

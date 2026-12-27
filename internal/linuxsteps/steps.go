@@ -654,20 +654,32 @@ func savedCopy(name string) string {
 }
 
 // restartDatabase is the one restart that a move of the files needs. Later
-// deliveries replace the files in place and need none.
+// deliveries replace the files in place and need none. A server can run without
+// TLS after it, so "active" and the paths prove nothing: a client must connect
+// with TLS and see the certificate of the new file.
 func (j *job) restartDatabase() Step {
 	unit, client := j.found.Unit, "mysql"
+	tls := "--ssl-mode=REQUIRED"
 	if unit == "mariadb.service" {
-		client = "mariadb"
+		client, tls = "mariadb", "--ssl"
 	}
+	ask := func(options string) string {
+		return sudo(client) + " " + options + " " + tls + " -e " +
+			quote("SELECT @@GLOBAL.ssl_cert, @@GLOBAL.ssl_key, @@GLOBAL.socket; SHOW SESSION STATUS LIKE 'Ssl_cipher'")
+	}
+	const leaf = "openssl x509 -noout -fingerprint -sha256"
 	restart := sudo("systemctl", "restart", "--", unit)
 	return Step{Title: "Restart the server at a planned time",
-		Text: "The server reads the new paths when it starts. The restart ends all connections, and the databases are not available until the server runs again. Clients then see the same certificate as before. Later deliveries load their files without a restart.",
+		Text: "The server reads the new paths when it starts. The restart ends all connections, and the databases are not available until the server runs again. Clients then see the same certificate as before. Later deliveries load their files without a restart. Continue with the next step only if every check below succeeds. Otherwise undo this step.",
 		Commands: []Command{{Text: "First make sure that the server may read " + directory(j.found.ID) + ". AppArmor on Ubuntu and SELinux on Red Hat Enterprise Linux allow only some directories. Without a rule for this one, the server can fail to start, or start without TLS. Then restart it.", Command: restart},
-			{Text: "Check that it runs.", Command: sudo("systemctl", "is-active", "--", unit)},
-			{Text: "Sign in as a database administrator and check that the server names the new files. If it names the previous ones, another setting takes precedence, for example one from SET PERSIST.",
-				Command: client + " -u root -p -e " + quote("SELECT @@GLOBAL.ssl_cert, @@GLOBAL.ssl_key")}},
-		Undo: &Undo{Text: "Undo the change in the configuration, then restart the server again. This interrupts it a second time.", Commands: []string{restart}}}
+			{Text: "Check that it runs. This does not show yet whether TLS works.", Command: sudo("systemctl", "is-active", "--", unit)},
+			{Text: "Sign in as a database administrator with TLS. Use this command if the database account root signs in through the socket, which is the default on Debian and Ubuntu and for MariaDB. If the server uses a socket of its own, add --socket=PATH. The result must name the new files, and Ssl_cipher must have a value. If the result names the previous files, another setting takes precedence, for example one from SET PERSIST.",
+				Command: ask("--protocol=socket -u root")},
+			{Text: "Use this one instead if root has a password.", Command: ask("--protocol=socket -u root -p")},
+			{Text: "Show the certificate that the server presents. If the server uses another socket, put its path from the check above into the command.",
+				Command: "sudo openssl s_client -starttls mysql -unix /run/mysqld/mysqld.sock </dev/null 2>/dev/null | " + leaf},
+			{Text: "Show the certificate in the new file. Both fingerprints must be the same.", Command: "sudo " + leaf + " -in " + quote(j.files[0].to)}},
+		Undo: &Undo{Text: "Undo the change in the configuration, then restart the server again. This interrupts it a second time. Check with the commands above that it presents its certificate from the previous files.", Commands: []string{restart}}}
 }
 
 func (j *job) activate() Step {
