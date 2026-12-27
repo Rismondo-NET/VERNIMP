@@ -781,6 +781,12 @@
         await updateBanner();
         return;
       }
+      // The server answered: what the page shows is gone, and so is everything that could be done with it.
+      if (error.status === 404) {
+        if ($('#modal').open) $('#modal').addEventListener('close', () => refresh(), { once: true });
+        else await navigate();
+        return;
+      }
       setStale(true);
       if (heldDrawer()) await updateBanner();
     } finally {
