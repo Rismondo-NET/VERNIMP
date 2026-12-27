@@ -361,8 +361,13 @@ func (s *Server) intuneRefusal(err error) error {
 // report sends outstanding reports of a profile, or those of one transaction. It
 // says whether any of them came to an end. A certificate is handed out only
 // after its report, as Microsoft requires of a third-party CA. A report whose
-// answer was lost is sent again with the same transaction ID.
+// answer was lost is sent again with the same transaction ID. Without a list of
+// devices, the caller always looks again, since a new reading can have decided
+// about a certificate that Intune knows already.
 func (s *Server) report(ctx context.Context, p Profile, transaction string) bool {
+	if err := s.proveDevices(ctx, p.ID, proofLife, proofRetry, proofWait); err != nil {
+		s.opts.Log.Error("the profiles in Intune could not be read", "error", err.Error())
+	}
 	lane := s.lane(p.ID)
 	if !lane.reporting.TryLock() {
 		return false // the device asks again
@@ -404,9 +409,15 @@ func (s *Server) report(ctx context.Context, p Profile, transaction string) bool
 	if len(waiting) > reportBatch {
 		waiting = waiting[:reportBatch]
 	}
-	ended, failures := false, 0
+	ended, failures := p.WithoutList, 0
 	for _, o := range waiting {
-		err := s.reportOne(ctx, p, o.record)
+		var err error
+		if o.guarded() {
+			err = s.recheckReport(ctx, &o.record)
+		}
+		if err == nil {
+			err = s.reportOne(ctx, p, o.record)
+		}
 		var no *intune.Rejected
 		result, detail := reportSent, map[string]any{"request": o.id, "outcome": o.state}
 		switch {
@@ -414,6 +425,10 @@ func (s *Server) report(ctx context.Context, p Profile, transaction string) bool
 			result, detail["answer"] = reportFailed, no.Code
 		case err != nil && s.now().Sub(store.T(o.created)) > reportLife:
 			result, detail["answer"] = reportFailed, "unreachable"
+		case errors.Is(err, errUnproven):
+			lane.attempts++
+			lane.failed[o.id] = lane.attempts
+			continue
 		case err != nil:
 			s.opts.Log.Warn("a report to Intune was not delivered", "request", o.id, "error", err.Error())
 			lane.attempts++
@@ -442,6 +457,27 @@ func (s *Server) report(ctx context.Context, p Profile, transaction string) bool
 		ended = true
 	}
 	return ended
+}
+
+// errUnproven holds back a report until VERNIMP can tell whether the device may
+// still get the certificate.
+var errUnproven = errors.New("the decision about the certificate cannot be proven now")
+
+func (s *Server) recheckReport(ctx context.Context, row *record) error {
+	return s.ca.DB.Tx(ctx, func(tx *sql.Tx) error {
+		now, err := scanRecord(tx.QueryRowContext(ctx, "SELECT "+recordColumns+" FROM scep_requests WHERE id=?", row.id))
+		if err != nil {
+			return err
+		}
+		if *row = now; !row.guarded() {
+			return nil
+		}
+		waits, err := s.recheck(ctx, tx, row)
+		if err == nil && waits {
+			err = errUnproven
+		}
+		return err
+	})
 }
 
 // scanWith appends one column to those of a record.

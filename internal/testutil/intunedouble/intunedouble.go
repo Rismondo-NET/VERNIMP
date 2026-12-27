@@ -189,11 +189,21 @@ func (d *Double) Configurations(last string, pages ...[]any) {
 
 // Assign sets the groups that a configuration profile is assigned to.
 func (d *Double) Assign(profile string, groups ...string) {
+	targets := []map[string]any{}
+	for _, g := range groups {
+		targets = append(targets, map[string]any{"@odata.type": "#microsoft.graph.groupAssignmentTarget", "groupId": g})
+	}
+	d.AssignTargets(profile, targets...)
+}
+
+// AssignTargets sets the assignments of a configuration profile as Graph sends
+// them, for example with a filter.
+func (d *Double) AssignTargets(profile string, targets ...map[string]any) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	list := []any{}
-	for _, g := range groups {
-		list = append(list, map[string]any{"id": profile + "_" + g, "target": map[string]any{"@odata.type": "#microsoft.graph.groupAssignmentTarget", "groupId": g}})
+	for i, target := range targets {
+		list = append(list, map[string]any{"id": fmt.Sprint(profile, "_", i), "target": target})
 	}
 	if d.assigned == nil {
 		d.assigned = map[string][]any{}

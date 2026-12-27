@@ -209,7 +209,7 @@ func (a Acting) hideIntuneNames(p *scep.Profile) {
 		return
 	}
 	seen := *p.DeviceEnrollment
-	seen.IntuneProfile, seen.Detail = "", ""
+	seen.IntuneProfile, seen.Detail, seen.AssignmentsRevision = "", "", ""
 	p.DeviceEnrollment = &seen
 }
 
@@ -339,12 +339,13 @@ func (a Acting) NewSCEPIntuneMark(ctx context.Context, id string) (scep.Profile,
 	return p, scepError(err)
 }
 
-// ConfirmSCEPIntuneAssignments accepts the groups that the Intune profile has now.
-func (a Acting) ConfirmSCEPIntuneAssignments(ctx context.Context, id string) (scep.Profile, error) {
+// ConfirmSCEPIntuneAssignments accepts the assignments of the Intune profile that
+// the administrator was asked about.
+func (a Acting) ConfirmSCEPIntuneAssignments(ctx context.Context, id, revision string) (scep.Profile, error) {
 	if err := a.scepAccess(ctx, authz.ManageEnrollment, true); err != nil {
 		return scep.Profile{}, err
 	}
-	p, err := a.s.SCEP.ConfirmDeviceAssignments(ctx, a.who.ID, id)
+	p, err := a.s.SCEP.ConfirmDeviceAssignments(ctx, a.who.ID, id, revision)
 	return p, scepError(err)
 }
 

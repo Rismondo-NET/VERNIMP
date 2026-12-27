@@ -279,6 +279,9 @@ func intuneScript(p Profile, d intuneDevices, missing string) (IntuneScript, err
 		return IntuneScript{}, errors.New("the certificate for the app registration is not PEM")
 	}
 	out := IntuneScript{Missing: missing}
+	if p.deviceIdentity() {
+		out.Subject, _ = p.intuneName() // also for somebody who makes the profile by hand
+	}
 	app := Intune{}
 	if p.Intune != nil {
 		app = *p.Intune
@@ -307,6 +310,9 @@ func intuneScript(p Profile, d intuneDevices, missing string) (IntuneScript, err
 	line(2, "Approve = $%t", p.Environment == store.EnvProduction && p.GrantState != approval.StateActive)
 	if p.WithoutList {
 		line(2, "ReadsProfiles = $%t", true)
+	}
+	if p.deviceIdentity() {
+		line(2, "Marked = $%t", true)
 	}
 	line(2, "Certificate = %s", base64.StdEncoding.EncodeToString(block.Bytes))
 	if missing == "" {

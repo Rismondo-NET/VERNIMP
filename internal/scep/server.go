@@ -99,8 +99,8 @@ type Server struct {
 
 	mu     sync.Mutex
 	intune map[string]*intuneLane // by profile
-	// readings has one place for each Entra tenant, see oneReading.
-	readings map[string]chan struct{}
+	// readings has one place for each Entra tenant, see readTenant.
+	readings map[string]*tenantReading
 
 	leafCheck func(*x509.Certificate, string, []byte) string // tests only, see deviceLeafCheck
 }
@@ -116,7 +116,7 @@ func New(ca *issuingca.Authority, opt Options) (*Server, error) {
 	return &Server{ca: ca, opts: opt,
 		sources:  &ratelimit.Limiter{Clock: ca.Clock, Burst: 60, Every: 500 * time.Millisecond, MaxKeys: 4096},
 		profiles: &ratelimit.Limiter{Clock: ca.Clock, Burst: 600, Every: 100 * time.Millisecond, MaxKeys: 4096},
-		busy:     make(chan struct{}, 8), intune: map[string]*intuneLane{}, readings: map[string]chan struct{}{}}, nil
+		busy:     make(chan struct{}, 8), intune: map[string]*intuneLane{}, readings: map[string]*tenantReading{}}, nil
 }
 
 func origin(raw, scheme string) string {
@@ -708,8 +708,12 @@ func (s *Server) UpdateProfile(ctx context.Context, actor, id string, in Profile
 			in.Name, store.JSONString(in.Settings), enabled, store.Ms(s.now()), id); err != nil {
 			return err
 		}
-		if err := s.goOn(ctx, tx, actor, p, "saved"); err != nil {
-			return err
+		// Saving a profile says that its CA or its settings were corrected.
+		// Turning it on alone does not.
+		if changed || enabled == p.Enabled {
+			if err := s.goOn(ctx, tx, actor, p, "saved"); err != nil {
+				return err
+			}
 		}
 		if in.WithoutList != p.WithoutList {
 			// The mark of a time with a list was used without a reading of the
@@ -720,6 +724,14 @@ func (s *Server) UpdateProfile(ctx context.Context, actor, id string, in Profile
 				}
 			}
 			if err := s.ca.Audit.CloseAlert(ctx, tx, "scep_profile", id, proofCondition); err != nil {
+				return err
+			}
+		} else if in.WithoutList && p.Intune != nil && *in.Intune != *p.Intune {
+			// The proof was made through the app registration from before.
+			if p.proven.end(proofChanged); p.proven.lost == "" {
+				p.proven.problem = proofUnread // no device knows the mark
+			}
+			if err := saveProof(ctx, tx, id, p.proven); err != nil {
 				return err
 			}
 		}
@@ -799,12 +811,10 @@ func (in ProfileInput) onlyTurnsOff(p Profile) bool {
 }
 
 // turnOff does not check the settings. The rules of the CA may have become
-// stricter since they were saved, and that may not keep a profile on.
+// stricter since they were saved, and that may not keep a profile on. A stop
+// stays: turning a profile off corrects nothing.
 func (s *Server) turnOff(ctx context.Context, tx *sql.Tx, actor string, p Profile) error {
 	if _, err := tx.ExecContext(ctx, "UPDATE scep_profiles SET enabled=0,updated_ms=? WHERE id=?", store.Ms(s.now()), p.ID); err != nil {
-		return err
-	}
-	if err := s.goOn(ctx, tx, actor, p, "saved"); err != nil {
 		return err
 	}
 	return s.event(ctx, tx, actor, p.Protocol+".profile_changed", p.ID, map[string]any{"enabled": false, "settings_changed": false, "authorization": p.Authorization,

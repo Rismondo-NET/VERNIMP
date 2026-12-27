@@ -51,15 +51,15 @@ func (v Verdict) KeepsOut(mark string) bool {
 	other := func(extra string) func(rune) bool {
 		return func(r rune) bool { return !strings.ContainsRune("0123456789-abcdefABCDEF"+extra, r) }
 	}
-	if strings.ContainsFunc(strings.Join(fixed, ""), other("ghijklmnopqrstuvwxyzGHIJKLMNOPQRSTUVWXYZ")) {
-		return true // neither the mark nor an ID has this character
+	if strings.ContainsFunc(strings.Join(fixed, ""), other(" ghijklmnopqrstuvwxyzGHIJKLMNOPQRSTUVWXYZ")) {
+		return true // neither the mark nor an ID has this character, and nobody cuts it off
 	}
 	start, end := strings.ToUpper(fixed[0]), fixed[len(fixed)-1]
 	if len(inName) == 0 {
 		return !strings.HasPrefix(start, form)
 	}
-	if !slices.Contains(plainUser, inName[0]) {
-		start += "????????-" // how an ID begins
+	if !slices.ContainsFunc(inName, func(v string) bool { return slices.Contains(plainUser, v) }) {
+		start += "????????-" // how an ID begins. One that is missing would leave the name of a user alone.
 	}
 	for i := range min(len(start), len(form)) {
 		if start[i] != '?' && start[i] != form[i] {
@@ -210,8 +210,8 @@ func classifyCustom(custom string) Verdict {
 		return unclear("The subject name format is custom, but Microsoft Graph sent no text for it.")
 	}
 	// Escaping, quoting, several values in one field and characters that nobody
-	// sees can change where the common name ends.
-	if strings.ContainsAny(custom, "\"\\+;#<>") || strings.ContainsFunc(custom, func(r rune) bool { return unicode.In(r, unicode.C, unicode.Zl, unicode.Zp) }) {
+	// sees, or that count as a space, can change where the common name ends.
+	if strings.ContainsAny(custom, "\"\\+;#<>") || strings.ContainsFunc(custom, func(r rune) bool { return r != ' ' && unicode.In(r, unicode.C, unicode.Z) }) {
 		return unclear("The subject name format has quotation marks, a backslash or other special characters, so it is not certain what the common name becomes.")
 	}
 	name, count, others := "", 0, []string(nil)

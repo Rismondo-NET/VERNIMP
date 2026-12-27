@@ -131,25 +131,42 @@
         $made
     }
 
-    # An existing SCEP profile is never changed. One whose names or uses differ
-    # from this VERNIMP profile stops the run. Order, spaces, and an empty value
-    # that is missing, make no difference.
-    function SameProfile($found) {
+    # An existing SCEP profile is never changed. This names each setting whose
+    # names or uses differ from this VERNIMP profile. Order, spaces, and an empty
+    # value that is missing, make no difference.
+    function Differences($found) {
         $sorted = { param($list) (@($list | Where-Object { $_ }) | Sort-Object) -join ', ' }
         $flags = { param($u) & $sorted ((@($u) -join ',') -split ',' | ForEach-Object { $_.Trim() }) }
         $oids = { param($list) & $sorted ($list | ForEach-Object { $_.objectIdentifier }) }
         $sans = & $sorted ($found.customSubjectAlternativeNames | Where-Object { $_ } | ForEach-Object { "$($_.sanType)=$($_.name)" })
         $want = ''; $modes = @('none')
         if ($v.Scep.DnsName) { $want = "domainNameService=$($v.Scep.DnsName)"; $modes += 'domainNameService' }
-        $differ = @()
-        if ($found.subjectNameFormat -and $found.subjectNameFormat -ne 'custom') { $differ += "subject name format of the kind '$($found.subjectNameFormat)' instead of 'custom'" }
-        if ("$($found.subjectNameFormatString)" -cne $v.Scep.Subject) { $differ += "subject name format '$($found.subjectNameFormatString)' instead of '$($v.Scep.Subject)'" }
-        if ((@($found.subjectAlternativeNameType) -join ',') -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notin $modes }) { $differ += "subject alternative names of the kind '$($found.subjectAlternativeNameType)' instead of 'none'" }
-        if ($sans -ne $want) { $differ += "subject alternative names '$sans' instead of '$want'" }
-        if ($found.certificateStore -and $found.certificateStore -ne 'machine') { $differ += "certificate type '$($found.certificateStore)' instead of 'machine'" }
-        if ((& $flags $found.keyUsage) -ne (& $flags $v.Scep.KeyUsage)) { $differ += "key usage '$($found.keyUsage)' instead of '$($v.Scep.KeyUsage)'" }
-        if ((& $oids $found.extendedKeyUsages) -ne (& $oids $v.Scep.ExtendedKeyUsages)) { $differ += "extended key usages '$(& $oids $found.extendedKeyUsages)' instead of '$(& $oids $v.Scep.ExtendedKeyUsages)'" }
-        if ($differ) { throw "The Intune profile '$($found.displayName)' already exists with other values: $($differ -join '; '). The script changed nothing in it. Correct it in Intune, or delete it and run the script again." }
+        if ($found.subjectNameFormat -and $found.subjectNameFormat -ne 'custom') { @{ Setting = 'subject name format'; Is = "of the kind '$($found.subjectNameFormat)' instead of 'custom'" } }
+        if ("$($found.subjectNameFormatString)" -cne $v.Scep.Subject) { @{ Setting = 'subject name format'; Is = "'$($found.subjectNameFormatString)' instead of '$($v.Scep.Subject)'" } }
+        if ((@($found.subjectAlternativeNameType) -join ',') -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notin $modes }) { @{ Setting = 'subject alternative names'; Is = "of the kind '$($found.subjectAlternativeNameType)' instead of 'none'" } }
+        if ($sans -ne $want) { @{ Setting = 'subject alternative names'; Is = "'$sans' instead of '$want'" } }
+        if ($found.certificateStore -and $found.certificateStore -ne 'machine') { @{ Setting = 'certificate type'; Is = "'$($found.certificateStore)' instead of 'machine'" } }
+        if ((& $flags $found.keyUsage) -ne (& $flags $v.Scep.KeyUsage)) { @{ Setting = 'key usage'; Is = "'$($found.keyUsage)' instead of '$($v.Scep.KeyUsage)'" } }
+        if ((& $oids $found.extendedKeyUsages) -ne (& $oids $v.Scep.ExtendedKeyUsages)) { @{ Setting = 'extended key usages'; Is = "'$(& $oids $found.extendedKeyUsages)' instead of '$(& $oids $v.Scep.ExtendedKeyUsages)'" } }
+    }
+    # A profile that differs stops the run. The text of a profile with a mark
+    # names only the settings, because their values can contain the mark. Without
+    # a list of device IDs the run goes on: VERNIMP needs its permission before
+    # the profile is corrected, and the script says at its end what to correct.
+    function SameProfile($found) {
+        $differ = @(Differences $found)
+        if (!$differ -or $v.ReadsProfiles) { return }
+        $text = @($differ | ForEach-Object { "$($_.Setting) $($_.Is)" }) -join '; '
+        if ($v.Marked) { $text = @($differ.Setting | Select-Object -Unique) -join ', ' }
+        throw "The Intune profile '$($found.displayName)' already exists with other values: $text. The script changed nothing in it. Correct it in Intune, or delete it and run the script again."
+    }
+    # What to choose in Intune, for a profile with a mark.
+    $right = @{
+        'subject name format' = 'Subject name format: the value that the profile page shows'
+        'subject alternative names' = 'Subject alternative name: none'
+        'certificate type' = 'Certificate type: Device'
+        'key usage' = 'Key usage: Digital signature'
+        'extended key usages' = 'Extended key usage: Client Authentication'
     }
 
     # The script for reading the profiles of Intune ends here. It gives the
@@ -277,6 +294,7 @@
             Write-Host "Granted $($p.Name)."
         }
 
+        $wrong = @()
         if ($v.Scep) {
             $root = $null
             $names = @()
@@ -297,7 +315,8 @@
             $scep = FindProfile $v.Scep.Marker
             if ($scep) {
                 SameProfile $scep
-                Write-Host "The Intune profile '$($scep.displayName)' already exists and was not changed. To get one with the current values, delete it and run the script again."
+                $wrong = @((Differences $scep).Setting | Select-Object -Unique)
+                Write-Host "The Intune profile '$($scep.displayName)' already exists and was not changed.$(if (!$wrong) { ' To get one with the current values, delete it and run the script again.' })"
             }
             else {
                 $settings = @{
@@ -321,10 +340,15 @@
         $next = @('Copy the last line into VERNIMP, field Result of the script.')
         if ($v.ClientId) { $next = @('Choose Check connection on the profile page in VERNIMP.') }
         if ($v.Approve) { $next += 'Approve the enrollment on the same page. Devices get no certificate before that.' }
-        if ($v.Scep -and $v.ReadsProfiles) { $next += 'Wait until the profile page in VERNIMP asks for it. Then assign these profiles in Intune to the same group of Windows devices. Start with one device.' }
+        if ($wrong) {
+            $first = ''
+            if ($wrong -contains 'subject name format') { $first = 'Wait until the profile page in VERNIMP says that no Intune profile has the mark. If you go on earlier, the new mark can be lost. Then: ' }
+            $next += "${first}In Intune, correct the profile '$($scep.displayName)'.`n" + (@($wrong | ForEach-Object { "     - $($right[$_])" }) -join "`n")
+        }
+        elseif ($v.Scep -and $v.ReadsProfiles) { $next += 'Wait until the profile page in VERNIMP asks for it. Then assign these profiles in Intune to the same group of Windows devices. Start with one device.' }
         elseif ($v.Scep) { $next += 'In Intune, assign these profiles to the same group of Windows devices. Start with one device.' }
         for ($i = 0; $i -lt $next.Count; $i++) { Write-Host "  $($i + 1). $($next[$i])" }
-        if ($v.Scep) {
+        if ($v.Scep -and !$wrong) {
             foreach ($name in $names) { Write-Host "     - $name" }
             if ($v.Verify) { Write-Host "     $($v.Verify)" }
         }

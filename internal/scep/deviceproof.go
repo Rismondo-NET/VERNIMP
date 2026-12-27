@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	wire "github.com/smallstep/scep"
@@ -24,11 +25,12 @@ import (
 // profile puts before the device ID. Without a list of device IDs a request is
 // also only accepted while the SCEP profiles that Microsoft Graph shows prove
 // that no other one can ask for a name with the mark. deviceProof is what the
-// readings showed, and refuses decides from it.
+// readings showed, and verdict decides from it.
 
 const (
 	proofLife = 5 * time.Minute // how long a reading counts for a certificate
 	// proofGap is the time without a reading after which it counts as an outage.
+	// A profile that is new then may have been another one in between.
 	proofGap = 30 * time.Minute
 	// proofRetry keeps many devices from asking Graph again and again while a
 	// reading does not help.
@@ -66,11 +68,19 @@ type deviceProof struct {
 	mark                  string
 	covered, exposed, gap bool
 	pinned                *pinnedProfile
-	others                map[string]string // the revision of each other profile
-	read, tried           int64
-	problem               string
-	about, detail         string // the Intune profile, and what is wrong with it
-	lost                  string
+	// asking says that the assignments of the pinned profile were seen to
+	// change, and assigned is what they were last. It stays until somebody
+	// accepts them, also when the change is taken back.
+	asking        bool
+	assigned      string
+	others        map[string]string // the revision of each other profile
+	read, tried   int64
+	problem       string
+	about, detail string // the Intune profile, and what is wrong with it
+	lost          string
+	// open is stored before Graph is asked, and ends with the answer.
+	// interrupted says that a reading never came to its answer.
+	open, interrupted bool
 }
 
 // pinnedProfile is the one Intune profile whose devices may enroll.
@@ -102,11 +112,13 @@ func newMark() (string, error) {
 func revision(f intune.CertificateProfile) string { return f.Version + " " + f.Modified }
 
 // take adds what a reading showed. A finding counts from every reading, also
-// from one with a gap or an older one. Only a complete one that is not older
-// settles anything.
-func (d *deviceProof) take(r deviceReading) {
+// from one with a gap, an older one or that of another profile in the tenant.
+// Only a complete one of the profile itself that is not older settles anything.
+func (d *deviceProof) take(r deviceReading, itself bool) {
 	older := r.started < d.tried
-	d.tried = max(d.tried, r.started)
+	if itself {
+		d.tried = max(d.tried, r.started)
+	}
 	var own []intune.CertificateProfile
 	var found, about, detail string
 	find := func(code, name, text string) {
@@ -146,21 +158,31 @@ func (d *deviceProof) take(r deviceReading) {
 	case len(own) > 1:
 		find(proofCopy, own[1].Name, "")
 	case d.pinned == nil:
-	case r.app != (Intune{TenantID: d.pinned.Tenant, ClientID: d.pinned.Client}),
+	case itself && !d.proves(&r.app),
 		len(own) == 1 && own[0].ID != d.pinned.ID, len(own) == 0 && r.complete && !older:
 		find(proofChanged, "", "")
 	}
 	if found != "" {
 		d.exposed = exposed
-		if d.problem, d.about, d.detail, d.covered = found, about, detail, false; exposed && d.lost == "" {
-			d.lost = found
-		}
+		d.end(found)
+		d.about, d.detail = about, detail
 		return
 	}
 	if older {
 		return
 	}
 	d.exposed = exposed
+	if d.pinned != nil && len(own) == 1 {
+		if now, known := r.Assignments[own[0].ID]; known && (d.asking || now != d.pinned.Assignments) {
+			d.asking, d.assigned = true, now
+		}
+	}
+	if !itself {
+		if d.asking && (d.problem == "" || d.problem == proofAssign || d.problem == proofConfirm) {
+			d.problem, d.about = d.asks(), shown(own[0].Name, 256)
+		}
+		return
+	}
 	if !r.complete {
 		d.problem, d.about, d.detail, d.gap = r.problem, "", r.detail, true
 		return
@@ -186,9 +208,38 @@ func (d *deviceProof) take(r deviceReading) {
 	case d.lost != "":
 	case d.pinned == nil:
 		d.pinned = &pinnedProfile{Tenant: r.app.TenantID, Client: r.app.ClientID, ID: own[0].ID, Revision: revision(own[0]), Assignments: r.Assignments[own[0].ID]}
-	case d.pinned.Assignments != r.Assignments[own[0].ID]:
-		d.problem, d.about = proofConfirm, shown(own[0].Name, 256)
+	case d.asking:
+		d.problem, d.about = d.asks(), shown(own[0].Name, 256)
 	}
+}
+
+// end stops the issuing because of a finding. A mark that a device can know is
+// lost with it.
+func (d *deviceProof) end(finding string) {
+	if d.problem, d.about, d.detail, d.covered = finding, "", "", false; d.exposed && d.lost == "" {
+		d.lost = finding
+	}
+}
+
+// asks is what the assignments wait for: a group, or somebody who accepts them.
+func (d *deviceProof) asks() string {
+	if d.assigned == "" {
+		return proofAssign
+	}
+	return proofConfirm
+}
+
+// revision names the assignments, with their filters, that somebody can accept.
+func (d *deviceProof) revision() string {
+	if d.pinned == nil || !d.asking {
+		return ""
+	}
+	return digestOf([]byte(d.pinned.ID + "\n" + d.assigned))
+}
+
+// proves says whether the proof was made through this app registration.
+func (d *deviceProof) proves(app *Intune) bool {
+	return app != nil && d.pinned != nil && *app == Intune{TenantID: d.pinned.Tenant, ClientID: d.pinned.Client}
 }
 
 // changedOthers says whether a profile is new or has another revision. One that
@@ -202,34 +253,37 @@ func changedOthers(before, now map[string]string) bool {
 	return false
 }
 
-// refuses decides whether a request with the mark may get its certificate now.
-// It returns the reason why not, or an empty text.
-func (d *deviceProof) refuses(app *Intune, now time.Time) string {
+// verdict decides whether a request with the mark may get its certificate now.
+// refusal says why not, and is empty only together with proofOn. state is the
+// one thing to do next. The page shows what issuing uses, because both come
+// from here.
+func (d *deviceProof) verdict(app *Intune, now time.Time) (state, refusal string) {
 	switch {
-	case d == nil || app == nil:
-		return "unproven"
+	case d == nil:
+		return proofUnread, "unproven"
 	case d.lost != "":
-		return "lost"
-	case d.problem != "" || !d.covered || d.pinned == nil || *app != (Intune{TenantID: d.pinned.Tenant, ClientID: d.pinned.Client}):
-		return "unproven"
+		if slices.Contains([]string{proofOpen, proofFormat, proofCopy, proofRefused, proofFailed}, d.problem) {
+			return d.problem, "lost"
+		}
+		return proofNewMark, "lost"
+	case d.problem != "":
+		return d.problem, "unproven"
+	case d.interrupted || !d.covered || !d.proves(app):
+		return proofUnread, "unproven"
 	case now.Before(store.T(d.read)) || now.Sub(store.T(d.read)) > proofLife:
-		return "stale"
+		return proofUnread, "stale"
 	}
-	return ""
+	return proofOn, ""
 }
 
-// state is the one thing to do next, or proofOn.
-func (d *deviceProof) state(now time.Time) string {
-	repair := []string{proofOpen, proofFormat, proofCopy, proofRefused, proofFailed}
-	switch {
-	case d.lost != "" && !slices.Contains(repair, d.problem):
-		return proofNewMark
-	case d.problem != "":
-		return d.problem
-	case now.Sub(store.T(d.read)) > proofGap:
-		return proofUnread
-	}
-	return proofOn
+func (d *deviceProof) refuses(app *Intune, now time.Time) string {
+	_, refusal := d.verdict(app, now)
+	return refusal
+}
+
+func (d *deviceProof) state(app *Intune, now time.Time) string {
+	state, _ := d.verdict(app, now)
+	return state
 }
 
 // DeviceEnrollment says whether devices without a list of IDs can enroll, and
@@ -240,10 +294,12 @@ type DeviceEnrollment struct {
 	MarkLost bool `json:"markLost"`
 	// Cause says why the mark was lost.
 	Cause string `json:"cause,omitempty"`
-	// IntuneProfile and Detail are only for people who may change the profile.
-	IntuneProfile string     `json:"intuneProfile,omitempty"`
-	Detail        string     `json:"detail,omitempty"`
-	ReadAt        *time.Time `json:"readAt,omitempty"`
+	// The next three are only for people who may change the profile.
+	// AssignmentsRevision names the assignments that the state confirm is about.
+	IntuneProfile       string     `json:"intuneProfile,omitempty"`
+	Detail              string     `json:"detail,omitempty"`
+	AssignmentsRevision string     `json:"assignmentsRevision,omitempty"`
+	ReadAt              *time.Time `json:"readAt,omitempty"`
 }
 
 // proof loads the mark of a device identity profile and what is known about it.
@@ -253,18 +309,24 @@ func (s *Server) proof(ctx context.Context, q store.Querier, p *Profile) error {
 	}
 	d := &deviceProof{}
 	var pinned, others string
-	err := q.QueryRowContext(ctx, `SELECT mark,covered,exposed,gap,pinned,others,read_ms,tried_ms,problem,about,detail,lost FROM scep_device_proofs WHERE profile_id=?`, p.ID).
-		Scan(&d.mark, &d.covered, &d.exposed, &d.gap, &pinned, &others, &d.read, &d.tried, &d.problem, &d.about, &d.detail, &d.lost)
+	under := s.readingNow(p.Intune)
+	err := q.QueryRowContext(ctx, `SELECT mark,covered,exposed,gap,pinned,asking,assigned,others,reading,read_ms,tried_ms,problem,about,detail,lost FROM scep_device_proofs WHERE profile_id=?`, p.ID).
+		Scan(&d.mark, &d.covered, &d.exposed, &d.gap, &pinned, &d.asking, &d.assigned, &others, &d.open, &d.read, &d.tried, &d.problem, &d.about, &d.detail, &d.lost)
 	if errors.Is(err, sql.ErrNoRows) { // it accepts nothing until it gets a mark
 		d.lost = lostEarly
 	} else if err := errors.Join(err, json.Unmarshal([]byte(pinned), &d.pinned), json.Unmarshal([]byte(others), &d.others)); err != nil {
 		return err
 	}
+	// A reading of this server can start or end while the row is read.
+	d.interrupted = d.open && !under && !s.readingNow(p.Intune)
 	p.proven = d
 	if !p.WithoutList || p.Intune == nil {
 		return nil
 	}
-	e := &DeviceEnrollment{State: d.state(s.now()), MarkLost: d.lost != "", Cause: d.lost, IntuneProfile: d.about, Detail: d.detail}
+	e := &DeviceEnrollment{State: d.state(p.Intune, s.now()), MarkLost: d.lost != "", Cause: d.lost, IntuneProfile: d.about, Detail: d.detail}
+	if e.State == proofConfirm {
+		e.AssignmentsRevision = d.revision()
+	}
 	if d.read != 0 {
 		at := store.T(d.read)
 		e.ReadAt = &at
@@ -279,8 +341,8 @@ func saveProof(ctx context.Context, tx *sql.Tx, profile string, d *deviceProof) 
 	if d.others == nil {
 		d.others = map[string]string{}
 	}
-	_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO scep_device_proofs(profile_id,mark,covered,exposed,gap,pinned,others,read_ms,tried_ms,problem,about,detail,lost) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		profile, d.mark, d.covered, d.exposed, d.gap, store.JSONString(d.pinned), store.JSONString(d.others), d.read, d.tried, d.problem, d.about, d.detail, d.lost)
+	_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO scep_device_proofs(profile_id,mark,covered,exposed,gap,pinned,asking,assigned,others,reading,read_ms,tried_ms,problem,about,detail,lost) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		profile, d.mark, d.covered, d.exposed, d.gap, store.JSONString(d.pinned), d.asking, d.assigned, store.JSONString(d.others), d.open, d.read, d.tried, d.problem, d.about, d.detail, d.lost)
 	return err
 }
 
@@ -296,16 +358,20 @@ func freshMark(ctx context.Context, tx *sql.Tx, profile string) (*deviceProof, e
 }
 
 // readDevices asks Graph for the SCEP profiles and for the assignments of those
-// with the mark. The time it counts from is before the first question.
-// Nobody who hangs up can end it, because a reading without an end stops the
-// issuing.
-func (s *Server) readDevices(ctx context.Context, p Profile, limit time.Duration) (deviceReading, error) {
-	ctx, cancel := clock.WithTimeout(context.WithoutCancel(ctx), limit)
+// with one of the marks. The time it counts from is before the first question.
+func (s *Server) readDevices(ctx context.Context, p Profile, marks map[string]string, limit time.Duration) (deviceReading, error) {
+	ctx, cancel := clock.WithTimeout(ctx, limit)
 	defer cancel()
 	r := deviceReading{started: store.Ms(s.now()), app: *p.Intune}
 	err := s.askIntune(ctx, p, func(ctx context.Context, app intune.App) (err error) {
 		r.Reading, err = s.opts.Intune.ReadProfiles(ctx, app, func(f intune.CertificateProfile) bool {
-			return strings.Contains(strings.ToUpper(f.Custom), p.proven.mark)
+			text := strings.ToUpper(f.Custom)
+			for _, mark := range marks {
+				if strings.Contains(text, mark) {
+					return true
+				}
+			}
+			return false
 		})
 		return err
 	})
@@ -324,15 +390,29 @@ func (s *Server) readDevices(ctx context.Context, p Profile, limit time.Duration
 	return r, nil
 }
 
+// tenantReading is the one place for readings of an Entra tenant. active says
+// that this server waits for an answer now.
+type tenantReading struct {
+	turn   chan struct{}
+	active atomic.Bool
+}
+
+func (s *Server) tenantReading(tenant string) *tenantReading {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.readings[tenant] == nil {
+		s.readings[tenant] = &tenantReading{turn: make(chan struct{}, 1)}
+	}
+	return s.readings[tenant]
+}
+
+func (s *Server) readingNow(app *Intune) bool {
+	return app != nil && s.tenantReading(app.TenantID).active.Load()
+}
+
 // oneReading lets one reading at a time ask an Entra tenant.
 func (s *Server) oneReading(ctx context.Context, tenant string, do func() error) error {
-	s.mu.Lock()
-	turn := s.readings[tenant]
-	if turn == nil {
-		turn = make(chan struct{}, 1)
-		s.readings[tenant] = turn
-	}
-	s.mu.Unlock()
+	turn := s.tenantReading(tenant).turn
 	select {
 	case turn <- struct{}{}:
 	case <-ctx.Done():
@@ -342,6 +422,93 @@ func (s *Server) oneReading(ctx context.Context, tenant string, do func() error)
 	return do()
 }
 
+// readTenant reads the Intune profiles through p and stores what they prove. The
+// caller has the turn of the tenant. Nobody who hangs up can end the reading or
+// lose what it finds. Its intent is stored first, so that a server that ends in
+// between leaves no proof behind that counts.
+func (s *Server) readTenant(ctx context.Context, actor string, p Profile, limit time.Duration) (deviceReading, error) {
+	active := &s.tenantReading(p.Intune.TenantID).active
+	defer active.Store(false)
+	marks := map[string]string{} // by profile
+	if err := s.ca.DB.Tx(ctx, func(tx *sql.Tx) error {
+		others, err := s.sameEntra(ctx, tx, p.Intune.TenantID)
+		if err != nil {
+			return err
+		}
+		for _, o := range others {
+			d := o.proven
+			if marks[o.ID] = d.mark; d.open { // the reading before this one never ended
+				if d.gap = true; d.problem == "" {
+					d.problem = proofUnread
+				}
+			}
+			d.open = true
+			if err := saveProof(ctx, tx, o.ID, d); err != nil {
+				return err
+			}
+		}
+		active.Store(true) // last, while no other transaction can sign
+		return nil
+	}); err != nil {
+		return deviceReading{}, err
+	}
+	ctx = context.WithoutCancel(ctx)
+	r, err := s.readDevices(ctx, p, marks, limit)
+	if err != nil {
+		return r, err
+	}
+	return r, s.ca.DB.Tx(ctx, func(tx *sql.Tx) error {
+		others, err := s.sameEntra(ctx, tx, r.app.TenantID)
+		if err != nil {
+			return err
+		}
+		for _, o := range others {
+			if marks[o.ID] != o.proven.mark {
+				continue // a mark that is newer than the question
+			}
+			who, itself := "system", o.ID == p.ID && *o.Intune == r.app
+			if itself {
+				who = actor
+			}
+			o.proven.open = false
+			if err := s.keepProof(ctx, tx, who, o, r, itself); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// sameEntra lists the profiles without a list that are connected to a tenant.
+func (s *Server) sameEntra(ctx context.Context, tx *sql.Tx, tenant string) ([]Profile, error) {
+	var ids []string
+	rows, err := tx.QueryContext(ctx, "SELECT profile_id FROM scep_device_proofs ORDER BY profile_id")
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			break
+		}
+		ids = append(ids, id)
+	}
+	if err := errors.Join(err, rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	var out []Profile
+	for _, id := range ids {
+		p, err := s.profile(ctx, tx, id)
+		if err != nil {
+			return nil, err
+		}
+		if p.WithoutList && p.Intune != nil && p.Intune.TenantID == tenant {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
 // due says whether it is time for a reading.
 func (d *deviceProof) due(now time.Time, life, retry time.Duration) bool {
 	last, wait := d.read, life
@@ -349,7 +516,7 @@ func (d *deviceProof) due(now time.Time, life, retry time.Duration) bool {
 		last, wait = d.tried, retry
 	}
 	since := now.Sub(store.T(last))
-	return since < 0 || since >= wait
+	return d.interrupted || since < 0 || since >= wait
 }
 
 // proveDevices reads the Intune profiles outside of any transaction, if the
@@ -362,34 +529,24 @@ func (s *Server) proveDevices(ctx context.Context, id string, life, retry, limit
 	}
 	return s.oneReading(ctx, seen.Intune.TenantID, func() error {
 		p, err := s.profile(ctx, s.db(), id)
-		if err != nil || !p.WithoutList || p.Intune == nil || !p.proven.due(s.now(), life, retry) {
+		if err != nil || !p.WithoutList || p.Intune == nil || p.Intune.TenantID != seen.Intune.TenantID || !p.proven.due(s.now(), life, retry) {
 			return err
 		}
-		r, err := s.readDevices(ctx, p, limit)
-		if err != nil {
-			return err
-		}
-		ctx := context.WithoutCancel(ctx)
-		return s.ca.DB.Tx(ctx, func(tx *sql.Tx) error {
-			now, err := s.profile(ctx, tx, id)
-			if err != nil || !now.WithoutList || now.Intune == nil || *now.Intune != r.app || now.proven.mark != p.proven.mark {
-				return err // it belongs to another connection or mark
-			}
-			return s.keepProof(ctx, tx, "system", now, r)
-		})
+		_, err = s.readTenant(ctx, "system", p, limit)
+		return err
 	})
 }
 
 // keepProof stores a reading, writes a change of the state to the audit log and
 // keeps the one alert.
-func (s *Server) keepProof(ctx context.Context, tx *sql.Tx, actor string, p Profile, r deviceReading) error {
+func (s *Server) keepProof(ctx context.Context, tx *sql.Tx, actor string, p Profile, r deviceReading, itself bool) error {
 	d := p.proven
-	before, lost := d.state(s.now()), d.lost
-	d.take(r)
+	before, lost := d.state(p.Intune, s.now()), d.lost
+	d.take(r, itself)
 	if err := saveProof(ctx, tx, p.ID, d); err != nil {
 		return err
 	}
-	if after := d.state(s.now()); after != before || lost != d.lost {
+	if after := d.state(p.Intune, s.now()); after != before || lost != d.lost {
 		if err := s.event(ctx, tx, actor, "scep.device_proof_changed", p.ID, map[string]any{"state": after, "lost": d.lost}); err != nil {
 			return err
 		}
@@ -403,7 +560,7 @@ func (s *Server) warnProof(ctx context.Context, tx *sql.Tx, p Profile) error {
 	d := p.proven
 	quiet := !p.Enabled || !p.WithoutList || p.Intune == nil || d == nil
 	if !quiet {
-		switch d.state(s.now()) {
+		switch d.state(p.Intune, s.now()) {
 		case proofOn, proofMissing, proofAssign:
 			quiet = true
 		case proofUnread, proofRefused, proofFailed: // a short outage, or a permission that Entra ID does not apply yet
@@ -450,15 +607,18 @@ func (s *Server) NewDeviceMark(ctx context.Context, actor, id string) (Profile, 
 			if err := s.event(ctx, tx, actor, "scep.device_mark_replaced", id, nil); err != nil {
 				return err
 			}
+			if err := s.withholdEnded(ctx, tx, id); err != nil {
+				return err
+			}
 			if r == nil || !p.WithoutList || p.Intune == nil || *p.Intune != r.app {
 				return s.warnProof(ctx, tx, p)
 			}
-			return s.keepProof(ctx, tx, actor, p, *r)
+			return s.keepProof(ctx, tx, actor, p, *r, true)
 		})
 	}
 	if seen.WithoutList && seen.Intune != nil && s.opts.Intune != nil {
 		err = s.oneReading(ctx, seen.Intune.TenantID, func() error {
-			r, err := s.readDevices(ctx, seen, intuneTimeout)
+			r, err := s.readTenant(ctx, actor, seen, intuneTimeout)
 			if err != nil {
 				return err
 			}
@@ -473,18 +633,26 @@ func (s *Server) NewDeviceMark(ctx context.Context, actor, id string) (Profile, 
 	return s.Profile(ctx, id)
 }
 
-// ConfirmDeviceAssignments accepts the groups that the Intune profile is
-// assigned to now.
-func (s *Server) ConfirmDeviceAssignments(ctx context.Context, actor, id string) (Profile, error) {
+// ConfirmDeviceAssignments accepts the groups and filters that the Intune
+// profile is assigned to. revision names the ones that the administrator was
+// asked about, and a new reading has to find exactly those.
+func (s *Server) ConfirmDeviceAssignments(ctx context.Context, actor, id, revision string) (Profile, error) {
 	seen, err := s.profile(ctx, s.db(), id)
 	if err != nil {
 		return Profile{}, err
 	}
-	if !seen.WithoutList || seen.Intune == nil {
+	if !seen.WithoutList || seen.Intune == nil || s.opts.Intune == nil {
 		return Profile{}, conflict("this profile does not depend on the assignments in Intune")
 	}
-	err = s.oneReading(ctx, seen.Intune.TenantID, func() error {
-		r, err := s.readDevices(ctx, seen, intuneTimeout)
+	other := conflict("the assignments in Intune are no longer those that you were asked about. Open the profile again and compare them")
+	asked := func(p Profile) bool {
+		return p.WithoutList && p.proven.state(p.Intune, s.now()) == proofConfirm && revision != "" && p.proven.revision() == revision
+	}
+	if !asked(seen) {
+		return Profile{}, other
+	}
+	if err := s.oneReading(ctx, seen.Intune.TenantID, func() error {
+		r, err := s.readTenant(ctx, actor, seen, intuneTimeout)
 		if err != nil {
 			return err
 		}
@@ -493,23 +661,15 @@ func (s *Server) ConfirmDeviceAssignments(ctx context.Context, actor, id string)
 			if err != nil {
 				return err
 			}
-			if !p.WithoutList || p.Intune == nil || *p.Intune != r.app || p.proven.mark != seen.proven.mark {
-				return conflict("this profile was changed at the same time. Try again")
+			// Only this very reading counts, and only for the profile it was made for.
+			if d := p.proven; !asked(p) || !r.complete || d.read != r.started || d.mark != seen.proven.mark || *p.Intune != r.app {
+				return other
 			}
-			if err := s.keepProof(ctx, tx, actor, p, r); err != nil {
-				return err
-			}
-			if d := p.proven; d.problem == proofConfirm && d.lost == "" {
-				d.pinned.Assignments, d.problem, d.about = r.Assignments[d.pinned.ID], "", ""
-				if err := saveProof(ctx, tx, id, d); err != nil {
-					return err
-				}
-				return errors.Join(s.event(ctx, tx, actor, "scep.device_assignments_confirmed", id, nil), s.warnProof(ctx, tx, p))
-			}
-			return nil
+			d := p.proven
+			d.pinned.Assignments, d.asking, d.assigned, d.problem, d.about = d.assigned, false, "", "", ""
+			return errors.Join(saveProof(ctx, tx, id, d), s.event(ctx, tx, actor, "scep.device_assignments_confirmed", id, nil), s.warnProof(ctx, tx, p))
 		})
-	})
-	if err != nil {
+	}); err != nil {
 		return Profile{}, err
 	}
 	return s.Profile(ctx, id)
@@ -542,9 +702,9 @@ func (p Profile) unmark(r *request) {
 var markPattern = regexp.MustCompile(`^[A-Z2-7]{26}$`)
 
 // proofRefusal is the refusal for a reason of refuses. Only a lost mark is
-// final. In every other case the device asks again by itself.
+// final. In every other case the same request can be repeated.
 func proofRefusal(reason string) error {
-	return &refusal{info: wire.BadRequest, cause: causeDeviceID + ":" + reason, retry: reason != "lost" && reason != "not_listed"}
+	return &refusal{info: wire.BadRequest, cause: causeDeviceID + ":" + reason, retry: lateReason(reason) == ""}
 }
 
 // sweepProofs reads the Intune profiles in the background, so that a finding
@@ -564,7 +724,7 @@ func (s *Server) sweepProofs(ctx context.Context, profiles []Profile) error {
 			if err != nil {
 				return err
 			}
-			return s.warnProof(ctx, tx, now)
+			return errors.Join(s.withholdEnded(ctx, tx, p.ID), s.warnProof(ctx, tx, now))
 		}))
 	}
 	return errors.Join(errs...)

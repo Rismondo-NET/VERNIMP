@@ -135,7 +135,7 @@ var explanations = map[string]explanation{
 		"Open the profile. It names the cause. Renew the registration certificate or choose {Choose another certificate}."},
 	"scep_acme_withheld": {"Device certificate withheld", "The CA issued a certificate outside the enrollment profile.",
 		"Open the certificate and decide whether to revoke it. Orders for these names on this profile are paused. After correcting the CA or template, an administrator can use “Resume enrollment” in Alerts. If the key was compromised, the device needs a new key."},
-	"scep_certificate_withheld": {"SCEP or EST profile stopped after a wrong certificate", "The CA issued a certificate that this SCEP or EST profile does not allow. The device did not receive it, and the profile sends no more requests to the CA.",
+	"scep_certificate_withheld": {"SCEP or EST profile stopped after a wrong certificate", "The CA issued a certificate that this SCEP or EST profile does not allow, or no longer allowed before the device got it. The device did not receive it, and the profile sends no more requests to the CA.",
 		"Open the profile and the certificate it names. Revoke the certificate: at the CA for AD CS, on its page for a VERNIMP CA. Correct the template or the CA. Then choose {Go on} on the profile."},
 	"scep_device_proof": {"Intune devices get no certificates", "This SCEP profile has no list of devices, and VERNIMP cannot confirm that only the intended Intune profile can ask for certificates with a device ID.",
 		"Open the SCEP profile. It names the one thing that is missing and what settles it."},

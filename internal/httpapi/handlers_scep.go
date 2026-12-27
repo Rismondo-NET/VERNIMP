@@ -228,7 +228,13 @@ func (s *Server) confirmSCEPIntuneAssignments(c *call) (int, any, error) {
 	if c.token == "" {
 		return failed(errForbidden)
 	}
-	p, err := s.as(c).ConfirmSCEPIntuneAssignments(c.r.Context(), c.id())
+	var in struct {
+		Revision string `json:"revision"`
+	}
+	if err := decode(c, &in); err != nil {
+		return failed(err)
+	}
+	p, err := s.as(c).ConfirmSCEPIntuneAssignments(c.r.Context(), c.id(), in.Revision)
 	if err != nil {
 		return failed(err)
 	}

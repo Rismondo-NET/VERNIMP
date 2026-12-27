@@ -1334,7 +1334,7 @@ paths:
       operationId: newSCEPIntuneMark
       description: >-
         Intune puts the mark before the device ID in every request, so that VERNIMP knows the Intune profile it comes
-        from. The previous mark is refused at once, also for requests under way, and never comes back. For a profile
+        from. The previous mark is refused at once and never comes back. Without a list, a certificate that was signed under it and that no device got yet is withheld, which stops the profile. For a profile
         without a list, VERNIMP reads the SCEP profiles of Intune first. The Intune profile then needs the new subject
         name format, which GET intune-script returns. Only for administrators, in a console session.
       parameters:
@@ -1353,10 +1353,21 @@ paths:
       operationId: confirmSCEPIntuneAssignments
       description: >-
         For a device identity profile without a list whose deviceEnrollment state is confirm. VERNIMP reads the profile in
-        Intune again and accepts the groups that it is assigned to now. Any other finding stays. A profile with a list,
-        or without a connection, answers 409. Only for administrators, in a console session.
+        Intune again and accepts its groups and filters, if they still are the ones of the revision. Otherwise, and in any
+        other state, it answers 409 and accepts nothing. Read the profile again and ask about the new revision. What the
+        reading found stays. Only for administrators, in a console session.
       parameters:
       - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision]
+              properties:
+                revision: {type: string, description: deviceEnrollment.assignmentsRevision of the profile that the administrator saw.}
       responses:
         '200':
           description: The profile after the reading.
@@ -1478,7 +1489,7 @@ paths:
                   appName: {type: string, description: The name of the app registration that the script creates. A connected profile has one already and gets no name here.}
                   certificateProfiles: {type: array, items: {type: string}, description: The names of the trusted certificate profiles in Intune.}
                   scepProfile: {type: string, description: The name of the SCEP certificate profile in Intune.}
-                  subject: {type: string, description: 'The subject the devices request. With Microsoft AD CS they request a DNS name also as alternative name, because the CA gets the request unchanged.'}
+                  subject: {type: string, description: 'The subject the devices request. With Microsoft AD CS they request a DNS name also as alternative name, because the CA gets the request unchanged. For a device identity profile it has the mark and is always present, also when missing is.'}
                   renewalThreshold: {type: integer, description: The share of the lifetime in percent that is left when Windows starts to renew with that SCEP certificate profile.}
                   validitySeconds: {type: integer, format: int64, description: 'How long certificates are valid. With Microsoft AD CS it is the validity of the template in the newest reading of each agent. It is missing if VERNIMP does not know it, also if two agents read something different or the CA does not offer the template in a newest reading. The script then assumes one year. The CA can issue for a shorter time.'}
                   validityReadAt: {type: string, format: date-time, description: When an agent last read that validity from Active Directory. Only with Microsoft AD CS and a known validity.}
@@ -17040,7 +17051,7 @@ components:
       properties:
         protocol: {type: string, enum: [scep, est], default: scep, description: Cannot change after the profile was created.}
         kind: {type: string, enum: [device_identity], description: 'Absent for every other profile. device_identity issues certificates that name exactly one Entra device ID and serve client authentication alone. It is chosen when the profile is created and cannot change later; omitted from a change, the kind stays. It needs protocol scep, authorization intune and a VERNIMP CA whose policy has no name patterns, allows client certificates (tls_client or tls_both) and whose chain has no permitted name constraints. extendedKeyUsages must be [client_auth] and keyUsages [digital_signature] (both are filled in when empty). names may only hold commonNames, a list of lower-case, nonzero device IDs; names.intune is refused. An empty list on POST creates a profile without a list, see withoutList. The tenant of intune cannot change. A request needs a subject with exactly one CN, made of the mark of the profile, a hyphen and the device ID, no alternative names and no SID extension, so the certificate gives no SID-based Kerberos mapping. The certificate has the device ID alone as its CN. VERNIMP checks the CA and the ID again before it signs, and the signed certificate after; one with more is kept from the device, and the profile stops. VERNIMP does not revoke it by itself.'}
-        withoutList: {type: boolean, description: 'Only for kind device_identity, and omitted when false. Every device that Intune confirms can enroll, instead of the IDs in names.commonNames. This holds only while a reading of the SCEP profiles in Intune, at most 5 minutes old, shows that exactly one profile has the mark and no other one can ask for a name with it. Otherwise nothing is issued, and deviceEnrollment says what is missing. Whoever can edit or assign SCEP profiles in Intune can then cause certificates. POST with an empty list sets it. PUT with an emptied list needs it explicitly. Together with a list it is refused. A change from a list to none makes a new mark and ends the enrollment grant.'}
+        withoutList: {type: boolean, description: 'Only for kind device_identity, and omitted when false. Every device that Intune confirms can enroll, instead of the IDs in names.commonNames. This holds only while a reading of the SCEP profiles in Intune, at most 5 minutes old, shows that exactly one profile has the mark and no other profile in the list that VERNIMP reads can ask for a name with it. It does not see other kinds of profiles, for example in the settings catalog, and the mark does not protect against one that lets a device or user influence the common name. Otherwise nothing is issued, and deviceEnrollment says what is missing. Whoever can edit or assign SCEP profiles in Intune can then cause certificates. POST with an empty list sets it. PUT with an emptied list needs it explicitly. Together with a list it is refused. A change from a list to none makes a new mark and ends the enrollment grant.'}
         template: {type: string, description: 'The AD CS template, by its template name. Required for an AD CS CA and ignored for every other CA. It can differ from the template of the CA profile. The Windows agent must allow the pair for devices.'}
         registrationCertificateId: {type: string, description: 'A certificate of the same AD CS CA that VERNIMP holds with its RSA key and renews. SCEP devices then get their replies from it. The SCEP client of Windows, and with it Intune, needs one, because it accepts only a certificate from the CA that also signed the registration authority. Its key usage must allow digital signature and key encipherment. Only for SCEP with an AD CS CA. Empty uses a self-signed registration authority, which other clients accept. A change does not end the enrollment grant of a production profile.'}
         authorization: {type: string, enum: [static, one_time, manual, intune], description: 'An AD CS CA refuses static, because the challenge would reach the CA. EST only accepts one_time, whose challenges are its enrollment secrets.'}
@@ -17121,17 +17132,18 @@ components:
               sha256: {type: string}
               expiresAt: {type: string, format: date-time}
               replacing: {type: boolean, description: The previous certificate stays in use until Entra ID accepts this one.}
-          status: {type: string, enum: [active, disabled, grant_needed, challenge_needed, connect_needed, credential_needed, listener_needed, agent_update_needed, registration_needed, proof_needed, stopped, unavailable], description: 'proof_needed means that a device identity profile without a list issues nothing now, which deviceEnrollment explains. connect_needed means that the profile has no Entra app registration yet. Devices get no certificate and Intune is not asked until the two IDs are saved. stopped means that the CA issued a certificate that the profile does not allow, which stopped explains. registration_needed means that the registration certificate cannot be used, which registrationCertificate explains. Devices get no answer until it is renewed or replaced. listener_needed means that est_listen is no longer set. agent_update_needed means no eligible Windows agent meets the profile requirement (1.1.51 for Intune or 1.1.42 otherwise). Only a top-level validity period attribute requires 1.1.51. Requests without one can proceed with 1.1.42 or later.'}
+          status: {type: string, enum: [active, disabled, grant_needed, challenge_needed, connect_needed, credential_needed, listener_needed, agent_update_needed, registration_needed, proof_needed, stopped, unavailable], description: 'proof_needed means that a device identity profile without a list issues nothing now, which deviceEnrollment explains. connect_needed means that the profile has no Entra app registration yet. Devices get no certificate and Intune is not asked until the two IDs are saved. stopped means that the CA issued a certificate that the profile does not allow, or no longer allowed before the device got it, which stopped explains. Turning the profile off and on does not end it. registration_needed means that the registration certificate cannot be used, which registrationCertificate explains. Devices get no answer until it is renewed or replaced. listener_needed means that est_listen is no longer set. agent_update_needed means no eligible Windows agent meets the profile requirement (1.1.51 for Intune or 1.1.42 otherwise). Only a top-level validity period attribute requires 1.1.51. Requests without one can proceed with 1.1.42 or later.'}
           deviceEnrollment:
             type: object
             description: Present for a connected device identity profile without a list. It says whether devices can enroll now.
             required: [state, markLost]
             properties:
-              state: {type: string, enum: ['on', unread, refused, failed, missing, assign, confirm, new_mark, open, format, copy, changed], description: 'The one thing to do next. on: devices can enroll. unread: Intune was not read yet, or not lately. refused: the app registration may not read the profiles. failed: the reading failed. missing: no Intune profile has the mark. assign: the Intune profile has no group. confirm: its groups changed. open: another Intune profile can ask for the mark of this profile with the ID of any device, or VERNIMP cannot judge it. format, copy, changed: the Intune profile with the mark does not have the expected settings, exists twice, or was changed. new_mark: the mark no longer counts.'}
+              state: {type: string, enum: ['on', unread, refused, failed, missing, assign, confirm, new_mark, open, format, copy, changed], description: 'The one thing to do next. on: devices can enroll. unread: Intune was not read yet, not in the last 5 minutes, or not with this app registration. refused: the app registration may not read the profiles. failed: the reading failed. missing: no Intune profile has the mark. assign: the Intune profile has no group. confirm: its groups or filters were seen to change, and this stays until somebody accepts them, also when the change is taken back. open: another Intune profile can ask for the mark of this profile with the ID of any device, or VERNIMP cannot judge it. format, copy, changed: the Intune profile with the mark does not have the expected settings, exists twice, or was changed. new_mark: the mark no longer counts.'}
               markLost: {type: boolean, description: 'The profile needs a new mark, once the state is settled.'}
               cause: {type: string, enum: [open, format, copy, changed, early, gap, restored], description: Why the mark no longer counts.}
               intuneProfile: {type: string, description: 'The Intune profile that the state is about. Only for administrators.'}
               detail: {type: string, description: What Intune or Entra ID said. Only for administrators.}
+              assignmentsRevision: {type: string, description: 'Names the groups and filters that the state confirm is about, for POST intune-assignments. Only for administrators.'}
               readAt: {type: string, format: date-time, description: Start of the last complete reading.}
           stopped:
             type: object

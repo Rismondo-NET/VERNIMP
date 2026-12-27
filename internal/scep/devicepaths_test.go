@@ -3,6 +3,7 @@ package scep
 import (
 	"encoding/asn1"
 	"fmt"
+	"maps"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -226,9 +227,9 @@ func TestTheIntuneScriptComparesBeforeItWrites(t *testing.T) {
 		{"no names as null", ordinary, map[string]any{"customSubjectAlternativeNames": nil, "subjectAlternativeNameType": nil}, ""},
 		{"values left out", ordinary, map[string]any{"customSubjectAlternativeNames": "absent", "subjectAlternativeNameType": "absent", "subjectNameFormat": "absent", "certificateStore": "absent"}, ""},
 		{"device identity as made", identity, nil, ""},
-		{"another name format", identity, map[string]any{"subjectNameFormat": "commonName"}, "subject name format of the kind 'commonName'"},
-		{"another kind of alternative name", identity, map[string]any{"subjectAlternativeNameType": "emailAddress"}, "subject alternative names of the kind 'emailAddress'"},
-		{"user certificates", identity, map[string]any{"certificateStore": "user"}, "certificate type 'user'"},
+		{"another name format", identity, map[string]any{"subjectNameFormat": "commonName"}, "other values: subject name format."},
+		{"another kind of alternative name", identity, map[string]any{"subjectAlternativeNameType": "emailAddress"}, "other values: subject alternative names."},
+		{"user certificates", identity, map[string]any{"certificateStore": "user"}, "other values: certificate type."},
 		{"an ordinary profile for users", ordinary, map[string]any{"certificateStore": "user"}, "certificate type 'user'"},
 	}
 	jobs := []graphScenario{}
@@ -276,6 +277,74 @@ func TestTheIntuneScriptWithoutAList(t *testing.T) {
 		}
 		if strings.Contains(output, marks[i]) {
 			t.Error("the output has the mark")
+		}
+	}
+}
+
+// Whoever sets up the profiles by hand needs the subject with the mark, also
+// when the script cannot create them.
+func TestTheSetupByHandHasTheMarkedSubject(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, store.EnvLab, nil)
+	for i, names := range [][]string{nil, {deviceOne}} {
+		p, _ := w.profile(fmt.Sprint("Device sign-in ", i), AuthIntune, func(in *ProfileInput) {
+			in.Kind, in.Names, in.KeyTypes = KindDeviceIdentity, Names{CommonNames: names}, []string{"rsa-4096"}
+		})
+		got, err := w.s.IntuneScript(w.ctx, p.ID)
+		w.ok(err)
+		if got.Missing == "" || got.SCEPProfile != "" || got.Subject != "CN="+w.mark(p)+"-{{AAD_Device_ID}}" {
+			t.Errorf("%v: missing %q, subject %q", names, got.Missing, got.Subject)
+		}
+	}
+}
+
+// After a profile lost its list, the Intune profile still has the mark from
+// before. The script grants the new permission first and then says what to
+// correct. It does not change the Intune profile, and it does not show a mark.
+func TestTheScriptAfterTheListIsRemoved(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, store.EnvLab, nil)
+	p, _ := w.profile("Device sign-in", AuthIntune, func(in *ProfileInput) {
+		in.Kind, in.Names = KindDeviceIdentity, Names{CommonNames: []string{deviceOne}}
+	})
+	before := w.mark(p)
+	in := ProfileInput{Name: p.Name, CAID: p.CAID, Settings: p.Settings}
+	in.WithoutList, in.Names = true, Names{}
+	_, _, err := w.s.UpdateProfile(w.ctx, "admin", p.ID, in)
+	w.ok(err)
+	script, err := w.s.IntuneScript(w.ctx, p.ID)
+	w.ok(err)
+	there := map[string]any{"id": "e1", "displayName": "Made before", "description": "Created by the VERNIMP script. [VERNIMP " + p.ID + " SCEP]", "certificateStore": "machine",
+		"subjectNameFormat": "custom", "subjectNameFormatString": "CN=" + before + "-{{AAD_Device_ID}}", "subjectAlternativeNameType": "none",
+		"keyUsage": "digitalSignature", "extendedKeyUsages": []any{map[string]any{"objectIdentifier": "1.3.6.1.5.5.7.3.2"}}}
+	wrongUsage := maps.Clone(there)
+	wrongUsage["keyUsage"] = "keyEncipherment,digitalSignature"
+	jobs := []graphScenario{}
+	for _, profile := range []map[string]any{there, wrongUsage} {
+		jobs = append(jobs, graphScenario{Script: script.Script, Apps: []map[string]any{}, Profiles: []map[string]any{profile}, Runs: []graphRun{{Answer: "yes"}, {Answer: "yes"}}})
+	}
+	var got []graphResult
+	pwsh(t, map[string]any{"scenarios": jobs}, &got)
+	for i, r := range got {
+		output := strings.Join(r.Runs[0].Output, "\n")
+		if r.Runs[0].Problem != "" || len(r.Grants) != 3 || r.Runs[1].Problem != "" || r.Runs[1].Writes != 0 {
+			t.Fatalf("%d grants, second run writes %d\n%s%s\n%s", len(r.Grants), r.Runs[1].Writes, r.Runs[0].Problem, r.Runs[1].Problem, output)
+		}
+		for _, says := range []string{"Granted DeviceManagementConfiguration.Read.All", "Wait until the profile page in VERNIMP says that no Intune profile has the mark", "'Made before'", "Subject name format: the value that the profile page shows"} {
+			if !strings.Contains(output, says) {
+				t.Errorf("the output lacks %q:\n%s", says, output)
+			}
+		}
+		if strings.Contains(output, "Key usage: Digital signature") != (i == 1) {
+			t.Errorf("key usage:\n%s", output)
+		}
+		if strings.Contains(output, before) || strings.Contains(output, w.mark(p)) {
+			t.Error("the output has a mark")
+		}
+		for _, profile := range r.Profiles {
+			if profile["id"] == "e1" && profile["subjectNameFormatString"] != there["subjectNameFormatString"] {
+				t.Error("the script changed the existing profile")
+			}
 		}
 	}
 }

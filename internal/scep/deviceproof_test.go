@@ -234,7 +234,7 @@ func TestWhatEndsTheProof(t *testing.T) {
 	}{
 		{"the ordinary way", setup, proofOn, "", "", 1},
 		{"no reading", nil, proofUnread, "", "unproven", 0},
-		{"six minutes later", setup, proofOn, "", "stale", 7},
+		{"six minutes later", setup, proofUnread, "", "stale", 7},
 		{"an hour without a reading", setup, proofUnread, "", "stale", 60},
 		{"not assigned", setup[:1], proofAssign, "", "unproven", 0},
 		{"assigned before the first reading", setup[1:], proofNewMark, lostEarly, "lost", 1},
@@ -265,7 +265,8 @@ func TestWhatEndsTheProof(t *testing.T) {
 			return r
 		}()), proofNewMark, proofChanged, "lost", 2},
 		{"other groups", after(reading(2, "group and others", bare, own)), proofConfirm, "", "unproven", 2},
-		{"the same groups again", after(reading(2, "group and others", bare, own), reading(3, "group", bare, own)), proofOn, "", "", 3},
+		{"the same groups again", after(reading(2, "group and others", bare, own), reading(3, "group", bare, own)), proofConfirm, "", "unproven", 3},
+		{"no group any more", after(reading(2, "", bare, own)), proofAssign, "", "unproven", 2},
 		{"the mark with a suffix", after(reading(2, "group", bare, own, named("copy", own.Custom+"x"))), proofFormat, proofFormat, "lost", 2},
 		{"the mark in lower case", after(reading(2, "group", bare, own, named("copy", strings.ToLower(own.Custom)))), proofFormat, proofFormat, "lost", 2},
 		{"the mark before another variable", after(reading(2, "group", bare, own, named("copy", "CN="+mark+"-{{DeviceId}}"))), proofFormat, proofFormat, "lost", 2},
@@ -291,17 +292,17 @@ func TestWhatEndsTheProof(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			d := &deviceProof{mark: mark, problem: proofUnread}
 			for _, r := range c.readings {
-				d.take(r)
+				d.take(r, true)
 			}
 			now := store.T(start + c.minutesLater*minute)
-			if state, refusal := d.state(now), d.refuses(&app, now); state != c.state || d.lost != c.lost || refusal != c.refusal {
+			if state, refusal := d.state(&app, now), d.refuses(&app, now); state != c.state || d.lost != c.lost || refusal != c.refusal {
 				t.Errorf("state %s, lost %q, refusal %q, want %s, %q, %q", state, d.lost, refusal, c.state, c.lost, c.refusal)
 			}
 		})
 	}
 	d := &deviceProof{mark: mark}
 	for _, r := range setup {
-		d.take(r)
+		d.take(r, true)
 	}
 	elsewhere := Intune{TenantID: "00000000-0000-4000-8000-0000000000cc", ClientID: app.ClientID}
 	now := store.T(start + minute)
@@ -617,7 +618,7 @@ func TestChangedAssignmentsNeedAYes(t *testing.T) {
 	if cause := d.later(); cause != causeDeviceID+":unproven" {
 		t.Fatalf("cause = %s", cause)
 	}
-	got, err := w.s.ConfirmDeviceAssignments(w.ctx, "admin", p.ID)
+	got, err := w.s.ConfirmDeviceAssignments(w.ctx, "admin", p.ID, w.asked(p))
 	w.ok(err)
 	if got.DeviceEnrollment.State != proofOn || w.count("SELECT count(*) FROM audit_log WHERE action='scep.device_assignments_confirmed' AND actor='admin'") != 1 {
 		t.Fatalf("enrollment = %+v", got.DeviceEnrollment)
@@ -628,7 +629,7 @@ func TestChangedAssignmentsNeedAYes(t *testing.T) {
 	listed, _ := w.profile("Listed", AuthIntune, func(in *ProfileInput) {
 		in.Kind, in.Names = KindDeviceIdentity, Names{CommonNames: []string{deviceOne}}
 	})
-	if _, err := w.s.ConfirmDeviceAssignments(w.ctx, "admin", listed.ID); !errors.Is(err, ErrConflict) {
+	if _, err := w.s.ConfirmDeviceAssignments(w.ctx, "admin", listed.ID, "any"); !errors.Is(err, ErrConflict) {
 		t.Fatalf("a profile with a list: %v", err)
 	}
 	printer, _ := w.profile("Printers", AuthOneTime, nil)

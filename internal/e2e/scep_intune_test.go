@@ -169,7 +169,16 @@ func exerciseSCEPWithoutList(w *world, admin, viewer *client, service *intunedou
 	if seen := viewer.must(200, "GET", path, nil); strings.Contains(fmt.Sprint(seen), "Private laptops") {
 		w.t.Fatal("a viewer reads what Intune calls its profiles")
 	}
-	state(admin.must(200, "POST", path+"/intune-assignments", nil), "on")
+	asked := func() map[string]any {
+		return map[string]any{"revision": admin.must(200, "GET", path, nil)["deviceEnrollment"].(map[string]any)["assignmentsRevision"]}
+	}
+	before := asked()
+	service.Assign("own", "00000000-0000-4000-8000-0000000000f3")
+	admin.must(409, "POST", path+"/intune-assignments", before)
+	state(admin.must(200, "GET", path, nil), "confirm")
+	admin.must(409, "POST", path+"/intune-assignments", before)
+	admin.must(400, "POST", path+"/intune-assignments", nil)
+	state(admin.must(200, "POST", path+"/intune-assignments", asked()), "on")
 	if strings.Contains(fmt.Sprint(admin.must(200, "GET", path, nil)), strings.TrimSuffix(strings.TrimPrefix(subject(), "CN="), "-{{AAD_Device_ID}}")) {
 		w.t.Fatal("the profile has the mark")
 	}

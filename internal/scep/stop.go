@@ -96,6 +96,9 @@ func (s *Server) stop(ctx context.Context, tx *sql.Tx, p Profile, row record, no
 	if p.Issuer == issuerVernimp {
 		text = p.Label() + " issues no more certificates, because its CA signed one that the profile does not allow. Revoke the certificate, correct the CA or the profile, and let the profile go on."
 	}
+	if lateReason(strings.TrimPrefix(row.cause, withheldDevice)) != "" {
+		text = p.Label() + " issues no more certificates. It no longer allowed a signed certificate before its device got it, and withheld it. Revoke the certificate and let the profile go on."
+	}
 	return s.ca.Audit.RaiseAlert(ctx, tx, "scep_profile", p.ID, stopCondition, text)
 }
 

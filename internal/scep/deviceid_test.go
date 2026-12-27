@@ -188,6 +188,9 @@ func TestARequestOfADeviceIdentityProfileIsRefusedWithItsReason(t *testing.T) {
 		{"key encipherment alone", with(extension(t, oidKeyUsage, asn1.BitString{Bytes: []byte{0x20}, BitLength: 3})), causeDeviceID + ":usage"},
 		{"server authentication", with(extension(t, oidExtendedUsage, []asn1.ObjectIdentifier{usageOIDs["client_auth"], serverAuth})), causeDeviceID + ":usage"},
 		{"a Microsoft application policy", with(pkix.Extension{Id: oidApplications, Value: marshal(t, []struct{ ID asn1.ObjectIdentifier }{{serverAuth}})}), causeDeviceID + ":usage"},
+		{"an application policy that cannot be read", with(pkix.Extension{Id: oidApplications, Value: []byte{0xff, 0x00}}), causeDeviceID + ":usage"},
+		{"an application policy without a use", with(pkix.Extension{Id: oidApplications, Value: []byte{0x30, 0x00}}), causeDeviceID + ":usage"},
+		{"an unusual text encoding", withSubject([]field{{oidCN, asn1.RawValue{Tag: asn1.TagT61String, Bytes: []byte(markHere + "-" + deviceOne)}}}), causeDeviceID + ":subject"},
 		{"a device ID that is not listed", identityRequest(deviceThree), causeDeviceID + ":not_listed"},
 	}
 	for i, c := range cases {
@@ -642,9 +645,9 @@ func TestTheIntuneScriptOfADeviceIdentityProfile(t *testing.T) {
 	if r := results[0].Runs[0]; r.Problem != "" || !strings.Contains(strings.Join(r.Output, "\n"), "already exists and was not changed") {
 		t.Fatalf("same values: %+v", r)
 	}
-	for i, says := range []string{"subject name format 'CN={{DeviceName}}'", "key usage 'keyEncipherment,digitalSignature'", "subject alternative names 'domainNameService={{DeviceName}}.example.test'", "extended key usages '1.3.6.1.5.5.7.3.1, 1.3.6.1.5.5.7.3.2'"} {
+	for i, says := range []string{"other values: subject name format.", "other values: key usage.", "other values: subject alternative names.", "other values: extended key usages."} {
 		r := results[i+1]
-		if !strings.Contains(r.Runs[0].Problem, "already exists with other values") || !strings.Contains(r.Runs[0].Problem, says) || r.Runs[0].Writes != 0 || r.Asked != 0 {
+		if !strings.Contains(r.Runs[0].Problem, "already exists with other values") || !strings.Contains(r.Runs[0].Problem, says) || r.Runs[0].Writes != 0 || r.Asked != 0 || strings.Contains(r.Runs[0].Problem, w.mark(p)) {
 			t.Errorf("%s: %+v", says, r.Runs[0])
 		}
 	}

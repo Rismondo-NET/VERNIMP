@@ -70,10 +70,13 @@ func TestClassifyCustomFormats(t *testing.T) {
 		{"CN=#0c0161", ClassUnknown, "special characters"},
 		{"CN={{AAD_Device_ID}}\u200b", ClassUnknown, "special characters"},
 		{"CN={{AAD_Device_ID}}\n", ClassUnknown, "special characters"},
+		{"CN=\u00a0{{UserName}}", ClassUnknown, "special characters"},
+		{"CN={{UserName}}\u2003", ClassUnknown, "special characters"},
+		{"CN={{UserPrincipalName}}\u3000vpn", ClassUnknown, "special characters"},
 		{"CN={{AAD_Device_ID}},", ClassUnknown, "cannot read"},
 		{"CN=a=b@example.test", ClassUnknown, "cannot read"},
 		{"CN={{AAD_Device_ID}},2.5.4.3=x", ClassUnknown, "cannot read"},
-		{"CN\u00a0={{AAD_Device_ID}}", ClassUnknown, "cannot read"},
+		{"CN\u00a0={{AAD_Device_ID}}", ClassUnknown, "special characters"},
 		{"CN={AAD_Device_ID}", ClassUnknown, "not written as"},
 		{"CN={{ AAD_Device_ID }}", ClassUnknown, "not written as"},
 		{"CN={{{AAD_Device_ID}}}", ClassUnknown, "not written as"},
@@ -177,6 +180,9 @@ func TestKeepsOutOfTheNamesWithAMark(t *testing.T) {
 		{"user", "CN={{UserName}}@users.example.test", true},
 		{"user", "CN=VPN-{{UserName}}", true},
 		{"user", "CN={{UserName}}-vpn", true},
+		{"user", "CN=VPN {{UserName}}", true},
+		{"user", "CN={{UserName}} vpn", true},
+		{"user", "CN={{UserName}} ab", true}, // a space inside stays
 		{"user", "CN={{UserName}}.{{AAD_Device_ID}}", true},
 
 		// The mark itself.
@@ -186,6 +192,13 @@ func TestKeepsOutOfTheNamesWithAMark(t *testing.T) {
 		{"machine", "CN=ABCDEFGHIJKLMNOPQR{{AAD_Device_ID}}", false}, // in doubt no
 		{"user", "CN=ABCD{{UserName}}", false},
 		{"user", "CN=" + mark + "-{{UserName}}", false},
+		// An ID can be missing, and a space can be cut off.
+		{"user", "CN={{AAD_Device_ID}}{{UserName}}", false},
+		{"user", "CN={{DeviceId}}{{UserPrincipalName}}", false},
+		{"user", "CN={{AAD_Device_ID}} {{UserName}}", false},
+		{"user", "CN=\u00a0{{UserName}}", false},
+		{"user", "CN={{UserName}}\u2003", false},
+		{"user", "CN={{UserPrincipalName}}\u3000vpn", false},
 		// Free text: a device has 63 characters for its name, and so has the form.
 		{"machine", "CN={{DeviceName}}", false},
 		{"machine", "CN=PC-{{DeviceName}}", false}, // a comma in the value ends the name early

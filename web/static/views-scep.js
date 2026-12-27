@@ -407,7 +407,10 @@
 
   // The form of a device identity profile: only what an administrator decides. The rest is fixed and shown once.
   const deviceIDs = (lines = []) => lines.map((line) => line.trim()).filter(Boolean);
-  const UNLISTED = 'VERNIMP makes a new mark. Devices enroll again once the Intune profile has it. The profile page names each step. In production, approve the profile again too. Issued certificates stay as they are.';
+  const UNLISTED = 'VERNIMP makes a new mark and refuses the old one. It accepts requests again once the Intune profile has the new mark, and the profile page names each step. Sync one device first and check its certificate. In production, approve the profile again too. Issued certificates stay as they are.';
+  // The limit of the mark. It belongs where somebody decides to go without a list, not only in the details.
+  const UNSEEN = 'VERNIMP does not see every kind of Intune profile, for example none in the settings catalog. If one of those lets a device or its user influence the common name, as CN={{DeviceName}} does, a device could get a certificate with the ID of another one. The mark that VERNIMP puts into the requests does not protect against that. Changes between two readings are not noticed either.';
+  const UNSEEN_STEP = 'Look for such profiles in Intune first. A list limits certificates to the IDs on it.';
   function deviceFields(p, { caProfiles }, values = {}) {
     const ca = caProfiles.find((c) => c.id === (p ? p.caId : values.caId));
     const number = (name, label, extra) => ({ name, label, type: 'number', min: 1, value: p?.[name], column: 'right', half: true, ...extra });
@@ -431,6 +434,7 @@
         options: [{ value: 'all', label: html`Every device that Intune assigns the profile to<small>Anyone who can edit or assign SCEP profiles in this Intune tenant can then cause certificates.</small>` },
           { value: 'list', label: html`Only the devices on a list<small>You enter the Entra device ID of each device.</small>` }] },
       p && !p.withoutList && { name: 'unlistedInfo', label: 'What changes', type: 'display', flag: false, showWhen: (v) => v.devices === 'all', value: UNLISTED },
+      { name: 'unseenInfo', label: 'Limit of this check', type: 'display', flag: false, showWhen: (v) => v.devices === 'all', value: UNSEEN, hint: UNSEEN_STEP },
       { name: 'commonNames', label: 'Allowed device IDs', type: 'list', rows: 4, required: true, value: p?.names.commonNames || [], showWhen: (v) => v.devices === 'list',
         requiredText: 'Enter at least one Entra device ID.',
         hint: 'One Entra device ID per line, as Entra ID shows it under Devices, for example 0dc7b83d-1f2e-4a5b-9c8d-7e6f5a4b3c2d. Only these devices get a certificate, renewals included.',
@@ -645,10 +649,10 @@
       all.length > 20 && html`<details class="destination"><summary>Show ${all.length - 20} more</summary>${withheldItems(all.slice(20), device)}</details>`}`; };
 
   function attention(p, ca, admin, script) {
-    if (p.stopped && isDevice(p)) return html`<div class="notice" role="status"><p><strong>This profile issues no certificates.</strong> The CA signed a certificate with more than the device ID or another use, so the device did not receive it. It is still valid until you revoke it. New requests are refused.</p>
+    if (p.stopped && isDevice(p)) return html`<div class="notice" role="status"><p><strong>This profile issues no certificates.</strong> VERNIMP kept a signed certificate from its device. It is still valid until you revoke it. New requests are refused.</p>
       <ol>
-        <li>Open the certificate, see what was wrong, and revoke it there: ${withheldList(p)}</li>
-        <li>Correct the settings of <a href="${caHref(ca, p.caId)}">${ca?.name || 'the issuing CA'}</a>.</li>
+        <li>Open the certificate and revoke it there: ${withheldList(p)}</li>
+        <li>Read the reason under Enrollments. If the certificate had more than the device ID or another use, correct the settings of <a href="${caHref(ca, p.caId)}">${ca?.name || 'the issuing CA'}</a>.</li>
         <li>${admin ? 'Let the profile go on. Saving a change of the profile does that too.' : 'An administrator then lets the profile go on.'}</li>
       </ol>
       ${admin && html`<div class="actions">${button('Go on…', { action: 'resume-scep-profile', tone: 'primary' })} ${button('Edit profile…', { action: 'edit-scep-profile' })}</div>`}</div>`;
@@ -708,8 +712,8 @@
       case 'refused': return step('The app registration may not read the profiles in Intune.', 'Run the script below again. It adds the permission that is missing. Entra ID can then need a few minutes.');
       case 'failed': return step(html`The profiles in Intune could not be read. ${e.detail}`, 'Wait, VERNIMP tries again by itself. Or check now.');
       case 'missing': return step('No Intune profile has the mark of this profile yet.', html`Run the script below, which creates it. If you have one already, set its <strong>Subject name format</strong> to the current value${format}`);
-      case 'assign': return step(html`The Intune profile ${name} is assigned to nobody.`, html`In Intune, assign it and its trusted certificate profiles to the same group of devices. Start with one device. VERNIMP then notices it by itself.`);
-      case 'confirm': return step(html`The assignments of the Intune profile ${name} changed.`, 'Compare its groups in Intune, then accept them.', button('Accept assignments…', { action: 'confirm-scep-intune-assignments', tone: 'primary' }));
+      case 'assign': return step(html`The Intune profile ${name} is assigned to nobody.`, html`In Intune, assign it and its trusted certificate profiles to the same group of devices. Start with one device, and check the ID in its certificate before you add more.`);
+      case 'confirm': return step(html`The assignments of the Intune profile ${name} changed.`, 'Compare its groups and filters in Intune, then accept them.', button('Accept assignments…', { action: 'confirm-scep-intune-assignments', tone: 'primary' }));
       case 'open': return step(html`The Intune profile ${name} could request the ID of any device. ${e.detail}`, 'Correct or delete it in Intune, or use a list of devices here.');
       case 'format': return step(html`The Intune profile ${name} has the mark, but other settings.`, html`Correct it in Intune. It needs a device certificate, no alternative names and exactly this <strong>Subject name format</strong>${format}`);
       case 'copy': return step(html`Another Intune profile has the same mark: ${name}.`, 'Keep one and delete the others in Intune.');
@@ -893,12 +897,13 @@
         ${isDevice(p) && button('New mark…', { action: 'new-scep-intune-mark' })}</div>`}
       ${p.withoutList && html`<details class="destination"><summary>What VERNIMP checks</summary>
         <p>The mark is a random text in the subject name format of the Intune profile. VERNIMP refuses every request without it and never puts it into a certificate.</p>
-        <p>VERNIMP also reads the SCEP profiles that Microsoft Graph returns under device configurations. It issues only while exactly one has the mark and no other can request a name with it. Other SCEP profiles, also those of other VERNIMP profiles, are no problem if their names come from the device ID or have fixed text that rules it out.</p>
-        <p><strong>What it cannot see:</strong> certificate requests in custom profiles and in other lists of Intune. The mark stops those that do not contain it. Administrators and devices with the profile can know the mark, and VERNIMP does not notice a copy of it in such a place.</p></details>`}
+        <p>VERNIMP also reads the SCEP profiles that Microsoft Graph returns under device configurations. It issues only while exactly one of them has the mark and no other one can request a name with it. Other SCEP profiles in that list, also those of other VERNIMP profiles, are no problem if their names come from the device ID or have fixed text that rules it out.</p>
+        <p><strong>Limit of this check:</strong> ${UNSEEN} ${UNSEEN_STEP}</p>
+        <p>Administrators and every device with the profile can know the mark.</p></details>`}
       ${script && (connected ? html`<details class="destination" ${['missing', 'refused'].includes(p.deviceEnrollment?.state) && 'open'}><summary>Set up again with a script</summary>${scriptSteps(p, script)}</details>` : html`${scriptSteps(p, script)}${renewalStart(p, script)}`)}
       ${script?.missing && html`<h3>Certificate profiles in Intune</h3><p><strong>The script cannot create them for this profile.</strong> ${script.missing}</p>${intuneProfiles(p, ca, script)}`}
       ${admin && html`<details class="destination"><summary>Set up by hand</summary>
-        <p>The script covers Windows only. Create the profiles for macOS, iOS and Android by hand.</p>
+        <p>${p.withoutList ? 'This profile works with exactly one SCEP certificate profile in Intune, for Windows devices.' : 'The script covers Windows only. Create the profiles for macOS, iOS and Android by hand.'}</p>
         <h3>App registration in Entra ID</h3>
         <ol>
           <li>In the <strong>Microsoft Entra admin center</strong>, ${connected ? 'open the app registration with the client ID above' : 'create an app registration'}.</li>
@@ -1041,15 +1046,18 @@
   const markedFormat = (script) => script?.subject ? html`<code class="break">${script.subject}</code>` : 'the value that an administrator sees on this page';
   const renewalShare = (p) => Math.min(99, Math.floor(100 * p.renewalDays / p.validityDays));
   function intuneProfiles(p, ca, script) {
+    const one = p.withoutList; // the mark may be in one Intune profile only
     return html`<ol>
-        <li>In the <strong>Microsoft Intune admin center</strong>, create a <strong>Trusted certificate</strong> profile for each platform with the root certificate of <a href="${caHref(ca, p.caId)}">${ca?.name || 'the issuing CA'}</a>. Add another one for each CA between the root and the device certificate.</li>
-        <li>Create a <strong>SCEP certificate</strong> profile for each platform and assign it to the same groups as the trusted certificate profiles.</li>
-        ${isDevice(p) ? html`<li>For Windows devices, set <strong>Certificate type</strong> to Device and <strong>Subject name format</strong> to ${markedFormat(script)}. Leave <strong>Subject alternative name</strong> empty, and leave out {{OnPremisesSecurityIdentifier}}.${script?.subject && html`<div class="actions">${copyButton('subject name format', script.subject)}</div>`}</li>`
+        <li>In the <strong>Microsoft Intune admin center</strong>, create a <strong>Trusted certificate</strong> profile for ${one ? 'Windows' : 'each platform'} with the root certificate of <a href="${caHref(ca, p.caId)}">${ca?.name || 'the issuing CA'}</a>. Add another one for each CA between the root and the device certificate.</li>
+        ${one ? html`<li>Create exactly one <strong>SCEP certificate</strong> profile, for Windows. Do not assign it yet. The mark is lost if a device can have it before VERNIMP has checked the others.</li>`
+          : html`<li>Create a <strong>SCEP certificate</strong> profile for each platform and assign it to the same groups as the trusted certificate profiles.</li>`}
+        ${isDevice(p) ? html`<li>${one ? 'Set' : 'For Windows devices, set'} <strong>Certificate type</strong> to Device and <strong>Subject name format</strong> to ${markedFormat(script)}. Leave <strong>Subject alternative name</strong> empty, and leave out {{OnPremisesSecurityIdentifier}}.${script?.subject && html`<div class="actions">${copyButton('subject name format', script.subject)}</div>`}</li>`
           : managedKinds(p).length ? managedNames(p, isADCS(ca)) : html`<li>Choose a subject and alternative names that this profile allows: ${allowedText(p.names)}.</li>`}
         <li>Set <strong>Key usage</strong> to ${p.keyUsages.includes('key_encipherment') ? 'Digital signature and Key encipherment' : 'Digital signature'}, <strong>Key size</strong> to ${p.keyTypes.map((k) => k.slice(4)).filter((size) => size !== '3072').join(' or ') || '2048 or 4096, after you allow one of them in this profile'} and <strong>Extended key usage</strong> to ${labels(usageChoices, p.extendedKeyUsages)}. Use SHA-2 where you can choose it.${p.keyTypes.includes('rsa-4096') && ' On Windows, 4096 needs the Software KSP.'}</li>
         <li>Under <strong>Root certificate</strong>, choose the trusted certificate profile with the root certificate.</li>
         ${p.allowRenewal && !isOrdered(ca) && renewalShare(p) > 0 && html`<li>Set <strong>Renewal threshold</strong> to at most ${renewalShare(p)} %. This profile renews from ${plural(p.renewalDays, 'day')} before expiry.</li>`}
-        <li>Enter the SCEP URL of this profile under <strong>SCEP Server URLs</strong>. Android requires HTTPS, and the devices must trust the certificate of this address.</li>
+        <li>Enter the SCEP URL of this profile under <strong>SCEP Server URLs</strong>. ${!one && 'Android requires HTTPS, and the'}${one && 'The'} devices must trust the certificate of this address.</li>
+        ${one && html`<li>Wait until this page asks you to assign the profile. Then assign it and the trusted certificate profiles to the same group. Start with one device, and check the ID in its certificate.</li>`}
       </ol>
       <p>Enrollment decisions appear under Enrollments. VERNIMP can return the certificate once Intune accepts the report.</p>`;
   }
@@ -1259,7 +1267,7 @@
 
   V.actions.register('resume-scep-profile', () => {
     const { profile: p } = V.current.data;
-    decide('Let ' + p.name + ' go on', isDevice(p) ? html`<p>VERNIMP issues certificates of this profile again. The device whose certificate was withheld has to send a new request with a new Intune challenge. The refusal of its old request stays. Revoke the withheld certificate on its page if you have not. If the CA still adds something, one more certificate is withheld and the profile stops again.</p>`
+    decide('Let ' + p.name + ' go on', isDevice(p) ? html`<p>VERNIMP issues certificates of this profile again. The device whose certificate was withheld has to send a new request with a new Intune challenge. The refusal of its old request stays. Revoke the withheld certificate on its page if you have not. If the CA adds something again, one more certificate is withheld and the profile stops again.</p>`
       : html`<p>VERNIMP sends requests of this profile to the CA again. If the template still gives something that the profile does not allow, the CA issues one more certificate to revoke, and the profile stops again.</p>`,
       'Go on', () => api.call('resumeSCEPProfile', { params: { id: p.id }, body: {} }), { danger: false });
   });
@@ -1267,17 +1275,24 @@
   V.actions.register('new-scep-intune-mark', () => {
     const { profile: p } = V.current.data;
     decide('Create a new mark', html`<p>VERNIMP refuses the current mark at once, and it never counts again. Devices get no certificates until the Intune profile has the new one. Issued certificates stay valid.</p>
+      <p>If a signed certificate still waits for its device, VERNIMP withholds it, and the profile stops until you let it go on.</p>
       <p>This page then shows the new subject name format for the Intune profile.</p>`,
     'Create new mark', () => api.call('newSCEPIntuneMark', { params: { id: p.id }, body: {} }), { done: async () => { await V.app.reload(); toast('New mark created.', { tone: 'success' }); } });
   });
   V.actions.register('confirm-scep-intune-assignments', () => {
     const { profile: p } = V.current.data;
-    decide('Accept the assignments', html`<p>Devices in the groups that Intune has now for <strong class="break">${p.deviceEnrollment?.intuneProfile || 'the Intune profile'}</strong> can get certificates. Compare the groups in Intune first.</p>`,
-      'Accept assignments', () => api.call('confirmSCEPIntuneAssignments', { params: { id: p.id }, body: {} }), { danger: false });
+    decide('Accept the assignments', html`<p>Compare the groups and filters of <strong class="break">${p.deviceEnrollment?.intuneProfile || 'the Intune profile'}</strong> in Intune first. Devices in them can then get certificates.</p>`,
+      'Accept assignments', async () => {
+        try { await api.call('confirmSCEPIntuneAssignments', { params: { id: p.id }, body: { revision: p.deviceEnrollment?.assignmentsRevision || '' } }); } catch (error) {
+          if (error.status !== 409) throw error;
+          toast(V.forms.explain(error)); // the page then shows what is asked now
+        }
+      }, { danger: false });
   });
   V.actions.register('unlist-scep-profile', () => {
     const { profile: p } = V.current.data;
-    decide('Remove the list of ' + p.name, html`<p>Every device that Intune assigns the profile to can then enroll. Anyone who can edit or assign SCEP profiles in this Intune tenant can then cause certificates.</p><p>${UNLISTED}</p>`,
+    decide('Remove the list of ' + p.name, html`<p>Every device that Intune assigns the profile to can then enroll. Anyone who can edit or assign SCEP profiles in this Intune tenant can then cause certificates.</p>
+      <p><strong>Limit of this check:</strong> ${UNSEEN} ${UNSEEN_STEP}</p><p>${UNLISTED}</p>`,
       'Remove list', () => update(p, { withoutList: true, names: { ...p.names, commonNames: [] } }));
   });
 
