@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
-	"net"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/acme"
@@ -159,52 +157,6 @@ func jobCause(code string, evidence map[string]any) *causeView {
 	return newCause(cause.Cause{Code: code, Evidence: evidence}, false, severity)
 }
 
-// servingCause uses the most recent check of each named endpoint. No leaf
-// means no comparison. Prefer an observed mismatch when both problems exist.
-func servingCause(places []store.DeploymentBinding, observations []store.Observation) cause.Cause {
-	type target struct {
-		deployment, binding string
-		endpoint            store.Endpoint
-	}
-	latest := map[target]store.Observation{}
-	for _, o := range observations {
-		if o.Purpose == "deploy" {
-			latest[target{o.DeploymentID, o.BindingID, store.Endpoint{Host: o.Host, Port: o.Port, SNI: o.SNI}}] = o
-		}
-	}
-	var problems []map[string]any
-	primary := -1
-	for _, p := range places {
-		for _, ep := range p.Endpoints {
-			o, ok := latest[target{p.DeploymentID, p.BindingID, ep}]
-			if !ok || (o.Error == "" && o.FingerprintMatch) {
-				continue
-			}
-			ev := map[string]any{"endpoint": net.JoinHostPort(ep.Host, strconv.Itoa(ep.Port)), "bindingId": p.BindingID, "checkedAt": stamp(o.Checked)}
-			mismatch := o.Error == "" && o.ServedLeafFP != "" && o.Expected != "" && o.ServedLeafFP != o.Expected
-			if mismatch {
-				ev["servedFingerprint"], ev["expectedFingerprint"] = o.ServedLeafFP, o.Expected
-			}
-			problems = append(problems, ev)
-			if mismatch && primary < 0 {
-				primary = len(problems) - 1
-			}
-		}
-	}
-	if len(problems) == 0 {
-		return cause.Cause{}
-	}
-	code := cause.EndpointNotObservable
-	if primary >= 0 {
-		code = cause.ServedOtherCertificate
-		// The console shows the first endpoint in detail and lists the others.
-		problems[0], problems[primary] = problems[primary], problems[0]
-	}
-	ev := maps.Clone(problems[0])
-	ev["endpoints"] = problems
-	return cause.Cause{Code: code, Evidence: ev}
-}
-
 // alertCause is what an alert says in words. The ones about a delivery take it
 // from the delivery; the others say what their condition is.
 func (s *Server) alertCause(ctx context.Context, delivery *alertDelivery, a store.Alert) (c *causeView, severity, _ string) {
@@ -312,29 +264,14 @@ func (s *Server) alertCause(ctx context.Context, delivery *alertDelivery, a stor
 		}
 		return &causeView{Code: kind, Summary: a.Message, Severity: "warning", Evidence: ev}, "warning", title
 	case "not_serving":
-		served := title
-		// Without a stored check nothing says what the endpoint serves.
-		title = "Live verification needs review"
 		if delivery != nil {
-			places := delivery.places
-			seen := map[string]bool{}
-			var ids []string
-			for _, p := range places {
-				if !seen[p.DeploymentID] {
-					seen[p.DeploymentID] = true
-					ids = append(ids, p.DeploymentID)
+			if problem, err := notify.ReadServingCause(ctx, s.db(), delivery.places); err == nil && problem.Code != "" {
+				view := newCause(problem, false, severity)
+				if problem.Code == cause.EndpointNotObservable {
+					view.Summary = "The TLS check did not return a certificate. Check DNS, connectivity and the listener."
+					return view, severity, "Could not check the endpoint certificate"
 				}
-			}
-			if observations, err := store.DeploymentViewObservations(ctx, s.db(), ids); err == nil {
-				problem := servingCause(places, observations)
-				if problem.Code != "" {
-					view := newCause(problem, false, severity)
-					if problem.Code == cause.EndpointNotObservable {
-						view.Summary = "The TLS check did not return a certificate. Check DNS, connectivity and the listener."
-						return view, severity, "Could not check the endpoint certificate"
-					}
-					return view, severity, served
-				}
+				return view, severity, "Endpoint does not serve the certificate"
 			}
 		}
 	case store.StatusCredentialRejected:
@@ -426,8 +363,14 @@ func (s *Server) alertCause(ctx context.Context, delivery *alertDelivery, a stor
 	// The sentence is the one of the messages. The alert's own message, with
 	// what was found this time, follows as a fact.
 	ev := map[string]any{"detail": a.Message}
-	if kind == cause.Expiring && a.RenewalEvidence["deviceRenewal"] != nil {
-		ev["expiresAt"] = a.RenewalEvidence["expires_at"]
+	if kind == cause.Expiring {
+		if end, _ := a.RenewalEvidence["expires_at"].(string); end != "" {
+			ev["expiresAt"] = end
+		} else {
+			// Older alerts may have a date only in the original message.
+			// Keep it available under Details, separate from the summary.
+			delete(ev, "detail")
+		}
 	}
 	if endpoint, _ := a.RenewalEvidence["endpoint"].(string); endpoint != "" && a.ObjectType == monitor.ObjectType {
 		ev["endpoint"] = endpoint

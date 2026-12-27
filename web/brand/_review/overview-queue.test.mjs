@@ -45,6 +45,18 @@ const under = (page) => text(answer(page)[2]);
 const card = (page, id) => page.match(new RegExp(`<section [^>]*aria-labelledby="${id}"[^]*?</section>`))?.[0] || '';
 const primaries = (page) => page.match(/<(?:a|button)[^>]*class="[^"]*\bprimary\b[^"]*"[^>]*>[^<]*/g) || [];
 
+test('overdue approvals lead Coming up and the overflow opens the affected inventory', () => {
+  const work = [...'ABCDEFGHIJ'].map(id => certificate(id, { next: { kind: 'running' } }));
+  const overdue = (id, days) => certificate(id, { renewal: 'approve', next: { kind: 'approve', at: iso(NOW - days * DAY) } });
+  const panel = list => card(draw({ certificates: [...work, ...list] }), 'panel-renews');
+  const one = panel([overdue('Z', 1)]);
+  assert.match(one, /Z\.example\.test[\s\S]*Approval is overdue[\s\S]*A\.example\.test/);
+  assert.ok(panel([overdue('Z', 0)]).includes('Z.example.test'), 'a deadline exactly at the console clock is already due');
+  const many = panel(Array.from({ length: 12 }, (_, i) => overdue('Z' + i, i + 1)));
+  assert.match(many, /Z11\.example\.test[\s\S]*Z10\.example\.test/);
+  assert.match(many, /href="#certificates\?state=approve">2 more overdue approvals/);
+});
+
 test('the number in the heading is that of the server, and the rows are all there', () => {
   for (const n of [0, 1, 2, 9, 19]) {
     const incidents = Array.from({ length: n }, (_, i) => incident('i' + i));
@@ -190,6 +202,7 @@ test('there is one main button: the first repair, else the first page, else secu
   for (const role of ['viewer', 'operator']) {
     page = draw({ incidents: [approval] }, { role });
     assert.doesNotMatch(page, /data-action|href="#secure"/, role);
+    assert.match(page, /Ask an administrator to review the approval/, role);
     assert.match(page, /href="#certificates\/shop">Open certificate/, role);
   }
   assert.doesNotMatch(draw({ incidents: [approval] }, { sample: true }), /data-action=/);
@@ -338,6 +351,7 @@ test('an overdue approval stands once: in the row above, or under Coming up', ()
   const row = (fields) => incident('a', { id: 'certificate:late:approval', object: { type: 'certificate', id: 'late', name: 'late' }, ...fields });
   const coming = (...incidents) => text(card(draw({ certificates: [late], incidents }), 'panel-renews'));
   assert.match(coming(), /Approval is overdue/);
+  assert.equal(heading(draw({ certificates: [late], incidents: [] })), 'An approval is overdue');
   assert.match(coming(row({ hidden: true })), /Approval is overdue/);
   assert.match(coming(row({ object: { type: 'certificate', id: 'other', name: 'other' } })), /Approval is overdue/);
   assert.match(coming(row()), /What waits for an approval is in the list above/);
@@ -381,12 +395,12 @@ test('what comes next is one list by date, in the words of the server, and only 
 });
 
 test('an approval whose date has passed stays in the list, with the end of the certificate', () => {
-  for (const [date, says] of [[at(-1), 'Approval is overdue'], [null, 'Needs an approval']]) {
+  for (const [date, says] of [[at(-1), 'Approval is overdue since 12 Dec 2026'], [null, 'Needs an approval']]) {
     const page = draw({ certificates: [certificate('ask', { renewal: 'approve', next: { kind: 'approve', at: date, about: 'order' } })] });
     assert.deepEqual(events(page).map((e) => [e.kind, e.words]), [['wait', `ask.example.test System ask ${says} ends 1 Mar 2027`]]);
   }
   // The certificate has ended meanwhile, or its end is not known. The approval is overdue all the same.
-  for (const [end, says] of [[at(-2), 'Approval is overdue ended 11 Dec 2026'], [null, 'Approval is overdue']]) {
+  for (const [end, says] of [[at(-2), 'Approval is overdue since 4 Dec 2026 ended 11 Dec 2026'], [null, 'Approval is overdue since 4 Dec 2026']]) {
     const page = draw({ certificates: [certificate('ask', { renewal: 'approve', notAfter: end, servedNotAfter: end, next: { kind: 'approve', at: at(-9), about: 'order' } })] });
     assert.deepEqual(events(page).map((e) => [e.kind, e.words]), [['wait', `ask.example.test System ask ${says}`]]);
     assert.doesNotMatch(page, /No date is known yet/);

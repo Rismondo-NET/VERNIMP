@@ -31,6 +31,7 @@ var pageNames = map[string]string{
 	"settings/installation":  "Settings, Installation alerts",
 	"settings/notifications": "Settings, Notifications",
 	"settings/scep":          "Settings, SCEP and EST",
+	"settings/secret-stores": "Settings, Secret stores",
 	"settings/server":        "Settings, Server settings",
 	"settings/signin":        "Settings, Sign-in",
 	"settings/tenants":       "Settings, Tenants",
@@ -85,10 +86,10 @@ var conditionPages = map[string]string{
 // issuanceNext is what to do about a failed order whose cause is a DNS provider
 // or a certificate authority. The alert then leads to that profile.
 var issuanceNext = map[string]string{
-	cause.CredentialRejected + " dns": "Open [settings/dns] and choose {Replace credential}. Then retry the order on the certificate.",
+	cause.CredentialRejected + " dns": "Open [settings/dns] and choose {Replace credential}. Retry the order on the certificate only if it still needs attention.",
 	cause.CredentialRejected + " ca":  "Open [settings/ca] and check the account and the credential of this certificate authority. Then retry the order on the certificate.",
-	cause.DNSProviderAuth:             "Open [settings/dns] and choose {Replace credential}, or give it access to the zone. Then retry the order on the certificate.",
-	cause.DNSKeyRejected:              "Open [settings/dns] and check the name, the algorithm and the secret of the TSIG key. Then retry the order on the certificate.",
+	cause.DNSProviderAuth:             "Open [settings/dns] and choose {Replace credential}, or give it access to the zone. Retry the order on the certificate only if it still needs attention.",
+	cause.DNSKeyRejected:              "Open [settings/dns] and check the name, the algorithm and the secret of the TSIG key. Retry the order on the certificate only if it still needs attention.",
 	cause.DNSProviderUnreachable:      "Open [settings/dns] and choose {Test}. When the provider answers, retry the order on the certificate.",
 	cause.DNSProviderUnavailable:      "Open [settings/dns] and choose {Test}. When the provider answers, retry the order on the certificate.",
 	cause.IssuanceAddressRefused:      "Open the profile and check its address. Then retry the order on the certificate.",
@@ -216,21 +217,21 @@ func deviceExpiry(reason string, ended bool) explanation {
 		if reason == "intune" {
 			next = "Check the profile assignment in Intune and sync the device for a new challenge."
 		}
-		return explanation{title, "The current device certificate ended without a replacement.", next}
+		return explanation{title, "The device certificate ended without a replacement.", next}
 	}
 	switch reason {
 	case "enroll_again":
-		return explanation{title, "The profile does not allow renewal with the current certificate.", "Enroll the device again before the certificate expires."}
+		return explanation{title, "The profile does not allow a renewal that uses the existing certificate.", "Enroll the device again before the certificate expires."}
 	case "early":
 		return explanation{title, "The profile’s renewal window has not opened yet.", "Check that the device renews once the window opens. If it does not, check Enrollments."}
 	case "intune":
-		return explanation{title, "VERNIMP has no replacement for the current SCEP certificate managed through Intune.", "Check Enrollments and the device’s profile assignment in Intune. Each renewal needs a new challenge."}
+		return explanation{title, "VERNIMP had no accepted replacement for this SCEP certificate, which is managed through Intune.", "Check Enrollments and the device’s profile assignment in Intune. Each renewal needs a new challenge."}
 	case "est":
-		return explanation{title, "VERNIMP has no replacement for the current EST certificate.", "Check Enrollments and early attempts. If no request arrived, check that the device signs with its current certificate’s key."}
+		return explanation{title, "VERNIMP had no accepted replacement for this EST certificate.", "Check Enrollments and early attempts. If no request arrived, check that the device signs with its current certificate’s key."}
 	case "est_key":
 		return explanation{title, "An EST handshake presented this certificate but failed to prove possession of its key. This does not identify the sender.", "Check that the device signs the handshake with its current certificate’s private key, even when requesting a new key. Also check Enrollments."}
 	default:
-		return explanation{title, "VERNIMP has no replacement for the current SCEP certificate.", "Check Enrollments and early attempts, then check renewal on the device."}
+		return explanation{title, "VERNIMP had no accepted replacement for this SCEP certificate.", "Check Enrollments and early attempts, then check renewal on the device."}
 	}
 }
 
@@ -351,6 +352,18 @@ func (s *Service) Explain(ctx context.Context, q store.Querier, a store.Alert) (
 	}
 	if code == "live_stale" || code == "live_expiring" || code == "delivery_window_expiry" {
 		out.Page += "?binding=" + url.QueryEscape(suffix)
+	}
+	if code == cause.IssuanceFailed && a.ObjectType == "certificate" && a.State == "open" {
+		problem := orderProblem(a.RenewalEvidence)
+		if problem.Summary != "" {
+			out.Summary = problem.Summary
+		}
+		if problem.Next != "" {
+			out.NextStep = problem.Next
+		}
+		if problem.Page != "" {
+			out.Page = problem.Page
+		}
 	}
 	out.PageName = buttonName(out.Page, a.ObjectType, s.inTenant())
 	return out, nil

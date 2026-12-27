@@ -102,7 +102,7 @@ var handlerReads = map[string][]string{
 	// stands between a host and its work. Releases is the catalog of the agents
 	// this server ships, which only reads.
 	"Workers":       {"EnrollmentBlock", "AgentRootCounts", "RootCA", "Trouble", "Releases"},
-	"Notifications": {"Definitions", "Channels", "Channel", "Rules", "Rule", "Outbox", "OutboxPage", "ReportSends", "Explain", "Silence", "SummaryStates", "OverviewNow", "PreviewOverview"},
+	"Notifications": {"Definitions", "Channels", "Channel", "Rules", "Rule", "Outbox", "OutboxPage", "ChannelActivity", "ReportSends", "Explain", "Silence", "SummaryStates", "OverviewNow", "PreviewOverview"},
 }
 
 // storeWrite is how a store function that changes something is named.

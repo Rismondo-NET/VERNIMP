@@ -254,21 +254,24 @@ func (s *Server) describeAlert(ctx context.Context, a store.Alert, scheduleOf li
 	if err != nil {
 		return nil, "", notify.Explanation{}, err
 	}
-	return s.describeAlertWith(ctx, deliveries[0], a)
+	return s.describeAlertWith(ctx, deliveries[0], a, false)
 }
 
 // describeAlertWith is describeAlert with the evidence from alertDeliveries.
-func (s *Server) describeAlertWith(ctx context.Context, evidence *alertDelivery, a store.Alert) (*causeView, string, notify.Explanation, error) {
+func (s *Server) describeAlertWith(ctx context.Context, evidence *alertDelivery, a store.Alert, manage bool) (*causeView, string, notify.Explanation, error) {
 	cv, severity, title := s.alertCause(ctx, evidence, a)
 	words, err := s.Service.Notifications.Explain(ctx, s.db(), a)
 	if err != nil {
 		return nil, "", words, err
 	}
 	words.Title = title
-	if a.ObjectType == "certificate" && strings.HasPrefix(words.Page, "settings/") && !authz.VisibleOwner(ctx, "") {
+	if a.ObjectType == "certificate" && words.Page == "settings/secret-stores" && (!manage || !authz.VisibleOwner(ctx, "")) {
+		words.Page, words.PageName = "certificates/"+a.ObjectID, "certificate"
+		words.NextStep = notify.StoreHandoff
+	} else if a.ObjectType == "certificate" && strings.HasPrefix(words.Page, "settings/") && !authz.VisibleOwner(ctx, "") {
 		// Team access opens no settings page.
 		words.Page, words.PageName = "certificates/"+a.ObjectID, "certificate"
-		words.NextStep = "Ask an administrator to do this. " + words.NextStep
+		words.NextStep = notify.AskAdministrator + words.NextStep
 	}
 	if slices.Contains(cause.HeldServices(), cv.Code) {
 		policy, err := store.GetPolicy(ctx, s.db())
@@ -278,6 +281,12 @@ func (s *Server) describeAlertWith(ctx context.Context, evidence *alertDelivery,
 		words.NextStep = cause.HeldNext(policy.ContinueHeld)
 	}
 	kind, _, _ := strings.Cut(a.Condition, ":")
+	if kind == cause.IssuanceFailed && cv.Code == kind && a.State == "open" && cv.Summary != words.Summary {
+		// Keep the original step error on the alert. The console shows it
+		// under Details instead of using it as the headline.
+		cv.Summary = words.Summary
+		delete(cv.Evidence, "detail")
+	}
 	if key := profileKeys[a.ObjectType]; key != "" && words.ObjectName != "" &&
 		(cv.Code == cause.CredentialRejected || cv.Code == cause.DeviceIdentityChanged) {
 		cv.Evidence[key] = words.ObjectName

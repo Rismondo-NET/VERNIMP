@@ -23,7 +23,7 @@ type explanation struct{ title, summary, next string }
 const (
 	nextUnmanaged = "Let VERNIMP manage the certificate, replace it on the computer, or choose {Handled elsewhere}."
 	nextFound     = "Open the found certificate. Let VERNIMP manage it or watch the service. If somebody else renews it, choose {Handled elsewhere}."
-	nextDelivery  = "Open the system, read the cause of the latest delivery and correct it. Then retry the delivery."
+	nextDelivery  = "Open the system and read why the delivery failed. Correct the cause before retrying a delivery that still needs attention."
 	nextEndpoint  = "Open the system and choose {Check live}. Then check the listener and its certificate chain."
 	nextBackup    = "Open [settings/backup]. Check free disk space and the last result, then choose {Back up now}."
 	nextRetention = "Open [settings/backup] for the backup file and its folder. Check that storage and whether another program changes files there. The alert closes with the next successful cleanup of this folder."
@@ -42,18 +42,18 @@ const (
 // the source raises is missing here.
 var explanations = map[string]explanation{
 	// Certificates.
-	"issuance_failed":  {"Issuance failed", "The certificate could not be issued.", "Open the certificate, read the cause of the failed order and correct it. An automatic renewal is tried again while the certificate is valid. Retry the order if you do not want to wait."},
-	"expiring":         {"Certificate expires soon", "The current certificate version is close to expiry.", "Open the certificate and check why it has not been renewed. Renew it or upload a replacement before it expires."},
-	"expiring ended":   {"Certificate has ended", "The current certificate version has ended.", "Open the certificate and check why it was not renewed. Renew it or upload a replacement."},
+	"issuance_failed":  {"Issuance failed", "The certificate could not be issued.", "Open the certificate and check the latest order. Correct the cause before retrying an order that still needs attention."},
+	"expiring":         {"Certificate expires soon", "The newest certificate version was close to expiry.", "Open the certificate and check why it has not been renewed. Renew it or upload a replacement before it expires."},
+	"expiring ended":   {"Certificate has ended", "The newest certificate version had expired.", "Open the certificate and check why it was not renewed. Renew it or upload a replacement."},
 	cause.RevokedInUse: {"Revoked certificate still in use", "A revoked certificate is still in use.", "Open the certificate and choose {Renew now}. The alert closes when a check shows the new version."},
 	cause.LeakedKey:    {"Leaked key still valid", "A leaked private key is still valid.", "Open the certificate and follow the steps under Replace the leaked key. The alert closes when every version with this key is revoked or expired."},
 	"approval_due":     {"Renewal needs approval soon", "The next renewal needs an approval before it can proceed.", "Open the certificate and give the required approval before the renewal is due."},
 	"approval_due deliver": {"Automatic delivery needs approval", "Renewal can proceed. Automatic delivery to some of the places needs an approval.",
 		"Open the certificate and approve the automatic delivery to its places before the renewal is due."},
-	"approval_missing":   {"Waiting for an approval", "", "An administrator gives the approval. The work then carries on where it stopped and nothing is done twice."},
+	"approval_missing":   {"Approval required", "", "Ask an administrator to review the approval for this action."},
 	cause.CAReissueWaits: {"CA reissue waits for an administrator", "", "Open the reissue. If it is paused, resume it. Otherwise approve the certificates whose approval ended, or correct what the page says about a certificate. It then goes on by itself."},
 	cause.SetupWaits:     {"Setup waits for an approval", "", "Open the setup, read what it does and choose {Approve}. It then goes on by itself."},
-	"renewal_not_extended": {"Renewal did not extend certificate validity", "The last automatic renewal did not extend the certificate’s expiry date.",
+	"renewal_not_extended": {"Renewal did not extend certificate validity", "An automatic renewal did not extend the certificate’s expiry date.",
 		"Check the CA subscription. Reissue after repairing this account. If a new account is required, create a CA profile and certificate and review where it is used."},
 	"renewal_too_soon": {"CA asks for another early replacement", "The CA asks to replace another certificate after an early replacement already occurred.",
 		"Open the certificate and choose {Renew now} if you want this replacement now. Otherwise it is renewed at the ordinary time."},
@@ -71,7 +71,7 @@ var explanations = map[string]explanation{
 
 	// Deliveries and the endpoints of a consumer, which the console calls a system.
 	"deploy_failed": {"Delivery failed", "The certificate delivery failed.", nextDelivery},
-	"not_serving":   {"Endpoint does not serve the certificate", "", nextEndpoint},
+	"not_serving":   {"Live verification needs review", "No failed comparison is available for this alert.", nextEndpoint},
 	"chain_problem": {"Chain problem", "The address serves the intended certificate, but its chain could not be verified.", nextEndpoint},
 	"name_mismatch": {"Certificate does not cover the name", "The address serves the intended certificate, but the certificate does not cover its name.",
 		"Open the system. Correct the name of the address or issue a certificate that covers it."},
@@ -83,9 +83,9 @@ var explanations = map[string]explanation{
 		"Open the computer. If its agent is out of date, update it. Then choose {Inspect now}."},
 	cause.FoundExpiring:            {"Found certificate expires soon", "There is a certificate on the network that VERNIMP does not manage, and it expires soon.", nextFound},
 	cause.FoundExpiring + " ended": {"Found certificate has ended", "There is a certificate on the network that VERNIMP does not manage, and it has ended.", nextFound},
-	"live_stale":                   {"Live check out of date", "The last live check is missing or out of date.", "Open the system and check that the address can be reached. Then choose {Check live}."},
-	"live_expiring":                {"Served certificate near expiry", "The last observed certificate is close to expiry or has expired.", "Open the system and check why it still serves this certificate. Deliver the newest version."},
-	"live_expiring ended":          {"Served certificate has ended", "The last observed certificate has ended.", "Open the system and check why it still serves this certificate. Deliver the newest version."},
+	"live_stale":                   {"Live check out of date", "No recent live check was available.", "Open the system and check that the address can be reached. Then choose {Check live}."},
+	"live_expiring":                {"Served certificate near expiry", "A live check found a certificate that is close to expiry or has expired.", "Open the system and check why it still serves this certificate. Deliver the newest version."},
+	"live_expiring ended":          {"Served certificate has ended", "A live check found a certificate that has ended.", "Open the system and check why it still serves this certificate. Deliver the newest version."},
 	"delivery_window_expiry": {"Maintenance window opens too late", "A certificate expires before the next maintenance window can admit delivery.",
 		"Open the system and choose {Change the maintenance window}, or deliver the certificate now."},
 	"delivery_window_expiry blackout": {"Certificate ends before deliveries resume", "A blackout period holds automatic deliveries until after this certificate has ended.",
@@ -179,7 +179,7 @@ var explanations = map[string]explanation{
 	cause.DiscoveryChainIncomplete: {"Endpoint sends an incomplete chain", "", nextMonitor},
 	cause.DiscoveryChainUntrusted:  {"Endpoint sends an untrusted chain", "", nextMonitor},
 	cause.DiscoverySelfSigned:      {"Endpoint serves a self-signed certificate", "", nextMonitor},
-	cause.DeviceUnreachable:        {"Endpoint could not be reached", "The endpoint did not answer the last check.", "Check the endpoint's address, its network path and that its TLS service is running. Then choose {Probe now}."},
+	cause.DeviceUnreachable:        {"Endpoint could not be reached", "The endpoint did not answer a check.", "Check the endpoint's address, its network path and that its TLS service is running. Then choose {Probe now}."},
 	cause.MonitorAddressRefused: {"Endpoint not checked", "VERNIMP did not contact the endpoint because its address is outside the networks it may check.",
 		"Open the endpoint and choose {Allow this address}, or enter another one. For a host name, add its address to the scan allowlist."},
 	cause.DiscoveryScanRefused: {"Endpoint checks are stopped", "The scan allowlist stops all endpoint checks, also those of public addresses.",
@@ -193,7 +193,7 @@ var explanations = map[string]explanation{
 	// The installation.
 	cause.BackupStale:       {"Backup needed", "There is no recent verified backup.", nextBackup},
 	cause.BackupRetention:   {"Backup cleanup stopped", "", nextRetention},
-	"backup_set_incomplete": {"Backup is incomplete", "The last backup is incomplete. At least one database is missing from it.", nextBackup},
+	"backup_set_incomplete": {"Backup is incomplete", "A backup is incomplete. At least one database is missing from it.", nextBackup},
 	"backup_set_abandoned":  {"Backup was interrupted", "A backup was interrupted and discarded. The next backup starts from the beginning.", nextBackup},
 	cause.Restored:          {"Restore quarantine", "", "Open [settings/backup], review the restored inventory and choose {Review acknowledgement}."},
 	cause.DiskSpace: {"Server disk space is low", "The server is running out of disk space. When the disk is full, nothing can be saved or renewed.",
@@ -226,7 +226,7 @@ var explanations = map[string]explanation{
 	"sign_in_certificate_expiry": {"Sign-in certificate needs renewal", "The certificate for sign-in with Microsoft expires soon or cannot be read. Sign-in stops when it expires.",
 		"Open [settings/signin] and choose {Prepare a replacement}. Register the new certificate in Entra, test it and activate it."},
 	ConditionFailed: {"Notification delivery failed", "The notification channel could not confirm delivery.",
-		"Open [settings/notifications]. Check the channel and send a test message before relying on it again."},
+		"Open [settings/notifications]. Check the channel settings and choose {Send a test message} before relying on it again."},
 	"report_held": {"Report waits for an explanation", "The report names an interruption, but not its cause. It is sent as soon as somebody enters the cause.",
 		"Open the report and choose {Explain the cause}."},
 	"report_not_sent": {"Report was not sent", "VERNIMP could not send this report, or does not know whether the mail server took it.", "Open the report. It says what went wrong. Correct that, then choose {Send again}."},

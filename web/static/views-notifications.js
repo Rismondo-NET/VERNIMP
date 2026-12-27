@@ -37,13 +37,23 @@
   const steps = (r) => html`<ul class="plain spaced">${r.steps.map((s) => html`<li>${STEP_WORDS[s.name] || s.name.replace(/_/g, ' ')}: ${STEP_STATES[s.state] || s.state.replace(/_/g, ' ')}</li>`)}</ul>`;
   V.notificationResult = { state, steps };
 
+  async function channelActivity() {
+    try {
+      return await api.call('notificationOutbox', { query: { activity: true } });
+    } catch {
+      return null;
+    }
+  }
   async function load() {
-    const reads = ['notificationKinds', 'notificationChannels', 'notificationRules', 'notificationOutbox', 'certificates'];
+    const reads = ['notificationKinds', 'notificationChannels', 'notificationRules', 'certificates'];
     if (may('manage') && !api.isSample()) reads.push('teams');
-    // The channels show the newest messages. The table asks the server, which searches all of them.
-    const [history, ...data] = await Promise.all([api.isSample() ? null
-      : V.tables.readPages('message', messageSpec(), (query) => api.call('notificationOutbox', { query }), 'messages'), ...reads.map(read)]);
-    return Object.assign({}, ...data, { history });
+    // History and the controls for a channel remain useful if the activity read fails.
+    const [activity, history, ...data] = await Promise.all([
+      api.isSample() ? read('notificationOutbox') : channelActivity(),
+      api.isSample() ? null : V.tables.readPages('message', messageSpec(), (query) => api.call('notificationOutbox', { query }), 'messages'),
+      ...reads.map(read),
+    ]);
+    return Object.assign({}, ...data, { history, messages: activity?.messages || [], unavailable: !activity });
   }
   const attention = (m) => ['sent', 'cancelled', 'pending', 'sending', 'retrying', 'unknown', 'parked'].indexOf(m.state);
   function messageSpec({ history, channels = [] } = {}) {
@@ -68,25 +78,39 @@
   }
   V.views['settings-notifications'] = {
     section: 'settings', title: 'Notifications', load,
-    render({ kinds, channels, rules, messages, history, teams = [] }, { id, embedded, rest } = {}) {
+    render({ kinds, channels, rules, messages, history, unavailable, teams = [] }, { id, embedded, rest } = {}) {
+      const linked = !embedded && channels.some((c) => c.id === id);
       const recorded = history ? history.messages : messages;
       const names = new Map(channels.map((c) => [c.id, c.name]));
+      const byChannel = new Map();
+      for (const m of messages) {
+        if (m.state === 'cancelled' || (embedded && m.event !== 'test')) continue;
+        const activity = byChannel.get(m.channel_id) || {};
+        if (m.state === 'pending' || m.state === 'sending') activity.queue ||= m;
+        else activity.latest ||= m;
+        if (m.next_at && failed(m) && (!activity.retry || Date.parse(m.next_at) < Date.parse(activity.retry))) activity.retry = m.next_at;
+        byChannel.set(m.channel_id, activity);
+      }
       return html`${!embedded && V.settingsTitle('notifications', 'Tell VERNIMP who to reach when work stops or needs approval.')}
         ${!embedded && html`<p class="notice">For full links in messages, ${may('manage') && !api.isSample() && V.ui.settingOpen('server') ? html`<a href="#settings/server/console?setting=public_url">set the server address</a>` : `ask ${V.ui.inTenant() ? 'the server administrator' : 'an administrator'} to set the server address`}. Without it, messages contain relative links.</p>`}
         ${rules.length > 0 && !rules.some(sendsInstallation) && html`<p class="notice">${V.ui.inTenant() ? 'No rule sends failures that belong to no certificate, such as a failed discovery scan or notification channel.' : 'No rule sends failures of VERNIMP itself, such as a failed backup, update or audit check.'} Edit a rule, select “Failures” and turn on “Also send alerts about VERNIMP and shared systems”, or add a rule for failures without filters.</p>`}
         ${panel('Channels', channels.length ? html`<ul class="worklist">${[...channels].sort((a, b) => Number(b.id === id) - Number(a.id === id)).map((c) => {
-          const latest = messages.find((m) => m.channel_id === c.id && (embedded ? m.event === 'test' : (m.state === 'sent' || failed(m))));
+          const { latest, queue, retry } = byChannel.get(c.id) || {};
           const routes = rules.filter((r) => r.channel_ids.includes(c.id));
-          const status = latest ? state(latest.state, latest.result) : chip('neutral', 'Not tested');
+          const status = latest ? state(latest.state, latest.result) : chip('neutral', unavailable ? 'Result unavailable' : embedded ? 'Not tested' : 'No recent result');
+          const testFirst = embedded ? c === channels[0] && latest?.state !== 'sent' : linked && c.id === id;
           return html`<li class="worklist-row" id="channel-${c.id}">${status}
             <div class="worklist-body"><div class="worklist-title">${c.name}</div><p>${kinds.find((k) => k.id === c.kind)?.name || `Channel type “${c.kind}”, which this server does not list`}.</p>
               <p>${routes.length ? `${routes.map((r) => ruleLine(r, teams)).join('; ')}.` : 'No rules send to this channel.'}</p>
-              ${latest?.result?.cause && V.causes.block(latest.result.cause, { step: false, key: latest.id })}</div>
-            <div class="worklist-buttons">${ask('Send a test message', 'test-notification', c.id, embedded && c === channels[0] && latest?.state !== 'sent' ? 'primary' : '')}${V.ui.rowMore(`channel-actions-${c.id}`, c.name, html`${ask('Edit…', 'edit-notification', c.id)}${ask('Delete…', 'delete-notification', c.id)}`)}</div></li>`;
+              ${latest?.result?.cause && V.causes.block(latest.result.cause, { step: false, key: latest.id })}
+              ${queue && html`<p>${state(queue.state)} ${messageEvent(queue)}</p>`}
+              ${retry && html`<p>Next attempt: ${when(retry)}.</p>`}
+              ${testFirst && !may('manage') && html`<p>Ask an administrator to check this channel and send a test message.</p>`}</div>
+            <div class="worklist-buttons">${ask('Send a test message', 'test-notification', c.id, testFirst ? 'primary' : '')}${V.ui.rowMore(`channel-actions-${c.id}`, c.name, html`${ask('Edit…', 'edit-notification', c.id)}${ask('Delete…', 'delete-notification', c.id)}`)}</div></li>`;
         })}</ul>${rest}` : empty('No channels yet', 'Add a channel and send it a test before relying on it.'), { actions: !embedded && html`${may('manage') && kinds.some((kind) => kind.id === 'teams') &&
             html`<button type="button" data-action="edit-notification" data-channel-kind="teams">Connect Microsoft Teams…</button>`}
-            ${ask('Add a channel…', 'edit-notification', '', 'primary')}` })}
-        ${panel('Rules', rules.length ? table(['Rule', 'When and what', 'Channels', ''], rules.map((r) => [r.name, ruleLine(r, teams), r.channel_ids.map((id) => names.get(id) || id).join(', ') || 'None', V.ui.rowActions(`rule-actions-${r.id}`, r.name, '', [ask('Edit…', 'edit-notification-rule', r.id), ask('Delete…', 'delete-notification-rule', r.id)])]), 'Notification rules') : empty('No rules yet', 'The first channel gets rules for failures, approval reminders and a weekly summary.'), { actions: channels.length ? ask('Add a rule…', 'edit-notification-rule', '', embedded ? '' : 'primary') : '' })}
+            ${ask('Add a channel…', 'edit-notification', '', linked ? '' : 'primary')}` })}
+        ${panel('Rules', rules.length ? table(['Rule', 'When and what', 'Channels', ''], rules.map((r) => [r.name, ruleLine(r, teams), r.channel_ids.map((id) => names.get(id) || id).join(', ') || 'None', V.ui.rowActions(`rule-actions-${r.id}`, r.name, '', [ask('Edit…', 'edit-notification-rule', r.id), ask('Delete…', 'delete-notification-rule', r.id)])]), 'Notification rules') : empty('No rules yet', 'The first channel gets rules for failures, approval reminders and a weekly summary.'), { actions: channels.length ? ask('Add a rule…', 'edit-notification-rule', '', embedded || linked ? '' : 'primary') : '' })}
         ${!embedded && panel('Recent messages', (history ? history.all : messages.length) ? V.tables.list('message', recorded, messageSpec({ history, channels })) : empty('No messages sent yet', html`Test messages and messages sent by rules appear here. Certificate deliveries to systems are listed under <a href="#deployments">Deliveries</a>.`))}`;
     },
     bindChannel(host, { kinds }, { labelledBy, onSaved, brief, taken }) {

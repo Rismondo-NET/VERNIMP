@@ -69,7 +69,10 @@ func init() {
 		DNSWorkerReadFailed: func(_ Cause, rolledBack bool) string {
 			return finishSentence("The worker could not read the challenge TXT record. Check that the selected server hosts the zone", rolledBack)
 		},
-		DNSProviderAuth: func(_ Cause, rolledBack bool) string {
+		DNSProviderAuth: func(c Cause, rolledBack bool) string {
+			if name := text(c.Evidence, "dnsProfile"); name != "" {
+				return finishSentence("DNS provider "+name+" refused access to the zone", rolledBack)
+			}
 			return finishSentence("Check the DNS profile's credential and its access to the zone", rolledBack)
 		},
 		DNSProviderThrottled: func(_ Cause, rolledBack bool) string {

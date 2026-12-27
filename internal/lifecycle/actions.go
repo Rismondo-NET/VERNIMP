@@ -1892,19 +1892,21 @@ func (s *Service) runRenewal(ctx context.Context, pass *approvalPass, certificat
 		if outcomeOpen {
 			reason = fmt.Sprintf("Automatic renewal has stopped. Attempts: %d. The CA may still hold the last request. Check it at the CA before you retry the job", attempts)
 		}
-		condition, message, evidence := acme.ConditionIssuance, reason+". Last error: "+lastError, map[string]any(nil)
+		known := ""
 		if hasSubmissionPolicy {
-			if known := h.RenewalFailureCondition(failedJob(prev)); known != "" {
-				condition, evidence = known, prev.CauseEvidence
-				message = reason + ". " + strings.TrimPrefix(lastError, remote.Terminal.String()+": ")
-			}
+			known = h.RenewalFailureCondition(failedJob(prev))
 		}
 		// Park stores its reason in last_error. Preserve the actual failure
 		// there so the next scheduler pass still has it for the alert.
 		if err := s.Engine.Park(ctx, prev.ID, "system", lastError); err != nil {
 			return err
 		}
-		if err := s.Audit.RaiseAlertEpisode(ctx, s.DB.SQL(), "certificate", certificateID, condition, message, evidence); err != nil {
+		if known != "" {
+			err = s.Audit.RaiseAlertEpisode(ctx, s.DB.SQL(), "certificate", certificateID, known, reason+". "+strings.TrimPrefix(lastError, remote.Terminal.String()+": "), prev.CauseEvidence)
+		} else {
+			err = s.Audit.RefreshIssuanceFailure(ctx, s.DB.SQL(), certificateID, prev.ID, reason+". Last error: "+lastError)
+		}
+		if err != nil {
 			return err
 		}
 		if outcomeOpen || !now.Before(version.NotAfter) {

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -86,6 +87,9 @@ type OverviewItem struct {
 	// Alert is the alert whose sentence comes before Text. The console may
 	// quote a device or a CA there, a message never does.
 	Alert *store.Alert `json:"-"`
+	// Certificates identifies the audience of a settings link. A profile
+	// with no known certificate has an empty list. Other rows leave it nil.
+	Certificates []string `json:"-"`
 }
 
 const (
@@ -164,6 +168,10 @@ func (s *Service) finishOverview(ctx context.Context, r Rule, o *Overview) error
 	} else {
 		o.addDigest(d)
 	}
+	all, err := rules(ctx, s.db.SQL(), ` ORDER BY r.id`)
+	if err != nil {
+		return err
+	}
 	parts := []*OverviewPart{&o.Needs, &o.Done, &o.Solved, &o.Coming, &o.Unplanned, &o.Also}
 	if o.Devices != nil {
 		parts = append(parts, &o.Devices.Profiles)
@@ -184,6 +192,19 @@ func (s *Service) finishOverview(ctx context.Context, r Rule, o *Overview) error
 				item.Text = strings.TrimSpace(said + " " + item.Text)
 			}
 			item.Title, item.Text, item.URL = display(item.Title, 200), display(item.Text, 600), s.consoleLink(item.URL)
+			if item.Certificates == nil || o.Channel == "" || !strings.Contains(item.URL, "#settings/") {
+				continue
+			}
+			team, err := teamReads(ctx, s.db.SQL(), all, o.Channel, item.Certificates)
+			if err != nil {
+				return err
+			}
+			if team {
+				item.URL, item.Page = s.consoleLink("alerts"), "alerts"
+				if len(item.Certificates) == 1 {
+					item.URL, item.Page = s.consoleLink("certificates/"+url.PathEscape(item.Certificates[0])), "certificate"
+				}
+			}
 		}
 		if part.Items == nil {
 			part.Items = []OverviewItem{}

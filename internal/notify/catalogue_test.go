@@ -104,7 +104,7 @@ func TestAlertTextsMatchTheConsole(t *testing.T) {
 	if start < 0 || end < start {
 		t.Fatal("the settings menu was not found")
 	}
-	for _, m := range regexp.MustCompile(`\['([a-z]+)', '([^']+)', '`).FindAllStringSubmatch(source[start:end], -1) {
+	for _, m := range regexp.MustCompile(`\['([a-z-]+)', '([^']+)', '`).FindAllStringSubmatch(source[start:end], -1) {
 		menu["settings/"+m[1]] = "Settings, " + m[2]
 	}
 	index := consoleSource(t, "index.html")
@@ -225,10 +225,10 @@ func TestApprovalAlertSaysWhatLacksTheApproval(t *testing.T) {
 // a message about the certificate sees that name on its page.
 func TestFailedOrderNamesTheDNSProvider(t *testing.T) {
 	s := alertFixture(t)
-	_, err := s.db.SQL().ExecContext(t.Context(), `UPDATE jobs SET cause_code=?,cause_evidence='{"dnsProfileId":"dns","dnsProfile":"Example zone","endpoint":"token@dns.example.test"}' WHERE id='issue-a'`,
-		cause.DNSProviderUnreachable)
-	checkRouting(t, err)
-	m, err := s.alert(t.Context(), s.db.SQL(), "certificate", "a", "issuance_failed", map[string]any{})
+	m, err := s.alert(t.Context(), s.db.SQL(), "certificate", "a", "issuance_failed", map[string]any{
+		"orderJob": "issue-a", "orderCause": cause.DNSProviderUnreachable, "profileCause": cause.DNSProviderUnreachable,
+		"profileEvidence": map[string]any{"dnsProfileId": "dns", "dnsProfile": "Example zone", "endpoint": "token@dns.example.test"},
+	})
 	checkRouting(t, err)
 	if m.Cause.Summary != "DNS provider Example zone did not answer." || strings.Contains(m.plainText(), "token") {
 		t.Fatalf("%q, %v", m.Cause.Summary, m.Cause.Evidence)

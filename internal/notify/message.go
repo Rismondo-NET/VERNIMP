@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/reports/customer"
 )
 
@@ -132,6 +131,9 @@ func (g AlertGroup) text(shared *MessageCause) string {
 		if shared == nil || i.Detail != shared.Summary {
 			fmt.Fprintf(&b, "  %s\n", i.Detail)
 		}
+		if i.Cause != nil {
+			writeEvidence(&b, i.Cause, true)
+		}
 		fmt.Fprintf(&b, "  %s\n", i.URL)
 	}
 	if g.Truncated {
@@ -171,12 +173,30 @@ func (m Message) summaryText() string {
 
 func writeCause(b *strings.Builder, c *MessageCause) {
 	fmt.Fprintf(b, "%s\n", c.Summary)
-	ev := map[string]any{}
-	for k, v := range c.Evidence {
-		ev[k] = v
+	writeEvidence(b, c, false)
+}
+
+// Mail keeps the names and dates. The webhook also carries the identifiers
+// and structured codes. A group shares its headline, never an item's deadline.
+func writeEvidence(b *strings.Builder, c *MessageCause, grouped bool) {
+	if kind := map[string]string{"single_use": "Single-use", "standing": "Standing", "standing_or_single_use": "Standing or single-use"}[c.Evidence["approvalKind"]]; kind != "" {
+		fmt.Fprintf(b, "  Approval: %s\n", kind)
 	}
-	for _, name := range cause.EvidenceKeys(ev) {
-		fmt.Fprintf(b, "  %s: %s\n", name, c.Evidence[name])
+	for _, field := range []struct{ key, label string }{
+		{"certificateName", "Certificate"}, {"due_at", "Approval needed by"}, {"expires_at", "Expires"},
+		{"previous_expires_at", "Previous expiry"}, {"renewal_starts_at", "Renewal starts"},
+		{"issued_at", "Issued"}, {"next_attempt_at", "Attempt planned for"}, {"served_until", "Served until"},
+		{"dnsProfile", "DNS provider"}, {"host", "Computer"}, {"service", "Service"}, {"endpoint", "Endpoint"},
+		{"expectedFingerprint", "Expected fingerprint"}, {"servedFingerprint", "Served fingerprint"},
+	} {
+		value := c.Evidence[field.key]
+		if value == "" || (field.key == "renewal_starts_at" && value == c.Evidence["due_at"]) {
+			continue
+		}
+		if grouped && (field.key == "expectedFingerprint" || field.key == "servedFingerprint") {
+			continue
+		}
+		fmt.Fprintf(b, "  %s: %s\n", field.label, value)
 	}
 }
 

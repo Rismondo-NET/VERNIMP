@@ -768,7 +768,7 @@ func (s *Issuer) Finished(ctx context.Context, job engine.Job, step string, err 
 			return s.Audit.RaiseAlertWithEvidence(ctx, tx, "certificate", job.SubjectID, condition, message, job.CauseEvidence)
 		})
 	}
-	return s.Audit.RaiseAlert(ctx, s.DB.SQL(), "certificate", job.SubjectID, conditionIssuance, fmt.Sprintf("step %s: %v", step, err))
+	return s.Audit.RaiseIssuanceFailure(ctx, s.DB.SQL(), job.SubjectID, job.ID, fmt.Sprintf("step %s: %v", step, err), nil)
 }
 
 // RenewalFailureCondition returns the existing alert to update at the attempt limit.

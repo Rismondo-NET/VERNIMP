@@ -120,19 +120,74 @@ func (r Rule) covers(ctx context.Context, q store.Querier, m Message) (bool, err
 	return ok, err
 }
 
+// teamHandoff leads from a settings page to the certificate. Team access opens
+// no settings, and the console tells its readers the same.
+func teamHandoff(m Message) Message {
+	if m.Object == nil || m.Object.Type != "certificate" {
+		return m
+	}
+	base, page, found := strings.Cut(m.URL, "#settings/")
+	if !found {
+		return m
+	}
+	page, query, _ := strings.Cut(page, "?")
+	m.URL = base + "#certificates/" + url.PathEscape(m.Object.ID)
+	if values, err := url.ParseQuery(query); err == nil && values.Get("linkHint") != "" {
+		m.URL += "?linkHint=" + url.QueryEscape(values.Get("linkHint"))
+	}
+	switch {
+	case m.Event == Resolved || m.NextAction == "":
+	case page == "secret-stores":
+		m.NextAction = StoreHandoff
+	default:
+		m.NextAction = AskAdministrator + m.NextAction
+	}
+	return m
+}
+
+// forReaders returns the message as everybody who reads the channel can use it.
+// A channel gets one message, although several of its rules can match. If one
+// of them is for a team, its members read the message of the others too. rs has
+// to hold every rule of the channel, whatever its events, delivery or reminders.
+func forReaders(ctx context.Context, q store.Querier, rs []Rule, channel string, m Message) (Message, error) {
+	team := teamHandoff(m)
+	if team.URL == m.URL {
+		return m, nil
+	}
+	ok, err := teamReads(ctx, q, rs, channel, []string{m.Object.ID})
+	if ok {
+		return team, nil
+	}
+	return m, err
+}
+
+// teamReads chooses a link only. A team's narrower delivery filters do not
+// change who can read the other messages on the same channel.
+func teamReads(ctx context.Context, q store.Querier, rs []Rule, channel string, certificates []string) (bool, error) {
+	var teams []string
+	for _, r := range rs {
+		if r.TeamID == "" || !slices.Contains(r.ChannelIDs, channel) {
+			continue
+		}
+		teams = append(teams, r.TeamID)
+	}
+	if len(teams) == 0 || len(certificates) == 0 {
+		return len(teams) > 0, nil // a profile with no known certificate leads teams to Alerts
+	}
+	var ok bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM certificates
+		WHERE id IN (SELECT value FROM json_each(?)) AND owner_team_id IN (SELECT value FROM json_each(?)))`,
+		store.JSONString(certificates), store.JSONString(teams)).Scan(&ok)
+	return ok, err
+}
+
 // limit returns the message as this rule may send it. A connection can serve
 // several teams. A rule that asks for shared systems receives its alerts, but
 // without the certificates on it, because some belong to others.
 func (r Rule) limit(ctx context.Context, q store.Querier, m Message) (Message, bool, error) {
 	ok, err := r.covers(ctx, q, m)
-	if ok && r.TeamID != "" && m.Object != nil && m.Object.Type == "certificate" && m.Cause != nil && m.Cause.Code == "expiring" {
-		// Team members can open the certificate, but not enrollment settings.
-		if base, profile, found := strings.Cut(m.URL, "#settings/scep/"); found {
-			m.URL = base + "#certificates/" + url.PathEscape(m.Object.ID)
-			if _, hint, hasHint := strings.Cut(profile, "?"); hasHint {
-				m.URL += "?" + hint
-			}
-		}
+	if ok && r.TeamID != "" {
+		m = teamHandoff(m)
 	}
 	if ok || err != nil || !r.InstallationWide || m.Object == nil || m.Object.Type != "connection_profile" || len(m.CertificateIDs) == 0 {
 		return m, ok, err

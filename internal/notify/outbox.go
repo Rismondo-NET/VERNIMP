@@ -62,6 +62,25 @@ func (s *Service) Outbox(ctx context.Context, limit int) ([]OutboxEntry, error) 
 	return s.outbox(ctx, `ORDER BY created_ms DESC,rowid DESC LIMIT ?`, limit)
 }
 
+// ChannelActivity returns the latest result and current queue activity for
+// each channel, including a retry even when a later message has finished.
+// A cancellation is neither an attempt nor work still in the queue.
+func (s *Service) ChannelActivity(ctx context.Context) ([]OutboxEntry, error) {
+	return s.outbox(ctx, `WHERE rowid IN (
+		SELECT id FROM (
+			SELECT rowid AS id, row_number() OVER (
+				PARTITION BY channel_id,state IN ('pending','sending')
+				ORDER BY updated_ms DESC,rowid DESC) AS position
+			FROM notification_outbox WHERE state<>'cancelled' AND (state<>'pending' OR next_ms IS NOT NULL)
+		) WHERE position=1
+		UNION
+		SELECT id FROM (
+			SELECT rowid AS id, row_number() OVER (PARTITION BY channel_id ORDER BY next_ms,rowid) AS position
+			FROM notification_outbox WHERE state IN ('retrying','unknown') AND next_ms IS NOT NULL
+		) WHERE position=1
+	) ORDER BY updated_ms DESC,rowid DESC`)
+}
+
 // outbox reads the entries a clause written in the source selects.
 func (s *Service) outbox(ctx context.Context, clause string, args ...any) ([]OutboxEntry, error) {
 	rows, err := s.db.SQL().QueryContext(ctx, `SELECT notification_outbox.id,channel_id,channel_name,event,event_id,state,attempts,created_ms,updated_ms,next_ms,result
