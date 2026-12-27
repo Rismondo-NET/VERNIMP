@@ -32,6 +32,7 @@ func (s *Server) scepRoutes() []route {
 		{http.MethodGet, profile + "/intune-script", false, authz.ManageEnrollment, s.scepIntuneScript, scopeTenant, viaSession},
 		{http.MethodPut, profile + "/intune-connection", false, authz.ManageEnrollment, s.connectSCEPIntune, scopeTenant, viaSession},
 		{http.MethodPost, profile + "/intune-check", false, authz.ManageEnrollment, s.checkSCEPIntune, scopeTenant, viaSession},
+		{http.MethodPost, profile + "/intune-profiles", false, authz.ManageEnrollment, s.readSCEPIntuneProfiles, scopeTenant, viaSession},
 		{http.MethodGet, profile + "/challenges", false, authz.ManageEnrollment, s.scepChallenges, scopeTenant, viaSession},
 		{http.MethodPost, profile + "/challenges", false, authz.ManageEnrollment, s.createSCEPChallenge, scopeTenant, viaSession},
 		{http.MethodDelete, profile + "/challenges/{challenge}", false, authz.ManageEnrollment, s.revokeSCEPChallenge, scopeTenant, viaSession},
@@ -245,6 +246,18 @@ func (s *Server) checkSCEPIntune(c *call) (int, any, error) {
 	return ok(result)
 }
 
+func (s *Server) readSCEPIntuneProfiles(c *call) (int, any, error) {
+	if c.token == "" {
+		return failed(errForbidden)
+	}
+	result, err := s.as(c).ReadSCEPIntuneProfiles(c.r.Context(), c.id())
+	if err != nil {
+		return failed(err)
+	}
+	c.w.Header().Set("Cache-Control", "no-store")
+	return ok(result)
+}
+
 func (s *Server) connectSCEPIntune(c *call) (int, any, error) {
 	if c.token == "" {
 		return failed(errForbidden)
@@ -261,7 +274,15 @@ func (s *Server) connectSCEPIntune(c *call) (int, any, error) {
 }
 
 func (s *Server) scepIntuneScript(c *call) (int, any, error) {
-	script, err := s.as(c).SCEPIntuneScript(c.r.Context(), c.id())
+	write := s.as(c).SCEPIntuneScript
+	switch c.r.URL.Query().Get("for") {
+	case "":
+	case "reading":
+		write = s.as(c).SCEPIntuneReadScript
+	default:
+		return failed(fmt.Errorf("%w: for is reading or empty", errBadRequest))
+	}
+	script, err := write(c.r.Context(), c.id())
 	if err != nil {
 		return failed(err)
 	}

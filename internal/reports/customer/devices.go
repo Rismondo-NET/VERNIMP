@@ -176,9 +176,11 @@ func (r *Report) devicePoints() (out []Point) {
 // clients and devices they are all certificates of this report.
 func (r *Report) services() int { return r.Total + len(r.current) }
 
-// onlyDevices says that there is no server certificate to speak of.
+// onlyDevices says that there is no server certificate to speak of. A key that
+// leaked, for example, still has its sentence.
 func (r *Report) onlyDevices() bool {
-	return r.Devices.Total > 0 && !r.limited && len(r.current) == 0 && r.noOthers()
+	return r.Devices.Total > 0 && !r.limited && len(r.current) == 0 && r.Total == 0 && r.Checkable == 0 &&
+		len(r.Down)+len(r.Rows)+len(r.Lapsed)+len(r.Unknown) == 0
 }
 
 type devicesView struct {

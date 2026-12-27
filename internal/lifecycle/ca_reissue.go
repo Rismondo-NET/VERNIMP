@@ -7,11 +7,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"net/url"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/acme"
 	"github.com/Rismondo-NET/VERNIMP/internal/acmeserver"
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
@@ -1349,14 +1349,24 @@ func (s *Service) checkReissueRun(ctx context.Context, q store.Querier, r store.
 	return stop, err
 }
 
-// caPause is the end of the rate limit of a CA, or the zero time. It holds at
-// every profile of that CA.
+// caPause is the end of the rate limit of an ACME directory, or the zero time.
+// It holds at every profile of that directory, however its URL is spelled, and
+// is read under the keys of the orders (acme.DirectoryPauseKeys).
 func (s *Service) caPause(ctx context.Context, q store.Querier, ca store.CAProfile) (time.Time, error) {
-	u, err := url.Parse(ca.DirectoryURL)
-	if err != nil || u.Host == "" {
-		return time.Time{}, nil
+	var end time.Time
+	if ca.DirectoryURL == "" {
+		return end, nil
 	}
-	return s.Engine.PausedUntilIn(ctx, q, u.Host)
+	for _, key := range acme.DirectoryPauseKeys(ca.DirectoryURL) {
+		at, err := s.Engine.PausedUntilIn(ctx, q, key)
+		if err != nil {
+			return end, err
+		}
+		if at.After(end) {
+			end = at
+		}
+	}
+	return end, nil
 }
 
 // reissuePause is caPause for a page, nil without one. Each CA is read once.

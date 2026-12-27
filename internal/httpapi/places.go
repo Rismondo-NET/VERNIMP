@@ -55,7 +55,8 @@ type fleet struct {
 	single       []*incidentView // the same, with a row for each computer that is silent, see joinSilent
 	held         bool            // a restore waits for its review, and nothing renews until then
 	alertsOf     map[string]deviceAlert
-	barred       map[string]bool // CA profiles that fail the check of the scheduler, which then passes their certificates over
+	about        map[string]*openOf // see open
+	barred       map[string]bool    // CA profiles that fail the check of the scheduler, which then passes their certificates over
 	scheduleOf   lifecycle.ScheduleReader
 }
 
@@ -942,15 +943,48 @@ type condition struct {
 	places                               []int
 }
 
-// trouble adds what the open incidents say about a certificate.
-func (f *fleet) trouble(c *condition, certificate string) {
-	for _, row := range f.incidents {
-		for _, v := range row.Certificates {
-			if v.ID == certificate {
+// openOf is what the open incidents say about one certificate, in
+// their order.
+type openOf struct {
+	members               []*member // the alerts and stopped jobs that touch it
+	listed, failed, waits bool      // in a row, failed there, and a person has to decide
+}
+
+// open reads the incidents once for all certificates, because the lists ask
+// for each of thousands.
+func (f *fleet) open(certificate string) openOf {
+	if f.about == nil {
+		f.about = map[string]*openOf{}
+		of := func(id string) *openOf {
+			if f.about[id] == nil {
+				f.about[id] = &openOf{}
+			}
+			return f.about[id]
+		}
+		for _, row := range f.incidents {
+			for i := range row.members {
+				for _, id := range row.members[i].touches.certificates {
+					one := of(id)
+					one.members = append(one.members, &row.members[i])
+				}
+			}
+			for _, v := range row.Certificates {
+				one := of(v.ID)
 				// A leaked key says what to do itself. When a place was last seen changes nothing about it.
-				c.failed, c.act, c.decision = c.failed || v.Failed, true, c.decision || row.decision() || row.shown.kind == cause.LeakedKey
+				one.listed, one.failed, one.waits = true, one.failed || v.Failed, one.waits || row.decision() || row.shown.kind == cause.LeakedKey
 			}
 		}
+	}
+	if one := f.about[certificate]; one != nil {
+		return *one
+	}
+	return openOf{}
+}
+
+// trouble adds what the open incidents say about a certificate.
+func (f *fleet) trouble(c *condition, certificate string) {
+	if about := f.open(certificate); about.listed {
+		c.failed, c.act, c.decision = c.failed || about.failed, true, c.decision || about.waits
 	}
 }
 
@@ -1183,12 +1217,9 @@ func (f *fleet) troubleOf(certificate string) *troubleView {
 		}
 		return at
 	}
-	for _, row := range f.incidents {
-		for i := range row.members {
-			m := &row.members[i]
-			if slices.Contains(m.touches.certificates, certificate) && (worst == nil || rank(m) < rank(worst)) {
-				worst = m
-			}
+	for _, m := range f.open(certificate).members {
+		if worst == nil || rank(m) < rank(worst) {
+			worst = m
 		}
 	}
 	places := f.placesOf[certificate]

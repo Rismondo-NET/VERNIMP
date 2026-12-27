@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -107,5 +108,33 @@ func TestRunNowKeepsARequestedPause(t *testing.T) {
 	run(t, e)
 	if calls != 1 {
 		t.Fatalf("calls=%d", calls)
+	}
+}
+
+// L1: a pause key with a digest is stored as it is, and only its host is shown.
+func TestAPauseKeyShowsOnlyItsHost(t *testing.T) {
+	t.Parallel()
+	const host, key = "one.example.test", "one.example.test#0123456789abcdef"
+	calls := 0
+	e, _ := setup(t, &script{steps: []Step{{Name: "a", Hosts: func(context.Context, Job) ([]string, error) { return []string{key}, nil },
+		Do: func(context.Context, Job) error {
+			calls++
+			return &remote.Error{Kind: remote.RateLimited, Host: host, Pause: key, RetryAfter: 10 * time.Minute, Msg: "429"}
+		}}}})
+	j := submit(t, e, "x")
+	run(t, e)
+	if until, err := e.PausedUntil(t.Context(), key); err != nil || until.IsZero() {
+		t.Fatalf("not paused under its key: %v", err)
+	}
+	if until, _ := e.PausedUntil(t.Context(), host); !until.IsZero() {
+		t.Fatal("paused under the bare host")
+	}
+	var paused *HostPausedError
+	if _, err := e.RunNow(t.Context(), j.ID, "admin", nil); !errors.As(err, &paused) || paused.Host != host || strings.Contains(err.Error(), "#") {
+		t.Fatalf("%v", err)
+	}
+	run(t, e)
+	if got := state(t, e, j.ID); calls != 1 || strings.Contains(got.LastError, "#") {
+		t.Fatalf("calls=%d, %q", calls, got.LastError)
 	}
 }

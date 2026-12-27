@@ -218,6 +218,17 @@ func TestReportsWithThousandsOfDevices(t *testing.T) {
 	team := store.User{ID: "reader", Role: string(authz.Scoped), TeamGrants: []store.TeamGrant{{TeamID: "team", Access: authz.TeamRead}}}
 	run(t, s, `INSERT INTO teams(id,name) VALUES('team','Network')`)
 	run(t, s, `UPDATE certificates SET owner_team_id='team' WHERE id IN ('dev00000','dev00001','dev00003','l100')`)
+	mine, err := reports.Inventory(authz.WithReadScope(t.Context(), authz.Scope{Global: authz.Scoped, Teams: team.TeamGrants}), s.db(), now, s.reportRenewal, s.Service.Adapters)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calendar.Reset()
+	if err := reports.WriteCalendar(&calendar, mine, now.AddDate(0, 0, 150)); err != nil {
+		t.Fatal(err)
+	}
+	if v := calendar.String(); strings.Count(v, "UID:devices-scep-") != 1 || strings.Contains(v, "phones") || strings.Contains(v, "laptops") {
+		t.Errorf("the calendar of a team member names a profile:\n%s", v)
+	}
 	for name, reader := range map[string]struct {
 		user     store.User
 		has, not []string
@@ -256,6 +267,11 @@ func TestReportsWithThousandsOfDevices(t *testing.T) {
 		if v := strings.Join(titles(part), ", "); strings.Contains(v, "device-") {
 			t.Errorf("devices are listed under %s: %s", name, v)
 		}
+	}
+	// Retention removed the earlier certificate of the other one.
+	run(t, s, `UPDATE versions SET deleted_before=1 WHERE id='vdev00001'`)
+	if d := s.Overview(t.Context(), mailWindow(s)).Devices; d == nil || d.Issued != 2 || d.Renewed != 2 {
+		t.Errorf("without the removed certificate the mail counts %+v", d)
 	}
 	mail, err := s.Service.Notifications.PreviewOverview(t.Context(), notify.Rule{}, got)
 	if err != nil {

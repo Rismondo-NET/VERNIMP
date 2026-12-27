@@ -278,14 +278,19 @@ func (s *Service) nameAddress(ctx context.Context, b store.Binding, planned []st
 			return err
 		}
 		out = []store.Endpoint{ep}
-		if err := setDeliveryEndpoints(ctx, tx, live, out, adapter.Manifest()); err != nil || slices.Equal(saved, live.Endpoints) {
+		if err := setDeliveryEndpoints(ctx, tx, live, out, adapter.Manifest()); err != nil {
 			return err
 		}
-		if err := store.SetBindingEndpoints(ctx, tx, b.ID, saved); err != nil {
-			return err
+		if !slices.Equal(saved, live.Endpoints) {
+			if err := store.SetBindingEndpoints(ctx, tx, b.ID, saved); err != nil {
+				return err
+			}
 		}
+		// plan is what the delivery had: a report of a former team reads it, also
+		// when only the plan changed.
 		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: "system", Action: "binding.endpoints_changed", ObjectType: "binding", ObjectID: b.ID,
-			Detail: map[string]any{"consumer": b.ConsumerID, "kind": b.Kind, "params": b.Params, "before": append([]store.Endpoint{}, live.Endpoints...), "after": append([]store.Endpoint{}, saved...)}})
+			Detail: map[string]any{"consumer": b.ConsumerID, "kind": b.Kind, "params": b.Params, "before": append([]store.Endpoint{}, live.Endpoints...), "after": append([]store.Endpoint{}, saved...),
+				"plan": append([]store.Endpoint{}, planned...)}})
 	})
 	return out, err
 }

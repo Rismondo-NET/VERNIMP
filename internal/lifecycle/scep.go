@@ -302,6 +302,25 @@ func (a Acting) CheckSCEPIntune(ctx context.Context, id string) (scep.IntuneChec
 	return result, scepError(err)
 }
 
+// ReadSCEPIntuneProfiles reads what the certificate profiles of Intune can put
+// into a name. The answer is for the page only.
+func (a Acting) ReadSCEPIntuneProfiles(ctx context.Context, id string) (scep.IntuneProfiles, error) {
+	if err := a.scepAccess(ctx, authz.ManageEnrollment, true); err != nil {
+		return scep.IntuneProfiles{}, err
+	}
+	result, err := a.s.SCEP.ReadIntuneProfiles(ctx, a.who.ID, id)
+	return result, scepError(err)
+}
+
+// SCEPIntuneReadScript returns the script that adds the permission for that.
+func (a Acting) SCEPIntuneReadScript(ctx context.Context, id string) (scep.IntuneScript, error) {
+	if err := a.scepAccess(ctx, authz.ManageEnrollment, false); err != nil {
+		return scep.IntuneScript{}, err
+	}
+	script, err := a.s.SCEP.IntuneReadScript(ctx, id)
+	return script, scepError(err)
+}
+
 // ConnectSCEPIntune saves the app registration that the script set up.
 func (a Acting) ConnectSCEPIntune(ctx context.Context, id string, app scep.Intune) (scep.Profile, error) {
 	if err := a.scepAccess(ctx, authz.ManageEnrollment, false); err != nil {

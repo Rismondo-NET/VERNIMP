@@ -251,7 +251,8 @@ func addPlans(out *notify.Overview, rows []*incidentView, certificates []certifi
 // proven are the renewals that are complete and the deliveries that were seen
 // live, whoever or whatever started them.
 const proven = `SELECT c.id,c.name,x.version_id,x.consumer_id,x.at_ms,
-	EXISTS(SELECT 1 FROM versions had JOIN versions got ON got.id=x.version_id WHERE had.certificate_id=c.id AND had.rowid<got.rowid),
+	EXISTS(SELECT 1 FROM versions got WHERE got.id=x.version_id AND (got.deleted_before>0
+		OR EXISTS(SELECT 1 FROM versions had WHERE had.certificate_id=c.id AND had.rowid<got.rowid))),
 	EXISTS(SELECT 1 FROM observations o WHERE o.deployment_id=x.deployment_id AND o.purpose='deploy' AND o.fingerprint_match=1 AND o.error=''),
 	EXISTS(SELECT 1 FROM jobs j JOIN audit_log a ON a.ts_ms BETWEEN j.created_ms-60000 AND j.created_ms+60000 AND a.object_id=j.id
 		AND a.action='job.submitted' AND a.actor<>'system' WHERE j.id=x.job_id)

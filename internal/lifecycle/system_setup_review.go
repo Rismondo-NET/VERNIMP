@@ -203,7 +203,15 @@ func (a Acting) setupReview(ctx context.Context, n *setupNow) (*SetupReview, err
 			names = append(slices.Clone(names), deliveryNames(n.cert, "")...)
 		}
 	}
-	review := s.deliveryReview(ctx, s.DB.SQL(), names)
+	var delivered string
+	if n.valid {
+		delivered = n.version.ID
+	}
+	earlier, err := earlierVersions(ctx, s.DB.SQL(), n.cert.ID, delivered, names)
+	if err != nil {
+		return r, err
+	}
+	review := s.deliveryReview(ctx, s.DB.SQL(), n.cert.ID, names, earlier)
 	for i, p := range n.places {
 		if err := review.add(&r.DeliveryNotices, n.conn.Adapter, n.conn.ID, p.want.Kind, ""); err != nil {
 			return r, err

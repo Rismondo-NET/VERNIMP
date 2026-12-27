@@ -348,6 +348,7 @@ api:POST /api/v1/scep-profiles/{id}/intune-certificate
 api:GET /api/v1/scep-profiles/{id}/intune-script
 api:PUT /api/v1/scep-profiles/{id}/intune-connection
 api:POST /api/v1/scep-profiles/{id}/intune-check
+api:POST /api/v1/scep-profiles/{id}/intune-profiles
 api:GET /api/v1/scep-profiles/{id}/challenges
 api:POST /api/v1/scep-profiles/{id}/challenges
 api:DELETE /api/v1/scep-profiles/{id}/challenges/{challenge}

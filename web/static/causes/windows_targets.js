@@ -80,6 +80,7 @@
     binding_nps_not_applied: "Network Policy Server did not take the change",
     binding_nps_stopped: "Network Policy Server did not run after the change",
     binding_nps_replaced: "Somebody else changed the network policy afterwards",
+    binding_replaced: "The service had another certificate afterwards",
     binding_nps_differs: "The configuration of Network Policy Server is not the expected one",
     binding_nps_changed: "Somebody changed Network Policy Server at the same moment",
     binding_nps_held: "A change of a network policy is not settled",
@@ -173,8 +174,8 @@
   const registrations = { title: 'Show the certificate registrations', text: 'netsh http show sslcert' };
   const exports = "Get-ChildItem \"$env:SystemRoot\\System32\\config\\systemprofile\" -Directory -Force -Filter 'VERNIMP-Worker-NPS-*'";
   // Somebody can have selected the former certificate to let people sign in. Check again repeats the delivery.
-  const former = (c) => c.evidence?.restore || c.evidence?.deliveryCode !== undefined ? ''
-    : 'If you selected the former certificate in nps.msc, Check again selects the new one. To keep the former one, choose Roll back. To keep it at the next renewal too, then choose Remove this place… on the page of the system.';
+  const former = (c, where = ' in nps.msc') => c.evidence?.restore || c.evidence?.deliveryCode !== undefined ? ''
+    : `If you selected the former certificate${where}, Check again selects the new one. To keep the former one, choose Roll back. To keep it at the next renewal too, then choose Remove this place… on the page of the system.`;
   // Exchange decides by itself which certificate a service gets. What decides stands beside the names here.
   const mailLeaves = { title: 'Show the certificates that Exchange sees', text: 'Get-ExchangeCertificate | Format-List Thumbprint,Services,CertificateDomains,NotBefore,NotAfter,Status', hint: 'Run it in the Exchange Management Shell.' };
   const receivers = { title: 'Show the names of the receive connectors', text: 'Get-ReceiveConnector -Server $env:COMPUTERNAME | Format-List Name,Bindings,Fqdn,TlsCertificateName', hint: 'Run it in the Exchange Management Shell.' };
@@ -338,6 +339,8 @@
     ['binding_nps_subject', repair('the certificate has no common name', 'Nothing was changed. Clients do not accept a certificate with an empty subject here. Issue it with a common name, then deliver the new version.', { again: false, main: 'certificate' })],
     ['binding_nps_not_applied', repair('the service did not take the change', 'Its configuration is the one from before. Check the policy in nps.msc.')],
     ['binding_nps_stopped', repair('the agent selected the certificate, but then the service did not run', 'Nobody can sign in through it while it does not run, and the agent never starts it. If it does not keep running, read its event log.', { waits: true, commands: startNPS, keep: former })],
+    ['binding_replaced', repair((_n, c) => c.evidence?.selected === 'none' ? 'the agent selected the certificate, but afterwards it had no certificate' : 'the agent selected the certificate, but afterwards it had another certificate',
+      (_n, c) => `${c.evidence?.selected === 'none' ? 'The agent read no certificate there.' : 'Perhaps somebody selected the former one again on purpose.'} VERNIMP did not select it a second time. Check the service on the computer and decide which certificate belongs there.`, { keep: (c) => former(c, '') })],
     ['binding_nps_replaced', repair('the agent selected the certificate, but then somebody else changed the policy', 'It has another certificate now, or it is gone. Check it in nps.msc and decide which certificate belongs there.', { keep: former })],
     ['binding_nps_differs', repair('the configuration of Network Policy Server is not the expected one', 'It is neither the one from before the change nor exactly the one that the agent wrote. Somebody edited it during the delivery, or the import changed more than the certificate. Until this is released, the agent changes no policy on this computer. In nps.msc compare the network policies, RADIUS clients and connection request policies with your documentation or a backup, and select the certificate you want in the policy. Then release the change.', { keep: former, commands: () => [releaseServices('Release the change')] })],
     ['binding_nps_changed', repair('somebody changed the configuration at the same moment', 'The agent changed nothing. Finish the work in nps.msc first.')],

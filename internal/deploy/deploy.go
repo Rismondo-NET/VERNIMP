@@ -1609,7 +1609,7 @@ func (d *Deployer) bind(ctx context.Context, job engine.Job, control bool) (err 
 			}
 			// The selection is in place but the host did not report that bind done.
 			// Asking again writes nothing; a host that holds the binding refuses.
-		} else if err := d.writtenOnce(ctx, s, job, step, p, s.dep.ObjectName); err != nil {
+		} else if err := d.writtenOnce(ctx, s, job, step, p, s.dep.ObjectName, st.Bindings[p.Key]); err != nil {
 			return err
 		}
 		if err := d.protectSelection(ctx, s, p, st, req.Bundle.Leaf); err != nil {
@@ -2256,6 +2256,9 @@ func (d *Deployer) Preview(ctx context.Context, actor, consumerID, versionID str
 	if req.Supersedes, err = d.supersedes(ctx, ver); err != nil {
 		return out, err
 	}
+	if req.AlsoHere, err = alsoHere(ctx, q, s.cert.ID, s.conn.ID); err != nil {
+		return out, err
+	}
 	t, err := d.target(ctx, s.conn.ID)
 	inspector, fromInspection := s.adapter.(adapters.InspectionPreviewer)
 	if err == nil {
@@ -2306,4 +2309,16 @@ func (d *Deployer) Preview(ctx context.Context, actor, consumerID, versionID str
 		}
 	}
 	return out, err
+}
+
+// alsoHere are the kinds of the places of a certificate on one target.
+func alsoHere(ctx context.Context, q store.Querier, certificateID, connectionID string) ([]string, error) {
+	bindings, err := store.ListCertificateBindings(ctx, q, certificateID)
+	var kinds []string
+	for _, b := range bindings {
+		if b.ConnectionProfileID == connectionID && !slices.Contains(kinds, b.Kind) {
+			kinds = append(kinds, b.Kind)
+		}
+	}
+	return kinds, err
 }
