@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -248,7 +249,7 @@ func (s *Server) askIntune(ctx context.Context, p Profile, ask func(context.Cont
 
 // reportable are refusals of a request that Intune would have accepted. An
 // administrator who looks in Intune has to find them there too.
-var reportable = []string{causeKeyType, causeName, causeSubject, causeForm, causeMark, causeLimit, causeGrant, causeIssuer}
+var reportable = []string{causeKeyType, causeName, causeSubject, causeForm, causeMark, causeLimit, causeGrant, causeIssuer, causeDeviceID}
 
 // withIntune finishes what enroll started. Intune is asked between two
 // transactions, never inside one: the first decides that everything else is in
@@ -416,7 +417,7 @@ func (s *Server) reportOne(ctx context.Context, p Profile, row record) error {
 	}
 	if row.state == stateRefused {
 		code := intune.RefusedByPolicy
-		if row.cause == causeOrder || row.cause == causeIssuer || causeKind(row.cause) == causeCertificate {
+		if row.cause == causeOrder || row.cause == causeIssuer || causeKind(row.cause) == causeCertificate || strings.HasPrefix(row.cause, withheldDevice) {
 			code = intune.IssuanceFailed
 		}
 		return s.askIntune(ctx, p, func(ctx context.Context, app intune.App) error {

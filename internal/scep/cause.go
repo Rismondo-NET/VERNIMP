@@ -87,6 +87,9 @@ func causeText(cause string) string {
 	if code, ok := strings.CutPrefix(cause, causeIntune+":"); ok {
 		return intuneText(code)
 	}
+	if reason, ok := strings.CutPrefix(cause, causeDeviceID+":"); ok {
+		return deviceIDText(reason)
+	}
 	if field, ok := strings.CutPrefix(cause, causeSubject+":"); ok {
 		return "The profile does not allow the value of the subject field " + field + " in the request. Remove the field on the device, or allow the value: edit the profile and add it under Advanced, Other subject fields."
 	}

@@ -67,6 +67,10 @@ type Profile struct {
 // Settings are the parts of a profile an administrator edits.
 type Settings struct {
 	Protocol string `json:"protocol"`
+	// Kind is empty, or KindDeviceIdentity. It is chosen when the profile is
+	// created and left out when empty, so that the settings of every other
+	// profile stay as they were stored.
+	Kind string `json:"kind,omitempty"`
 	// Template is the AD CS template the certificates come from.
 	Template string `json:"template,omitempty"`
 	// RegistrationCertificateID names the certificate of the AD CS CA that
@@ -305,6 +309,9 @@ func (s Settings) validate() error {
 		return errors.New("maxPerHour must be between 1 and 10000")
 	}
 	if err := s.checkManaged(); err != nil {
+		return err
+	}
+	if err := s.checkKind(); err != nil {
 		return err
 	}
 	return s.Names.validate()

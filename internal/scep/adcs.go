@@ -87,6 +87,9 @@ func (p Profile) ordered() bool { return p.Issuer != issuerVernimp }
 // alternative name is added as one, because verifiers ignore the common name. An
 // AD CS CA gets the request unchanged, so nothing can be added to it there.
 func (p Profile) allow(r *request) error {
+	if p.deviceIdentity() {
+		return p.allowDeviceID(r)
+	}
 	if p.Issuer == issuerADCS {
 		if p.Authorization != AuthIntune && slices.ContainsFunc(r.identity.SANs, namesAccount) {
 			return refuse(wire.BadRequest, causeAccount)

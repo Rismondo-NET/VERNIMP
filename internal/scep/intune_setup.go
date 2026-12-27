@@ -218,7 +218,8 @@ func (p Profile) intuneSubject() (subject, dnsName string) {
 }
 
 func (p Profile) intuneName() (subject, dnsName string) {
-	if p.manages(managedCommonName) && len(p.Names.CommonNames) == 0 {
+	// Each listed ID is what {{AAD_Device_ID}} gives one device.
+	if p.deviceIdentity() || p.manages(managedCommonName) && len(p.Names.CommonNames) == 0 {
 		return "CN=" + intuneDevice, ""
 	}
 	for _, pattern := range p.Names.CommonNames {
