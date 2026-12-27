@@ -386,7 +386,9 @@ func (s *Server) attempt(ctx context.Context, tx *sql.Tx, p Profile, m *message,
 		case replaced != nil:
 			return reply{}, replaced
 		case s.now().Before(a.previousEnd.Add(-time.Duration(p.RenewalDays) * 24 * time.Hour)):
-			return reply{}, refuse(wire.BadTime, causeTooEarly)
+			// The device shows only badTime, as for a wrong clock. The history names the day.
+			opens := a.previousEnd.Add(-time.Duration(p.RenewalDays) * 24 * time.Hour)
+			return reply{}, refuse(wire.BadTime, causeTooEarly+":"+opens.UTC().Format(time.RFC3339))
 		case !previous.identity.equal(r.identity):
 			return reply{}, refuse(wire.BadRequest, causeRenewalName)
 		}

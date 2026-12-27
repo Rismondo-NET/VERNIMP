@@ -717,9 +717,11 @@ func (c *command) keepRemovalTool(s *installState) error {
 	dir := path.Join(releases, s.Version)
 	name := path.Join(dir, "vernimp-installer")
 	unverified := func() {
-		if !own { // Otherwise a retry can use the saved installer.
-			c.say("Cannot verify %q. If interrupted, use the installer from the original verified archive.\n", name)
+		if own { // A retry uses the saved installer, which can be older than this release.
+			c.say("Cannot verify %q. The removal keeps the removal tool of an earlier installation, %s, and uses it if it is interrupted.\n", name, removalTool)
+			return
 		}
+		c.say("Cannot verify %q. If interrupted, use the installer from the original verified archive.\n", name)
 	}
 	if err := c.host.trustedParent(name); err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
@@ -745,6 +747,12 @@ func (c *command) keepRemovalTool(s *installState) error {
 	}
 	if err := c.checkRemovalPlace(); err != nil {
 		return err
+	}
+	// A repeated removal leaves an identical saved tool alone: replacing it would leave a moment without one.
+	if own {
+		if saved, err := c.host.read(removalTool, maxFile); err == nil && digest(saved) == digest(data) {
+			return nil
+		}
 	}
 	if err := c.dropRemovalTool(); err != nil {
 		return err

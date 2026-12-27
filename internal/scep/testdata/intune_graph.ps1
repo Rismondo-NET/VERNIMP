@@ -36,7 +36,7 @@ function Read-Host([string] $Prompt) { $g.asked++; $g.writesBeforeAnswer = $g.wr
 function Start-Sleep([int] $Seconds) {
     # Somebody else adds an entry to the list while the script waits.
     if ($g.waiting) { $a, $name = $g.waiting; $a[$name] = @($a[$name]) + $run.meanwhile[$name]; $g.waiting = $null }
-    $g.slept += $Seconds; foreach ($o in @($g.apps) + @($g.principals)) { $o.late-- }
+    $g.slept += $Seconds; foreach ($o in @($g.apps) + @($g.principals) + @($g.profiles)) { $o.late-- }
 }
 function Write-Host([string] $Text) { $g.output.Add($Text) }
 
@@ -93,7 +93,7 @@ function Invoke-Copy([string] $Call, [string] $Uri, $b) {
             if ($Headers.Prefer -cne 'create-if-missing') { throw [GraphError]::new(404, 'not found') }
             $name = $Matches[1]; $a = $g.apps | Where-Object { $_.uniqueName -ceq $name }
             if ($a) { foreach ($k in $b.Keys) { $a[$k] = $b[$k] }; return $null }
-            $b.uniqueName = $name; $b.id = New-Number; $b.appId = New-Number; $b.keyCredentials = @(); $b.requiredResourceAccess = @(); $b.late = $g.late
+            $b.uniqueName = $name; $b.id = New-Number; $b.appId = New-Number; $b.keyCredentials = @(); $b.requiredResourceAccess = @(); $b.late = $g.late; $b.made = $true
             $g.apps.Add($b); return $b
         }
         '^PATCH v1\.0/applications/([^/(]+)$' {
@@ -118,14 +118,15 @@ function Invoke-Copy([string] $Call, [string] $Uri, $b) {
             if ($b.principalId -cne $id -or ($g.grants | Where-Object { $_.appRoleId -ceq $b.appRoleId -and $_.principalId -ceq $id })) { throw [GraphError]::new(400, 'exists') }
             $g.grants.Add($b); return $b
         }
-        '^GET beta/deviceManagement/deviceConfigurations(\?skip=\d+)?$' { return Get-Page $g.profiles $Uri }
+        # Intune lists a new profile only after a while.
+        '^GET beta/deviceManagement/deviceConfigurations(\?skip=\d+)?$' { return Get-Page @($g.profiles | Where-Object { [int] $_.late -le 0 }) $Uri }
         '^POST beta/deviceManagement/deviceConfigurations$' {
             $bind = $b['rootCertificate@odata.bind']
             if ($b.'@odata.type' -clike '*SCEP*') {
                 $root = $g.profiles | Where-Object { $bind -ceq "https://graph.microsoft.com/beta/deviceManagement/deviceConfigurations('$($_.id)')" }
                 if ($root.destinationStore -cne 'computerCertStoreRoot') { throw [GraphError]::new(400, 'no root certificate') }
             }
-            $b.id = New-Number; $g.profiles.Add($b); return $b
+            $b.id = New-Number; $b.late = $g.profileLate; $g.profiles.Add($b); return $b
         }
     }
     throw "unexpected call: $Call"
@@ -133,12 +134,14 @@ function Invoke-Copy([string] $Call, [string] $Uri, $b) {
 
 $all = @(foreach ($scenario in $job.scenarios) {
     $g = @{ apps = [Collections.Generic.List[object]]::new(); principals = [Collections.Generic.List[object]]::new(); grants = [Collections.Generic.List[object]]::new()
-        profiles = [Collections.Generic.List[object]]::new(); last = 0; late = [int] $scenario.late; writes = 0; asked = 0; slept = 0; edited = @{} }
+        profiles = [Collections.Generic.List[object]]::new(); last = 0; late = [int] $scenario.late; profileLate = [int] $scenario.profileLate; writes = 0; asked = 0; slept = 0; edited = @{} }
     # Objects of other people, some with the same name.
     foreach ($a in $scenario.apps) { $a.late = [int] $a.late; $g.apps.Add($a) }
     foreach ($p in $scenario.profiles) { $g.profiles.Add($p) }
     $runs = @(foreach ($run in $scenario.runs) {
         $g.output = [Collections.Generic.List[string]]::new(); $g.runWrites = 0; $g.writesBeforeAnswer = 0; $problem = ''
+        # Somebody changes the app registration of the script between two runs.
+        if ($run.change) { foreach ($a in $g.apps) { if ($a.made) { foreach ($k in $run.change.Keys) { $a[$k] = $run.change[$k] } } } }
         try { $null = & ([scriptblock]::Create($scenario.script)) } catch { $problem = "$_" }
         @{ output = @($g.output); problem = $problem; writes = $g.runWrites; early = $g.writesBeforeAnswer -ne $g.writes - $g.runWrites -and $g.asked -gt 0; connected = $g.connected; scopes = $g.scopes }
     })

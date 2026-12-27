@@ -22,7 +22,26 @@ $lock = $null; $operationLock = $null
 try {
     $directory = Get-WorkerDirectory
     if ($null -ne (Get-WorkerLocalService 'VERNIMPAgent')) { throw 'The agent runs as a Windows service. Nothing was removed. Uninstall VERNIMP Agent in Windows first. To delete its identity and records too, run this script again afterwards from Agent and scripts (.zip), which the console offers under Agents.' }
+    if (![IO.Directory]::Exists($directory)) { Write-Host ('The agent was already removed: ' + $directory + ' is not there. Nothing was changed.'); exit 0 }
     Assert-WorkerStateTree $directory
+    # A removal that was cut off at its very end leaves only its lock files, or the empty folder. Without a task
+    # of the agent, this run finishes it, unless a program still holds a lock.
+    $left = @(Get-ChildItem -LiteralPath $directory -Force | ForEach-Object Name)
+    $task = try { Get-OwnedWorkerTask $directory } catch { 'not ours' }
+    if ($null -eq $task -and !($left | Where-Object { $_ -cnotin @('instance.lock', 'operation.lock') })) {
+        $free = [Collections.Generic.List[IDisposable]]::new()
+        try {
+            foreach ($name in $left) {
+                $path = Join-Path $directory $name
+                try { $free.Add([IO.File]::Open($path, 'Open', 'ReadWrite', 'None')) }
+                catch { throw ('A program holds ' + $path + ', so the agent can still be running. Nothing was removed. Restart the computer, then run this again.') }
+            }
+        } finally { foreach ($held in $free) { $held.Dispose() } }
+        foreach ($name in $left) { [IO.File]::Delete((Join-Path $directory $name)) }
+        [IO.Directory]::Delete($directory)
+        Write-Host ('The agent was already removed. ' + $(if ($left.Count) { 'Its lock files were left in ' + $directory + '.' } else { 'Its empty folder ' + $directory + ' was left.' }) + ' Nothing of it is left now.')
+        exit 0
+    }
     Initialize-WorkerTls # the identity file and the journal are read by the C# decoder
     if (!$Force) {
         try { $operationLock = Open-WorkerOperationLock $directory }
@@ -31,7 +50,8 @@ try {
     # The shared secrets of a cut-off delivery do not wait for an identity or a journal that can be read.
     $clean = { try { Remove-WorkerNpsFiles } catch { Write-Host ('Look into the folders VERNIMP-Worker-NPS-... in ' + [IO.Path]::Combine([Environment]::SystemDirectory, 'config\systemprofile') + ' and delete them. They can hold the shared secrets of Network Policy Server.') } }
     & $clean
-    $state = Read-WorkerIdentityState $directory
+    try { $state = Read-WorkerIdentityState $directory }
+    catch { throw ('The identity of the agent in ' + $directory + ' is missing or can''t be read. Nothing was removed, and its records stay, because without it the key of the agent can''t be found. Restore identity.json from a backup, then run this again.') }
     if (!$Force) { Assert-WorkerSettled $directory }
     # Stop the task, then hold both locks (a stopped process can take a moment to release them)
     # before the task is unregistered. If a lock never frees, the task stays registered.
@@ -69,7 +89,7 @@ try {
     [IO.Directory]::Delete($directory)
     Write-Host 'Worker removed. Delivered certificates and bindings were not changed. Revoke the host separately in VERNIMP.'
 } catch {
-    if ($_.Exception.Message -clike 'A worker operation is in flight.*' -or $_.Exception.Message -clike 'The worker is still running.*' -or $_.Exception.Message -clike 'An unfinished change is recorded.*' -or $_.Exception.Message -clike 'The agent runs as a Windows service.*' -or $_.Exception.Message -clike 'Another agent *' -or $_.Exception.Message -clike 'This file can''t be deleted: *' -or $_.Exception.Message -clike 'An unfinished certificate import can''t be undone: *' -or $_.Exception.Message -clike 'The records of the agent can''t be read, *') { Write-Host $_.Exception.Message }
+    if ($_.Exception.Message -clike 'A worker operation is in flight.*' -or $_.Exception.Message -clike 'The worker is still running.*' -or $_.Exception.Message -clike 'An unfinished change is recorded.*' -or $_.Exception.Message -clike 'The agent runs as a Windows service.*' -or $_.Exception.Message -clike 'Another agent *' -or $_.Exception.Message -clike 'This file can''t be deleted: *' -or $_.Exception.Message -clike 'An unfinished certificate import can''t be undone: *' -or $_.Exception.Message -clike 'The records of the agent can''t be read, *' -or $_.Exception.Message -clike 'A program holds *' -or $_.Exception.Message -clike 'The identity of the agent in *') { Write-Host $_.Exception.Message }
     else { Write-Host 'Uninstall did not finish. Inspect the worker task and protected state before retrying.' }
     exit 1
 } finally {

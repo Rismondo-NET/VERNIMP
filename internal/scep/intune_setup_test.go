@@ -423,14 +423,19 @@ type graphRun struct {
 	// Meanwhile holds what somebody adds to each list of the app registration
 	// while the first change of the script gets no object.
 	Meanwhile map[string]any `json:"meanwhile,omitempty"`
+	// Change is what somebody sets on the app registration of the script
+	// before this run starts.
+	Change map[string]any `json:"change,omitempty"`
 }
 
 type graphScenario struct {
-	Script   string           `json:"script"`
-	Late     int              `json:"late"`
-	Apps     []map[string]any `json:"apps"`
-	Profiles []map[string]any `json:"profiles"`
-	Runs     []graphRun       `json:"runs"`
+	Script string `json:"script"`
+	Late   int    `json:"late"`
+	// ProfileLate is how long Intune lists a new profile not yet.
+	ProfileLate int              `json:"profileLate,omitempty"`
+	Apps        []map[string]any `json:"apps"`
+	Profiles    []map[string]any `json:"profiles"`
+	Runs        []graphRun       `json:"runs"`
 }
 
 type graphResult struct {
@@ -570,6 +575,13 @@ func TestIntuneScriptConnectsATenant(t *testing.T) {
 	}
 	for i, r := range got[interrupted:] {
 		complete("interrupted "+string(rune('a'+i)), r)
+		// A creation whose answer got lost is read back in the same run (F62, F63).
+		if k := i/2 + 1; i%2 == 1 && (k == 1 || k == 7 || k == 8) {
+			if r.Runs[0].Problem != "" || r.Runs[0].Writes != writes {
+				t.Errorf("interrupted %d: a lost answer to a creation is not read back: %+v", i, r.Runs[0])
+			}
+			continue
+		}
 		if r.Runs[0].Problem == "" || r.Runs[0].Connected || !strings.Contains(r.Runs[0].Output[len(r.Runs[0].Output)-1], "Run it again") {
 			t.Errorf("interrupted %d: %+v", i, r.Runs[0])
 		}
@@ -672,5 +684,48 @@ func TestIntuneScriptSendsTheChainToTheRoot(t *testing.T) {
 	if r := got[0]; r.Runs[0].Problem != "" || len(r.Profiles) != 4 || r.Profiles[0]["destinationStore"] != "computerCertStoreIntermediate" || r.Profiles[1]["destinationStore"] != "computerCertStoreIntermediate" ||
 		r.Profiles[2]["trustedRootCertificate"] != base64.StdEncoding.EncodeToString(root.Raw) || !strings.Contains(r.Profiles[3]["rootCertificate@odata.bind"].(string), r.Profiles[2]["id"].(string)) {
 		t.Errorf("result = %+v", r)
+	}
+}
+
+// F62 and F63: Graph did what the script asked, but its answer got lost, and
+// Graph shows the new object only later. The script reads back what it made
+// and never sends the same creation twice.
+func TestIntuneScriptReconcilesALostAnswer(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, store.EnvLab, nil)
+	p, _ := w.profile("Printers", AuthIntune, nil)
+	s, err := w.s.IntuneScript(w.ctx, p.ID)
+	w.ok(err)
+	run := func(late, profileLate int, runs ...graphRun) graphScenario {
+		return graphScenario{Script: s.Script, Late: late, ProfileLate: profileLate, Apps: []map[string]any{}, Profiles: []map[string]any{}, Runs: runs}
+	}
+	const writes = 8 // app, certificate, permissions, service principal, two grants, two Intune profiles
+	jobs := []graphScenario{
+		run(2, 0, graphRun{Answer: "yes", StopAfter: 1}),  // the app registration
+		run(0, 2, graphRun{Answer: "yes", StopAfter: 7}),  // the profile of the root
+		run(0, 2, graphRun{Answer: "yes", StopAfter: 8}),  // the SCEP profile
+		run(0, 99, graphRun{Answer: "yes", StopAfter: 8}), // Intune never lists it
+		// The first run gave up, somebody renamed the app registration that Entra
+		// ID still does not show, and the script runs again.
+		run(40, 0, graphRun{Answer: "yes", StopAfter: 1}, graphRun{Answer: "yes", Change: map[string]any{"displayName": "Renamed", "signInAudience": "AzureADMultipleOrgs"}}),
+	}
+	var got []graphResult
+	pwsh(t, map[string]any{"scenarios": jobs}, &got)
+
+	for i, r := range got[:3] {
+		run := r.Runs[0]
+		if run.Problem != "" || run.Writes != writes || len(r.Apps) != 1 || len(r.Profiles) != 2 || !strings.HasPrefix(r.last(), "VERNIMP-INTUNE:") {
+			t.Errorf("lost answer %d: %d writes, %d apps, %d profiles, problem %q\n%q", i, run.Writes, len(r.Apps), len(r.Profiles), run.Problem, run.Output)
+		}
+	}
+	if r := got[3]; r.Runs[0].Writes != writes || len(r.Profiles) != 2 || !strings.Contains(r.Runs[0].Problem, s.SCEPProfile) || !strings.Contains(r.Runs[0].Problem, "[VERNIMP "+p.ID+" SCEP]") {
+		t.Errorf("profile never listed: %d writes, %d profiles, %q", r.Runs[0].Writes, len(r.Profiles), r.Runs[0].Problem)
+	}
+	r := got[4]
+	if r.Runs[0].Writes != 1 || r.Runs[0].Problem == "" || len(r.Apps) != 1 {
+		t.Errorf("app never shown in the first run: %d writes, %d apps, %q", r.Runs[0].Writes, len(r.Apps), r.Runs[0].Problem)
+	}
+	if out := strings.Join(r.Runs[1].Output, "\n"); !strings.Contains(out, "earlier run") {
+		t.Errorf("the second run gives the app registration its first name and audience again without saying so:\n%s\n%+v", out, r.Apps)
 	}
 }

@@ -663,7 +663,7 @@ try {
         # Only a chosen update changes the service.
         $text = $steps.Extent.Text
         $part = $text.Substring($text.IndexOf("`$updated = ''"))
-        $check = $part.IndexOf("if (`$Phase -ceq 'Check') { return `$update }")
+        $check = $part.IndexOf("return `$update")
         ($check -gt 0 -and $check -lt $part.IndexOf('Install-SetupService')) | Should -BeTrue
     }
 
@@ -694,6 +694,12 @@ try {
     Complete-SetupStep
     if ($controls.Adcs.Visibility -ne 'Visible' -or $controls.Status.Text -cne 'The agent was updated to version 1.1.43.') { throw 'updated view' }
     if ($state.Permission -cne 'AllowAdcs' -or $state.ExitCode -ne 0) { throw 'updated state' }
+    # F25: a computer that still waits shows its comparison, and the update only beside it.
+    Set-SetupResult @{ Step = 'Waiting'; Key = ('b' * 64); Name = 'server.example.test'; Address = 'https://worker.example.test:8444/'; Update = @{ Step = 'Update'; From = '1.1.42'; To = '1.1.43' } }
+    if ($controls.Heading.Text -cne 'Confirm this computer in VERNIMP' -or ($controls.Key.Text -replace '\s') -cne ('b' * 64) -or (Read-Block $controls.Intro) -notlike '*Compare and confirm*1.1.43*1.1.42*keeps its request*') { throw 'waiting with update view' }
+    if ($controls.Action.Content -cne 'Update agent' -or !$controls.Action.IsEnabled -or $controls.Action.Visibility -ne 'Visible' -or $state.Next -cne 'Update' -or $state.ExitCode -ne 0) { throw 'waiting with update action' }
+    Set-SetupResult @{ Step = 'Waiting'; Key = ('b' * 64); Name = 'server.example.test'; Address = 'https://worker.example.test:8444/' }
+    if ($controls.Action.Visibility -ne 'Collapsed' -or $state.Next) { throw 'waiting without update' }
     'success'
 } finally { $window.Close() }
 '@
@@ -796,7 +802,7 @@ function Move-SetupAside($Directory, $Operation, $Key) { if (!$Operation.CanRead
 function Install-SetupService { Note 'install'; if (Test-Flag 'blocked') { throw 'service_blocked' } }
 function Add-SetupTrayResult($Result) { return $Result }
 function Get-SetupUpdate { if (Test-Flag 'old') { return @{ Step = 'Update'; From = '1.1.42'; To = '1.1.43' } } }
-function Get-SetupServiceIdentity { if (!(Test-Flag 'waiting')) { throw 'service_identity_active' }; return @{ Key = $(if (Test-Flag 'swapped') { 'another-key-of-the-agent' } else { 'reviewed-key-of-the-agent' }); Name = 'server.example.test'; Address = 'https://old.example.test:8444/' } }
+function Get-SetupServiceIdentity { if (Test-Flag 'garbled') { throw 'identity_invalid' }; if (!(Test-Flag 'waiting')) { throw 'service_identity_active' }; return @{ Key = $(if (Test-Flag 'swapped') { 'another-key-of-the-agent' } else { 'reviewed-key-of-the-agent' }); Name = 'server.example.test'; Address = 'https://old.example.test:8444/' } }
 function Get-SetupIdentity { return @{ Key = 'd' * 64; Name = 'server.example.test'; Address = 'https://old.example.test:8444/'; Ready = $false; Sent = $true } }
 function Get-SetupMarker { return @{ Key = 'd' * 64; Adoption = $true } }
 function Get-SetupLdapsConsent { if (Test-Flag 'dc') { return @{ Step = 'Ldaps' } } }
@@ -876,7 +882,9 @@ function Clear-SetupMarker { Note 'clear' }
                 '' = 'Connect'; 'setup_unreachable' = 'Unreachable'; 'setup_unknown' = 'Unreachable'
                 'service own old' = 'Update'; 'service own' = 'Adcs'; 'service own dc' = 'Ldaps'
                 # Reopened while the computer waits for its confirmation: the page with the match code, not a question.
-                'service own waiting' = 'Waiting'; 'service own waiting setup_unreachable' = 'Waiting'; 'task own' = 'Review'; 'task own setup_unreachable' = 'Review'
+                'service own waiting' = 'Waiting'; 'service own waiting setup_unreachable' = 'Waiting';
+                # A newer setup still shows the comparison first, and offers the update beside it (F25). Without an identity it can read, only the update.
+                'service own old waiting' = 'Waiting'; 'service own old waiting garbled' = 'Update'; 'task own' = 'Review'; 'task own setup_unreachable' = 'Review'
                 'own' = 'Return'; 'own setup_unreachable' = 'Return'; 'own damaged' = 'Failure'
                 'own refused' = 'Again'; 'service own refused' = 'Again'; 'service own old refused' = 'Again'; 'service own refused disabled' = 'Again'; 'task own refused' = 'Again'; 'service own refused open' = 'Again'; 'service own refused busy' = 'Failure'
                 'other' = 'Other'; 'service other' = 'Other'; 'service other old' = 'Other'; 'service other waiting' = 'Other'; 'task other' = 'Other'
@@ -908,6 +916,7 @@ function Clear-SetupMarker { Note 'clear' }
                         'Unreadable' {
                             $result.File | Should -BeExactly (Join-Path $folder 'state\identity.json')
                         }
+                        'Waiting' { "$(if ($result['Update']) { $result.Update.To })" | Should -BeExactly $(if ($state -cmatch 'old') { '1.1.43' } else { '' }) -Because $state }
                         'Failure' { if ($state -cmatch 'busy') { $result.Message | Should -BeLike '*is working right now. Nothing was changed. Run setup again in a minute.' } elseif ($state -cmatch 'damaged') { $result.Message | Should -BeLike '*can''t read the records of the agent in *Nothing was changed.*remove the agent completely*' } elseif ($state -cne 'task') { $result.Message | Should -Match 'its data is gone from .*Nothing was changed.*Uninstall VERNIMP Agent in Windows' } }
                     }
                     $seen++
@@ -1158,8 +1167,9 @@ function Stop-WorkerTask { Note 'stop' }
 function Get-WorkerDirectory { return (Join-Path $PSScriptRoot 'state') }
 function Assert-WorkerStateTree {}
 function Get-WorkerLocalService { if (Test-Flag 'service') { @{ Status = 'Running' } } }
+function Get-OwnedWorkerTask { if (Test-Flag 'task') { @{} } }
 function Remove-WorkerNpsFiles {}
-function Read-WorkerIdentityState { if (Test-Flag 'unreadable') { throw 'state_file' }; return @{ key = 'key-name'; public_key = $(if (Test-Flag 'other') { 'new' } else { 'old' }) } }
+function Read-WorkerIdentityState { if ((Test-Flag 'unreadable') -or !(Test-Flag 'state\identity.json')) { throw 'state_file' }; return @{ key = 'key-name'; public_key = $(if (Test-Flag 'other') { 'new' } else { 'old' }) } }
 function Open-WorkerOperationLock { Note 'operation'; return [IO.File]::Open((Join-Path $PSScriptRoot 'state\operation.lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
 function Repair-WorkerJournal { Note 'repair'; if (Test-Flag 'stuck') { throw 'journal_fault' }; [IO.File]::Delete((Join-Path $PSScriptRoot 'import')) }
 function Unregister-WorkerTask { Note 'unregister' }
@@ -1223,6 +1233,35 @@ function Remove-WorkerIdentity([string] $Key) { Note "key $Key" }
         & $run @('unreadable') | Should -BeExactly '1 operation;identity.json,journal.json'
         & $run @('service') @{ Force = $true } | Should -BeExactly '1 identity.json,journal.json'
         $script:said | Should -BeLike 'The agent runs as a Windows service. Nothing was removed. Uninstall VERNIMP Agent in Windows first.*'
+        $script:said = ''; & $run @('unreadable') | Out-Null
+        $script:said | Should -BeLike 'The identity of the agent in *state is missing or can''t be read. Nothing was removed*'
+        # F64: a removal by hand that was cut off at its very end leaves only lock files or an empty folder. Running it again finishes it.
+        $leftover = {
+            param([string[]] $names, [string[]] $flags = @(), [string] $held = '')
+            foreach ($name in @('calls.txt', 'task', 'unreadable')) { [IO.File]::Delete("$folder/$name") }
+            foreach ($name in $flags) { [IO.File]::WriteAllText("$folder/$name", '') }
+            if ([IO.Directory]::Exists("$folder/state")) { [IO.Directory]::Delete("$folder/state", $true) }
+            if ($null -ne $names) { [void](New-Item -ItemType Directory "$folder/state"); foreach ($name in $names) { [IO.File]::WriteAllText("$folder/state/$name", '') } }
+            $lock = if ($held) { [IO.File]::Open("$folder/state/$held", 'Open', 'ReadWrite', 'None') }
+            try {
+                $global:LASTEXITCODE = 0
+                $script:said = @(& "$folder/Uninstall-Worker.ps1" 6>&1 | ForEach-Object { [string]$_ }) -join ' '
+            } finally { if ($lock) { $lock.Dispose() } }
+            return "$global:LASTEXITCODE $(if ([IO.Directory]::Exists("$folder/state")) { @(Get-ChildItem -LiteralPath "$folder/state" -Force | Sort-Object Name | ForEach-Object Name) -join ',' } else { 'gone' })"
+        }
+        foreach ($names in @(@(), @('instance.lock'), @('instance.lock', 'operation.lock'))) {
+            & $leftover $names | Should -BeExactly '0 gone' -Because ($names -join ',')
+            $script:said | Should -BeLike 'The agent was already removed. *Nothing of it is left now.'
+        }
+        & $leftover $null | Should -BeExactly '0 gone'
+        $script:said | Should -BeLike 'The agent was already removed: * is not there. Nothing was changed.'
+        # A lock that a program holds, a registered task or records without an identity: everything stays, and the script says why.
+        & $leftover @('instance.lock', 'operation.lock') -held 'operation.lock' | Should -BeExactly '1 instance.lock,operation.lock'
+        $script:said | Should -BeLike 'A program holds *operation.lock, so the agent can still be running. Nothing was removed.*'
+        & $leftover @('instance.lock') @('task', 'unreadable') | Should -BeExactly '1 instance.lock,operation.lock'
+        $script:said | Should -BeLike 'The identity of the agent in *state is missing or can''t be read. Nothing was removed*'
+        & $leftover @('journal.jsonl') @('unreadable') | Should -BeExactly '1 journal.jsonl,operation.lock'
+        $script:said | Should -BeLike 'The identity of the agent in *state is missing or can''t be read. Nothing was removed*'
     }
 
     It 'offers adoption only through a blank code and stays out of a running service' {

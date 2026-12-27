@@ -164,7 +164,7 @@ func (d *estDevice) want(a estAnswer, status int, cause string) {
 		d.w.t.Fatalf("answer = %d %s, want %d", a.status, a.text, status)
 	}
 	var stored string
-	if err := d.w.s.db().QueryRowContext(d.w.ctx, "SELECT cause FROM scep_requests WHERE profile_id=? AND state='refused' ORDER BY rowid DESC LIMIT 1", d.p.ID).Scan(&stored); err != nil || stored != cause {
+	if err := d.w.s.db().QueryRowContext(d.w.ctx, "SELECT cause FROM scep_requests WHERE profile_id=? AND state='refused' ORDER BY rowid DESC LIMIT 1", d.p.ID).Scan(&stored); err != nil || earlyCode(stored) != cause {
 		d.w.t.Fatalf("recorded cause = %q, %v, want %q", stored, err, cause)
 	}
 }

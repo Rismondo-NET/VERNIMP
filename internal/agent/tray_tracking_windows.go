@@ -80,7 +80,7 @@ func (w *trayWindow) refreshHistory(ctx context.Context, s Status, name *uint16,
 	query := w.history.query(s)
 	w.stateMu.Unlock()
 	var decisions map[string]string
-	if query != "" && sendAvailability(s, w.clock.Now()) == sendReady {
+	if query != "" && requestChecks(s, w.clock.Now()) {
 		decisions = checkFromTray(ctx, name, ownerSID, query)
 	}
 	w.stateMu.Lock()
@@ -158,4 +158,10 @@ func (a trayAttempt) row(now time.Time) requestRow {
 	}
 	state, _ := a.guidance(true) // The name of a state is the same either way.
 	return requestRow{name: destinationLabel(submittedChoice(a.destination)), sent: sent, state: state, tone: a.tone()}
+}
+
+// requestChecks says whether this tray reads the state of its requests now:
+// only while the service offers it and can send.
+func requestChecks(s Status, now time.Time) bool {
+	return s.RequestTracking && sendAvailability(s, now) == sendReady
 }

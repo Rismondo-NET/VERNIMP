@@ -42,6 +42,9 @@
             $Uri = $page.'@odata.nextLink'
         }
     }
+    # A request without an answer, or with a server error, may still have been
+    # done. The script then reads what is there and never sends it again.
+    function Unanswered($e) { [int] $e.Exception.Response.StatusCode -in 0, 408 -or [int] $e.Exception.Response.StatusCode -ge 500 }
     # The unique name belongs to this profile and exists only once, also when
     # somebody changed the name or the notes of the app registration.
     function FindApp([switch] $New) {
@@ -52,10 +55,19 @@
     }
     # Entra ID can already have the app registration of an interrupted run
     # without showing it yet. This request then changes that one, so it names
-    # nothing that somebody could miss afterwards.
+    # nothing that somebody could miss afterwards. Graph answers with the app
+    # only when it made it.
     function NewApp {
-        $made = Graph PATCH "v1.0/applications(uniqueName='$($v.AppUniqueName)')" @{ displayName = $v.AppName; signInAudience = 'AzureADMyOrg' } -Headers @{ Prefer = 'create-if-missing' }
-        if (!$made.appId) { $made = FindApp -New }
+        $lost = $false
+        try { $made = Graph PATCH "v1.0/applications(uniqueName='$($v.AppUniqueName)')" @{ displayName = $v.AppName; signInAudience = 'AzureADMyOrg' } -Headers @{ Prefer = 'create-if-missing' } }
+        catch { if (!(Unanswered $_)) { throw }; $lost = $true; $made = $null }
+        if ($made.appId) { return $made }
+        try { $made = FindApp -New }
+        catch {
+            if (!$lost -or [int] $_.Exception.Response.StatusCode -ne 404) { throw }
+            throw "Entra ID did not answer whether it created the app registration $($v.AppUniqueName), and does not show it yet. Nothing more was sent. Run the script again in a few minutes: it uses that app registration if it is there."
+        }
+        if (!$lost) { Write-Host "  Entra ID already had the app registration of an earlier run, which it did not show yet. Its name is '$($v.AppName)' and it is for this tenant only again. If you had changed either, change it back in Entra ID." }
         $made
     }
     # Graph only replaces these lists as a whole. If Entra ID does not know a new
@@ -79,6 +91,19 @@
         $found = @(GraphList $profiles | Where-Object { "$($_.description)".Contains($Marker) })
         if ($found.Count -gt 1) { throw "Intune has $($found.Count) profiles with $Marker in their description: $($found.displayName -join ', '). Delete those that are not in use and run the script again." }
         $found
+    }
+    # Intune lists a new profile only after a while. If the answer to its
+    # creation got lost, the script waits for it instead of making a second one.
+    function NewProfile([string] $Marker, [hashtable] $Settings) {
+        try { return Graph POST $profiles $Settings }
+        catch { if (!(Unanswered $_)) { throw } }
+        Write-Host '  Intune did not answer. Looking for the profile...'
+        for ($try = 1; $try -le 12; $try++) {
+            Start-Sleep -Seconds 5
+            $made = FindProfile $Marker
+            if ($made) { return $made }
+        }
+        throw "Intune did not answer whether it created the profile '$($Settings.displayName)', and does not list it yet. Nothing more was sent. Run the script again in a few minutes: it uses the profile with $Marker in its description if Intune has it."
     }
 
     $scopes = @('Application.ReadWrite.All', 'AppRoleAssignment.ReadWrite.All', 'User.Read')
@@ -168,7 +193,7 @@
                 if (!$made) {
                     $store = 'computerCertStoreIntermediate'
                     if ($c.Root) { $store = 'computerCertStoreRoot' }
-                    $made = Graph POST $profiles @{
+                    $made = NewProfile $c.Marker @{
                         '@odata.type' = '#microsoft.graph.windows81TrustedRootCertificate'
                         displayName = $c.Name; description = "Created by the VERNIMP script. $($c.Marker)"
                         trustedRootCertificate = $c.Data; certFileName = $c.File; destinationStore = $store
@@ -192,7 +217,7 @@
                     'rootCertificate@odata.bind' = "https://graph.microsoft.com/$profiles('$($root.id)')"
                 }
                 if ($v.Scep.DnsName) { $settings.customSubjectAlternativeNames = @(@{ sanType = 'domainNameService'; name = $v.Scep.DnsName }) }
-                $scep = Graph POST $profiles $settings
+                $scep = NewProfile $v.Scep.Marker $settings
                 Write-Host "Created the Intune profile '$($v.Scep.Name)'."
             }
             $names += "$($scep.displayName) ($($scep.id))"
