@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"slices"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/linuxservices"
+	"github.com/Rismondo-NET/VERNIMP/internal/mysqlwire"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan/linuxbinding"
 	"golang.org/x/sys/unix"
@@ -158,6 +160,8 @@ func (d linuxDelivery) serviceBlockers(f linuxservices.Found, u linuxservices.Us
 	}
 	// Without the row's own command, a grant would act on the whole package.
 	whole := f.Service.Delivery != nil && len(f.Service.Delivery.Activate) > 0 && grant.Service != f.Service.ID
+	// Without the account, nothing would prove what a database loaded.
+	whole = whole || f.Service.Delivery != nil && f.Service.Delivery.Local != "" && !grant.mysql(name)
 	if refusal == linuxservices.BlockUnit && f.Service.Delivery != nil && granted && (grant.Profile == linuxbinding.Generic || grant.Profile == linuxbinding.PFXUnit) {
 		refusal = "" // the administrator named a test for this unit
 	}
@@ -531,7 +535,15 @@ func linuxServicesCommand(ctx context.Context, d linuxDelivery, args []string, o
 	if *asJSON {
 		return linuxPrintJSON(out, report)
 	}
-	return linuxPrintServicesWithScope(out, report, d.files.scope, d.units)
+	if err := linuxPrintServicesWithScope(out, report, d.files.scope, d.units); err != nil {
+		return err
+	}
+	for _, name := range slices.Sorted(maps.Keys(d.left)) {
+		if _, err := fmt.Fprintf(out, "The permission for %s has no effect: this version of the agent needs more for it, or does not know it. Allow the unit again, or remove it with sudo vernimp-agent allow --unit %s --remove\n", name, name); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func linuxPrintServices(out io.Writer, report *workerchan.LinuxServices) error {
@@ -580,7 +592,7 @@ func linuxPrintServicesWithScope(out io.Writer, report *workerchan.LinuxServices
 			if s.Check == "none" && u.Kind == linuxbinding.Unchecked {
 				b.WriteString("    VERNIMP cannot see over the network which certificate this service uses, so a delivery is never verified.\n")
 				if row := linuxservices.Lookup(s.ID); row != nil && row.Delivery != nil && row.Delivery.Local == linuxservices.LocalMySQL {
-					b.WriteString("    The agent loads the files with ALTER INSTANCE RELOAD TLS or FLUSH SSL, which keeps the connections, and checks on the local socket that the server presents the new certificate. Otherwise it puts the previous files back.\n")
+					b.WriteString("    The agent loads the files with ALTER INSTANCE RELOAD TLS or FLUSH LOCAL SSL, which keeps the connections, and checks on the local socket that the server presents the new certificate. If not, it tries to restore the previous files. If the result is unclear, it writes nothing more until that is settled.\n")
 				}
 			}
 			for _, other := range s.Uses {
@@ -795,9 +807,11 @@ func linuxBlockerText(blocker string) string {
 // of the allow command.
 type linuxServiceOptions struct {
 	id, unit, profile, action string
-	// account signs in to MySQL or MariaDB to find the account; nil means the
-	// server of this computer.
-	account func(ctx context.Context, unit string) (string, error)
+	// user is the account of --database-account, or "" for the dedicated one.
+	user string
+	// account signs in to MySQL or MariaDB as user; nil means the server of
+	// this computer.
+	account func(ctx context.Context, unit, user string) error
 }
 
 func (o linuxServiceOptions) grant(ctx context.Context, show func(context.Context, []string) ([]byte, error), installed func([]string) bool) (string, linuxUnit, error) {
@@ -813,18 +827,29 @@ func (o linuxServiceOptions) grant(ctx context.Context, show func(context.Contex
 		}
 	}
 	unit, err := linuxServiceGrant(row, name, o.profile, o.action, installed)
-	if err == nil && row.Delivery.Local == linuxservices.LocalMySQL {
-		account := o.account
-		if account == nil {
-			account = func(ctx context.Context, unit string) (string, error) {
-				m := linuxSystemMySQL()
-				m.show = show
-				return m.account(ctx, unit)
-			}
-		}
-		unit.Account, err = account(ctx, name)
+	if err != nil {
+		return name, unit, err
 	}
-	return name, unit, err
+	if row.Delivery.Local != linuxservices.LocalMySQL {
+		if o.user != "" {
+			return name, unit, errors.New("--database-account applies only to --service mysql")
+		}
+		return name, unit, nil
+	}
+	unit.Account = o.user
+	if unit.Account == "" {
+		unit.Account = mysqlwire.Dedicated
+	}
+	if !slices.Contains(mysqlwire.Accounts(), unit.Account) {
+		return name, unit, fmt.Errorf("--database-account is one of: %s", strings.Join(mysqlwire.Accounts(), ", "))
+	}
+	account := o.account
+	if account == nil {
+		m := linuxSystemMySQL()
+		m.show = show
+		account = m.account
+	}
+	return name, unit, account(ctx, name, unit.Account)
 }
 
 func linuxFlagSet(flags *flag.FlagSet, name string) bool {

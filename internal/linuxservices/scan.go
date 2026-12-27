@@ -74,7 +74,6 @@ type Use struct {
 	NoCheck   bool
 	Names     []string
 	Port      int
-	Socket    string     // local socket of the server, if the configuration names one
 	Container string     // name to show
 	Origin    *Container // set if a container reads the files
 	Unit      string     // the unit of this configuration file, if each file has its own
@@ -88,6 +87,9 @@ type Found struct {
 	Loaded  bool // systemd knows a unit for it
 	Reasons []string
 	Uses    []Use
+	// Socket is the local socket that the server settings name, also if they
+	// name no certificate: the server can have that from elsewhere.
+	Socket string
 }
 
 type scan struct {
@@ -103,6 +105,7 @@ type scan struct {
 	seen         map[string]bool
 	base         string // directory of the main configuration file
 	uses         []Use
+	socket       string
 }
 
 func (s *scan) note(reason string) {
@@ -190,7 +193,7 @@ func inspect(ctx context.Context, files *Reader, service *Service, units []Unit)
 			s.note(ReasonNoConfig)
 		}
 	}
-	out.Reasons, out.Uses = s.reasons, s.uses
+	out.Reasons, out.Uses, out.Socket = s.reasons, s.uses, s.socket
 	return out, true
 }
 
@@ -727,10 +730,9 @@ func (s *scan) apply(rule Rule) {
 		}
 		byGroup[x.group] = append(byGroup[x.group], x)
 	}
-	socket := setting{}
 	for _, x := range s.doc.settings {
-		if in[x.group] && len(x.values) > 0 && slices.ContainsFunc(rule.Socket, x.matches) {
-			socket = x
+		if in[x.group] && len(x.values) > 0 && x.values[0] != "" && slices.ContainsFunc(rule.Socket, x.matches) {
+			s.socket, _ = s.location(x.values[0], x.file)
 		}
 	}
 	keysOf, chainsOf, skipOf := s.inherited(byGroup, rule.Key), s.inherited(byGroup, rule.Chain), s.inherited(byGroup, rule.Skip)
@@ -793,9 +795,6 @@ func (s *scan) apply(rule Rule) {
 			if len(key.values) > 0 && key.values[0] != "" {
 				u.Key, ok = s.location(key.values[0], key.file)
 				u.KeyUnknown = !ok
-			}
-			if len(socket.values) > 0 && socket.values[0] != "" {
-				u.Socket, _ = s.location(socket.values[0], socket.file)
 			}
 			if len(chains) > 0 && chains[0].values[0] != "" {
 				u.Chain, _ = s.location(chains[0].values[0], chains[0].file)

@@ -59,8 +59,8 @@ func documentRow(s Service) string {
 			action += " of its nginx with `" + strings.Join(d.Activate, " ") + "`"
 		}
 		if d.Local == LocalMySQL {
-			action += " with `ALTER INSTANCE RELOAD TLS` or `FLUSH SSL`"
-			test = "Sign-in of root through the socket, release, TLS and the files in use"
+			action += " with `ALTER INSTANCE RELOAD TLS` or `FLUSH LOCAL SSL`"
+			test = "Sign-in through the socket, release, TLS and the files in use"
 		}
 		if d.Unchecked() {
 			action += ", never verified"

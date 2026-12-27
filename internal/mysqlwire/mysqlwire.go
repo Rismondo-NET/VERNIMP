@@ -23,6 +23,8 @@ import (
 	"net"
 	"strconv"
 	"strings"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
 )
 
 // Capability flags of the protocol.
@@ -37,7 +39,6 @@ const (
 	utf8mb4GeneralCI    = 45
 	errAccessDenied     = 1045 // ER_ACCESS_DENIED_ERROR
 	errAccessDeniedNoPw = 1698 // ER_ACCESS_DENIED_NO_PASSWORD_ERROR
-	errParse            = 1064 // ER_PARSE_ERROR, also for a statement the server does not know
 )
 
 // Flavours of the server.
@@ -64,19 +65,11 @@ type SignInError struct {
 func (e *SignInError) Error() string { return e.err.Error() }
 func (e *SignInError) Unwrap() error { return e.err }
 
-// ServerError is an error packet of the server.
-type ServerError struct {
-	Code    int
-	Message string
-}
+// ServerError is an error packet of the server. Its text is left out on
+// purpose: it can quote configuration, and nothing may copy it into a journal.
+type ServerError struct{ Code int }
 
-func (e *ServerError) Error() string { return fmt.Sprintf("server error %d: %s", e.Code, e.Message) }
-
-// UnknownStatement reports a statement that the server does not know.
-func UnknownStatement(err error) bool {
-	var s *ServerError
-	return errors.As(err, &s) && s.Code == errParse
-}
+func (e *ServerError) Error() string { return fmt.Sprintf("server error %d", e.Code) }
 
 // Server is what the handshake tells about the server.
 type Server struct {
@@ -85,32 +78,35 @@ type Server struct {
 	TLS     bool // CLIENT_SSL was offered
 }
 
-// Release is the version without the prefix that MariaDB sends for old clients.
+// Release is the numeric part of the version, such as 10.11.6, or "" if the
+// server sent something else. MariaDB sends a prefix for old clients.
 func (s Server) Release() string {
+	text := s.Version
 	if s.Flavour == MariaDB {
-		return strings.TrimPrefix(s.Version, "5.5.5-")
+		text = strings.TrimPrefix(text, "5.5.5-")
 	}
-	return s.Version
+	if i := strings.IndexFunc(text, func(r rune) bool { return r != '.' && (r < '0' || r > '9') }); i >= 0 {
+		text = text[:i]
+	}
+	if len(text) > 20 {
+		return ""
+	}
+	return text
 }
 
 // AtLeast compares the numeric part of the release with major.minor.patch.
 func (s Server) AtLeast(major, minor, patch int) bool {
-	parts := strings.SplitN(s.Release(), ".", 3)
+	parts := strings.Split(s.Release(), ".")
 	if len(parts) < 3 {
 		return false
 	}
-	want := []int{major, minor, patch}
-	for i, part := range parts {
-		digits := part
-		if j := strings.IndexFunc(part, func(r rune) bool { return r < '0' || r > '9' }); j >= 0 {
-			digits = part[:j]
-		}
-		n, err := strconv.Atoi(digits)
+	for i, want := range []int{major, minor, patch} {
+		n, err := strconv.Atoi(parts[i])
 		if err != nil {
 			return false
 		}
-		if n != want[i] {
-			return n > want[i]
+		if n != want {
+			return n > want
 		}
 	}
 	return true
@@ -121,11 +117,13 @@ func (s Server) AtLeast(major, minor, patch int) bool {
 // https://dev.mysql.com/doc/refman/8.0/en/alter-instance.html. MariaDB 10.4.1:
 // https://mariadb.com/docs/server/reference/sql-statements/administrative-sql-statements/flush-commands/flush.
 // Without NO ROLLBACK ON ERROR, MySQL keeps the previous context if the new
-// files do not work.
+// files do not work. MySQL never writes its statement to the binary log.
+// MariaDB does so for every FLUSH without LOCAL, and its replicas would then
+// load their files too.
 func (s Server) Reload() string {
 	switch {
 	case s.Flavour == MariaDB && s.AtLeast(10, 4, 1):
-		return "FLUSH SSL"
+		return "FLUSH LOCAL SSL"
 	case s.Flavour == MySQL && s.AtLeast(8, 0, 16):
 		return "ALTER INSTANCE RELOAD TLS"
 	}
@@ -182,15 +180,46 @@ func (c *Conn) Close() {
 	_ = c.raw.Close()
 }
 
-func (c *Conn) open(ctx context.Context, user string, config *tls.Config) error {
-	greeting, err := c.read()
+// Observe reads the handshake on conn and the certificate that the server
+// presents. It ends the connection before a sign-in, so it is only for the
+// local socket and for a certificate that is not known yet: the caller then
+// signs in on a connection that accepts exactly this one.
+func Observe(ctx context.Context, conn net.Conn) (Server, *x509.Certificate, error) {
+	defer conn.Close()
+	if d, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(d)
+	}
+	defer context.AfterFunc(ctx, func() { _ = conn.Close() })()
+	c := &Conn{raw: conn, rw: conn}
+	if _, _, err := c.greet(); err != nil {
+		return c.server, nil, err
+	}
+	if !c.server.TLS {
+		return c.server, nil, ErrNoTLS
+	}
+	if err := c.write(header(clientLongPassword | clientProtocol41 | clientTransactions | clientSecureConn | clientSSL)); err != nil {
+		return c.server, nil, err
+	}
+	seen, err := netguard.ObserveTLS(ctx, conn, "", nil)
 	if err != nil {
-		return err
+		return c.server, nil, err
 	}
-	if len(greeting) > 0 && greeting[0] == 0xff {
-		return parseError(greeting)
+	if len(seen.Certificates) == 0 {
+		return c.server, nil, ErrProtocol
 	}
-	caps, plugin, err := c.handshake(greeting)
+	return c.server, seen.Certificates[0], nil
+}
+
+func (c *Conn) greet() (caps uint32, plugin string, err error) {
+	greeting, err := c.next()
+	if err != nil {
+		return 0, "", err
+	}
+	return c.handshake(greeting)
+}
+
+func (c *Conn) open(ctx context.Context, user string, config *tls.Config) error {
+	caps, plugin, err := c.greet()
 	if err != nil {
 		return err
 	}
@@ -226,7 +255,11 @@ func (c *Conn) open(ctx context.Context, user string, config *tls.Config) error 
 	if err := c.write(response); err != nil {
 		return err
 	}
-	return c.signIn()
+	if err := c.signIn(); err != nil {
+		return err
+	}
+	c.signedIn = true
+	return nil
 }
 
 // handshake reads the initial packet of protocol version 10.
@@ -287,12 +320,12 @@ func (c *Conn) signIn() error {
 		case len(p) == 0:
 			return ErrProtocol
 		case p[0] == 0x00:
-			return nil
+			return okPacket(p)
 		case p[0] == 0xff:
 			err := parseError(p)
 			var s *ServerError
 			if errors.As(err, &s) && (s.Code == errAccessDenied || s.Code == errAccessDeniedNoPw) {
-				return fmt.Errorf("%w: %s", ErrSignIn, s.Message)
+				return ErrSignIn
 			}
 			return err
 		case p[0] == 0xfe:
@@ -308,76 +341,118 @@ func (c *Conn) signIn() error {
 	return ErrProtocol
 }
 
-// Exec runs a statement that returns no rows.
+// Exec runs a statement that returns no rows. Only a complete OK packet counts
+// as done and only an error packet as refused. After any other error it is not
+// known whether the server ran the statement.
 func (c *Conn) Exec(statement string) error {
-	rows, err := c.Query(statement)
-	if err == nil && rows != nil {
+	p, err := c.ask(statement)
+	if err != nil {
+		return err
+	}
+	return okPacket(p)
+}
+
+// Row runs a query whose result is one row with this number of columns, as
+// text. NULL is "".
+func (c *Conn) Row(statement string, columns int) ([]string, error) {
+	p, err := c.ask(statement)
+	if err != nil {
+		return nil, err
+	}
+	if n, used, ok := lengthEncoded(p); !ok || used != len(p) || n != uint64(columns) {
+		return nil, ErrProtocol
+	}
+	for range columns {
+		p, err := c.next()
+		if err != nil {
+			return nil, err
+		}
+		if !bytes.HasPrefix(p, []byte("\x03def")) { // the catalog of every column
+			return nil, ErrProtocol
+		}
+	}
+	if err := c.end(); err != nil {
+		return nil, err
+	}
+	if p, err = c.next(); err != nil {
+		return nil, err
+	}
+	row := make([]string, 0, columns)
+	for range columns {
+		if len(p) > 0 && p[0] == 0xfb {
+			row, p = append(row, ""), p[1:]
+			continue
+		}
+		n, used, ok := lengthEncoded(p)
+		if !ok || uint64(len(p)-used) < n {
+			return nil, ErrProtocol
+		}
+		row, p = append(row, string(p[used:used+int(n)])), p[used+int(n):]
+	}
+	if len(p) != 0 {
+		return nil, ErrProtocol
+	}
+	return row, c.end()
+}
+
+// ask sends a query and returns the first packet of the answer.
+func (c *Conn) ask(statement string) ([]byte, error) {
+	c.seq = 0
+	if err := c.write(append([]byte{0x03}, statement...)); err != nil {
+		return nil, err
+	}
+	return c.next()
+}
+
+// next reads a packet that must have contents and turns an error packet into
+// an error.
+func (c *Conn) next() ([]byte, error) {
+	p, err := c.read()
+	if err != nil {
+		return nil, err
+	}
+	if len(p) == 0 {
+		return nil, ErrProtocol
+	}
+	if p[0] == 0xff {
+		return nil, parseError(p)
+	}
+	return p, nil
+}
+
+// end reads the packet that ends the columns or the rows: a marker, the
+// warnings and the status.
+func (c *Conn) end() error {
+	p, err := c.next()
+	if err == nil && (len(p) != 5 || p[0] != 0xfe || moreResults(p[3:])) {
 		return ErrProtocol
 	}
 	return err
 }
 
-// Query runs a statement and returns its rows as text. A NULL value is "".
-// Rows is nil for a statement without a result set.
-func (c *Conn) Query(statement string) ([][]string, error) {
-	c.seq = 0
-	if err := c.write(append([]byte{0x03}, statement...)); err != nil {
-		return nil, err
+// okPacket checks a whole OK packet: the marker, two numbers, the status and
+// the warnings. A text can follow.
+func okPacket(p []byte) error {
+	if len(p) == 0 || p[0] != 0x00 {
+		return ErrProtocol
 	}
-	p, err := c.read()
-	if err != nil {
-		return nil, err
-	}
-	switch {
-	case len(p) == 0:
-		return nil, ErrProtocol
-	case p[0] == 0x00:
-		return nil, nil
-	case p[0] == 0xff:
-		return nil, parseError(p)
-	}
-	columns, _, ok := lengthEncoded(p)
-	if !ok || columns == 0 || columns > 64 {
-		return nil, ErrProtocol
-	}
-	for range columns {
-		if _, err := c.read(); err != nil {
-			return nil, err
+	p = p[1:]
+	for range 2 {
+		_, used, ok := lengthEncoded(p)
+		if !ok {
+			return ErrProtocol
 		}
+		p = p[used:]
 	}
-	if p, err := c.read(); err != nil || !eof(p) {
-		return nil, errors.Join(ErrProtocol, err)
+	if len(p) < 4 || moreResults(p) {
+		return ErrProtocol
 	}
-	rows := [][]string{}
-	for len(rows) < 1024 {
-		p, err := c.read()
-		if err != nil {
-			return nil, err
-		}
-		if eof(p) {
-			return rows, nil
-		}
-		if p[0] == 0xff {
-			return nil, parseError(p)
-		}
-		row := make([]string, 0, columns)
-		for range columns {
-			if len(p) > 0 && p[0] == 0xfb {
-				row, p = append(row, ""), p[1:]
-				continue
-			}
-			n, used, ok := lengthEncoded(p)
-			if !ok || uint64(len(p)-used) < n {
-				return nil, ErrProtocol
-			}
-			row, p = append(row, string(p[used:used+int(n)])), p[used+int(n):]
-		}
-		rows = append(rows, row)
-	}
-	return nil, ErrProtocol
+	return nil
 }
 
-func eof(p []byte) bool { return len(p) > 0 && len(p) < 9 && p[0] == 0xfe }
+// moreResults reads the status flag that announces another answer. The agent
+// never asks for two.
+func moreResults(status []byte) bool { return binary.LittleEndian.Uint16(status)&0x0008 != 0 }
 
 func header(caps uint32) []byte {
 	out := make([]byte, 32)
@@ -417,26 +492,7 @@ func parseError(p []byte) error {
 	if len(p) < 3 || p[0] != 0xff {
 		return ErrProtocol
 	}
-	code := int(binary.LittleEndian.Uint16(p[1:3]))
-	message := p[3:]
-	if len(message) >= 6 && message[0] == '#' {
-		message = message[6:]
-	}
-	return &ServerError{Code: code, Message: printable(message)}
-}
-
-// printable keeps a message of the server to one plain line.
-func printable(b []byte) string {
-	text := strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f {
-			return ' '
-		}
-		return r
-	}, string(b))
-	if len(text) > 200 {
-		text = text[:200]
-	}
-	return strings.TrimSpace(text)
+	return &ServerError{Code: int(binary.LittleEndian.Uint16(p[1:3]))}
 }
 
 func (c *Conn) read() ([]byte, error) {
@@ -445,10 +501,10 @@ func (c *Conn) read() ([]byte, error) {
 		return nil, err
 	}
 	n := int(h[0]) | int(h[1])<<8 | int(h[2])<<16
-	if n > maxPacket {
+	if n > maxPacket || h[3] != c.seq {
 		return nil, ErrProtocol
 	}
-	c.seq = h[3] + 1
+	c.seq++
 	p := make([]byte, n)
 	if _, err := io.ReadFull(c.rw, p); err != nil {
 		return nil, err

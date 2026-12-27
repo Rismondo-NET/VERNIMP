@@ -499,7 +499,7 @@
   // What a restart does to the users. The host administrator has to name it in the command.
   const linuxInterrupts = { openvpn: 'ends the connections of all users', freeradius: 'stops sign-ins to the network for a moment' };
   const linuxUncheckedNotes = {
-    mysql: ' Existing connections stay. The agent then checks on the computer that the server presents the new certificate. If not, it restores the previous files.',
+    mysql: ' Existing connections stay. The agent then checks on the computer that the server presents the new certificate. If the server keeps the previous one, the agent restores the previous files. If the result is unclear, the agent holds further deliveries to this computer until it is known.',
     strongswan: ' Existing tunnels keep running with the previous certificate until they authenticate again. The reload also succeeds if strongSwan cannot use the certificate or key.',
     freeradius: ' Devices check the issuer and the name of this certificate when they sign in. If they do not trust the new one, they lose access to the network.',
   };

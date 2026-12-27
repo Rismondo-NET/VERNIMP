@@ -55,6 +55,7 @@ type linuxDelivery struct {
 	clock        clock.Clock
 	files        linuxFiles
 	units        map[string]linuxUnit
+	left         map[string]json.RawMessage // see linuxConfig
 	servicesOff  bool
 	trust        linuxTrust
 	vault        *vault.Vault
@@ -92,7 +93,7 @@ func (d linuxDelivery) operation(ctx context.Context, mode string, lease linuxLe
 		inv, err := d.inventory(ctx, lease)
 		return inv, linuxFailure(err, "operation_failed")
 	case workerchan.ReadBinding:
-		leaf, err := d.read(*o.Binding, lease.Operation.BindingPasswords)
+		leaf, err := d.selected(ctx, *o.Binding, lease.Operation.BindingPasswords)
 		fp := linuxFingerprint(leaf)
 		return workerchan.ReadResult{Fingerprint: &fp}, linuxFailure(err, "operation_failed")
 	case workerchan.ReadRoot:
@@ -127,7 +128,7 @@ func linuxFailure(err error, fallback string) string {
 	if err == nil {
 		return ""
 	}
-	for _, known := range []error{errLinuxPath, errLinuxUnit, errLinuxConfigTest, errLinuxUnknown, errLinuxActivation, errLinuxDrift, errLinuxCA, errLinuxNoWayBack, errLinuxPassword, errLinuxOwnership, errLinuxChain, errLinuxContainer, errLinuxKeyMissing, errLinuxKeyUnreadable} {
+	for _, known := range []error{errLinuxPath, errLinuxUnit, errLinuxConfigTest, errLinuxUnknown, errLinuxActivation, errLinuxDrift, errLinuxCA, errLinuxNoWayBack, errLinuxPassword, errLinuxOwnership, errLinuxChain, errLinuxContainer, errLinuxKeyMissing, errLinuxKeyUnreadable, errLinuxNotSeen} {
 		if errors.Is(err, known) {
 			return known.Error()
 		}
@@ -510,6 +511,27 @@ func (d linuxDelivery) read(b workerchan.Binding, passwords map[string]string) (
 	return linuxCertificateAt(s.Files, d.files.snapshot, password)
 }
 
+// selected is the certificate that the place selects now. For most services
+// that is the one in the file. A database whose certificate the agent can see
+// selects it only if it also presents it. Otherwise nothing is selected, and
+// the server sends a delivery that loads the files.
+func (d linuxDelivery) selected(ctx context.Context, b workerchan.Binding, passwords map[string]string) (*x509.Certificate, error) {
+	leaf, err := d.read(b, passwords)
+	if err != nil || leaf == nil {
+		return nil, err
+	}
+	s, unit, err := d.selector(b)
+	if err != nil {
+		return nil, err
+	}
+	if unit.mysql(s.Unit) {
+		if same, err := d.files.reach().presents(ctx, s.Unit, unit.Account, leaf); err != nil || !same {
+			return nil, err
+		}
+	}
+	return leaf, nil
+}
+
 func (d linuxDelivery) bind(ctx context.Context, o workerchan.Operation, passwords map[string]string) error {
 	b := *o.Binding
 	s, unit, err := d.selector(b)
@@ -523,7 +545,7 @@ func (d linuxDelivery) bind(ctx context.Context, o workerchan.Operation, passwor
 			return err
 		}
 	}
-	if err := d.files.reconcile(); err != nil {
+	if err := d.files.settled(ctx); err != nil {
 		return err
 	}
 	if refused, err := d.files.refused(binding, o.Fingerprint); err != nil {
@@ -536,6 +558,14 @@ func (d linuxDelivery) bind(ctx context.Context, o workerchan.Operation, passwor
 		return err
 	}
 	from := linuxFingerprint(leaf)
+	mixed := false
+	if leaf != nil && unit.mysql(s.Unit) {
+		same, err := d.files.reach().presents(ctx, s.Unit, unit.Account, leaf)
+		if err != nil {
+			return err
+		}
+		mixed = !same
+	}
 	last, lastErr := linuxReadTransaction(d.files.receipt(binding))
 	defer last.zero()
 	if lastErr != nil && !errors.Is(lastErr, os.ErrNotExist) {
@@ -543,16 +573,23 @@ func (d linuxDelivery) bind(ctx context.Context, o workerchan.Operation, passwor
 	}
 	if from == o.Fingerprint {
 		if lastErr == nil && last.To == from {
-			return d.matches(last)
+			if err := d.matches(last); err != nil || !mixed {
+				return err
+			}
+			return d.files.apply(ctx, last.again(), s.Unit, unit)
 		}
 		// An existing file with the same leaf does not prove that the
 		// configured file set and its private key belong to this binding.
+		if !mixed {
+			return errLinuxDrift
+		}
+	}
+	// See selected: files that the database does not present select nothing.
+	if was := map[bool]string{false: from}[mixed]; was != *o.Previous {
 		return errLinuxDrift
 	}
-	if from != *o.Previous {
-		return errLinuxDrift
-	}
-	if lastErr == nil && last.To == from && last.From == o.Fingerprint {
+	if lastErr == nil && last.To == from && last.From == o.Fingerprint && from != o.Fingerprint {
+		last.Mixed = mixed
 		return d.reverse(ctx, last, s, unit)
 	}
 	if o.Fingerprint == "" {
@@ -569,7 +606,7 @@ func (d linuxDelivery) bind(ctx context.Context, o workerchan.Operation, passwor
 	defer secret.Zero()
 	password := vault.SecretString(passwords[s.PasswordRef])
 	defer password.Zero()
-	tx := linuxTransaction{Binding: binding, From: from, To: o.Fingerprint}
+	tx := linuxTransaction{Binding: binding, From: from, To: o.Fingerprint, Mixed: mixed}
 	for _, f := range s.Files {
 		before, err := d.files.snapshot(f.Path)
 		if err != nil {
@@ -694,7 +731,7 @@ func (d linuxDelivery) inventory(ctx context.Context, lease linuxLease) (workerc
 		}
 	}
 	for _, b := range o.Bindings {
-		cert, err := d.read(b, lease.Operation.BindingPasswords)
+		cert, err := d.selected(ctx, b, lease.Operation.BindingPasswords)
 		if err != nil {
 			return r, err
 		}

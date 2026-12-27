@@ -495,6 +495,29 @@ func TestOpenVPNStepsNameTheInstanceAndTheRestart(t *testing.T) {
 	}
 }
 
+// A running database does not take new paths from its configuration, so the
+// move needs a restart, and the steps say what that interrupts.
+func TestDatabaseStepsPlanTheRestart(t *testing.T) {
+	t.Parallel()
+	for unit, client := range map[string]string{"mariadb.service": "mariadb", "mysqld.service": "mysql"} {
+		u := use("/etc/ssl/private/db.pem", "/etc/ssl/private/db.key", "shared_directory", "unit_not_allowed")
+		u.Config, u.Kind = "/etc/mysql/my.cnf", "unchecked_unit"
+		p := plans(t, service("mysql", unit, u))[0]
+		has(t, p, "sudo systemctl restart -- "+unit, client+" -u root -p -e 'SELECT @@GLOBAL.ssl_cert, @@GLOBAL.ssl_key'", "sudo vernimp-agent allow --service mysql --unit "+unit)
+		if all := strings.Join(commands(p), "\n"); strings.Contains(all, "systemctl reload") {
+			t.Errorf("commands:\n%s", all)
+		}
+		i := slices.IndexFunc(p.Steps, func(s Step) bool { return s.Title == "Restart the server at a planned time" })
+		if i < 0 || !strings.Contains(p.Steps[i].Text, "ends all connections") || !strings.Contains(p.Steps[i].Commands[0].Text, "may read /etc/mysql-tls") ||
+			p.Steps[i].Undo == nil || !slices.Contains(p.Steps[i].Undo.Commands, "sudo systemctl restart -- "+unit) {
+			t.Errorf("steps: %+v", p.Steps)
+		}
+		if all := fmt.Sprintf("%+v", p.Steps); strings.Contains(all, "VERNIMP cannot see which certificate") || strings.Contains(all, "lets it reload") {
+			t.Errorf("steps contradict the check of the agent: %s", all)
+		}
+	}
+}
+
 // Harbor and service steps never emit allow or --remove for a directory or unit
 // that the host's reported scope already covers.
 func TestStepsRespectExistingLinuxGrants(t *testing.T) {

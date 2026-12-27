@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
 	"path"
 	"slices"
+	"strconv"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
@@ -22,18 +24,27 @@ const (
 	CodeNoTLS     = 12 // TLS is off or not offered on the socket
 	CodeFiles     = 13 // the server uses other files than this delivery
 	CodeReach     = 14 // no socket of this unit answered
+	CodeShared    = 15 // a delivered file has a second use in the server
 	CodeReload    = 20 // the server refused to load the files
 	CodePresented = 21 // after loading, the server presents another certificate
 	CodeAnswer    = 22 // no clear answer from the server
 )
 
-// Accounts returns the names the agent signs in with, in this order. root is the
-// account of the Debian, Ubuntu and MariaDB packages that signs in through the
-// socket. vernimp is the account an administrator creates where root needs a
-// password, see SignInHelp.
-func Accounts() []string { return []string{"root", "vernimp"} }
+// The accounts the agent can sign in with. An administrator chooses one when
+// they allow the unit; the agent never tries another one.
+const (
+	// Dedicated is an account only for the agent, see SignInHelp.
+	Dedicated = "vernimp"
+	// Root is the account of the server packages that signs in through the
+	// socket. It has every right in the server.
+	Root = "root"
+)
 
-// Refusal is a reason not to go on, with the exit code and a plain text.
+// Accounts returns the names that a permission can hold.
+func Accounts() []string { return []string{Dedicated, Root} }
+
+// Refusal is a reason not to go on, with the exit code and a text of our own.
+// It holds no text of the server.
 type Refusal struct {
 	Code int
 	Text string
@@ -45,7 +56,7 @@ func refuse(code int, format string, args ...any) error {
 	return &Refusal{Code: code, Text: fmt.Sprintf(format, args...)}
 }
 
-// CodeOf returns the exit code for an error of Check or Load.
+// CodeOf returns the exit code for an error of this package.
 func CodeOf(err error) int {
 	var r *Refusal
 	if errors.As(err, &r) {
@@ -54,14 +65,38 @@ func CodeOf(err error) int {
 	return CodeAnswer
 }
 
-// SignInHelp says what is missing where the server refuses root and vernimp
-// on the socket. It contains no password.
-func SignInHelp(flavour string) string {
-	if flavour == MariaDB {
-		return "MariaDB lets root sign in through the local socket only with the unix_socket method. " +
-			"Add it without removing the password: ALTER USER 'root'@'localhost' IDENTIFIED VIA unix_socket OR mysql_native_password USING PASSWORD('the current password');"
+// unclear describes an answer that is neither yes nor no.
+func unclear(doing string, err error) error {
+	var s *ServerError
+	if errors.As(err, &s) {
+		return refuse(CodeAnswer, "The server answered with error %d %s. Its error log has the reason.", s.Code, doing)
 	}
-	return "MySQL lets root sign in only with a password. Create a local account that only the root user of this computer can use: " +
+	return refuse(CodeAnswer, "The server gave no clear answer %s.", doing)
+}
+
+// SignInHelp says what is missing where the server refuses the account. It
+// contains no password and changes no account that exists.
+//
+// MySQL accepts the operating system user of the account's name as well as the
+// one after AS. MariaDB accepts only the one after AS, and before 11.6 only the
+// one with the account's name.
+// https://dev.mysql.com/doc/refman/8.4/en/socket-pluggable-authentication.html
+// https://mariadb.com/docs/server/reference/plugins/authentication-plugins/authentication-plugin-unix-socket
+func SignInHelp(s Server, user string) string {
+	mapped := s.Flavour == MySQL || s.AtLeast(11, 6, 0)
+	switch {
+	case user == Root && mapped:
+		return "Use the account vernimp instead: run the command without --database-account and follow what it says."
+	case user == Root:
+		return "This release cannot give the agent an account of its own. Ask the database administrator whether root may sign in through the socket (unix_socket)."
+	case !mapped:
+		return "MariaDB can give the agent an account of its own only from 11.6. If root signs in through the socket of this server, which is the default since 10.4, add --database-account root."
+	case s.Flavour == MariaDB:
+		return "Let a database administrator create the account. Only the root user of this computer can use it: " +
+			"CREATE USER 'vernimp'@'localhost' IDENTIFIED VIA unix_socket AS 'root'; " +
+			"GRANT RELOAD ON *.* TO 'vernimp'@'localhost';"
+	}
+	return "Let a database administrator create the account. The root user of this computer can use it, and so can an operating system user named vernimp, so never create one: " +
 		"INSTALL PLUGIN auth_socket SONAME 'auth_socket.so'; " +
 		"CREATE USER 'vernimp'@'localhost' IDENTIFIED WITH auth_socket AS 'root'; " +
 		"GRANT CONNECTION_ADMIN ON *.* TO 'vernimp'@'localhost';"
@@ -70,63 +105,114 @@ func SignInHelp(flavour string) string {
 // Target is one delivery to one server.
 type Target struct {
 	User string
-	// Paths are the files of the delivery. The server must use two of them as
-	// its certificate and key.
-	Paths []string
+	// Cert and Key are the delivered files with these roles. One file can have
+	// both. Files are all files of the delivery.
+	Cert, Key string
+	Files     []string
+	// Want is the certificate of this delivery, from its own record and never
+	// from a file that could have changed since.
+	Want *x509.Certificate
 	// Dial connects to the socket of the server of this unit.
 	Dial func(ctx context.Context) (net.Conn, error)
-	// Read returns a file as it is on the disk now.
-	Read func(name string) ([]byte, error)
+	// Real follows symbolic links in a path of the server. Nil keeps the path.
+	Real func(name string) string
+	// Sending records the number of the connection before the statement goes
+	// out. If that fails, nothing is sent.
+	Sending func(connection uint64) error
 }
 
 func (t Target) open(ctx context.Context, config *tls.Config) (*Conn, error) {
-	conn, err := t.Dial(ctx)
+	conn, err := dial(ctx, t.Dial)
 	if err != nil {
-		var r *Refusal
-		if errors.As(err, &r) {
-			return nil, err
-		}
-		return nil, refuse(CodeReach, "No socket of this server answered: %v", err)
+		return nil, err
 	}
 	c, err := Open(ctx, conn, t.User, config)
 	switch {
+	case err == nil:
+		return c, nil
 	case errors.Is(err, ErrSignIn):
 		return nil, refuse(CodeSignIn, "The server refused the sign-in of %s through the local socket.", t.User)
 	case errors.Is(err, ErrNoTLS):
-		return nil, refuse(CodeNoTLS, "The server does not offer TLS on its local socket, so the agent cannot see its certificate. Check that TLS is on (have_ssl) and that the socket accepts it.")
+		return nil, noTLS()
 	case errors.Is(err, netguard.ErrUntrusted):
-		return nil, refuse(CodePresented, "The server presents another certificate than the one in its certificate file.")
-	case err != nil:
-		return nil, refuse(CodeAnswer, "The server gave no clear answer: %v", err)
+		return nil, err
 	}
-	return c, nil
+	return nil, unclear("to the sign-in", err)
 }
 
-// files asks the server which certificate and key it uses now. A relative
-// path is relative to the data directory. Values set at runtime, for example
-// with SET PERSIST, count, because the reload reads them.
-func files(c *Conn, paths []string) (cert, key string, err error) {
-	rows, err := c.Query("SELECT @@GLOBAL.ssl_cert, @@GLOBAL.ssl_key, @@GLOBAL.datadir")
-	if err != nil || len(rows) != 1 || len(rows[0]) != 3 {
-		return "", "", refuse(CodeAnswer, "The server did not name its certificate files: %v", err)
+func dial(ctx context.Context, connect func(context.Context) (net.Conn, error)) (net.Conn, error) {
+	conn, err := connect(ctx)
+	var r *Refusal
+	if err != nil && !errors.As(err, &r) {
+		return nil, refuse(CodeReach, "The agent did not reach the server: %v.", err)
 	}
-	cert, key = resolve(rows[0][0], rows[0][2]), resolve(rows[0][1], rows[0][2])
-	if cert == "" || key == "" || !slices.Contains(paths, cert) || !slices.Contains(paths, key) {
-		return "", "", refuse(CodeFiles, "The server uses %q and %q, which are not the files of this delivery. Deliver to the files that ssl_cert and ssl_key name, also those set with SET PERSIST.", rows[0][0], rows[0][1])
-	}
-	return cert, key, nil
+	return conn, err
 }
 
-func resolve(name, datadir string) string {
+func noTLS() error {
+	return refuse(CodeNoTLS, "The server does not offer TLS on its local socket, so the agent cannot see its certificate. Turn TLS on with ssl_cert and ssl_key.")
+}
+
+func tooOld(s Server) error {
+	return refuse(CodeVersion, "%s %s cannot load new certificate files while it runs. MySQL needs 8.0.16 and MariaDB 10.4.1 or later. Update the server, or deliver the files only and restart it yourself.", label(s), s.Release())
+}
+
+// settings asks the server which files it uses now, and refuses unless each
+// delivered file has exactly the role it was made for. A relative path is
+// relative to the data directory. Values set at runtime, for example with SET
+// PERSIST, count, because the statement reads them.
+func (t Target) settings(c *Conn) error {
+	s := c.Server()
+	switch {
+	case s.Reload() == "":
+		return tooOld(s)
+	case !s.TLS:
+		return noTLS()
+	}
+	row, err := c.Row("SELECT @@GLOBAL.ssl_cert, @@GLOBAL.ssl_key, @@GLOBAL.ssl_ca, @@GLOBAL.ssl_crl, @@GLOBAL.ssl_capath, @@GLOBAL.ssl_crlpath, @@GLOBAL.datadir", 7)
+	if err != nil {
+		return unclear("to the question for its certificate files", err)
+	}
+	datadir := row[6]
+	if cert, key := t.resolve(row[0], datadir), t.resolve(row[1], datadir); cert == "" || key == "" || cert != t.Cert || key != t.Key {
+		return refuse(CodeFiles, "The running server uses other files as its certificate or key than this delivery. SHOW VARIABLES LIKE 'ssl_%%' lists them, also those set with SET PERSIST. Deliver to exactly these files, each in its role.")
+	}
+	used := slices.ContainsFunc(row[2:4], func(name string) bool { return slices.Contains(t.Files, t.resolve(name, datadir)) })
+	for _, name := range row[4:6] {
+		dir := t.resolve(name, datadir)
+		used = used || dir != "" && slices.ContainsFunc(t.Files, func(file string) bool { return path.Dir(file) == dir })
+	}
+	if used {
+		return refuse(CodeShared, "The server also uses a file of this delivery, or its directory, to decide which client certificates it trusts (ssl_ca, ssl_capath, ssl_crl or ssl_crlpath). The delivery would change that. Give these settings files of their own.")
+	}
+	if s.Flavour != MySQL || !s.AtLeast(8, 0, 21) {
+		return nil
+	}
+	admin, err := c.Row("SELECT @@GLOBAL.admin_ssl_cert, @@GLOBAL.admin_ssl_key, @@GLOBAL.admin_ssl_ca, @@GLOBAL.admin_ssl_crl", 4)
+	if err != nil {
+		return unclear("to the question for the files of its administrative interface", err)
+	}
+	if slices.ContainsFunc(admin, func(name string) bool { return slices.Contains(t.Files, t.resolve(name, datadir)) }) {
+		return refuse(CodeShared, "The administrative interface of the server names a file of this delivery (admin_ssl_cert, admin_ssl_key, admin_ssl_ca or admin_ssl_crl). The agent does not load that interface and cannot see its certificate. Give it files of its own, or clear the settings so that it uses the main ones.")
+	}
+	return nil
+}
+
+func (t Target) resolve(name, datadir string) string {
 	switch {
 	case name == "":
 		return ""
 	case path.IsAbs(name):
-		return path.Clean(name)
+		name = path.Clean(name)
 	case path.IsAbs(datadir):
-		return path.Join(datadir, name)
+		name = path.Join(datadir, name)
+	default:
+		return ""
 	}
-	return ""
+	if t.Real != nil {
+		return t.Real(name)
+	}
+	return name
 }
 
 // Check is the test before the server loads anything. The new files are on the
@@ -137,85 +223,100 @@ func Check(ctx context.Context, t Target) error {
 		return err
 	}
 	defer c.Close()
-	s := c.Server()
-	if s.Reload() == "" {
-		return refuse(CodeVersion, "%s %s cannot load new certificate files while it runs. MySQL needs 8.0.16 and MariaDB 10.4.1 or later.", label(s), s.Release())
-	}
-	if !s.TLS {
-		return refuse(CodeNoTLS, "The server does not offer TLS on its local socket, so the agent cannot see its certificate.")
-	}
-	_, _, err = files(c, t.Paths)
-	return err
+	return t.settings(c)
 }
 
-// Load makes the server load its files again and then proves on a new
-// connection that it presents the certificate that is in its file now. The same
-// call after a rollback proves that the previous certificate is back.
+// Load sends the statement once and then proves on a new connection that the
+// server presents the certificate of this delivery. An error with CodeAnswer
+// after Sending says nothing about what the server did: Look tells.
 func Load(ctx context.Context, t Target) error {
 	c, err := t.open(ctx, nil)
 	if err != nil {
 		return err
 	}
-	s := c.Server()
-	cert, _, err := files(c, t.Paths)
-	if err == nil && s.Reload() == "" {
-		err = refuse(CodeVersion, "%s %s has no statement that loads new certificate files.", label(s), s.Release())
+	defer c.Close()
+	if err := t.settings(c); err != nil {
+		return err
 	}
-	if err == nil {
-		err = reload(c, s, cert)
+	row, err := c.Row("SELECT CONNECTION_ID()", 1)
+	if err != nil {
+		return unclear("to the question for the number of the connection", err)
+	}
+	connection, err := strconv.ParseUint(row[0], 10, 64)
+	if err != nil {
+		return unclear("to the question for the number of the connection", err)
+	}
+	if t.Sending(connection) != nil {
+		return refuse(CodeAnswer, "The agent could not record that it is about to load the files, so it did not.")
+	}
+	statement := c.Server().Reload()
+	if err := c.Exec(statement); err != nil {
+		var s *ServerError
+		if !errors.As(err, &s) {
+			return unclear("to "+statement+". It may have loaded the files or still do so", err)
+		}
+		const denied = 1227 // ER_SPECIFIC_ACCESS_DENIED_ERROR
+		if s.Code == denied {
+			right := map[string]string{MySQL: "CONNECTION_ADMIN", MariaDB: "RELOAD"}[c.Server().Flavour]
+			return refuse(CodeReload, "The server refused %s with error %d: %s does not have the right %s.", statement, s.Code, t.User, right)
+		}
+		return refuse(CodeReload, "The server refused %s with error %d. Its error log has the reason. Often the server cannot read the key.", statement, s.Code)
 	}
 	c.Close()
-	if err != nil {
-		return err
+	i, err := t.look(ctx, t.Want)
+	if err == nil && i < 0 {
+		err = refuse(CodePresented, "After loading, the server presents another certificate than the one of this delivery.")
 	}
-	raw, err := t.Read(cert)
-	if err != nil {
-		return refuse(CodeAnswer, "The certificate file %s could not be read: %v", cert, err)
-	}
-	certs, err := pki.ParseCertificatesPEM(raw)
-	if err != nil || len(certs) == 0 {
-		return refuse(CodeAnswer, "The certificate file %s holds no certificate.", cert)
-	}
-	want := certs[0]
-	config, err := netguard.DeviceTLS("", []string{pki.SPKIFingerprint(want)}, "", nil)
-	if err != nil {
-		return refuse(CodeAnswer, "%v", err)
-	}
-	seen, err := t.open(ctx, config)
-	if err != nil {
-		return err
-	}
-	defer seen.Close()
-	if got := seen.Presented(); got == nil || !bytes.Equal(got.Raw, want.Raw) {
-		return refuse(CodePresented, "After loading, the server presents another certificate than the one in %s.", cert)
-	}
-	return nil
+	return err
 }
 
-// reload runs the statement. MySQL keeps a context of its own for the
-// administrative interface if admin_ssl_cert is set. If it names the same
-// file, that context is loaded too. VERNIMP does not see what it presents.
-func reload(c *Conn, s Server, cert string) error {
-	statements := []string{s.Reload()}
-	if s.Flavour == MySQL && s.AtLeast(8, 0, 21) {
-		rows, err := c.Query("SELECT @@GLOBAL.admin_ssl_cert, @@GLOBAL.datadir")
-		if err != nil || len(rows) != 1 || len(rows[0]) != 2 {
-			return refuse(CodeAnswer, "The server did not name the certificate of its administrative interface: %v", err)
+// ErrRunning says that the statement of an earlier connection has not ended.
+var ErrRunning = errors.New("the server is still loading the files")
+
+// Look says which of these certificates the server presents to a new
+// connection, or -1 for another one. It changes nothing. If connection is the
+// number of one that sent the statement, the server must first have ended it:
+// until then, what it presents can still change. An account sees its own
+// connections without a further right.
+func Look(ctx context.Context, t Target, connection uint64, certs ...*x509.Certificate) (int, error) {
+	if connection != 0 {
+		c, err := t.open(ctx, nil)
+		if err != nil {
+			return -1, err
 		}
-		if resolve(rows[0][0], rows[0][1]) == cert {
-			statements = append(statements, "ALTER INSTANCE RELOAD TLS FOR CHANNEL mysql_admin")
+		row, err := c.Row(fmt.Sprintf("SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = %d AND USER = '%s'", connection, t.User), 1)
+		c.Close()
+		if err != nil {
+			return -1, unclear("to the question for its connections", err)
+		}
+		if row[0] != "0" {
+			return -1, ErrRunning
 		}
 	}
-	for _, statement := range statements {
-		if err := c.Exec(statement); err != nil {
-			var server *ServerError
-			if errors.As(err, &server) {
-				return refuse(CodeReload, "The server refused %s and keeps its previous certificate: %s", statement, server.Message)
-			}
-			return refuse(CodeAnswer, "No clear answer to %s: %v", statement, err)
-		}
+	return t.look(ctx, certs...)
+}
+
+func (t Target) look(ctx context.Context, certs ...*x509.Certificate) (int, error) {
+	var pins []string
+	for _, cert := range certs {
+		pins = append(pins, pki.SPKIFingerprint(cert))
 	}
-	return nil
+	config, err := netguard.DeviceTLS("", pins, "", nil)
+	if err != nil {
+		return -1, err
+	}
+	c, err := t.open(ctx, config)
+	if errors.Is(err, netguard.ErrUntrusted) {
+		return -1, nil
+	}
+	if err != nil {
+		return -1, err
+	}
+	defer c.Close()
+	// A renewal can keep the key, so the whole certificate counts.
+	return slices.IndexFunc(certs, func(cert *x509.Certificate) bool {
+		return c.Presented() != nil && bytes.Equal(c.Presented().Raw, cert.Raw)
+	}), nil
 }
 
 func label(s Server) string {
@@ -225,39 +326,33 @@ func label(s Server) string {
 	return "MySQL"
 }
 
-// Account is the check when an administrator allows the unit. It finds the
-// first name of Accounts that the server lets in through the socket, and checks
-// the release and TLS. Nothing is changed in the server, and nothing is asked
-// about files, because no delivery exists yet.
-func Account(ctx context.Context, dial func(context.Context) (net.Conn, error)) (string, error) {
-	flavour := MySQL
-	for _, user := range Accounts() {
-		conn, err := dial(ctx)
-		if err != nil {
-			var r *Refusal
-			if errors.As(err, &r) {
-				return "", err
-			}
-			return "", refuse(CodeReach, "No socket of this server answered: %v", err)
-		}
-		c, err := Open(ctx, conn, user, nil)
-		var signIn *SignInError
-		if errors.As(err, &signIn) {
-			flavour = signIn.Server.Flavour
-			continue
-		}
-		if err != nil {
-			return "", refuse(CodeAnswer, "The server gave no clear answer: %v", err)
-		}
-		s := c.Server()
-		c.Close()
-		switch {
-		case s.Reload() == "":
-			return "", refuse(CodeVersion, "%s %s cannot load new certificate files while it runs. MySQL needs 8.0.16 and MariaDB 10.4.1 or later. Update the server, or deliver the files only and restart it yourself.", label(s), s.Release())
-		case !s.TLS:
-			return "", refuse(CodeNoTLS, "%s does not offer TLS on its local socket. Turn TLS on with ssl_cert and ssl_key, then allow the unit again.", label(s))
-		}
-		return user, nil
+// Account is the check when an administrator allows the unit. It signs in with
+// this one account over TLS, as every later look does, and checks the release.
+// Nothing is changed in the server, and nothing is asked about files, because
+// no delivery exists yet.
+func Account(ctx context.Context, connect func(context.Context) (net.Conn, error), user string) error {
+	conn, err := dial(ctx, connect)
+	if err != nil {
+		return err
 	}
-	return "", refuse(CodeSignIn, "The server lets neither root nor vernimp sign in through the local socket without a password. %s", SignInHelp(flavour))
+	s, leaf, err := Observe(ctx, conn)
+	switch {
+	case s.Version != "" && s.Reload() == "":
+		return tooOld(s)
+	case errors.Is(err, ErrNoTLS):
+		return noTLS()
+	case err != nil:
+		return unclear("to a connection with TLS", err)
+	}
+	i, err := Target{User: user, Dial: connect}.look(ctx, leaf)
+	if err != nil {
+		if CodeOf(err) == CodeSignIn {
+			return refuse(CodeSignIn, "%s %s", err.Error(), SignInHelp(s, user))
+		}
+		return err
+	}
+	if i < 0 {
+		return refuse(CodeAnswer, "The server changed its certificate during the check. Run the command again.")
+	}
+	return nil
 }

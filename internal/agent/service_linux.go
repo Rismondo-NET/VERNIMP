@@ -15,6 +15,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -69,7 +70,14 @@ type linuxConfig struct {
 	// server does not know them. It would refuse the whole poll, and the host
 	// would go offline. It is never stored, see linuxTransport.observeFeatures.
 	withheld bool
+	// left are stored grants that this agent does not act on, because they need
+	// something else than it knows. They stay in the file until an administrator
+	// allows or removes the unit, and status and services name them.
+	left map[string]json.RawMessage
 }
+
+// allowAgain lists the units whose stored grant has no effect.
+func (c linuxConfig) allowAgain() []string { return slices.Sorted(maps.Keys(c.left)) }
 
 // linuxStoredConfig is the configuration file. Grants with a command of their
 // own have a key that an earlier agent ignores. It would otherwise read such
@@ -86,6 +94,9 @@ type linuxPlainConfig linuxConfig
 func (c linuxConfig) MarshalJSON() ([]byte, error) {
 	stored := linuxStoredConfig{linuxPlainConfig: linuxPlainConfig(c)}
 	stored.Units = make(map[string]linuxUnit)
+	if len(c.left) != 0 {
+		stored.OwnUnits = maps.Clone(c.left)
+	}
 	for name, unit := range c.Units {
 		if !unit.apart() {
 			stored.Units[name] = unit
@@ -104,19 +115,25 @@ func (c linuxConfig) MarshalJSON() ([]byte, error) {
 }
 
 // UnmarshalJSON leaves out a grant whose command this agent does not know, for
-// example after a rollback. The unit is then not allowed, and the other
-// grants keep working.
+// example after a rollback, or whose grant is no longer complete, as after an
+// update that needs more for a service. The unit is then not allowed, and the
+// other grants keep working. See left.
 func (c *linuxConfig) UnmarshalJSON(raw []byte) error {
 	var stored linuxStoredConfig
 	if err := json.Unmarshal(raw, &stored); err != nil {
 		return err
 	}
+	var left map[string]json.RawMessage
 	for name, entry := range stored.OwnUnits {
 		var unit linuxUnit
 		decoder := json.NewDecoder(bytes.NewReader(entry))
 		decoder.DisallowUnknownFields()
 		if decoder.Decode(&unit) != nil || !unit.apart() || unit.ownFault(name) {
 			delete(stored.Units, name)
+			if left == nil {
+				left = make(map[string]json.RawMessage)
+			}
+			left[name] = entry
 			continue
 		}
 		if stored.Units == nil {
@@ -125,6 +142,7 @@ func (c *linuxConfig) UnmarshalJSON(raw []byte) error {
 		stored.Units[name] = unit
 	}
 	*c = linuxConfig(stored.linuxPlainConfig)
+	c.left = left
 	return nil
 }
 
@@ -142,6 +160,11 @@ func (u linuxUnit) actionFault(name string) error {
 	}
 	for _, row := range linuxservices.Catalogue() {
 		if row.Delivery.Unchecked() && row.Matches(name) && row.Refusal(name) == "" {
+			if row.Delivery.Local != "" && !u.mysql(name) {
+				// Without the account, nothing would prove what the server
+				// loaded, and the console says that the agent does.
+				return fmt.Errorf("a delivery to %s signs in to the server. Allow it with: vernimp-agent allow --service %s --unit %s", row.Label, row.ID, name)
+			}
 			return linuxUncheckedAction(&row, u.Action)
 		}
 	}
@@ -396,6 +419,8 @@ type linuxStatus struct {
 	PKCS12Units []string                 `json:"pkcs12_units,omitempty"`
 	OpenClaw    []string                 `json:"openclaw_units,omitempty"`
 	Unchecked   []string                 `json:"unchecked_units,omitempty"`
+	Accounts    map[string]string        `json:"database_accounts,omitempty"`
+	AllowAgain  []string                 `json:"allow_again,omitempty"`
 	Arch        string                   `json:"arch"`
 	PathRules   map[string]linuxPathRule `json:"path_rules,omitempty"`
 	TrustRoots  string                   `json:"trust_roots"`
@@ -457,6 +482,9 @@ func linuxRun(ctx context.Context, c clock.Clock, version string, config linuxCo
 		}
 		return linuxPublishIdentity(statusPath, &status, reply, func(string) {})
 	}
+	for _, name := range config.allowAgain() {
+		refused("unit_must_be_allowed_again " + name)
+	}
 	codes := linuxRequestCodeStore{path: linuxRequestCodePath(linuxState), log: refused}
 	codes.clear()
 	defer codes.clear()
@@ -472,7 +500,7 @@ func linuxRun(ctx context.Context, c clock.Clock, version string, config linuxCo
 			}
 			if reply.Mode == modeDeliver {
 				status.Mode = modeDeliver
-				if err := t.delivery.files.reconcile(); err != nil {
+				if err := t.delivery.files.settled(ctx); err != nil {
 					status.Condition = "local_hold"
 				}
 				if !rootsRecovered {
@@ -595,7 +623,7 @@ func LinuxMain(ctx context.Context, c clock.Clock, version string, args []string
 	case "allow":
 		return linuxSystemHost.allow(ctx, c, args[1:], out)
 	case "services":
-		d := linuxDelivery{clock: c, units: config.Units, files: linuxFiles{scope: config.scope(), state: linuxState, show: linuxUnitShow, units: config.Units}}
+		d := linuxDelivery{clock: c, units: config.Units, left: config.left, files: linuxFiles{scope: config.scope(), state: linuxState, show: linuxUnitShow, units: config.Units}}
 		return linuxServicesCommand(ctx, d, args[1:], out)
 	case "recover-files":
 		return linuxRecoverFiles(ctx, c, out)
@@ -625,7 +653,7 @@ func LinuxMain(ctx context.Context, c clock.Clock, version string, args []string
 				},
 			})
 		}
-		return linuxPrintJSON(out, linuxStatus{Status: status, Paths: scope.Paths, Units: scope.Units, PKCS12Units: scope.PKCS12Units, OpenClaw: scope.OpenClawUnits, Unchecked: scope.UncheckedUnits, Arch: scope.Arch, PathRules: config.PathRules, TrustRoots: linuxSystemHost.trust(c, config).report()})
+		return linuxPrintJSON(out, linuxStatus{Status: status, Paths: scope.Paths, Units: scope.Units, PKCS12Units: scope.PKCS12Units, OpenClaw: scope.OpenClawUnits, Unchecked: scope.UncheckedUnits, Accounts: config.databaseAccounts(), AllowAgain: config.allowAgain(), Arch: scope.Arch, PathRules: config.PathRules, TrustRoots: linuxSystemHost.trust(c, config).report()})
 	default:
 		return errLinuxUsage
 	}

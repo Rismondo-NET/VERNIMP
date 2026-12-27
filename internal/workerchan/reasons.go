@@ -264,7 +264,7 @@ const maxReasonDetail = 2048
 func KnownReason(code string) bool {
 	switch code {
 	case "path_not_allowed", "unit_not_allowed", "linux_config_test_failed", "linux_activation_unknown", "linux_activation_failed", "linux_file_set_changed", "linux_first_certificate_is_ca", "linux_previous_files_not_restorable", "linux_password_unavailable",
-		"linux_file_owner_not_allowed", "linux_chain_not_allowed", "linux_container_not_ready",
+		"linux_file_owner_not_allowed", "linux_chain_not_allowed", "linux_container_not_ready", "linux_certificate_not_seen",
 		cause.TrustPermissionOff, cause.TrustUnsupported, cause.TrustRecordUnclear:
 		return true
 	}

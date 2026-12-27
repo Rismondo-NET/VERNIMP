@@ -1087,11 +1087,13 @@ func TestMySQLSocketFromTheServerGroups(t *testing.T) {
 		"other group":   {"[client]\nsocket = /run/client.sock\n[mariadb]\nsocket=/run/db/b.sock\n[mysqld]\nssl-cert = " + c1 + "\nssl-key = " + k1 + "\n", "/run/db/b.sock"},
 		"client only":   {"[client]\nsocket = /run/client.sock\n[mysqld]\nssl_cert = " + c1 + "\nssl_key = " + k1 + "\n", ""},
 		"relative path": {"[mysqld]\ndatadir = /srv/db\nsocket = db.sock\nssl_cert = " + c1 + "\nssl_key = " + k1 + "\n", "/srv/db/db.sock"},
+		// The paths of the certificate can come from SET PERSIST.
+		"socket alone": {"[mysqld]\nsocket = /run/db/c.sock\n", "/run/db/c.sock"},
 	} {
 		root := hostRoot(t, m, pair(map[string]string{"/etc/mysql/my.cnf": c.text}))
 		found := Inspect(t.Context(), &Reader{Root: root}, Lookup("mysql"), nil)
-		if len(found.Uses) != 1 || found.Uses[0].Socket != c.want || found.Uses[0].Cert != c1 {
-			t.Errorf("%s: %+v", name, found.Uses)
+		if found.Socket != c.want || strings.Contains(c.text, c1) != (len(found.Uses) == 1 && found.Uses[0].Cert == c1) {
+			t.Errorf("%s: %+v", name, found)
 		}
 	}
 	d := Lookup("mysql").Delivery

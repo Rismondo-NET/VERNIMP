@@ -141,7 +141,8 @@ func (c linuxConfig) activationArgs(instance string) []string {
 
 func linuxRunConfigTest(ctx context.Context, config linuxConfig, instance string, out io.Writer) error {
 	if name, unit, activate, ok := config.mysqlStep(instance); ok {
-		return linuxSystemMySQL().delivery(ctx, linuxState, name, unit, activate, out)
+		files := linuxFiles{scope: config.scope(), state: linuxState, units: config.Units}
+		return linuxSystemMySQL().step(ctx, files, name, unit, activate, out)
 	}
 	if args := config.activationArgs(instance); len(args) > 0 {
 		if err := linuxCommand(ctx, args); err != nil {
@@ -253,6 +254,21 @@ type linuxTransaction struct {
 	Phase   string        `json:"phase"`
 	Unit    string        `json:"unit,omitempty"`
 	Changes []linuxChange `json:"changes"`
+	// Mixed says that a database presented another certificate than the one in
+	// its file when this began.
+	Mixed bool `json:"mixed,omitempty"`
+	// Again loads the files of the last delivery once more. Its receipt stays,
+	// because the way back is still the one from that delivery.
+	Again bool `json:"again,omitempty"`
+}
+
+func (t linuxTransaction) again() linuxTransaction {
+	t.From, t.Mixed, t.Again = t.To, true, true
+	t.Changes = slices.Clone(t.Changes)
+	for i := range t.Changes {
+		t.Changes[i].Before = t.Changes[i].After
+	}
+	return t
 }
 
 func (t linuxTransaction) reverse() linuxTransaction {
@@ -296,6 +312,7 @@ type linuxFiles struct {
 	run   func(context.Context, []string) error
 	show  func(context.Context, []string) ([]byte, error)
 	units map[string]linuxUnit
+	mysql linuxMySQL // the zero value is this computer, see reach
 }
 
 func linuxAtomic(path string, data []byte, mode os.FileMode) error {
@@ -543,8 +560,10 @@ func (s linuxFiles) restoreFiles(tx linuxTransaction) error {
 
 func (s linuxFiles) commit(tx linuxTransaction) error {
 	current := s.receipt(tx.Binding)
-	if err := linuxWriteJSON(current, tx); err != nil {
-		return err
+	if !tx.Again {
+		if err := linuxWriteJSON(current, tx); err != nil {
+			return err
+		}
 	}
 	keys, err := s.receiptKeys()
 	if err != nil {
@@ -697,6 +716,9 @@ func (s linuxFiles) apply(ctx context.Context, tx linuxTransaction, name string,
 			// The restart happened. Its result counts, also if the delivery
 			// lease expires in the meantime.
 			err = s.settle(context.WithoutCancel(ctx), name, unit, before)
+		}
+		if err != nil && unit.mysql(name) {
+			return s.settleDatabase(ctx, tx, unit)
 		}
 		if err != nil {
 			return s.undoActivation(ctx, tx, name, unit, before.runs() || before.kind == "", err)

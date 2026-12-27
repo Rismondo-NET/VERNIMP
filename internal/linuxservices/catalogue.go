@@ -65,8 +65,8 @@ type Delivery struct {
 	Local string
 }
 
-// LocalMySQL loads the files with ALTER INSTANCE RELOAD TLS or FLUSH SSL over
-// the socket of MySQL or MariaDB, signed in as the root user of the computer.
+// LocalMySQL loads the files with ALTER INSTANCE RELOAD TLS or FLUSH LOCAL SSL
+// over the socket of MySQL or MariaDB, signed in without a password.
 const LocalMySQL = "mysql_socket"
 
 // uncheckedUnit is the kind of a delivery that no probe can confirm. The

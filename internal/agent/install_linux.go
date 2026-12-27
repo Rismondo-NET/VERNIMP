@@ -474,6 +474,7 @@ func (h linuxHost) allow(ctx context.Context, c clock.Clock, args []string, out 
 	uids := flags.String("uids", "", "additional numeric file owners, comma-separated")
 	gids := flags.String("gids", "", "additional numeric file groups, comma-separated")
 	service := flags.String("service", "", "service from vernimp-agent services, with its fixed profile and configuration test")
+	database := flags.String("database-account", "", "with --service mysql: vernimp (default) or root")
 	container := flags.String("container", "", "one Docker container that a delivery may restart")
 	quadlet := flags.String("quadlet", "", "systemd unit of one Podman Quadlet container that a delivery may restart")
 	inspection := flags.String("service-inspection", "", "on or off: read service configurations during an inspection")
@@ -483,11 +484,14 @@ func (h linuxHost) allow(ctx context.Context, c clock.Clock, args []string, out 
 	}
 	actionSet := linuxFlagSet(flags, "action")
 	var serviceUnit linuxUnit
+	if *database != "" && *service == "" {
+		return errors.New("--database-account needs --service mysql")
+	}
 	if *service != "" {
 		if *remove || *haproxy != "" || flags.NArg() != 0 {
 			return errors.New("--service sets the configuration test. Remove a grant with --unit NAME --remove")
 		}
-		chosen := linuxServiceOptions{id: *service, unit: *name, profile: *profile}
+		chosen := linuxServiceOptions{id: *service, unit: *name, profile: *profile, user: *database}
 		if actionSet {
 			chosen.action = *action
 		}
@@ -643,6 +647,7 @@ func (h linuxHost) allow(ctx context.Context, c clock.Clock, args []string, out 
 			}
 			config.Units[*name] = unit
 		}
+		delete(config.left, *name)
 	} else if *inspection != "" {
 		entry = "service inspection " + *inspection
 		config.ServicesOff = *inspection == "off"
@@ -966,7 +971,7 @@ func linuxDescribeUnit(u linuxUnit) string {
 		parts = append(parts, "service "+u.Service)
 	}
 	if u.Account != "" {
-		parts = append(parts, "signs in as "+u.Account)
+		parts = append(parts, "database account "+u.Account)
 	}
 	if u.HAProxyConfig != "" {
 		parts = append(parts, "HAProxy config "+u.HAProxyConfig)
@@ -976,6 +981,13 @@ func linuxDescribeUnit(u linuxUnit) string {
 	}
 	parts = append(parts, fmt.Sprintf("account %d:%d", u.UID, u.GID))
 	return strings.Join(parts, "; ")
+}
+
+func linuxOrNone(name string) string {
+	if name == "" {
+		return "none"
+	}
+	return name
 }
 
 func linuxUnitConflict(name string, old, next linuxUnit) error {
@@ -998,6 +1010,9 @@ func linuxUnitConflict(name string, old, next linuxUnit) error {
 			} else {
 				lost = append(lost, "plain unit activation (would use service "+next.Service+")")
 			}
+		}
+		if old.Account != next.Account {
+			lost = append(lost, fmt.Sprintf("database account %s (would become %s)", linuxOrNone(old.Account), linuxOrNone(next.Account)))
 		}
 		if old.HAProxyConfig != next.HAProxyConfig {
 			if old.HAProxyConfig != "" {

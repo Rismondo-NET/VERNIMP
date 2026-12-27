@@ -14,6 +14,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -37,15 +38,34 @@ type Server struct {
 	// for root with mysql_native_password OR unix_socket.
 	AuthSwitch bool
 	// Variables answer SELECT @@GLOBAL.<name>. A missing one is an unknown
-	// system variable.
+	// system variable, and Null is NULL.
 	Variables map[string]string
 	// Reload runs for the reload statement of the flavour. It returns the
-	// error code it fails with, or 0.
+	// error code it fails with, 0, or Lost to end the connection without an
+	// answer. The connection counts as open until it returns.
 	Reload func(statement string) int
 	// Statements counts what was run, for the test.
 	Statements []string
 	// Signins counts sign-in attempts by user name.
 	Signins map[string]int
+	last    uint32
+	open    map[uint32]bool
+}
+
+const (
+	// Null is the value of a variable that is not set.
+	Null = "\x00NULL"
+	// Lost makes the double end the connection instead of an answer.
+	Lost = -1
+	// Diagnostic is in every error of the double. Real servers quote paths and
+	// configuration there, so no journal may contain it.
+	Diagnostic = "synthetic-server-diagnostic"
+)
+
+// Open returns how many connections are signed in now.
+func (s *Server) Open() int {
+	defer s.lock()()
+	return len(s.open)
 }
 
 func (s *Server) lock() func() { s.mu.Lock(); return s.mu.Unlock }
@@ -68,6 +88,8 @@ func (s *Server) Serve(conn net.Conn) {
 	c := &session{rw: conn}
 	unlock := s.lock()
 	version, cert, switching := s.Version, s.Certificate, s.AuthSwitch
+	s.last++
+	id := s.last
 	unlock()
 	caps := uint32(0x00000200 | 0x00008000 | 0x00080000 | 0x00002000 | 0x00000001)
 	if cert != nil {
@@ -75,7 +97,7 @@ func (s *Server) Serve(conn net.Conn) {
 	}
 	greeting := []byte{10}
 	greeting = append(append(greeting, version...), 0)
-	greeting = append(greeting, 1, 0, 0, 0)            // connection id
+	greeting = binary.LittleEndian.AppendUint32(greeting, id)
 	greeting = append(greeting, []byte("abcdefgh")...) // scramble part 1
 	greeting = append(greeting, 0)
 	greeting = binary.LittleEndian.AppendUint16(greeting, uint16(caps))
@@ -116,7 +138,14 @@ func (s *Server) Serve(conn net.Conn) {
 	for _, u := range s.Users {
 		allowed = allowed || u == name
 	}
+	if s.open == nil {
+		s.open = map[uint32]bool{}
+	}
+	if allowed {
+		s.open[id] = true
+	}
 	unlock()
+	defer func() { defer s.lock()(); delete(s.open, id) }()
 	if switching {
 		if c.write(append(append([]byte{0xfe}, "mysql_native_password\x00"...), "abcdefghijklmnopqrst\x00"...)) != nil {
 			return
@@ -138,13 +167,13 @@ func (s *Server) Serve(conn net.Conn) {
 		if err != nil || len(p) == 0 || p[0] == 0x01 {
 			return
 		}
-		if p[0] != 0x03 || s.query(c, string(p[1:])) != nil {
+		if p[0] != 0x03 || s.query(c, id, string(p[1:])) != nil {
 			return
 		}
 	}
 }
 
-func (s *Server) query(c *session, statement string) error {
+func (s *Server) query(c *session, id uint32, statement string) error {
 	unlock := s.lock()
 	s.Statements = append(s.Statements, statement)
 	reload, flavour := s.Reload, "mysql"
@@ -153,7 +182,12 @@ func (s *Server) query(c *session, statement string) error {
 	}
 	var values []string
 	unknown := ""
-	if rest, ok := strings.CutPrefix(statement, "SELECT "); ok {
+	var connection uint32
+	if statement == "SELECT CONNECTION_ID()" {
+		values = []string{fmt.Sprint(id)}
+	} else if _, err := fmt.Sscanf(statement, "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = %d AND USER = ", &connection); err == nil {
+		values = []string{map[bool]string{false: "0", true: "1"}[s.open[connection]]}
+	} else if rest, ok := strings.CutPrefix(statement, "SELECT "); ok {
 		for _, item := range strings.Split(rest, ", ") {
 			name, ok := strings.CutPrefix(item, "@@GLOBAL.")
 			value, known := s.Variables[name]
@@ -172,11 +206,14 @@ func (s *Server) query(c *session, statement string) error {
 		}
 		return c.rows(values)
 	case statement == "ALTER INSTANCE RELOAD TLS" && flavour == "mysql",
-		statement == "ALTER INSTANCE RELOAD TLS FOR CHANNEL mysql_admin" && flavour == "mysql",
-		statement == "FLUSH SSL" && flavour == "mariadb":
+		statement == "FLUSH LOCAL SSL" && flavour == "mariadb":
 		if reload != nil {
-			if code := reload(statement); code != 0 {
-				return c.fail(code, "HY000", "Failed to set up SSL because of the following SSL library error")
+			switch code := reload(statement); code {
+			case 0:
+			case Lost:
+				return errors.New("lost")
+			default:
+				return c.fail(code, "HY000", "Failed to set up SSL")
 			}
 		}
 		return c.ok()
@@ -215,7 +252,7 @@ func (c *session) ok() error { return c.write([]byte{0x00, 0, 0, 2, 0, 0, 0}) }
 
 func (c *session) fail(code int, state, message string) error {
 	p := binary.LittleEndian.AppendUint16([]byte{0xff}, uint16(code))
-	return c.write(append(append(append(p, '#'), state...), message...))
+	return c.write(append(append(append(append(p, '#'), state...), message...), " "+Diagnostic...))
 }
 
 func (c *session) rows(values []string) error {
@@ -232,7 +269,16 @@ func (c *session) rows(values []string) error {
 	}
 	var row []byte
 	for _, v := range values {
-		row = append(append(row, byte(len(v))), v...)
+		switch {
+		case v == Null:
+			row = append(row, 0xfb)
+			continue
+		case len(v) < 0xfb:
+			row = append(row, byte(len(v)))
+		default:
+			row = binary.LittleEndian.AppendUint16(append(row, 0xfc), uint16(len(v)))
+		}
+		row = append(row, v...)
 	}
 	if err := c.write(row); err != nil {
 		return err

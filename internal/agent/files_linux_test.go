@@ -6081,17 +6081,16 @@ func TestLinuxServiceGrantUsesFixedCommands(t *testing.T) {
 	if got, err := grant("mysql", "mariadb.service", "", none); err != nil || got.Profile != linuxbinding.Unchecked || got.Action != "reload" || got.Service != "mysql" {
 		t.Errorf("MySQL: %+v, %v", got, err)
 	}
-	for account, want := range map[string]string{"vernimp": "", "": "MySQL lets root sign in only with a password"} {
-		options := linuxServiceOptions{id: "mysql", unit: "mysql.service", account: func(context.Context, string) (string, error) {
-			if account == "" {
-				return "", errors.New(mysqlwire.SignInHelp(mysqlwire.MySQL))
-			}
-			return account, nil
-		}}
+	for user, want := range map[string]string{"": "vernimp", "vernimp": "vernimp", "root": "root", "admin": ""} {
+		signed := ""
+		options := linuxServiceOptions{id: "mysql", unit: "mysql.service", user: user, account: func(_ context.Context, _, user string) error { signed = user; return nil }}
 		_, got, err := options.grant(t.Context(), nil, none)
-		if want == "" && (err != nil || got.Account != account || !got.mysql("mysql.service")) || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
-			t.Errorf("account %q: %+v, %v", account, got, err)
+		if signed != want || (err == nil) != (want != "") || want != "" && (got.Account != want || !got.mysql("mysql.service")) {
+			t.Errorf("account %q: signed in as %q, %+v, %v", user, signed, got, err)
 		}
+	}
+	if _, _, err := (linuxServiceOptions{id: "nginx", unit: "nginx.service", user: "root"}).grant(t.Context(), nil, none); err == nil {
+		t.Error("a database account for nginx was accepted")
 	}
 	if _, err := grant("mysql", "mariadb@a.service", "", none); err == nil {
 		t.Error("an instance of mysqld@ or mariadb@ was accepted")
