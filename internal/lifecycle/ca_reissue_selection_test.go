@@ -444,15 +444,15 @@ func TestReplaceSelectionSaysWhenSystemsTakeIt(t *testing.T) {
 	f.exec(`INSERT INTO bindings(id,consumer_id,connection_profile_id,certificate_id,kind,params,endpoints,created_ms) VALUES('place',?,?,'c0','k','{}','[]',0)`, system, connection)
 
 	review := f.selected(CAReissueInput{}, "c0")
-	when := review.Systems[system].OpensAt
-	if when == nil || when.Sub(now) > 3*time.Hour || when.Sub(now) < 2*time.Hour {
+	when, waits := review.Systems[system].Opens["c0"]
+	if !waits || when.Sub(now) > 3*time.Hour || when.Sub(now) < 2*time.Hour {
 		t.Fatalf("the window opens at %v, now is %v", when, now)
 	}
 	run := f.startSelected(CAReissueInput{}, "c0")
 	f.schedule()
 	f.finish("c0", engine.JobSucceeded)
 	_, items := f.items(run.ID)
-	if c := items["c0"]; c.State != "delivering" || c.OpensAt == nil || !c.OpensAt.Equal(*when) || c.Needs != "" {
+	if c := items["c0"]; c.State != "delivering" || c.OpensAt == nil || !c.OpensAt.Equal(when) || c.Needs != "" {
 		t.Fatalf("waiting for the window: %+v", c)
 	}
 	f.exec(`UPDATE consumers SET paused=1 WHERE id=?`, system)
@@ -608,5 +608,69 @@ func TestReplacementsAreReadByViewersOnly(t *testing.T) {
 		if !errors.Is(err, authz.ErrRole) {
 			t.Errorf("%s by a viewer: %v", name, err)
 		}
+	}
+}
+
+// Two certificates on one system can wait for different windows. Each says when
+// it can go out, by the rule that decides it, so that leaving one out leaves out
+// its time.
+func TestReplaceSelectionSaysWhenEachCertificateGoesOut(t *testing.T) {
+	t.Parallel()
+	f := caReissue(t, 3)
+	now := f.clk.Now().UTC()
+	var system, connection string
+	f.must(f.db.SQL().QueryRow(`SELECT id,connection_profile_id FROM consumers ORDER BY id LIMIT 1`).Scan(&system, &connection))
+	start := now.Add(3 * time.Hour)
+	closing := fmt.Sprintf(`{"days":"daily","startUtc":%q,"endUtc":%q}`, now.Add(-2*time.Hour).Format("15:04"), now.Add(time.Minute).Format("15:04"))
+	for id, own := range map[string]string{"c0": "", "c1": fmt.Sprintf(`{"days":"daily","startUtc":%q,"endUtc":%q}`, start.Format("15:04"), start.Add(time.Hour).Format("15:04")), "c2": closing} {
+		f.exec(`INSERT INTO bindings(id,consumer_id,connection_profile_id,certificate_id,kind,params,endpoints,created_ms) VALUES('place-'||?3,?1,?2,?3,'k-'||?3,'{}','[]',0)`, system, connection, id)
+		if own != "" {
+			f.exec(`INSERT INTO delivery_windows VALUES(?,?,?)`, system, id, own)
+		}
+	}
+	review := f.selected(CAReissueInput{}, "c0", "c1", "c2").Systems[system]
+	at := review.Opens
+	if _, waits := at["c0"]; waits || at["c1"].Before(now.Add(2*time.Hour)) || at["c1"].After(now.Add(4*time.Hour)) || at["c2"].Before(now.Add(20*time.Hour)) {
+		t.Fatalf("at %v: %v", now, at)
+	}
+	// The field that scripts read since 0.1.49 keeps its one time: the last one.
+	if review.OpensAt == nil || !review.OpensAt.Equal(at["c2"]) {
+		t.Fatalf("the system says %v, want %v", review.OpensAt, at["c2"])
+	}
+	if one := f.selected(CAReissueInput{}, "c0").Systems[system]; one.OpensAt != nil || len(one.Opens) != 0 {
+		t.Fatalf("nothing waits: %+v", one)
+	}
+}
+
+// A window that never opens until somebody corrects it is neither a time nor
+// "at once". It is said for each certificate, and paused systems as well.
+func TestReplaceSelectionNamesWhatNoWindowLetsThrough(t *testing.T) {
+	t.Parallel()
+	f := caReissue(t, 3)
+	var system, connection string
+	f.must(f.db.SQL().QueryRow(`SELECT id,connection_profile_id FROM consumers ORDER BY id LIMIT 1`).Scan(&system, &connection))
+	for _, id := range []string{"c0", "c1", "c2"} {
+		f.exec(`INSERT INTO bindings(id,consumer_id,connection_profile_id,certificate_id,kind,params,endpoints,created_ms) VALUES('place-'||?3,?1,?2,?3,'k-'||?3,'{}','[]',0)`, system, connection, id)
+	}
+	blocked := func() []string {
+		t.Helper()
+		got := f.selected(CAReissueInput{}, "c0", "c1", "c2").Systems[system]
+		if got.OpensAt != nil || len(got.Opens) != 0 {
+			t.Fatalf("a time for a window that never opens: %+v", got)
+		}
+		return got.Blocked
+	}
+	if got := blocked(); got == nil || len(got) != 0 {
+		t.Fatalf("nothing is wrong: %#v", got)
+	}
+	f.exec(`INSERT INTO delivery_windows VALUES(?,'c1','{')`, system)
+	if got := blocked(); !slices.Equal(got, []string{"c1"}) {
+		t.Fatalf("the own window of c1: %v", got)
+	}
+	f.exec(`UPDATE consumers SET config='{"deliveryWindow":{"days":"daily","startUtc":"10:00","endUtc":"10:01"}}' WHERE id=?`, system)
+	f.exec(`DELETE FROM delivery_windows`)
+	f.exec(`INSERT INTO delivery_windows VALUES(?,'c1','{"days":"off"}')`, system)
+	if got := blocked(); !slices.Equal(got, []string{"c0", "c2"}) {
+		t.Fatalf("the window of the system: %v", got)
 	}
 }

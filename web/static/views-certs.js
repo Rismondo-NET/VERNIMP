@@ -257,7 +257,7 @@
   const followsRenewal = (c, { binding: b, consumer }) => !c.paused && !c.reissueDelivery && !b.waiting &&
     c.issueJob?.state === 'succeeded' && V.ui.clock.now() - Date.parse(c.versions[0]?.issuedAt) < 120000 &&
     b.versions?.length > 0 && !b.startedByPerson && !b.switchPending && b.firstDelivery !== 'hold' && model.bindingDelivery(b)?.versionNumber < c.currentVersion &&
-    !consumer.paused && !consumer.deliveryWindow && !consumer.deliveriesHeld && !model.deliveryHold(consumer);
+    !consumer.paused && !model.ruleOf(consumer, b).deliveryWindow && !model.ruleOf(consumer, b).deliveriesHeld && !model.deliveryHold(consumer);
   /** The next scheduler pass starts a delivery: a requested first one, or that of a version issued a moment ago. */
   const deliveryDue = (c) => c.rows.some((row) => row.next.follows || followsRenewal(c, row) || (!c.paused && !c.reissueDelivery && model.startsSoon(row.binding)));
 
@@ -1095,7 +1095,7 @@
 
     const sections = [...groups.values()].sort((a, b) => Number(a.every(healthy)) - Number(b.every(healthy)));
     return panel('Where it is used', sections.length ? sections.map((rows) => {
-      const { consumer } = rows[0];
+      const { consumer } = rows[0], rule = model.ruleOf(consumer, rows[0].binding);
       const hold = model.deliveryHold(consumer);
       const repeat = !rows.some(({ binding }) => binding.unresolvedImport || model.isActive(binding.deployment))
         && rows.find(({ binding }) => binding.versions?.length && model.bindingDelivery(binding)?.state === 'succeeded'
@@ -1132,7 +1132,7 @@
           ${hold?.mode === 'inspect' && chip('warning', 'Inspect only')}
           ${review.length > 0 && chip('warning', `${review.length} to review`)}</summary>
         <p><a href="#consumers/${consumer.id}">Open system</a>${consumer.worker && html` · Computer <a href="${hostHref(consumer.worker)}">${consumer.worker.hostname}</a>`}</p>
-        ${consumer.deliveryWindow && html`<p class="hint">Automatic delivery · ${windowState(consumer.deliveryWindow)}</p>`}
+        ${rule.deliveryWindow && html`<p class="hint">Automatic delivery · ${windowState(rule)}</p>`}
         ${consumer.blackouts?.map((p) => html`<p class="hint">Blackout period · ${V.blackouts.line(p)}</p>`)}
         ${hold && !(primary.kind === 'allow-delivery' && primary.host?.id === hold.host.id) && inspectOnlyNotice(consumer, hold, { id: '', checkFirst: rows.some(r => r.next.kind === 'setup') })}
         ${review.length ? renderRows(review) : renderRows(passing)}
@@ -1760,7 +1760,7 @@
     Friday: 'Friday', Saturday: 'Saturday', Sunday: 'Sunday',
   };
   const windowTime = (stamp) => stamp.slice(0, 16).replace('T', ' ') + ' UTC';
-  function windowImpact({ checkedAt, earliestAt, closesAt, blackout, paused, certificateCount, review }) {
+  function windowImpact({ checkedAt, earliestAt, closesAt, blackout, paused, certificateCount, review }, ownWindows = false) {
     const instant = stamp => stamp.slice(0, 19).replace('T', ' ') + ' UTC';
     const timing = blackout ? `${windowTime(earliestAt)} · After the blackout period “${blackout}”` : !closesAt ? 'Now · No time restriction' : earliestAt === checkedAt
       ? 'Now · Window open' : windowTime(earliestAt);
@@ -1772,14 +1772,14 @@
     const list = html`<ul class="spaced-list">${review.map(row => html`<li><strong>${row.name}</strong> · ${reason(row)}</li>`)}</ul>`;
     return html`<p>Earliest queue entry<br><strong>${timing}</strong>${closesAt && html`<br>Closes ${windowTime(closesAt)}`}</p>
       ${paused && html`<p><strong>Scheduling is paused.</strong> The window alone won’t start delivery.</p>`}
-      ${!certificateCount ? html`<p>No certificates are bound to this system.</p>`
+      ${!certificateCount ? html`<p>${ownWindows ? 'Every certificate here keeps to the window of its own place.' : 'No certificates are bound to this system.'}</p>`
         : review.length ? html`<p>Review ${review.length} of ${certificateCount}. These certificates expire by then or lack a reliable expiry date.</p>
           ${review.length > 5 ? html`<details><summary>Show certificates to review</summary>${list}</details>` : list}`
         : html`<p>${certificateCount === 1 ? 'The current certificate expires' : `All ${certificateCount} current certificates expire`} after that time.</p>`}
       <p class="hint">Checked ${instant(checkedAt)} against current inventory versions. The certificate served may differ. Queue entry still depends on approvals and scheduler timing.</p>`;
   }
 
-  function bindWindowPreview(host, form, id) {
+  function bindWindowPreview(host, form, id, place, ownWindows) {
     const preview = $('#window-impact', host);
     if (!preview.isConnected) return;
     let revision = 0, timer;
@@ -1787,7 +1787,7 @@
       const request = ++revision;
       clearTimeout(timer);
       const { days, startUtc, endUtc, timeZone } = form.values();
-      const off = days === 'off';
+      const off = days === 'off' || days === 'system';
       if (!days || (!off && (!startUtc || !endUtc || !timeZone || startUtc === endUtc))) {
         put(preview, html`<p>Choose opening days, two different times and a time zone to see the preview.</p>`);
         return;
@@ -1797,11 +1797,12 @@
       timer = setTimeout(async () => {
         if (!currentRequest()) return;
         try {
-          const result = await load('previewDeliveryWindow', { id, days, startUtc: off ? '' : startUtc, endUtc: off ? '' : endUtc, timeZone: off ? '' : timeZone });
-          if (currentRequest()) put(preview, windowImpact(result));
+          const query = { id, days, startUtc: off ? '' : startUtc, endUtc: off ? '' : endUtc, timeZone: off ? '' : timeZone };
+          const result = await load(place ? 'previewPlaceWindow' : 'previewDeliveryWindow', place ? { ...query, place } : query);
+          if (currentRequest()) put(preview, windowImpact(result, !place && !!ownWindows));
         } catch (err) {
           // The server refuses a window it cannot save and says what is wrong with it.
-          if (currentRequest()) put(preview, err.status === 400 ? html`<p>${err.message}</p>` : html`<p>Preview unavailable. Refresh the preview or check expiry dates in Certificates before saving.</p>`);
+          if (currentRequest()) put(preview, [400, 409].includes(err.status) ? html`<p>${err.message}</p>` : html`<p>Preview unavailable. Refresh the preview or check expiry dates in Certificates before saving.</p>`);
         }
       }, 350);
     }
@@ -1811,10 +1812,21 @@
     update();
   }
 
-  function windowState(w) {
+  /** A window in words: "Every day, 22:00 to 04:00 Europe/Vienna, ends the next day". */
+  function windowSummary(w) {
+    if (w.days === 'off') return 'any time';
+    if (w.state === 'invalid') return 'a window that has to be corrected';
+    return `${windowDays[w.days]}, ${w.startUtc} to ${w.endUtc} ${w.timeZone || 'UTC'}${w.endUtc < w.startUtc ? ', ends the next day' : ''}`;
+  }
+  /** The own window that a certificate has, or gets, on a system. system says that it is the one of the system. */
+  const ownWindowWords = (w) => `${w.system ? 'Same as the system' : 'Its own window'}: ${windowSummary(w.days ? w : { state: 'invalid' })}`;
+  /** What the window of a system, or of a place as model.ruleOf sees it, means for automatic deliveries now. The hold of the server decides. */
+  function windowState({ deliveryWindow: w, deliveriesHeld: hold }) {
+    if (w.state === 'invalid' || model.stuckWindow({ deliveriesHeld: hold })) return 'Automatic delivery blocked. An administrator needs to correct the maintenance window.';
+    if (hold?.blackout) return model.heldText({ deliveriesHeld: hold });
+    if (w.state === 'open' && hold) return `Too little time is left in this window. Next opening ${windowTime(hold.until)}.`;
     if (w.state === 'open') return 'Window open until ' + windowTime(w.closesAt);
-    if (w.state === 'outside_window') return 'Outside maintenance window. Next opening ' + windowTime(w.opensAt) + '.';
-    return 'Automatic delivery blocked. An administrator needs to correct the maintenance window.';
+    return 'Outside maintenance window. Next opening ' + windowTime(w.opensAt) + '.';
   }
 
   const retentionState = {
@@ -2064,7 +2076,10 @@
    * the systems of body.otherPlaces, which the server compares with the ones it knows.
    */
   async function pairBinding(certificate, consumer, description, body, { review = false, host = null, issue = false, elsewhere = [] } = {}) {
-    const current = V.approvals.standingOf((await load('approvals')).approvals, certificate.id)[0];
+    // The window is the present one, not the one of the form: a new attempt after a change shows what applies now.
+    const [{ approvals }, now] = await Promise.all([load('approvals'), load('consumer', { id: consumer.id })]);
+    const current = V.approvals.standingOf(approvals, certificate.id)[0];
+    const own = now.bindings?.find((b) => b.certificateId === certificate.id)?.deliveryWindow;
     return V.approvals.perform({
       heading: `Pair ${certificate.name} with ${consumer.name}`,
       body: html`${review ? html`<p>${description}. After delivery, VERNIMP checks <strong class="break">${body.endpoints[0].host}:${body.endpoints[0].port}</strong> using the server name <strong class="break">${body.endpoints[0].sni}</strong>. The key stays on this server. HTTPS changes only on delivery.</p>`
@@ -2072,6 +2087,8 @@
         ${body.firstDelivery === 'hold'
           ? html`<p><strong>Save only.</strong> This place stays on hold until you explicitly deliver the certificate. You can preview it first.</p>`
           : html`<p><strong>${firstDeliveryLabel(body.firstDelivery, issue)}.</strong> ${issue ? `VERNIMP orders the certificate next and then delivers it to ${consumer.name}.` : `VERNIMP delivers the latest version to ${consumer.name}.`} This approves the first delivery too.</p>`}
+        ${own ? html`<p>Maintenance window: ${certificate.name} has its own on ${consumer.name}, <strong>${windowSummary(own)}</strong>. It applies to this place too.</p>`
+          : now.deliveryWindow && html`<p>Maintenance window: the same as the system, <strong>${windowSummary(now.deliveryWindow)}</strong>.</p>`}
         ${current && html`<label class="check"><input id="review-automatic-delivery" type="checkbox" checked /><span>Also for later renewals. The next dialog adds this place to the standing approval.</span></label>`}`,
       confirm: firstDeliveryLabel(body.firstDelivery, issue),
       question: { action: 'pair', certificateId: certificate.id, consumerId: consumer.id, bindingKind: body.kind, bindingParams: body.params, ...(body.firstDelivery === 'automatic' && { firstDelivery: true }) },
@@ -2086,7 +2103,7 @@
       // Next to what the approval covers, where nobody scrolls past it.
       ...(elsewhere.length > 0 && { detailsRequired: true, details: async () => html`<p class="notice"><strong>Also delivered to:</strong> <span class="break">${new Intl.ListFormat('en-GB').format(elsewhere)}</span>. ${elsewhere.length === 1 ? 'It receives' : 'They receive'} each new key of the console.</p>` }),
       silentWhenFree: !review,
-      request: () => ['createBinding', { params: { id: consumer.id }, body }],
+      request: () => ['createBinding', { params: { id: consumer.id }, body: { ...body, deliveryWindow: own?.revision || `system:${now.deliveryWindow?.revision || 'off'}` } }],
       followUp: current && ((binding) => $('#review-automatic-delivery')?.checked
         ? V.approvals.standingDialog(certificate.id, { approval: current, bindingId: binding.id }) : closeModal()),
     });
@@ -2685,7 +2702,7 @@
   // A consumer the console itself manages, such as its own HTTPS, is removed where it is managed.
   const systemManaged = (c) => !!c.manifest?.capabilities?.in_process || !!c.systemManaged;
   // What the page of a system (views-systems.js) takes from here.
-  V.systemParts = { mayRemove, endpointAccess, sharedNotice, inspectOnlyNotice, windowState, windowDays };
+  V.systemParts = { mayRemove, endpointAccess, sharedNotice, inspectOnlyNotice, windowState, windowDays, windowSummary, ownWindowWords };
   // Only the label changes, so the same administrators who may remove a consumer may rename it.
   const renamableConsumer = (c) => may('manage') && !api.isSample() && !systemManaged(c);
   // The server's rule for the name of a consumer or a certificate.
@@ -3139,15 +3156,32 @@
       button.disabled = false;
     }
   });
-  V.actions.register('delivery-window', (el) => {
-    const c = current();
+  V.actions.register('delivery-window', (el) => windowDialog({ ...el.dataset }));
+  /** What a change of a window is bound to: for a place also its certificate and the places that get the window with it. */
+  const windowReview = (c, place) => place ? place.deliveryWindowReview : c.deliveryWindow?.revision || 'off';
+  // A service that is delivered apart from the others asks the window again right before its own change.
+  const STARTED = 'A change that has started is finished. A service that is delivered apart from the others, such as an AD FS farm, still waits before its own change.';
+  function windowDialog(dataset, changed) {
+    const el = { dataset }, c = current();
     if (!c || c.id !== el.dataset.id || !may('manage') || api.isSample() || systemManaged(c)) return;
-    const w = c.deliveryWindow;
-    const root = openModal(html`<h2 class="break" id="modal-title">Maintenance window for ${c.name}</h2>
-      <p>Limit when automatic deliveries start for all places on this system. A delivery that has started goes on to its end, and certificates are renewed as usual. To deliver at another time, choose Deliver now on the system.</p>
+    // One place gets its own window. The places with the same certificate get it too: they change in one delivery.
+    const place = el.dataset.place ? c.bindings?.find((b) => b.id === el.dataset.place) : null;
+    if (el.dataset.place && !place) return V.app.reload(); // it was removed meanwhile
+    const together = place ? c.bindings.filter((b) => b.certificateId === place.certificateId) : [];
+    const own = place?.deliveryWindow, w = place ? own : c.deliveryWindow;
+    const others = together.filter((b) => b.id !== place?.id).map((b) => V.parts.placeName(b, b.kind));
+    const followed = c.bindings?.filter((b) => b.deliveryWindow).length || 0;
+    const root = openModal(place ? html`<h2 class="break" id="modal-title">Maintenance window for ${V.parts.placeName(place, place.kind)}</h2>
+      <p>Choose when automatic deliveries of ${place.certificateName} start on ${c.name}. Its own window replaces the one of the system. Blackout periods still apply. ${STARTED}</p>
+      ${changed && html`<p class="notice" role="status">This changed in the meantime. The form shows what applies now. Your entries were not saved.</p>`}
+      ${others.length > 0 && html`<p class="notice">Also for ${others.join(', ')}. ${others.length === 1 ? 'It gets' : 'They get'} the same certificate in the same delivery.</p>`}
+      <div id="delivery-window-form"></div>` : html`<h2 class="break" id="modal-title">Maintenance window for ${c.name}</h2>
+      <p>Limit when automatic deliveries start on this system${followed ? ', for the places without their own window' : ''}. ${STARTED} Certificates are renewed as usual. To deliver at another time, choose Deliver now on the system.</p>
+      ${changed && html`<p class="notice" role="status">This changed in the meantime. The form shows what applies now. Your entries were not saved.</p>`}
       <p>Removing the restriction can allow pending work into the queue on the next scheduler pass.</p>
       <div id="delivery-window-form"></div>`);
-    const limited = ({ days }) => days !== 'off';
+    const limited = ({ days }) => days !== 'off' && days !== 'system';
+    const systemWords = c.deliveryWindow ? windowSummary(c.deliveryWindow) : 'no time restriction';
     const minutes = (time) => time.slice(0, 2) * 60 + Number(time.slice(3, 5));
     const host = $('#delivery-window-form', root);
     const form = V.forms.mount(host, {
@@ -3156,28 +3190,44 @@
         <div id="window-impact" role="status" aria-atomic="true"></div>
         <div class="actions"><button type="button" id="refresh-window-impact">Refresh preview</button></div>`,
       fields: [
-        { name: 'days', label: 'Opening days', type: 'select', required: true,
-          value: w?.days || (w ? '' : 'off'),
+        { name: 'days', label: place ? 'When deliveries start' : 'Opening days', type: 'select', required: true,
+          value: w?.days || (w ? '' : place ? 'system' : 'off'),
+          hint: place ? `Same as the system: ${systemWords}.` : '',
           options: [...(w?.state === 'invalid' ? [{ value: '', label: 'Choose a schedule' }] : []),
-            ...Object.entries(windowDays).map(([value, label]) => ({ value, label }))] },
+            ...(place ? [{ value: 'system', label: 'Same as the system' }] : []),
+            ...Object.entries(windowDays).map(([value, label]) => ({ value, label: place && value === 'off' ? 'Any time' : label }))] },
         { name: 'startUtc', label: 'Start', inputType: 'time', required: true, showWhen: limited, value: w?.startUtc || '' },
         { name: 'endUtc', label: 'End', inputType: 'time', required: true, showWhen: limited, value: w?.endUtc || '',
-          hint: 'At least 15 minutes after the start. An earlier end time closes the window the next day. VERNIMP starts automatic deliveries only inside the window. A change that has started is finished.',
+          hint: 'At least 15 minutes after the start. An earlier end time closes the window the next day. VERNIMP starts automatic deliveries only inside the window.',
           validate: (value, all) => (minutes(value) - minutes(all.startUtc) + 1440) % 1440 < 15 ? 'Choose an end time at least 15 minutes after the start.' : '' },
         { name: 'timeZone', label: 'Time zone', type: 'text', required: true, showWhen: limited,
           value: w ? w.timeZone || 'UTC' : Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
           hint: 'UTC or an IANA name, for example Europe/Vienna. The window follows daylight saving time there.' },
       ],
-      onSubmit: ({ days, startUtc, endUtc, timeZone }) => api.call('setDeliveryWindow', { params: { id: c.id },
-        body: { current: w?.revision || 'off', days, startUtc: days === 'off' ? '' : startUtc, endUtc: days === 'off' ? '' : endUtc, timeZone: days === 'off' ? '' : timeZone } }),
+      async onSubmit({ days, startUtc, endUtc, timeZone }) {
+        const review = windowReview(c, place);
+        try {
+          return await api.call('setDeliveryWindow', { params: { id: c.id },
+            body: { current: review, days, ...(place ? { place: place.id } : {}),
+              startUtc: limited({ days }) ? startUtc : '', endUtc: limited({ days }) ? endUtc : '', timeZone: limited({ days }) ? timeZone : '' } });
+        } catch (error) {
+          if (error.status !== 409) throw error;
+          await V.app.reload({ behind: true });
+          const now = current(), there = place && now?.bindings?.find((b) => b.id === place.id);
+          // Something else refused it, or there is nothing left to show: the answer of the server says why.
+          if (!host.isConnected || now?.id !== c.id || (place && !there) || windowReview(now, there) === review) throw error;
+          windowDialog(dataset, true);
+          return V.forms.CANCELLED;
+        }
+      },
       onSuccess() {
         closeModal();
         toast('Maintenance window saved.', { tone: 'success' });
         return V.app.reload();
       },
     });
-    bindWindowPreview(host, form, c.id);
-  });
+    bindWindowPreview(host, form, c.id, place?.id, followed);
+  }
   V.actions.register('rename-consumer', (el) => {
     const data = current();
     const consumer = data?.consumers?.find((c) => c.id === el.dataset.id) || data;
@@ -3615,6 +3665,7 @@
             <p class="break">Replacement fingerprint<br />${fingerprint(review.fingerprint)}</p>
             <p><strong>The installed certificate stays in place.</strong> Delivery history stays with the old place. Automatic delivery of ${to.name} to this system waits for explicit delivery.</p>
             ${review.otherBindings > 0 && html`<p class="notice">Delivery will include ${review.otherBindings} other ${review.otherBindings === 1 ? 'place' : 'places'} on this system.</p>`}
+            ${review.window && html`<p>Maintenance window of this place afterwards<br /><strong>${ownWindowWords(review.window)}</strong></p>`}
             ${removalImpact(review.previous, binding, true)}
             <p>${review.destination ? 'The existing approval for ' + to.name + ' excludes this new place.' : 'No renewal approval transfers to the new place.'} Review delivery permissions separately.</p>
             <p>To undo the switch, switch back to the previous certificate while it is valid. An earlier delivery may no longer be eligible for rollback.</p>`,

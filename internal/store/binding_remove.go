@@ -28,8 +28,14 @@ func ActivePlaces(ctx context.Context, q Querier, d Deployment, places []Deploym
 }
 
 // DeleteBinding removes a pairing. Deliveries keep their own copy of each place
-// they changed (deployment_bindings), so their history stays as it was.
+// they changed (deployment_bindings), so their history stays as it was. The own
+// maintenance window of the certificate there goes with its last place.
 func DeleteBinding(ctx context.Context, q Querier, bindingID string) error {
+	if _, err := q.ExecContext(ctx, `DELETE FROM delivery_windows WHERE (consumer_id,certificate_id) IN (
+		SELECT b.consumer_id,b.certificate_id FROM bindings b WHERE b.id=?1 AND NOT EXISTS (
+			SELECT 1 FROM bindings o WHERE o.consumer_id=b.consumer_id AND o.certificate_id=b.certificate_id AND o.id<>?1))`, bindingID); err != nil {
+		return err
+	}
 	res, err := q.ExecContext(ctx, `DELETE FROM bindings WHERE id=?`, bindingID)
 	if err != nil {
 		return err

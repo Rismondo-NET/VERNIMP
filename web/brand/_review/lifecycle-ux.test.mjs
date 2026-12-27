@@ -926,7 +926,7 @@ test('PEM templates isolate drafts, validate paths and direct TLS, and pair only
     assert.equal(action, 'createBinding');
     assert.equal(approval.question.bindingKind, 'generic_unit');
     assert.equal(approval.question.bindingParams, body.params);
-    assert.deepEqual(JSON.parse(JSON.stringify(body)), { kind: 'generic_unit', certificateId: 'cert', endpoints,
+    assert.deepEqual(JSON.parse(JSON.stringify(body)), { kind: 'generic_unit', certificateId: 'cert', deliveryWindow: 'system:off', endpoints,
       params: { unit: t.unit, fullchain_path: '/etc/tls/direct/fullchain.pem', key_path: '/etc/tls/private/server.key',
         ...(t.key_owner === 'service' ? { key_uid: '1234' } : {}) } });
   }
@@ -1017,7 +1017,7 @@ test('proxy templates preserve the chosen TLS listeners and SNI without copying 
     const [action, { body }] = approval.request();
     assert.equal(action, 'createBinding');
     assert.equal(approval.question.bindingParams, body.params);
-    assert.deepEqual(JSON.parse(JSON.stringify(body)), { kind: 'generic_unit', certificateId: 'cert', endpoints,
+    assert.deepEqual(JSON.parse(JSON.stringify(body)), { kind: 'generic_unit', certificateId: 'cert', deliveryWindow: 'system:off', endpoints,
       params: { unit: t.unit, fullchain_path: v[prefix + 'fullchain_path'], key_path: v[prefix + 'key_path'], key_uid: '1234' } });
     let confirmation;
     V.forms.created = (_, message) => { confirmation = message; };
@@ -1055,7 +1055,7 @@ test('Postfix explicitly pairs SMTP STARTTLS only for an available service templ
   const approval = await form.onSubmit(v);
   const [, { body }] = approval.request();
   assert.equal(approval.question.bindingParams, body.params);
-  assert.deepEqual(JSON.parse(JSON.stringify(body)), { kind: kind.kind, certificateId: 'cert', endpoints,
+  assert.deepEqual(JSON.parse(JSON.stringify(body)), { kind: kind.kind, certificateId: 'cert', deliveryWindow: 'system:off', endpoints,
     params: { unit, fullchain_path: '/etc/tls/mail.pem', key_path: '/etc/tls/mail.key', [option]: 'smtp_starttls' } });
   const manual = { ...v, pemTemplate: '' };
   assert.equal(fields(manual)['choice-option-probe_protocol'], undefined);
@@ -1100,7 +1100,7 @@ test('switching back to manual PEM settings preserves the original selectors and
   assert.equal(manual['pem.caddy.service.key_uid'], undefined);
   const approval = await form.onSubmit(values);
   const [, { body }] = approval.request();
-  assert.deepEqual(JSON.parse(JSON.stringify(body)), { kind: 'generic_unit', certificateId: 'cert', endpoints: values.endpoints,
+  assert.deepEqual(JSON.parse(JSON.stringify(body)), { kind: 'generic_unit', certificateId: 'cert', deliveryWindow: 'system:off', endpoints: values.endpoints,
     params: { unit: 'custom.service', combined_path: '/etc/tls/custom.pem' } });
 });
 

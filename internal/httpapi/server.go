@@ -217,6 +217,8 @@ type call struct {
 	// edge is the server that admitted the request when s is a tenant's: it
 	// owns the session, the sign-in and the registered address.
 	edge *Server
+	// scheduleOf is set by schedules.
+	scheduleOf lifecycle.ScheduleReader
 }
 
 type route struct {

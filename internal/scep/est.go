@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"encoding/asn1"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"math"
 	"mime"
@@ -43,14 +44,97 @@ var (
 )
 
 // SplitESTPath returns the profile ID, which is the label of the address, and
-// the operation.
+// the operation. The ID is empty at the address without a label, which the one
+// profile answers that an administrator chose for it (RFC 7030 3.2.2).
 func SplitESTPath(u *url.URL) (id, operation string, ok bool) {
 	rest, ok := strings.CutPrefix(u.Path, estPrefix)
 	if !ok || u.RawPath != "" {
 		return "", "", false
 	}
+	if !strings.Contains(rest, "/") {
+		return "", rest, estOperation(rest)
+	}
 	id, operation, ok = strings.Cut(rest, "/")
 	return id, operation, ok && id != "" && len(id) <= 64
+}
+
+func estOperation(operation string) bool {
+	return slices.Contains([]string{"cacerts", "csrattrs", "simpleenroll", "simplereenroll"}, operation)
+}
+
+// ESTWithoutLabel is the address without a label, empty without a listener.
+func (s *Server) ESTWithoutLabel() string {
+	if s.opts.ESTOrigin == "" {
+		return ""
+	}
+	return s.opts.ESTOrigin + strings.TrimSuffix(estPrefix, "/")
+}
+
+// withoutLabel is the profile that answers at the address without a label,
+// empty when none does.
+func (s *Server) withoutLabel(ctx context.Context) (string, error) {
+	var id string
+	err := s.db().QueryRowContext(ctx, `SELECT id FROM scep_profiles WHERE without_label=1`).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
+// WithoutLabelProfile is the profile that has the address without a label. While
+// it is off, the address answers nobody.
+type WithoutLabelProfile struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Enabled bool   `json:"enabled"`
+}
+
+// WithoutLabelNow is the profile that had the address when p was read, nil for
+// none. It comes from the same read.
+func (p Profile) WithoutLabelNow() (*WithoutLabelProfile, error) {
+	if p.withoutLabelNow == "" {
+		return nil, nil
+	}
+	var out WithoutLabelProfile
+	return &out, json.Unmarshal([]byte(p.withoutLabelNow), &out)
+}
+
+// SetWithoutLabel lets one EST profile answer at the address without a label as
+// well, or no longer. current is the profile that answers there as the person
+// saw it, empty for none. Only the way to the profile changes: its checks,
+// names, approvals and refusals are those of its own address.
+func (s *Server) SetWithoutLabel(ctx context.Context, actor, id string, on bool, current string) error {
+	return s.ca.DB.Tx(ctx, func(tx *sql.Tx) error {
+		p, err := s.profile(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if p.Protocol != ProtocolEST {
+			return input("only an EST profile can answer at the address without a label")
+		}
+		var now string
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT id FROM scep_profiles WHERE without_label=1),'')`).Scan(&now); err != nil {
+			return err
+		}
+		if now != current {
+			return conflict("another profile answers at the address without a label now. Reload the page and look again")
+		}
+		if on == (now == id) {
+			return nil
+		}
+		if on && !p.Enabled {
+			return conflict("this profile is switched off, so no device would get an answer there. Choose Turn on for the profile first")
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE scep_profiles SET without_label=0 WHERE without_label=1`); err != nil {
+			return err
+		}
+		if on {
+			if _, err := tx.ExecContext(ctx, `UPDATE scep_profiles SET without_label=1,updated_ms=? WHERE id=?`, store.Ms(s.now()), id); err != nil {
+				return err
+			}
+		}
+		return s.event(ctx, tx, actor, "scep_profile.without_label_changed", id, map[string]any{"on": on, "previous": now})
+	})
 }
 
 // HasAddress says whether the server address is set. Every new profile needs it.
@@ -78,6 +162,15 @@ func (s *Server) ServeEST(w http.ResponseWriter, r *http.Request) {
 // ServeESTAt keeps unmatched addresses on the listener, outside the tenant.
 func (s *Server) ServeESTAt(w http.ResponseWriter, r *http.Request, unmatched *Attempts) {
 	id, operation, ok := SplitESTPath(r.URL)
+	if ok && id == "" {
+		// Only the way to the profile is different. Without one it is as before.
+		var err error
+		if id, err = s.withoutLabel(r.Context()); err != nil {
+			s.internal(w, err)
+			return
+		}
+		ok = id != ""
+	}
 	if !ok || r.TLS == nil {
 		unmatched.Missing(s.now(), r.RemoteAddr, ProtocolEST)
 		Missing(w)

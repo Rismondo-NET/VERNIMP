@@ -2,6 +2,7 @@ package backup
 
 import (
 	"crypto/rand"
+	"errors"
 	"path/filepath"
 	"testing"
 
@@ -35,6 +36,32 @@ func TestRollbackRevokesMetricsAndKeepsHeartbeat(t *testing.T) {
 	must(t, restored.SQL().QueryRowContext(f.ctx, `SELECT count(*) FROM audit_log WHERE action='update.rollback_restored'`).Scan(&rolledBack))
 	if !enabled || interval != 9 || tokenPresent || revoked != 1 || reset != 0 || rolledBack != 1 {
 		t.Fatal("rollback lost heartbeat configuration or failed to revoke and audit metrics access")
+	}
+}
+
+// An archive from before the windows of places restores as it was. The start
+// after it migrates, and every place then follows its system.
+func TestRestoreArchiveBeforePlaceWindows(t *testing.T) {
+	limitBackup(t)
+	f := newFixtureAt(t, "", 170)
+	_, archive, _ := f.make(t, 0)
+	dst := filepath.Join(t.TempDir(), "restored.db")
+	_, err := Restore(f.ctx, RestoreOptions{Database: dst, From: archive, KEKFile: f.keyPath, Clock: f.clk})
+	must(t, err)
+	snapshot, err := store.OpenSnapshot(f.ctx, dst)
+	must(t, err)
+	version, err := store.SchemaVersion(f.ctx, snapshot.SQL())
+	must(t, errors.Join(err, snapshot.Close()))
+	if version != 170 {
+		t.Fatalf("the restore changed the schema to %d", version)
+	}
+	db, err := store.Open(f.ctx, dst)
+	must(t, err)
+	defer db.Close()
+	own, err := store.PairWindows(f.ctx, db.SQL())
+	must(t, err)
+	if len(own) != 0 {
+		t.Fatalf("windows out of nowhere: %v", own)
 	}
 }
 

@@ -191,12 +191,13 @@
    */
   const SINCE = { queued: 'goes on by itself', running: 'is already running', succeeded: 'is already finished' };
   function now(spec, { consumer, certificateId, version }) {
-    if (!consumer?.deliveriesHeld) return spec;
-    const places = consumer.bindings?.filter((b) => b.certificateId === certificateId) || [];
+    const places = consumer?.bindings?.filter((b) => b.certificateId === certificateId) || [];
+    const rule = model.ruleOf(consumer, places[0]);
+    if (!rule?.deliveriesHeld) return spec;
     const waiting = places.map(model.bindingDelivery).find((d) => model.waitsForTime(d) === 'before' && d.versionNumber === version);
     return { ...spec,
       heading: `Deliver to ${consumer.name} now`,
-      body: html`<p class="notice">${model.heldText(consumer)} This one delivery goes out anyway. Later ones wait again.</p>${spec.body}`,
+      body: html`<p class="notice">${model.heldText(rule)} This one delivery goes out anyway. Later ones wait again.</p>${spec.body}`,
       confirm: 'Deliver now', done: 'Delivery started.',
       ...(waiting && { question: null, details: undefined, detailsRequired: false, hasKey: false, done: '',
         request: () => ['runJobNow', { params: { id: waiting.jobId }, body: { reviewedBindings: places.map((b) => b.reviewToken) } }],

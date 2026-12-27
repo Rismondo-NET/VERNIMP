@@ -60,8 +60,13 @@ type Profile struct {
 	// Stopped is only filled for a single profile that sends nothing to the CA,
 	// because the CA issued what the profile does not allow.
 	Stopped *Stop `json:"stopped,omitempty"`
+	// WithoutLabel says that the profile answers at the address without a
+	// label as well. WithoutLabelURL is that address, where it can be offered.
+	WithoutLabel    bool   `json:"withoutLabel"`
+	WithoutLabelURL string `json:"withoutLabelUrl,omitempty"`
 	GrantView
 	intuneEnd, stopped int64
+	withoutLabelNow    string // see WithoutLabelNow
 }
 
 // Settings are the parts of a profile an administrator edits.

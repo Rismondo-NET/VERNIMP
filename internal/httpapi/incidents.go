@@ -108,6 +108,9 @@ type member struct {
 	// change is an order that was to change the certificate. The renewal goes on
 	// without it, so it explains nothing about that.
 	change bool
+	// exempt are the certificates with a window of their own there, if this is
+	// about the window of a system.
+	exempt map[string]bool
 	// blocker is the object whose repair ends more than this one member.
 	blocker incidentObject
 	touches reach
@@ -325,6 +328,10 @@ func (row *incidentView) explains(m member) bool {
 	})
 }
 
+// windowInvalid is the condition of a maintenance window that cannot be used, of
+// a system or, with the ID as a suffix, of one certificate there.
+const windowInvalid = "delivery_window_invalid"
+
 // incidentMembers describes the open alerts and the parked jobs, alerts first.
 func (s *Server) incidentMembers(c *call, f *fleet) ([]member, error) {
 	ctx := c.r.Context()
@@ -350,7 +357,7 @@ func (s *Server) incidentMembers(c *call, f *fleet) ([]member, error) {
 	if alerts, err = s.withoutSettledApprovals(ctx, f, alerts); err != nil {
 		return nil, err
 	}
-	deliveries, err := s.alertDeliveries(ctx, alerts)
+	deliveries, err := s.alertDeliveries(ctx, alerts, f.scheduleOf)
 	if err != nil {
 		return nil, err
 	}
@@ -378,6 +385,17 @@ func (s *Server) incidentMembers(c *call, f *fleet) ([]member, error) {
 				m.certificate = rest
 			} else {
 				m.certificate, _ = a.RenewalEvidence["certificateId"].(string)
+			}
+			if a.Condition == windowInvalid {
+				m.exempt = map[string]bool{}
+				for _, i := range f.placesOn[a.ObjectID] {
+					id := f.places[i].Certificate.ID
+					rule, err := f.scheduleOf(f.consumers[a.ObjectID], id)
+					if err != nil {
+						return nil, err
+					}
+					m.exempt[id] = rule.Own()
+				}
 			}
 		case "connection_profile":
 			m.connection = a.ObjectID
@@ -744,12 +762,15 @@ func (f *fleet) reach(m *member) (out reach) {
 			}
 		}
 	case m.object.Type == "connection_profile", m.object.Type == "worker_host" && m.connection != "" && !computerOnly(m.kind),
-		m.kind == cause.HostInspectOnly, m.kind == "delivery_window_invalid":
-		if m.connection != "" && m.kind != "delivery_window_invalid" { // a window is of one consumer
+		m.kind == cause.HostInspectOnly, m.kind == windowInvalid && m.certificate == "":
+		if m.connection != "" && m.kind != windowInvalid { // a window is of one consumer
 			out.consumers = f.members[m.connection]
 		}
 		for _, id := range out.consumers {
 			for _, i := range f.placesOn[id] {
+				if m.exempt[f.places[i].Certificate.ID] {
+					continue
+				}
 				out.certificates = append(out.certificates, f.places[i].Certificate.ID)
 			}
 		}

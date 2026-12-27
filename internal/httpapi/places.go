@@ -57,6 +57,7 @@ type fleet struct {
 	alertsOf     map[string]deviceAlert
 	about        map[string]*openOf // see open
 	barred       map[string]bool    // CA profiles that fail the check of the scheduler, which then passes their certificates over
+	scheduleOf   lifecycle.ScheduleReader
 }
 
 type servedVersion struct {
@@ -239,7 +240,7 @@ func (s *Server) loadFleet(c *call, also ...func(q store.Querier) error) (*fleet
 	ctx, q := c.r.Context(), s.db()
 	f := &fleet{now: s.Service.Clock.Now(), limited: !authz.VisibleOwner(ctx, ""),
 		certificates: map[string]store.Certificate{}, consumers: map[string]store.Consumer{}, versions: map[string][]servedVersion{},
-		placesOf: map[string][]int{}, placesOn: map[string][]int{}, barred: map[string]bool{}, planned: map[string]bool{}}
+		placesOf: map[string][]int{}, placesOn: map[string][]int{}, barred: map[string]bool{}, planned: map[string]bool{}, scheduleOf: s.schedules(c)}
 	certificates, err := store.ListCertificates(ctx, q)
 	if err != nil {
 		return nil, err
@@ -301,7 +302,7 @@ func (s *Server) loadFleet(c *call, also ...func(q store.Querier) error) (*fleet
 	}
 	var asked []lifecycle.HeldDelivery
 	if held {
-		if asked, err = s.Service.HeldDeliveries(ctx); err != nil {
+		if asked, err = s.Service.HeldDeliveries(ctx, f.scheduleOf); err != nil {
 			return nil, err
 		}
 	}
@@ -870,7 +871,7 @@ func (s *Server) readStarts(ctx context.Context, f *fleet) error {
 		if err != nil {
 			return err
 		}
-		step, err := s.Service.FirstDeliveryStep(ctx, b)
+		step, err := s.Service.FirstDeliveryStep(ctx, b, f.scheduleOf)
 		if err != nil {
 			return err
 		}

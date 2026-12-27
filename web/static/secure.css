@@ -348,6 +348,9 @@ a.secure-row:focus-visible {
 .secure-summary {
   max-width: 60rem;
 }
+.cause + .secure-summary {
+  margin-top: var(--space-4);
+}
 .secure-summary small {
   color: var(--muted);
 }

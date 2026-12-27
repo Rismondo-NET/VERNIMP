@@ -33,7 +33,8 @@ const (
 // nextDelivery is OutsideDeliveryWindow with the period that keeps automatic
 // deliveries from starting. Periods and the maintenance window apply together:
 // a delivery starts in the window and in no period.
-func nextDelivery(c store.Consumer, at time.Time) (opens time.Time, period *store.Blackout, short, closed bool) {
+func nextDelivery(s Schedule, at time.Time) (opens time.Time, period *store.Blackout, short, closed bool) {
+	c := s.c
 	opens = at
 	// Every period is passed at most once, with one step to the next window each.
 	for range 2*len(c.Blackouts) + 2 {
@@ -68,29 +69,50 @@ type DeliveryHold struct {
 }
 
 // ConsumerDeliveryHold is what a page shows about the time of a delivery.
-func ConsumerDeliveryHold(c store.Consumer, at time.Time) DeliveryHold {
-	opens, period, _, closed := nextDelivery(c, at)
+func ConsumerDeliveryHold(s Schedule, at time.Time) DeliveryHold {
+	opens, period, _, closed := nextDelivery(s, at)
 	return DeliveryHold{Closed: closed, Until: opens, Period: period}
 }
 
-// WindowWithBlackouts is the first delivery with a proposed maintenance window,
-// and the period that puts it off, if one does.
-func WindowWithBlackouts(c store.Consumer, w DeliveryWindow, at time.Time) (time.Time, *store.Blackout) {
+// ProposedDelivery is when an automatic delivery may start with a window that
+// is not saved yet, by the rule that decides it later, and when that opening
+// closes, nil when nothing does. period is what puts it off, if one does.
+func ProposedDelivery(c store.Consumer, w DeliveryWindow, at time.Time) (starts time.Time, closes *time.Time, period *store.Blackout, err error) {
+	if _, _, err = w.AdmissionInterval(at); err != nil {
+		return time.Time{}, nil, nil, err
+	}
 	cfg := map[string]any{}
-	if w != (DeliveryWindow{Days: "off"}) {
+	if !w.anyTime() {
 		cfg["deliveryWindow"] = w
 	}
 	c.Config = json.RawMessage(store.JSONString(cfg))
-	opens, period, _, _ := nextDelivery(c, at)
-	return opens, period
+	return SavedDelivery(c, at)
+}
+
+// SavedDelivery is the same with the window that the system has. It can be
+// shorter than a new one may be: one from before the minimum still opens.
+func SavedDelivery(c store.Consumer, at time.Time) (starts time.Time, closes *time.Time, period *store.Blackout, err error) {
+	rule := SystemSchedule(c)
+	starts = at.UTC()
+	opens, period, _, closed := nextDelivery(rule, starts)
+	if closed && opens.IsZero() {
+		return starts, nil, nil, conflictf("the maintenance window of the system never opens. Until it is corrected, nothing that follows it is delivered by itself")
+	}
+	if closed {
+		starts = opens
+	}
+	if w := rule.Window(starts); w != nil {
+		closes = w.ClosesAt
+	}
+	return starts, closes, period, nil
 }
 
 // blackoutGap says whether a period keeps a certificate that ends at end from
 // being replaced in time. due is when VERNIMP next replaces it by itself, zero
 // when it does not. Only periods that start within lead count, unless lead is
 // zero. from is when the delivery would have started without the rule.
-func blackoutGap(c store.Consumer, end, due, now time.Time, lead time.Duration) (from, opens time.Time, period *store.Blackout) {
-	for _, p := range c.Blackouts {
+func blackoutGap(s Schedule, end, due, now time.Time, lead time.Duration) (from, opens time.Time, period *store.Blackout) {
+	for _, p := range s.c.Blackouts {
 		if !p.Ends.After(now) {
 			continue
 		}
@@ -102,7 +124,7 @@ func blackoutGap(c store.Consumer, end, due, now time.Time, lead time.Duration) 
 			}
 			from = later(p.Starts, now)
 		}
-		opens, held, _, closed := nextDelivery(c, from)
+		opens, held, _, closed := nextDelivery(s, from)
 		if closed && held != nil && !opens.IsZero() && !opens.Before(end) && (lead == 0 || !held.Starts.After(now.Add(lead))) {
 			return from, opens, held
 		}
@@ -227,6 +249,7 @@ func (s *Service) BlackoutEffects(ctx context.Context, consumers []store.Consume
 	if err != nil {
 		return nil, err
 	}
+	scheduleOf := Schedules(ctx, s.DB.SQL())
 	var out []BlackoutEffect
 	known := map[[3]string]int{}
 	for _, b := range dates {
@@ -238,10 +261,14 @@ func (s *Service) BlackoutEffects(ctx context.Context, consumers []store.Consume
 			continue
 		}
 		e := BlackoutEffect{CertificateID: b.certificate, ConsumerID: c.ID, Ends: end, Renews: renewal.at}
-		from, opens, p := blackoutGap(c, here, due, now, 0)
+		rule, err := scheduleOf(c, b.certificate)
+		if err != nil {
+			return nil, err
+		}
+		from, opens, p := blackoutGap(rule, here, due, now, 0)
 		if e.TooLate = p != nil; !e.TooLate && !due.IsZero() {
 			from = later(due, now)
-			opens, p, _, _ = nextDelivery(c, from)
+			opens, p, _, _ = nextDelivery(rule, from)
 		}
 		if p == nil {
 			continue

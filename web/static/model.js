@@ -578,17 +578,30 @@
   /** Whether a requested first delivery goes on by itself within moments. */
   const startsSoon = (b) => !!b.waiting && b.waiting.state !== 'person' && !b.waiting.opensAt;
 
+  /**
+   * The system as one of its places sees it: with the place's own maintenance window and what holds deliveries there,
+   * when it has one. All places of one certificate on a system share it, so any of them answers for the others.
+   */
+  function ruleOf(consumer, binding) {
+    const own = binding?.deliveryWindow;
+    if (!consumer || !own) return consumer;
+    return { ...consumer, deliveryWindow: own.days === 'off' ? undefined : own, deliveriesHeld: binding.deliveriesHeld };
+  }
+  /** The rule can never let a delivery start: the hold of the server has no end. It counts before what the window says, also inside it. */
+  const stuckWindow = (rule) => !!rule?.deliveriesHeld && !rule.deliveriesHeld.until;
   /** What keeps new deliveries from a system now, and until when: a blackout period or the closed window. Empty when nothing does. */
   function heldText(consumer) {
     const hold = consumer?.deliveriesHeld;
     if (!hold) return '';
     const until = hold.until ? `until ${V.ui.dateTime(hold.until)}` : 'until the maintenance window is corrected';
-    return hold.blackout ? `Blackout period “${hold.blackout.name}”. Nothing new is delivered ${until}.` : `The maintenance window is closed ${until}.`;
+    if (hold.blackout) return `Blackout period “${hold.blackout.name}”. Nothing new is delivered ${until}.`;
+    return stuckWindow(consumer) ? 'The maintenance window has to be corrected first.' : `The maintenance window is closed ${until}.`;
   }
   /** A delivery that waits for its time: "before" it starts, or "within" when one of its places waits once more. */
   const waitsForTime = (d) => !d || !isActive(d) || d.failure?.code !== 'delivery_window_closed' ? '' : d.failure.evidence?.started ? 'within' : 'before';
   /** The next step at a system whose deliveries are held. The one button is then "Deliver now…", and what goes on by itself says when. */
-  function heldStep(next, binding, consumer) {
+  function heldStep(next, binding, system) {
+    const consumer = ruleOf(system, binding);
     const hold = consumer?.deliveriesHeld, d = bindingDelivery(binding);
     if (!hold || next.waits !== undefined || binding.switchPending) return next;
     const time = next.kind === 'wait' && waitsForTime(d), queued = time === 'before';
@@ -601,7 +614,7 @@
     const used = binding.versions?.find((v) => v.number === (queued ? binding.endpoints?.find((e) => e.fingerprintMatch)?.versionNumber : d?.versionNumber))?.notAfter;
     const early = !!used && (!hold.until || Date.parse(used) < Date.parse(hold.until));
     return { ...now, kind: 'deliver', version, primary: early,
-      note: `Version ${version} is ready and waits. ${heldText(consumer)}${early ? ` The one in use ends ${V.ui.dateTime(used)}, before that.` : ''}` };
+      note: `Version ${version} is ready and waits. ${heldText(consumer)}${early ? ` The one in use ends ${V.ui.dateTime(used)}${hold.until ? ', before that' : ''}.` : ''}` };
   }
   /**
    * The next sensible step for one binding, from its newest delivery and its valid versions.
@@ -924,7 +937,7 @@
   // The renewal rule of enrollment profiles (internal/scep checkSuccessors).
   const deviceRevocation = (c) => c.scepProfileId && V.ui.html`<p>A device enrolled this certificate and cannot renew with it any more. Certificates that it already renewed from this one stay valid, but cannot renew again unless you choose “Superseded” or Intune confirms the device. After a theft, revoke those too and also revoke open enrollment secrets of the device.</p>`;
 
-  V.model = { objectWord, readBackOnly, DEVICE_REPLACED, ENTRIES, entryOf, listHash, closing, finishedDelivery, deviceRevocation, versionTargets, versionProgress, noLiveCheck, storeInstalled, deliveryHold, bindingKinds, PLACE_LABELS, CATALOGUE_KINDS, STORE_KIND, isStore, isUnchecked, ownConsumer, ownConsumerName, consumerConflict, consumerConflictText, sharedOwnConsumers, placeLabel, windowsInspection, placePresence, bindingPlaces, whyText, STAGES, ACTIVE, PARKED, placeOf, bindingDelivery, dependencyEvidence, bindingVerified, bindingLabel, revokedVersions, afterReadBack, superseded, retryRestriction, nameBlockedBinding, issueRecovery, issueGuidance, canRetryJob, isActive, isParked, drifted, hasNoEndpoint, restoredUnverified, stages, deliveryLabel, openParts, redeliveryText, startsSoon, nextStep, heldStep, heldText, waitsForTime, latestDeliveries, CREDENTIAL_PARAM, canonicalHash, addressOf, connectionFor, setupDelivery, setupSteps };
+  V.model = { ruleOf, stuckWindow, objectWord, readBackOnly, DEVICE_REPLACED, ENTRIES, entryOf, listHash, closing, finishedDelivery, deviceRevocation, versionTargets, versionProgress, noLiveCheck, storeInstalled, deliveryHold, bindingKinds, PLACE_LABELS, CATALOGUE_KINDS, STORE_KIND, isStore, isUnchecked, ownConsumer, ownConsumerName, consumerConflict, consumerConflictText, sharedOwnConsumers, placeLabel, windowsInspection, placePresence, bindingPlaces, whyText, STAGES, ACTIVE, PARKED, placeOf, bindingDelivery, dependencyEvidence, bindingVerified, bindingLabel, revokedVersions, afterReadBack, superseded, retryRestriction, nameBlockedBinding, issueRecovery, issueGuidance, canRetryJob, isActive, isParked, drifted, hasNoEndpoint, restoredUnverified, stages, deliveryLabel, openParts, redeliveryText, startsSoon, nextStep, heldStep, heldText, waitsForTime, latestDeliveries, CREDENTIAL_PARAM, canonicalHash, addressOf, connectionFor, setupDelivery, setupSteps };
   V.model.versionRollback = versionRollback;
   /** A delivery of the first version, or of one that replaced another. Imports select nothing. */
   const versionWords = V.model.versionWords = (d) => d.mode === 'import' ? '' : d.versionNumber > 1 ? 'Renewed version' : 'First version';

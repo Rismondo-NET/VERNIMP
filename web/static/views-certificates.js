@@ -673,7 +673,8 @@
         seen.add(consumer.id);
         const hold = model.deliveryHold(consumer);
         if (consumer.paused) notes.push(html`<li><strong>${consumer.name}</strong> · Deliveries are paused.</li>`);
-        if (consumer.deliveryWindow) notes.push(html`<li><strong>${consumer.name}</strong> · Automatic delivery: ${old.windowState(consumer.deliveryWindow)}</li>`);
+        const rule = model.ruleOf(consumer, binding);
+        if (rule.deliveryWindow) notes.push(html`<li><strong>${consumer.name}</strong> · Automatic delivery: ${old.windowState(rule)}</li>`);
         for (const p of consumer.blackouts || []) notes.push(html`<li><strong>${consumer.name}</strong> · Blackout period: ${V.blackouts.line(p)}</li>`);
         if (hold && !(primary?.kind === 'allow-delivery' && primary.host?.id === hold.host.id)) notes.push(html`<li>${old.inspectOnlyNotice(consumer, hold, { id: '', checkFirst: next.kind === 'setup' })}</li>`);
       }
