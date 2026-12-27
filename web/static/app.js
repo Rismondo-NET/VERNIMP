@@ -159,7 +159,7 @@
       if (c === 'new' && !d && ['ca', 'acme', 'scep', 'dns', 'users'].includes(b)) {
         if (b === 'scep' && selected.get('purpose') === 'choose') return editor('settings-scep', 'settings-scep-purpose');
         const route = editor(`settings-${b}`, `settings-${b}-new`);
-        if (b === 'scep' && ['printer', 'intune', 'est'].includes(selected.get('purpose'))) route.editorParams.purpose = selected.get('purpose');
+        if (b === 'scep' && ['printer', 'intune', 'device-id', 'est'].includes(selected.get('purpose'))) route.editorParams.purpose = selected.get('purpose');
         if (b === 'ca' || b === 'dns') { const { resume, note } = resumeCertificate(selected); Object.assign(route, { resume, note }); }
         return route;
       }

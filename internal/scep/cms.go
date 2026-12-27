@@ -61,8 +61,9 @@ type refusal struct {
 	retry, report bool
 	// wait is how long VERNIMP orders nothing after a refusal of the CA.
 	wait time.Duration
-	// recorded says that the history already holds the refused order.
-	recorded bool
+	// recorded says that the history already holds the refused order. kept says
+	// that the transaction that refused stored the refusal and has to commit.
+	recorded, kept bool
 }
 
 func (r *refusal) Error() string { return "SCEP request refused: " + r.cause }

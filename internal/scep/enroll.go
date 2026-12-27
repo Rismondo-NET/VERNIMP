@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"math/big"
 	"slices"
+	"strings"
 	"time"
 
 	wire "github.com/smallstep/scep"
@@ -165,10 +166,18 @@ func (s *Server) dispatch(ctx context.Context, p Profile, m *message, credential
 
 // decide runs one enrollment in a transaction of its own.
 func (s *Server) decide(ctx context.Context, p Profile, m *message, req *request) (r reply, err error) {
+	var kept error
 	err = s.ca.DB.Tx(ctx, func(tx *sql.Tx) error {
 		r, err = s.enroll(ctx, tx, p, m, req)
+		// A refusal that this transaction recorded is committed with it.
+		if no := (*refusal)(nil); errors.As(err, &no) && no.kept {
+			kept, err = err, nil
+		}
 		return err
 	})
+	if kept != nil {
+		err = kept
+	}
 	if errors.Is(err, issuingca.ErrCSRPolicy) {
 		err = refuse(wire.BadRequest, causeIssuer)
 	}
@@ -204,6 +213,10 @@ func (s *Server) enroll(ctx context.Context, tx *sql.Tx, seen Profile, m *messag
 	}
 	if r.validated && p.Intune != nil && !seen.sameTenant(p.Settings) {
 		return reply{}, &refusal{info: wire.BadRequest, cause: causeIntuneConnect, retry: true}
+	}
+	// What Intune validated has to be what signs. This transaction ends after the signature.
+	if r.validated && p.deviceIdentity() && !p.unchangedSince(seen) {
+		return reply{}, &refusal{info: wire.BadRequest, cause: causeDeviceID + ":changed", retry: true}
 	}
 	// An EST device without a certificate has no signer. Its secret comes with
 	// the login.
@@ -356,6 +369,9 @@ func (s *Server) attempt(ctx context.Context, tx *sql.Tx, p Profile, m *message,
 	}
 	if err := s.finalOrder(ctx, tx, p, r); err != nil {
 		return reply{}, err
+	}
+	if p.stopped != 0 && p.deviceIdentity() {
+		return reply{}, refuse(wire.BadRequest, causeDeviceID+":stopped")
 	}
 	if p.stopped != 0 {
 		return reply{}, refuse(wire.BadRequest, causeStopped)
@@ -740,14 +756,15 @@ func (s *Server) known(ctx context.Context, q store.Querier, p Profile, transact
 		kind = "17"
 		where, args = where+" AND replaces=? AND message_type='17'", append(args, replaces)
 	}
-	return scanRecord(q.QueryRowContext(ctx, "SELECT "+recordColumns+" FROM scep_requests WHERE profile_id=? AND state<>'refused'"+
+	// A withheld certificate is the answer to every repetition, see withholdDeviceLeaf.
+	return scanRecord(q.QueryRowContext(ctx, "SELECT "+recordColumns+" FROM scep_requests WHERE profile_id=? AND (state<>'refused' OR cause LIKE '"+withheldDevice+"%')"+
 		where+" ORDER BY request_hash=? AND message_type=? DESC,identity=? DESC,created_ms DESC,rowid DESC LIMIT 1",
 		append(args, r.hash, kind, store.JSONString(r.identity))...))
 }
 
 // withKey lists the requests for a key, the newest first, whatever names they had.
 func (s *Server) withKey(ctx context.Context, q store.Querier, p Profile, key string) ([]record, error) {
-	rows, err := q.QueryContext(ctx, "SELECT "+recordColumns+" FROM scep_requests WHERE profile_id=? AND key_hash=? AND state<>'refused' ORDER BY created_ms DESC,rowid DESC", p.ID, key)
+	rows, err := q.QueryContext(ctx, "SELECT "+recordColumns+" FROM scep_requests WHERE profile_id=? AND key_hash=? AND (state<>'refused' OR cause LIKE '"+withheldDevice+"%') ORDER BY created_ms DESC,rowid DESC", p.ID, key)
 	if err != nil {
 		return nil, err
 	}
@@ -813,8 +830,15 @@ func (s *Server) issue(ctx context.Context, tx *sql.Tx, p Profile, row *record, 
 	if p.Authorization == AuthIntune && p.Intune != nil && stored.Intune != "" && stored.Intune == p.Intune.TenantID {
 		row.report = reportPending
 	}
-	if p.ordered() {
+	if p.ordered() && !p.deviceIdentity() {
 		return s.order(ctx, tx, p, row, stored.CSR, certificate, grant)
+	}
+	var built []byte
+	if p.deviceIdentity() {
+		var err error
+		if built, err = s.checkDeviceIssue(ctx, tx, p, *row, stored); err != nil {
+			return err
+		}
 	}
 	public, err := x509.ParsePKIXPublicKey(stored.PublicKey)
 	if err != nil {
@@ -827,9 +851,24 @@ func (s *Server) issue(ctx context.Context, tx *sql.Tx, p Profile, row *record, 
 	leaf := p.leaf(row.identity)
 	leaf.Request, leaf.Actor, leaf.RequestID, leaf.ApprovalID = &x509.CertificateRequest{PublicKey: public}, p.actor(), row.id, grant
 	leaf.Enrolled.RawSubject, leaf.Enrolled.SAN = stored.Subject, stored.SAN
+	if p.deviceIdentity() {
+		leaf.Enrolled.RawSubject, leaf.Enrolled.SAN = built, nil
+	}
 	v, err := s.ca.IssueEnrolled(ctx, tx, "scep:"+row.id, c, leaf)
 	if err != nil {
 		return err
+	}
+	if p.deviceIdentity() {
+		signed, err := pki.ParseCertificatesPEM([]byte(v.LeafPEM))
+		if err != nil || len(signed) == 0 {
+			return errors.Join(errors.New("the signed certificate cannot be read"), err)
+		}
+		if reason := s.deviceLeafCheck(signed[0], row.key, built); reason != "" {
+			if err := s.withholdDeviceLeaf(ctx, tx, p, row, c, v, stored.CSR, reason); err != nil {
+				return err
+			}
+			return &refusal{info: wire.BadRequest, cause: row.cause, kept: true, recorded: true}
+		}
 	}
 	row.state, row.certificate, row.version = stateIssued, c.ID, v.ID
 	if _, err := tx.ExecContext(ctx, `UPDATE scep_requests SET state='issued',certificate_id=?1,version_id=?2,report_state=?3,
@@ -900,7 +939,8 @@ func (s *Server) outcome(ctx context.Context, q store.Querier, row record) (repl
 	case stateDenied:
 		return reply{}, refuse(wire.BadRequest, causeDenied)
 	case stateRefused:
-		return reply{}, refuse(wire.FailInfo(row.info), row.cause)
+		// The history and Intune already have a withheld certificate.
+		return reply{}, &refusal{info: wire.FailInfo(row.info), cause: row.cause, recorded: strings.HasPrefix(row.cause, withheldDevice)}
 	}
 	v, err := store.GetVersion(ctx, q, row.version)
 	if errors.Is(err, store.ErrNotFound) { // expired and deleted by retention

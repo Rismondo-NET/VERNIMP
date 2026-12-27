@@ -99,6 +99,8 @@ type Server struct {
 
 	mu     sync.Mutex
 	intune map[string]*intuneLane // by profile
+
+	leafCheck func(*x509.Certificate, string, []byte) string // tests only, see deviceLeafCheck
 }
 
 func New(ca *issuingca.Authority, opt Options) (*Server, error) {
@@ -355,6 +357,9 @@ func (s *Server) check(ctx context.Context, q store.Querier, in *ProfileInput) (
 	if in.RegistrationCertificateID != "" && (ca.Source != store.CASourceADCS || in.Protocol == ProtocolEST) {
 		return ca, input("only a SCEP profile with a Microsoft AD CS CA takes a registration certificate")
 	}
+	if in.deviceIdentity() && ca.Source != store.CASourceVernimp {
+		return ca, input("a device identity profile needs a VERNIMP CA. AD CS builds the certificate from its template and a public CA issues server certificates for DNS names, so neither can be held to the device ID and client sign-in alone. Choose a VERNIMP issuing CA")
+	}
 	if ca.Source == store.CASourceACME && s.opts.Orders != nil {
 		return s.checkPublic(ctx, q, ca, in)
 	}
@@ -368,6 +373,9 @@ func (s *Server) check(ctx context.Context, q store.Querier, in *ProfileInput) (
 	policy, err := s.ca.LeafPolicy(ctx, q, ca.ID)
 	if err != nil {
 		return ca, err
+	}
+	if in.deviceIdentity() {
+		in.fillDeviceIdentity()
 	}
 	// Without a choice the profile takes over what the CA issues.
 	if len(in.KeyUsages) == 0 {
@@ -392,6 +400,13 @@ func (s *Server) check(ctx context.Context, q store.Querier, in *ProfileInput) (
 	}
 	if in.ValidityDays > policy.LeafValidityDays {
 		return ca, input("the validity exceeds what the CA allows")
+	}
+	if in.deviceIdentity() {
+		if err := s.deviceIssuer(ctx, q, ca.ID); errors.As(err, new(deviceCAError)) {
+			return ca, input(err.Error())
+		} else if err != nil {
+			return ca, err
+		}
 	}
 	if err := s.ca.CheckEnrollmentUsage(ctx, q, ca.ID, in.usage()); errors.Is(err, issuingca.ErrCSRPolicy) {
 		return ca, input("the CA does not allow the chosen key usages or extended key usages. Change the CA policy or the profile")
@@ -610,6 +625,12 @@ func (s *Server) UpdateProfile(ctx context.Context, actor, id string, in Profile
 		if in.Protocol != p.Protocol {
 			return input("the protocol of a profile cannot be changed. Create another profile")
 		}
+		if in.Kind == "" {
+			in.Kind = p.Kind
+		}
+		if in.Kind != p.Kind {
+			return input("the kind of a profile cannot be changed. Create another profile")
+		}
 		if in.onlyTurnsOff(p) {
 			return s.turnOff(ctx, tx, actor, p)
 		}
@@ -641,6 +662,9 @@ func (s *Server) UpdateProfile(ctx context.Context, actor, id string, in Profile
 		// A profile with managed names stays with its Entra tenant even before any request.
 		if len(p.managed()) != 0 && p.Intune != nil && (in.Intune == nil || in.Intune.TenantID != p.Intune.TenantID) {
 			return input("a profile whose names Intune manages stays with its Entra tenant. Create a new profile, because Intune needs a new profile for it too")
+		}
+		if p.deviceIdentity() && p.Intune != nil && (in.Intune == nil || in.Intune.TenantID != p.Intune.TenantID) {
+			return input("a device identity profile stays with its Entra tenant. Create another profile for another tenant")
 		}
 		// The tenant decided about these certificates and waits for their reports.
 		if p.Intune != nil && in.Intune != nil && in.Intune.TenantID != p.Intune.TenantID {

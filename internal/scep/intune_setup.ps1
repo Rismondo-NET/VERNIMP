@@ -224,7 +224,20 @@
                 $names += "$($made.displayName) ($($made.id))"
             }
             $scep = FindProfile $v.Scep.Marker
-            if ($scep) { Write-Host "The Intune profile '$($scep.displayName)' already exists and was not changed. To get one with the current values, delete it and run the script again." }
+            if ($scep) {
+                # An existing profile is never changed. One whose names or uses differ from this VERNIMP profile stops the run.
+                $flags = { param($u) (@("$u" -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) | Sort-Object) -join ',' }
+                $oids = { param($list) (@($list | ForEach-Object { $_.objectIdentifier }) | Sort-Object) -join ', ' }
+                $sans = (@($scep.customSubjectAlternativeNames | Where-Object { $_ } | ForEach-Object { "$($_.sanType)=$($_.name)" }) | Sort-Object) -join ', '
+                $want = ''; if ($v.Scep.DnsName) { $want = "domainNameService=$($v.Scep.DnsName)" }
+                $differ = @()
+                if ("$($scep.subjectNameFormatString)" -cne $v.Scep.Subject) { $differ += "subject name format '$($scep.subjectNameFormatString)' instead of '$($v.Scep.Subject)'" }
+                if ($sans -ne $want) { $differ += "subject alternative names '$sans' instead of '$want'" }
+                if ((& $flags $scep.keyUsage) -ne (& $flags $v.Scep.KeyUsage)) { $differ += "key usage '$($scep.keyUsage)' instead of '$($v.Scep.KeyUsage)'" }
+                if ((& $oids $scep.extendedKeyUsages) -ne (& $oids $v.Scep.ExtendedKeyUsages)) { $differ += "extended key usages '$(& $oids $scep.extendedKeyUsages)' instead of '$(& $oids $v.Scep.ExtendedKeyUsages)'" }
+                if ($differ) { throw "The Intune profile '$($scep.displayName)' already exists with other values: $($differ -join '; '). The script changed nothing in it. Correct it in Intune, or delete it and run the script again." }
+                Write-Host "The Intune profile '$($scep.displayName)' already exists and was not changed. To get one with the current values, delete it and run the script again."
+            }
             else {
                 $settings = @{
                     '@odata.type' = '#microsoft.graph.windows81SCEPCertificateProfile'
