@@ -53,7 +53,7 @@
     haproxy: 'HAProxy',
     generic_unit: 'Other systemd service (PEM files)',
     openclaw_gateway: 'OpenClaw Gateway',
-    unchecked_unit: 'VPN or RADIUS service (no live check)',
+    unchecked_unit: 'VPN, RADIUS or database service (no live check)',
   };
   const placeLabel = (kind) => PLACE_LABELS[kind?.kind] || kind?.description || kind?.kind || '';
   /** The Windows store only holds the certificate: no service, no endpoint, read back on the host. */

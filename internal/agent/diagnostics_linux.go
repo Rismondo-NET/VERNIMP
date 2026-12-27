@@ -109,6 +109,10 @@ func linuxDiagnosticStatus(out *strings.Builder, state string) {
 		out.WriteString("The server paused this computer. It goes on after an administrator chooses Compare and resume on its page under Agents.\n")
 	case "local_hold":
 		out.WriteString("The agent reported a hold on file changes. Check the pending change.\n")
+	case "database_unconfirmed":
+		out.WriteString("The agent is checking a database delivery. Leave the new files in place.\n")
+	case "needs_attention":
+		out.WriteString("Check the pending database delivery, its directory permissions and the running service settings.\n")
 	}
 	if s.ClockOffset != 0 {
 		fmt.Fprintf(out, "The clock of this computer is %s the server's. Correct the time. The agent then goes on by itself.\n", clock.Off(s.ClockOff()))
@@ -117,9 +121,9 @@ func linuxDiagnosticStatus(out *strings.Builder, state string) {
 
 // Before using any path, tie the entire receipt to its original selector and
 // recheck the current local grants. A rollback may restore different owners.
-func (d linuxDelivery) diagnosticSelection(tx linuxTransaction) (linuxbinding.Selection, bool) {
+func (d linuxDelivery) recordSelection(tx linuxTransaction) (linuxbinding.Selection, bool) {
 	var binding workerchan.Binding
-	if len(tx.Binding) > linuxWireLease || tx.To == tx.From ||
+	if len(tx.Binding) > linuxWireLease ||
 		tx.To != "" && !agentrelease.ValidSHA256(tx.To) || tx.From != "" && !agentrelease.ValidSHA256(tx.From) ||
 		json.Unmarshal([]byte(tx.Binding), &binding) != nil {
 		return linuxbinding.Selection{}, false
@@ -129,7 +133,8 @@ func (d linuxDelivery) diagnosticSelection(tx linuxTransaction) (linuxbinding.Se
 		return linuxbinding.Selection{}, false
 	}
 	s, unit, err := d.selector(binding)
-	if err != nil || s.Unit != tx.Unit || len(s.Files) != len(tx.Changes) {
+	// A database can get the certificate that its file already holds.
+	if err != nil || tx.To == tx.From && (tx.To == "" || !unit.mysql(s.Unit)) || s.Unit != tx.Unit || len(s.Files) != len(tx.Changes) {
 		return linuxbinding.Selection{}, false
 	}
 	for i, file := range s.Files {
@@ -159,7 +164,7 @@ func (d linuxDelivery) diagnosticPending(out *strings.Builder) (map[string]bool,
 	if errors.Is(err, os.ErrNotExist) {
 		return paths, true
 	}
-	s, ok := d.diagnosticSelection(tx)
+	s, ok := d.recordSelection(tx)
 	if err != nil || !ok {
 		out.WriteString("\nPending change unavailable or outside local scope. Installations are unconfirmed.\n")
 		return nil, false
@@ -174,6 +179,18 @@ func (d linuxDelivery) diagnosticPending(out *strings.Builder) (map[string]bool,
 		out.WriteString("    File change unfinished. Installation unconfirmed.\n")
 	case "activating":
 		out.WriteString("    Service activation unconfirmed. Check the service before recovery.\n")
+	case linuxDatabasePending:
+		if tx.Attempts >= longRetries {
+			out.WriteString("    Database reload not confirmed. Automatic retries ended. Check the files, permissions and running settings, then load the files and retry the delivery.\n")
+		} else {
+			out.WriteString("    Database reload not confirmed. The agent checks again on delivery polls. Check sudo journalctl -u vernimp-agent.service -n 20.\n")
+		}
+	case linuxDatabaseRejected:
+		out.WriteString("    The database rejected the reload. ")
+		if tx.Attempts >= longRetries {
+			out.WriteString("Automatic retries ended. ")
+		}
+		out.WriteString("Check the service, socket login and running settings. The agent will check again without another reload.\n")
 	case "applied":
 		out.WriteString("    Waiting for the agent to finish recording the change.\n")
 	}
@@ -190,7 +207,7 @@ func (d linuxDelivery) diagnosticPending(out *strings.Builder) (map[string]bool,
 func (d linuxDelivery) diagnosticReceipt(out *strings.Builder, key string, pending map[string]bool) string {
 	tx, err := linuxReadTransaction(d.files.receiptPath(key))
 	defer tx.zero()
-	s, ok := d.diagnosticSelection(tx)
+	s, ok := d.recordSelection(tx)
 	if err != nil || !ok || tx.Phase != "applied" || linuxDigest([]byte(tx.Binding)) != key {
 		out.WriteString("\n  Binding unavailable or outside current local scope.\n")
 		return ""

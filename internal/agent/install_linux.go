@@ -474,6 +474,7 @@ func (h linuxHost) allow(ctx context.Context, c clock.Clock, args []string, out 
 	uids := flags.String("uids", "", "additional numeric file owners, comma-separated")
 	gids := flags.String("gids", "", "additional numeric file groups, comma-separated")
 	service := flags.String("service", "", "service from vernimp-agent services, with its fixed profile and configuration test")
+	database := flags.String("database-account", "", "with --service mysql: vernimp (default) or root")
 	container := flags.String("container", "", "one Docker container that a delivery may restart")
 	quadlet := flags.String("quadlet", "", "systemd unit of one Podman Quadlet container that a delivery may restart")
 	inspection := flags.String("service-inspection", "", "on or off: read service configurations during an inspection")
@@ -483,11 +484,14 @@ func (h linuxHost) allow(ctx context.Context, c clock.Clock, args []string, out 
 	}
 	actionSet := linuxFlagSet(flags, "action")
 	var serviceUnit linuxUnit
+	if *database != "" && *service == "" {
+		return errors.New("--database-account needs --service mysql")
+	}
 	if *service != "" {
 		if *remove || *haproxy != "" || flags.NArg() != 0 {
 			return errors.New("--service sets the configuration test. Remove a grant with --unit NAME --remove")
 		}
-		chosen := linuxServiceOptions{id: *service, unit: *name, profile: *profile}
+		chosen := linuxServiceOptions{id: *service, unit: *name, profile: *profile, user: *database}
 		if actionSet {
 			chosen.action = *action
 		}
@@ -643,6 +647,7 @@ func (h linuxHost) allow(ctx context.Context, c clock.Clock, args []string, out 
 			}
 			config.Units[*name] = unit
 		}
+		delete(config.left, *name)
 	} else if *inspection != "" {
 		entry = "service inspection " + *inspection
 		config.ServicesOff = *inspection == "off"
@@ -739,6 +744,7 @@ func linuxParseIDs(list string) ([]int, error) {
 }
 
 var errLinuxUnitAccount = errors.New("unit_account_unresolved: use --uids and --gids with the service's numeric IDs")
+var errDatabaseReader = errors.New("the database needs a static non-root file reader. Disable DynamicUser and set User to that account, or for a root launcher give the reader's numeric IDs with --uids and --gids")
 
 func linuxUnitShow(ctx context.Context, args []string) ([]byte, error) {
 	return linuxExec(ctx, args).Output()
@@ -765,6 +771,10 @@ func linuxUnitAccounts(ctx context.Context, name, profile string, owners, groups
 		return 0, 0, errors.New("OpenClaw TLS requires a static service account so the key stays readable after a restart")
 	}
 	override := len(owners) == 1 && len(groups) == 1
+	database := profile == linuxbinding.Unchecked && linuxservices.Lookup("mysql").Matches(name)
+	if database && (values["DynamicUser"] == "yes" || override && owners[0] == 0) {
+		return 0, 0, errDatabaseReader
+	}
 	if override && profile != linuxbinding.OpenClaw {
 		return owners[0], groups[0], nil
 	}
@@ -804,6 +814,9 @@ func linuxUnitAccounts(ctx context.Context, name, profile string, owners, groups
 	if uErr != nil || gErr != nil || !linuxValidID(uid) || !linuxValidID(gid) {
 		return 0, 0, errLinuxUnitAccount
 	}
+	if database && uid == 0 {
+		return 0, 0, errDatabaseReader
+	}
 	// The gateway reads the key itself. Its file access check must use the
 	// service identity, even when the administrator supplied explicit IDs.
 	if override && (owners[0] != uid || groups[0] != gid) {
@@ -838,7 +851,7 @@ func (u linuxUnit) equal(other linuxUnit) bool {
 		(u.Container == nil || *u.Container == *other.Container)
 	return u.Profile == other.Profile && u.Action == other.Action &&
 		u.HAProxyConfig == other.HAProxyConfig && slices.Equal(u.Test, other.Test) &&
-		u.UID == other.UID && u.GID == other.GID && u.Service == other.Service && sameContainer
+		u.UID == other.UID && u.GID == other.GID && u.Service == other.Service && u.Account == other.Account && sameContainer
 }
 
 // sameContainerKind reports whether both grants are for the same container
@@ -965,6 +978,9 @@ func linuxDescribeUnit(u linuxUnit) string {
 	if u.Service != "" {
 		parts = append(parts, "service "+u.Service)
 	}
+	if u.Account != "" {
+		parts = append(parts, "database account "+u.Account)
+	}
 	if u.HAProxyConfig != "" {
 		parts = append(parts, "HAProxy config "+u.HAProxyConfig)
 	}
@@ -973,6 +989,13 @@ func linuxDescribeUnit(u linuxUnit) string {
 	}
 	parts = append(parts, fmt.Sprintf("account %d:%d", u.UID, u.GID))
 	return strings.Join(parts, "; ")
+}
+
+func linuxOrNone(name string) string {
+	if name == "" {
+		return "none"
+	}
+	return name
 }
 
 func linuxUnitConflict(name string, old, next linuxUnit) error {
@@ -995,6 +1018,9 @@ func linuxUnitConflict(name string, old, next linuxUnit) error {
 			} else {
 				lost = append(lost, "plain unit activation (would use service "+next.Service+")")
 			}
+		}
+		if old.Account != next.Account {
+			lost = append(lost, fmt.Sprintf("database account %s (would become %s)", linuxOrNone(old.Account), linuxOrNone(next.Account)))
 		}
 		if old.HAProxyConfig != next.HAProxyConfig {
 			if old.HAProxyConfig != "" {
@@ -1044,8 +1070,8 @@ func (files linuxFiles) recover(ctx context.Context, out io.Writer, manage func(
 	if err != nil {
 		return errors.Join(fmt.Errorf("%s cannot be read, so no file was restored: %w", files.pending(), err), manage(ctx, "start", linuxServiceName))
 	}
-	if tx.Phase == "applied" {
-		return errors.Join(errors.New("transaction is already applied and will be settled on the next delivery poll"),
+	if tx.Phase != "writing" && tx.Phase != "activating" {
+		return errors.Join(errors.New("this transaction is handled automatically on delivery polls. Check sudo vernimp-agent diagnostics"),
 			manage(ctx, "start", linuxServiceName))
 	}
 	if err := files.restore(tx); err != nil {

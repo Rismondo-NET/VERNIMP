@@ -653,13 +653,20 @@
   function uncheckedActivation(s, u) {
     const unit = linuxUnit(s, u) || s.label;
     const others = [...new Set((s.uses || []).filter((x) => x.unit && x.unit !== u.unit && x.certificate === u.certificate).map((x) => x.unit))];
-    return (s.action === 'reload' ? `A delivery reloads ${unit}.` : `A delivery restarts ${unit}, which ${linuxInterrupts[s.id] || 'interrupts its connections'}.`) +
-      (others.length ? ` ${others.join(', ')} ${others.length > 1 ? 'read' : 'reads'} the same file and must be ${s.action}ed by hand.` : '') +
+    const byHand = others.length ? ` ${others.join(', ')} ${others.length > 1 ? 'read' : 'reads'} the same file and must be ${s.action}ed by hand.` : '';
+    if (s.id === 'mysql') return `A delivery loads the new files into ${unit} while it runs. Existing connections stay. The agent checks on the computer that the server presents the new certificate.` + byHand;
+    return (s.action === 'reload' ? `A delivery reloads ${unit}.` : `A delivery restarts ${unit}, which ${linuxInterrupts[s.id] || 'interrupts its connections'}.`) + byHand +
       (linuxUncheckedNotes[s.id] || '') +
       (s.config_test ? '' : ' The agent cannot test this configuration first.') +
       (s.action === 'reload' ? '' : ' If the service does not keep running for 8 seconds after that, the agent restores the previous files. If systemd gives no clear answer, the agent changes nothing more on this computer until you check it.') +
-      ' VERNIMP cannot see over the network which certificate this service uses, so a delivery is never verified. To install only the files, choose “Linux PEM certificate and key files” for the place.';
+      ' VERNIMP cannot see over the network which certificate this service uses, so a delivery is never verified.' +
+      ' To install only the files, choose “Linux PEM certificate and key files” for the place.';
   }
+  /** What the agent does if a database does not take the files, and what a person can do then. */
+  const databaseHelp = (s) => s.id === 'mysql' && html`<details><summary>How a delivery ends</summary>
+    <p>VERNIMP does not check this service over the network, so a delivery is never verified from there. To install only the files, choose “Linux PEM certificate and key files” for the place.</p>
+    <p>If the database rejects the first reload, the agent checks which certificate it presents. If a restart already loaded the new certificate, the new files stay in place. Otherwise the agent restores the previous files. It sends no second reload after this rejection.</p>
+    <p>If the reply is lost, the new files stay in place. The agent checks again and retries if needed. If retries end, check the agent’s journal on the computer.</p><div><code class="break">sudo journalctl -u vernimp-agent.service -n 20</code></div></details>`;
   const linuxActivation = (s, u) => u.container ? containerActivation(s, u) : s.check === 'none' ? uncheckedActivation(s, u) : !s.action ? '' : (s.id === 'gitlab' ? 'A delivery reloads the nginx of GitLab. The other parts of GitLab keep running. If GitLab renews this certificate through its own Let\u2019s Encrypt integration, turn that off first.'
     : s.action === 'reload' ? `A delivery reloads ${s.unit || s.label}.`
     : `A delivery restarts ${s.unit || s.label}, which interrupts its connections.`) +
@@ -683,6 +690,12 @@
       if (!file) return;
       if (file.uid) fill[role + '_uid'] = String(file.uid);
       if (file.gid) fill[role + '_gid'] = String(file.gid);
+      // Private files accept 0600 or 0640. Keep group read on a database
+      // key even when the previous owner had read-only access.
+      if (s.id === 'mysql' && standard === '0600' && /^0[0-7][4-7][0-7]$/.test(file.mode)) {
+        fill[role + '_mode'] = '0640';
+        return;
+      }
       // A mode the agent refuses is left out, so that the default applies.
       if (file.mode !== standard && (standard === '0644' ? /^06[04][04]$/ : /^06[04]0$/).test(file.mode)) fill[role + '_mode'] = file.mode;
     };
@@ -737,7 +750,7 @@
     const delivery = (s, u) => {
       if (u.blockers?.length) return u.blockers.map((b) => html`<div>${linuxBlocker(s, b)}</div>`);
       if (!u.kind) return 'Not available';
-      return linuxSuggestion(s, u).reason || html`${chip('success', 'Allowed on this computer')}<small>${linuxActivation(s, u)}</small>`;
+      return linuxSuggestion(s, u).reason || html`${chip('success', 'Allowed on this computer')}<small>${linuxActivation(s, u)}</small>${databaseHelp(s)}`;
     };
     const rows = report.services.flatMap((s) => (s.uses || []).map((u) => {
       const access = linuxAccess(h, s, u);

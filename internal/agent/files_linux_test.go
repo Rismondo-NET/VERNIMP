@@ -54,6 +54,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
 	"github.com/Rismondo-NET/VERNIMP/internal/linuxservices"
+	"github.com/Rismondo-NET/VERNIMP/internal/mysqlwire"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/updates"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
@@ -5963,7 +5964,6 @@ func TestLinuxServiceBlockers(t *testing.T) {
 		"container":        {service: "containers", cert: "/certs/app.pem", layout: "separate", container: "web", want: "container"},
 		"own CA":           {service: "icinga2", cert: "/certs/app.pem", layout: "separate", want: "own_ca"},
 		"separate adapter": {service: "proxmox", cert: "/certs/app.pem", layout: "separate", want: "separate_adapter"},
-		"no live check":    {service: "mysql", cert: "/certs/app.pem", key: "/certs/app.key", layout: "separate", want: "no_live_check"},
 		"between nodes":    {service: "elasticsearch", cert: "/certs/app.pem", key: "/certs/app.key", layout: "separate", want: "no_live_check"},
 		"key elsewhere":    {service: "mongodb", cert: "/certs/app.pem", layout: "combined", want: "key_unknown"},
 		"other instance":   {service: "haproxy", unit: "haproxy@web.service", cert: "/certs/app.pem", layout: "combined", want: "unit_not_supported"},
@@ -6049,6 +6049,10 @@ func TestLinuxServiceGrantUsesFixedCommands(t *testing.T) {
 		if err != nil {
 			continue
 		}
+		if row.Delivery.Local != "" {
+			got.Account = mysqlwire.Accounts()[0] // found by asking the server, see grant
+			got.UID = 101                         // static service user from linuxUnitAccounts
+		}
 		config := linuxConfig{Server: "https://vernimp.example.test:8443", Hostname: "host.example.test", Paths: []string{"/certs"}, Units: map[string]linuxUnit{unit: got}}
 		if err := config.validate(); err != nil {
 			t.Errorf("%s: the grant does not load: %v", row.ID, err)
@@ -6073,10 +6077,24 @@ func TestLinuxServiceGrantUsesFixedCommands(t *testing.T) {
 	if !linuxInstalled([]string{"/bin/true", "-c", config}) || linuxInstalled([]string{config}) {
 		t.Error("an installed test was not recognized")
 	}
-	for id, unit := range map[string]string{"mysql": "mariadb.service"} {
-		if _, err := grant(id, unit, "", none); err == nil || !strings.Contains(err.Error(), "cannot check this certificate over the network") {
-			t.Errorf("%s: %v", id, err)
+	// MySQL and MariaDB: the statement of the server, loaded by the agent,
+	// with the account that the check on the computer found.
+	if got, err := grant("mysql", "mariadb.service", "", none); err != nil || got.Profile != linuxbinding.Unchecked || got.Action != "reload" || got.Service != "mysql" {
+		t.Errorf("MySQL: %+v, %v", got, err)
+	}
+	for user, want := range map[string]string{"": "vernimp", "vernimp": "vernimp", "root": "root", "admin": ""} {
+		signed := ""
+		options := linuxServiceOptions{id: "mysql", unit: "mysql.service", user: user, account: func(_ context.Context, _, user string) error { signed = user; return nil }}
+		_, got, err := options.grant(t.Context(), nil, none)
+		if signed != want || (err == nil) != (want != "") || want != "" && (got.Account != want || !got.mysql("mysql.service")) {
+			t.Errorf("account %q: signed in as %q, %+v, %v", user, signed, got, err)
 		}
+	}
+	if _, _, err := (linuxServiceOptions{id: "nginx", unit: "nginx.service", user: "root"}).grant(t.Context(), nil, none); err == nil {
+		t.Error("a database account for nginx was accepted")
+	}
+	if _, err := grant("mysql", "mariadb@a.service", "", none); err == nil {
+		t.Error("an instance of mysqld@ or mariadb@ was accepted")
 	}
 	if got, err := grant("strongswan", "strongswan.service", "", none); err != nil || got.Profile != linuxbinding.Unchecked || got.Action != "reload" || !slices.Contains(got.Test, "is-active") {
 		t.Errorf("strongSwan: %+v, %v", got, err)
@@ -6132,7 +6150,7 @@ func TestLinuxServiceGrantUsesFixedCommands(t *testing.T) {
 	var out strings.Builder
 	if err := linuxServicesCommand(t.Context(), d, nil, &out); err != nil || !strings.Contains(out.String(), "sudo vernimp-agent allow --service postgresql --unit postgresql@17-main.service") ||
 		!strings.Contains(out.String(), "sudo vernimp-agent allow --path /srv/tls") ||
-		!strings.Contains(out.String(), "/srv/db/a.pem") || strings.Contains(out.String(), "allow --path /srv/db") || strings.Contains(out.String(), "--service mysql") {
+		!strings.Contains(out.String(), "/srv/db/a.pem") || !strings.Contains(out.String(), "checks on the local socket") {
 		t.Errorf("listing: %v\n%s", err, out.String())
 	}
 }

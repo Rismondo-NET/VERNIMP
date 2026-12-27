@@ -64,6 +64,7 @@ type linuxUnit struct {
 	Service string `json:"service,omitempty"`
 	// Container is the one container that a delivery restarts.
 	Container *linuxContainer `json:"container,omitempty"`
+	Account   string          `json:"account,omitempty"` // Database socket login, never a password.
 }
 
 // own reports whether loading new files needs a command of this grant. An
@@ -119,7 +120,7 @@ func (c linuxConfig) configTestArgs(instance string) ([]string, error) {
 		return nil, errLinuxUnit
 	}
 	for name, unit := range c.Units {
-		if unit.Profile != linuxbinding.OpenClaw && unit.Container == nil && linuxConfigTestInstance(name) == instance && linuxbinding.Unit(name) && !strings.HasPrefix(name, linuxConfigTestPrefix) {
+		if unit.Profile != linuxbinding.OpenClaw && unit.Container == nil && !unit.mysql(name) && linuxConfigTestInstance(name) == instance && linuxbinding.Unit(name) && !strings.HasPrefix(name, linuxConfigTestPrefix) {
 			return unit.testArgs(), nil
 		}
 	}
@@ -247,6 +248,11 @@ type linuxTransaction struct {
 	Phase   string        `json:"phase"`
 	Unit    string        `json:"unit,omitempty"`
 	Changes []linuxChange `json:"changes"`
+	// Database deliveries retry only the reload. A replay keeps the original receipt.
+	Attempts int   `json:"attempts,omitempty"`
+	Next     int64 `json:"next,omitempty"`
+	Sent     bool  `json:"sent,omitempty"` // A reload may have reached the server.
+	Again    bool  `json:"again,omitempty"`
 }
 
 func (t linuxTransaction) reverse() linuxTransaction {
@@ -265,6 +271,10 @@ func (t linuxTransaction) valid() bool {
 	}
 	switch t.Phase {
 	case "writing", "activating", "applied":
+	case linuxDatabasePending, linuxDatabaseRejected:
+		if t.Unit == "" || t.From == "" || t.To == "" || t.Attempts < 0 || t.Attempts > longRetries {
+			return false
+		}
 	default:
 		return false
 	}
@@ -290,6 +300,8 @@ type linuxFiles struct {
 	run   func(context.Context, []string) error
 	show  func(context.Context, []string) ([]byte, error)
 	units map[string]linuxUnit
+	mysql linuxMySQL
+	log   func(string)
 }
 
 func linuxAtomic(path string, data []byte, mode os.FileMode) error {
@@ -586,8 +598,25 @@ func (s linuxFiles) reconcile() error {
 		return s.restore(tx)
 	case "applied":
 		return s.commit(tx)
+	case linuxDatabasePending, linuxDatabaseRejected:
+		return tx.unconfirmed()
 	default:
 		return errLinuxUnknown
+	}
+}
+
+// canRead uses the service identity approved for the unit. A directory grant
+// authorizes ownership changes but does not confer group membership.
+func (unit linuxUnit) canRead(file linuxSnapshot) bool {
+	switch {
+	case unit.UID == 0:
+		return true
+	case file.UID == unit.UID:
+		return file.Mode&0400 != 0
+	case file.GID == unit.GID:
+		return file.Mode&0040 != 0
+	default:
+		return file.Mode&0004 != 0
 	}
 }
 
@@ -604,8 +633,7 @@ func (tx linuxTransaction) checkGateway(unit linuxUnit) error {
 		return nil
 	}
 	for _, file := range []linuxSnapshot{chain, key} {
-		if unit.UID != 0 && !((file.UID == unit.UID && file.Mode&0400 != 0) ||
-			(file.GID == unit.GID && file.Mode&0040 != 0) || file.Mode&0004 != 0) {
+		if !unit.canRead(file) {
 			return errLinuxOwnership
 		}
 	}
@@ -657,6 +685,9 @@ func (s linuxFiles) apply(ctx context.Context, tx linuxTransaction, name string,
 			}
 			cleaned[parent] = true
 		}
+	}
+	if unit.mysql(name) {
+		return s.startDatabase(ctx, tx)
 	}
 	if err := linuxWriteJSON(s.pending(), tx); err != nil {
 		return errLinuxUnknown

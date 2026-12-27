@@ -55,6 +55,7 @@ type linuxDelivery struct {
 	clock        clock.Clock
 	files        linuxFiles
 	units        map[string]linuxUnit
+	left         map[string]json.RawMessage // see linuxConfig
 	servicesOff  bool
 	trust        linuxTrust
 	vault        *vault.Vault
@@ -92,7 +93,7 @@ func (d linuxDelivery) operation(ctx context.Context, mode string, lease linuxLe
 		inv, err := d.inventory(ctx, lease)
 		return inv, linuxFailure(err, "operation_failed")
 	case workerchan.ReadBinding:
-		leaf, err := d.read(*o.Binding, lease.Operation.BindingPasswords)
+		leaf, err := d.selected(ctx, *o.Binding, lease.Operation.BindingPasswords)
 		fp := linuxFingerprint(leaf)
 		return workerchan.ReadResult{Fingerprint: &fp}, linuxFailure(err, "operation_failed")
 	case workerchan.ReadRoot:
@@ -127,7 +128,7 @@ func linuxFailure(err error, fallback string) string {
 	if err == nil {
 		return ""
 	}
-	for _, known := range []error{errLinuxPath, errLinuxUnit, errLinuxConfigTest, errLinuxUnknown, errLinuxActivation, errLinuxDrift, errLinuxCA, errLinuxNoWayBack, errLinuxPassword, errLinuxOwnership, errLinuxChain, errLinuxContainer, errLinuxKeyMissing, errLinuxKeyUnreadable} {
+	for _, known := range []error{errLinuxPath, errLinuxUnit, errLinuxConfigTest, errLinuxUnknown, errLinuxActivation, errLinuxDrift, errLinuxCA, errLinuxNoWayBack, errLinuxPassword, errLinuxOwnership, errLinuxChain, errLinuxContainer, errLinuxKeyMissing, errLinuxKeyUnreadable, errLinuxNotSeen, errDatabasePending, errDatabaseAttention} {
 		if errors.Is(err, known) {
 			return known.Error()
 		}
@@ -422,6 +423,12 @@ func (d linuxDelivery) selector(b workerchan.Binding) (linuxbinding.Selection, l
 	if s.Unit != "" && unit.Profile != b.Kind {
 		return s, unit, errLinuxUnit
 	}
+	if unit.UID == 0 && unit.mysql(s.Unit) {
+		if d.files.log != nil {
+			d.files.log(s.Unit + ": " + errDatabaseReader.Error())
+		}
+		return s, unit, errLinuxUnit
+	}
 	// An unattended gateway usually runs as a dedicated service account.
 	// Default only a completely unspecified key owner to the locally approved
 	// account. Explicit ownership and directory restrictions still take priority.
@@ -494,10 +501,13 @@ func (d linuxDelivery) read(b workerchan.Binding, passwords map[string]string) (
 	defer tx.zero()
 	// Until an activation is settled, the files can be new, restored or mixed,
 	// and what the service runs with is not known.
-	if err == nil && (tx.Phase == "writing" || tx.Phase == "activating") {
+	if err == nil && tx.Phase != "applied" {
 		for _, output := range s.Files {
 			for _, pending := range tx.Changes {
 				if output.Path == pending.Path {
+					if tx.Phase == linuxDatabasePending || tx.Phase == linuxDatabaseRejected {
+						return nil, tx.unconfirmed()
+					}
 					return nil, errLinuxUnknown
 				}
 			}
@@ -508,6 +518,34 @@ func (d linuxDelivery) read(b workerchan.Binding, passwords map[string]string) (
 	password := vault.SecretString(passwords[s.PasswordRef])
 	defer password.Zero()
 	return linuxCertificateAt(s.Files, d.files.snapshot, password)
+}
+
+// selected is the certificate that the place selects now. For most services
+// that is the one in the file. A database whose certificate the agent can see
+// selects it only if it also presents it. Otherwise nothing is selected, and
+// the server sends a delivery that loads the files.
+func (d linuxDelivery) selected(ctx context.Context, b workerchan.Binding, passwords map[string]string) (*x509.Certificate, error) {
+	leaf, err := d.read(b, passwords)
+	if err != nil {
+		return nil, err
+	}
+	s, unit, err := d.selector(b)
+	if err != nil {
+		return nil, err
+	}
+	if unit.mysql(s.Unit) {
+		if leaf == nil {
+			return nil, errLinuxNotSeen
+		}
+		live, err := d.files.databaseSelection(ctx, s, leaf)
+		if !d.files.pair(s, leaf) {
+			return nil, errLinuxNotSeen
+		}
+		if err != nil || !live {
+			return nil, err
+		}
+	}
+	return leaf, nil
 }
 
 func (d linuxDelivery) bind(ctx context.Context, o workerchan.Operation, passwords map[string]string) error {
@@ -536,23 +574,40 @@ func (d linuxDelivery) bind(ctx context.Context, o workerchan.Operation, passwor
 		return err
 	}
 	from := linuxFingerprint(leaf)
+	mixed := false
+	if unit.mysql(s.Unit) {
+		if leaf == nil {
+			return errLinuxNotSeen
+		}
+		live, err := d.files.databaseSelection(ctx, s, leaf)
+		if err != nil || !d.files.pair(s, leaf) {
+			return errLinuxNotSeen
+		}
+		mixed = !live
+	}
 	last, lastErr := linuxReadTransaction(d.files.receipt(binding))
 	defer last.zero()
 	if lastErr != nil && !errors.Is(lastErr, os.ErrNotExist) {
 		return lastErr
 	}
-	if from == o.Fingerprint {
-		if lastErr == nil && last.To == from {
-			return d.matches(last)
+	again := from == o.Fingerprint && lastErr == nil && last.To == from
+	if again {
+		if err := d.matches(last); err != nil || !mixed {
+			return err
 		}
+	} else if from == o.Fingerprint && !mixed {
 		// An existing file with the same leaf does not prove that the
 		// configured file set and its private key belong to this binding.
 		return errLinuxDrift
 	}
-	if from != *o.Previous {
+	// See selected: files that the database does not present select nothing.
+	if was := map[bool]string{false: from}[mixed]; was != *o.Previous {
 		return errLinuxDrift
 	}
-	if lastErr == nil && last.To == from && last.From == o.Fingerprint {
+	if again {
+		return d.files.apply(ctx, last.again(), s.Unit, unit)
+	}
+	if lastErr == nil && last.To == from && last.From == o.Fingerprint && from != o.Fingerprint {
 		return d.reverse(ctx, last, s, unit)
 	}
 	if o.Fingerprint == "" {
@@ -694,7 +749,7 @@ func (d linuxDelivery) inventory(ctx context.Context, lease linuxLease) (workerc
 		}
 	}
 	for _, b := range o.Bindings {
-		cert, err := d.read(b, lease.Operation.BindingPasswords)
+		cert, err := d.selected(ctx, b, lease.Operation.BindingPasswords)
 		if err != nil {
 			return r, err
 		}
