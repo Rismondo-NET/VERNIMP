@@ -717,9 +717,9 @@
 
   // ---- one system: settings and removal -------------------------------------------------------
   /** The places that keep to a window of their own, named under the system's window. */
-  function ownWindows(c) {
+  function ownWindows(c, mayChange) {
     const list = (c.bindings || []).filter((b) => b.deliveryWindow);
-    return list.length > 0 && html`<p class="hint">${list.length === 1 ? 'One place has' : `${list.length} places have`} a window of ${list.length === 1 ? 'its' : 'their'} own: ${list.map((b) => `${parts.placeName(b, b.kind)} (${V.systemParts.windowSummary(b.deliveryWindow)}${model.stuckWindow(b) && b.deliveryWindow.state !== 'invalid' ? ', has to be corrected' : ''})`).join('; ')}. Change it at the place.</p>`;
+    return list.length > 0 && html`<p class="hint">${list.length === 1 ? 'One place has' : `${list.length} places have`} a window of ${list.length === 1 ? 'its' : 'their'} own: ${list.map((b) => `${parts.placeName(b, b.kind)} (${V.systemParts.windowSummary(b.deliveryWindow)}${model.stuckWindow(b) && b.deliveryWindow.state !== 'invalid' ? ', has to be corrected' : ''})`).join('; ')}.${mayChange && ' Change it at the place.'}</p>`;
   }
   /** What it means that a system has no window. A blackout period still holds it, and a place can have its own. */
   function noWindow(c) {
@@ -743,9 +743,9 @@
     return html`${s.consumers.length > 1 && html`<nav class="system-consumers" aria-label="Groups"><p class="muted">The places here belong to ${s.consumers.length} groups. Each has its own settings.</p>
         ${s.consumers.map((x) => html`<a class="button" href="${consumerHref(x.id)}" data-open="settings" ${x.id === c.id && html`aria-current="true"`}>${x.name}</a>`)}</nav>`}
       <ul class="system-settings">
-        ${c && html`<li><div><strong>New versions get here by themselves</strong><p>${c.paused ? 'Off. Nothing new is delivered. What is served now stays.' : 'On. As soon as a certificate is renewed, VERNIMP delivers it here.'}</p></div>
+        ${c && html`<li><div><strong>New versions get here by themselves</strong><p>${c.paused ? 'Off. Nothing new is delivered. What is served now stays.' : 'On. VERNIMP delivers renewed certificates when the schedule allows.'}</p></div>
           ${(own || data.teamManaged) && !api.isSample() && !data.platformAdminNeeded && button(c.paused ? 'Turn on' : 'Turn off', { action: 'pause-consumer', data: { id: c.id, paused: String(!c.paused) } })}</li>
-        <li><div><strong>Maintenance window</strong><p>${w ? html`${w.state === 'invalid' ? '' : `${V.systemParts.windowDays[w.days]}, ${w.startUtc} to ${w.endUtc} ${w.timeZone || 'UTC'}${w.endUtc < w.startUtc ? ', ends the next day' : ''}. `}${V.systemParts.windowState(c)}` : noWindow(c)}</p>${ownWindows(c)}</div>
+        <li><div><strong>Maintenance window</strong><p>${w ? html`${w.state === 'invalid' ? '' : `${V.systemParts.windowDays[w.days]}, ${w.startUtc} to ${w.endUtc} ${w.timeZone || 'UTC'}${w.endUtc < w.startUtc ? ', ends the next day' : ''}. `}${V.systemParts.windowState(c)}` : noWindow(c)}</p>${ownWindows(c, own)}</div>
           ${own && button(w ? 'Change…' : 'Set…', { action: 'delivery-window', data: { id: c.id } })}</li>
         ${V.blackouts?.systemRow(c, own)}
         ${own && (s.consumers.length > 1 || s.name !== c.name) && html`<li><div><strong>Name of the group</strong><p>${c.name}</p></div>${button('Rename…', { action: 'rename-consumer', data: { id: c.id } })}</li>`}

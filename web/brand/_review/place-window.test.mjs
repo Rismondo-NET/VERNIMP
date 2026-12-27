@@ -126,12 +126,13 @@ test('"open until" is said only when nothing holds the deliveries', () => {
 });
 
 // The answers are the server's, see TestAWindowOfOneMinuteIsAHoldWithoutAnEnd.
-test('a window that never lets a delivery start promises no opening, inside and outside its time', () => {
+for (const when of ['inside', 'outside']) test(`a one-minute window promises no opening ${when} its time`, () => {
   const answers = JSON.parse(readFileSync(new URL('./one-minute-window.json', import.meta.url), 'utf8'));
   const { V } = dialog({ id: 'gate', place: 'site' });
-  for (const [when, { system, place }] of Object.entries(answers)) for (const rule of [system, V.model.ruleOf({ id: 'gate' }, place), { ...system, deliveriesHeld: { until: null, blackout: { name: 'Stocktaking' } } }]) {
+  const { system, place } = answers[when];
+  for (const rule of [system, V.model.ruleOf({ id: 'gate' }, place), { ...system, deliveriesHeld: { until: null, blackout: { name: 'Stocktaking' } } }]) {
     assert.equal(V.systemParts.windowState(rule), 'Automatic delivery blocked. An administrator needs to correct the maintenance window.', when);
   }
-  assert.equal(V.model.heldText(answers.inside.system), 'The maintenance window has to be corrected first.');
+  assert.equal(V.model.heldText(system), 'The maintenance window has to be corrected first.');
   assert.match(V.model.heldText({ deliveriesHeld: { until: null, blackout: { name: 'Stocktaking' } } }), /“Stocktaking”\. Nothing new is delivered until the maintenance window is corrected\./);
 });

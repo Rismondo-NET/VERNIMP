@@ -245,6 +245,24 @@ test('systems', async (t) => {
     assert.match(await words("world.consumer.deliveriesHeld = { until: '2042-01-01T00:00:00Z', blackout: { name: 'Year end' } }"), /None\. Blackout period “Year end”\. Nothing new is delivered until/);
   });
 
+  await t.test('viewers and team managers see a blocked place without instructions to edit its window', async () => {
+    const { inside } = JSON.parse(readFileSync(new URL('./one-minute-window.json', import.meta.url), 'utf8'));
+    for (const role of ['viewer', 'scoped']) {
+      const result = await run(`const user = Vernimp.app.session.user, was = user.role;
+        try {
+          user.role = '${role}';
+          const teams = user.role === 'viewer' ? [] : [{ id: 't1', name: 'Web', access: 'manage' }];
+          await make({ teams, consumer: { ownerTeamId: 't1' }, binding: ${JSON.stringify(inside.place)} });
+          const main = await show({ binding: world.place.bindingId, open: 'settings' });
+          return [words(main.querySelector('#place-' + world.place.bindingId)), words(main.querySelector('#system-settings')), !!main.querySelector('[data-action=delivery-window]')];
+        } finally { user.role = was; }`);
+      assert.match(result[0], /12:00 to 12:01 UTC.*Automatic delivery blocked/);
+      assert.match(result[1], /12:00 to 12:01 UTC, has to be corrected/);
+      assert.doesNotMatch(result[1], /Change it at the place|As soon as a certificate is renewed/);
+      assert.equal(result[2], false);
+    }
+  });
+
   await t.test('the main button is what removes the cause', async () => {
     const incident = (code, more = {}) => ({ id: 'i1', level: 'amber', failed: false, title: 'T', summary: 'Something is wrong.', cause: { code, summary: '', severity: 'error', evidence: {} }, nextStep: 'The step of the server.',
       page: 'consumers/cns_fw', object: { type: 'consumer', id: 'cns_fw', name: 'Edge firewall' }, certificates: [{ id: 'crt_fw', name: 'fw.example.test', endsAt: null, failed: false }], systems: [], alerts: [{ id: 'a1', condition: code + (code.startsWith('host_') ? '' : ':crt_fw') }], jobs: [], ...more });

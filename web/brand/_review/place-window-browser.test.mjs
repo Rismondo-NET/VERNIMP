@@ -243,7 +243,7 @@ test('a window of one minute promises no opening on any page', async () => {
     await says('#main', /Maintenance window Same as the system Every day, .* Automatic delivery blocked\. An administrator needs to correct the maintenance window\./);
     await page.eval(`document.querySelector('#system-settings').open = true`);
     const text = await page.eval(`document.querySelector('#main').innerText`);
-    assert.doesNotMatch(text, /Next opening|Window open until|Too little time|nothing new before/, when);
+    assert.doesNotMatch(text, /Next opening|Window open until|Too little time|nothing new before|As soon as a certificate is renewed/, when);
     await shot(`18-one-minute-${when}`, '#system-settings [data-action=delivery-window]');
     await go('#certificates/' + at.certificate, /^mail\./);
     await says('#main', /Automatic delivery blocked/);

@@ -56,6 +56,10 @@ func TestTheAlertAboutTheWindowOfASystemGivesNoNumber(t *testing.T) {
 // in place-window.test.mjs.
 func TestAWindowOfOneMinuteIsAHoldWithoutAnEnd(t *testing.T) {
 	s := factServer(t) // it is 12:00
+	// A system upgraded with this rule can still have the old warning.
+	// The page must explain the hold without reporting old follower counts.
+	raise(t, s, "consumer", "0", "delivery_window_invalid", nil)
+	run(t, s, `UPDATE alerts SET message='Automatic delivery is blocked for 1 of 2 certificates. The maintenance window of this consumer is shorter than 15 minutes, so no change fits. Make it longer.'`)
 	got := map[string]any{}
 	for name, window := range map[string]string{"inside": `{"days":"daily","startUtc":"12:00","endUtc":"12:01"}`, "outside": `{"days":"daily","startUtc":"22:00","endUtc":"22:01"}`} {
 		run(t, s, `UPDATE consumers SET config=json_object('deliveryWindow',json(?)) WHERE id='0'`, window)
@@ -65,6 +69,9 @@ func TestAWindowOfOneMinuteIsAHoldWithoutAnEnd(t *testing.T) {
 			t.Fatal(err)
 		}
 		raw, _ := json.Marshal(body)
+		if strings.Contains(string(raw), "1 of 2") || !strings.Contains(string(raw), "Make it longer.") {
+			t.Errorf("%s: the system must explain the short window without a count", name)
+		}
 		type rule struct {
 			DeliveryWindow map[string]any `json:"deliveryWindow"`
 			DeliveriesHeld map[string]any `json:"deliveriesHeld"`
@@ -76,9 +83,13 @@ func TestAWindowOfOneMinuteIsAHoldWithoutAnEnd(t *testing.T) {
 		if err := json.Unmarshal(raw, &out); err != nil {
 			t.Fatal(err)
 		}
-		until, held := out.DeliveriesHeld["until"]
-		if !held || until != nil {
-			t.Errorf("%s: the hold is %v", name, out.DeliveriesHeld)
+		if len(out.Bindings) != 1 {
+			t.Fatalf("%s: got %d places, want one", name, len(out.Bindings))
+		}
+		for _, r := range []rule{out.rule, out.Bindings[0]} {
+			if until, held := r.DeliveriesHeld["until"]; !held || until != nil {
+				t.Errorf("%s: the hold is %v", name, r.DeliveriesHeld)
+			}
 		}
 		got[name] = map[string]any{"system": out.rule, "place": out.Bindings[0]}
 	}

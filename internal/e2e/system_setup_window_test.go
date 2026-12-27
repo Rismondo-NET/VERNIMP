@@ -24,7 +24,7 @@ func TestSystemSetupShowsTheWindowThatThePlaceGets(t *testing.T) {
 	}
 	setup, before := w.draftSetup(w.admin(), plan)
 	if got := windowOf(before); got["system"] != true || got["days"] != "off" {
-		t.Fatalf("a window that the certificate does not have: %v", got)
+		t.Fatalf("the review does not show that the place follows the system: %v", got)
 	}
 	system := "/api/v1/consumers/" + placeOf(done, 0)["consumerId"].(string)
 	place := objects(w.get(system)["bindings"])[0]
@@ -91,6 +91,19 @@ func pairsOnlyWithTheWindowThatWasShown(t *testing.T, days string) {
 	}
 	// The page that stopped sends its own revision. The one from before is refused and changes nothing.
 	w.admin().must(409, "POST", setups+"/"+setup+"/continue", seenRevision(out))
+	// Any time and an unrestricted system allow the same hours today, but
+	// only the latter follows later edits. Switching between them must also
+	// invalidate the button on the stopped page.
+	next := "off"
+	if days == "off" {
+		next = "system"
+	}
+	window(next, "", "")
+	w.admin().must(409, "POST", setups+"/"+setup+"/continue", seenRevision(stopped))
+	stopped = w.readSetup(w.admin(), setup)
+	if got, _ := objects(reviewOf(stopped)["places"])[0]["window"].(map[string]any); got["system"] != (next == "system") || got["days"] != "off" {
+		t.Fatalf("the new review does not show the change of inheritance: %v", got)
+	}
 	if n := w.count(`SELECT count(*) FROM approvals WHERE state='active' AND action='pair'`); n != 1 || places() != 1 {
 		t.Fatalf("the refused step left %d approvals and %d places", n, places())
 	}
