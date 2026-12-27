@@ -192,7 +192,7 @@ test('a device identity profile asks only for what an administrator decides', ()
     ['unread', {}, /VERNIMP reads them by itself/, 'check-scep-intune'], ['failed', { detail: 'Microsoft Graph did not answer in time.' }, /did not answer in time\..*VERNIMP tries again/s, 'check-scep-intune'],
     ['format', { intuneProfile: 'All laptops' }, /has the mark, but other settings.*(A2){13}/s, 'check-scep-intune', 'copy-scep-value'], ['copy', { intuneProfile: 'All laptops (copy)' }, /Another Intune profile has the same mark/, 'check-scep-intune'],
     ['refused', {}, /adds the permission that is missing/, 'check-scep-intune'], ['missing', {}, /(A2){13}/, 'check-scep-intune', 'copy-scep-value'], ['assign', { intuneProfile: 'All laptops' }, /All laptops is assigned to nobody/, 'check-scep-intune'],
-    ['confirm', { intuneProfile: 'All laptops', assignmentsRevision: 'groups-1' }, /accept them/, 'confirm-scep-intune-assignments'],
+    ['confirm', { intuneProfile: 'All laptops', assignmentsRevision: 'groups-1', assignments: [{ kind: 'group', groupId: 'group-one', filterId: 'filter-one', filterMode: 'include' }, { kind: 'excluded_group', groupId: 'group-two' }] }, /accept them/, 'confirm-scep-intune-assignments'],
     ['open', { intuneProfile: 'Old Wi-Fi', detail: 'Somebody who holds the device can influence {{DeviceName}}, so the common name could be the ID of another device. For device certificates, make the common name {{AAD_Device_ID}} and nothing else. For user certificates, add fixed text with an @ to the common name, for example CN={{UserName}}@users.example.test.', markLost: true, cause: 'open' }, /Old Wi-Fi could request the ID of any device\. .*new mark after that/s, 'check-scep-intune'],
     ['new_mark', { markLost: true, cause: 'restored' }, /restored from a backup/, 'new-scep-intune-mark'],
   ];
@@ -207,12 +207,18 @@ test('a device identity profile asks only for what an administrator decides', ()
     // The answer names what was seen. Other groups by then: nothing is accepted, and the page asks about the new ones.
     await page.click('#main .notice [data-action=confirm-scep-intune-assignments]');
     await page.wait(`document.querySelector('#modal').open`, 'the question about the groups', 8000);
+    assert.deepEqual(await page.eval(`[...document.querySelectorAll('#scep-assignments li')].map((e) => e.textContent)`), ['Group group-one, only devices that match the filter filter-one', 'Excluded group group-two']);
     await looks('accept');
-    enrollment = { ...enrollment, intuneProfile: 'All laptops, new groups', assignmentsRevision: 'groups-2' };
+    enrollment = { ...enrollment, intuneProfile: 'All laptops, new groups', assignmentsRevision: 'groups-2', assignments: [{ kind: 'all_devices' }] };
     await page.click('#scep-decision-confirm');
     await page.wait(`!document.querySelector('#modal').open && /new groups/.test(document.querySelector('#main .notice')?.textContent)`, 'the new question', 8000);
     assert.equal(sent('POST').revision, 'groups-1');
     assert.match(await page.text('body'), /no longer those that you were asked about/);
+    await page.click('#main .notice [data-action=confirm-scep-intune-assignments]');
+    await page.wait(`document.querySelector('#modal').open`, 'the question about the new groups', 8000);
+    assert.deepEqual(await page.eval(`[...document.querySelectorAll('#scep-assignments li')].map((e) => e.textContent)`), ['All devices']);
+    await page.key('Escape', 27);
+    await page.wait(`!document.querySelector('#modal').open`, 'the question to close', 8000);
   }
   await page.click('#main .notice [data-action=new-scep-intune-mark]');
   await page.wait(`document.querySelector('#modal').open`, 'the question', 8000);

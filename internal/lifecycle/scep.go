@@ -209,7 +209,7 @@ func (a Acting) hideIntuneNames(p *scep.Profile) {
 		return
 	}
 	seen := *p.DeviceEnrollment
-	seen.IntuneProfile, seen.Detail, seen.AssignmentsRevision = "", "", ""
+	seen.IntuneProfile, seen.Detail, seen.AssignmentsRevision, seen.Assignments = "", "", "", nil
 	p.DeviceEnrollment = &seen
 }
 

@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
 	wire "github.com/smallstep/scep"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/scep/intune"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/intunedouble"
 )
@@ -232,6 +234,50 @@ func TestOnlyTheGroupsThatWereSeenAreAccepted(t *testing.T) {
 	filter := w.asked(p)
 	service.AssignTargets("own", map[string]any{"@odata.type": "#microsoft.graph.groupAssignmentTarget", "groupId": pilotGroup, "deviceAndAppManagementAssignmentFilterType": "none"})
 	refused(filter, "without the filter")
+}
+
+// The question shows an administrator what the revision stands for, and nobody else.
+func TestTheQuestionNamesTheAssignments(t *testing.T) {
+	t.Parallel()
+	w, service, p := proven(t, 0, store.EnvLab)
+	service.AssignTargets("own",
+		map[string]any{"@odata.type": "#microsoft.graph.groupAssignmentTarget", "groupId": pilotGroup, "deviceAndAppManagementAssignmentFilterId": "filter-1", "deviceAndAppManagementAssignmentFilterType": "exclude"},
+		map[string]any{"@odata.type": "#microsoft.graph.exclusionGroupAssignmentTarget", "groupId": secondGroup},
+		map[string]any{"@odata.type": "#microsoft.graph.allDevicesAssignmentTarget", "deviceAndAppManagementAssignmentFilterId": nil, "deviceAndAppManagementAssignmentFilterType": "none"},
+		map[string]any{"@odata.type": "#microsoft.graph.somethingNew"})
+	w.check(p)
+	w.wantState(p, proofConfirm, "")
+	got := w.load(p).DeviceEnrollment.Assignments
+	for _, want := range []intune.Assignment{{Kind: "group", GroupID: pilotGroup, FilterID: "filter-1", FilterMode: "exclude"}, {Kind: "excluded_group", GroupID: secondGroup}, {Kind: "all_devices"}, {Kind: "other"}} {
+		if !slices.Contains(got, want) {
+			t.Errorf("%+v is missing in %+v", want, got)
+		}
+	}
+	if len(got) != 4 {
+		t.Errorf("%d assignments", len(got))
+	}
+	w.ok(w.accept(w.ctx, p, w.asked(p)))
+	if left := w.load(p).DeviceEnrollment.Assignments; left != nil {
+		t.Fatalf("assignments without a question: %+v", left)
+	}
+}
+
+// Excluded groups alone give the profile to nobody, before and after a proof.
+func TestAnExcludedGroupAloneIsNoAssignment(t *testing.T) {
+	t.Parallel()
+	excluded := map[string]any{"@odata.type": "#microsoft.graph.exclusionGroupAssignmentTarget", "groupId": secondGroup}
+	w, service, p := unlisted(t, 0, store.EnvLab)
+	service.Configurations("", []any{markedProfile("own", w.mark(p))})
+	w.check(p)
+	service.AssignTargets("own", excluded)
+	w.check(p)
+	w.wantState(p, proofAssign, "")
+	service.Assign("own", pilotGroup)
+	w.check(p)
+	w.wantState(p, proofOn, "")
+	service.AssignTargets("own", excluded)
+	w.check(p)
+	w.wantState(p, proofAssign, "")
 }
 
 // A change that was seen keeps asking, also when it is taken back.

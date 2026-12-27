@@ -319,8 +319,11 @@ func TestTheScriptAfterTheListIsRemoved(t *testing.T) {
 		"keyUsage": "digitalSignature", "extendedKeyUsages": []any{map[string]any{"objectIdentifier": "1.3.6.1.5.5.7.3.2"}}}
 	wrongUsage := maps.Clone(there)
 	wrongUsage["keyUsage"] = "keyEncipherment,digitalSignature"
+	// The current mark with a field too many: there is nothing to wait for.
+	tooMuch := maps.Clone(there)
+	tooMuch["subjectNameFormatString"] = "CN=" + w.mark(p) + "-{{AAD_Device_ID}},O=Example"
 	jobs := []graphScenario{}
-	for _, profile := range []map[string]any{there, wrongUsage} {
+	for _, profile := range []map[string]any{there, wrongUsage, tooMuch} {
 		jobs = append(jobs, graphScenario{Script: script.Script, Apps: []map[string]any{}, Profiles: []map[string]any{profile}, Runs: []graphRun{{Answer: "yes"}, {Answer: "yes"}}})
 	}
 	var got []graphResult
@@ -330,7 +333,10 @@ func TestTheScriptAfterTheListIsRemoved(t *testing.T) {
 		if r.Runs[0].Problem != "" || len(r.Grants) != 3 || r.Runs[1].Problem != "" || r.Runs[1].Writes != 0 {
 			t.Fatalf("%d grants, second run writes %d\n%s%s\n%s", len(r.Grants), r.Runs[1].Writes, r.Runs[0].Problem, r.Runs[1].Problem, output)
 		}
-		for _, says := range []string{"Granted DeviceManagementConfiguration.Read.All", "Wait until the profile page in VERNIMP says that no Intune profile has the mark", "'Made before'", "Subject name format: the value that the profile page shows"} {
+		if waits := strings.Contains(output, "Wait until the profile page in VERNIMP says that no Intune profile has the mark"); waits != (i != 2) {
+			t.Errorf("profile %d waits = %v:\n%s", i, waits, output)
+		}
+		for _, says := range []string{"Granted DeviceManagementConfiguration.Read.All", "'Made before'", "Subject name format: the value that the profile page shows"} {
 			if !strings.Contains(output, says) {
 				t.Errorf("the output lacks %q:\n%s", says, output)
 			}
@@ -342,7 +348,7 @@ func TestTheScriptAfterTheListIsRemoved(t *testing.T) {
 			t.Error("the output has a mark")
 		}
 		for _, profile := range r.Profiles {
-			if profile["id"] == "e1" && profile["subjectNameFormatString"] != there["subjectNameFormatString"] {
+			if profile["id"] == "e1" && profile["subjectNameFormatString"] != jobs[i].Profiles[0]["subjectNameFormatString"] {
 				t.Error("the script changed the existing profile")
 			}
 		}

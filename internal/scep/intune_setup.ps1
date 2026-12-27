@@ -197,7 +197,7 @@
             }
             Write-Host 'The script gives this app one permission of Microsoft Graph and changes nothing else: DeviceManagementConfiguration.Read.All'
             Write-Host 'With it the app can read all device configuration and compliance policies of Intune with their assignments, at any time and without a signed-in user. It cannot change them.'
-            Write-Host 'VERNIMP uses it only to read the device configurations and the assignments of its own SCEP profile there. It keeps only what it needs of the SCEP profiles.'
+            Write-Host 'VERNIMP uses it only to read the device configurations and, for enrollment without a list of device IDs, the assignments of the SCEP profiles in this tenant that belong to VERNIMP. It keeps only what it needs of the SCEP profiles.'
             Write-Host ''
             if ("$(Read-Host 'Give this app the permission? Enter yes or no')".Trim() -notin 'yes', 'y') { Write-Host 'Nothing was changed.'; return }
             try { $null = Once { Graph POST "v1.0/servicePrincipals/$($principal.id)/appRoleAssignments" @{ principalId = $principal.id; resourceId = $graph; appRoleId = $role } } }
@@ -342,7 +342,9 @@
         if ($v.Approve) { $next += 'Approve the enrollment on the same page. Devices get no certificate before that.' }
         if ($wrong) {
             $first = ''
-            if ($wrong -contains 'subject name format') { $first = 'Wait until the profile page in VERNIMP says that no Intune profile has the mark. If you go on earlier, the new mark can be lost. Then: ' }
+            # An old mark has to be gone from VERNIMP's view first. With the current one there is nothing to wait for.
+            $mark = [regex]::Match($v.Scep.Subject, '[A-Z2-7]{26}').Value
+            if ($wrong -contains 'subject name format' -and !"$($scep.subjectNameFormatString)".ToUpperInvariant().Contains($mark)) { $first = 'Wait until the profile page in VERNIMP says that no Intune profile has the mark. If you go on earlier, the new mark can be lost. Then: ' }
             $next += "${first}In Intune, correct the profile '$($scep.displayName)'.`n" + (@($wrong | ForEach-Object { "     - $($right[$_])" }) -join "`n")
         }
         elseif ($v.Scep -and $v.ReadsProfiles) { $next += 'Wait until the profile page in VERNIMP asks for it. Then assign these profiles in Intune to the same group of Windows devices. Start with one device.' }

@@ -86,13 +86,13 @@ func TestTenantDeviceIdentityProfiles(t *testing.T) {
 			}
 		}
 	}
-	// The revision of the groups is for the same people as the names.
+	// The groups and their revision are for the same people as the names.
 	_, err = s.cell("alpha").ExecContext(w.ctx, `UPDATE scep_device_proofs SET lost='',problem='confirm',asking=1,assigned='group',pinned='{"id":"own"}' WHERE profile_id=?`, all["id"])
 	cellOK(t, err)
 	for who, sees := range map[*cellClient]bool{&customer: true, &operator: false, &viewer: false} {
 		one := who.must(t, 200, "GET", path, nil)["deviceEnrollment"].(map[string]any)
-		if one["state"] != "confirm" || (one["assignmentsRevision"] != nil) != sees {
-			t.Errorf("revision for administrators %v: %v", sees, one)
+		if one["state"] != "confirm" || (one["assignmentsRevision"] != nil) != sees || (one["assignments"] != nil) != sees {
+			t.Errorf("groups for administrators %v: %v", sees, one)
 		}
 	}
 }

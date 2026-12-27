@@ -3,6 +3,7 @@ package intune_test
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -181,5 +182,27 @@ func TestReadProfilesWithTheirAssignments(t *testing.T) {
 	d.Configurations("https://elsewhere.example.test/next", []any{exact})
 	if got, err := c.ReadProfiles(t.Context(), app, chosen); !errors.Is(err, intune.ErrForeignPage) || len(got.Profiles) != 1 {
 		t.Errorf("a list that ends early: %+v %v", got, err)
+	}
+}
+
+// Only what gives the profile to somebody counts as assigned.
+func TestTargetsOfAnAssignment(t *testing.T) {
+	const kind, filter, mode = `{"@odata.type":"#microsoft.graph.`, `"deviceAndAppManagementAssignmentFilterId":`, `"deviceAndAppManagementAssignmentFilterType":`
+	for text, want := range map[string]struct {
+		targets  []intune.Assignment
+		assigned bool
+	}{
+		"": {nil, false},
+		kind + `exclusionGroupAssignmentTarget","groupId":"g1"}`: {[]intune.Assignment{{Kind: "excluded_group", GroupID: "g1"}}, false},
+		kind + `exclusionGroupAssignmentTarget","groupId":"g1"}` + "\n" + kind + `groupAssignmentTarget","groupId":"g2",` + filter + `"f1",` + mode + `"include"}`: {[]intune.Assignment{{Kind: "excluded_group", GroupID: "g1"}, {Kind: "group", GroupID: "g2", FilterID: "f1", FilterMode: "include"}}, true},
+		kind + `allDevicesAssignmentTarget",` + filter + `null,` + mode + `"none"}`:                                                                                {[]intune.Assignment{{Kind: "all_devices"}}, true},
+		kind + `allDevicesAssignmentTarget",` + filter + `"00000000-0000-0000-0000-000000000000",` + mode + `"none"}`:                                              {[]intune.Assignment{{Kind: "all_devices"}}, true},
+		kind + `allLicensedUsersAssignmentTarget",` + filter + `"f1",` + mode + `"exclude"}`:                                                                       {[]intune.Assignment{{Kind: "all_users", FilterID: "f1", FilterMode: "exclude"}}, true},
+		kind + `somethingNew"}`: {[]intune.Assignment{{Kind: "other"}}, true},
+		"not JSON":              {[]intune.Assignment{{Kind: "other"}}, true},
+	} {
+		if got := intune.Targets(text); !slices.Equal(got, want.targets) || intune.Assigned(text) != want.assigned {
+			t.Errorf("%s: %+v, assigned %v", text, got, intune.Assigned(text))
+		}
 	}
 }

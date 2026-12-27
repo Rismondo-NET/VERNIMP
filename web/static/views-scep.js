@@ -713,7 +713,7 @@
       case 'failed': return step(html`The profiles in Intune could not be read. ${e.detail}`, 'Wait, VERNIMP tries again by itself. Or check now.');
       case 'missing': return step('No Intune profile has the mark of this profile yet.', html`Run the script below, which creates it. If you have one already, set its <strong>Subject name format</strong> to the current value${format}`);
       case 'assign': return step(html`The Intune profile ${name} is assigned to nobody.`, html`In Intune, assign it and its trusted certificate profiles to the same group of devices. Start with one device, and check the ID in its certificate before you add more.`);
-      case 'confirm': return step(html`The assignments of the Intune profile ${name} changed.`, 'Compare its groups and filters in Intune, then accept them.', button('Accept assignments…', { action: 'confirm-scep-intune-assignments', tone: 'primary' }));
+      case 'confirm': return step(html`The assignments of the Intune profile ${name} changed.`, 'Compare its groups and filters with Intune, then accept them.', button('Accept assignments…', { action: 'confirm-scep-intune-assignments', tone: 'primary' }));
       case 'open': return step(html`The Intune profile ${name} could request the ID of any device. ${e.detail}`, 'Correct or delete it in Intune, or use a list of devices here.');
       case 'format': return step(html`The Intune profile ${name} has the mark, but other settings.`, html`Correct it in Intune. It needs a device certificate, no alternative names and exactly this <strong>Subject name format</strong>${format}`);
       case 'copy': return step(html`Another Intune profile has the same mark: ${name}.`, 'Keep one and delete the others in Intune.');
@@ -1314,9 +1314,13 @@
       <p>This page then shows the new subject name format for the Intune profile.</p>`,
     'Create new mark', () => api.call('newSCEPIntuneMark', { params: { id: p.id }, body: {} }), { done: async () => { await V.app.reload(); toast('New mark created.', { tone: 'success' }); } });
   });
+  const TARGETS = { group: 'Group', excluded_group: 'Excluded group', all_devices: 'All devices', all_users: 'All users', other: 'A target that VERNIMP does not know' };
+  const targetText = (a) => html`${TARGETS[a.kind] || TARGETS.other}${a.groupId && html` <code class="break">${a.groupId}</code>`}${a.filterId && html`, ${a.filterMode === 'exclude' ? 'without devices that match the filter' : 'only devices that match the filter'} <code class="break">${a.filterId}</code>`}`;
   V.actions.register('confirm-scep-intune-assignments', () => {
     const { profile: p } = V.current.data;
-    decide('Accept the assignments', html`<p>Compare the groups and filters of <strong class="break">${p.deviceEnrollment?.intuneProfile || 'the Intune profile'}</strong> in Intune first. Devices in them can then get certificates.</p>`,
+    decide('Accept the assignments', html`<p>VERNIMP read these assignments of <strong class="break">${p.deviceEnrollment?.intuneProfile || 'the Intune profile'}</strong>:</p>
+      <ul id="scep-assignments">${(p.deviceEnrollment?.assignments || []).map((a) => html`<li>${targetText(a)}</li>`)}</ul>
+      <p>Compare the IDs with Intune first. Devices that get the profile this way can then get certificates.</p>`,
       'Accept assignments', async () => {
         try { await api.call('confirmSCEPIntuneAssignments', { params: { id: p.id }, body: { revision: p.deviceEnrollment?.assignmentsRevision || '' } }); } catch (error) {
           if (error.status !== 409) throw error;

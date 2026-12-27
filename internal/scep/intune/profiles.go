@@ -113,6 +113,54 @@ func (c *Client) ReadProfiles(ctx context.Context, app App, chosen func(Certific
 	return out, failed
 }
 
+// Assignment is one target of an Intune profile, to show it to an administrator.
+type Assignment struct {
+	// Kind is group, excluded_group, all_devices, all_users or other.
+	Kind    string `json:"kind"`
+	GroupID string `json:"groupId,omitempty"`
+	// FilterID is a filter that a device has to match, or with FilterMode
+	// exclude, one that it must not match.
+	FilterID   string `json:"filterId,omitempty"`
+	FilterMode string `json:"filterMode,omitempty"`
+}
+
+// Targets lists what an entry of Reading.Assignments names, in its order. A
+// target that is not known is listed as other.
+func Targets(assignments string) []Assignment {
+	kinds := map[string]string{
+		"#microsoft.graph.groupAssignmentTarget":            "group",
+		"#microsoft.graph.exclusionGroupAssignmentTarget":   "excluded_group",
+		"#microsoft.graph.allDevicesAssignmentTarget":       "all_devices",
+		"#microsoft.graph.allLicensedUsersAssignmentTarget": "all_users",
+	}
+	out := []Assignment{}
+	for line := range strings.Lines(assignments) {
+		var target struct {
+			Type       string `json:"@odata.type"`
+			Group      string `json:"groupId"`
+			Filter     string `json:"deviceAndAppManagementAssignmentFilterId"`
+			FilterMode string `json:"deviceAndAppManagementAssignmentFilterType"`
+		}
+		a := Assignment{Kind: "other"}
+		if json.Unmarshal([]byte(line), &target) == nil {
+			if kind := kinds[target.Type]; kind != "" {
+				a.Kind = kind
+			}
+			if a.GroupID = target.Group; target.Filter != "" && target.FilterMode != "none" {
+				a.FilterID, a.FilterMode = target.Filter, target.FilterMode
+			}
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+// Assigned says whether an entry of Reading.Assignments names anybody. Excluded
+// groups alone do not.
+func Assigned(assignments string) bool {
+	return slices.ContainsFunc(Targets(assignments), func(a Assignment) bool { return a.Kind != "excluded_group" })
+}
+
 // plainID keeps an ID that Graph sent from changing the address it is put into.
 func plainID(id string) bool {
 	return id != "" && !strings.ContainsFunc(id, func(r rune) bool {

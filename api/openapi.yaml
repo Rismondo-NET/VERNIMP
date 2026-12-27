@@ -17202,12 +17202,23 @@ components:
             description: Present for a connected device identity profile without a list. It is the result of the check of the Intune profiles alone. Devices can enroll only if status is active too.
             required: [state, markLost]
             properties:
-              state: {type: string, enum: ['on', unread, refused, failed, missing, assign, confirm, new_mark, open, format, copy, changed], description: 'The one thing to do next. on: the check has passed. unread: Intune was not read yet, not in the last 5 minutes, or not with this app registration. refused: the app registration may not read the profiles. failed: the reading failed. missing: no Intune profile has the mark. assign: the Intune profile has no group. confirm: its groups or filters were seen to change, and this stays until somebody accepts them, also when the change is taken back. open: another Intune profile can ask for the mark of this profile with the ID of any device, or VERNIMP cannot judge it. format, copy, changed: the Intune profile with the mark does not have the expected settings, exists twice, or was changed. new_mark: the mark no longer counts.'}
+              state: {type: string, enum: ['on', unread, refused, failed, missing, assign, confirm, new_mark, open, format, copy, changed], description: 'The one thing to do next. on: the check has passed. unread: Intune was not read yet, not in the last 5 minutes, or not with this app registration. refused: the app registration may not read the profiles. failed: the reading failed. missing: no Intune profile has the mark. assign: the Intune profile has no group, or only excluded ones. confirm: its groups or filters were seen to change, and this stays until somebody accepts them, also when the change is taken back. open: another Intune profile can ask for the mark of this profile with the ID of any device, or VERNIMP cannot judge it. format, copy, changed: the Intune profile with the mark does not have the expected settings, exists twice, or was changed. new_mark: the mark no longer counts.'}
               markLost: {type: boolean, description: 'The profile needs a new mark, once the state is settled.'}
               cause: {type: string, enum: [open, format, copy, changed, early, gap, restored], description: Why the mark no longer counts.}
               intuneProfile: {type: string, description: 'The Intune profile that the state is about. Only for administrators.'}
               detail: {type: string, description: What Intune or Entra ID said. Only for administrators.}
               assignmentsRevision: {type: string, description: 'Names the groups and filters that the state confirm is about, for POST intune-assignments. Only for administrators.'}
+              assignments:
+                type: array
+                description: The assignments that the state confirm is about, as Intune returned them. Only for administrators.
+                items:
+                  type: object
+                  required: [kind]
+                  properties:
+                    kind: {type: string, enum: [group, excluded_group, all_devices, all_users, other]}
+                    groupId: {type: string, description: Object ID of the group in Entra ID.}
+                    filterId: {type: string, description: ID of the assignment filter in Intune.}
+                    filterMode: {type: string, description: 'include: only devices that match the filter. exclude: only devices that do not.'}
               readAt: {type: string, format: date-time, description: Start of the last complete reading.}
           stopped:
             type: object

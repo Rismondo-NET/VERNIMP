@@ -203,7 +203,7 @@ func (d *deviceProof) take(r deviceReading, itself bool) {
 		d.problem = proofMissing
 	case own[0].ID == "" || own[0].Version == "" || own[0].Modified == "":
 		d.problem, d.detail, d.gap = proofFailed, "Microsoft Graph did not say which version of the Intune profile it has, so VERNIMP cannot tell whether it changes.", true
-	case d.pinned == nil && r.Assignments[own[0].ID] == "":
+	case d.pinned == nil && !intune.Assigned(r.Assignments[own[0].ID]):
 		d.problem, d.about = proofAssign, shown(own[0].Name, 256)
 	case d.lost != "":
 	case d.pinned == nil:
@@ -223,7 +223,7 @@ func (d *deviceProof) end(finding string) {
 
 // asks is what the assignments wait for: a group, or somebody who accepts them.
 func (d *deviceProof) asks() string {
-	if d.assigned == "" {
+	if !intune.Assigned(d.assigned) {
 		return proofAssign
 	}
 	return proofConfirm
@@ -294,12 +294,13 @@ type DeviceEnrollment struct {
 	MarkLost bool `json:"markLost"`
 	// Cause says why the mark was lost.
 	Cause string `json:"cause,omitempty"`
-	// The next three are only for people who may change the profile.
-	// AssignmentsRevision names the assignments that the state confirm is about.
-	IntuneProfile       string     `json:"intuneProfile,omitempty"`
-	Detail              string     `json:"detail,omitempty"`
-	AssignmentsRevision string     `json:"assignmentsRevision,omitempty"`
-	ReadAt              *time.Time `json:"readAt,omitempty"`
+	// The next four are only for people who may change the profile. Assignments
+	// are what the state confirm is about, and AssignmentsRevision names them.
+	IntuneProfile       string              `json:"intuneProfile,omitempty"`
+	Detail              string              `json:"detail,omitempty"`
+	AssignmentsRevision string              `json:"assignmentsRevision,omitempty"`
+	Assignments         []intune.Assignment `json:"assignments,omitempty"`
+	ReadAt              *time.Time          `json:"readAt,omitempty"`
 }
 
 // proof loads the mark of a device identity profile and what is known about it.
@@ -325,7 +326,7 @@ func (s *Server) proof(ctx context.Context, q store.Querier, p *Profile) error {
 	}
 	e := &DeviceEnrollment{State: d.state(p.Intune, s.now()), MarkLost: d.lost != "", Cause: d.lost, IntuneProfile: d.about, Detail: d.detail}
 	if e.State == proofConfirm {
-		e.AssignmentsRevision = d.revision()
+		e.AssignmentsRevision, e.Assignments = d.revision(), intune.Targets(d.assigned)
 	}
 	if d.read != 0 {
 		at := store.T(d.read)
