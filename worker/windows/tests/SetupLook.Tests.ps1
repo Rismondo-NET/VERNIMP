@@ -215,6 +215,26 @@ foreach ($fresh in $true, $false) {
 '@ | Should -BeExactly 'success'
     }
 
+    It 'offers a new review after interrupted uninstall and clears it when a backup is required' {
+        Invoke-Wizard @'
+foreach ($look in 'Light','Dark') {
+    foreach ($width in 390,1280,1920) {
+        Set-SetupResult @{ Step = 'ReleaseBlocked'; CanReview = $true; Message = 'Program files remain in agent-code. Choose Review removal to finish removing the program and identity.' }
+        Set-View $look 1 $width 844
+        $review = $controls.ShowRelease
+        if ($state.Next -cne 'Check' -or $controls.Action.Content -cne 'Check again') { throw 'no retry' }
+        if ($review.Visibility -ne 'Visible' -or !$review.IsEnabled -or $review.IsDefault -or (Get-Place $review).Right -gt $width) { throw "review at $width" }
+        & $pages.Release
+        if ($controls.Release.Visibility -ne 'Visible' -or $controls.Release.IsDefault) { throw 'release' }
+        Set-SetupResult @{ Step = 'ReleaseBlocked'; Message = 'Move the unfinished removal to a protected backup.' }
+        if ($state.CanReview -or $review.Visibility -eq 'Visible' -or $controls.Release.Visibility -eq 'Visible') { throw 'stale review' }
+        & $pages.Released
+        if ($state.Next -cne 'Check' -or $controls.Action.Content -cne 'Connect...') { throw 'connect' }
+    }
+}
+'@ | Should -BeExactly 'success'
+    }
+
     It 'names the possible retained keys after a release and clears the notice on the next page' {
         Invoke-Wizard @'
 $name = 'VernimpWorker-' + '3' * 32

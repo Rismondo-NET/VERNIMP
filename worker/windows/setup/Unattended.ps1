@@ -14,8 +14,8 @@
 #  16  An agent service, worker task or state already exists, belongs to another server, or its server no
 #      longer accepts it. Run the setup interactively to connect the computer anew. An empty folder is no
 #      state: it is removed just before the installation.
-#  17  The server could not be reached for its settings. 10 to 17 change nothing, with one
-#      exception: an empty folder of the agent can be gone after 14.
+#  17  The server could not be reached for its settings. Preflight refusals leave both folders
+#      alone. Once installation begins, empty folders and idle, empty locks may already be gone.
 #  20  Enrollment not sent (TLS or connection). 21 Refused by the server. Local state was removed.
 #  22  Request accepted but the service was not installed. The worker task keeps claiming with the
 #      saved receipt; run the setup EXE interactively to finish. Do not enroll again.
@@ -108,6 +108,19 @@ function Test-SetupFolderEmpty([string] $Directory) {
         !@(Get-ChildItem -LiteralPath $Directory -Force -ErrorAction Stop).Count
 }
 
+# A refusal must not even create the machine maintenance lock. Check again
+# after fetching settings, before the guarded cleanup reopens every lock.
+function Test-SetupRemovalBlocked([string] $Path) {
+    if (!(Test-Path -LiteralPath $Path -ErrorAction Stop)) { return $false }
+    Assert-WorkerAncestors $Path
+    Assert-WorkerStateTree $Path
+    foreach ($entry in Get-ChildItem -LiteralPath $Path -Force -ErrorAction Stop) {
+        if ($entry.PSIsContainer -or $entry.Name -cnotin $script:WorkerRemovalLocks) { return $true }
+        Assert-WorkerRemovalLock $Path $entry
+    }
+    return $false
+}
+
 function Invoke-SetupUnattended {
     try { $arguments = ConvertFrom-SetupArguments (Read-SetupArgumentFile $ArgumentFile) }
     catch { return $script:SetupExit.Arguments }
@@ -119,11 +132,7 @@ function Invoke-SetupUnattended {
         # Uninstalling keeps the identity.
         $kept = Get-SetupKept $directory
         $pending = $directory + '.removing'
-        if (!$kept -and (Test-Path -LiteralPath $pending -ErrorAction Stop)) {
-            Assert-WorkerAncestors $pending
-            Assert-WorkerStateTree $pending
-            if (@(Get-ChildItem -LiteralPath $pending -Force -ErrorAction Stop | Where-Object { $_.PSIsContainer -or $_.Name -cnotin $script:WorkerRemovalLocks -or $_.Length }).Count) { return $script:SetupExit.Existing }
-        }
+        if (!$kept -and (Test-SetupRemovalBlocked $pending)) { return $script:SetupExit.Existing }
         $folder = $null -eq $kept -and (Test-Path -LiteralPath $directory -ErrorAction Stop)
         $empty = $folder -and (Test-SetupFolderEmpty $directory)
     } catch { return $script:SetupExit.Existing }
@@ -156,15 +165,16 @@ function Invoke-SetupUnattended {
         RootFile = (Join-Path $PSScriptRoot 'vernimp-root.pem'); RootFingerprint = $arguments.RootSha256
     }
     if ($arguments.CodeFile) { $options.CodeFile = $arguments.CodeFile } else { $options.RequestAdoption = $true }
-    if ((Get-WorkerLocalService 'VERNIMPAgent') -or (Get-OwnedWorkerTask $directory) -or
-        (Test-WorkerRemovalPending $pending)) { return $script:SetupExit.Existing }
-    if ($empty) {
-        # The server was asked since the first look. The deletion itself fails when something is in the folder.
-        try {
+    # The server was asked since the first look. Recheck both folders and
+    # registrations before even opening a maintenance guard for cleanup.
+    try {
+        if ((Get-WorkerLocalService 'VERNIMPAgent') -or (Get-OwnedWorkerTask $directory)) { return $script:SetupExit.Existing }
+        if ($empty) {
             if (!(Test-SetupFolderEmpty $directory)) { return $script:SetupExit.Existing }
-            [IO.Directory]::Delete($directory)
-        } catch { return $script:SetupExit.Existing }
-    }
+        } elseif (Test-Path -LiteralPath $directory -ErrorAction Stop) { return $script:SetupExit.Existing }
+        if ((Test-SetupRemovalBlocked $pending) -or (Test-WorkerRemovalPending $pending)) { return $script:SetupExit.Existing }
+        if ($empty) { [IO.Directory]::Delete($directory) }
+    } catch { return $script:SetupExit.Existing }
     # -NonInteractive makes any unexpected prompt fail instead of waiting.
     & "$PSScriptRoot/Install-Worker.ps1" @options -ReadOnly -FreshInstallOnly *> $null
     $installed = Get-SetupInstallExit $LASTEXITCODE

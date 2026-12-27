@@ -22,7 +22,6 @@ $lock = $null; $operationLock = $null; $guard = $null; $install = $null; $state 
 try {
     $directory = Get-WorkerDirectory
     $destination = $directory + '.removing'
-    $cleared = [IO.Directory]::Exists($destination) -and !(Test-WorkerRemovalPending $destination)
     if ($null -ne (Get-WorkerLocalService 'VERNIMPAgent')) { throw 'The agent runs as a Windows service. Nothing was removed. Uninstall VERNIMP Agent in Windows first. To delete its identity and records too, run this script again afterwards from Agent and scripts (.zip), which the console offers under Agents.' }
     $guard = Open-WorkerRemovalGuard
     Assert-WorkerAncestors $directory
@@ -31,23 +30,26 @@ try {
     # Connect again in the setup leaves the former agent beside the folder. This script never removes it.
     $parent = Split-Path -Parent $directory
     $asides = @(if ([IO.Directory]::Exists($parent)) { [IO.Directory]::GetDirectories($parent, (Split-Path -Leaf $directory) + '.before-*') })
+    $cleared = $false
     if ([IO.Directory]::Exists($destination)) {
-        if ((Test-Path -LiteralPath $directory) -or (Get-OwnedWorkerTask $directory)) {
-            throw "Another agent or task exists in $directory alongside an unfinished removal in $destination. Follow the agent guide under Windows: remove the agent completely before retrying."
+        if (Test-Path -LiteralPath $directory) {
+            throw "Another agent folder exists at $directory. Keep it in place. Move $destination to a protected backup as described in the agent guide before retrying."
         }
-        $directory = $destination
+        if (Get-OwnedWorkerTask $directory) { throw "Another agent task exists. Check VERNIMP Worker in Task Scheduler before finishing removal in $destination." }
+        $cleared = Remove-WorkerRemovalRemnant $destination
+        if (!$cleared) { $directory = $destination }
     }
     $aside = if ($asides.Count) { ' The setup set a former agent aside in ' + ($asides -join ', ') + '. It stays, with the key of that agent. Delete it when nothing in it is needed.' } else { '' }
     if (![IO.Directory]::Exists($directory)) {
-        $task = try { Get-OwnedWorkerTask $directory } catch { 'not ours' }
+        $task = Get-OwnedWorkerTask $directory
         if ($null -ne $task) { throw ('The folder ' + $directory + ' is not there, but the task VERNIMP Worker is still registered. Nothing was removed. Check the task in Task Scheduler and delete it if no agent of this computer uses it.') }
         & $clean
-        if ($cleared) { Initialize-WorkerTls; Write-Host (Get-WorkerRemovalNotice -Uncertain) }
+        if ($cleared) { Write-Host (Get-WorkerRemovalNotice -Uncertain) }
         Write-Host ('The agent was already removed: ' + $directory + ' is not there.' + $aside); exit 0
     }
     # A task still registered for this folder might use its locks.
-    $task = try { Get-OwnedWorkerTask $directory } catch { 'not ours' }
-    if ($null -ne $task) { Assert-WorkerStateTree $directory }
+    $task = Get-OwnedWorkerTask $directory
+    if ($null -ne $task) { Assert-WorkerStateTree $directory -Removal }
     elseif (Remove-WorkerRemovalRemnant $directory) {
         & $clean
         Write-Host ("The agent was already removed. Setup cleared its folder $directory. Nothing of it is left now." + $aside)
@@ -61,18 +63,22 @@ try {
         exit 0
     }
     Initialize-WorkerTls # the identity file and the journal are read by the C# decoder
-    Assert-WorkerRemovalFiles $directory
+    Assert-WorkerRemovalFiles $directory -Detached:($directory -ceq $destination)
+    if ($directory -ceq $destination -and ![IO.File]::Exists((Join-Path $directory 'identity.json'))) {
+        throw "Move the remaining files in $directory to a protected backup. No identity or removal decision remains. Run setup again."
+    }
     # -Force accepts unfinished records, never another installer or a live delivery.
     try { $operationLock = Open-WorkerOperationLock $directory }
     catch { throw "A worker operation may be in flight. Check $directory\operation.lock permissions and the running task or delivery before trying again." }
-    & $clean
     try {
         $file = Get-WorkerRemovalIdentityFile $directory
         $state = Read-WorkerIdentityState $directory $file
     }
     catch { throw ('The identity of the agent in ' + $directory + ' is missing or can''t be read. Nothing was removed, and its records stay, because without it the key of the agent can''t be found. Restore identity.json from a backup, then run this again.') }
     $digest = Get-WorkerRemovalDigest $directory
-    $key = Open-WorkerRemovalKey $state.key $state.public_key
+    $key = if ($state.public_key.Length -ge 16 -and @($asides | Where-Object { $_.EndsWith('.before-' + $state.public_key.Substring(0,16), [StringComparison]::OrdinalIgnoreCase) }).Count) {
+        $null # A former agent may still need this key.
+    } else { Open-WorkerRemovalKey $state.key $state.public_key }
     $checked = @{ File = $file; Digest = $digest; Present = $null -ne $key }
     if ($key) { $key.Dispose() }
     try { $install = [IO.File]::Open((Join-Path $directory 'agent-install.lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
@@ -93,7 +99,7 @@ try {
             if ($current.public_key -cne $state.public_key -or $current.key -cne $state.key -or (Get-WorkerRemovalDigest $directory) -cne $digest) { throw 'Another agent has taken the place of this one. Nothing was removed.' }
         } finally { if ($current['receipt']) { $current.receipt.Dispose() } }
     }
-    $locks = Enter-WorkerUninstall $directory (New-WorkerClock) { . $same; Stop-WorkerTask $directory } {
+    $locks = Enter-WorkerUninstall $directory (New-WorkerClock) { . $same; Assert-WorkerRemovalInstance $directory; Stop-WorkerTask $directory } {
         . $same
         if (!$Force) { Assert-WorkerSettled $directory }
         Assert-WorkerRemovalFiles $directory -Locked
@@ -123,7 +129,8 @@ try {
 } catch {
     if ($_.Exception.Message -clike 'Cannot open *' -or $_.Exception.Message -clike 'The worker is still running.*' -or $_.Exception.Message -clike 'An unfinished change is recorded.*' -or $_.Exception.Message -clike 'The agent runs as a Windows service.*' -or $_.Exception.Message -clike 'Another agent *' -or $_.Exception.Message -clike 'This file can''t be deleted: *' -or $_.Exception.Message -clike 'An unfinished certificate import can''t be undone: *' -or $_.Exception.Message -clike 'The records of the agent can''t be read, *' -or $_.Exception.Message -clike 'The identity of the agent in *' -or $_.Exception.Message -clike 'The folder * is not there, but the task *') { Write-Host $_.Exception.Message }
     elseif ($_.Exception.Message -clike 'A worker operation may be in flight.*' -or $_.Exception.Message -clike 'The agent folder could not be renamed.*' -or $_.Exception.Message -clike 'The agent key could not be removed.*') { Write-Host $_.Exception.Message }
-    elseif ($_.Exception.Message -clike 'Move *') { Write-Host $_.Exception.Message }
+    elseif ($_.Exception.Message -cmatch '^(Move |The worker is still running )') { Write-Host $_.Exception.Message }
+    elseif ($_.Exception.Message -in 'worker_task_not_owned','worker_task_query_failed') { Write-Host 'Check access to Task Scheduler and verify the VERNIMP Worker task belongs to this installation before retrying.' }
     elseif ($_.Exception.Message -eq 'removal_changed') { Write-Host "The remaining files in $directory no longer match the removal decision. Restore the original records before trying again." }
     else { Write-Host 'Uninstall did not finish. Inspect the worker task and protected state before retrying.' }
     exit 1

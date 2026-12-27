@@ -171,7 +171,7 @@ Silent setup installs and starts the service while the host waits for review. It
 
 If the agent was uninstalled before and its server still accepts the computer, silent setup installs it again with the kept identity and ends with 0.
 
-Exit codes 10 to 17 change nothing on the host, with one exception: after 14, an empty folder `C:\ProgramData\VERNIMP-Worker` can be gone.
+Silent setup checks for an existing service or task before cleanup. After it verifies the server, root and computer name, a fresh install can clear an empty agent folder and an unused `.removing` folder containing only empty locks. This can leave the maintenance lock in Program Files, even if the installer subsequently refuses the code file (14). An active lock or other records in the unfinished removal block fresh installation (16). Open setup interactively to review them.
 
 ### Microsoft Defender blocks the setup or the agent
 
@@ -1210,15 +1210,19 @@ Use this when the computer is leaving its server or customer. To reinstall with 
 
 If setup can't read `identity.json`, choose **Check again**, then try a backup of this computer. Without a backup, **Review removal** shows the file's SHA-256. **Continue** asks for a second confirmation. Setup refuses a missing or changed file, more than one spelling of its name and unreadable or unfinished records. It leaves keys and certificates in Windows when the identity is damaged or the key cannot be verified. Note the key names shown after removal. A name alone does not establish which agent owned the key. Check your records and the certificates that use it before deciding what to keep.
 
-If setup reports unfinished work, let the agent finish or resolve the change it names. Restore damaged records before retrying. If the Windows service or task could not restart, check the reported state in Windows Services and Task Scheduler. With the original identity still in place, run setup again to reinstall a missing service or finish removal.
+If setup reports unfinished work, let the agent finish or resolve the change it names. Restore damaged records before retrying. If the Windows service or task could not restart, check the reported state in Windows Services and Task Scheduler. With a readable identity and no remaining task, **Check again** can offer **Install agent**. If the task or program files remain after a failed uninstall, choose **Review removal** only if you intend to remove the identity too.
+
+The running agent normally holds `instance.lock`. If setup cannot verify the holder, check the named file and the registered service or scheduled task. Close other programs using it and retry. Never delete a busy lock. If setup cannot verify a file or directory, move the named item to a protected backup and choose **Check again**. This includes local policy files such as `adcs-operations.json` and `release-keys.json`, and an externally supplied `tomcat-inventory.json`. Moving a policy file changes what the running agent allows. Stop the agent safely before moving it and restore the policy if you cancel removal.
 
 #### Finish an interrupted removal
 
 Use the current setup. Older installers can create a second agent during recovery.
 
 1. Close programs using files in `C:\ProgramData\VERNIMP-Worker.removing` and reopen setup. When this is the only folder, setup checks the saved removal decision against the remaining files and finishes the approved removal. Without that decision, it reviews the identity and work again. Keep `removal.json` with its original files. Setup clears empty and unused lock-only remnants automatically.
-2. If both `VERNIMP-Worker` and a populated `VERNIMP-Worker.removing` exist, keep the active folder in place. Check its computer, server and fingerprint against **Systems → Agents**. You can still update and reconnect this agent. Keep both sets of keys. Never combine the folders or copy an identity between them.
+2. If both `VERNIMP-Worker` and a populated `VERNIMP-Worker.removing` exist, keep the active folder in place. Check its computer, server and fingerprint against **Systems → Agents**. You can still check and update the active agent or choose **Install agent** to return with a retained identity that the server accepts. If the server refuses the identity, **Connect again** requires the protected backup in step 3 first. So does removing the active agent. Keep both sets of keys. Never combine the folders or copy an identity between them.
 3. As administrator, rename only the inactive `VERNIMP-Worker.removing` folder on the same volume to a unique backup name such as `VERNIMP-Worker.removing-backup-1`. Verify that only Administrators and SYSTEM can access it. Reopen setup and check the active agent again. Keep the backup until you have identified its owner. To finish that older removal later, first release the active agent when it is due for retirement. Only with no active agent, service or task, restore the backup's original `.removing` name and run setup again.
+
+If only `removal.json.new` was written, move that unfinished file to a protected backup and review removal again. If setup cannot confirm the result after an interruption, check the listed keys and any remaining sign-in certificates in Windows. Some certificates may already have been removed.
 
 #### Remove an older agent with the support scripts
 

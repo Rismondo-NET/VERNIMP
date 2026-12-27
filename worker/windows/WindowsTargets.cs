@@ -79,6 +79,46 @@ namespace Vernimp.Windows {
         internal static extern bool GetFileInformationByHandle(SafeFileHandle file, out FileInfo info);
     }
 
+    // Ask Restart Manager about this file only. Never request a shutdown.
+    // More than one holder, PID reuse or an incomplete query proves nothing.
+    public static class InstanceLock {
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct Holder {
+            public int ProcessId;
+            public uint StartLow, StartHigh;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string Application;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string Service;
+            public uint Type, Status, Session, Restartable;
+        }
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern int RmStartSession(out uint session, uint flags, StringBuilder key);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern int RmRegisterResources(uint session, uint count, string[] paths, uint apps, IntPtr processes, uint services, IntPtr names);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("rstrtmgr.dll", ExactSpelling = true)]
+        private static extern int RmGetList(uint session, out uint needed, ref uint count, [Out] Holder[] holders, out uint reason);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("rstrtmgr.dll", ExactSpelling = true)]
+        private static extern int RmEndSession(uint session);
+
+        public static int Owner(string path) {
+            uint session, needed, count = 1, reason;
+            if (RmStartSession(out session, 0, new StringBuilder(33)) != 0) return 0;
+            try {
+                var holders = new Holder[1];
+                if (RmRegisterResources(session, 1, new[] { path }, 0, IntPtr.Zero, 0, IntPtr.Zero) != 0 ||
+                    RmGetList(session, out needed, ref count, holders, out reason) != 0 || count != 1) return 0;
+                var owner = holders[0];
+                using (var process = Process.GetProcessById(owner.ProcessId)) {
+                    long start = ((long)owner.StartHigh << 32) | owner.StartLow;
+                    return process.StartTime.ToFileTimeUtc() == start ? owner.ProcessId : 0;
+                }
+            } finally { RmEndSession(session); }
+        }
+    }
+
     // DELETE access and no sharing pin the checked name, contents and disposition
     // to the same file. Never follow a link or delete a second name for a file.
     public sealed class RemovalFile : IDisposable {

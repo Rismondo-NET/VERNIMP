@@ -728,6 +728,12 @@ Describe 'Uninstall takes both locks before it unregisters the task' {
         $again = Open-WorkerLock $directory # nothing was left locked by the failed attempt
         $again.Dispose()
     }
+    It 'refuses a lock that gained content during the stop before unregistering' {
+        $path = Join-Path $directory 'instance.lock'
+        { Enter-WorkerUninstall $directory $clock { [IO.File]::WriteAllText($path,'keep') } $unregister } | Should -Throw '*instance.lock*'
+        $script:order.Count | Should -Be 0
+        [IO.File]::ReadAllText($path) | Should -BeExactly 'keep'
+    }
     It 'does not dispose an operation lock the caller already holds' {
         $held = Open-WorkerOperationLock $directory
         try {

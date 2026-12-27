@@ -19,10 +19,13 @@ using System.IO;
 class P { static int Main(string[] a) {
     string home = Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location), calls = Path.Combine(home, "calls.txt");
     File.AppendAllText(calls, string.Join(" ", a) + ";");
+    if (a[0] == "install") { File.WriteAllText(Path.Combine(home, "service"), ""); return 0; }
     try { new FileStream(Path.Combine(home, "VERNIMP-Worker", "operation.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None).Dispose(); File.AppendAllText(calls, "unlocked;"); } catch (IOException) {}
     if (File.Exists(Path.Combine(home, "stays"))) return 1;
     File.Delete(Path.Combine(home, "service"));
     if (File.Exists(Path.Combine(home, "older"))) return 1;
+    string code = Path.Combine(home, "VERNIMP-Worker", "agent-code");
+    if (Directory.Exists(code) && Directory.GetFileSystemEntries(code).Length == 0) Directory.Delete(code);
     File.Delete(Path.Combine(home, "VERNIMP Agent", "vernimp-agent.exe"));
     return File.Exists(Path.Combine(home, "rest")) ? 1 : 0;
 } }
@@ -43,11 +46,12 @@ function Assert-WorkerInstallationPolicy {}
 function Get-WorkerDirectory { return (Join-Path $PSScriptRoot 'VERNIMP-Worker') }
 function Get-WorkerLocalService {
     if (Test-Flag 'service') {
-        $service = [pscustomobject]@{ StartType = 'Automatic'; Status = $(if (Test-Flag 'stopped') { 'Stopped' } else { 'Running' })
+        $service = [pscustomobject]@{ StartType = 'Automatic'; Status = $(if (Test-Flag 'stopped') { 'Stopped' } elseif (Test-Flag 'restarting') { 'StartPending' } else { 'Running' })
             DependentServices = @(if (Test-Flag 'dependent') { @{ Status = 'Running' } }) }
         $service | Add-Member ScriptMethod Dispose {}
         $service | Add-Member ScriptMethod Stop {
             Note "pause $(Test-Locked 'agent-install.lock') $(Test-Locked 'operation.lock')"
+            if (Test-Flag 'bridge') { $global:SetupAsideInstance.Dispose() }
             [IO.File]::WriteAllText("$PSScriptRoot/stopped", '')
             if (Test-Flag 'late') { [IO.File]::AppendAllText("$PSScriptRoot/VERNIMP-Worker/journal.jsonl", '{"phase":"intent","id":"op_late"}' + [Environment]::NewLine) }
         }
@@ -58,14 +62,26 @@ function Get-WorkerLocalService {
         $service | Add-Member ScriptMethod Start {
             Note 'restart'
             if (Test-Flag 'restart-error') { throw 'cannot_start' }
+            if (Test-Flag 'delayed') { [IO.File]::WriteAllText("$PSScriptRoot/restarting", '') }
             [IO.File]::Delete("$PSScriptRoot/stopped")
         }
         return $service
     }
 }
-function Get-CimInstance {
+function Get-WorkerRemovalHolder { if (Test-Flag 'foreign-holder') { return 73 }; return 72 }
+function Get-WorkerRemovalTaskProcess { 72 }
+function Get-CimInstance($ClassName, $Filter) {
+    if ($ClassName -eq 'Win32_Process') {
+        if ($Filter -eq 'ProcessId=71') { return @{ CreationDate = 1 } }
+        $exe = [IO.Path]::Combine([Environment]::SystemDirectory, 'WindowsPowerShell\v1.0\powershell.exe')
+        $entry = if (Test-Flag 'bridge') { 'agent-code\Binary-Worker.ps1' } else { 'Bootstrap-Worker.ps1' }
+        $scriptPath = [IO.Path]::Combine((Get-WorkerDirectory), $entry)
+        return @{ CreationDate = 2; ParentProcessId = $(if ($Filter -eq 'ProcessId=72') {71} else {70})
+            ExecutablePath = $exe; CommandLine = $exe + ' -NoLogo -NoProfile -NonInteractive -File "' + $scriptPath + '"' }
+    }
+    if (!(Test-Flag 'service')) { return }
     $path = [IO.Path]::Combine($PSScriptRoot, 'VERNIMP Agent', 'vernimp-agent.exe')
-    return @{ PathName = '"' + $path + '" service'; StartName = $(if (Test-Flag 'foreign') { 'Other' } else { 'LocalSystem' }); ServiceType = 'Own Process' }
+    return @{ State = 'Running'; ProcessId = 71; PathName = '"' + $path + '" service'; StartName = $(if (Test-Flag 'foreign') { 'Other' } else { 'LocalSystem' }); ServiceType = 'Own Process' }
 }
 function Assert-WorkerAncestors([string] $Path) { if (!$Path.StartsWith($PSScriptRoot)) { throw 'outside_test' } }
 function Assert-WorkerAcl([string] $Path) { if ($Path -like '*unsafe*' -or ($Path -like '*removal.lock' -and (Test-Flag 'foreign-lock'))) { throw 'state_acl' } }
@@ -73,11 +89,22 @@ function Open-WorkerOperationLock([string] $Directory) { if ($global:SetupAsideO
 function Get-WorkerSystemFolder { return $PSScriptRoot }
 function Initialize-WorkerDirectory([string] $Path) { [void][IO.Directory]::CreateDirectory($Path) } # its owner needs an elevated test
 function Get-WorkerLocalFqdn { return 'server.example.test' }
+function Get-SetupMarker { return @{ Key = ''; Adoption = $false } }
+function Get-SetupDeliveryConsent {}
+function Add-SetupTrayResult($Result) { return $Result }
 function Get-OwnedWorkerTask {
     if ((Test-Flag 'query-error') -and (Test-Flag 'paused')) { throw 'unavailable' }
-    if (Test-Flag 'task') { return @{ State = $(if (Test-Flag 'paused') { 'Ready' } else { 'Running' }) } }
+    if (Test-Flag 'task') {
+        $exe = [IO.Path]::Combine([Environment]::SystemDirectory, 'WindowsPowerShell\v1.0\powershell.exe')
+        $action = @{ Execute = $exe; Arguments = '-NoLogo -NoProfile -NonInteractive -File "' + [IO.Path]::Combine((Get-WorkerDirectory),'Bootstrap-Worker.ps1') + '"' }
+        return @{ State = $(if (Test-Flag 'paused') { 'Ready' } else { 'Running' }); Actions = @($action) }
+    }
 }
-function Stop-WorkerTask { Note 'stop'; if (Test-Flag 'task') { [IO.File]::WriteAllText("$PSScriptRoot/paused", '') } }
+function Stop-WorkerTask {
+    Note 'stop'
+    if (Test-Flag 'task') { [IO.File]::WriteAllText("$PSScriptRoot/paused", '') }
+    if (Test-Flag 'task-holder') { $global:SetupAsideInstance.Dispose() }
+}
 function Unregister-WorkerTask { Note "unregister $(Test-Locked 'operation.lock') $(Test-Locked 'instance.lock')"; [IO.File]::Delete((Join-Path $PSScriptRoot 'task')) }
 function Get-SetupSettings([string] $ServerUrl) { if ($global:SetupAsideLoading) { & $global:SetupAsideLoading }; return @{ ServerUrl = $ServerUrl; Fingerprint = 'b' * 64 } }
 function Get-SetupKeyAnswer { return $(if (Test-Flag 'accepted') { 'Known' } else { 'Refused' }) }
@@ -96,7 +123,7 @@ function Open-WorkerKey([string] $Name) {
 }
 function Get-WorkerRemovalFingerprint($Key) { $Key.Fingerprint }
 function Remove-WorkerRemovalCertificates($Key) { if ($Key.Fingerprint -ne ('4' * 64)) { throw 'wrong_credentials' } }
-function Start-WorkerTask { Note 'start task'; if (!(Test-Flag 'still-paused')) { [IO.File]::Delete("$PSScriptRoot/paused") } }
+function Start-WorkerTask { Note 'start task'; if (!(Test-Flag 'still-paused') -and !(Test-Flag 'delayed')) { [IO.File]::Delete("$PSScriptRoot/paused") } }
 function Remove-WorkerIdentity([string] $Key) {
     if ([IO.Directory]::Exists("$PSScriptRoot/VERNIMP-Worker") -or !(Test-Flag 'VERNIMP-Worker.removing\identity.json') -or (Test-Flag 'VERNIMP-Worker.removing\journal.jsonl')) { throw 'wrong_order' }
     if (Test-Flag 'blocked') { throw 'key_busy' }
@@ -201,6 +228,67 @@ function New-WorkerClock {
         (Invoke-Phase 'Check').Step | Should -BeExactly 'Connect'
     }
 
+    It 'covers the PowerShell and Go writers with the removal catalogue' {
+        $code = [regex]::Match([IO.File]::ReadAllText("$worker/embed.go"), '(?m)^//go:embed (Binary-Worker\.ps1 .+)$').Groups[1].Value.Trim().Split(' ')
+        $code | Should -Contain 'Binary-Worker.ps1'
+        foreach ($name in $code) { Test-WorkerRemovalRecord $name -Code | Should -BeTrue -Because $name }
+        $external = 'adcs-operations.json','release-keys.json','tomcat-inventory.json','removal.lock','removal.json'
+        # Include the installer, collectors and journals, excluding the catalogue itself.
+        foreach ($source in Get-ChildItem -LiteralPath $worker -Filter '*.ps1') {
+            $text = [IO.File]::ReadAllText($source.FullName) -creplace '(?s)function Test-WorkerRemovalRecord\b.*?\n}', ''
+            foreach ($m in [regex]::Matches($text, "'([a-z0-9-]+\.(?:jsonl?|log|pending|suspended|cer|lock|bin)|roles-disabled|agent-legacy-mode-sent)'")) {
+                $name = $m.Groups[1].Value
+                if ($name -cnotin $external) { Test-WorkerRemovalRecord $name | Should -BeTrue -Because "$source $name" }
+            }
+        }
+        $agent = "$worker/../../internal/agent"
+        $go = @(foreach ($source in Get-ChildItem -LiteralPath $agent -Filter '*_windows.go') { [IO.File]::ReadAllText($source.FullName) }) -join [Environment]::NewLine
+        $go += [IO.File]::ReadAllText("$agent/update_publisher.go")
+        $go += [IO.File]::ReadAllText("$agent/install.go")
+        $names = foreach ($m in [regex]::Matches($go, '(?:filepath\.Join\([\w.]+\.state|os\.OpenFile\(filepath\.Join\(dir), "([^"]+)"|(?:agentActive|agentHistory|publisherRotationFile|installLockName)\s+= "([^"]+)"')) {
+            $name = $m.Groups[1].Value + $m.Groups[2].Value
+            if ($name -ceq 'agent-rolled-back-') { $name += 'a' * 64 }
+            $name
+        }
+        $names | Should -Contain 'agent-request-history.json'
+        $names | Should -Contain 'agent-install.log'
+        $names | Should -Contain 'release-rotation.json'
+        foreach ($name in $names + @('agent-request-history.json.tmp','.agent-9','.agent-update-4294967295')) {
+            Test-WorkerRemovalRecord $name | Should -BeTrue -Because $name
+        }
+        foreach ($name in $script:WorkerCodeFiles + @('identity.json','mode.json','roles-disabled','roots.json','holds.json',
+            'delivery-consent.json','initialize-consent.json','enrollment-consent.json','task.suspended','upgrade.pending',
+            'agent-legacy-mode-sent','worker.log','agent-update.log','adcs-op_2.json','local-key-job_1.json',
+            ('iis-created-' + '1' * 64 + '.json'),('service-settings-' + 'f' * 64 + '.json'))) {
+            foreach ($suffix in '','.new','.old') { Test-WorkerRemovalRecord ($name + $suffix) | Should -BeTrue -Because "$name$suffix" }
+        }
+        foreach ($name in $external + @('removal.json.new','journal.jsonl.old','adcs-operations.json.new','adcs-operations.json.old',
+            'local-key-.json','adcs-a-b.json','iis-created-a.json','mode.json.old.new','.agent-00000000000',
+            ('a' * 32 + '.new'),('a' * 32 + '.new.old'))) {
+            Test-WorkerRemovalRecord $name | Should -BeFalse -Because $name
+        }
+    }
+
+    It 'pins the name and bytes of a record and the removal decision until deletion' {
+        foreach ($name in 'mode.json','removal.json') {
+            $path = Join-Path $state $name
+            [IO.File]::WriteAllText($path,'owned')
+            $hash = Get-WorkerFileHash $path
+            $replacement = "$state/other"
+            [IO.File]::WriteAllText($replacement,'other')
+            $file = Open-WorkerRemovalFile $path -Decision:($name -eq 'removal.json')
+            try {
+                { [IO.File]::WriteAllText($path,'changed') } | Should -Throw
+                { [IO.File]::Replace($replacement,$path,"$state/backup") } | Should -Throw
+                { [IO.File]::Move($path,"$state/moved") } | Should -Throw
+                $file.Digest() | Should -BeExactly $hash
+                $file.Delete()
+            } finally { $file.Dispose() }
+            [IO.File]::Exists($path) | Should -BeFalse
+            [IO.File]::ReadAllText($replacement) | Should -BeExactly 'other'
+        }
+    }
+
     It 'protects unexpected files before stopping anything in <area>' -ForEach @(@{area='state'},@{area='agent-code'}) {
         $page = Invoke-Phase 'ShowRelease'
         $where = if ($area -eq 'state') { $state } else { [IO.Directory]::CreateDirectory("$state/agent-code").FullName }
@@ -210,6 +298,15 @@ function New-WorkerClock {
         $result.Message | Should -Match 'move.*recovery-notes.txt'
         $script:Calls | Should -BeExactly ''
         [IO.File]::ReadAllText("$where/recovery-notes.txt") | Should -BeExactly 'other'
+    }
+
+    It 'names unexpected directories before stopping or unregistering anything' {
+        foreach ($name in 'personal','agent-code\personal') {
+            $where = [IO.Directory]::CreateDirectory((Join-Path $state $name))
+            (Invoke-Phase 'ShowRelease').Message | Should -Match 'Move .*personal'
+            $script:Calls | Should -BeExactly ''
+            $where.Delete()
+        }
     }
 
     It 'blocks an altered survivor during deletion on retry <action>' -ForEach @(
@@ -227,11 +324,57 @@ function New-WorkerClock {
         (Invoke-Phase 'Check').Step | Should -BeExactly 'Released'
     }
 
+    It 'requires a successful Scheduler query and an owned root registration' {
+        function Get-ScheduledTask {
+            [CmdletBinding()]param()
+            if ($failQuery) { throw 'unavailable' }
+            $registration
+        }
+        $failQuery = $false
+        $registration = @{ TaskName = 'VERNIMP Worker'; TaskPath = '\other\'; Principal = @{ UserId = 'SYSTEM' }
+            Actions = @(@{ WorkingDirectory = $state; Execute = [IO.Path]::Combine([Environment]::SystemDirectory,'WindowsPowerShell\v1.0\powershell.exe')
+                Arguments = '-NoLogo -NoProfile -NonInteractive -File "' + (Join-Path $state 'Bootstrap-Worker.ps1') + '"' }) }
+        Get-OwnedWorkerTask $state | Should -BeNullOrEmpty
+        $registration.TaskPath = '\'
+        (Get-OwnedWorkerTask $state).TaskName | Should -BeExactly 'VERNIMP Worker'
+        $registration.Actions[0].WorkingDirectory = $folder
+        { Get-OwnedWorkerTask $state } | Should -Throw '*worker_task_not_owned*'
+        $failQuery = $true
+        { Get-OwnedWorkerTask $state } | Should -Throw '*worker_task_query_failed*'
+    }
+
+    It 'attributes instance.lock before stopping and waits for release by <holder>' -ForEach @(
+        @{holder='bridge'}, @{holder='task-holder'}, @{holder='stuck'}, @{holder='foreign bridge'}, @{holder='foreign task'}
+    ) {
+        if ($holder -like '*bridge') { Set-Flag 'bridge' }
+        else { [IO.File]::Delete("$folder/service"); Set-Flag 'task' }
+        if ($holder -eq 'task-holder') { Set-Flag 'task-holder' }
+        $global:SetupAsideInstance = Open-Alone 'instance.lock'
+        try {
+            $review = Invoke-Phase 'ShowRelease'
+            $review.Step | Should -BeExactly 'Release'
+            if ($holder -like 'foreign*') {
+                Set-Flag 'foreign-holder'
+                (Invoke-Phase 'ShowRelease').Message | Should -Match 'instance.lock'
+            }
+            $result = Invoke-Phase 'Release' $review
+            if ($holder -in 'bridge','task-holder') { $result.Step | Should -BeExactly 'Released' }
+            else {
+                $result.Message | Should -Match 'instance.lock'
+                [IO.File]::Exists("$state/identity.json") | Should -BeTrue
+                if ($holder -eq 'stuck') { $script:Calls | Should -BeExactly 'stop;start task;' }
+                else { $script:Calls | Should -BeExactly '' }
+            }
+        } finally { $global:SetupAsideInstance.Dispose(); Remove-Variable SetupAsideInstance -Scope Global }
+    }
+
     It 'refuses nonempty locks before stopping the active agent or sweeping a remnant' {
         foreach ($name in 'agent-install.lock','operation.lock','instance.lock') {
             [IO.File]::WriteAllText("$state/$name",'notes')
             (Invoke-Phase 'ShowRelease').Message | Should -Match ("move.*" + $name)
             $script:Calls | Should -BeExactly ''
+            (Invoke-Phase 'SetAside' (Invoke-Phase 'Check')).Message | Should -Match ("move.*" + $name)
+            $script:Calls | Should -Not -Match 'uninstall|stop|unregister'
             [IO.File]::Delete("$state/$name")
         }
         [IO.Directory]::Move($state,$aside)
@@ -240,6 +383,48 @@ function New-WorkerClock {
         [IO.File]::WriteAllText("$state/agent-install.lock",'notes')
         (Invoke-Phase 'Check').Message | Should -Match 'move.*agent-install.lock'
         [IO.File]::ReadAllText("$state/agent-install.lock") | Should -BeExactly 'notes'
+    }
+
+    It 'keeps an orphan decision staging file and needs a fresh review after backup' {
+        [IO.File]::Delete("$folder/service")
+        [IO.Directory]::Move($state,"$state.removing")
+        [IO.File]::WriteAllText("$state.removing/removal.json.new",'torn')
+        (Invoke-Phase 'Check').Message | Should -Match 'Move .*removal.json.new'
+        [IO.File]::Move("$state.removing/removal.json.new","$folder/saved")
+        $review = Invoke-Phase 'Check'
+        $review.Step | Should -BeExactly 'Release'
+        (Invoke-Phase 'Release' $review).Step | Should -BeExactly 'Released'
+    }
+
+    It 'preserves a file arriving after the decision is deleted' {
+        Set-Flag 'add-removal.json'
+        (Invoke-Phase 'Release' (Invoke-Phase 'ShowRelease')).Message | Should -Match 'Move .*new-file.txt'
+        (Invoke-Phase 'Check').Message | Should -Match 'Move .*new-file.txt'
+        [IO.File]::Move("$state.removing/new-file.txt","$folder/saved")
+        $result = Invoke-Phase 'Check'
+        $result.Step | Should -BeExactly 'Released'
+        $result.Message | Should -Match 'cannot confirm'
+    }
+
+    It 'rechecks inventory without replaying a key action for a <case> outcome' -ForEach @(
+        @{case='legacy';tail=''}, @{case='torn';tail=([char]10 + '{"Rem')}, @{case='corrupt';tail=([char]10 + 'bad' + [char]10)}
+    ) {
+        $original = [IO.File]::ReadAllBytes("$state/identity.json")
+        Set-Flag 'interrupt-identity.json'
+        (Invoke-Phase 'Release' (Invoke-Phase 'ShowRelease')).Step | Should -BeExactly 'ReleaseBlocked'
+        $path = "$state.removing/removal.json"
+        $plan = [IO.File]::ReadAllLines($path)[0]
+        [IO.File]::WriteAllText($path,$plan + $tail)
+        [IO.File]::Delete("$folder/missing")
+        if ($case -ne 'legacy') {
+            [IO.File]::Delete("$folder/interrupt-identity.json")
+            [IO.File]::WriteAllBytes("$state.removing/identity.json",$original)
+        }
+        $result = Invoke-Phase 'Check'
+        $result.Step | Should -BeExactly 'Released'
+        $result.Message | Should -Match 'cannot confirm.*certificates'
+        $result.Message | Should -Match 'VernimpWorker-'
+        $script:Calls | Should -BeExactly ''
     }
 
     It 'reports retained keys when interrupted after <file>' -ForEach @(@{file='identity.json'},@{file='removal.json'}) {
@@ -269,8 +454,24 @@ function New-WorkerClock {
         $result = Invoke-Phase 'Release' $review
         $result.Message | Should -Match $next
         if ($left -ne 'identity') { $result.Message | Should -Not -Match 'reinstall' }
+        $result.CanReview | Should -BeTrue
         if ($left -eq 'unknown') { [IO.File]::Delete("$folder/query-error") }
-        (Invoke-Phase $(if ($page -eq 'Release') { 'ShowRelease' } else { 'Check' })).Step | Should -BeExactly $page
+        [IO.File]::Delete("$folder/older")
+        if ($left -eq 'identity') {
+            (Invoke-Phase 'Check').Step | Should -BeExactly 'Return'
+            (Invoke-Phase 'Return').Step | Should -BeExactly 'Done'
+            [IO.File]::Exists("$folder/service") | Should -BeTrue
+            [IO.File]::Exists("$state/identity.json") | Should -BeTrue
+        } else {
+            $again = Invoke-Phase 'Check'
+            if ($left -eq 'damaged') { $again.Step | Should -BeExactly 'Unreadable' }
+            else { $again.CanReview | Should -BeTrue }
+            $review = Invoke-Phase 'ShowRelease'
+            $review.Step | Should -BeExactly 'Release'
+            if ($left -eq 'damaged') { $review = Invoke-Phase 'ConfirmRelease' $review }
+            (Invoke-Phase 'Release' $review).Step | Should -BeExactly 'Released'
+            (Invoke-Phase 'Check').Step | Should -BeExactly 'Connect'
+        }
     }
 
     It 'refuses a release with unverified records, an update, a competing lock or a change after review' {
@@ -456,6 +657,11 @@ function New-WorkerClock {
         $blocked.Step | Should -BeExactly 'ReleaseBlocked'
         $blocked.Message | Should -Match 'VERNIMP-Worker\.removing'
         [IO.File]::ReadAllText("$state.removing/identity.json") | Should -BeExactly 'prior'
+        [IO.Directory]::Move("$state.removing","$state.backup")
+        $review = Invoke-Phase 'Check'
+        $review.Step | Should -BeExactly 'Again'
+        (Invoke-Phase 'SetAside' $review).Step | Should -BeExactly 'Connect'
+        [IO.File]::ReadAllText("$state.backup/identity.json") | Should -BeExactly 'prior'
     }
 
     It 'reconciles an accepted stop even if waiting failed' {
@@ -463,6 +669,20 @@ function New-WorkerClock {
         $result = Invoke-Phase 'Release' (Invoke-Phase 'ShowRelease')
         $script:Calls | Should -BeExactly 'pause True True;restart;'
         $result.Message | Should -Match 'Running'
+    }
+
+    It 'waits for delayed restarts before reporting renewal status and permits a fresh review' {
+        Set-Flag @('task','stays','delayed')
+        $folder = $folder # for the block below, which only has what is set here
+        $global:SetupAsideWaited = {
+            [IO.File]::Delete("$folder/restarting")
+            [IO.File]::Delete("$folder/paused")
+        }.GetNewClosure()
+        $result = Invoke-Phase 'Release' (Invoke-Phase 'ShowRelease')
+        $result.Message | Should -Match 'service is Running.*task is Running'
+        $result.CanReview | Should -BeTrue
+        [IO.File]::Delete("$folder/stays")
+        (Invoke-Phase 'Release' (Invoke-Phase 'ShowRelease')).Step | Should -BeExactly 'Released'
     }
 
     It 'recovers the task independently after a failed service restart' {
@@ -477,7 +697,8 @@ function New-WorkerClock {
         $result = Invoke-Phase 'Release' (Invoke-Phase 'ShowRelease')
         $script:Calls | Should -Match 'start task;'
         $result.Message | Should -Match 'missing|removed'
-        $result.Message | Should -Match 'install'
+        $result.Message | Should -Match 'Review removal'
+        $result.Message | Should -Not -Match 'reinstall'
     }
 
     It 'leaves a task and the records alone if the supplied uninstaller fails' {
@@ -539,7 +760,7 @@ function New-WorkerClock {
     It 'can be finished by a second setup after <what>' -ForEach @(
         @{ what = 'the service could not be removed'; flags = @('stays'); gone = $false; calls = 'uninstall;' }
         @{ what = 'its service went but its program stayed'; flags = @('older'); gone = $true; calls = 'uninstall;' }
-        @{ what = 'something of the agent still ran'; hold = 'instance.lock'; gone = $true; calls = 'uninstall;stop;' }
+        @{ what = 'something of the agent still ran'; hold = 'instance.lock'; gone = $false; calls = '' }
         @{ what = 'another program kept a file open'; hold = 'mode.json'; gone = $true; calls = 'uninstall;stop;unregister True True;' }
     ) {
         param($flags, $hold, $gone, $calls)
@@ -549,7 +770,8 @@ function New-WorkerClock {
         $held = if ($hold) { Open-Alone $hold }
         try { $result = Invoke-Phase 'SetAside' $page } finally { if ($held) { $held.Dispose() } }
         $result.Step | Should -BeExactly 'Failure'
-        $result.Message | Should -BeLike 'The former agent could not be set aside*were not changed*Close Windows Services and every program that uses *VERNIMP-Worker, then run setup again. It goes on from here.'
+        if ($hold -eq 'instance.lock') { $result.Message | Should -BeLike 'Cannot open *instance.lock*' }
+        else { $result.Message | Should -BeLike 'The former agent could not be set aside*were not changed*Close Windows Services and every program that uses *VERNIMP-Worker, then run setup again. It goes on from here.' }
         $script:Calls | Should -BeExactly $calls
         [IO.File]::Exists("$folder/service") | Should -Be (!$gone)
         Get-Records $state | Should -BeExactly $before

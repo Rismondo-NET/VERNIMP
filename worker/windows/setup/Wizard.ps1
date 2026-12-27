@@ -571,7 +571,7 @@ function Set-SetupResult($Result) {
             }
             Set-SetupText $controls.Advice (@(
                 $(if ($item.Present) { 'Setup removes the agent, its key and sign-in certificate, local permissions and delivery records.' }
-                  else { 'Setup removes the agent, its local permissions and delivery records. It cannot verify the key, so all Windows keys and certificates stay.' })
+                  else { 'Setup removes the agent, its local permissions and delivery records. This step leaves any remaining Windows keys and certificates in place.' })
                 'Certificates in use and their settings stay. The entry under **Systems**, **Agents** stays until an administrator removes it there.'
             ) -join ([Environment]::NewLine + [Environment]::NewLine))
             if (!$state.Next) { $controls.Release.Visibility = 'Visible' }

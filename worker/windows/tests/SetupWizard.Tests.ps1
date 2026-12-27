@@ -795,6 +795,7 @@ function Set-SetupDeliveryConsent($Directory, $Allow, $Fields) { Note "delivery 
 function Open-WorkerOperationLock { if (Test-Flag 'busy') { throw 'in use' }; return [IO.MemoryStream]::new() }
 function Open-WorkerRemovalGuard { return [IO.MemoryStream]::new() }
 function Test-WorkerRemovalPending { return $true }
+function Remove-WorkerRemovalRemnant { return $false } # unreadable fixture still has journal.jsonl
 function Open-WorkerJournal { if (Test-Flag 'damaged') { throw 'journal_invalid' }; return @{ Import = $null } }
 function Get-WorkerUnsettled($Directory, $Journal) { if (Test-Flag 'open') { 'One change is open.'; 'Another one too.' } }
 function Get-WorkerRequestReceipts {}

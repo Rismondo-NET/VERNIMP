@@ -559,6 +559,11 @@ func Uninstall(c clock.Clock) (UninstallResult, error) {
 		return UninstallResult{}, err
 	}
 	defer release()
+	code, err := reviewCode(p.code(), checkPath)
+	if err != nil {
+		return UninstallResult{}, err
+	}
+	defer code.close()
 	if err := removeAgentService(c, p); err != nil {
 		return UninstallResult{}, err
 	}
@@ -571,7 +576,7 @@ func Uninstall(c clock.Clock) (UninstallResult, error) {
 		if err := removeServiceFiles(p); err != nil {
 			return err
 		}
-		return removeCode(p)
+		return code.removeCode(p.code())
 	}, func() error { return unregisterProgram(machinePrograms(), p) }); err != nil {
 		return result(), err
 	}
@@ -614,7 +619,7 @@ func removeServiceFiles(p agentPaths) error {
 		return err
 	}
 	for _, path := range []string{p.active(), p.requestHistory()} {
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := removeOwnTemp(path, 0); err != nil {
 			return err
 		}
 	}

@@ -86,7 +86,7 @@ Describe 'Unattended Windows setup' {
         }
 
         It 'reads the parameters NSIS wrote as UTF-16LE, with or without a byte order mark' {
-            $text = '/S /CODEFILE="C:\Ünïcode\code.txt"'
+            $text = '/S /CODEFILE="C:\' + [char]0xdc + 'n' + [char]0xef + 'code\code.txt"'
             $plain = Join-Path $TestDrive 'plain.txt'
             [IO.File]::WriteAllBytes($plain, [Text.Encoding]::Unicode.GetBytes($text))
             Read-SetupArgumentFile $plain | Should -BeExactly $text
@@ -148,7 +148,7 @@ Describe 'Unattended Windows setup' {
                 $path = New-CodeFile ([Text.Encoding]::ASCII.GetBytes($content))
                 { Read-WorkerCodeFile $path } | Should -Throw -ExpectedMessage 'worker_code_file' -Because "content [$content]"
             }
-            $path = New-CodeFile ([Text.Encoding]::UTF8.GetBytes($script:Code.Substring(0, 42) + 'É'))
+            $path = New-CodeFile ([Text.Encoding]::UTF8.GetBytes($script:Code.Substring(0, 42) + [char]0xc9))
             { Read-WorkerCodeFile $path } | Should -Throw -ExpectedMessage 'worker_code_file'
             $path = New-CodeFile ([byte[]](0xFF, 0xFE) + [Text.Encoding]::Unicode.GetBytes($script:Code) + [byte[]](0x41))
             { Read-WorkerCodeFile $path } | Should -Throw -ExpectedMessage 'worker_code_file'
@@ -233,6 +233,7 @@ exit ([int][IO.File]::ReadAllText((Join-Path $PSScriptRoot 'installer-exit.txt')
             }
             function Get-SetupSettings([string] $ServerUrl, [string] $Root, [string] $Folder) {
                 $script:Fake.Calls.Add("load $ServerUrl")
+                if ($script:Fake['DuringLoad']) { & $script:Fake.DuringLoad }
                 if ($script:Fake['Load']) { throw $script:Fake.Load }
                 # As the real one: the server finds a root by its start, and the settings have to match what was asked for.
                 if (!$script:Root.StartsWith($Root, [StringComparison]::Ordinal)) { throw 'setup_unknown' }
@@ -368,22 +369,52 @@ exit ([int][IO.File]::ReadAllText((Join-Path $PSScriptRoot 'installer-exit.txt')
             }
         }
 
-            It 'does not change remnants on a silent refusal' {
-                $pending = [IO.Directory]::CreateDirectory((Join-Path $script:Flow 'state.removing'))
-                $lock = Join-Path $pending.FullName 'instance.lock'
-                [IO.File]::WriteAllText($lock,'')
+        It 'refuses a busy remnant and rechecks the computer after loading server settings' {
+            $state = Get-WorkerDirectory
+            $pending = [IO.Directory]::CreateDirectory("$state.removing")
+            $lock = Join-Path $pending.FullName 'instance.lock'
+            $held = [IO.File]::Open($lock,'CreateNew','ReadWrite','None')
+            try {
+                $line = "/S /ROOTSHA256=$script:Root"
+                Invoke-Case $line | Should -Be 16
+                $script:Fake.Calls | Should -Not -Contain 'guard'
+                $held.Dispose()
                 try {
-                    foreach ($reason in @(@{Service=$true},@{Task=$true},@{Fqdn=''})) {
-                        Invoke-Case "/S /ROOTSHA256=$script:Root" $reason | Should -Be $(if ($reason.ContainsKey('Fqdn')) {15} else {16})
-                        $script:Fake.Calls | Should -Not -Contain 'guard'
-                        [IO.File]::Exists($lock) | Should -BeTrue
-                    }
-                    Invoke-Case "/S /ROOTSHA256=$script:Root" | Should -Be 0
-                    [IO.Directory]::Exists($pending.FullName) | Should -BeFalse
-                } finally { if ([IO.Directory]::Exists($pending.FullName)) { [IO.File]::Delete($lock); $pending.Delete() } }
+                    Invoke-Case $line @{ DuringLoad = { $script:Fake.Held = [IO.File]::Open($lock,'Open','ReadWrite','None') } } | Should -Be 16
+                    $script:Fake.Calls | Should -Not -Contain 'guard'
+                } finally { if ($script:Fake['Held']) { $script:Fake.Held.Dispose() } }
+                foreach ($change in { $script:Fake.Service = $true },{ $script:Fake.Task = $true },
+                    { [void][IO.Directory]::CreateDirectory($state) },{ [IO.File]::WriteAllText("$state/notes",'keep') }) {
+                    Invoke-Case $line @{ DuringLoad = $change } | Should -Be 16
+                    $script:Fake.Calls | Should -Not -Contain 'guard'
+                    [IO.File]::Exists($lock) | Should -BeTrue
+                    Get-InstallerCall | Should -BeExactly ''
+                }
+                [IO.File]::ReadAllText("$state/notes") | Should -BeExactly 'keep'
+            } finally {
+                $held.Dispose()
+                [IO.File]::Delete($lock)
+                $pending.Delete()
+                if ([IO.Directory]::Exists($state)) { [IO.File]::Delete("$state/notes"); [IO.Directory]::Delete($state) }
             }
+        }
 
-            It 'does not install over an interrupted release' {
+        It 'does not change remnants on a silent refusal' {
+            $pending = [IO.Directory]::CreateDirectory((Join-Path $script:Flow 'state.removing'))
+            $lock = Join-Path $pending.FullName 'instance.lock'
+            [IO.File]::WriteAllText($lock,'')
+            try {
+                foreach ($reason in @(@{Service=$true},@{Task=$true},@{Fqdn=''})) {
+                    Invoke-Case "/S /ROOTSHA256=$script:Root" $reason | Should -Be $(if ($reason.ContainsKey('Fqdn')) {15} else {16})
+                    $script:Fake.Calls | Should -Not -Contain 'guard'
+                    [IO.File]::Exists($lock) | Should -BeTrue
+                }
+                Invoke-Case "/S /ROOTSHA256=$script:Root" | Should -Be 0
+                [IO.Directory]::Exists($pending.FullName) | Should -BeFalse
+            } finally { if ([IO.Directory]::Exists($pending.FullName)) { [IO.File]::Delete($lock); $pending.Delete() } }
+        }
+
+        It 'does not install over an interrupted release' {
             $pending = [IO.Directory]::CreateDirectory((Join-Path $script:Flow 'state.removing'))
             [IO.File]::WriteAllText((Join-Path $pending.FullName 'identity.json'), 'damaged')
             try {

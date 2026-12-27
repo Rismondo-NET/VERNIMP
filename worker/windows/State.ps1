@@ -92,8 +92,9 @@ function Test-WorkerRemovalRecord([string] $Name, [switch] $Code) {
     if ($Name.Equals('identity.json', [StringComparison]::OrdinalIgnoreCase) -or $Name -cin $script:WorkerRemovalLocks) { return $true }
     if ($Name -cin @('root.cer','journal.jsonl','role-bindings.jsonl','service-bindings.jsonl','service-changes.jsonl',
         'ldaps-initialize.jsonl','agent-active','agent-proof.json','agent-request-history.json','agent-request-history.json.tmp',
-        'agent-update.json','agent-update-ack','agent-update-refusal','agent-download.bin','release-keys.json','release-rotation.json') -or
-        $Name -cin $script:WorkerLaterRecords.File -or $Name -cmatch '\A(?:agent-rolled-back-[a-f0-9]{64}|\.agent-update-[0-9]{1,10})\z') { return $true }
+        'agent-update.json','agent-update-ack','agent-update-refusal','agent-download.bin','release-rotation.json',
+        'agent-install.log','exchange-inventory.json','rds-inventory.json') -or
+        $Name -cin $script:WorkerLaterRecords.File -or $Name -cmatch '\A(?:agent-rolled-back-[a-f0-9]{64}|\.agent-(?:update-)?[0-9]{1,10})\z') { return $true }
     # Atomic replacement can leave either side of the swap.
     $base = $Name -creplace '\.(?:new|old)\z',''
     return $base -cin $script:WorkerCodeFiles -or $base -cin @('identity.json','mode.json','delivery-consent.json',
@@ -113,7 +114,7 @@ function Open-WorkerRemovalFile([string] $Path, [switch] $Decision) {
 # interpreting it as an installation. Acquire every handle before deleting.
 function Remove-WorkerRemovalRemnant([string] $Directory) {
     Assert-WorkerAncestors $Directory
-    Assert-WorkerStateTree $Directory
+    Assert-WorkerStateTree $Directory -Removal
     $files = @(Get-ChildItem -LiteralPath $Directory -Force -ErrorAction Stop)
     if (@($files | Where-Object { $_.PSIsContainer -or $_.Name -cnotin $script:WorkerRemovalLocks }).Count) { return $false }
     $held = @()
@@ -148,12 +149,29 @@ function Get-WorkerRemovalDigest([string] $Directory) {
 }
 function Get-WorkerRemovalNotice([switch] $Uncertain) {
     $why = if ($Uncertain) { 'Setup cannot confirm which keys or certificates were removed.' }
-        else { 'Setup left the unverified key and any remaining certificates in Windows.' }
+        else { 'Setup could not verify the key. Check any remaining keys and certificates in Windows.' }
     try {
+        Initialize-WorkerTls
         $names = @(Get-WorkerRemovalKeyNames)
         if ($names.Count) { return $why + [Environment]::NewLine + ($names -join [Environment]::NewLine) }
         return $why + ' No agent key was found.'
     } catch { return $why + ' Windows could not list the agent keys.' }
+}
+function Assert-WorkerRemovalLock([string] $Directory, $Entry, [switch] $BeforeStop) {
+    if ($Entry.Length) { Stop-WorkerRemovalUnexpected $Entry.FullName }
+    try { [IO.File]::Open($Entry.FullName,'Open','ReadWrite','None').Dispose() }
+    catch {
+        if ($BeforeStop -and $Entry.Name -ceq 'instance.lock') {
+            try { if (Test-WorkerRemovalOwner $Directory $Entry.FullName) { return } } catch { }
+        }
+        throw ("Cannot open " + $Entry.FullName + '. Check permissions and wait for any active delivery or setup to finish, then try again.')
+    }
+}
+function Assert-WorkerRemovalInstance([string] $Directory) {
+    $path = Join-Path $Directory 'instance.lock'
+    if (Test-Path -LiteralPath $path -ErrorAction Stop) {
+        Assert-WorkerRemovalLock $Directory (Get-Item -LiteralPath $path -Force -ErrorAction Stop) -BeforeStop
+    }
 }
 function Assert-WorkerRemovalFiles([string] $Directory, [switch] $Detached, [switch] $Locked) {
     foreach ($entry in Get-ChildItem -LiteralPath $Directory -Force -ErrorAction Stop) {
@@ -167,13 +185,8 @@ function Assert-WorkerRemovalFiles([string] $Directory, [switch] $Detached, [swi
         if ($Detached -and $entry.Name -ceq 'removal.json') { continue }
         if (!(Test-WorkerRemovalRecord $entry.Name)) { Stop-WorkerRemovalUnexpected $entry.FullName }
         if ($entry.Name -cin $script:WorkerRemovalLocks) {
-            if ($entry.Length) { Stop-WorkerRemovalUnexpected $entry.FullName }
-            if (!$Locked) {
-                try { [IO.File]::Open($entry.FullName,'Open','ReadWrite','None').Dispose() }
-                catch {
-                    throw ("Cannot open " + $entry.FullName + '. Check permissions and wait for any active delivery or setup to finish, then try again.')
-                }
-            }
+            if (!$Locked) { Assert-WorkerRemovalLock $Directory $entry -BeforeStop:(!$Detached) }
+            elseif ($entry.Length) { Stop-WorkerRemovalUnexpected $entry.FullName }
             continue
         }
         if ($entry.IsReadOnly) { throw ("This file can't be deleted: " + $entry.FullName + ' Check its permissions and try again.') }
@@ -223,7 +236,7 @@ function Complete-WorkerRemoval([string] $Directory, [string] $Destination, $Che
         try { [IO.Directory]::Move($Directory, $Destination) }
         catch { throw ("The agent folder could not be renamed. Close programs that use $Directory and try again.") }
     }
-    Assert-WorkerStateTree $Destination
+    Assert-WorkerStateTree $Destination -Removal
     Assert-WorkerRemovalFiles $Destination -Detached
     $marker = Join-Path $Destination 'removal.json'
     $left = @(Get-ChildItem -LiteralPath $Destination -Force -ErrorAction Stop | Where-Object { $_.Name -cne 'removal.json' })
@@ -237,22 +250,25 @@ function Complete-WorkerRemoval([string] $Directory, [string] $Destination, $Che
         } else {
             $decision = Open-WorkerRemovalFile $marker -Decision
             $lines = [Text.Encoding]::UTF8.GetString($decision.Read(16777216)).Split([char]10)
-            $plan = ConvertFrom-Json -InputObject $lines[0]
+            try { $plan = ConvertFrom-Json -InputObject $lines[0] -ErrorAction Stop }
+            catch { throw 'removal_changed' }
             if ($plan.RemoveKey -isnot [bool] -or $plan.Digest -isnot [string] -or $plan.Digest -cnotmatch '\A[a-f0-9]{64}\z' -or
                 $plan.File -isnot [string] -or !$plan.File.Equals('identity.json', [StringComparison]::OrdinalIgnoreCase) -or
                 $plan.Records -isnot [array] -or @($plan.Records | Where-Object { $_ -isnot [string] -or $_ -cnotmatch '\A[a-f0-9]{128}\z' }).Count) { throw 'removal_changed' }
         }
         $identity = Join-Path $Destination $plan.File
-        if (!$Checked -and $lines.Count -gt 2) {
-            # A complete outcome follows the immutable decision. Never repeat a key action.
-            $notice = (ConvertFrom-Json -InputObject $lines[1]).Notice
+        if (!$Checked -and ($lines.Count -gt 1 -or !$left.Count)) {
+            # Even the first byte of an append comes AFTER the key action.
+            # Never replay it. Old, torn or unrecognized outcomes require a
+            # fresh inventory. Do not display text supplied by a saved file.
+            if ($lines.Count -ne 3 -or $lines[2] -cne '' -or !$plan.RemoveKey -or $lines[1] -cne '{"Removed":true}') {
+                $notice = Get-WorkerRemovalNotice -Uncertain
+            }
             Assert-WorkerRemovalRemaining $Destination $plan.File
             if ($left.Count) {
                 $held = Open-WorkerRemovalFile $identity
                 if ($held.Digest() -cne $plan.Digest) { throw 'removal_changed' }
             }
-        } elseif (!$Checked -and !$left.Count) {
-            $notice = Get-WorkerRemovalNotice -Uncertain
         } else {
             if ((Get-WorkerRemovalIdentityFile $Destination) -cne $plan.File) { throw 'removal_changed' }
             $held = Open-WorkerRemovalFile $identity
@@ -277,14 +293,12 @@ function Complete-WorkerRemoval([string] $Directory, [string] $Destination, $Che
             Assert-WorkerRemovalRemaining $Destination $plan.File
             if ($key) {
                 try { Remove-WorkerRemovalCertificates $key; $key.Delete() }
-                catch { throw ("The agent key could not be removed. Its identity is in $Destination. Run removal again.") }
+                catch { throw ("The agent key could not be removed. Some sign-in certificates may already be gone. Its identity is in $Destination. Run removal again.") }
             } else { $notice = Get-WorkerRemovalNotice -Uncertain:(!$Checked -and $plan.RemoveKey) }
-            # A cut during append leaves the original decision and identity intact.
-            # Discard only an incomplete outcome when the same decision resumes.
+            # Flush the observed result before deleting the identity.
             $stream = $decision.Stream
-            if (!$Checked) { $stream.SetLength([Text.Encoding]::UTF8.GetByteCount($lines[0])) }
             $stream.Position = $stream.Length
-            $outcome = [Text.Encoding]::UTF8.GetBytes([char]10 + (ConvertTo-Json -Compress -InputObject @{Notice=$notice}) + [char]10)
+            $outcome = [Text.Encoding]::UTF8.GetBytes([char]10 + (ConvertTo-Json -Compress -InputObject @{Removed=($null -ne $key)}) + [char]10)
             $stream.Write($outcome,0,$outcome.Length)
             $stream.Flush($true)
         }
@@ -294,7 +308,12 @@ function Complete-WorkerRemoval([string] $Directory, [string] $Destination, $Che
         }
         Assert-WorkerRemovalRemaining $Destination
         Remove-WorkerRemovalFile $marker $decision
-        [IO.Directory]::Delete($Destination)
+        try { [IO.Directory]::Delete($Destination) }
+        catch {
+            # A late restore after the final disposition must be named too.
+            foreach ($entry in Get-ChildItem -LiteralPath $Destination -Force -ErrorAction Stop) { Stop-WorkerRemovalUnexpected $entry.FullName }
+            throw
+        }
         return $notice
     } finally { foreach ($item in $held,$key,$decision) { if ($item) { $item.Dispose() } } }
 }
@@ -311,10 +330,15 @@ function Enter-WorkerUninstall([string] $Directory, $Clock, [scriptblock] $Stop,
                 if ($null -eq $Operation) { $opened = Open-WorkerOperationLock $Directory; $Operation = $opened }
                 break
             } catch {
-                if ($attempt -ge 10) { throw 'The worker is still running and holds its locks. The task was left registered; retry once it has stopped.' }
+                if ($attempt -ge 10) {
+                    $name = if ($instance) { 'operation.lock' } else { 'instance.lock' }
+                    throw ("The worker is still running or another program holds " + (Join-Path $Directory $name) + '. Check the task and close programs using the file before retrying.')
+                }
                 & $Clock.Wait 1
             }
         }
+        if ($instance.Length) { Stop-WorkerRemovalUnexpected (Join-Path $Directory 'instance.lock') }
+        if ($Operation.Length) { Stop-WorkerRemovalUnexpected (Join-Path $Directory 'operation.lock') }
         & $Unregister
         return @{ Instance = $instance; Operation = $Operation }
     } catch {

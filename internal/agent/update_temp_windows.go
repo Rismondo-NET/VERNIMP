@@ -16,7 +16,11 @@ const updateTempPrefix = ".agent-update-"
 // updateTempName reports whether name is exactly one that writeUpdateFile
 // creates: the prefix followed by 1 to 10 decimal digits, nothing else.
 func updateTempName(name string) bool {
-	digits, ok := strings.CutPrefix(name, updateTempPrefix)
+	return agentTempName(name, updateTempPrefix)
+}
+
+func agentTempName(name, prefix string) bool {
+	digits, ok := strings.CutPrefix(name, prefix)
 	if !ok || len(digits) == 0 || len(digits) > 10 {
 		return false
 	}
@@ -83,12 +87,7 @@ func cleanStateTemps(p agentPaths, lock func(path string) (func(), error), log f
 // share is what other handles may do meanwhile: an open handle that conflicts
 // with it makes the open fail, and the file stays. Missing is harmless.
 func removeOwnTemp(path string, share uint32) error {
-	name, err := windows.UTF16PtrFromString(path)
-	if err != nil {
-		return err
-	}
-	h, err := windows.CreateFile(name, windows.DELETE|windows.FILE_READ_ATTRIBUTES,
-		share, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	h, err := openRemovalFile(path, share)
 	if updateMissing(err) {
 		return nil
 	}
@@ -96,13 +95,32 @@ func removeOwnTemp(path string, share uint32) error {
 		return err
 	}
 	defer windows.CloseHandle(h)
+	return deleteRemovalFile(h)
+}
+
+func openRemovalFile(path string, share uint32) (windows.Handle, error) {
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return 0, err
+	}
+	h, err := windows.CreateFile(name, windows.DELETE|windows.FILE_READ_ATTRIBUTES,
+		share, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return 0, err
+	}
 	var info windows.ByHandleFileInformation
 	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
-		return err
+		_ = windows.CloseHandle(h)
+		return 0, err
 	}
-	if info.FileAttributes&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_REPARSE_POINT) != 0 || info.NumberOfLinks != 1 {
-		return errors.New("unexpected temporary file type or link")
+	if info.FileAttributes&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_READONLY) != 0 || info.NumberOfLinks != 1 {
+		_ = windows.CloseHandle(h)
+		return 0, errors.New("unexpected file type, link or read-only file")
 	}
+	return h, nil
+}
+
+func deleteRemovalFile(h windows.Handle) error {
 	deleteFile := byte(1) // FILE_DISPOSITION_INFO.DeleteFile
 	return windows.SetFileInformationByHandle(h, windows.FileDispositionInfo, &deleteFile, 1)
 }
