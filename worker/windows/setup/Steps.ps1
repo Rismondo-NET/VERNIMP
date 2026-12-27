@@ -1055,7 +1055,15 @@ try {
         if ($Phase -cin @('Check', 'Update')) {
             $update = Get-SetupUpdate (Join-Path $PSScriptRoot 'vernimp-agent.exe') ([IO.Path]::Combine((Get-WorkerSystemFolder ProgramFiles), 'VERNIMP Agent', 'vernimp-agent.exe'))
             if ($null -ne $update) {
-                if ($Phase -ceq 'Check') { return $update }
+                if ($Phase -ceq 'Check') {
+                    # A computer that still waits for its confirmation shows the comparison, with the update
+                    # beside it. An identity that can't be read, or an active one, gets the update page only.
+                    try { Initialize-WorkerTls; $waiting = Get-SetupServiceIdentity $directory } catch { return $update }
+                    $waiting.Step = 'Waiting'
+                    $waiting.Update = $update
+                    $waiting.DomainController = Test-SetupDomainController
+                    return $waiting
+                }
                 # The service, the identity and the local consents stay.
                 $failure = 'The update did not finish. Check in Windows Services that VERNIMP Agent is running, then run setup again. This computer keeps its identity.'
                 Install-SetupService
