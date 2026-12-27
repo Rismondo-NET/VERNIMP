@@ -67,6 +67,12 @@ func (s *Service) snapshot(ctx context.Context) (policy, Status, error) {
 	now := s.Clock.Now()
 	resolution := InstalledOutside
 	if !installedAtLeast(s.Version, target) {
+		if cleared, err := s.clearRestored(ctx, p); err != nil {
+			return p, root, err
+		} else if cleared {
+			p, err = s.sourcePolicy(ctx, db)
+			return p, root, err
+		}
 		if p.observed == p.request || p.resolution != "" || now.Sub(store.T(p.requested)) < requestTimeout {
 			return p, root, nil
 		}
@@ -98,6 +104,32 @@ func (s *Service) snapshot(ctx context.Context) (policy, Status, error) {
 	}
 	p, err = s.sourcePolicy(ctx, db)
 	return p, root, err
+}
+
+// clearRestored ends a request that came back with a backup. An update makes its
+// own backup with the request open, and no updater has that request any more
+// once the backup is restored on a server without it.
+func (s *Service) clearRestored(ctx context.Context, p policy) (cleared bool, err error) {
+	if _, err := os.Lstat(filepath.Join(s.Dir, Inbox, RequestFile)); !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	}
+	err = s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE platform_updates SET request_id='',request_action='',request_ms=0,request_version='',
+			request_resolution='',request_installed_version='',request_resolved_ms=0 WHERE one=1 AND request_id=?1 AND request_resolution=?2
+			AND (SELECT max(seq) FROM audit_log WHERE action='backup.restored')>
+				(SELECT max(seq) FROM audit_log WHERE object_type='system' AND object_id=?3 AND action GLOB 'update.*_requested'
+					AND json_extract(detail,'$.request_id')=?1)`, p.request, p.resolution, object)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil || n == 0 {
+			return err
+		}
+		cleared = true
+		return s.audit(ctx, tx, "system:update", "cleared_after_restore", map[string]any{"request_id": p.request, "installed": s.Version})
+	})
+	return cleared, err
 }
 
 func clearUnconfirmed(ctx context.Context, tx *sql.Tx, id string) (int64, error) {
