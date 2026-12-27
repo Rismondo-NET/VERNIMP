@@ -208,6 +208,12 @@ func TestESTEnrollmentAndRenewal(t *testing.T) {
 
 	d.use(a.cert)
 	d.want(d.reenroll(), http.StatusForbidden, causeTooEarly)
+	// An EST device gets 403, not the badTime of SCEP. The history says so and names the day.
+	early, err := w.s.Requests(w.ctx, p.ID)
+	if err != nil || len(early) == 0 || early[0].Cause != causeTooEarly || strings.Contains(early[0].Message, "badTime") ||
+		!strings.Contains(early[0].Message, "told only that it was refused") || !strings.Contains(early[0].Message, "It can renew from that day on") {
+		t.Fatalf("early renewal in the history = %+v, %v", early, err)
+	}
 	w.clk.Advance(21 * 24 * time.Hour)
 	b := d.reenroll()
 	if b.cert == nil || b.cert.Equal(a.cert) || !slices.Equal(b.cert.DNSNames, a.cert.DNSNames) {

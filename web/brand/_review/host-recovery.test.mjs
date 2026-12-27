@@ -25,23 +25,28 @@ const advice = (h) => {
   return { says: plain(a?.says), next: plain(a?.next) };
 };
 
-test('a rejected request says that the computer does not ask again, and how it does', () => {
-  for (const linux of [undefined, { units: [] }]) {
-    const { says, next } = advice({ state: 'revoked', linux });
-    assert.match(says, /rejected/);
-    assert.match(says, /does not ask again by itself/);
-    assert.match(next, linux ? /type yes/ : /Connect again/);
-    assert.match(next, /confirm the new request here/);
-    assert.doesNotMatch(says + next, /install the agent anew|removed/);
-  }
+// A rejected request never polled, so the server knows neither its Linux scope nor its Windows version.
+test('a rejected request says that the computer does not ask again, and how it does on either system', () => {
+  const { says, next } = advice({ state: 'revoked', fingerprint: 'ab'.repeat(32), agent_version: '' });
+  assert.match(says, /rejected/);
+  assert.match(says, /does not ask again by itself/);
+  assert.match(next, /: on Windows, run the setup .* choose Connect again/);
+  assert.match(next, /On Linux, run sudo vernimp-agent enroll --adopt --new-code on the computer/);
+  assert.match(next, /confirm the new request here/);
+  assert.doesNotMatch(says + next, /type yes|install the agent anew|removed/);
 });
 
-test('a removed computer is told apart from a rejected one, and joins as a new one', () => {
-  const { says, next } = advice({ state: 'revoked', not_after: '2026-11-01T00:00:00Z' });
-  assert.match(says, /was removed/);
-  assert.doesNotMatch(says, /rejected/);
-  assert.match(next, /Connect again/);
-  assert.match(next, /as a new computer/);
+test('a removed computer is told apart from a rejected one, joins as a new one, and gets the way of its system', () => {
+  for (const [known, way, not] of [[{ windows_payload_version: '1.1.56' }, /Connect again/, /Linux|type yes/],
+    [{ linux: { units: [] } }, /type yes when it asks to start again with a new key/, /Windows|Connect again|enroll/],
+    [{}, /: on Windows, .*Connect again\. On Linux, .*type yes/, /enroll/]]) {
+    const { says, next } = advice({ state: 'revoked', not_after: '2026-11-01T00:00:00Z', ...known });
+    assert.match(says, /was removed/);
+    assert.doesNotMatch(says, /rejected/);
+    assert.match(next, way);
+    assert.doesNotMatch(next, not);
+    assert.match(next, /as a new computer/);
+  }
 });
 
 test('a silent agent names the step for a stopped and for an uninstalled agent, and never says it joined again', () => {
@@ -51,5 +56,13 @@ test('a silent agent names the step for a stopped and for an uninstalled agent, 
     assert.match(next, /uninstalled, run the setup of this server/);
     assert.match(next, /its agent run/);
     assert.doesNotMatch(says + next, /confirmed again|joined again|re-?enrolled|Connect again/i);
+  }
+});
+
+test('the other texts about a removed computer name the way of each system', () => {
+  for (const file of ['views-systems.js', 'causes/worker.js']) {
+    const text = readFileSync(new URL(`../../static/${file}`, import.meta.url), 'utf8');
+    assert.match(text, /on Windows choose Connect again, on Linux type yes when it asks to start again with a new key/, file);
+    assert.doesNotMatch(text, /on it and choose Connect again/, file);
   }
 });

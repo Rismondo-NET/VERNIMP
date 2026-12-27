@@ -1168,7 +1168,7 @@ function Get-WorkerDirectory { return (Join-Path $PSScriptRoot 'state') }
 function Assert-WorkerStateTree {}
 function Get-WorkerLocalService { if (Test-Flag 'service') { @{ Status = 'Running' } } }
 function Get-OwnedWorkerTask { if (Test-Flag 'task') { @{} } }
-function Remove-WorkerNpsFiles {}
+function Remove-WorkerNpsFiles { [IO.File]::AppendAllText((Join-Path $PSScriptRoot 'nps.txt'), 'nps;') }
 function Read-WorkerIdentityState { if ((Test-Flag 'unreadable') -or !(Test-Flag 'state\identity.json')) { throw 'state_file' }; return @{ key = 'key-name'; public_key = $(if (Test-Flag 'other') { 'new' } else { 'old' }) } }
 function Open-WorkerOperationLock { Note 'operation'; return [IO.File]::Open((Join-Path $PSScriptRoot 'state\operation.lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
 function Repair-WorkerJournal { Note 'repair'; if (Test-Flag 'stuck') { throw 'journal_fault' }; [IO.File]::Delete((Join-Path $PSScriptRoot 'import')) }
@@ -1238,7 +1238,7 @@ function Remove-WorkerIdentity([string] $Key) { Note "key $Key" }
         # F64: a removal by hand that was cut off at its very end leaves only lock files or an empty folder. Running it again finishes it.
         $leftover = {
             param([string[]] $names, [string[]] $flags = @(), [string] $held = '')
-            foreach ($name in @('calls.txt', 'task', 'unreadable')) { [IO.File]::Delete("$folder/$name") }
+            foreach ($name in @('calls.txt', 'task', 'unreadable', 'nps.txt')) { [IO.File]::Delete("$folder/$name") }
             foreach ($name in $flags) { [IO.File]::WriteAllText("$folder/$name", '') }
             if ([IO.Directory]::Exists("$folder/state")) { [IO.Directory]::Delete("$folder/state", $true) }
             if ($null -ne $names) { [void](New-Item -ItemType Directory "$folder/state"); foreach ($name in $names) { [IO.File]::WriteAllText("$folder/state/$name", '') } }
@@ -1254,7 +1254,24 @@ function Remove-WorkerIdentity([string] $Key) { Note "key $Key" }
             $script:said | Should -BeLike 'The agent was already removed. *Nothing of it is left now.'
         }
         & $leftover $null | Should -BeExactly '0 gone'
-        $script:said | Should -BeLike 'The agent was already removed: * is not there. Nothing was changed.'
+        $script:said | Should -BeExactly ('The agent was already removed: ' + (Join-Path $folder 'state') + ' is not there.')
+        # The shared secrets that a cut-off delivery to Network Policy Server left go in both of these cases too.
+        foreach ($names in @($null, @('instance.lock'))) {
+            & $leftover $names | Should -BeExactly '0 gone'
+            [IO.File]::ReadAllText("$folder/nps.txt") | Should -BeExactly 'nps;' -Because ($names -join ',')
+        }
+        # Without the folder, a task that is still registered is not a removed agent.
+        & $leftover $null @('task') | Should -BeExactly '1 gone'
+        $script:said | Should -BeLike 'The folder *state is not there, but the task VERNIMP Worker is still registered. Nothing was removed.*'
+        [IO.File]::Exists("$folder/nps.txt") | Should -BeFalse
+        # A former agent that the setup set aside stays, and is named.
+        $former = [IO.Directory]::CreateDirectory("$folder/state.before-0123456789abcdef").FullName
+        foreach ($names in @($null, @('instance.lock'))) {
+            & $leftover $names | Should -BeExactly '0 gone'
+            $script:said | Should -BeLike ('*The setup set a former agent aside in ' + $former + '. It stays, with the key of that agent.*')
+        }
+        [IO.Directory]::Exists($former) | Should -BeTrue
+        [IO.Directory]::Delete($former)
         # A lock that a program holds, a registered task or records without an identity: everything stays, and the script says why.
         & $leftover @('instance.lock', 'operation.lock') -held 'operation.lock' | Should -BeExactly '1 instance.lock,operation.lock'
         $script:said | Should -BeLike 'A program holds *operation.lock, so the agent can still be running. Nothing was removed.*'

@@ -1123,7 +1123,7 @@ func (s *Server) Requests(ctx context.Context, profile string) ([]Request, error
 			return nil, err
 		}
 		r.Names = slices.DeleteFunc(who.names(), func(n string) bool { return n == "" })
-		r.Identity, r.Renewal, r.Message = *who.inventory(), kind == "17", causeText(r.Cause)
+		r.Identity, r.Renewal, r.Message = *who.inventory(), kind == "17", requestText(p, r.Cause)
 		r.Cause = causeCode(r.Cause)
 		if r.Cause == OrderNotSent {
 			r.Message = notSentText(stopped)

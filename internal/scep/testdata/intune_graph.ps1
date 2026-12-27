@@ -32,6 +32,9 @@ function Connect-MgGraph([string[]] $Scopes, [string] $ContextScope, [switch] $N
     $g.scopes = $Scopes; $g.connected = $true
 }
 function Disconnect-MgGraph { $g.connected = $false }
+# The module repeats a request by itself after 503 and 504, MaxRetry times. The setting holds for the process.
+function Get-MgRequestContext { [pscustomobject] @{ MaxRetry = $g.maxRetry } }
+function Set-MgRequestContext([int] $MaxRetry) { $g.maxRetry = $MaxRetry }
 function Read-Host([string] $Prompt) { $g.asked++; $g.writesBeforeAnswer = $g.writes; $run.answer }
 function Start-Sleep([int] $Seconds) {
     # Somebody else adds an entry to the list while the script waits.
@@ -70,12 +73,21 @@ function Invoke-MgGraphRequest([string] $Method, [string] $Uri, $Body, [string] 
     }
     if ($run.refuse -and $Uri -match $run.refuse) { throw [GraphError]::new(403, 'refused') }
     $write = $Method -cne 'GET'
+    # The connection is still down after a lost answer.
+    if (!$write -and $g.down -gt 0) { $g.down--; throw [GraphError]::new(0, 'No such host is known') }
     if ($write) {
         $g.writes++; $g.runWrites++
         if ($g.runWrites -eq $run.stopBefore) { throw [GraphError]::new(500, 'stopped before the change') }
     }
     $answer = Invoke-Copy "$Method $Uri" $Uri $b
-    if ($write -and $g.runWrites -eq $run.stopAfter) { throw [GraphError]::new(500, 'stopped after the change') }
+    if ($write -and $g.runWrites -eq $run.gatewayAfter) {
+        # A gateway timeout after the change: the module sends the same request again.
+        if ($g.maxRetry -le 0) { throw [GraphError]::new(504, 'gateway timeout') }
+        $g.writes++; $g.repeated++
+        $again = $null; if ($Body) { $again = ConvertFrom-Json $Body -AsHashtable }
+        $answer = Invoke-Copy "$Method $Uri" $Uri $again
+    }
+    if ($write -and $g.runWrites -eq $run.stopAfter) { $g.down = [int] $run.down; throw [GraphError]::new(500, 'stopped after the change') }
     Copy-Json $answer
 }
 function Invoke-Copy([string] $Call, [string] $Uri, $b) {
@@ -134,7 +146,7 @@ function Invoke-Copy([string] $Call, [string] $Uri, $b) {
 
 $all = @(foreach ($scenario in $job.scenarios) {
     $g = @{ apps = [Collections.Generic.List[object]]::new(); principals = [Collections.Generic.List[object]]::new(); grants = [Collections.Generic.List[object]]::new()
-        profiles = [Collections.Generic.List[object]]::new(); last = 0; late = [int] $scenario.late; profileLate = [int] $scenario.profileLate; writes = 0; asked = 0; slept = 0; edited = @{} }
+        profiles = [Collections.Generic.List[object]]::new(); last = 0; late = [int] $scenario.late; profileLate = [int] $scenario.profileLate; maxRetry = 3; down = 0; repeated = 0; writes = 0; asked = 0; slept = 0; edited = @{} }
     # Objects of other people, some with the same name.
     foreach ($a in $scenario.apps) { $a.late = [int] $a.late; $g.apps.Add($a) }
     foreach ($p in $scenario.profiles) { $g.profiles.Add($p) }
@@ -145,6 +157,6 @@ $all = @(foreach ($scenario in $job.scenarios) {
         try { $null = & ([scriptblock]::Create($scenario.script)) } catch { $problem = "$_" }
         @{ output = @($g.output); problem = $problem; writes = $g.runWrites; early = $g.writesBeforeAnswer -ne $g.writes - $g.runWrites -and $g.asked -gt 0; connected = $g.connected; scopes = $g.scopes }
     })
-    @{ apps = @($g.apps); principals = @($g.principals); grants = @($g.grants); profiles = @($g.profiles); runs = $runs; asked = $g.asked; slept = $g.slept }
+    @{ apps = @($g.apps); principals = @($g.principals); grants = @($g.grants); profiles = @($g.profiles); runs = $runs; asked = $g.asked; slept = $g.slept; maxRetry = $g.maxRetry; repeated = $g.repeated }
 })
 ConvertTo-Json -InputObject $all -Depth 12 -Compress -EscapeHandling EscapeNonAscii

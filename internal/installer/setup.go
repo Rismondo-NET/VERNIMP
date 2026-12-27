@@ -749,8 +749,14 @@ func (c *command) keepRemovalTool(s *installState) error {
 		return err
 	}
 	// A repeated removal leaves an identical saved tool alone: replacing it would leave a moment without one.
+	// Only a root-owned executable is that tool. A changed owner or mode is written anew.
 	if own {
-		if saved, err := c.host.read(removalTool, maxFile); err == nil && digest(saved) == digest(data) {
+		if saved, err := c.host.readTrusted(removalTool, maxFile, func(st fileState) error {
+			if !st.mode.IsRegular() || st.owner != rootOwner || st.links != 1 || chmodBits(st.mode) != 0o755 {
+				return errors.New("unexpected removal tool")
+			}
+			return nil
+		}); err == nil && digest(saved) == digest(data) {
 			return nil
 		}
 	}

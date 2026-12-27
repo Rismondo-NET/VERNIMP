@@ -426,6 +426,10 @@ type graphRun struct {
 	// Change is what somebody sets on the app registration of the script
 	// before this run starts.
 	Change map[string]any `json:"change,omitempty"`
+	// GatewayAfter answers this write with 504 after the change. Down is how many
+	// reads fail after the write StopAfter names.
+	GatewayAfter int `json:"gatewayAfter,omitempty"`
+	Down         int `json:"down,omitempty"`
 }
 
 type graphScenario struct {
@@ -440,7 +444,7 @@ type graphScenario struct {
 
 type graphResult struct {
 	Apps, Principals, Grants, Profiles []map[string]any
-	Asked, Slept                       int
+	Asked, Slept, MaxRetry, Repeated   int
 	Runs                               []struct {
 		Output           []string
 		Problem          string
@@ -727,5 +731,50 @@ func TestIntuneScriptReconcilesALostAnswer(t *testing.T) {
 	}
 	if out := strings.Join(r.Runs[1].Output, "\n"); !strings.Contains(out, "earlier run") {
 		t.Errorf("the second run gives the app registration its first name and audience again without saying so:\n%s\n%+v", out, r.Apps)
+	}
+}
+
+// After the review of F62/F63: the connection stays down after a lost answer,
+// the Graph module repeats a creation by itself, and a second run after a lost
+// answer says nothing untrue.
+func TestIntuneScriptSurvivesWhatFollowsALostAnswer(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, store.EnvLab, nil)
+	p, _ := w.profile("Printers", AuthIntune, nil)
+	s, err := w.s.IntuneScript(w.ctx, p.ID)
+	w.ok(err)
+	run := func(late, profileLate int, runs ...graphRun) graphScenario {
+		return graphScenario{Script: s.Script, Late: late, ProfileLate: profileLate, Apps: []map[string]any{}, Profiles: []map[string]any{}, Runs: runs}
+	}
+	jobs := []graphScenario{
+		run(0, 2, graphRun{Answer: "yes", StopAfter: 8, Down: 2}),   // the SCEP profile, reads fail for a while
+		run(0, 99, graphRun{Answer: "yes", StopAfter: 8, Down: 99}), // and never come back
+		run(2, 0, graphRun{Answer: "yes", StopAfter: 1, Down: 2}),   // the app registration
+		run(0, 99, graphRun{Answer: "yes", StopAfter: 1, Down: 99}),
+		run(0, 0, graphRun{Answer: "yes", GatewayAfter: 8}), // the module would send the SCEP profile twice
+		run(0, 0, graphRun{Answer: "yes", GatewayAfter: 7}),
+		// An earlier run made the app registration, which Entra ID still does not show; the answer to the next upsert is lost too.
+		run(40, 0, graphRun{Answer: "yes", StopAfter: 1}, graphRun{Answer: "yes", StopAfter: 1}),
+	}
+	var got []graphResult
+	pwsh(t, map[string]any{"scenarios": jobs}, &got)
+	for _, i := range []int{0, 2} {
+		if r := got[i]; r.Runs[0].Problem != "" || len(r.Apps) != 1 || len(r.Profiles) != 2 {
+			t.Errorf("reads failed for a while %d: %d apps, %d profiles, %q", i, len(r.Apps), len(r.Profiles), r.Runs[0].Problem)
+		}
+	}
+	for _, i := range []int{1, 3} {
+		if r := got[i]; !strings.Contains(r.Runs[0].Problem, "Run the script again in a few minutes") || len(r.Apps) != 1 {
+			t.Errorf("reads never came back %d: %q", i, r.Runs[0].Problem)
+		}
+	}
+	for _, i := range []int{4, 5} {
+		r := got[i]
+		if r.Repeated != 0 || len(r.Profiles) > 2 || r.MaxRetry != 3 {
+			t.Errorf("gateway timeout %d: %d repeated by the module, %d profiles, MaxRetry %d afterwards, %q", i, r.Repeated, len(r.Profiles), r.MaxRetry, r.Runs[0].Problem)
+		}
+	}
+	if r := got[6]; len(r.Runs) != 2 || strings.Contains(strings.Join(r.Runs[1].Output, "\n"), "Created the app registration") {
+		t.Errorf("a second run says it created an app registration that an earlier run made:\n%q", r.Runs[1].Output)
 	}
 }

@@ -83,6 +83,35 @@ func causeCode(cause string) string {
 	return cause
 }
 
+// earlyText names the day the renewal window opens, if the cause has it. A SCEP
+// device shows such a refusal as badTime, like a wrong clock. EST answers 403.
+func earlyText(cause string, scep bool) string {
+	text := "The device asked to renew before the renewal window of this profile"
+	at, dated := strings.CutPrefix(cause, causeTooEarly+":")
+	opens, err := time.Parse(time.RFC3339, at)
+	if dated = dated && err == nil; dated {
+		text += ", which opens on " + opens.UTC().Format("2 January 2006 at 15:04 UTC")
+	}
+	text += ". Nothing was issued."
+	if scep {
+		text += " The device shows this as badTime, like a wrong clock, but its clock is not the cause."
+	} else {
+		text += " The device was told only that it was refused."
+	}
+	if dated {
+		text += " It can renew from that day on."
+	}
+	return text
+}
+
+// requestText is the sentence an operator reads about a request of profile p.
+func requestText(p Profile, cause string) string {
+	if p.Protocol == ProtocolEST && causeKind(cause) == causeTooEarly {
+		return earlyText(cause, false)
+	}
+	return causeText(cause)
+}
+
 // causeText is the sentence an operator reads.
 func causeText(cause string) string {
 	if reason, ok := strings.CutPrefix(cause, causeCertificate+":"); ok {
@@ -91,10 +120,8 @@ func causeText(cause string) string {
 	if code, ok := strings.CutPrefix(cause, causeIntune+":"); ok {
 		return intuneText(code)
 	}
-	if at, ok := strings.CutPrefix(cause, causeTooEarly+":"); ok {
-		if opens, err := time.Parse(time.RFC3339, at); err == nil {
-			return "The device asked to renew before the renewal window of this profile, which opens on " + opens.UTC().Format("2 January 2006 at 15:04 UTC") + ". Nothing was issued. The device shows this as badTime, like a wrong clock, but its clock is not the cause. It can renew from that day on."
-		}
+	if causeKind(cause) == causeTooEarly {
+		return earlyText(cause, true)
 	}
 	if field, ok := strings.CutPrefix(cause, causeSubject+":"); ok {
 		return "The profile does not allow the value of the subject field " + field + " in the request. Remove the field on the device, or allow the value: edit the profile and add it under Advanced, Other subject fields."
@@ -172,8 +199,6 @@ func causeText(cause string) string {
 		return "The device renewed with a certificate that was already renewed. It has to use the newer one. If the device lost that one, enroll it again like a new device."
 	case causeRenewalOff:
 		return "This profile does not allow renewal with an existing certificate."
-	case causeTooEarly:
-		return "The device asked to renew before the renewal window of this profile. Nothing was issued. The device shows this as badTime, like a wrong clock, but its clock is not the cause."
 	case causeRenewalName:
 		return "The renewal asks for other names than the existing certificate has."
 	case causeOpenName:

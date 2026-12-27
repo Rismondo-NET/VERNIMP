@@ -870,3 +870,31 @@ func TestUninstallKeepsAnIdenticalRemovalTool(t *testing.T) {
 		t.Fatal("the removal tool is gone")
 	}
 }
+
+// A saved tool with the same content but another owner or mode is not the tool
+// the removal relies on: it is written anew, root-owned and executable.
+func TestUninstallRewritesAnIdenticalRemovalToolWithAnotherOwnerOrMode(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		mode  fs.FileMode
+		owner owner
+	}{{"mode", 0o644, rootOwner}, {"owner", 0o755, serviceOwner}} {
+		t.Run(c.name, func(t *testing.T) {
+			h := fresh(t)
+			dir, _ := testRelease(t, "amd64")
+			installHost(t, h, dir)
+			current := h.files[path.Join(releases, testVersion, "vernimp-installer")].data
+			require(t, h.write(removalRecord, []byte(digest(current)+"\n"), 0o600, rootOwner))
+			require(t, h.write(removalTool, current, c.mode, c.owner))
+			h.writes = nil
+			_, err := runHost(h, "", "uninstall")
+			require(t, err)
+			if !slices.Contains(h.writes, "write "+removalTool) {
+				t.Fatalf("the removal tool was not written anew: %q", h.writes)
+			}
+			if f := h.files[removalTool]; !bytes.Equal(f.data, current) || f.owner != rootOwner || f.mode.Perm() != 0o755 {
+				t.Fatalf("removal tool = owner %v mode %v", f.owner, f.mode)
+			}
+		})
+	}
+}
