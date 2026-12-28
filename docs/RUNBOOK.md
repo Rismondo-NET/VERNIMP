@@ -2880,6 +2880,11 @@ To replace a login key, POST `/{id}/replace-key` with the current revision in JS
 
 An inventory match identifies a certificate. An IP check separately tests whether the certificate covers that address. For a service used by DNS name, check the intended name under **Watched services**.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/discovery-dark.png">
+  <img src="images/discovery.png" width="100%" alt="Discovery lists the same unmanaged certificate in two files and on a network listener, with a separate last seen time for each">
+</picture>
+
 On **Discovery → Public logs**, choose **New log source** for crt.sh or Cert Spotter. An administrator selects a saved **Primary log source** for each domain. **Fallback log source** defaults to **Off**, including on existing watches. To allow automatic fallback, save a second source, check its HTTPS endpoint and select it on that watch. Only choose providers authorized to receive the domain. This choice belongs to the individual watch after setup because every additional recipient needs authorization.
 
 Each new poll starts with the primary. After a request timeout or HTTP 429, 500, 502, 503 or 504, the next retry uses the selected fallback for the rest of that job. The normal retry limit, backoff, per-host pacing and provider pauses still apply. If the primary returns HTTP 429 with a Retry-After delay, this job waits out that delay before asking the fallback. The fallback uses its own credentials, trust roots, cached results and cursor. Authentication failures, refused addresses or certificates, redirects, malformed responses, partial results and interrupted jobs do not trigger a switch. Pausing the watch or changing the watch or either source invalidates queued attempts. Review the current settings before starting a new poll.

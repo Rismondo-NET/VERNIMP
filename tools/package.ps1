@@ -286,6 +286,7 @@ try {
             Invoke-Native go $archiveArgs
             $archiveHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
             $manifestHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $release 'release-manifest.json')).Hash.ToLowerInvariant()
+            # Keep .sha256 local. Released updaters reject unknown assets, so put the archive digest in the release notes.
             [IO.File]::WriteAllText("$archive.sha256", "$archiveHash  $name.tar.gz`n$manifestHash  $name/release-manifest.json`n")
             Assert-HeadUnmoved
             [IO.Directory]::Move($work,$destination)

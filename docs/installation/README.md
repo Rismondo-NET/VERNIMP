@@ -50,7 +50,17 @@ If the installer offers to open the console port in the firewall, Enter leaves i
 4. Choose a **Password** of at least 12 characters. Repeat it in **Password again**.
 5. Choose **Create and sign in**. The setup guide opens at **Backup**.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/administrator-dark.png">
+  <img src="../images/administrator.png" width="440" alt="Create your administrator with the certificate warning expanded to explain where to compare the SHA-256 fingerprint">
+</picture>
+
 In **Backup**, choose **Back up now**. Wait for verification, then [store the archive, key and configuration separately off the server](REFERENCE.md#back-up-the-data-and-the-key). If the result is uncertain, check the archive under **Settings → Backup** before starting another backup.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/setup-guide-dark.png">
+  <img src="../images/setup-guide.png" width="100%" alt="Setup guide at step one with Back up now and the remaining steps through Automation">
+</picture>
 
 If the browser closes before sign-in, reopen the private link. If the administrator already exists, sign in with that account. For an expired link, see [If something goes wrong](#if-something-goes-wrong).
 
@@ -70,6 +80,11 @@ Pick a test service that VERNIMP can reach over TLS and that can safely serve an
 | A public name you control | **A public CA**. Keep **Let's Encrypt (staging)**, enter **Contact email** and choose **Add certificate authority**. Continue to **Domain proof** below. |
 | A Windows CA | **Our Microsoft AD CS**. First [connect a domain-joined computer](../agents/README.md#install-an-agent) and [allow requests, prepare a server template and register the test root](../issuers/README.md#microsoft-ad-cs). Select the agent, CA and template, check the root and allowed names, then choose **Add CA**. |
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/certificate-source-dark.png">
+  <img src="../images/certificate-source.png" width="720" alt="A CA of my own, here selected with Office test CA as the name">
+</picture>
+
 ### Domain proof for a public CA
 
 Before adding a provider, list the dedicated test zone under **Settings → Server settings → DNS → Staging zones**. Save, wait for the restart, then return to the guide and choose a **Provider**. Staging zones apply only to the first tenant. In an added tenant, a DNS provider counts as production, so test with a CA of your own.
@@ -83,6 +98,11 @@ Choose **Add DNS provider** for either method. Check for **Staging**, then use *
 
 Under **Try it with a test certificate**, enter a **Display name** such as **Test portal** and the service name under **DNS SANs**, the DNS names the certificate is valid for. A DNS name is optional only if you supply an IP address instead. Check the CA and any provider under **Optional details**. Choose **Create and issue**. Wait for **Issued** and the expiry date. If the order stops or you lose the page, open the saved certificate and check the order before trying again. **Make another test certificate** creates a separate record. Issuing alone changes nothing on the service. Choose **Continue** to reach **First delivery**.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/test-certificate-dark.png">
+  <img src="../images/test-certificate.png" width="720" alt="Test portal as the display name and portal.example.test under DNS SANs before Create and issue">
+</picture>
+
 ## 5. Deliver it and check the live service
 
 The console address is for your browser. The service address below is what VERNIMP checks over TLS. An agent uses its own listener to reach VERNIMP.
@@ -90,7 +110,14 @@ The console address is for your browser. The service address below is what VERNI
 1. If you saved Device networks after issuing, return to **First delivery** after the restart. Choose **Use** beside the certificate if offered. If a list appears, select the existing system or choose **Add a system**. For a supported appliance, select its type, choose **Staging**, enter its management address and compare its fingerprint with the one on the appliance before trusting it. For a new computer, choose **Windows or Linux server → Get the agent**. [Install and confirm the agent](../agents/README.md#install-an-agent). If the agent port is off, enable it and wait for the restart. Compare the computer’s identity before confirming. It starts in **Inspect only**. [Review its services and allow delivery](../agents/README.md#inspect-and-confirm-before-delivery).
 2. Choose the service. If the page says it cannot check the place, choose **Enter it** and supply the address and port clients use. Check the selected certificate matches the one you just issued. To start from that exact certificate, open it under **Certificates** and choose **Add to a system…**.
 3. Choose **Review**. Check the service address, port, name, any restart and who receives the private key. Check **With this you approve**. Choose **Deliver** to approve delivery of the existing version. If you see **Start and wait for approval**, an administrator must approve it before it can continue. **Order and deliver** would request a new one. [Follow the delivery](../consumers/README.md#add-a-certificate-in-one-go).
-4. Wait for **Seen on the network**. In **Activity → Deliveries**, open the delivery. Compare the expected and served SHA-256 fingerprints. Look for **Matches**, **Trusted** and **Covers the name**. A matching fingerprint proves which certificate the service presented. The chain links it to its issuing authorities. An untrusted chain is common in staging. Verification stays open until the name and chain pass too. Check which roots the test client trusts, or choose **Skip this step** to continue with the guide. The guide can mark delivery **Done** for an installed certificate without a live check. Only a live check shows what clients receive. If the old certificate is still served, [check the service and retry delivery](../operations/README.md#triage-a-failure).
+4. Wait for **Seen on the network**. In **Activity → Deliveries**, open the delivery. Compare the SHA-256 fingerprints under **Intended** and **Served on the wire**. Look for **Serves version** with the right number, **Trusted** and **Covers the name**. A matching fingerprint proves which certificate the service presented. The chain links it to its issuing authorities. An untrusted chain is common in staging. Verification stays open until the name and chain pass too. Check which roots the test client trusts, or choose **Skip this step** to continue with the guide. The guide can mark delivery **Done** for an installed certificate without a live check. Only a live check shows what clients receive. If the old certificate is still served, [check the service and retry delivery](../operations/README.md#triage-a-failure).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/verified-delivery-dark.png">
+  <img src="../images/verified-delivery.png" width="100%" alt="The live check on fw.example.test port 443 shows version 3, a trusted chain and a matching name">
+</picture>
+
+In this example, the firewall serves the intended version on port 443.
 
 If the check cannot reach the service, check its listener, port, firewall and permitted addresses. For a name mismatch, compare the DNS name in the check with the names in the certificate. For an incomplete chain, install the intermediate certificates on the service. Check again before ordering anything else.
 

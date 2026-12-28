@@ -47,6 +47,11 @@ Before starting, have these ready:
 5. Confirm the match and choose **Confirm computer**. Check any requested approval. The dialog says the computer is connected after its first authenticated contact.
 6. [Inspect the computer before allowing delivery](#inspect-and-confirm-before-delivery).
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/install-agent-dark.png">
+  <img src="../images/install-agent.png" width="700" alt="Install an agent with Windows selected, the agent address, root fingerprint and the option to switch to Linux">
+</picture>
+
 If no computer appears, open **Nothing arrives?** for the address, port and checks. If you closed the dialog, find the pending computer under **Systems → Agents**.
 
 The Windows setup is the same file on every VERNIMP server of one release, so its SHA-256 is the one in the release record. The dialog shows it. Only the name of the file belongs to your server, for example `VERNIMP-Setup_vernimp-worker.example.net_9443_0123456789abcdef.exe`: the agent address, its port and the first 16 digits of the root SHA-256. This guide calls the file `VERNIMP-Setup.exe`. Setup asks the server in the name for the public settings: the agent address, the root certificate and its SHA-256. It uses them only if the address and the digits match the name, and shows them to you before it does anything. They contain no enrollment code, private key or permission.
@@ -79,7 +84,12 @@ Your server administrator can turn adoption off. In that case every host needs a
 
 ### Adopt a host
 
-Open the pending computer under **Systems → Agents**. **Compare and confirm…** shows the host name, source address, environment and a **match code**: the first 16 characters of the public key fingerprint in four groups, for example `3F9A 21C4 77DE 0B12`. The Windows wizard and `vernimp-agent enroll` show the same code. Compare the name, address and match code with the computer, tick the confirmation and choose **Confirm computer**. You do not type the fingerprint. The full fingerprint is under **Full key fingerprint**, and the console submits the exact key it shows. If the computer sent a new request in the meantime, adoption is refused and you review the new request.
+When the computer asks to join, check **Confirm the computer** in the open dialog. If you closed it, choose **Compare and confirm…** on the pending computer under **Systems → Agents**. Check the host name, source address, environment and **match code**. The code shows the first 16 characters of the public key fingerprint in four groups, for example `44C8 50E9 EBF6 A393`. The Windows wizard and `vernimp-agent enroll` show the same code. Compare the name, address and match code with the computer, tick the confirmation and choose **Confirm computer**. You do not type the fingerprint. The full fingerprint is under **Full key fingerprint**, and the console submits the exact key it shows. If the computer sent a new request in the meantime, adoption is refused and you review the new request.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/confirm-computer-dark.png">
+  <img src="../images/confirm-computer.png" width="700" alt="Pending request from web01.example.test with its source address and four groups to compare before confirming">
+</picture>
 
 While the computer waits, its environment follows **Settings → Device addresses**. Add its network there and the open dialog shows the environment within seconds. An address in the lists of several environments is refused until only one of them has it. The confirmation checks the list again.
 
