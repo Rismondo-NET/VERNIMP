@@ -163,6 +163,23 @@ Describe 'Windows setup wizard' {
         Test-Path -LiteralPath (Join-Path $run.Folder 'vernimp-root.pem') | Should -BeFalse
     }
 
+    It 'reports a request only after acceptance or a saved server ID, also when reopened' {
+        function Assert-WorkerStateTree {}
+        function Get-WorkerModeName { 'read-only' }
+        function Get-OwnedWorkerTask { $true }
+        function Assert-WorkerFingerprint {}
+        function Read-WorkerIdentityState {
+            $receipt = [IO.MemoryStream]::new()
+            Add-Member -InputObject $receipt -NotePropertyName IsEmpty -NotePropertyValue $false
+            return @{ id = $savedId; client = ''; receipt = $receipt; public_key = 'a' * 64; hostname = 'server.example.test'; origin = 'https://worker.example.test:8444/' }
+        }
+        foreach ($case in @(@('accepted','',$true), @('unknown','',$false), @('unknown','host_1',$true), @('','host_1',$true), @('','',$false))) {
+            $savedId = $case[1]
+            (Get-SetupIdentity $TestDrive $case[0]).Sent | Should -Be $case[2]
+            if (!$case[0]) { (Get-SetupServiceIdentity $TestDrive).Sent | Should -Be $case[2] }
+        }
+    }
+
     It 'requires the reviewed wizard identity and waits for the claimed certificate' {
         $identity = @{ Key = 'a' * 64; Ready = $false }
         Test-SetupTransition $identity $identity.Key $identity.Key | Should -BeFalse
@@ -532,7 +549,7 @@ switch ($Phase) {
     'Check' { return @{ Step = 'Connect'; Name = 'server.example.test'; Server = @{ ServerUrl = 'https://worker.example.test:8444/'; Fingerprint = ('b' * 64) } } }
     'Enrol' {
         if ($WizardData.Name -ceq 'unknown.example.test') { return @{ Step = 'Submitted'; Key = ('c' * 64); Name = $WizardData.Name; Address = 'https://worker.example.test:8444/'; Adoption = $true; Sent = $false } }
-        return @{ Step = 'Review'; Key = ('d' * 64); Name = $WizardData.Name; Address = 'https://worker.example.test:8444/'; Adoption = $true; ServiceFailed = 'The Windows service could not be installed. Do not send a second request.' }
+        return @{ Step = 'Review'; Sent = $true; Key = ('d' * 64); Name = $WizardData.Name; Address = 'https://worker.example.test:8444/'; Adoption = $true; ServiceFailed = 'The Windows service could not be installed. Do not send a second request.' }
     }
     'Install' {
         if ($WizardData.Key -cne ('d' * 64)) { throw 'reviewed_key' }
@@ -551,12 +568,21 @@ try {
     Invoke-Stage 'Check'
     $controls.ServerName.Text = 'unknown.example.test'
     Invoke-Stage 'Enrol'
-    if ($controls.Heading.Text -cne 'The request may have been sent' -or (Read-Block $controls.Intro) -notmatch 'Do not run setup again or send a second request') { throw 'unknown outcome' }
+    if ($controls.Heading.Text -cne 'The request may have been sent' -or (Read-Block $controls.Intro) -notmatch 'Systems, Agents.*Connect again.*does not send another one') { throw 'unknown outcome' }
     if ($controls.Action.Visibility -ne 'Collapsed' -or $state.ExitCode -ne 0) { throw 'unknown outcome actions' }
+    foreach ($step in 'Review','Waiting') {
+        $page = @{ Step = $step; Key = ('c' * 64); Name = 'unknown.example.test'; Address = 'https://worker.example.test:8444/'; Adoption = $true; Sent = $false }
+        Set-SetupResult $page
+        if ($controls.Heading.Text -cne 'The request may have been sent' -or $controls.State.Text -cne 'No answer from the server') { throw "unknown $step heading" }
+        $text = Read-Block $controls.Intro
+        if ($text -match 'reached the server' -or $text -notlike '*whether the server has the request*Systems, Agents*compare and confirm*missing*reopen setup*Connect again*does not send another one*') { throw "unknown $step guidance" }
+        if ($step -eq 'Review' -and ($state.Next -cne 'Install' -or $controls.Action.Content -cne 'Install service')) { throw 'retry service only' }
+    }
     'success'
 } finally { $window.Close() }
 '@
         $retry = @'
+function Read-Block($Block) { return [Windows.Documents.TextRange]::new($Block.ContentStart, $Block.ContentEnd).Text }
 function Invoke-Stage($phase) {
     Start-SetupStep $phase
     if (!$state.Handle.AsyncWaitHandle.WaitOne(120000)) { throw 'runspace timeout' }
@@ -566,7 +592,7 @@ try {
     Invoke-Stage 'Check'
     $controls.ServerName.Text = 'retry.example.test'
     Invoke-Stage 'Enrol'
-    if ($controls.Heading.Text -cne 'Request sent' -or $controls.Status.Text -notmatch 'could not be installed.*Do not send a second request') { throw 'service failure' }
+    if ($controls.Heading.Text -cne 'Request sent' -or (Read-Block $controls.Intro) -notlike 'The request reached the server.*' -or $controls.Status.Text -notmatch 'could not be installed.*Do not send a second request') { throw 'service failure' }
     if ($controls.Action.Content -cne 'Install service' -or !$controls.Action.IsEnabled -or $controls.Checked.Visibility -ne 'Collapsed') { throw 'retry offered' }
     if ($state.Next -cne 'Install' -or $controls.MatchCode.Text -cne 'DDDD DDDD DDDD DDDD') { throw 'retry state' }
     Invoke-Stage 'Install'
@@ -615,7 +641,7 @@ try {
         [IO.File]::WriteAllText("$folder/Steps.ps1", @'
 param($Phase)
 if ($Phase -ne 'Check') { throw 'unexpected_phase' }
-return @{ Step = 'Waiting'; Key = ('b' * 64); Name = 'server.example.test'; Address = 'https://worker.example.test:8444/'; Adoption = $true }
+return @{ Step = 'Waiting'; Sent = $true; Key = ('b' * 64); Name = 'server.example.test'; Address = 'https://worker.example.test:8444/'; Adoption = $true }
 '@)
         $exercises = @'
 function Read-Block($Block) { return [Windows.Documents.TextRange]::new($Block.ContentStart, $Block.ContentEnd).Text }
@@ -695,10 +721,10 @@ try {
     if ($controls.Adcs.Visibility -ne 'Visible' -or $controls.Status.Text -cne 'The agent was updated to version 1.1.43.') { throw 'updated view' }
     if ($state.Permission -cne 'AllowAdcs' -or $state.ExitCode -ne 0) { throw 'updated state' }
     # F25: a computer that still waits shows its comparison, and the update only beside it.
-    Set-SetupResult @{ Step = 'Waiting'; Key = ('b' * 64); Name = 'server.example.test'; Address = 'https://worker.example.test:8444/'; Update = @{ Step = 'Update'; From = '1.1.42'; To = '1.1.43' } }
+    Set-SetupResult @{ Step = 'Waiting'; Sent = $true; Key = ('b' * 64); Name = 'server.example.test'; Address = 'https://worker.example.test:8444/'; Update = @{ Step = 'Update'; From = '1.1.42'; To = '1.1.43' } }
     if ($controls.Heading.Text -cne 'Confirm this computer in VERNIMP' -or ($controls.Key.Text -replace '\s') -cne ('b' * 64) -or (Read-Block $controls.Intro) -notlike '*Compare and confirm*1.1.43*1.1.42*keeps its request*') { throw 'waiting with update view' }
     if ($controls.Action.Content -cne 'Update agent' -or !$controls.Action.IsEnabled -or $controls.Action.Visibility -ne 'Visible' -or $state.Next -cne 'Update' -or $state.ExitCode -ne 0) { throw 'waiting with update action' }
-    Set-SetupResult @{ Step = 'Waiting'; Key = ('b' * 64); Name = 'server.example.test'; Address = 'https://worker.example.test:8444/' }
+    Set-SetupResult @{ Step = 'Waiting'; Sent = $true; Key = ('b' * 64); Name = 'server.example.test'; Address = 'https://worker.example.test:8444/' }
     if ($controls.Action.Visibility -ne 'Collapsed' -or $state.Next) { throw 'waiting without update' }
     'success'
 } finally { $window.Close() }

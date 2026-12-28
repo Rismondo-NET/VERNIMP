@@ -207,16 +207,16 @@ function Get-SetupWatch([string] $Directory) {
     return @{ File = $file; Time = [IO.File]::GetLastWriteTimeUtc($file) }
 }
 
-function Get-SetupIdentity([string] $Directory) {
+function Get-SetupIdentity([string] $Directory, [string] $Outcome = '') {
     Assert-WorkerStateTree $Directory
     if ((Get-WorkerModeName $Directory) -cne 'read-only' -or !(Get-OwnedWorkerTask $Directory)) { throw 'other_installation' }
     $watch = Get-SetupWatch $Directory
     $identity = Read-WorkerIdentityState $Directory
     try {
         Assert-WorkerFingerprint $identity.public_key
-        # Sent: the server answered 202 and named the pending host. Otherwise the outcome is unknown
-        # and the worker keeps claiming with its saved receipt.
-        return @{ Key = $identity.public_key; Name = $identity.hostname; Address = $identity.origin; Ready = [bool]$identity.client; Sent = $identity.id -cne ''; Watch = $watch }
+        # A 202 in this run or an ID saved by enrolment or a later claim proves receipt.
+        # A locally generated receipt alone says nothing about delivery.
+        return @{ Key = $identity.public_key; Name = $identity.hostname; Address = $identity.origin; Ready = [bool]$identity.client; Sent = $Outcome -ceq 'accepted' -or [bool]$identity.id; Watch = $watch }
     } finally { $identity.receipt.Dispose() }
 }
 
@@ -234,7 +234,7 @@ function Get-SetupServiceIdentity([string] $Directory) {
     try {
         Assert-WorkerFingerprint $identity.public_key
         if ($identity.client -cne '' -or $identity.receipt.IsEmpty) { throw 'service_identity_active' }
-        return @{ Key = $identity.public_key; Name = $identity.hostname; Address = $identity.origin; Watch = $watch }
+        return @{ Key = $identity.public_key; Name = $identity.hostname; Address = $identity.origin; Sent = [bool]$identity.id; Watch = $watch }
     } finally { $identity.receipt.Dispose() }
 }
 
@@ -1205,7 +1205,11 @@ try {
     $failure = 'This computer needs Windows Server 2019 or later (x64), Windows PowerShell 5.1 and .NET Framework 4.8. Check the installed versions and ask the administrator whether policy restricts PowerShell to Constrained Language mode.'
     Assert-WorkerRuntime
     $failure = 'Windows policy prevented setup. Ask the administrator to check the PowerShell policy and the application event log before running setup again.'
-    Assert-WorkerInstallationPolicy
+    try { Assert-WorkerInstallationPolicy }
+    catch {
+        if ($_.Exception.Message -like '*Windows PowerShell script policy of this computer*') { $failure = $_.Exception.Message }
+        throw
+    }
     if ($WizardData['InstalledAdcs']) {
         # No setup file, server lookup, repair or enrollment. The service can
         # be stopped. Its identity must be confirmed and the tree trusted
@@ -1484,7 +1488,7 @@ try {
         try { Submit-SetupEnrolment $WizardData $options $progress }
         catch { return @{ Step = 'Failure'; Message = Get-SetupEnrollmentFailure $progress $adoption } }
         $failure = Get-SetupEnrollmentFailure $progress $adoption
-        $identity = Get-SetupIdentity $directory
+        $identity = Get-SetupIdentity $directory $progress['Outcome']
         Set-SetupMarker $identity.Key $adoption
         $identity.Fresh = $true
         $identity.Adoption = $adoption

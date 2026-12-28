@@ -49,7 +49,7 @@ $pages = [ordered]@{
     Ask = { Set-SetupResult @{ Step = 'Ask' } }
     Connect = { Set-SetupResult @{ Step = 'Connect'; Name = $agent.Name; Server = $server } }
     Review = { Set-SetupResult (@{ Step = 'Review' } + $agent) }
-    Waiting = { Set-SetupResult (@{ Step = 'Waiting'; DomainController = $false } + $agent) }
+    Waiting = { Set-SetupResult (@{ Step = 'Waiting'; Sent = $true; DomainController = $false } + $agent) }
     Adcs = { Set-SetupResult (Get-Page 'Adcs' $false) }
     AdcsAllowed = { Set-SetupResult (Get-Page 'Adcs' $true) }
     Ldaps = { Set-SetupResult (Get-Page 'Ldaps' $false) }
@@ -592,7 +592,7 @@ Set-SetupResult (@{ Step = 'Submitted'; Sent = $false; Tray = 'Started'; Watch =
 Wait-Quiet
 if ($ran.Count) { throw "looked without a reason: $ran" }
 $who = "Name = '$($agent.Name)'; Address = '$($agent.Address)'; Key = '$($agent.Key)'; DomainController = `$false"
-[IO.File]::WriteAllText($next, "@{ Step = 'Waiting'; $who; Watch = @{ File = '$file'; Time = [datetime]::new(2026, 12, 24, 10, 0, 0, [DateTimeKind]::Utc) } }")
+[IO.File]::WriteAllText($next, "@{ Step = 'Waiting'; Sent = `$true; $who; Watch = @{ File = '$file'; Time = [datetime]::new(2026, 12, 24, 10, 0, 0, [DateTimeKind]::Utc) } }")
 Set-Identity 1
 Wait-Page { $controls.State.Text -ceq 'Waiting for approval' }
 Wait-Quiet
@@ -606,13 +606,13 @@ if (($ran -join ' ') -cne 'Look Look' -or $state.ExitCode -ne 0 -or $controls.St
 if (@($keys | Where-Object { $_ -cne $agent.Key }).Count) { throw "keys: $keys" }
 # A file whose time can't be read ends the waiting, and the step says why.
 [IO.File]::WriteAllText($next, "@{ Step = 'Failure'; Message = 'Not readable.' }")
-Set-SetupResult (@{ Step = 'Waiting'; DomainController = $false; Watch = @{ File = 'C:\no<such>|name'; Time = $day } } + $agent)
+Set-SetupResult (@{ Step = 'Waiting'; Sent = $true; DomainController = $false; Watch = @{ File = 'C:\no<such>|name'; Time = $day } } + $agent)
 Wait-Page { $ran.Count -eq 3 -and !$state.Busy }
 Wait-Quiet
 if ($ran.Count -ne 3 -or $controls.State.Text -ceq 'Waiting for approval') { throw "unreadable: $ran, $($controls.State.Text)" }
 # Another page, or a closed window, looks no more.
-Set-SetupResult (@{ Step = 'Waiting'; DomainController = $false; Watch = (Get-Watch 3) } + $agent); & $pages.Connect; Set-Identity 4; Wait-Quiet
-Set-SetupResult (@{ Step = 'Waiting'; DomainController = $false; Watch = (Get-Watch 4) } + $agent); $window.Close(); Set-Identity 5; Wait-Quiet
+Set-SetupResult (@{ Step = 'Waiting'; Sent = $true; DomainController = $false; Watch = (Get-Watch 3) } + $agent); & $pages.Connect; Set-Identity 4; Wait-Quiet
+Set-SetupResult (@{ Step = 'Waiting'; Sent = $true; DomainController = $false; Watch = (Get-Watch 4) } + $agent); $window.Close(); Set-Identity 5; Wait-Quiet
 if ($ran.Count -ne 3) { throw "looked again: $ran" }
 '@ | Should -BeExactly 'success'
     }
@@ -657,7 +657,7 @@ $cases = @(
     , @($check, 'Action', 'Check', "@{ Step = 'Return'; $who }", 'Heading')
     , @($check, 'Action', 'Check', "@{ Step = 'Review'; $who }", 'Heading')
     , @($check, 'Action', 'Check', "@{ Step = 'Review'; Adoption = `$true; $who }", 'Heading')
-    , @($check, 'Action', 'Check', "@{ Step = 'Waiting'; DomainController = `$false; $who }", 'Heading')
+    , @($check, 'Action', 'Check', "@{ Step = 'Waiting'; Sent = `$true; DomainController = `$false; $who }", 'Heading')
     , @($check, 'Action', 'Check', "@{ Step = 'Unreachable'; Message = 'No answer.' }", 'Heading')
     , @($check, 'Action', 'Check', "@{ Step = 'Unreadable'; File = 'x' }", 'Heading')
     , @($check, 'Action', 'Check', "@{ Step = 'Connect'; Name = 'dc01.example.test'; $to }", 'RootConfirmed')
