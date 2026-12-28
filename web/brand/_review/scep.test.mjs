@@ -929,6 +929,12 @@ test('an Intune profile can allow any common name without an asterisk to guess',
   assert.equal(find(open, 'anyCommonName', { authorization: 'intune', commonNames: ['Device-*'] }).value, false, 'to another method, a list, and back');
   assert.deepEqual(plain(find(open, 'commonNames', { authorization: 'one_time' }).value), [], 'another method starts without the asterisk');
   assert.equal(find(open, 'commonNames').showWhen({}), false, 'hidden from the first moment');
+  const kept = { authorization: 'one_time', anyCommonName: true };
+  open.fields(kept);
+  assert.equal('anyCommonName' in kept, false, 'a tick from before the change is forgotten');
+  // Names managed by Intune can have an asterisk on their list. An unrelated edit must not empty it.
+  const managed = edit({ ...managedProfile, names: { ...managedProfile.names, commonNames: ['*'] } });
+  assert.deepEqual(plain(find(managed, 'commonNames').value), ['*']);
   // Only Intune has it. A value left from before the change to another method must not open the profile.
   for (const [profile, v] of [[intuneProfile, { authorization: 'one_time' }], [{ ...intuneProfile, authorization: 'one_time', intune: undefined }, {}], [managedProfile, {}]])
     assert.equal(find(edit(profile), 'anyCommonName', v), undefined);

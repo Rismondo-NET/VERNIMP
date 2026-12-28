@@ -308,8 +308,10 @@
     const beside = (key, label, hint) => (!managed ? { label, hint } : { label: `Allowed ${lower(label)}`, hint: kinds.includes(LIST_OF[key]?.[0]) ? LIST_OF[key][1] : hint });
     const number = (name, label, extra) => ({ name, label, type: 'number', min: 1, value: p?.[name], column: 'right', half: true, ...extra });
     const offersAny = mayAllowAny(p, values, { ca, intuneNames });
-    // The box starts selected only for a saved Intune profile, and never over a list that somebody has entered since.
-    const savedAny = p?.authorization === 'intune' && anyCommonName(p.names);
+    // The box starts selected only for a saved profile that could have it, and never over a list that somebody has
+    // entered since. The form keeps values across a redraw, so a tick from before a change of the method is dropped.
+    if (!offersAny) delete values.anyCommonName;
+    const savedAny = !!p && mayAllowAny(p, p, { ca, intuneNames }) && anyCommonName(p.names);
     const startsAny = savedAny && !filled(values.commonNames);
     const anyName = (_, all) => (offersAny && all.anyCommonName) || NAMES.some(([key]) => all[key]?.length) ? ''
       : offersAny ? 'Allow at least one kind of name, or select “Allow any common name”.' : 'Allow at least one kind of name.';
