@@ -5,6 +5,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -13,7 +14,9 @@ import (
 
 	wire "github.com/smallstep/scep"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/scep/intune"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/intunedouble"
 )
 
@@ -150,6 +153,7 @@ func TestProposedNamesAreSavedAndAllowTheDevice(t *testing.T) {
 		{"CN={{UserName}},O=Example,OU=Mobile {{Department}},ST=Vienna,L=Vienna,C=AT,DC=example,SERIALNUMBER={{SerialNumber}}", []string{"upn|{{UserName}}@Example.test", "email|{{UserName}}@mail.example.test"},
 			"emailDomains mail.example.test; upnSuffixes example.test; commonNames *; subject O=Example; subject OU=Mobile *; subject ST=Vienna; subject L=Vienna; subject C=AT; subject DC=example; subject SERIALNUMBER=*"},
 		{"CN=kiosk,E={{UserName}}@example.test,S=Vienna", nil, "commonNames kiosk; subject EMAILADDRESS=*@example.test; subject ST=Vienna"},
+		{"CN=kiosk,E=service-{{UserName}}@example.test", nil, "commonNames kiosk; subject EMAILADDRESS=service-*@example.test"},
 		{"CN=kiosk,E=desk@example.test", nil, "commonNames kiosk; subject EMAILADDRESS=desk@example.test"},
 		{"CN=x", []string{"uri|IntuneDeviceId://{{DeviceId}}", "uri|https://example.test/devices/{{DeviceId}}/a", "uri|https://example.test/fixed", "uri|urn:uuid:{{DeviceId}}", "uri|https://example.org/pc-{{DeviceName}}"},
 			"uriPrefixes IntuneDeviceId://; uriPrefixes https://example.test/devices/; uriPrefixes https://example.test/fixed; uriPrefixes urn:uuid:; uriPrefixes https://example.org/; commonNames x"},
@@ -191,7 +195,7 @@ func TestProposedNamesAreSavedAndAllowTheDevice(t *testing.T) {
 		}
 		names := p.Names
 		for _, e := range got.Missing {
-			names = names.with(e)
+			names = names.with(e.NameEntry)
 		}
 		allowed, err := w.take(p, names)
 		if err != nil {
@@ -258,6 +262,11 @@ func TestProposedNamesGuessNothing(t *testing.T) {
 		// None of these may open every account.
 		{sid, "open uriPrefixes", "every Windows account"},
 		{sid + "S-1-5-21-1-2-3-{{DeviceId}}", "open uriPrefixes", "every Windows account"},
+		{sid + "{{DeviceId}}", "open uriPrefixes", "every Windows account"},
+		{sid + "{{DeviceId}}-fixed", "open uriPrefixes", "every Windows account"},
+		{sid + "{{OnPremisesSecurityIdentifier}}-fixed", "open uriPrefixes", "every Windows account"},
+		{sid + "{{OnPremisesSecurityIdentifier}}{{OnPremisesSecurityIdentifier}}", "open uriPrefixes", "every Windows account"},
+		{sid + "x{{OnPremisesSecurityIdentifier}}", "open uriPrefixes", "every Windows account"},
 		{"uri|tag:microsoft.com,2022-09-14:s{{DeviceId}}", "open uriPrefixes", "every Windows account"},
 		{"uri|TAG:microsoft.com,2022-09-14", "open uriPrefixes", "every Windows account"},
 		{"uri|https://example.test/{DeviceId}", "open ", "cannot read"},
@@ -279,6 +288,8 @@ func TestProposedNamesGuessNothing(t *testing.T) {
 		{"CN=x,CN=y", "commonNames x; open ", "more than one common name"},
 		{"CN=Print*", "open commonNames", "asterisk"},
 		{"CN=x,OU=*", "commonNames x; open subject", "asterisk"},
+		{"CN=x,E=a*b@example.test", "commonNames x; open subject", "asterisk"},
+		{"CN=x,E=a*{{UserName}}@example.test", "commonNames x; open subject", "asterisk"},
 		{"CN=" + strings.Repeat("a", 65), "open ", "longer"},
 		{"CN=x\nOU=y", "open commonNames", "special characters"},
 		{"CN=x+OU=y", "open commonNames", "special characters"},
@@ -306,6 +317,85 @@ func TestProposedNamesGuessNothing(t *testing.T) {
 	}
 	if got := proposedBy(t, w, d, p, graphProfile("one", "CN=x", []string{p.URL}, many...)).Items[0].Names; got.text() != "open " {
 		t.Errorf("too many names = %+v", got)
+	}
+}
+
+// An entry that leaves out fixed text of Intune names that text.
+func TestProposedNamesSayWhereTheyAreWider(t *testing.T) {
+	t.Parallel()
+	p := Profile{Issuer: issuerVernimp, Settings: Settings{Authorization: AuthIntune}}
+	for _, c := range []struct {
+		kind, text, value string
+		wider             bool
+	}{
+		{intune.SANDNS, "PC-{{DeviceName}}.example.test", "*.example.test", true},
+		{intune.SANDNS, "{{DeviceName}}.example.test", "*.example.test", false},
+		{intune.SANDNS, "vpn.example.test", "vpn.example.test", false},
+		{intune.SANEmail, "service-{{UserName}}@example.test", "example.test", true},
+		{intune.SANUPN, "desk@example.test", "example.test", true},
+		{intune.SANUPN, "{{UserName}}@example.test", "example.test", false},
+		{intune.SANURI, "https://example.test/pc-{{DeviceName}}", "https://example.test/", true},
+		{intune.SANURI, "https://example.test/{{DeviceId}}/a", "https://example.test/", true},
+		{intune.SANURI, "https://example.test/{{DeviceId}}", "https://example.test/", false},
+		{intune.SANURI, sidURI + "{{onpremisessecurityidentifier}}", sidURI, false},
+	} {
+		got := p.compareNames(intune.CertificateProfile{Format: "custom", Custom: "CN=" + c.text, Alternatives: []intune.AlternativeName{{Kind: c.kind, Text: c.text}}})
+		var want []string
+		if c.wider {
+			want = []string{c.text}
+		}
+		if len(got.Missing) != 1 || got.Missing[0].Value != c.value || !slices.Equal(got.Missing[0].Wider, want) {
+			t.Errorf("%s = %+v, want %s, wider %t", c.text, got, c.value, c.wider)
+		}
+	}
+	// One entry for several names tells about each of them. A common name without
+	// alternative names becomes a DNS name.
+	both := p.compareNames(intune.CertificateProfile{Format: "custom", Custom: "CN=x", Alternatives: []intune.AlternativeName{
+		{Kind: intune.SANDNS, Text: "{{DeviceName}}.example.test"}, {Kind: intune.SANDNS, Text: "a-{{DeviceName}}.example.test"}, {Kind: intune.SANDNS, Text: "b-{{DeviceName}}.example.test"}}})
+	if got := both.Missing[0].Wider; !slices.Equal(got, []string{"a-{{DeviceName}}.example.test", "b-{{DeviceName}}.example.test"}) {
+		t.Errorf("two names = %q", got)
+	}
+	if got := p.compareNames(intune.CertificateProfile{Format: "custom", Custom: "CN=PC-{{DeviceName}}.example.test"}); got.text() != "dns *.example.test" || len(got.Missing[0].Wider) != 1 {
+		t.Errorf("common name = %+v", got)
+	}
+}
+
+// Next to common names managed by Intune, a list applies to every common name.
+// The comparison and the rule for requests have to agree.
+func TestProposedNamesNextToManagedCommonNames(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		format string
+		sans   []string
+		list   []string
+		want   string
+	}{
+		{"CN={{DeviceName}}.example.test", []string{"{{DeviceName}}.example.test"}, []string{"Kiosk"}, "commonNames *.example.test"},
+		{"CN={{DeviceName}}.example.test", nil, []string{"Kiosk"}, "commonNames *.example.test"},
+		{"CN={{DeviceName}}.example.test", []string{"{{DeviceName}}.example.test"}, []string{"*.example.test"}, ""},
+		{"CN={{DeviceName}}.example.test", []string{"{{DeviceName}}.example.test"}, nil, ""},
+	} {
+		p := Profile{ID: "scp_x", Issuer: issuerVernimp, Settings: Settings{Authorization: AuthIntune, KeyTypes: []string{"rsa-2048"},
+			Names: Names{Intune: []string{managedCommonName}, CommonNames: c.list, DNS: []string{"*.example.test"}}}}
+		f := intune.CertificateProfile{Format: "custom", Custom: c.format + ",OU=scp_x"}
+		r := &request{keyType: "rsa-2048", identity: identity{Subject: []attribute{{"CN", resolve(c.format[3:])}, {"OU", "scp_x"}}}}
+		for _, s := range c.sans {
+			f.Alternatives = append(f.Alternatives, intune.AlternativeName{Kind: intune.SANDNS, Text: s})
+			r.identity.SANs = append(r.identity.SANs, pki.SAN{Type: pki.SANDNS, Value: resolve(s)})
+		}
+		got := p.compareNames(f)
+		if got.text() != c.want {
+			t.Errorf("%s %v with %v = %q, want %q", c.format, c.sans, c.list, got.text(), c.want)
+		}
+		if err := p.allowAsSent(r); (err == nil) != (c.want == "") {
+			t.Errorf("%s %v with %v: the rule says %v", c.format, c.sans, c.list, err)
+		}
+		for _, e := range got.Missing {
+			p.Names = p.Names.with(e.NameEntry)
+		}
+		if err := p.allowAsSent(r); err != nil {
+			t.Errorf("%s %v with %v is refused with the entries: %v", c.format, c.sans, c.list, err)
+		}
 	}
 }
 
@@ -391,11 +481,6 @@ func TestProposedNamesDependOnTheCA(t *testing.T) {
 	if got := managed.compareNames(f).text(); got != "" {
 		t.Errorf("an entry would narrow what Intune manages: %s", got)
 	}
-	device := managed
-	device.Kind = KindDeviceIdentity
-	if got, err := (&Server{}).proposeNames(t.Context(), device, f); got != nil || err != nil {
-		t.Errorf("a device identity profile gets a proposal: %v, %v", got, err)
-	}
 }
 
 // The CA can refuse what the rules of the profile accept. It is not proposed.
@@ -411,6 +496,117 @@ func TestProposedNamesRespectTheCA(t *testing.T) {
 	got := proposedBy(t, w, d, p, graphProfile("one", "CN=Kiosk", []string{p.URL}, "dns|a.b.example.test")).Items[0].Names
 	if got.text() != "commonNames Kiosk; open " || !strings.Contains(got.Open[0].Reason, "up to 200") {
 		t.Errorf("with a full list = %+v", got)
+	}
+}
+
+// A profile that cannot be saved as it is gets the reason and no entry.
+func TestNoProposalForAProfileThatCannotBeSaved(t *testing.T) {
+	t.Parallel()
+	w, d, p := managed(t, 0)
+	// The CA became stricter after the profile was saved.
+	_, err := w.s.db().ExecContext(w.ctx, "UPDATE scep_profiles SET policy=json_set(policy,'$.validityDays',1825) WHERE id=?", p.ID)
+	w.ok(err)
+	p, err = w.s.Profile(w.ctx, p.ID)
+	w.ok(err)
+	if _, err := w.take(p, p.Names); err == nil {
+		t.Fatal("the profile can be saved")
+	}
+	out := proposedBy(t, w, d, p, graphProfile("one", "CN=Kiosk", []string{p.URL}, "dns|a.b.example.test", "upn|{{UserPrincipalName}}"), graphProfile("two", "CN=Printer 1", []string{p.URL}))
+	if got := out.Items[0].Names; got.text() != "open " || !strings.Contains(got.Open[0].Reason, "the validity exceeds what the CA allows") || !strings.Contains(got.Open[0].Reason, "Choose Edit") {
+		t.Errorf("proposal = %+v", got)
+	}
+	if got := out.Items[1].Names; got.text() != "" {
+		t.Errorf("with nothing missing = %+v", got)
+	}
+}
+
+// The check for saving reads the database, so its number does not grow with the
+// number of Intune profiles.
+func TestProposingBoundsTheChecks(t *testing.T) {
+	t.Parallel()
+	p := Profile{Issuer: issuerVernimp, Settings: Settings{Authorization: AuthIntune, Names: Names{DNS: []string{"x.example.test"}}}}
+	var found []intune.CertificateProfile
+	for i := range 100 {
+		found = append(found, intune.CertificateProfile{Format: "custom", Custom: fmt.Sprintf("CN=Kiosk,OU=%d,O=Any", i%3),
+			Alternatives: []intune.AlternativeName{{Kind: intune.SANDNS, Text: "{{DeviceName}}.example.test"}, {Kind: intune.SANURI, Text: "urn:uuid:{{DeviceId}}"}}})
+	}
+	for name, c := range map[string]struct {
+		refuses func(Names) bool
+		most    int
+		want    string
+	}{
+		"all fit":         {func(Names) bool { return false }, 2, "dns *.example.test; uriPrefixes urn:uuid:; commonNames Kiosk; subject OU=0; subject O=Any"},
+		"the CA refuses":  {func(n Names) bool { return len(n.URIPrefixes) != 0 }, 2 + 7, "dns *.example.test; commonNames Kiosk; subject OU=0; subject O=Any; open "},
+		"nothing is kept": {func(Names) bool { return true }, 1, "open "},
+	} {
+		checks := 0
+		got, err := p.proposeNames(found, func(n Names) error {
+			if checks++; c.refuses(n) {
+				return input("not here")
+			}
+			return n.validate()
+		})
+		if err != nil || len(got) != len(found) || got[0].text() != c.want || got[99].text() != c.want {
+			t.Errorf("%s: %+v, %v", name, got[0], err)
+		}
+		if checks > c.most {
+			t.Errorf("%s: %d checks for %d profiles, want at most %d", name, checks, len(found), c.most)
+		}
+	}
+	// Any other failure is not taken for a refusal.
+	broken := errors.New("database is gone")
+	for after := range 3 {
+		n := 0
+		if _, err := p.proposeNames(found, func(names Names) error {
+			if n++; n > after {
+				return broken
+			}
+			if n == 2 {
+				return input("not here")
+			}
+			return nil
+		}); !errors.Is(err, broken) {
+			t.Errorf("after %d checks: %v", after, err)
+		}
+	}
+}
+
+// The answer says which names it was compared with: those after the reading.
+func TestProposalNamesWhatItWasComparedWith(t *testing.T) {
+	t.Parallel()
+	w, d, p := managed(t, 0)
+	d.Configurations("", []any{graphProfile("one", "CN=Kiosk", []string{p.URL})})
+	release := d.Hold()
+	defer release()
+	done := make(chan IntuneProfiles, 1)
+	go func() {
+		out, err := w.s.ReadIntuneProfiles(w.ctx, "admin", p.ID)
+		if err != nil {
+			t.Error(err)
+		}
+		done <- out
+	}()
+	d.Arrived()
+	// Somebody saves the profile while Microsoft Graph has not answered yet.
+	_, err := w.take(p, p.Names.with(NameEntry{listUPN, "example.test"}))
+	w.ok(err)
+	release()
+	out := <-done
+	now, err := w.s.Profile(w.ctx, p.ID)
+	w.ok(err)
+	if out.Compared == nil || store.JSONString(out.Compared) != store.JSONString(now.Names) || !slices.Contains(out.Compared.UPNSuffixes, "example.test") {
+		t.Errorf("compared with %+v, the profile has %+v", out.Compared, now.Names)
+	}
+	d.Fail("deviceConfigurations", 503)
+	if out, err := w.s.ReadIntuneProfiles(w.ctx, "admin", p.ID); err != nil || out.Compared != nil {
+		t.Errorf("a failed reading compares: %+v, %v", out, err)
+	}
+	d.Fail("deviceConfigurations", 0)
+	// The names of a device identity profile are fixed.
+	_, err = w.s.db().ExecContext(w.ctx, "UPDATE scep_profiles SET policy=json_set(policy,'$.kind',?) WHERE id=?", KindDeviceIdentity, p.ID)
+	w.ok(err)
+	if out := proposedBy(t, w, d, p, graphProfile("one", "CN=Kiosk", []string{p.URL})); out.Compared != nil || out.Items[0].Names != nil {
+		t.Errorf("a device identity profile gets a proposal: %+v", out)
 	}
 }
 

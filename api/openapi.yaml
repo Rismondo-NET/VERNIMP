@@ -1407,6 +1407,13 @@ paths:
                   state: {type: string, enum: [read, refused, failed], description: "refused: Microsoft Graph answered 403. The permission can be missing, or the license or a policy is the cause."}
                   message: {type: string, description: "The cause and the next step, unless the state is read."}
                   readAt: {type: string, format: date-time}
+                  comparedNames:
+                    type: object
+                    description: >-
+                      The names of this SCEP profile, as in getSCEPProfile, that every names below was compared with. If
+                      the profile has other names now, the proposal is out of date. updateSCEPProfile replaces the whole
+                      profile, so read the profile again before you add entries. Missing unless the state is read, and
+                      for a device identity profile.
                   profiles:
                     type: array
                     description: The SCEP certificate profiles that Microsoft Graph returned for this app in deviceConfigurations. Certificate requests in custom profiles and other lists are missing from it. The list is empty unless the state is read.
@@ -1438,13 +1445,14 @@ paths:
                           properties:
                             missing:
                               type: array
-                              description: Entries that the profile does not cover yet. Saving accepted each of them in a check without effect, unless the profile cannot be saved as it is.
+                              description: Entries that the profile does not cover yet. Saving accepted each of them in a check without effect. If the profile cannot be saved as it is, the list is empty and open has the reason.
                               items:
                                 type: object
                                 required: [list, value]
                                 properties:
                                   list: {type: string, enum: [commonNames, dns, emailDomains, upnSuffixes, uriPrefixes, subject], description: The list in names of the profile.}
                                   value: {type: string, description: 'The entry. One for subject has the form O=Example.'}
+                                  wider: {type: array, items: {type: string}, description: 'The texts in Intune with a fixed part that the entry leaves out, because this list cannot hold it. PC-{{DeviceName}}.example.test becomes *.example.test.'}
                             open:
                               type: array
                               description: Names for which the text in Intune shows no entry. Nothing is guessed.

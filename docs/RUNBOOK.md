@@ -945,10 +945,14 @@ You do not have to work out the allowed names of a SCEP profile yourself. On the
 | --- | --- |
 | DNS `{{DeviceName}}.ad.example.test` | DNS name `*.ad.example.test`. It allows every name one level below. |
 | Email or user principal name `{{UserName}}@example.test` | The domain `example.test`. |
-| URI `tag:microsoft.com,2022-09-14:sid:{{OnPremisesSecurityIdentifier}}` | The URI prefix `tag:microsoft.com,2022-09-14:sid:`. An entry ends at a whole part, so for `https://example.test/pc-{{DeviceName}}` it is `https://example.test/`. |
+| URI `tag:microsoft.com,2022-09-14:sid:{{OnPremisesSecurityIdentifier}}` | The URI prefix `tag:microsoft.com,2022-09-14:sid:`, only for exactly this text. An entry ends at a whole part, so for `https://example.test/pc-{{DeviceName}}` it is `https://example.test/`. |
 | Common name `PC-{{SerialNumber}}` | Common name `PC-*`. A variable alone needs **Allow any common name**. A common name that repeats an alternative name needs no entry. |
-| Other subject fields, for example `O=Example` | The same field and value, with an asterisk for each variable. |
+| Other subject fields, for example `O=Example` or `E=service-{{UserName}}@example.test` | The same field and value, with an asterisk for each variable: `EMAILADDRESS=service-*@example.test`. |
 
+- Some lists cannot hold a fixed part of the text. `PC-{{DeviceName}}.example.test` becomes `*.example.test`, and an email address becomes its domain. The entry then says **Wider than** with the text in Intune.
+- If the profile cannot be saved as it is, for example because its CA became stricter, there are no entries. The page names the reason. Choose **Edit**, correct it, and then choose **Read again**.
+- **Add names…** loads the profile again first. If somebody changed the allowed names after the comparison, the form does not open and the page asks for **Read again**. While the form is open, it is like any other edit: if two people save the same profile, the later one replaces the earlier one.
+- **Allow any common name** can be selected in the form because of an Intune profile. If you clear it, the common names from before and the other proposed ones are there again.
 - What the text in Intune does not show is not guessed. `{{UserPrincipalName}}`, `{{EmailAddress}}` and `{{FullyQualifiedDomainName}}` do not show a domain, so the page names the list and you enter the domain there. If the list has entries already, check that they cover it.
 - Some names no entry can allow, for example `{{DeviceName}}` alone as a DNS name, because VERNIMP refuses a DNS name without a domain. The page then says what to change in Intune.
 - Only Intune profiles whose **SCEP Server URLs** have the address of this profile are compared. One for which Microsoft Graph sent no address is shown too, but not selected. If the devices use another address than the one on the page, for example that of a proxy, the profile counts as one of another server.

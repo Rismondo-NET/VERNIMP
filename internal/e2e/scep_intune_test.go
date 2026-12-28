@@ -83,6 +83,10 @@ func exerciseSCEPIntune(t *testing.T) *world {
 		out["connection"].(map[string]any)["clientId"] != intunedouble.Client {
 		t.Fatalf("profiles = %v", out)
 	}
+	// The console compares both to see whether a proposal is out of date.
+	if names := admin.must(200, "GET", path, nil)["names"]; names == nil || fmt.Sprint(out["comparedNames"]) != fmt.Sprint(names) {
+		t.Fatalf("compared with %v, the profile has %v", out["comparedNames"], names)
+	}
 	admin.must(400, "GET", path+"/intune-script?for=other", nil)
 	if out := admin.must(200, "GET", path+"/intune-script?for=reading", nil); !strings.Contains(out["script"].(string), "ReadProfiles = $true") || out["scepProfile"] != nil || out["connection"].(map[string]any)["certificateSha256"] != certificate["sha256"] {
 		t.Fatalf("script = %v", out)

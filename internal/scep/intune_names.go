@@ -1,9 +1,7 @@
 package scep
 
 import (
-	"context"
 	"errors"
-	"maps"
 	"net/url"
 	"slices"
 	"strings"
@@ -27,7 +25,7 @@ const (
 // the profile: nothing here stores it or decides about a certificate.
 type ProposedNames struct {
 	// Missing are entries that the profile would accept and does not have.
-	Missing []NameEntry `json:"missing"`
+	Missing []MissingName `json:"missing"`
 	// Open is what the text in Intune does not show.
 	Open []OpenName `json:"open"`
 }
@@ -36,6 +34,14 @@ type ProposedNames struct {
 type NameEntry struct {
 	List  string `json:"list"`
 	Value string `json:"value"`
+}
+
+// MissingName is an entry that the profile does not cover.
+type MissingName struct {
+	NameEntry
+	// Wider holds the texts in Intune with a fixed part that is not in the entry,
+	// because no entry of this list can have it.
+	Wider []string `json:"wider,omitempty"`
 }
 
 // OpenName is a name without an entry to propose.
@@ -60,7 +66,10 @@ var (
 	sharedSchemes = []string{"http", "https", "ldap", "ldaps", "ftp", "file", "tag", "urn"}
 )
 
-const directoryName = "OnPrem_Distinguished_Name"
+const (
+	directoryName   = "OnPrem_Distinguished_Name"
+	accountVariable = "OnPremisesSecurityIdentifier"
+)
 
 func oneOf(list []string, name string) bool {
 	return slices.ContainsFunc(list, func(known string) bool { return strings.EqualFold(known, name) })
@@ -73,48 +82,79 @@ func braces(name string) string { return "{{" + name + "}}" }
 type derived struct {
 	value, reason string
 	inIntune      bool
+	// wider is the text in Intune if the entry leaves out a fixed part of it,
+	// because the list cannot hold that.
+	wider string
 }
 
 func open(reason string) derived    { return derived{reason: reason} }
 func correct(reason string) derived { return derived{reason: reason, inIntune: true} }
 
-// proposeNames compares the names of an Intune profile with those that p allows.
-func (s *Server) proposeNames(ctx context.Context, p Profile, f intune.CertificateProfile) (*ProposedNames, error) {
-	if p.deviceIdentity() {
-		return nil, nil
+// proposeNames compares the names of the Intune profiles with those that p allows.
+// The CA can have limits of its own, so saves is the check for saving, and what
+// it refuses is not proposed. It reads the database, so it runs at most twice and
+// once more for each different entry, however many Intune profiles there are.
+func (p Profile) proposeNames(found []intune.CertificateProfile, saves func(Names) error) ([]*ProposedNames, error) {
+	out := make([]*ProposedNames, len(found))
+	var all []NameEntry
+	seen := map[NameEntry]bool{}
+	for i, f := range found {
+		n := p.compareNames(f)
+		out[i] = &n
+		for _, e := range n.Missing {
+			if !seen[e.NameEntry] {
+				seen[e.NameEntry], all = true, append(all, e.NameEntry)
+			}
+		}
 	}
-	out := p.compareNames(f)
-	// The CA can have limits of its own. What saving would refuse is not proposed.
-	in := ProfileInput{Name: p.Name, CAID: p.CAID, Settings: p.Settings}
-	saves := func(n Names) error {
-		next := in
-		next.Names = n
-		_, err := s.check(ctx, s.db(), &next)
-		return err
-	}
-	if err := saves(p.Names); errors.Is(err, ErrInput) || errors.Is(err, ErrConflict) {
-		return &out, nil // the form names this problem, whatever the names are
+	refused := func(err error) bool { return errors.Is(err, ErrInput) || errors.Is(err, ErrConflict) }
+	if err := saves(p.Names); refused(err) {
+		for _, n := range out {
+			if len(n.Missing)+len(n.Open) != 0 {
+				*n = ProposedNames{Missing: []MissingName{}, Open: []OpenName{{Reason: "VERNIMP proposes no entries, because this SCEP profile cannot be saved as it is: " + err.Error() + ". Choose Edit on this page and correct this first."}}}
+			}
+		}
+		return out, nil
 	} else if err != nil {
 		return nil, err
 	}
-	names, kept := p.Names, []NameEntry{}
-	for _, e := range out.Missing {
-		more := names.with(e)
-		switch err := saves(more); {
-		case err == nil:
-			names, kept = more, append(kept, e)
-		case errors.Is(err, ErrInput):
-			out.Open = append(out.Open, OpenName{Reason: "This profile cannot have the entry " + shown(e.Value, 100) + ": " + err.Error() + "."})
-		default:
+	if len(all) == 0 {
+		return out, nil
+	}
+	if err := saves(p.Names.with(all...)); err == nil {
+		return out, nil
+	} else if !refused(err) {
+		return nil, err
+	}
+	reasons := map[NameEntry]error{}
+	for _, e := range all {
+		if err := saves(p.Names.with(e)); refused(err) {
+			reasons[e] = err
+		} else if err != nil {
 			return nil, err
 		}
 	}
-	out.Missing = kept
-	return &out, nil
+	for _, n := range out {
+		names, kept := p.Names, []MissingName{}
+		for _, e := range n.Missing {
+			err := reasons[e.NameEntry]
+			if err == nil {
+				// Only the length of a list depends on the other entries.
+				more := names.with(e.NameEntry)
+				if err = more.validate(); err == nil {
+					names, kept = more, append(kept, e)
+					continue
+				}
+			}
+			n.Open = append(n.Open, OpenName{Reason: "This profile cannot have the entry " + shown(e.Value, 100) + ": " + err.Error() + "."})
+		}
+		n.Missing = kept
+	}
+	return out, nil
 }
 
 func (p Profile) compareNames(f intune.CertificateProfile) ProposedNames {
-	out := ProposedNames{Missing: []NameEntry{}, Open: []OpenName{}}
+	out := ProposedNames{Missing: []MissingName{}, Open: []OpenName{}}
 	unclear := func(o OpenName) {
 		if !slices.Contains(out.Open, o) {
 			out.Open = append(out.Open, o)
@@ -132,9 +172,15 @@ func (p Profile) compareNames(f intune.CertificateProfile) ProposedNames {
 			unclear(OpenName{Reason: d.reason})
 		case d.reason != "":
 			unclear(OpenName{List: list, Listed: p.Names.has(list, field), Reason: d.reason})
-		case p.Names.covers(e) || slices.Contains(out.Missing, e):
+		case p.Names.covers(e):
 		default:
-			out.Missing = append(out.Missing, e)
+			i := slices.IndexFunc(out.Missing, func(m MissingName) bool { return m.NameEntry == e })
+			if i < 0 {
+				i, out.Missing = len(out.Missing), append(out.Missing, MissingName{NameEntry: e})
+			}
+			if m := &out.Missing[i]; d.wider != "" && !slices.Contains(m.Wider, d.wider) {
+				m.Wider = append(m.Wider, d.wider)
+			}
 		}
 	}
 
@@ -186,8 +232,14 @@ func (p Profile) compareCommonName(text string, alternatives []intune.Alternativ
 	}
 	d := textEntry("CN", text)
 	switch {
-	case p.manages(managedCommonName) && len(p.Names.CommonNames) == 0:
-		return // an entry would narrow what Intune decides
+	case p.manages(managedCommonName):
+		// Next to Intune a list applies to every common name, also to one that
+		// repeats an alternative name. Without a list an entry would narrow what
+		// Intune decides.
+		if len(p.Names.CommonNames) != 0 {
+			add(listCommonNames, "", d)
+		}
+		return
 	case text != "" && slices.ContainsFunc(alternatives, func(a intune.AlternativeName) bool { return strings.EqualFold(a.Text, text) }):
 		return // a common name that repeats an alternative name needs no entry
 	case d.value != "" && p.Names.covers(NameEntry{listCommonNames, d.value}):
@@ -215,10 +267,8 @@ func (p Profile) compareField(f intune.SubjectField, add func(list, field string
 	case field == fieldEmail:
 		d := addressEntry(f.Value)
 		switch {
-		case d.value != "" && len(vars) != 0:
-			d.value = "*@" + d.value
-		case d.value != "":
-			d.value = f.Value
+		case d.value != "": // an address, so its text can be the entry
+			d = textEntry(field, f.Value)
 		case !d.inIntune:
 			d.reason += " The entry has the form " + fieldEmail + "=*@example.test."
 		}
@@ -256,7 +306,7 @@ func sample(fixed []string) string { return strings.Join(fixed, "x1") }
 func dnsEntry(text string) derived {
 	vars, fixed := intune.Variables(text)
 	label, domain, found := strings.Cut(text, ".")
-	first, _ := intune.Variables(label)
+	first, around := intune.Variables(label)
 	dotted := slices.IndexFunc(vars, func(v string) bool { return !oneOf(labelVariables, v) })
 	domain = strings.ToLower(domain)
 	switch {
@@ -277,7 +327,7 @@ func dnsEntry(text string) derived {
 	case !namepolicy.ValidDNSName(domain):
 		return open("An entry such as *." + domain + " needs a domain with a dot, so only complete DNS names can be entered.")
 	}
-	return derived{value: "*." + domain}
+	return derived{value: "*." + domain, wider: lost(text, strings.Join(around, ""))}
 }
 
 // addressEntry gives the part after the at sign.
@@ -292,7 +342,8 @@ func addressEntry(text string) derived {
 			unknown = v
 		}
 	}
-	_, domain, _ := strings.Cut(text, "@")
+	local, domain, _ := strings.Cut(text, "@")
+	_, around := intune.Variables(local)
 	inDomain, _ := intune.Variables(domain)
 	switch {
 	case signs > 1:
@@ -310,7 +361,7 @@ func addressEntry(text string) derived {
 	if !namepolicy.ValidDNSName(domain) || !atDomain([]string{domain}, sample(fixed)) {
 		return correct("VERNIMP does not accept " + shown(text, 100) + " as an address. Correct it in Intune.")
 	}
-	return derived{value: domain}
+	return derived{value: domain, wider: lost(text, strings.Join(around, ""))}
 }
 
 // uriEntry gives the text before the first variable, back to the last whole
@@ -334,16 +385,28 @@ func uriEntry(text string) derived {
 		return correct("VERNIMP does not accept " + shown(text, 100) + " as a URI. Correct it in Intune.")
 	case u.Opaque == "" && u.Host == "" && u.Path == "" && (oneOf(sharedSchemes, u.Scheme) || !strings.HasSuffix(head, "://")):
 		return open(unseen)
-	case strings.HasPrefix(sidURI, strings.ToLower(head)) && (len(head) < len(sidURI) || len(vars) == 0 || fixed[0] != head):
-		// Only the documented form, with nothing but a variable after it, asks for
-		// every account.
+	case strings.HasPrefix(sidURI, strings.ToLower(head)) &&
+		(len(vars) != 1 || !strings.EqualFold(vars[0], accountVariable) || len(head) != len(sidURI) || fixed[0] != head || fixed[1] != ""):
+		// Only the documented form, the prefix and this variable, asks for every
+		// account.
 		return open("An entry for " + shown(text, 100) + " would allow the identifier (SID) of every Windows account.")
 	}
 	n := Names{URIPrefixes: []string{head}}
 	if n.validate() != nil || !uriWithin(head, sample(fixed)) {
 		return correct("VERNIMP does not accept " + shown(text, 100) + " as a URI. Correct it in Intune.")
 	}
-	return derived{value: head}
+	if len(vars) == 0 {
+		return derived{value: head}
+	}
+	return derived{value: head, wider: lost(text, strings.TrimPrefix(strings.Join(fixed, ""), head))}
+}
+
+// lost is the text in Intune if a fixed part of it is not in the entry.
+func lost(text, part string) string {
+	if part == "" {
+		return ""
+	}
+	return shown(text, 100)
 }
 
 func (n Names) list(name string) []string {
@@ -375,25 +438,26 @@ func (n Names) covers(e NameEntry) bool {
 	return slices.Contains(n.list(e.List), e.Value)
 }
 
-func (n Names) with(e NameEntry) Names {
-	add := func(list []string) []string { return append(slices.Clone(list), e.Value) }
-	switch e.List {
-	case listCommonNames:
-		n.CommonNames = add(n.CommonNames)
-	case listDNS:
-		n.DNS = add(n.DNS)
-	case listEmail:
-		n.EmailDomains = add(n.EmailDomains)
-	case listUPN:
-		n.UPNSuffixes = add(n.UPNSuffixes)
-	case listURI:
-		n.URIPrefixes = add(n.URIPrefixes)
-	case listSubject:
-		field, value, _ := strings.Cut(e.Value, "=")
-		if n.Subject = maps.Clone(n.Subject); n.Subject == nil {
-			n.Subject = map[string][]string{}
+// with returns the names and these entries. It leaves the lists of n alone.
+func (n Names) with(entries ...NameEntry) Names {
+	added, subject := map[string][]string{}, map[string][]string{}
+	for _, e := range entries {
+		if field, value, _ := strings.Cut(e.Value, "="); e.List == listSubject {
+			subject[field] = append(subject[field], value)
+			continue
 		}
-		n.Subject[field] = append(slices.Clone(n.Subject[field]), value)
+		added[e.List] = append(added[e.List], e.Value)
+	}
+	for name, list := range map[string]*[]string{listCommonNames: &n.CommonNames, listDNS: &n.DNS, listEmail: &n.EmailDomains, listUPN: &n.UPNSuffixes, listURI: &n.URIPrefixes} {
+		if more := added[name]; more != nil {
+			*list = slices.Concat(*list, more)
+		}
+	}
+	if len(subject) != 0 {
+		for field, values := range n.Subject {
+			subject[field] = slices.Concat(values, subject[field])
+		}
+		n.Subject = subject
 	}
 	return n
 }

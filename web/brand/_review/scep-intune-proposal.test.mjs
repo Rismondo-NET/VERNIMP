@@ -12,7 +12,7 @@ const SID = 'tag:microsoft.com,2022-09-14:sid:';
 const item = (name, format, names, more = {}) => ({ name, format, class: 'open', reason: 'The common name has more than the ID of the device in it.', platform: 'Windows', certificateType: 'machine', here: true, ...(names && { names }), ...more });
 const UPN = { list: 'upnSuffixes', reason: '{{UserPrincipalName}} does not show the domain after the at sign.' };
 const profiles = [
-  item('Laptops <b>north</b>', 'CN={{DeviceName}}.ad.example.test', { missing: [{ list: 'commonNames', value: '*.ad.example.test' }, { list: 'dns', value: '*.ad.example.test' }, { list: 'uriPrefixes', value: SID }, { list: 'subject', value: 'O=Example' }], open: [] }),
+  item('Laptops <b>north</b>', 'CN={{DeviceName}}.ad.example.test', { missing: [{ list: 'commonNames', value: '*.ad.example.test' }, { list: 'dns', value: '*.ad.example.test', wider: ['PC-{{DeviceName}}.ad.example.test'] }, { list: 'uriPrefixes', value: SID }, { list: 'subject', value: 'O=Example' }], open: [] }),
   item('Staff', 'CN={{UserPrincipalName}}', { missing: [{ list: 'dns', value: '*.ad.example.test' }], open: [UPN] }, { certificateType: 'user' }),
   item('Tablets', 'CN=Tablet', { missing: [{ list: 'commonNames', value: 'Tablet' }], open: [] }, { here: false }),
   item('Printers of another server', 'CN=Printer', null, { here: false }),
@@ -37,7 +37,7 @@ test('the names of the Intune profiles reach the form and are saved with it', ()
   let result = { state: 'refused', message: 'Microsoft Graph refused access.', readAt: at, profiles: [] };
   await page.size(1280, 900);
   await page.rules([
-    { match: (url, m) => m === 'POST' && path(url) === `scep-profiles/${ID}/intune-profiles`, get fulfill() { return { body: { connection, ...result } }; } },
+    { match: (url, m) => m === 'POST' && path(url) === `scep-profiles/${ID}/intune-profiles`, get fulfill() { return { body: { connection, ...(result.state === 'read' && { comparedNames: stored.names }), ...result } }; } },
     { match: (url, m) => m === 'POST' && path(url) === `scep-profiles/${ID}/intune-check`, fulfill: { body: { ok: true, message: 'Entra ID accepts the certificate.' } } },
     { match: (url, m) => m === 'PUT' && path(url) === `scep-profiles/${ID}`, get fulfill() { return { body: stored }; } },
     { match: (url, m) => m === 'GET' && path(url) === `scep-profiles/${ID}/intune-script`, get fulfill() { return { body: { script: 'script', connection } }; } },
@@ -88,6 +88,14 @@ test('the names of the Intune profiles reach the form and are saved with it', ()
   await settled('Check that the entries under User principal name domains cover it.');
   assert.equal(await page.eval(`!!document.querySelector('${ADD}')`), false);
 
+  // A profile that cannot be saved gives the reason and no way to entries.
+  result.profiles = [item('Laptops', 'CN=Kiosk-1', { missing: [], open: [{ reason: 'VERNIMP proposes no entries, because this SCEP profile cannot be saved as it is: the validity exceeds what the CA allows. Choose Edit on this page and correct this first.' }] })];
+  await page.click(READ);
+  await settled('Choose Edit on this page');
+  assert.equal(await page.eval(`!!document.querySelector('${ADD}')`), false);
+  assert.doesNotMatch(await panel(), /No entries are missing/);
+  await looks('blocked', PANEL);
+
   // No Intune profile sends its devices here.
   result.profiles = [profiles[3]];
   await page.click(READ);
@@ -100,6 +108,8 @@ test('the names of the Intune profiles reach the form and are saved with it', ()
   const proposal = await page.text(`${PANEL} .intune-names`);
   assert.match(proposal, /Laptops <b>north<\/b>.*DNS names.*\*\.ad\.example\.test.*O=Example.*Staff.*Enter it under User principal name domains.*Tablets.*sent no server address/s);
   assert.doesNotMatch(proposal, /another server/);
+  assert.equal(proposal.split('Wider than').length, 2);
+  assert.match(proposal, /Wider than PC-\{\{DeviceName\}\}\.ad\.example\.test in Intune\./);
   assert.match(await panel(), /can sign in to Windows as that account/);
   assert.deepEqual(await page.eval(`[...document.querySelectorAll('[name=intuneSource]')].map((c) => c.checked)`), [true, true, false], 'without an address nothing is selected');
   await looks('proposal', PANEL);
@@ -111,6 +121,22 @@ test('the names of the Intune profiles reach the form and are saved with it', ()
   await page.eval('Vernimp.app.reload()');
   await page.wait(`document.querySelector('[name=intuneSource][value="2"]')?.checked`, 'the choice after a redraw', 8000);
   await page.click('[name=intuneSource][value="2"]');
+
+  // Somebody else changes the names after the comparison. The form does not open on top of that.
+  const before = stored.names;
+  stored.names = { ...names(), dns: ['kiosk.example.test', 'colleague.example.test'] };
+  await page.click(ADD);
+  await settled('The allowed names changed after this comparison');
+  assert.equal(await page.eval(`document.querySelector('#modal').open`), false);
+  assert.match(await page.text('#toast'), /changed after the comparison.*Read again/s);
+  assert.equal(await page.eval(`document.activeElement?.matches('${READ}')`), true);
+  // Somebody changes them while this page still shows the earlier ones. One reading is enough to go on.
+  stored.names = before;
+  await page.click(READ);
+  await settled('Laptops <b>north</b>');
+  assert.equal(await page.eval(`!!document.querySelector('${ADD}')`), true);
+  // Another setting that somebody changed meanwhile is in the form, so saving keeps it.
+  stored.maxPerHour = 25;
 
   // The form has what was there and what is new, in sight, and nothing is sent yet.
   await page.click(ADD);
@@ -135,19 +161,26 @@ test('the names of the Intune profiles reach the form and are saved with it', ()
   const body = JSON.parse(await page.eval('window.sent'));
   assert.deepEqual(body.names, { dns: ['kiosk.example.test', '*.ad.example.test'], commonNames: ['Kiosk-*', '*.ad.example.test'], ipRanges: [], emailDomains: [], upnSuffixes: ['example.test'], uriPrefixes: [SID], subject: { O: ['Example'] } });
   assert.equal(body.template, 'Laptops');
+  assert.equal(body.maxPerHour, 25, 'the change of somebody else stays');
   assert.equal(puts().length, 1);
   // The comparison was made with the earlier names.
   await settled('The allowed names changed after this comparison');
   assert.equal(await page.eval(`!!document.querySelector('${ADD}')`), false);
 
   // Any common name is the box that the form has for it.
-  result.profiles = [item('Any', 'CN={{AAD_Device_ID}}', { missing: [{ list: 'commonNames', value: '*' }], open: [] })];
+  result.profiles = [item('Any', 'CN={{AAD_Device_ID}}', { missing: [{ list: 'commonNames', value: '*' }, { list: 'commonNames', value: 'Tablet' }], open: [] })];
   await page.click(READ);
   await settled('Any common name');
   await page.click(ADD);
   await page.wait(`document.querySelector('#scep-profile-edit [name=anyCommonName]')?.checked`, 'the box', 8000);
   assert.match(await page.text('#scep-profile-edit [data-field=anyCommonName]'), /VERNIMP asks Intune about each request/);
+  // Clearing the box brings back the entries from before and the narrower ones from Intune.
+  assert.equal(await seen('commonNames'), false);
+  await page.click('#scep-profile-edit [name=anyCommonName]');
+  assert.equal(await seen('commonNames'), true);
+  assert.equal(await value('commonNames'), 'Kiosk-*\nTablet');
   await page.click('#scep-profile-edit-cancel');
+  await page.click('.editor-discard [data-discard-edits]');
   await page.wait(`!document.querySelector('#modal').open`, 'closed', 8000);
   assert.equal(puts().length, 1, 'cancel saves nothing');
 

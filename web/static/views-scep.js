@@ -312,7 +312,7 @@
     // entered since. The form keeps values across a redraw, so a tick from before a change of the method is dropped. A box that
     // somebody cleared stays cleared.
     if (!offersAny && values.anyCommonName) delete values.anyCommonName;
-    const savedAny = !!p && mayAllowAny(p, p, { ca, intuneNames }) && anyCommonName(p.names);
+    const savedAny = !!p && mayAllowAny(p, p, { ca, intuneNames }) && (!!p.anyName || anyCommonName(p.names));
     const startsAny = savedAny && !filled(values.commonNames);
     const anyName = (_, all) => (offersAny && all.anyCommonName) || NAMES.some(([key]) => all[key]?.length) ? ''
       : offersAny ? 'Allow at least one kind of name, or select “Allow any common name”.' : 'Allow at least one kind of name.';
@@ -365,7 +365,7 @@
       offersAny && { name: 'anyCommonName', label: 'Allow any common name', section: namesSection, type: 'checkbox', value: startsAny,
         hint: 'VERNIMP asks Intune about each request, then accepts the common name in it. Alternative names and other subject fields still need an entry below.' },
       ...(publicCA ? NAMES.slice(0, 1) : NAMES).map(([key, label, hint], i) => ({ name: key, ...beside(key, label, (printer || est) && key === 'uriPrefixes' ? 'The start of allowed URIs, for example https://example.test/printers.' : hint), type: 'list', rows: 2,
-        value: key === 'commonNames' && savedAny ? [] : p?.names[key] || [],
+        value: key === 'commonNames' && savedAny ? p.names.commonNames.filter((name) => name !== '*') : p?.names[key] || [],
         ...(offersAny && key === 'commonNames' && { showWhen: (v) => !(v.anyCommonName ?? startsAny) }),
         ...(i === 0 ? { ...(!publicCA && !offersAny && !(canManage && authOf(p, values) === 'intune') && { section: 'Allowed names' }), ...(!managed && { validate: anyName, validateEmpty: true, validateWith: [...(offersAny ? ['anyCommonName'] : []), ...NAMES.slice(1).map(([other]) => other)] }),
           ...(purpose && !managed && { ...(!offersAny && { section: namesSection }), required: publicCA }) } : {}),
@@ -1024,10 +1024,12 @@
   const toTake = ({ names }) => !!names && (names.missing.length > 0 || toEnter(names).length > 0);
   const openText = (o) => `${o.reason}${!o.list ? '' : o.listed ? ` Check that the entries under ${listName(o.list)} cover it.` : ` Enter it under ${listName(o.list)}.`}`;
   const chosenSources = ({ profiles, chosen = {} }) => profiles.filter((i, n) => toTake(i) && (chosen[n] ?? i.here));
-  function proposal(p, ca, { list, names }) {
+  // Whether the names of the profile are still those that the server compared.
+  const sameNames = (p, list) => JSON.stringify(list.comparedNames) === JSON.stringify(p.names);
+  function proposal(p, ca, { list }) {
     const heading = html`<h3>Names this profile has to allow</h3>`;
     // The rules can change while the list stays in sight.
-    if (names !== JSON.stringify(p.names)) return html`${heading}<p>The allowed names changed after this comparison. Choose <strong>Read again</strong> to compare them.</p>`;
+    if (!sameNames(p, list)) return html`${heading}<p>The allowed names changed after this comparison. Choose <strong>Read again</strong> to compare them.</p>`;
     const compared = list.profiles.map((i, n) => ({ ...i, n })).filter((i) => i.names);
     const own = compared.some((i) => i.here);
     const elsewhere = !own && html`<p>No Intune profile in this list has the address of this profile. In Intune, enter <code class="break">${p.url}</code> under <strong>SCEP Server URLs</strong>, then choose <strong>Read again</strong>.</p>`;
@@ -1038,11 +1040,11 @@
     const source = (i) => html`<strong class="break">${i.name || 'Without a name'}</strong><small>${[i.platform, CERTIFICATE_TYPE[i.certificateType]].filter(Boolean).join(' · ')}</small>
       ${!i.here && html`<small>Microsoft Graph sent no server address for it. Select it only if its devices use this profile.</small>`}`;
     return html`${heading}${elsewhere}
-      ${!some.some((i) => i.names.missing.length) && html`<p>No entries are missing that VERNIMP can read from Intune.</p>`}
+      ${!some.some((i) => i.names.missing.length) && html`<p>VERNIMP has no entry to propose.</p>`}
       <div class="intune-names">${some.map((i) => html`<section aria-label="${i.name}">
         ${toTake(i) ? html`<label class="check"><input type="checkbox" name="intuneSource" value="${i.n}" ${(list.chosen?.[i.n] ?? i.here) && html`checked`} /><span>${source(i)}</span></label>` : html`<p>${source(i)}</p>`}
         ${i.names.missing.length > 0 && html`<dl class="definition">${LISTS.map(([key, label]) => [label, i.names.missing.filter((e) => e.list === key)]).filter(([, entries]) => entries.length)
-          .map(([label, entries]) => html`<div><dt>${label}</dt><dd>${entries.map((e) => html`<div>${e.list === 'commonNames' && e.value === '*' ? 'Any common name' : html`<code class="break">${e.value}</code>`}</div>`)}</dd></div>`)}</dl>`}
+          .map(([label, entries]) => html`<div><dt>${label}</dt><dd>${entries.map((e) => html`<div>${e.list === 'commonNames' && e.value === '*' ? 'Any common name' : html`<code class="break">${e.value}</code>`}${e.wider && html`<small class="break">Wider than ${e.wider.join(', ')} in Intune.</small>`}</div>`)}</dd></div>`)}</dl>`}
         ${i.names.open.length > 0 && html`<ul>${i.names.open.map((o) => html`<li class="break">${openText(o)}</li>`)}</ul>`}</section>`)}</div>
       ${account && html`<p>${ACCOUNT_NAMES}</p>`}
       ${take && html`<div class="actions intune-names-add">${button('Add names…', { action: 'add-scep-intune-names', tone: 'primary' })}</div>`}`;
@@ -1056,14 +1058,33 @@
       const [field, ...rest] = value.split('=');
       add((names.subject ||= {})[field] ||= [], rest.join('='));
     }
-    // The form has a box for any common name, which stands for every other entry.
-    if (names.commonNames?.includes('*') && mayAllowAny(p, p, data)) names.commonNames = ['*'];
-    return { ...p, names };
+    // The form has a box for any common name. The other entries wait behind it, for somebody who clears it.
+    const anyName = !!names.commonNames?.includes('*') && mayAllowAny(p, p, data);
+    if (anyName) names.commonNames = names.commonNames.filter((name) => name !== '*');
+    return { ...p, names, anyName };
   }
-  V.actions.register('add-scep-intune-names', (el) => {
-    const now = readingOf(V.current.data.profile);
-    const chosen = now?.list ? chosenSources(now.list) : [];
-    if (!chosen.length) return toast('Select at least one Intune profile.');
+  V.actions.register('add-scep-intune-names', async (el) => {
+    const page = V.current;
+    const { token, data } = page;
+    const asked = readingOf(data.profile);
+    if (!asked?.list || asked.busy || asked.opening) return;
+    if (!chosenSources(asked.list).length) return toast('Select at least one Intune profile.');
+    // Saving replaces the whole profile, so the form starts from what is stored now, not from what this page read earlier.
+    let fresh;
+    asked.opening = true;
+    try { fresh = await load('scepProfile', data.profile.id); } catch (error) {
+      if (page.token === token) toast(V.forms.explain(error, { write: false }));
+      return;
+    } finally { asked.opening = false; }
+    if (page.token !== token || $('#modal')?.open) return;
+    page.data = { ...page.data, profile: fresh };
+    const now = readingOf(fresh);
+    if (!now?.list || !sameNames(fresh, now.list)) {
+      toast('This profile changed after the comparison. Choose “Read again”.');
+      await V.app.reload();
+      return $('#scep-intune-names [data-action=read-scep-intune-profiles]')?.focus();
+    }
+    const chosen = chosenSources(now.list);
     const unique = (rows) => [...new Map(rows.map((row) => [JSON.stringify(row), row])).values()];
     editProfile(el, { entries: unique(chosen.flatMap((i) => i.names.missing)), open: unique(chosen.flatMap((i) => toEnter(i.names))) });
   });
@@ -1097,7 +1118,6 @@
     const { profile: p } = V.current.data;
     if (readingOf(p)?.busy) return;
     const mine = reading = { ...reading, token: V.current.token, connection: connectionOf(p), busy: true };
-    const names = JSON.stringify(p.names);
     const wanted = () => readingOf(V.current.data?.profile) === mine;
     // Somebody else changed the connection or removed the profile, and this page still shows the earlier one. A 409 can
     // have another reason, which the server names. Either way nothing that belongs to the earlier state stays.
@@ -1130,13 +1150,15 @@
       }
       mine.answer = message ? { state: 'failed', message } : answer;
       if (message) mine.list = mine.script = null;
-      if (mine.answer.state === 'read') Object.assign(mine, { list: answer, names });
+      if (mine.answer.state === 'read') mine.list = answer;
     } catch (error) {
       const message = ended(error);
       if (message) mine.list = mine.script = null;
       mine.answer = { state: 'failed', message: message || V.forms.explain(error, { write: false }) };
     }
     mine.busy = false;
+    // Somebody else changed the names since this page read them. Without the new ones, reading again would not help.
+    if (mine.answer.state === 'read' && mine.list?.comparedNames && !sameNames(V.current.data.profile, mine.list)) await V.app.reload();
     show(mine.answer.state === 'read' ? `${plural(mine.answer.profiles.length, 'profile')} read.` : mine.answer.state === 'failed' ? 'The profiles could not be read.' : 'Microsoft Graph refused access.');
   }
 

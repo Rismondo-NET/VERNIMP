@@ -36,6 +36,9 @@ type IntuneProfiles struct {
 	Message string          `json:"message,omitempty"`
 	ReadAt  time.Time       `json:"readAt"`
 	Items   []IntuneProfile `json:"profiles"`
+	// Compared holds the allowed names that Names of each item was compared with.
+	// With other names in the profile the proposal is out of date.
+	Compared *Names `json:"comparedNames,omitempty"`
 }
 
 // IntuneConnection is what a list or a script belongs to. With another value the
@@ -133,14 +136,29 @@ func (s *Server) readIntuneProfiles(ctx context.Context, p Profile) (IntuneProfi
 			out.State = profilesRefused
 		}
 	}
-	for _, f := range found {
-		item := intuneProfile(now, f)
-		if item.Here || len(f.URLs) == 0 {
-			if item.Names, err = s.proposeNames(ctx, now, f); err != nil {
-				return IntuneProfiles{}, err
-			}
+	var compared []intune.CertificateProfile
+	var at []int
+	for i, f := range found {
+		out.Items = append(out.Items, intuneProfile(now, f))
+		if out.Items[i].Here || len(f.URLs) == 0 {
+			compared, at = append(compared, f), append(at, i)
 		}
-		out.Items = append(out.Items, item)
+	}
+	// The names of a device identity profile are fixed.
+	if out.State == profilesRead && !now.deviceIdentity() {
+		out.Compared = &now.Names
+		names, err := now.proposeNames(compared, func(n Names) error {
+			in := ProfileInput{Name: now.Name, CAID: now.CAID, Settings: now.Settings}
+			in.Names = n
+			_, err := s.check(ctx, s.db(), &in)
+			return err
+		})
+		if err != nil {
+			return IntuneProfiles{}, err
+		}
+		for i, n := range names {
+			out.Items[at[i]].Names = n
+		}
 	}
 	// What concerns this profile comes first, then what needs a look.
 	settled := func(i IntuneProfile) int {
