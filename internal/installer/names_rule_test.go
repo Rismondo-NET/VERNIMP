@@ -142,7 +142,7 @@ func TestInstallAppliesTheNameRuleToItsAnswers(t *testing.T) {
 	}
 	// At the question a person types only the name; the address is added, first.
 	h := fresh(t)
-	if _, err := runHost(h, "\nconsole.example.net\n\n\n", "install", "--release", d); err != nil || !slices.Equal(readState(t, h).Answers.AllowedHosts, []string{"127.0.0.1", "console.example.net"}) {
+	if _, err := runHost(h, "\nconsole.example.net\n\ny\n", "install", "--release", d); err != nil || !slices.Equal(readState(t, h).Answers.AllowedHosts, []string{"127.0.0.1", "console.example.net"}) {
 		t.Fatal("the listen address was not recorded first", err)
 	}
 	h = fresh(t)

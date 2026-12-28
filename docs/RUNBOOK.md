@@ -4,6 +4,8 @@
 
 The menu has eight entries. **Systems** holds every server and device with a certificate in one list. Consumers, connections and hosts of earlier versions are parts of the page of a system: its places, **How VERNIMP reaches it** or **The agent on this computer**, and **Settings and removal**. **Needs you** shows only the systems where a person has to do something, and **Next** says what: a link opens the page of the system, where you start it, and grey text is what VERNIMP does by itself. The bell lists the same matters as the overview, with the same number, and each row opens the page with the repair. After a failed delivery that VERNIMP repeats by itself, the page of the system says when the next attempt runs, and of which delivery, and offers **Deliver again…** if you do not want to wait. The tab **Agents** installs and updates agents. **Activity** holds Deliveries, Jobs, History and Alerts. **Approvals** holds Approvals and Requests. Press Ctrl K and type a name to find any of them. Links and bookmarks of earlier versions still work.
 
+Choose **Collapse menu** below the navigation links to make more room, or **Expand** to restore the full sidebar. At 701–900 pixels the menu starts compact. Your choice overrides that default across tabs and visits in this browser when storage is available. At 700 pixels or less, the **Menu** button opens the navigation instead, and this choice has no effect.
+
 Change your password, choose the appearance and sign out with the account button at the top right. On a phone they are in the menu.
 
 ## Send a customer a certificate report
@@ -706,6 +708,10 @@ An eligible profile describes declared capabilities only. The checks cannot esta
 ## Enroll devices through SCEP
 
 A SCEP profile gives printers, network devices and managed clients an address where they request their own certificate. The device keeps its private key. As a global administrator, open **Settings → SCEP and EST**. For devices that speak EST, see [Enroll devices through EST](#enroll-devices-through-est).
+
+If someone else saves a SCEP or EST profile while you edit it, the console keeps your entries and shows the latest settings. Choose which value to keep for each setting you both changed. Review the combined form and choose **Save profile** again.
+
+API clients should send the `revision` from the profile they opened on every PUT, including when turning it on or off. A 409 with `code` set to `scep_profile_changed` means nothing was saved. Read the profile again and compare the changes before retrying. Older clients that omit `revision` still replace the settings unconditionally and can overwrite another person's changes.
 
 ### Create a profile
 
@@ -2831,6 +2837,43 @@ The alert stays open under **Alerts**, and on Overview under **hidden by you**. 
 
 For watches with more than 20 unknown issuances, use **Discovery → Public logs → View issuances** for the full list. The alert includes the total and the newest 20 entries. If an issuance outside the preview changes, the warning returns even if the total stays the same.
 
+### Inventory public certificate files over SSH
+
+A file on disk tells you which certificate was saved there. Use **Watched services** to check what a service actually presents. SSH observations never prove delivery, mark a certificate in use or start a renewal. Discovery matches the public certificate to managed certificates as usual.
+
+1. On the host, create a dedicated unprivileged account with no password login, sudo rights or access to private keys. Give it directory traversal and read access only where needed, including the targets of certificate symlinks. Enable the OpenSSH SFTP subsystem. Use a separate public-only copy if the server combines keys and certificates.
+2. On the host console, run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub -E sha256` and verify the SHA256 fingerprint there. The ECDSA or RSA host key of the server works too. Never copy a key from an unverified connection. Save the fingerprint or the full OpenSSH public key line.
+3. As an administrator, open **Discovery → SSH hosts → Add SSH host…**. Enter the name, address, SSH port, account and host key. Confirm the key on the host’s own console. An impostor could supply its own key over an unverified connection. Enter one absolute path per line. Set the interval in seconds or use 0 for manual checks only. Choose **Save paused host**.
+4. Copy the entire restricted public key line into the account’s `.ssh/authorized_keys`. Keep both `restrict` and `command="internal-sftp -R"`. Choose **Activate and check now**. An operator can also choose **Check now** on an active host. Viewers can open each result.
+5. Under **SSH hosts**, open a host to review files or change settings. **Observed** opens the current certificate. **Stale** links to the last known certificate. **Refused** means the network, path or private-key policy blocked the read. **Host key changed** means sign-in stopped. **Not read** covers other unsuccessful reads. If VERNIMP could not run a check, review the latest job. Scheduled checks stop until an administrator edits the host or a manual check succeeds. Earlier observations remain in **Found certificates** as **History**. For a changed host key, compare the saved and presented fingerprints with the host console before choosing **Edit…**. If another administrator changes the entry, review the latest settings alongside your draft before saving again.
+6. **Pause…** stops manual and scheduled checks and keeps the key, interval and history. **Replace login key…** deletes the old local key and keeps the schedule settings. Replace the line on the host immediately. **Delete…** removes the local key and schedule and keeps Discovery history. Remove the line on the host yourself.
+
+**Tenant API**
+
+1. POST a host to `/api/v1/discovery/ssh-hosts`, for example
+
+   ```json
+   {"name":"Web server","host":"web.example.org","port":22,"username":"inventory","hostKey":"SHA256:<verified fingerprint>","paths":["/etc/letsencrypt/live/web.example.org/fullchain.pem"],"intervalSeconds":3600,"paused":true}
+   ```
+
+2. Install the returned `authorizedKey` as one line in the account's `.ssh/authorized_keys`. It starts with `restrict,command="internal-sftp -R" ssh-ed25519`. Keep both restrictions. The command forces read-only SFTP and the account permissions limit which files are readable. VERNIMP generates a different login key per entry and stores its private seed encrypted.
+3. PUT the input fields to `/{id}` with the returned `revision` and `paused` set to false. Zero seconds means manual checks only. Otherwise choose 60 seconds to 30 days. An operator can POST `/{id}/run` for a check now. Use the same idempotency key when repeating a request. GET the collection for results. After a conflict (409), read the current revision before editing again.
+
+If VERNIMP has a fixed source address, you can prepend `from="<VERNIMP address>",` to the restricted line. Use the address the host sees.
+
+A full host key line tells VERNIMP which key to request. A bare fingerprint can take up to five connections to match (one per supported key kind). VERNIMP saves the kind on a match. A healthy check then uses one connection. If that kind disappears, a second connection checks which key the host presents. Connections that end before login can trigger OpenSSH `PerSourcePenalties` or fail2ban. Prefer full keys and stagger checks for the same host.
+
+Each check has 30 seconds for all connections and reads combined. The same network rules as Watched services apply. Supply 1 to 32 unique, absolute, clean paths of at most 448 bytes each. No patterns, parent traversal, device or kernel files, private-key or keystore names. The same restrictions apply after following links. A path can change between SFTP REALPATH and OPEN. Limit the account to public files and protect the directories from untrusted changes. Each regular file may contain one DER certificate or up to 32 PEM certificates, leaf first, within 256 KiB. No directory listing or command is requested. Discovery keeps every certificate it finds. A host that shows new certificates at each check makes the database grow.
+
+- `pending` awaits a check. `observed` records the leaf and its chain. A new leaf moves the previous sighting to history. After a failed read, use `lastSuccess` and the stale sighting to see the last known certificate.
+- `check_failed` means the job could not run. Review the latest job and repair the cause. The last observation is stale. Scheduled checks stop until an administrator edits the entry or a manual check completes. A completed check clears the job alert.
+- `host_key_changed` stops login and opens an alert. Check for an unexpected host or key change. Verify the new key on the server before updating the pin. The alert and presented fingerprint survive pauses and connection failures. A matching key or an edit to the host, port or pin clears both.
+- `weak_host_key` means that an old server signs with its RSA host key only in SHA-1. VERNIMP does not sign in, reports no change and opens no alert, because nobody can tell whether the key changed. If checks of this host worked before, compare the key on the host's own console. Update the SSH server, or verify its Ed25519 or ECDSA key on the host and save that one.
+- For `off`, `review` or `refused`, review the scan allowlist and tenant networks. For `unavailable`, `disconnected` or `login_failed`, check connectivity, the account and its authorized key. For `subsystem_failed`, check SFTP configuration.
+- For `missing`, `permission_denied`, `refused_path`, `not_regular`, `too_large` or `changed`, check the target, size, permissions and whether renewal was in progress. For `invalid_response`, `eof` or `read_failed`, check the SFTP service. For `contains_private_key` or `not_a_certificate`, point to a public-only certificate file. No certificate from a rejected file is saved.
+
+To replace a login key, POST `/{id}/replace-key` with the current revision in JSON. Install the new line and remove the old one. To stop permanently, DELETE `/{id}?revision=N` and remove the line on the host. A running check must finish first. Deletion removes the local encrypted key and schedule. Discovery history remains. Before downgrading, restore a backup from before migration 0175 and remove any unused authorized keys on the hosts.
+
 ### Review a discovery result
 
 **Expired, still in use** under **Show** lists certificates that a network scan still found at a server or device after their end. While there are some, Overview has a quiet line that leads there. Certificates that were replaced since, entries of public logs and an installation without an active scan do not count. VERNIMP does not manage these certificates, so nothing is renewed: replace them, or choose **Let VERNIMP manage it…**.
@@ -3499,7 +3542,7 @@ Connections, agents, CAs, DNS providers and ACME profiles match **Environment** 
 
 | Filter | Never sent without the option |
 | --- | --- |
-| Any filter | Backups, restores, the audit log, updates, sign-in, the server address, notification channels, the record of deleted keys, discovery scans, CT watches and monitored endpoints without a certificate |
+| Any filter | Backups, restores, the audit log, updates, sign-in, the server address, notification channels, the record of deleted keys, discovery scans, SSH inventory checks, CT watches and monitored endpoints without a certificate |
 | **Owner team** | Also CAs, DNS providers, ACME profiles, stopped agent releases, and agents or connections that several teams or no team use |
 | **Only these certificates** | Also every alert that names no certificate, including agents and CAs. Without an owner team or environment, the option does not add alerts about agents, connections, CAs, DNS providers and ACME profiles |
 
@@ -4019,7 +4062,7 @@ While production keys are kept without limit, you can still erase them by hand. 
 **Kept.** The page shows what is due but still needed, with the reason. A private key and its certificate are kept while the certificate has an open job, order or request, or while the version is
 
 - used by a binding, or its rollback copy
-- still served where a binding, a monitored endpoint, a discovery scan or a host agent last saw it. The last sighting counts until something else is seen there, however old it is. Certificate Transparency entries do not count.
+- still served where a binding, a monitored endpoint, a discovery scan or a host agent last saw it. The last sighting counts until something else is seen there, however old it is. Certificate Transparency entries and SSH file observations do not count.
 - used for the console
 - named by an active approval, or waiting for its revocation to be confirmed
 - part of a delivery, rollback, removal or agent operation that is not finished or was never confirmed. A step or agent operation with an unknown result counts until a later delivery to the same places succeeds or the consumer is removed.
@@ -4044,7 +4087,7 @@ If something could not be deleted, the page says so and the server log has the r
 
 ### Old job records
 
-90 days after they finished by default, VERNIMP deletes discovery scans, Certificate Transparency polls and monitoring checks together with their steps. Choose 7 to 36500 days or **Keep without limit**. The latest run of each schedule, runs that need attention and runs whose result a monitored endpoint still shows stay. Jobs that change something, such as issuance, delivery, rollback and removal, are not deleted here. Repeated check results of a delivery are deleted after the same period but never before 400 days, because the endpoint history report covers a year. The first result, the first that proved the delivery, the last certificate seen and the last result stay. The audit log is never shortened.
+90 days after they finished by default, VERNIMP deletes discovery scans, SSH inventory checks, Certificate Transparency polls and monitoring checks together with their steps. Choose 7 to 36500 days or **Keep without limit**. The latest run of each schedule, runs that need attention and runs whose result a monitored endpoint still shows stay. Jobs that change something, such as issuance, delivery, rollback and removal, are not deleted here. Repeated check results of a delivery are deleted after the same period but never before 400 days, because the endpoint history report covers a year. The first result, the first that proved the delivery, the last certificate seen and the last result stay. The audit log is never shortened.
 
 Large backlogs are deleted in parts, an hour apart. SQLite reuses the space inside the database file, so the file does not shrink.
 

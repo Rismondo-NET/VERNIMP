@@ -111,6 +111,12 @@ func (linuxHost) info(ctx context.Context) systemInfo {
 	if text, err := nativeCommand(ctx, "/usr/bin/systemctl", "show", "--property=Version", "--value"); err == nil {
 		_, _ = fmt.Sscanf(text, "%d", &i.managerVersion)
 	}
+	if comm, err := os.ReadFile("/proc/1/comm"); err == nil {
+		i.systemdPID1 = strings.TrimSpace(string(comm)) == "systemd"
+	}
+	if features, err := nativeCommand(ctx, "/usr/bin/systemctl", "show", "--property=Features", "--value"); err == nil {
+		i.seccomp = slices.Contains(strings.Fields(features), "+SECCOMP")
+	}
 	i.synchronized, _ = nativeCommand(ctx, "/usr/bin/timedatectl", "show", "--property=NTPSynchronized", "--value")
 	virt, _ := nativeCommand(ctx, "/usr/bin/systemd-detect-virt", "--")
 	if regexp.MustCompile(`^[a-z0-9-]{1,32}$`).MatchString(virt) {

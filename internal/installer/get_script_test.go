@@ -66,6 +66,8 @@ func TestGetScriptMatchesTheProduct(t *testing.T) {
 func TestGetScript(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS != "windows" { // the script installs on Linux only
+		t.Run("signals", testScriptSignals)
+		t.Run("recovery", testScriptRecovery)
 		t.Run("installs the newest release", testScriptInstalls)
 		t.Run("stops before anything runs", testScriptRefuses)
 		t.Run("continues and recognises", testScriptRecords)
@@ -171,7 +173,7 @@ func newScriptRun(t *testing.T, g *gitHub) *scriptRun {
 	host := strings.TrimPrefix(g.server.URL, "https://")
 	for name, value := range map[string]string{
 		"api": g.server.URL, "page": g.server.URL + "/" + updates.PublicRepository, "repo": updates.PublicRepository, "asset_hosts": host, "stage_parent": dir + "/root", "state_file": dir + "/etc/state.json", "trust_file": dir + "/etc/keys.json", "releases": dir + "/releases",
-		"lock_file": dir + "/lock", "systemd_dir": dir + "/systemd", "terminal": dir + "/terminal", "PATH": dir + "/bin:/usr/bin:/bin",
+		"installed": dir + "/installed", "lock_file": dir + "/lock", "systemd_dir": dir + "/systemd", "terminal": dir + "/terminal", "PATH": dir + "/bin:/usr/bin:/bin",
 	} {
 		line := regexp.MustCompile(`(?m)^` + name + `=.*$`)
 		if !line.MatchString(r.script) {
@@ -226,7 +228,7 @@ func testScriptInstalls(t *testing.T) {
 			!slices.Equal(lines[7:10], []string{"--verbose", "--names", "console.example.test, second.example.test"}) || lines[10] != "input:typed by a person" {
 			t.Fatalf("the installer was started with\n%s\n%s", r.started(), out)
 		}
-		wantAll(t, out, "VERNIMP "+getVersion, "matches the SHA-256 that GitHub publishes")
+		wantAll(t, out, "VERNIMP "+getVersion, "matches the SHA-256 that GitHub publishes", "Unpacking the verified archive", "Checking the unpacked files")
 	})
 	t.Run("a named version", func(t *testing.T) {
 		g := newGitHub(t)
@@ -247,7 +249,9 @@ func testScriptInstalls(t *testing.T) {
 		r := newScriptRun(t, newGitHub(t))
 		r.env = append(r.env, "RESULT=7")
 		var exit *exec.ExitError
-		if _, err := r.run(); !asExit(err, &exit) || exit.ExitCode() != 7 {
+		out, err := r.run("--version", getVersion)
+		wantAll(t, out, "retry with:", "sudo sh -s -- --version "+getVersion, "No installer log")
+		if !asExit(err, &exit) || exit.ExitCode() != 7 {
 			t.Fatal(err)
 		}
 	})
@@ -348,7 +352,7 @@ func testScriptRefuses(t *testing.T) {
 				tc.alter(g, r)
 			}
 			out, err := r.run(tc.args...)
-			if err == nil || !strings.Contains(out, tc.want) || !strings.Contains(out, "Nothing on this server was changed") || r.started() != "" || strings.Contains(out, "SECRET") {
+			if err == nil || name == "no terminal" && strings.Contains(out, "retry with:") || !strings.Contains(out, tc.want) || !strings.Contains(out, "Nothing on this server was changed") || r.started() != "" || strings.Contains(out, "SECRET") {
 				t.Fatalf("want %q: %v\n%s\nstarted: %s", tc.want, err, out, r.started())
 			}
 		})
@@ -602,4 +606,127 @@ func testScriptWget(t *testing.T) {
 			t.Fatal(err, out)
 		}
 	})
+}
+
+// Exercise the real traps and reporter in a private terminal. Only the
+// unpack operation is replaced by a barrier, so signalling has no timing
+// dependency on the size of the test archive.
+func testScriptSignals(t *testing.T) {
+	const drive = `
+import os,pty,signal,sys,select
+def expired(*args):
+    raise TimeoutError((shell,mode,data[-200:]))
+signal.signal(signal.SIGALRM,expired)
+shell,script,archive,digest,folder=sys.argv[1:]
+for mode,sig in [('pipe',signal.SIGINT),('lost',signal.SIGHUP),('term',signal.SIGTERM),('int',signal.SIGINT),('rapid',None)]:
+    rd,wr=os.pipe()
+    pid,fd=pty.fork()
+    if pid==0:
+        # Python ignores SIGPIPE. Start the shell like a real login shell.
+        signal.signal(signal.SIGPIPE,signal.SIG_DFL)
+        if mode=='pipe':
+            os.dup2(wr,1)
+            os.dup2(wr,2)
+        os.close(rd); os.close(wr)
+        os.environ['MODE']=mode
+        os.execv(shell,[shell,script,'--archive',archive,'--sha256',digest])
+    os.close(wr)
+    source=rd if mode=='pipe' else fd
+    data=b''
+    try:
+        signal.alarm(10)
+        def until(marker):
+            global data
+            while marker not in data:
+                assert select.select([source],[],[],6)[0], (shell,mode,data[-200:])
+                chunk=os.read(source,4096)
+                assert chunk,(shell,mode,data[-200:])
+                data+=chunk
+        until(b'READY:')
+        until(b':END')
+        if mode=='pipe':
+            os.close(rd)
+        elif mode!='rapid':
+            until(b'Unpacking ... tick')
+            reporter=int(data.split(b'READY:')[1].split(b':END')[0])
+            assert not os.path.exists('/proc/%d/fd/9'%reporter)
+        if mode=='lost':
+            os.close(fd)
+        elif sig:
+            os.killpg(pid,sig)
+        elif mode=='rapid':
+            until(b'FINISHED')
+        code=os.waitstatus_to_exitcode(os.waitpid(pid,0)[1])
+        signal.alarm(0)
+        pid=None
+        assert not os.path.exists(folder),(shell,mode,'stage left',code)
+        assert code==(128+sig if sig else 0),(shell,mode,code,data[-300:])
+        if mode in ('term','int'):
+            until(b'Stopped.')
+        if mode not in ('rapid','pipe'):
+            assert not os.path.exists('/proc/%d'%reporter),(shell,mode,'reporter left')
+    finally:
+        if pid:
+            os.killpg(pid,signal.SIGKILL)
+            os.waitpid(pid,0)
+        if mode!='lost':os.close(fd)
+        if mode!='pipe':os.close(rd)
+`
+	for _, shell := range []string{"/bin/dash", "/bin/bash"} {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			g := newGitHub(t)
+			r := newScriptRun(t, g)
+			script := filepath.Join(r.dir, "get.sh")
+			archive := filepath.Join(r.dir, "media.tar.gz")
+			body := strings.Replace(r.script, "while sleep 5", "while sleep 0.05", 1)
+			body = strings.Replace(body, `say "$1 ..."`, `say "$1 ... tick"`, 1)
+			body = strings.Replace(body, "	progress Unpacking\n", `	progress Unpacking
+	say "READY:$reporter:END"
+	if [ "$MODE" = rapid ]; then
+		i=0
+		while [ "$i" -lt 32 ]; do
+			end_progress
+			progress Unpacking
+			i=$((i+1))
+		done
+		end_progress
+		say FINISHED
+		exit 0
+	fi
+	read -r ignored
+`, 1)
+			require(t, os.WriteFile(script, []byte(body), 0600))
+			require(t, os.WriteFile(archive, g.archive, 0600))
+			cmd := exec.CommandContext(t.Context(), "python3", "-I", "-c", drive, shell, script, archive, digest(g.archive), r.folder())
+			cmd.Env = r.env
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+		})
+	}
+}
+
+func testScriptRecovery(t *testing.T) {
+	g := newGitHub(t)
+	r := newScriptRun(t, g)
+	archive := filepath.Join(r.dir, "media.tar.gz")
+	require(t, os.WriteFile(archive, g.archive, 0600))
+	for _, args := range [][]string{{"--version"}, {"--archive", archive}, {"--archive", archive, "--sha256", strings.Repeat("0", 64)}} {
+		out, err := r.run(args...)
+		if err == nil || strings.Contains(out, "retry with:") {
+			t.Fatal(args, err, out)
+		}
+	}
+	r.state(initialized, "1.2.3")
+	if out, err := r.run("--version", "1.2.4"); err == nil || strings.Contains(out, "retry with:") {
+		t.Fatal(err, out)
+	}
+	require(t, os.WriteFile(filepath.Join(r.dir, "installed"), []byte("not executed"), 0700))
+	for _, v := range []string{"0.1.53", "0.1.54", "0.2.0"} {
+		r.state(installed, v)
+		out, err := r.run("--version", "1.2.3")
+		if err == nil || strings.Contains(out, "status --redacted") != (v != "0.1.53") || strings.Contains(out, "Do not share") != (v == "0.1.53") {
+			t.Fatal(v, err, out)
+		}
+	}
 }

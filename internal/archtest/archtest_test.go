@@ -279,3 +279,15 @@ func TestIntuneNamesOnlyForwardsTheTestOption(t *testing.T) {
 		}
 	}
 }
+
+func TestSSHCommandAndTrustRule(t *testing.T) {
+	for _, call := range []string{"s.Run", "s.Start", "s.Output", "s.CombinedOutput", "s.Shell", "s.SendRequest", "s.OpenChannel", "ssh.InsecureIgnoreHostKey"} {
+		source := `package example
+ import "golang.org/x/crypto/ssh"
+ func attempt(s *ssh.Session){` + call + `()}
+ `
+		if len(rules(t, checkGo("internal/example/client.go", []byte(source)), RuleArch)) == 0 {
+			t.Errorf("%s was allowed", call)
+		}
+	}
+}

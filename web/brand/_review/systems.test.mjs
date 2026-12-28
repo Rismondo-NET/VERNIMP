@@ -15,6 +15,8 @@ function install() {
   window.make = async (change = {}) => {
     const w = window.world = { calls: [], fail: {}, removed: new Set(), approvals: [], ...change };
     w.consumer = structuredClone(await demo('consumer', { params: { id: 'cns_fw' } }));
+    // This test double models one place. Tests with more add matching bindings and places together.
+    w.consumer.bindings = [w.consumer.bindings[0]];
     w.profile = { ...(await demo('connectionProfiles')).connectionProfiles[0], name: w.consumer.name, ...change.profile };
     w.adapters = [...(await demo('adapters')).adapters, hostAdapter];
     const b = w.consumer.bindings[0], v = b.versions[0];

@@ -230,6 +230,7 @@ var filledColumns = map[string]map[string]any{
 	"delivery_blackouts":              {"ends_ms": 2},
 	"device_request_proposals":        {"selection": strings.Repeat("b", 64)},
 	"discovery_ct_watches":            {"fallback_source_id": nil},
+	"discovery_ssh_hosts":             {"key_secret_id": sealed{column: "id", purpose: "discovery-ssh-key"}, "host_key_kind": "ssh-rsa", "settings": `{"name":"Inventory"}`},
 	"dns_profiles":                    {"credential_secret_id": sealed{column: "id", purpose: "dns-credential"}},
 	"host_certificate_choices":        {"value": strings.Repeat("d", 64), "watch": 0},
 	"issuing_ca_crl_failures":         {"ca_profile_id": "ca_root", "key_secret_id": issuingKey},
@@ -260,6 +261,11 @@ func TestFillInstallation(t *testing.T) {
 	splitCheck(t, a.DB.Tx(ctx, func(tx *sql.Tx) error {
 		names := fillInstallation(t, ctx, tx, a.Keys)
 		t.Log(len(names))
+		var hostName string
+		splitCheck(t, tx.QueryRowContext(ctx, "SELECT owner_name FROM ("+splitSecretOwners+") WHERE purpose='discovery-ssh-key'").Scan(&hostName))
+		if hostName != "Inventory" {
+			t.Fatalf("SSH key owner %q", hostName)
+		}
 		rows, err := tx.QueryContext(ctx, `SELECT "table",parent FROM pragma_foreign_key_check`)
 		splitCheck(t, err)
 		defer rows.Close()

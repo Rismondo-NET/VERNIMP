@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -173,6 +174,9 @@ func (s *Server) updateSCEPProfile(c *call) (int, any, error) {
 		return failed(err)
 	}
 	p, secret, err := s.as(c).UpdateSCEPProfile(c.r.Context(), c.id(), in)
+	if errors.Is(err, scep.ErrProfileChanged) {
+		return http.StatusConflict, map[string]string{"code": "scep_profile_changed", "error": scep.ErrProfileChanged.Error()}, nil
+	}
 	if err != nil {
 		return failed(err)
 	}

@@ -225,6 +225,8 @@ test('a certificate that its service renews by itself', async (t) => {
     const off = (selector, root) => run(`const e = document.querySelector(${JSON.stringify(selector)}), r = document.createRange(); r.selectNodeContents(e);
       return Math.round(10 * (r.getClientRects()[0].left - e.closest(${JSON.stringify(root)}).getBoundingClientRect().left)) / 10`);
     assert.equal(await off('[data-action="service-watch"]', 'p'), 0);
+    // Whether it wraps depends on the font. A line of its own is what is checked here.
+    await run(`document.querySelector('#host-certificate-watch button').before(document.createElement('br'))`);
     assert.equal(await off('#host-certificate-watch button', 'p'), 0);
     assert.equal(await run(`const e = document.querySelector('[data-action="check-system"]'); return e.getBoundingClientRect().left - e.closest('p').getBoundingClientRect().left`), 0);
     assert.ok(await run(`return document.querySelector('[data-action="service-watch"]').getBoundingClientRect().height >= 44`), 'the target keeps its size');

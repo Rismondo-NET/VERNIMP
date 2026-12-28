@@ -1,0 +1,30 @@
+name: Documentation problem
+description: Point out a missing, unclear or incorrect instruction.
+labels: [documentation]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Remove host names, addresses, account names, tenant IDs, tokens, keys, device configurations and captures. Use invented examples.
+        [Report vulnerabilities privately](https://github.com/Rismondo-NET/VERNIMP/security/advisories/new).
+  - type: input
+    id: location
+    attributes:
+      label: Page or section
+      description: Give a public link or name the guide and step.
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What needs to change?
+      description: Where did you get stuck? Suggest wording if you have it.
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Public information
+      options:
+        - label: I have removed the sensitive details listed above.
+          required: true

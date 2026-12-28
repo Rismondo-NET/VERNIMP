@@ -69,6 +69,10 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		if err != nil {
 			return err
 		}
+		if err := a.EnsureInternalCA(ctx); err != nil {
+			_ = a.Close()
+			return err
+		}
 		return a.Close()
 	}
 	var log io.Writer

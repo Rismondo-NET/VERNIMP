@@ -1210,6 +1210,8 @@ paths:
         Switching away from Intune drops the reports that are still open for good. Devices with an open
         request get their certificate without one. A request that repeats all settings and only sets enabled
         to false is not checked against the CA, so a profile can always be turned off.
+        Send the revision read when opening the profile, including when switching it on or off.
+        Omitting it keeps the unconditional replacement used by older clients.
       parameters:
       - $ref: '#/components/parameters/CSRF'
       requestBody:
@@ -1221,6 +1223,16 @@ paths:
           description: The changed profile. Not cacheable.
           content:
             application/json: {schema: {$ref: '#/components/schemas/SCEPProfileResult'}}
+        '409':
+          description: For a stale revision the response includes code scep_profile_changed and an error message. Read the profile again and review the changes before resubmitting. Other conflicts can omit code.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error: {type: string}
+                  code: {type: string, example: scep_profile_changed}
         default: {$ref: '#/components/responses/Error'}
     delete:
       summary: Delete a SCEP profile that never issued a certificate
@@ -15881,6 +15893,203 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/v1/discovery/ssh-hosts:
+    get:
+      summary: List SSH inventory hosts
+      operationId: get_discovery_ssh_hosts
+      x-role: viewer
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SSHHosts' }
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '421':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    post:
+      summary: Create an SSH inventory host
+      operationId: post_discovery_ssh_hosts
+      x-role: admin
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SSHInput' }
+      responses:
+        '201':
+          description: Success
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SSHHost' }
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '421':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/v1/discovery/ssh-hosts/{id}:
+    put:
+      summary: Replace an SSH inventory host's settings or pause it
+      operationId: put_discovery_ssh_hosts_id
+      x-role: admin
+      parameters:
+      - $ref: '#/components/parameters/DiscoveryId'
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SSHInput' }
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SSHHost' }
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '421':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    delete:
+      summary: Delete an SSH inventory host
+      description: Removes the SSH key and schedule and stops its waiting attempts. Recorded jobs, sightings and audit events are kept. Refused with 409 while a check is running.
+      operationId: deleteSSHHost
+      x-role: admin
+      parameters:
+      - $ref: '#/components/parameters/DiscoveryId'
+      - $ref: '#/components/parameters/CSRF'
+      - {name: revision, in: query, required: true, schema: {type: integer, minimum: 1}}
+      responses:
+        '204':
+          description: Deleted
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '421':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/v1/discovery/ssh-hosts/{id}/replace-key:
+    post:
+      summary: Replace the SSH login key
+      operationId: replaceSSHKey
+      x-role: admin
+      parameters:
+      - $ref: '#/components/parameters/DiscoveryId'
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [revision], properties: {revision: {type: integer, minimum: 1}}}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SSHHost' }
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '421':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/v1/discovery/ssh-hosts/{id}/run:
+    post:
+      summary: Queue a read-only check of the configured files
+      operationId: post_discovery_ssh_hosts_id_run
+      x-role: operator
+      parameters:
+      - $ref: '#/components/parameters/DiscoveryId'
+      - $ref: '#/components/parameters/CSRF'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          description: Check queued
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Job' }
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '421':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/v1/discovery/scan-jobs:
     get:
       summary: List discovery scan jobs
@@ -16164,6 +16373,7 @@ paths:
   /api/v1/discovery/sightings/{id}/claim:
     post:
       summary: Create a certificate definition and optional draft from a sighting
+      description: An SSH file sighting cannot be used to take over management.
       operationId: post_discovery_sighting_claim
       x-role: admin
       parameters:
@@ -17188,6 +17398,7 @@ components:
       - type: object
         required: [name, caId]
         properties:
+          revision: {type: string, description: Optional on update for compatibility. Send the revision of the profile you edited.}
           name: {type: string, maxLength: 120}
           caId: {type: string}
           enabled: {type: boolean, description: On when omitted from a new profile. Unchanged when omitted from a change.}
@@ -17204,9 +17415,10 @@ components:
       allOf:
       - $ref: '#/components/schemas/SCEPSettings'
       - type: object
-        required: [id, name, caId, environment, enabled, issuer, challengeSet, pending, status]
+        required: [id, revision, name, caId, environment, enabled, issuer, challengeSet, pending, status]
         properties:
           id: {type: string}
+          revision: {type: string, description: "Opaque version of the name, stored policy and enabled state. Independent of challenges and grants."}
           name: {type: string}
           caId: {type: string}
           environment: {type: string, enum: [lab, staging, production]}
@@ -17710,6 +17922,52 @@ components:
     DiscoveryScanProtocol:
       type: string
       enum: [tls, ldaps, smtp_starttls, imap_starttls, pop3_starttls, ftp_starttls, ldap_starttls, postgresql_starttls, xmpp_starttls, rdp]
+    SSHInput:
+      type: object
+      required: [name, host, port, username, hostKey, paths]
+      properties:
+        name: {type: string, maxLength: 80}
+        host: {type: string}
+        port: {type: integer, minimum: 1, maximum: 65535}
+        username: {type: string, maxLength: 128}
+        hostKey: {type: string, description: "OpenSSH Ed25519, NIST ECDSA or RSA public key without options, or SHA256 fingerprint. Returned as a fingerprint."}
+        paths: {type: array, minItems: 1, maxItems: 32, uniqueItems: true, items: {type: string, maxLength: 448}}
+        intervalSeconds: {type: integer, description: Zero for manual checks or 60 to 2592000 seconds.}
+        paused: {type: boolean}
+        revision: {type: integer, description: Required on update. Omit on creation.}
+    SSHHost:
+      allOf:
+      - $ref: '#/components/schemas/SSHInput'
+      - type: object
+        required: [id, intervalSeconds, paused, revision, publicKey, authorizedKey, nextRun, files]
+        properties:
+          id: {type: string}
+          publicKey: {type: string}
+          authorizedKey: {type: string}
+          hostKeyKind: {type: string, enum: [ssh-ed25519, ecdsa-sha2-nistp256, ecdsa-sha2-nistp384, ecdsa-sha2-nistp521, ssh-rsa], description: Known from the public key or learned on the first fingerprint match.}
+          presented: {type: string, description: "Fingerprint of an unresolved host key change. Kept across connection failures and pauses. Cleared on a match or a change of host, port or pin."}
+          nextRun: {type: string, format: date-time, nullable: true}
+          lastJob: {type: string, description: Newest job ID in any state. Omitted until the first job.}
+          lastJobState: {type: string, enum: [queued, running, succeeded, failed, needs_attention, cancelled], description: State of lastJob. Omitted until the first job.}
+          files:
+            type: array
+            items:
+              type: object
+              required: [path, checked, lastSuccess, outcome, stale]
+              properties:
+                path: {type: string}
+                checked: {type: string, format: date-time, nullable: true}
+                lastSuccess: {type: string, format: date-time, nullable: true}
+                outcome:
+                  type: string
+                  enum: [pending, observed, check_failed, host_key_changed, weak_host_key, off, review, refused, unavailable, disconnected, login_failed, subsystem_failed, missing, permission_denied, refused_path, not_regular, too_large, changed, invalid_response, eof, read_failed, contains_private_key, not_a_certificate]
+                sightingId: {type: string}
+                stale: {type: boolean}
+    SSHHosts:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/SSHHost'}}
     DiscoveryScanInput:
       type: object
       required: [name, targets, ports, concurrency, ratePerSecond]
@@ -17892,6 +18150,7 @@ components:
       - type: object
         required: [id, sourceId, place, spkiFingerprint, firstSeen, lastSeen]
         properties:
+          fileState: {type: string, enum: [current, stale, history]}
           match: {$ref: '#/components/schemas/DiscoveryMatch'}
           claim: {$ref: '#/components/schemas/DiscoveryClaim'}
           id: {type: string}

@@ -518,8 +518,7 @@
   views['settings-scep'] = {
     section: 'settings',
     title: 'SCEP and EST',
-    load: () => api.isSample() ? { profiles: [], caProfiles: [] }
-      : Promise.all([load('scepProfiles'), load('caProfiles')]).then(([data, { caProfiles }]) => ({ ...data, caProfiles })),
+    load: () => Promise.all([load('scepProfiles'), load('caProfiles')]).then(([data, { caProfiles }]) => ({ ...data, caProfiles })),
     render({ profiles, caProfiles, attempts = [], unmatchedAttempts }) {
       const add = may('manage') && !api.isSample() ? linkButton('New profile', choosePurpose, 'primary') : '';
       const failed = attempts.length + (unmatchedAttempts?.length || 0) > 0;
@@ -1376,6 +1375,7 @@
       confirm.disabled = true;
       try {
         const result = await send();
+        if (result === V.forms.CANCELLED) return;
         if (confirm.isConnected) closeModal();
         if (done) await done(result);
         else await V.app.reload();
@@ -1387,16 +1387,137 @@
 
   const settingsOf = ({ name, kind, withoutList, protocol, caId, template, registrationCertificateId, dnsProfileIds, authorization, names, keyTypes, keyUsages, extendedKeyUsages, validityDays, allowRenewal, renewalDays, maxPerHour, allowHttp, allow3des, enabled, intune }) =>
     ({ name, ...(kind && { kind }), ...(withoutList && { withoutList }), protocol, caId, ...(template && { template }), ...(registrationCertificateId && { registrationCertificateId }), dnsProfileIds, authorization, names, keyTypes, keyUsages, extendedKeyUsages, validityDays, allowRenewal, renewalDays, maxPerHour, allowHttp, ...(allow3des && { allow3des }), enabled, ...(intune && { intune }) });
-  const update = (p, changes) => api.call('updateSCEPProfile', { params: { id: p.id }, body: { ...settingsOf(p), ...changes } });
+  const update = (p, changes) => api.call('updateSCEPProfile', { params: { id: p.id }, body: { ...settingsOf(p), ...changes, revision: p.revision } });
+
+  // Compare only editable values. A profile response can also carry a one-time challenge.
+  // namesEdited: the person changed the common names, so every other change of them needs an answer.
+  function changedSettings(before, latest, data, draft = {}, namesEdited = false) {
+    const fields = (p) => [
+      ...(isDevice(p) ? deviceFields(p, data) : profileFields(p, data)),
+      { name: 'enabled', label: 'Profile enabled', value: p.enabled },
+    ].filter((f) => !['display', 'secret', 'secretText'].includes(f.type) && !['devices', 'anyCommonName', 'appRegistration'].includes(f.name));
+    // The checkbox or device scope and the list it hides represent one decision.
+    const value = (p, f) => {
+      if (f.name === 'template') return p.template;
+      if (f.name === 'commonNames') return p.withoutList ? 'All assigned devices' : p.names.commonNames || [];
+      return f.value;
+    };
+    const original = new Map(fields(before).map((f) => [f.name, value(before, f)]));
+    const same = (a, b) => JSON.stringify(a ?? '') === JSON.stringify(b ?? '');
+    const changes = [];
+    for (const f of fields(latest)) {
+      const old = original.get(f.name), current = value(latest, f);
+      if (same(old, current)) continue;
+      let mine = f.name === 'template' ? draft.template?.template : draft[f.name];
+      if (f.name === 'commonNames' && draft.devices === 'all') mine = 'All assigned devices';
+      if (f.name === 'commonNames' && draft.anyCommonName) mine = ['*'];
+      const both = mine !== undefined && !same(mine, current) && (!same(mine, old) || (namesEdited && f.name === 'commonNames'));
+      changes.push({ name: f.name, label: f.label, current, both,
+        latestText: settingText(f, current), mineText: both && settingText(f, mine) });
+    }
+    return changes;
+  }
+
+  function settingText(field, value) {
+    if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+    if (field.name === 'authorization') return AUTHORIZATION[value]?.[0] || 'Unknown method';
+    const text = (v) => {
+      if (!field.options) return v;
+      const option = field.options.find((o) => o.value === v);
+      // A retired registration certificate can have only its ID and a status.
+      if (!option || option.label === v || (field.name === 'registrationCertificateId' && option.label.startsWith(v + ' ('))) return 'Unavailable';
+      return option.label;
+    };
+    return (Array.isArray(value) ? value.map(text).join(', ') : text(value)) || 'None';
+  }
+  const grantWarning = (p, ca) => `Any change other than the name${isADCS(ca) && !isEST(p) ? ' or the registration certificate' : ''} ends the production grant. Approve the profile again afterwards.`;
+  const reviewChanges = (changes) => html`<h3 tabindex="-1">Someone else changed this profile.</h3>
+    <p>Nothing was saved. Review the latest settings.</p>
+    <ul class="break">${changes.map(({ name, label, latestText, mineText, both }) => html`<li>
+      <strong>${label}</strong> · Latest value: ${latestText}
+      ${both && html`<div class="radio-choices stacked" role="radiogroup" aria-label="${label}">
+        <label class="check"><input type="radio" name="${name}" value="mine" required><span>Keep mine · ${mineText}</span></label>
+        <label class="check"><input type="radio" name="${name}" value="latest" required><span>Use latest · ${latestText}</span></label>
+      </div>`}
+    </li>`)}</ul>`;
+
+  /**
+   * The common names after a merge. The box and the list are one decision. "Any" from the box relies on Intune, which checks
+   * each request, so it never moves to a method without the box, whoever ticked it.
+   * keepMine: the person edited the names and did not choose the latest value. listEdited: also the list, not only the box.
+   */
+  function mergedNames({ latest, data, draft, merged, keepMine, listEdited }) {
+    const list = draft.commonNames || [], saved = latest.names.commonNames || [];
+    const offered = mayAllowAny(latest, merged, data), savedAny = anyCommonName(latest.names), fromBox = savedAny && mayAllowAny(latest, latest, data);
+    if (keepMine && draft.anyCommonName && offered) return { overrides: { anyCommonName: true } }; // the list waits behind the box
+    if (!keepMine && offered && savedAny) return { overrides: { anyCommonName: true, commonNames: [] } };
+    const typed = keepMine && listEdited && list.length > 0;
+    const lost = !offered && (keepMine ? !!draft.anyCommonName && (typed || !savedAny || fromBox) : fromBox);
+    const mine = keepMine ? !draft.anyCommonName || typed || fromBox : lost;
+    return { overrides: { anyCommonName: false, commonNames: mine ? list : saved }, lost };
+  }
+
+  function reviewProfile(host, form, before, latest, data, edited, apply) {
+    const draft = form.values();
+    // The form leaves out hidden fields. The list behind the box still counts.
+    if (draft.anyCommonName) draft.commonNames = $('[name=commonNames]', host).value.split('\n').map((name) => name.trim()).filter(Boolean);
+    // Leaving Intune takes the box away and shows an empty list. That is no edit of the names.
+    const changes = isDevice(latest) ? changedSettings(before, latest, data, draft)
+      : changedSettings(before, latest, data, edited.box || edited.list ? draft : { ...draft, commonNames: undefined, anyCommonName: undefined }, edited.box || edited.list);
+    const review = document.createElement('form');
+    review.className = 'notice editor-fields';
+    review.id = 'scep-review';
+    put(review, html`${reviewChanges(changes)}
+      ${latest.grantState === 'active' && html`<p>${grantWarning(latest, data.ca)}</p>`}
+      <p>Your other edits will stay in the form. Check the result before saving again.</p>
+      <div class="actions"><button type="submit" class="primary">Update form</button>
+        <button type="button">Back to my entries</button></div>`);
+    host.before(review);
+    host.hidden = true;
+    $('h3', review).focus();
+    const back = () => {
+      host.hidden = false;
+      review.remove();
+      V.ui.focusEditor(host.parentElement);
+    };
+    $('button[type=button]', review).onclick = back;
+    review.onsubmit = (event) => {
+      event.preventDefault();
+      const overrides = {};
+      let still = edited;
+      for (const { name, current, both } of changes) {
+        if (both && review.elements.namedItem(name).value === 'mine') continue;
+        if (name === 'template') overrides.template = { template: current, caConfig: data.ca.adcs.caConfig };
+        else if (name === 'commonNames') {
+          if (!isDevice(latest)) continue;
+          overrides.devices = latest.withoutList ? 'all' : 'list';
+          overrides.commonNames = latest.names.commonNames || [];
+        } else overrides[name] = current;
+      }
+      if (!isDevice(latest)) {
+        const change = changes.find((c) => c.name === 'commonNames');
+        const chosen = change?.both && review.elements.namedItem('commonNames').value;
+        // Without a question, the other person left the names alone or wants the same.
+        const keepMine = (edited.box || edited.list) && chosen !== 'latest';
+        const { overrides: names, lost } = mergedNames({ latest, data, draft, merged: { ...draft, ...overrides }, keepMine, listEdited: edited.list });
+        Object.assign(overrides, names);
+        if (!keepMine) still = {};
+        if (lost) toast('“Allow any common name” needs Microsoft Intune. Check the common names in the form.');
+      }
+      apply(still);
+      form.redraw(overrides);
+      back();
+    };
+  }
 
   V.actions.register('edit-scep-profile', (el) => editProfile(el));
   // With additions, the form starts with entries that the Intune profiles need. They are not saved before somebody saves the form.
   function editProfile(el, additions) {
     const data = V.current.data;
-    const { profile: p } = data;
+    let p = data.profile;
     const granted = p.grantState === 'active';
     const adcsNote = isADCS(data.ca) ? ' A request that already waits at the CA can end with a certificate to revoke.' : '';
-    const shown = additions ? withNames(p, data, additions.entries) : p;
+    let shown = additions ? withNames(p, data, additions.entries) : p;
     const touched = additions && [...additions.entries, ...additions.open].map((e) => e.list);
     // The names come first here. What changed, and what it means for accounts, does not wait in a closed part of the form.
     const inSight = (fields) => {
@@ -1406,18 +1527,33 @@
       return [...all.slice(from, to), ...all.slice(0, from), ...all.slice(to)];
     };
     const root = V.ui.openEditor((additions ? 'Add names to ' : 'Edit ') + p.name, { wide: true, invoker: el,
-      description: (granted ? `Any change other than the name${isADCS(data.ca) && !isEST(p) ? ' or the registration certificate' : ''} ends the production grant. Approve the profile again afterwards.`
+      description: (granted ? grantWarning(p, data.ca)
         : p.intune && !managedKinds(p).length ? 'Issued certificates stay as they are.' : 'Changes apply to the next request. Issued certificates stay as they are.') + adcsNote });
     const host = $('#form-host', root);
     if (host.querySelector('form')) return V.ui.focusEditor(root);
-    V.forms.mount(host, {
+    // What this person changed about the common names: the box, the list or both.
+    let namesEdited = { list: !!additions?.entries.some((e) => e.list === 'commonNames') };
+    for (const type of ['input', 'change']) host.addEventListener(type, ({ target }) => {
+      if (target.name === 'anyCommonName') namesEdited = { ...namesEdited, box: true };
+      if (target.name === 'commonNames') namesEdited = { ...namesEdited, list: true };
+    });
+    const form = V.forms.mount(host, {
       id: 'scep-profile-edit', labelledBy: 'modal-title', submit: 'Save profile', columns: true,
       fields: (values) => isDevice(p) ? deviceFields(p, data, values) : inSight(profileFields(shown, data, values)), redrawOn: ['authorization'],
       ...(additions && { intro: html`<div class="notice" role="group" aria-label="Names from Intune"><p><strong>${additions.entries.length ? 'The form has the entries from Intune. Check them, then save.' : 'Enter the names that Intune does not show, then save.'}</strong></p>
         ${additions.open.length > 0 && html`<ul>${additions.open.map((o) => html`<li>${openText(o)}</li>`)}</ul>`}</div>` }),
       onCancel: () => V.ui.requestModalClose(),
       // A list ends the time without one, so the old value must not come along.
-      onSubmit: (v) => update(p, isDevice(p) ? { withoutList: false, ...deviceBody(v, p) } : profileBody(v, p, data)),
+      async onSubmit(v) {
+        try {
+          return await update(p, isDevice(p) ? { withoutList: false, ...deviceBody(v, p) } : profileBody(v, p, data));
+        } catch (error) {
+          if (error.code !== 'scep_profile_changed') throw error;
+          const latest = await load('scepProfile', p.id);
+          if (root.isConnected) reviewProfile(host, form, p, latest, data, namesEdited, (still) => { p = shown = latest; namesEdited = still; });
+          return V.forms.CANCELLED;
+        }
+      },
       async onSuccess(result) {
         const secret = take(result);
         if (!root.isConnected) return;
@@ -1470,22 +1606,46 @@
         }
       }, { danger: false });
   });
+  // These actions also PUT the whole profile. Repeat only the requested change on the latest settings.
+  async function profileAction(p, action, changes, options) {
+    const page = V.current;
+    const asking = $('#modal')?.open && $('#scep-decision-confirm');
+    try {
+      return await update(p, changes(p));
+    } catch (error) {
+      if (error.code !== 'scep_profile_changed') throw error;
+      const latest = await load('scepProfile', p.id);
+      if (V.current === page && (asking ? asking.isConnected && $('#modal').open : !$('#modal')?.open)) {
+        decide(action + ' · ' + latest.name, html`${reviewChanges(changedSettings(p, latest, page.data))}
+          <p>Keep the latest settings and ${action.toLowerCase()}?</p>`,
+          action, () => profileAction(latest, action, changes, options), options);
+      } else toast(V.forms.explain(error));
+      return V.forms.CANCELLED;
+    }
+  }
+
   V.actions.register('unlist-scep-profile', () => {
     const { profile: p } = V.current.data;
     decide('Remove the list of ' + p.name, html`<p>Every device that Intune assigns the profile to can then enroll. Anyone who can edit or assign SCEP profiles in this Intune tenant can then cause certificates.</p>
       <p><strong>Limit of this check:</strong> ${UNSEEN} ${UNSEEN_STEP}</p><p>${UNLISTED}</p>`,
-      'Remove list', () => update(p, { withoutList: true, names: { ...p.names, commonNames: [] } }));
+      'Remove list', () => profileAction(p, 'Remove list', (current) => ({ withoutList: true, names: { ...current.names, commonNames: [] } })));
   });
 
   V.actions.register('stop-scep-profile', () => {
     const { profile: p } = V.current.data;
     decide('Turn off ' + p.name, html`<p>Devices can no longer enroll or renew through this profile. Certificates already issued stay valid.</p>
       ${p.withoutLabel && html`<p>The address without a label then answers nobody. It stays with this profile until another one answers there.</p>`}`,
-      'Turn off', () => update(p, { enabled: false }));
+      'Turn off', () => profileAction(p, 'Turn off', () => ({ enabled: false })));
   });
   V.actions.register('start-scep-profile', async () => {
     const { profile: p } = V.current.data;
-    try { await update(p, { enabled: true }); toast('Profile turned on.', { tone: 'success' }); } catch (error) { toast(V.forms.explain(error)); }
+    try {
+      const success = () => toast('Profile turned on.', { tone: 'success' });
+      if (await profileAction(p, 'Turn on', () => ({ enabled: true }), {
+        danger: false, done: async () => { success(); await V.app.reload(); },
+      }) === V.forms.CANCELLED) return;
+      success();
+    } catch (error) { toast(V.forms.explain(error)); }
     await V.app.reload();
   });
   V.actions.register('delete-scep-profile', () => {

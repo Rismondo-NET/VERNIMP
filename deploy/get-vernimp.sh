@@ -43,11 +43,95 @@ proxy=
 
 say() { printf '%s\n' "$*"; }
 
-# fail WHAT [NEXT STEP]
+# Do not replay arbitrary arguments, especially proxy credentials.
+retry_command() {
+	case $0 in
+	sh | */sh | bash | */bash | dash | */dash)
+		fetch='curl -fsSL'
+		have curl || fetch='wget -qO-'
+		retry="$fetch https://raw.githubusercontent.com/$repo/main/deploy/get-vernimp.sh | sudo sh -s --" ;;
+	*[!A-Za-z0-9_./+-]*) retry=; return ;;
+	*) [ -f "$0" ] || { retry=; return; }; retry="sudo sh $0" ;;
+	esac
+	value=
+	for arg do
+		if [ -n "$value" ]; then
+			case $arg in '' | -* | *[!A-Za-z0-9_./,:+-]*) retry=; return ;; esac
+			value=
+		else
+			case $arg in
+			--archive | --sha256 | --version | --answers | --listen | --names | --data-dir | --signature | --proxy) value=yes ;;
+			--unattended | --allow-dirty | --allow-unsigned-development | --allow-name-first | --open-firewall | --force-unsupported | --verbose) ;;
+			*) retry=; return ;;
+			esac
+		fi
+		retry="$retry $arg"
+	done
+}
+
+# The launcher on main can run against an older installed release. Read
+# the record instead of executing a possibly damaged program as root.
+has_redacted_status() {
+	[ -r "$state_file" ] && have awk || return 1
+	json <"$state_file" | top version | awk -F. '
+		/^[0-9]+[.][0-9]+[.][0-9]+(-dev[.][0-9a-f]+([+]dirty)?)?$/ {
+			ok = $1+0 > 0 || $2+0 > 1 || ($2+0 == 1 && $3+0 >= 54)
+		}
+		END { exit !ok }'
+}
+
+recovery() {
+	if [ -n "$retry" ] && [ "${1:-}" = repeat ]; then
+		printf 'To start again, retry with:\n%s\n' "$retry" >&2
+	fi
+	printf 'No installer log is saved. Keep the setup link private.\n' >&2
+	if [ -x "$installed" ]; then
+		if has_redacted_status; then
+			printf 'For support on this release:\n  sudo %s status --redacted\n' "$installed" >&2
+		else
+			printf 'Check locally. Do not share this output:\n  sudo %s status\n' "$installed" >&2
+		fi
+	else
+		printf 'For support, report the failed step and exit code.\n' >&2
+	fi
+}
+
+# One line per interval on a terminal. No cursor control or lock held
+# by the reporter. Redirected output gets only the phase announcements.
+reporter=
+progress() {
+	[ -t 1 ] && have sleep || return 0
+	(
+		while sleep 5 && kill -0 "$$" 2>/dev/null; do
+			if [ "$1" = Downloading ]; then
+				bytes_done=$(stat -c %s -- "$file" 2>/dev/null || printf 0)
+				say "Downloading: $bytes_done of $size bytes."
+			else
+				say "$1 ..."
+			fi
+		done
+	) 9>&- &
+	reporter=$!
+}
+
+end_progress() {
+	if [ -n "$reporter" ]; then
+		# dash can lose TERM while the subshell resets its traps.
+		kill -KILL "$reporter" 2>/dev/null || :
+		wait "$reporter" 2>/dev/null || :
+		reporter=
+	fi
+}
+
+# Only failures that can recover without changing options get a command.
+retryable() { fail "$1" "$2" repeat; }
+
+# fail WHAT [NEXT STEP] [repeat]
 fail() {
 	printf '\nVERNIMP was not installed: %s\n' "$1" >&2
 	[ $# -lt 2 ] || printf '%s\n' "$2" >&2
 	printf 'Nothing on this server was changed.\n' >&2
+	recovery "${3:-}"
 	exit 1
 }
 
@@ -78,6 +162,7 @@ wipe() {
 cleanup() {
 	status=$?
 	trap - EXIT
+	end_progress
 	if [ -n "$stage" ] && [ -d "$stage" ]; then
 		wipe "$stage"
 	fi
@@ -207,8 +292,10 @@ request() {
 		7) problem='no connection. Check the network, the firewall, or whether a proxy is needed (--proxy).' ;;
 		28) problem='the connection was too slow or timed out. Check the network, or whether a proxy is needed (--proxy).' ;;
 		35 | 51 | 58 | 60 | 77) problem='the certificate of the server could not be verified. Check the date of this server, install ca-certificates, and if a proxy inspects connections add its CA to the trusted ones of this system.' ;;
+		23) problem='curl could not save the file. Check free space and write permissions in /root.' ;;
+		56 | 97) problem="the transfer failed (curl status $result). Check the connection and proxy settings, including proxy access to GitHub." ;;
 		63) problem='the file is larger than expected.' ;;
-		*) problem=$(head -c 300 "$stage/error" | tr -c '[:print:]' ' ') ;;
+		*) problem="the download failed (curl status $result). Check connectivity and disk space." ;;
 		esac
 	else
 		url=$1
@@ -242,8 +329,8 @@ download() {
 			[ "$hops" -le 3 ] && [ -n "$location" ] || fail 'GitHub redirected the download too often.'
 			target=$location
 			;;
-		000) fail "the download from GitHub did not work: $problem" 'Run the same command again.' ;;
-		*) fail "GitHub answered the download with status $code." 'Run the same command again in a few minutes.' ;;
+		000) retryable "the download from GitHub did not work: $problem" 'Run the same command again.' ;;
+		*) retryable "GitHub answered the download with status $code." 'Run the same command again in a few minutes.' ;;
 		esac
 	done
 }
@@ -272,7 +359,7 @@ room() {
 	case $free in
 	'' | *[!0-9]*) fail "the free space of $stage_parent could not be read." ;;
 	esac
-	[ "$free" -ge "$1" ] || fail "the disk with $stage_parent has $((free / 1024)) MB free and $(($1 / 1024)) MB are needed." 'Free some space and run the same command again.'
+	[ "$free" -ge "$1" ] || retryable "the disk with $stage_parent has $((free / 1024)) MB free and $(($1 / 1024)) MB are needed." 'Free some space and run the same command again.'
 }
 
 # folder makes the private folder of this run. One that a killed run left is
@@ -297,11 +384,15 @@ folder() {
 # start PROGRAM ARGUMENTS runs the installer; its result is the result. The
 # installer inherits the lock: it holds also when this shell is killed.
 start() {
+	started=yes
 	status=0
 	if [ "$input" = /dev/stdin ]; then
 		"$@" || status=$?
 	else
 		"$@" <"$input" || status=$?
+	fi
+	if [ "$status" != 0 ]; then
+		recovery "$repeat_install"
 	fi
 	exit "$status"
 }
@@ -336,7 +427,9 @@ recorded() {
 		[ "$phase" = removing ] || option=' --purge'
 		fail 'an earlier removal was interrupted.' "Finish it first: sudo $tool uninstall$option"
 		;;
-	removed) say 'The data of an earlier installation is still here. The new installation continues with it.' ;;
+	removed) say 'The data of an earlier installation is still here. The new installation continues with it.'
+		say 'Before upgrading, keep a verified backup and its key.'
+		say 'Returning to an older release can require a restore.' ;;
 	*) fail "the record of an earlier installation, $state_file, is not known to this script." 'Look at it before you continue.' ;;
 	esac
 }
@@ -357,12 +450,12 @@ from_github() {
 	request "$from" "$stage/release.json" 4194304
 	case $code in
 	200) ;;
-	000) fail "GitHub (${api#https://}) could not be reached: $problem" 'Without a connection use --archive FILE --sha256 HEX, see --help.' ;;
+	000) retryable "GitHub (${api#https://}) could not be reached: $problem" 'Without a connection use --archive FILE --sha256 HEX, see --help.' ;;
 	404) fail "there is no release ${version:-yet} at $page/releases." ;;
-	403 | 429) fail 'GitHub answers only a limited number of requests per hour from one network address, and the limit is reached.' "Try again in an hour, or download the archive from $page/releases on another computer and use --archive FILE --sha256 HEX." ;;
-	*) fail "GitHub answered with status $code." 'Run the same command again in a few minutes.' ;;
+	403 | 429) retryable 'GitHub answers only a limited number of requests per hour from one network address, and the limit is reached.' "Try again in an hour, or download the archive from $page/releases on another computer and use --archive FILE --sha256 HEX." ;;
+	*) retryable "GitHub answered with status $code." 'Run the same command again in a few minutes.' ;;
 	esac
-	values=$(json <"$stage/release.json") || fail 'the answer from GitHub could not be read.' 'Run the same command again in a few minutes.'
+	values=$(json <"$stage/release.json") || retryable 'the answer from GitHub could not be read.' 'Run the same command again in a few minutes.'
 	tag=$(printf '%s\n' "$values" | top tag_name)
 	found=${tag#v}
 	{ [ "$found" != "$tag" ] && is_version "$found"; } || fail 'GitHub named no usable version.'
@@ -385,10 +478,12 @@ from_github() {
 	room $((size / 1024 * 6 + 65536))
 	say "Downloading VERNIMP $version ($((size / 1048576)) MB) ..."
 	file=$stage/$name
+	progress Downloading
 	download "$page/releases/download/v$version/$name" "$file" "$size"
+	end_progress
 	got=$(wc -c <"$file" | tr -d ' ')
-	[ "$got" = "$size" ] || fail "the download is incomplete: $got of $size bytes arrived." 'Run the same command again.'
-	[ "$(sum "$file")" = "$expected" ] || fail 'the SHA-256 of the download is not the one GitHub publishes. The file was deleted.' "Run the same command again. If it happens again, do not install, and report it at $page/issues."
+	[ "$got" = "$size" ] || retryable "the download is incomplete: $got of $size bytes arrived." 'Run the same command again.'
+	[ "$(sum "$file")" = "$expected" ] || retryable 'the SHA-256 of the download is not the one GitHub publishes. The file was deleted.' "Run the same command again. If it happens again, do not install, and report it at $page/issues."
 	say 'The download matches the SHA-256 that GitHub publishes.'
 	# A server with release signing keys also checks the publisher's signature.
 	if [ -e "$trust_file" ] && [ -z "$signed" ]; then
@@ -408,12 +503,32 @@ from_file() {
 	room $((bytes / 1024 * 6 + 65536))
 	# Work on a private copy: what was checked is what is unpacked.
 	file=$stage/vernimp.tar.gz
-	cp -- "$archive" "$file"
+	say 'Copying the archive and checking its SHA-256 ...'
+	cp -- "$archive" "$file" || retryable 'the archive could not be copied.' 'Check read permissions and free space.'
 	[ "$(sum "$file")" = "$expected" ] || fail "the SHA-256 of $archive is not the given one." 'Copy the archive and the value again. Do not install a file that does not match.'
 	say 'The archive matches the given SHA-256.'
 }
 
+interrupted() {
+	trap '' PIPE HUP INT TERM
+	set +e
+	if [ -z "$started" ]; then
+		say 'Stopped. Temporary files will be removed.'
+	else
+		if [ -e "$state_file" ]; then
+			say 'Stopped. Any recorded steps and data are kept.'
+		else
+			say 'Stopped. No installation was recorded.'
+		fi
+	fi
+	recovery repeat
+	exit "$1"
+}
+
 main() {
+	retry_command "$@"
+	started=
+	repeat_install=repeat
 	version=
 	archive=
 	given=
@@ -446,6 +561,8 @@ main() {
 			--unattended | --answers | --answers=*) answered=yes ;;
 			--signature | --signature=*) signed=yes ;;
 			esac
+			# Only the installer knows whether these options were valid.
+			case $option in --verbose | --unattended) ;; *) repeat_install= ;; esac
 			set -- "$@" "$option"
 			;;
 		esac
@@ -463,13 +580,13 @@ main() {
 	esac
 
 	[ "$(uname -s)" = Linux ] || fail 'VERNIMP runs on Linux.'
-	[ "$(id -u)" = 0 ] || fail 'administrator rights are needed.' 'Put sudo before sh, as in the command in the installation guide, or run it as root.'
-	[ -d "$systemd_dir" ] || fail 'this system does not run systemd, which starts the service.' 'Use a server or a container with Debian, Ubuntu or a RHEL family system and systemd.'
+	[ "$(id -u)" = 0 ] || retryable 'administrator rights are needed.' 'Put sudo before sh, as in the command in the installation guide, or run it as root.'
+	[ -d "$systemd_dir" ] || fail 'this system does not run systemd, which starts the service.' 'Use a supported guest with systemd as PID 1.'
 	missing=
 	for tool in awk sha256sum tar gzip flock stat mkdir rmdir rm cp df tr cut wc; do
 		have "$tool" || missing="$missing $tool"
 	done
-	[ -z "$missing" ] || fail "these programs are missing:$missing." "$(packages tar gzip coreutils util-linux gawk)"
+	[ -z "$missing" ] || retryable "these programs are missing:$missing." "$(packages tar gzip coreutils util-linux gawk)"
 	# Piped into sh, the script itself is the input; the questions need the terminal.
 	input=/dev/stdin
 	if [ ! -t 0 ]; then
@@ -482,11 +599,12 @@ main() {
 	fi
 
 	exec 9>"$lock_file"
-	flock -n 9 || fail 'another VERNIMP installation is running on this server.' 'Wait until it has finished.'
+	flock -n 9 || retryable 'another VERNIMP installation is running on this server.' 'Wait until it has finished.'
 	trap cleanup EXIT
-	trap 'exit 129' HUP
-	trap 'exit 130' INT
-	trap 'exit 143' TERM
+	trap 'interrupted 129' HUP
+	trap 'interrupted 130' INT
+	trap 'interrupted 143' TERM
+	say 'Passed: Linux, root, systemd directory and tools.'
 	recorded
 	if [ -n "$again" ]; then
 		# The installed program compares, and completes what was left open.
@@ -494,10 +612,14 @@ main() {
 		start "$again/vernimp-installer" install --release "$again" "$@"
 	fi
 	folder
-
+	say 'Ctrl+C removes temporary files. Repeat to continue.'
 	if [ -n "$archive" ]; then from_file; else from_github; fi
 
+	say 'Unpacking the verified archive ...'
+	progress Unpacking
 	tar -xzf "$file" -C "$stage" --no-same-owner --no-same-permissions || fail 'the archive could not be unpacked.' 'Check the free space and run the same command again.'
+	end_progress
+	say 'Checking the unpacked files and this server ...'
 	release=$stage/vernimp-release
 	[ -x "$release/vernimp-installer" ] || fail 'the archive holds no VERNIMP installer.'
 	set -- install --release "$release" --archive "$file" --expect-sha256 "$expected" "$@"

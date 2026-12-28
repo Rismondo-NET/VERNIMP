@@ -189,6 +189,8 @@ var explanations = map[string]explanation{
 	cause.DiscoveryCTExternal:           {"Unknown certificate issuances", "", "Open the CT watch and review the issuances. Acknowledge a certificate once you have accounted for it."},
 	cause.DiscoveryCTPollFailed:         {"Certificate Transparency check failed", "", "Open the CT watch and check its source. Then choose {Poll now}."},
 	cause.DiscoveryScanFailed:           {"Discovery scan failed", "", "Open [discovery/scan-jobs] and read the last result. Then choose {Run now}."},
+	"ssh_check_failed":                  {"SSH check failed", "VERNIMP could not run the SSH check.", "Review the job and run the check again."},
+	"ssh_host_key_changed":              {"SSH host key changed", "The host presented a different SSH key. Sign-in stopped.", "Verify the host key on the server before changing the saved fingerprint."},
 
 	// The installation.
 	cause.BackupStale:       {"Backup needed", "There is no recent verified backup.", nextBackup},
@@ -277,6 +279,7 @@ var objectWords = map[string]words{
 	"deployment":           {"Delivery", "deliveries"},
 	"discovery_ct_watch":   {"CT watch", "CT watches"},
 	"discovery_scan_job":   {"Scan job", "scan jobs"},
+	"discovery_ssh_host":   {"SSH inventory host", "SSH inventory hosts"},
 	"dns_profile":          {"DNS provider", "DNS providers"},
 	"dns_record":           {"DNS record", "DNS records"},
 	"found_certificate":    {"Found certificate", "found certificates"},
@@ -332,6 +335,7 @@ var objectQueries = map[string]string{
 	"acme_profile_account": `SELECT name,'',0 FROM acmes_profiles WHERE id=?`,
 	"scep_profile":         `SELECT name,'',0 FROM scep_profiles WHERE id=?`,
 	"discovery_scan_job":   `SELECT name,'',0 FROM discovery_scan_jobs WHERE id=?`,
+	"discovery_ssh_host":   `SELECT json_extract(settings,'$.name'),'',0 FROM discovery_ssh_hosts WHERE id=?`,
 	"ca_reissue":           `SELECT 'Replacement of certificates','',0 FROM ca_reissues WHERE id=?`,
 	"system_setup":         `SELECT p.name,'',0 FROM system_setups s JOIN connection_profiles p ON p.id=s.connection_profile_id WHERE s.id=?`,
 	"tenant":               `SELECT ` + store.TenantTitle + `,'',0 FROM tenants WHERE id=?`,
@@ -403,6 +407,8 @@ func describeObject(ctx context.Context, q store.Querier, o Object, detail map[s
 		t.route = "settings/acme/" + path
 	case "scep_profile":
 		t.route = "settings/scep/" + path
+	case "discovery_ssh_host":
+		t.route = "discovery/ssh-hosts/" + path
 	case "discovery_scan_job":
 		t.route = "discovery/scan-jobs"
 	case "found_certificate":

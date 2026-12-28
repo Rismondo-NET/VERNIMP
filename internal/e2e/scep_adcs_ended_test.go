@@ -4,8 +4,10 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
+	"github.com/Rismondo-NET/VERNIMP/internal/scep"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
@@ -752,4 +755,85 @@ func TestSCEPADCSRevocationOfAnOlderCertificate(t *testing.T) {
 		t.Fatalf("a renewal of the revoked certificate answers %v %v", reply.PKIStatus, d.history(path))
 	}
 	d.wantSubmissions(1)
+}
+
+// An order that ended and stops the profile, seen by a stale save, a turn-off, a refused save and a full save.
+func TestSCEPProfileRevisionSettlement(t *testing.T) {
+	d := newDeviceCA(t, "lab")
+	path, url := d.profile(d.body("Laptops", "one_time"))
+	device := d.enrolled(path, url)
+	if r := device.send(wire.RenewalReq, newRSAKey(t), endedName, ""); r.PKIStatus != wire.PENDING {
+		t.Fatal(r.PKIStatus)
+	}
+	submit := d.lease(workerchan.SubmitCSR)
+	d.report(submit, d.sign(submit.Operation.Enrollment.CSR, func(c *x509.Certificate) any {
+		c.ExtKeyUsage = append(c.ExtKeyUsage, x509.ExtKeyUsageServerAuth)
+		return nil
+	}))
+	admin := d.admin()
+	facts := func() [6]int {
+		return [6]int{d.count(`SELECT count(*) FROM scep_requests WHERE state='issuing'`), d.count(`SELECT count(*) FROM scep_profiles WHERE stopped_ms IS NOT NULL`),
+			d.count(`SELECT count(*) FROM alerts`), d.count(`SELECT count(*) FROM audit_log`), d.count(`SELECT count(*) FROM jobs WHERE state='cancelled'`), d.count(`SELECT coalesce(max(updated_ms),0) FROM scep_profiles`)}
+	}
+	before := facts()
+	if before[0] != 1 {
+		t.Fatal("nothing to settle")
+	}
+	revision := admin.must(200, "GET", path, nil)["revision"]
+	stale := d.body("Changed", "one_time")
+	stale["revision"] = "00"
+	admin.must(409, "PUT", path, stale)
+	if got := facts(); got != before {
+		t.Fatalf("stale save: %v", got)
+	}
+	// Preparing an Intune credential reads the clock before the write.
+	// Commit a competing rename after the initial profile read.
+	seen := revision.(string)
+	edit := scep.ProfileInput{Name: "Loser", Revision: &seen, Settings: scep.Settings{Authorization: scep.AuthIntune}}
+	ca := d.app.Service.IssuingCA
+	original := ca.Clock
+	ca.Clock = &profileRenameClock{Clock: original, rename: func() { d.exec("UPDATE scep_profiles SET name='Winner'") }}
+	_, _, err := d.app.Service.SCEP.UpdateProfile(d.ctx, "admin", strings.TrimPrefix(path, scepProfiles+"/"), edit)
+	ca.Clock = original
+	if !errors.Is(err, scep.ErrProfileChanged) {
+		t.Fatalf("late save: %v", err)
+	}
+	if got := facts(); got != before {
+		t.Fatalf("late loser changed something: %v", got)
+	}
+	d.exec("UPDATE scep_profiles SET name='Laptops'")
+	bad := d.body("Laptops", "one_time")
+	bad["revision"], bad["maxPerHour"] = revision, 20000
+	admin.must(400, "PUT", path, bad)
+	if got := facts(); got != before {
+		t.Fatalf("refused edit settled an order: %v", got)
+	}
+	off := d.body("Laptops", "one_time")
+	off["revision"], off["enabled"] = revision, false
+	view := admin.must(200, "PUT", path, off)
+	if got := facts(); got[0] != 0 || got[1] != 1 {
+		t.Fatalf("turn off did not settle: %v", got)
+	}
+	on := d.body("Laptops", "one_time")
+	on["revision"], on["enabled"] = view["revision"], true
+	view = admin.must(200, "PUT", path, on)
+	if view["status"] != "stopped" {
+		t.Fatal("the stop is lost")
+	}
+	save := d.body("Laptops", "one_time")
+	save["revision"] = view["revision"]
+	if view = admin.must(200, "PUT", path, save); view["status"] != "active" {
+		t.Fatal(view["status"])
+	}
+}
+
+type profileRenameClock struct {
+	clock.Clock
+	once   sync.Once
+	rename func()
+}
+
+func (c *profileRenameClock) Now() time.Time {
+	c.once.Do(c.rename)
+	return c.Clock.Now()
 }

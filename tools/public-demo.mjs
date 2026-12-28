@@ -19,7 +19,7 @@ const policy = [
 function replaceOnce(text, from, to) {
   const at = text.indexOf(from);
   if (at === -1 || text.indexOf(from, at + from.length) !== -1)
-    throw new Error(`Expected exactly one occurrence of ${from} in the console HTML.`);
+    throw new Error(`Expected exactly one occurrence of ${from} in the console assets.`);
   return text.replace(from, to);
 }
 
@@ -61,6 +61,20 @@ export async function assemble({ tag = '', commit = '' } = {}) {
     const extension = extname(path);
     assets.set(path, ['.css', '.js', '.svg'].includes(extension) ? await read(file) : await readFile(file));
   }
+  // Only the static build has these shortcuts. Keep the console's normal sample-mode guards
+  // on writes, secrets and every view without fixture data.
+  const sourceLine = '        <span id="demo-source">';
+  assets.set('app.js', replaceOnce(assets.get('app.js'), sourceLine, `        <nav aria-label="Demo examples" id="demo-examples">
+          <a href="#deployments/dep_vpn2">Failed VPN delivery</a>
+          <a href="#certificates/crt_fw">Renewal verified in two places</a>
+          <a href="#discovery">Unmanaged certificate</a>
+          <a href="#certificates?list=devices">SCEP and EST devices</a>
+        </nav>
+${sourceLine}`));
+  assets.set('app.css', assets.get('app.css') + `
+#demo-examples { order: 1; display: flex; flex-wrap: wrap; flex-basis: 100%; gap: var(--space-1) var(--space-4); }
+#demo-examples a { display: flex; align-items: center; min-height: 24px; }
+`);
   for (const css of [...assets.keys()].filter((path) => path.endsWith('.css'))) {
     for (const [, path] of assets.get(css).matchAll(/url\(['"]?(fonts\/[\w-]+\.ttf)['"]?\)/g)) {
       if (!assets.has(path)) assets.set(path, await readFile(join(consoleDir, path)));
@@ -101,7 +115,8 @@ export async function preview(assets, port = 4173) {
     const path = url.pathname.slice(prefix.length) || 'index.html';
     if (!url.pathname.startsWith(prefix) || !assets.has(path)) return res.writeHead(404).end();
     try {
-      const body = await readFile(join(output, path));
+      // assemble() returns the contents, build() returns the paths written to disk.
+      const body = assets instanceof Map ? assets.get(path) : await readFile(join(output, path));
       res.writeHead(200, {
         'Content-Type': mime[extname(path)] || 'text/plain; charset=utf-8',
         'X-Content-Type-Options': 'nosniff',

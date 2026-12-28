@@ -218,7 +218,7 @@ func (s *Service) deliveredPlaces(ctx context.Context) (map[endpointKey][]delive
 }
 
 func (x *Sighting) assessDelivery(delivered map[endpointKey][]deliveredPlace) {
-	if x.Host == "" || x.Port == 0 || !x.latestAtPlace {
+	if x.SourceID != NetworkSource || x.Host == "" || x.Port == 0 || !x.latestAtPlace {
 		return
 	}
 	for _, p := range delivered[placeKey(x.Host, x.Port, x.SNI)] {

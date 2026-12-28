@@ -61,6 +61,9 @@ func (s *Service) doClaimDiscovery(ctx context.Context, actor, id string, in Dis
 	if err != nil {
 		return discovery.Claim{}, err
 	}
+	if x.SourceID == discovery.SSHSource {
+		return discovery.Claim{}, invalid("An SSH file does not show where the certificate is in use. Choose a network scan result to manage it.")
+	}
 	if in.Environment == "" {
 		in.Environment = store.EnvStaging
 	}
@@ -189,7 +192,7 @@ func (s *Service) doRemoveDiscoveryDraft(ctx context.Context, actor, id string) 
 }
 
 func (s *Service) discoveryDraft(ctx context.Context, q store.Querier, x discovery.Sighting, in DiscoveryDraftInput, key string) (*discovery.Draft, error) {
-	if x.Host == "" || x.Port == 0 {
+	if x.SourceID != discovery.NetworkSource || x.Host == "" || x.Port == 0 {
 		return nil, invalid("this source did not observe a serving endpoint")
 	}
 	out := &discovery.Draft{Mode: "monitor_only", Host: x.Host, Port: x.Port, Protocol: x.Protocol}

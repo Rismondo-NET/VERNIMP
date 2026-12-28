@@ -384,7 +384,7 @@ func walkSetup(connection, ca, dns, name string) map[string]any {
 var walkColumns = map[string]string{
 	"acme-profiles": "acmes_profiles.id", "acme": "acmes_profiles.id", "ca-profiles": "ca_profiles.id", "ca-reissues": "ca_reissues.id", "certificates": "certificates.id",
 	"connection-profiles": "connection_profiles.id", "consumers": "consumers.id", "customer-reports": "customer_reports.id", "ct-watches": "discovery_ct_watches.id",
-	"ct-sources": "discovery_sources.id", "scan-jobs": "discovery_scan_jobs.id", "scan-runs": "discovery_scan_attempts.job_id", "sightings": "discovery_sightings.id",
+	"ct-sources": "discovery_sources.id", "ssh-hosts": "discovery_ssh_hosts.id", "scan-jobs": "discovery_scan_jobs.id", "scan-runs": "discovery_scan_attempts.job_id", "sightings": "discovery_sightings.id",
 	"monitored-endpoints": "monitored_endpoints.id", "dns-profiles": "dns_profiles.id", "enrollment-codes": "worker_bulk_codes.id", "hosts": "worker_hosts.id", "tokens": "mcp_tokens.id",
 	"notification-channels": "notification_channels.id", "notification-rules": "notification_rules.id", "scep-profiles": "scep_profiles.id", "scep": "scep_profiles.id", "est": "scep_profiles.id",
 	"alerts": "alerts.id", "approvals": "approvals.id", "csr-requests": "csr_enrollments.certificate_id", "deployments": "deployments.id", "device-requests": "device_requests.id",

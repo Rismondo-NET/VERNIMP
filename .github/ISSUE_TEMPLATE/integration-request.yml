@@ -1,0 +1,53 @@
+name: Integration request
+description: Suggest a certificate source, destination or other integration.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Remove host names, addresses, account names, tenant IDs, tokens, keys, device configurations and captures. Use invented examples.
+        [Report vulnerabilities privately](https://github.com/Rismondo-NET/VERNIMP/security/advisories/new).
+  - type: input
+    id: system
+    attributes:
+      label: System and edition
+      description: Name the product and service.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Product or API version
+  - type: textarea
+    id: access
+    attributes:
+      label: API or access method
+      description: How can an administrator make this change?
+  - type: input
+    id: reference
+    attributes:
+      label: Public API documentation
+      description: Link to public vendor documentation only.
+  - type: textarea
+    id: steps
+    attributes:
+      label: What do you do by hand today?
+      description: Describe the change and how you check it worked.
+    validations:
+      required: true
+  - type: dropdown
+    id: testing
+    attributes:
+      label: Could you test a change?
+      options:
+        - I can test in a lab
+        - I can review the design
+        - I cannot test
+        - Unsure
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Public information
+      options:
+        - label: I have removed the sensitive details listed above.
+          required: true

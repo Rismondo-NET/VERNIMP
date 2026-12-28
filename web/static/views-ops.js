@@ -358,7 +358,7 @@
   }
 
   // ---- jobs -----------------------------------------------------------------------------------
-  const KIND_WORDS = { discovery_ct_poll: 'Read public logs', discovery_scan: 'Scan for certificates', retire_import: 'Remove a replaced certificate', issue: 'Order a certificate', deploy: 'Deliver a certificate', initialize_binding: 'Set up a place for the first time', preflight_binding: 'Check a place before its first setup', rollback: 'Roll back a delivery', read_back_delivery: 'Read the selected certificate', inspect_host: 'Inspect a computer', windows_dns_cleanup: 'Remove a Windows DNS challenge', trust_root: 'Change a trusted root on a computer' };
+  const KIND_WORDS = { discovery_ct_poll: 'Read public logs', discovery_scan: 'Scan for certificates', discovery_ssh: 'Read certificate files over SSH', retire_import: 'Remove a replaced certificate', issue: 'Order a certificate', deploy: 'Deliver a certificate', initialize_binding: 'Set up a place for the first time', preflight_binding: 'Check a place before its first setup', rollback: 'Roll back a delivery', read_back_delivery: 'Read the selected certificate', inspect_host: 'Inspect a computer', windows_dns_cleanup: 'Remove a Windows DNS challenge', trust_root: 'Change a trusted root on a computer' };
   const JOB_STATE = {
     queued: ['neutral', 'Waiting'],
     running: ['info', 'In progress'],
@@ -438,7 +438,7 @@
   const ctWaiting = (job) => job.kind === 'discovery_ct_poll' && job.state === 'queued' && job.nextRunAt &&
     job.cause?.code === 'discovery_ct_poll_failed';
   const ctScheduled = (job) => job.kind === 'discovery_ct_poll' && job.state === 'queued' && !job.cause;
-  const discoveryRun = (job) => ['discovery_scan', 'discovery_ct_poll'].includes(job.kind);
+  const discoveryRun = (job) => ['discovery_scan', 'discovery_ct_poll', 'discovery_ssh'].includes(job.kind);
 
   // An operator retry or cancellation can still carry the previous cause.
   // Only describe the phase when the job state agrees with that evidence.
@@ -465,18 +465,20 @@
     }
     await Promise.all([
       ['discovery_ct_poll', 'discovery_ct_watch', 'discoveryCTWatches'],
+      ['discovery_ssh', 'discovery_ssh_host', 'discoverySSHHosts'],
       ['discovery_scan', 'discovery_scan_job', 'discoveryScanJobs'],
     ].map(async ([kind, type, endpoint]) => {
       if (!jobs.some((j) => j.kind === kind)) return;
       // A deleted schedule or an unavailable name must not hide job history.
       labels[endpoint] ??= load(endpoint).then((list) => list.items || [], () => []);
       for (const x of await labels[endpoint]) names.set(type + x.id, {
-        name: x.domain || x.name, href: x.domain ? `#discovery/ct-watches/${encodeURIComponent(x.id)}` : '#discovery/scan-jobs',
+        name: x.domain || x.name, href: kind === 'discovery_ssh' ? `#discovery/ssh-hosts/${encodeURIComponent(x.id)}` : x.domain ? `#discovery/ct-watches/${encodeURIComponent(x.id)}` : '#discovery/scan-jobs',
       });
     }));
   }
 
   function discoveryJobLinks(job) {
+    if (job.kind === 'discovery_ssh') return html`<div class="actions">${linkButton('SSH host and files', `#discovery/ssh-hosts/${encodeURIComponent(job.subjectId)}`)}</div>`;
     const ct = job.kind === 'discovery_ct_poll';
     if (!ct && job.kind !== 'discovery_scan') return '';
     return html`<div class="actions">
@@ -759,15 +761,16 @@
   // code itself is one disclosure away, and the search finds it too. First what it is about, then what happened to it.
   const ABOUT = { certificate: 'Certificate', version: 'Certificate version', deployment: 'Delivery', delivery: 'Delivery', consumer: 'System', connection_profile: 'Connection', connection: 'Connection', 'connection.pins': 'Pinned keys', worker: 'Agent', agent: 'Agent', binding: 'Place', ca_profile: 'Certificate authority', issuing_ca: 'VERNIMP CA', ca_reissue: 'Replacement of certificates',
     dns_profile: 'DNS provider', 'dns.record': 'DNS record', acme: 'ACME', 'acme.order': 'Order at the CA', adcs: 'AD CS', scep: 'SCEP', csr: 'CSR', 'manual.csr': 'CSR', mcp: 'MCP', ldap: 'LDAP', approval: 'Approval', job: 'Job', key: 'Private key', policy: 'Renewal policy', probe: 'Live check', user: 'User', account: 'Account', session: 'Session', sign_in: 'Sign-in', directory: 'Directory', tenant: 'Tenant', team: 'Team',
-    'notification.channel': 'Notification channel', 'notification.rule': 'Notification rule', 'monitor.endpoint': 'Watched service', 'monitor.fingerprint': 'Certificate of a watched service', 'monitor.policy': 'Monitoring', discovery: 'Discovery', 'discovery.scan_job': 'Scan', 'discovery.ct_watch': 'Watch of public logs', 'discovery.ct_source': 'Source of public logs', 'discovery.ct_issuance': 'Certificate in a public log',
+    'notification.channel': 'Notification channel', 'notification.rule': 'Notification rule', 'monitor.endpoint': 'Watched service', 'monitor.fingerprint': 'Certificate of a watched service', 'monitor.policy': 'Monitoring', discovery: 'Discovery', 'discovery.ssh': 'SSH host', 'discovery.scan_job': 'Scan', 'discovery.ct_watch': 'Watch of public logs', 'discovery.ct_source': 'Source of public logs', 'discovery.ct_issuance': 'Certificate in a public log',
     backup: 'Backup', update: 'Update', console_certificate: 'Console certificate', customer_report: 'Report', certificate_template: 'Certificate template' };
-  const DONE = { create: 'created', delete: 'deleted', update: 'updated', disable: 'disabled', enable: 'enabled', retire: 'retired', recover: 'recovered', configure: 'configured', activate: 'activated', deactivate: 'deactivated', prepare: 'prepared', remove: 'removed', change: 'changed', start: 'started', submit: 'submitted' };
+  const DONE = { replace: 'replaced', create: 'created', delete: 'deleted', update: 'updated', disable: 'disabled', enable: 'enabled', retire: 'retired', recover: 'recovered', configure: 'configured', activate: 'activated', deactivate: 'deactivated', prepare: 'prepared', remove: 'removed', change: 'changed', start: 'started', submit: 'submitted' };
   const EVENTS = { 'deployment.verified': 'Delivery seen live', 'deployment.superseded': 'Delivery replaced by a later one', 'deployment.needs_attention': 'Delivery stopped', 'deployment.state': 'Delivery went on', 'deployment.compensating_rollback_queued': 'Delivery is rolled back by itself', 'approval.superseded': 'Approval replaced by a later one', 'job.parked': 'Job stopped', 'job.brought_forward': 'Job started early', 'certificate.order_continued': 'Order tried again with the changed DNS credential',
     'binding.probed': 'Place checked live', 'worker.mode_changed': 'What the agent may do changed', 'worker.confirmed': 'Agent confirmed', 'notification.send': 'Notification', 'acme.order': 'Order at the CA', 'acme.finalize': 'Certificate request at the CA', 'session.sign_in': 'Sign-in', 'session.sign_out': 'Sign-out', 'account.login': 'Sign-in', 'account.logout': 'Sign-out', 'user.login': 'Sign-in',
     'user.change_password': 'Change of a password', 'user.reset_password': 'Reset of a password', 'user.change_role': 'Change of a role', 'policy.changed': 'Renewal policy changed' };
   function eventWords(action, done = true) {
     // The result beside it says whether it only started.
     const code = String(action || '').replace(/\.(intended|intent|outcome)$/, '');
+    if (code === 'discovery.ssh.replace') return done ? 'SSH login key replaced' : 'Replace SSH login key';
     if (EVENTS[code]) return EVENTS[code];
     const parts = code.split('.'), two = parts.slice(0, 2).join('.');
     const [about, rest] = parts.length > 2 && ABOUT[two] ? [ABOUT[two], parts.slice(2)] : ABOUT[parts[0]] ? [ABOUT[parts[0]], parts.slice(1)] : ['', parts];

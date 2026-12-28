@@ -202,7 +202,7 @@
     V.ui.focusEditor(root);
   }
 
-  const canManage = (x) => x?.match?.status === 'unmanaged' && (!x.claim || x.claim.archived);
+  const canManage = (x) => x?.sourceId !== 'ssh_files' && x?.match?.status === 'unmanaged' && (!x.claim || x.claim.archived);
   const takeoverButton = (x, tone = 'primary') => button(LABEL, { action: 'discovery-claim', data: { id: x.id }, tone, allowed: may('manage'), reason: V.ui.roleReason('manage') });
 
   // The page that holds the button has read the sighting: the sighting itself or the watched service.

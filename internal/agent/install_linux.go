@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -72,6 +73,8 @@ func (p linuxPaths) installed() []string {
 type linuxHost struct {
 	paths     linuxPaths
 	manage    func(context.Context, ...string) error
+	machine   func(context.Context, int, io.Writer) error
+	listener  func(context.Context, clock.Clock, linuxConfig, linuxSetup, io.Writer) error
 	directory func(path string, private, create bool) error
 	image     func() ([]byte, error)
 	hostname  func() (string, error)
@@ -111,7 +114,7 @@ func (h linuxHost) installedFunc() func([]string) bool {
 	return linuxInstalled
 }
 
-var linuxSystemHost = linuxHost{paths: linuxSystemPaths, manage: linuxSystemd, directory: linuxDirectory, hostname: os.Hostname,
+var linuxSystemHost = linuxHost{paths: linuxSystemPaths, machine: linuxInstallMachine, listener: linuxCheckListener, manage: linuxSystemd, directory: linuxDirectory, hostname: os.Hostname,
 	mounts: func() ([]byte, error) { return os.ReadFile("/proc/self/mountinfo") },
 	image:  func() ([]byte, error) { return linuxReadLimited("/proc/self/exe", agentrelease.MaxBinary) }}
 
@@ -156,12 +159,149 @@ func linuxParseInstall(args []string) (linuxInstallOptions, error) {
 	return o, nil
 }
 
+func linuxAskName(in *bufio.Reader, out io.Writer) (string, error) {
+	for {
+		_, _ = fmt.Fprint(out, "Full DNS name of this computer (for example web01.example.net). Leave blank to cancel: ")
+		line, err := in.ReadSlice('\n')
+		if errors.Is(err, io.EOF) && len(line) == 0 {
+			return "", errors.New("no computer name received. Repeat install with --hostname NAME, for example --hostname web01.example.net")
+		}
+		if err != nil && !errors.Is(err, io.EOF) || len(bytes.TrimSpace(line)) == 0 {
+			_, _ = fmt.Fprintln(out)
+			return "", cancelBeforeInstall()
+		}
+		name := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(string(line)), "."))
+		if strings.Contains(name, ".") && internalca.ValidDNSName(name) {
+			return name, nil
+		}
+		_, _ = fmt.Fprintln(out, "Include the domain. Use letters, numbers, dots and hyphens.")
+	}
+}
+
+// The installer writes three complete program images, including the watchdog.
+// Check the actual destination volume even when /usr/local is a separate mount.
+func linuxInstallMachine(ctx context.Context, size int, out io.Writer) error {
+	if runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" {
+		return errors.New("use a Linux amd64 or arm64 computer")
+	}
+	if info, err := os.Stat("/run/systemd/system"); err != nil || !info.IsDir() || linuxSystemd(ctx, "show", "--property=Version", "--value") != nil {
+		return errors.New("cannot reach systemd with systemctl. Use a Linux guest with a running systemd manager")
+	}
+	_, _ = fmt.Fprintf(out, "Passed: root, Linux %s and systemd.\n", runtime.GOARCH)
+	var disk unix.Statfs_t
+	dir := filepath.Dir(filepath.Dir(linuxLauncher))
+	if unix.Statfs(dir, &disk) != nil {
+		return fmt.Errorf("cannot check free space in %s. Check the mount and permissions", dir)
+	}
+	return linuxProgramSpace(disk, dir, size, out)
+}
+
+func linuxProgramSpace(disk unix.Statfs_t, dir string, size int, out io.Writer) error {
+	if disk.Flags&unix.ST_RDONLY != 0 {
+		return fmt.Errorf("%s is read-only. Use a guest with writable local program storage", dir)
+	}
+	need := uint64(size) * 3
+	block := disk.Frsize
+	if block <= 0 {
+		block = disk.Bsize
+	}
+	if block <= 0 || disk.Bavail < (need+uint64(block)-1)/uint64(block) {
+		return fmt.Errorf("disk space in %s is low. Free at least %d MiB for the three program files", dir, (need+(1<<20)-1)>>20)
+	}
+	_, _ = fmt.Fprintf(out, "Passed: space for the program in %s.\n", dir)
+	return nil
+}
+
+// Probe only after the pin is confirmed. Never send an enrollment code, key or
+// receipt. An offline repair can still restore the service and its saved identity.
+func linuxCheckListener(ctx context.Context, c clock.Clock, config linuxConfig, setup linuxSetup, out io.Writer) error {
+	_, _ = fmt.Fprintf(out, "Checking outbound HTTPS to %s ...\n", config.Server)
+	ctx, cancel := clock.WithTimeout(ctx, requestBudget)
+	defer cancel()
+	t, err := openLinuxTransport(ctx, c, config, "", setup.rootPEM, nil, linuxIdentity{})
+	if err != nil {
+		return err
+	}
+	defer t.client.CloseIdleConnections()
+	resp, err := t.request(ctx, http.MethodGet, "setup/"+setup.sha256, nil, nil, 0)
+	if err != nil {
+		return fmt.Errorf("%s: %w. Check DNS, the agent port, server certificate and clock", config.Server, err)
+	}
+	// A tenant's routing name may return 404, and a busy server 429 or 503.
+	// The pinned TLS handshake already proved the address.
+	_, _ = fmt.Fprintln(out, "Passed: agent address and server certificate.")
+	if _, err := http.ParseTime(resp.header.Get("Date")); err != nil {
+		_, _ = fmt.Fprintln(out, "Can wait: server time unavailable. Check both clocks before enrollment.")
+	} else if t.clockOff != 0 {
+		_, _ = fmt.Fprintf(out, "Can wait: the computer clock differs from the server by %s. Synchronize both clocks to within five minutes.\n", t.clockOff.Abs())
+	} else {
+		_, _ = fmt.Fprintln(out, "Passed: clocks agree within five minutes.")
+	}
+	return nil
+}
+
+// signal.NotifyContext consumes Ctrl+C. Poll before a terminal read so that a
+// cancelled review never needs a second keystroke or proceeds to a write.
+type linuxSetupInput struct {
+	ctx  context.Context
+	file *os.File
+}
+
+func (r linuxSetupInput) Read(p []byte) (int, error) {
+	poll := []unix.PollFd{{Fd: int32(r.file.Fd()), Events: unix.POLLIN}}
+	for r.ctx.Err() == nil {
+		n, err := unix.Poll(poll, 250)
+		if err != nil && !errors.Is(err, unix.EINTR) {
+			return 0, err
+		}
+		if n > 0 {
+			return r.file.Read(p)
+		}
+	}
+	return 0, r.ctx.Err()
+}
+
 func linuxInstall(ctx context.Context, c clock.Clock, version string, args []string, input io.Reader, out io.Writer) error {
+	return linuxSystemHost.installCommand(ctx, c, version, args, input, out)
+}
+
+func (h linuxHost) installCommand(ctx context.Context, c clock.Clock, version string, args []string, input io.Reader, out io.Writer) error {
 	o, err := linuxParseInstall(args)
 	if err != nil {
 		return err
 	}
-	return linuxSystemHost.install(ctx, c, version, o, input, out)
+	if file, ok := input.(*os.File); ok && !o.silent {
+		input = linuxSetupInput{ctx, file}
+	}
+	if err := h.install(ctx, c, version, o, input, out); err != nil || o.silent {
+		return err
+	}
+	for _, unit := range []string{linuxWatchdogPath, linuxServiceName} {
+		if unit == linuxServiceName && linuxMissing(filepath.Join(h.paths.state, "identity.json")) {
+			continue
+		}
+		// A service may still be starting or may exit just after activation.
+		consecutive := 0
+		for attempt := 0; attempt < 6; attempt++ {
+			if attempt > 0 && c.Sleep(ctx, time.Second) != nil {
+				break
+			}
+			if h.manage(ctx, "is-active", "--quiet", unit) != nil {
+				consecutive = 0
+			} else {
+				consecutive++
+				if consecutive == 2 {
+					break
+				}
+			}
+		}
+		if consecutive == 2 {
+			_, _ = fmt.Fprintln(out, "Active:", unit)
+		} else {
+			_, _ = fmt.Fprintf(out, "Installed, but could not verify %s. Run sudo systemctl status %s.\n", unit, unit)
+		}
+	}
+	return nil
 }
 
 // prepare reads and checks every input. It writes nothing.
@@ -222,6 +362,14 @@ func (h linuxHost) install(ctx context.Context, c clock.Clock, version string, o
 	if old != nil && o.hostname == "" {
 		o.hostname = old.Hostname
 	}
+	in := bufio.NewReaderSize(input, 512)
+	if !o.silent && o.setup != "" && o.hostname == "" {
+		if o.hostname, err = linuxDefaultHostname(h.hostname); err != nil {
+			if o.hostname, err = linuxAskName(in, out); err != nil {
+				return err
+			}
+		}
+	}
 	config, setup, err := h.prepare(o)
 	if err != nil {
 		return err
@@ -255,7 +403,25 @@ func (h linuxHost) install(ctx context.Context, c clock.Clock, version string, o
 			again = "This agent cannot go on with its identity: " + other + "."
 		}
 	}
-	in := bufio.NewReaderSize(input, 64) // one for both questions
+	if !o.silent && h.machine != nil {
+		if err := h.machine(ctx, len(image), out); err != nil {
+			if ctx.Err() != nil {
+				return cancelBeforeInstall()
+			}
+			if !found {
+				return fmt.Errorf("Blocked: %w. Nothing was written. Repeat the install command after correcting it", err)
+			}
+			_, _ = fmt.Fprintf(out, "Warning: %v. Setup will try to repair the existing installation.\n", err)
+		}
+	}
+	if !o.silent {
+		_, _ = fmt.Fprintf(out, "Review VERNIMP Agent %s. Program: %s\nConfiguration: %s\nProtected state: %s\n", version, filepath.Dir(h.paths.adminImage), h.paths.config, h.paths.state)
+		if found {
+			_, _ = fmt.Fprintln(out, "Existing agent files found. Setup may stop the service briefly. Older versions cannot replace newer ones.")
+		} else {
+			_, _ = fmt.Fprintln(out, "New agent. Installs the service and update watchdog. Outbound HTTPS only. Delivery stays off.")
+		}
+	}
 	switch {
 	case o.silent:
 		_, _ = fmt.Fprintf(out, "Agent address:    %s\nHostname:         %s\nRoot SHA-256:     %s (matches --root-sha256)\n", config.Server, config.Hostname, setup.sha256)
@@ -264,10 +430,42 @@ func (h linuxHost) install(ctx context.Context, c clock.Clock, version string, o
 			_, _ = fmt.Fprintln(out, "This computer already has an agent. The setup updates it. Its key, its identity and what it may change on this computer stay.")
 		}
 		// Nothing is written before the administrator confirms the pins.
-		if err := linuxConfirmSetup(in, out, setup, config.Hostname); err != nil {
-			return err
+		for {
+			err := linuxConfirmSetup(in, out, setup, config.Hostname, !found)
+			if !errors.Is(err, errEditName) {
+				if err != nil {
+					return err
+				}
+				break
+			}
+
+			if config.Hostname, err = linuxAskName(in, out); err != nil {
+				return err
+			}
+			if err = config.validate(); err != nil {
+				return err
+			}
 		}
 	}
+	if !o.silent && h.listener != nil && o.setup != "" {
+		if err := h.listener(ctx, c, config, setup, out); err != nil {
+			if ctx.Err() != nil {
+				return cancelBeforeInstall()
+			}
+			if !found {
+				_, _ = fmt.Fprintf(out, "Blocked: %v. Press Enter to cancel and repeat setup after correcting the setting. If the server will be available later, type offline to install without joining: ", err)
+				line, readErr := in.ReadSlice('\n')
+				if readErr != nil || string(bytes.TrimSpace(line)) != "offline" {
+					return cancelBeforeInstall()
+				}
+			}
+			_, _ = fmt.Fprintf(out, "Can wait: %v. The service needs this connection to join.\n", err)
+		}
+	}
+	if !o.silent && ctx.Err() != nil {
+		return cancelBeforeInstall()
+	}
+
 	unlock, err := h.lock(ctx, c)
 	if err != nil {
 		return err
@@ -281,6 +479,7 @@ func (h linuxHost) install(ctx context.Context, c clock.Clock, version string, o
 	default:
 		var free func()
 		if free, err = h.holdRoots(ctx, c); err == nil {
+			linuxInstallProgress(o.silent, out)
 			err = h.write(ctx, config, setup.rootPEM, image)
 			free()
 		}
@@ -294,7 +493,7 @@ func (h linuxHost) install(ctx context.Context, c clock.Clock, version string, o
 		return err
 	}
 	if !o.silent {
-		_, err = fmt.Fprintln(out, "Installed the agent, systemd service and update watchdog. Configuration is in", h.paths.config, "and protected state is in", h.paths.state+". Next, run vernimp-agent enroll to ask to join with a code, or vernimp-agent enroll --adopt without one.")
+		_, err = fmt.Fprintln(out, "Installed the agent, systemd service and update watchdog. Configuration is in", h.paths.config, "and protected state is in", h.paths.state+". Enrollment still needed.\nRecommended: sudo vernimp-agent enroll --adopt\nIf the administrator provided a code: sudo vernimp-agent enroll\nEnter the code only at the hidden prompt.")
 		return err
 	}
 	_, _ = fmt.Fprintln(out, "Installed the agent, systemd service and update watchdog. Configuration is in", h.paths.config, "and protected state is in", h.paths.state+".")
@@ -1204,15 +1403,35 @@ func linuxDefaultHostname(lookup func() (string, error)) (string, error) {
 	return name, nil
 }
 
+// ErrInstallCancelled means the administrator stopped before setup wrote files.
+var ErrInstallCancelled = errors.New("installation cancelled")
+
+func cancelBeforeInstall() error { return fmt.Errorf("%w. Nothing was written", ErrInstallCancelled) }
+
+func linuxInstallProgress(silent bool, out io.Writer) {
+	if !silent {
+		_, _ = fmt.Fprintln(out, "Installing program files and systemd units. If interrupted, repeat the same setup to resume.")
+	}
+}
+
+var errEditName = errors.New("edit computer name")
+
 // linuxConfirmSetup shows the proposed settings and reads a confirmation
 // from standard input before installation writes any files.
-func linuxConfirmSetup(in io.Reader, out io.Writer, setup linuxSetup, hostname string) error {
+func linuxConfirmSetup(in io.Reader, out io.Writer, setup linuxSetup, hostname string, canEdit bool) error {
 	_, _ = fmt.Fprintf(out, "Agent address:    %s\nHostname:         %s\nRoot SHA-256:     %s\n", setup.server, hostname, setup.sha256)
-	_, _ = fmt.Fprint(out, "Compare the address and root SHA-256 with Agents > Install an agent in the trusted console. Type yes to continue: ")
+	edit := ""
+	if canEdit {
+		edit = ", name to correct a new computer name"
+	}
+	_, _ = fmt.Fprint(out, "Compare the address and all 64 root digits with Systems > Agents > Install an agent > Linux in the trusted console.\nType yes to continue"+edit+", or press Enter to cancel: ")
 	line, err := bufio.NewReaderSize(in, 64).ReadSlice('\n')
+	if canEdit && err == nil && string(bytes.TrimSpace(line)) == "name" {
+		return errEditName
+	}
 	_, _ = fmt.Fprintln(out)
 	if err != nil && !errors.Is(err, io.EOF) || string(bytes.TrimSpace(line)) != "yes" {
-		return errors.New("installation cancelled. Nothing was written")
+		return cancelBeforeInstall()
 	}
 	return nil
 }

@@ -19,7 +19,10 @@
   const optionalSources = () => sourceList().then(({ items }) => items, () => []);
   const sourceNames = async () => Object.fromEntries((await optionalSources()).map((s) => [s.id, s.name]));
   const network = (x) => x.sourceId === 'network_scan';
-  const observedAt = (x, names) => network(x) ? x.place : names[x.sourceId] || x.sourceId;
+  const sshFile = (x) => x.sourceId === 'ssh_files';
+  const filePlace = (x) => /^ssh-file:\/\/([^/]+)(\/.*)$/.exec(x.place);
+  const fileState = (x) => ({ current: 'Current', stale: 'Stale', history: 'History' }[x.fileState] || 'History');
+  const observedAt = (x, names) => sshFile(x) ? `File on ${x.host}: ${filePlace(x)?.[2] || x.place}` : network(x) ? x.place : names[x.sourceId] || x.sourceId;
 
   const pageSize = 50;
 
@@ -57,7 +60,7 @@
   const EXPIRY = [['0', 'Already expired'], ['7', 'Within 7 days'],
     ['30', 'Within 30 days'], ['90', 'Within 90 days']];
   const TABS = [
-    ['', 'Found certificates'], ['managed', 'Managed certificates'], ['monitored-endpoints', 'Watched services'], ['scan-jobs', 'Scans'], ['ct-watches', 'Public logs'], ['sources', 'Networks and logs'],
+    ['', 'Found certificates'], ['managed', 'Managed certificates'], ['monitored-endpoints', 'Watched services'], ['ssh-hosts', 'SSH hosts'], ['scan-jobs', 'Scans'], ['ct-watches', 'Public logs'], ['sources', 'Networks and logs'],
   ];
 
   function heading(active, description, actions) {
@@ -96,6 +99,7 @@
   /** The other ways to find a certificate, below the one that starts the page. */
   const WAYS = [
     ['#discovery/monitored-endpoints', 'Watch one service you know', 'VERNIMP reads its certificate regularly and warns before it ends. Its owner keeps renewing it.'],
+    ['#discovery/ssh-hosts', 'Read files over SSH', 'Inventory public certificate files on a host with a read-only account.'],
     ['#discovery/ct-watches', 'Search the public logs', 'They list every certificate that a public CA issued for your domain. Your domain is sent to the provider of the logs. The logs cannot tell which certificate is in use.'],
     ['#agents', 'Ask the agent on a computer', 'It lists the services of its own computer with their certificates, and which of them it could read.'],
   ];
@@ -104,7 +108,7 @@
   V.discovery = {
     heading,
     scanRestriction,
-    summary: () => api.isSample() ? Promise.resolve({ total: 0, byFinding: {}, expiredInUse: 0 }) : load('discoverySummary'),
+    summary: () => load('discoverySummary'),
   };
 
   views['discovery-managed'] = {
@@ -150,12 +154,12 @@
         { id: 'expiry', label: 'Filter by end', all: 'All end dates', options: EXPIRY },
       ],
       columns: [
-        { id: 'name', label: 'Certificate', sort: true, locked: true, cell: (x) => html`<div class="two-lines"><div><a class="break" href="${path(x)}"><strong>${itemName(x)}</strong></a></div><div class="muted">${network(x) ? 'Seen on the network' : 'Public log'}</div></div>` },
-        { id: 'place', label: 'Where', sort: true, fit: true, cell: (x) => html`<span class="break">${observedAt(x, names)}</span>` },
+        { id: 'name', label: 'Certificate', sort: true, locked: true, cell: (x) => html`<div class="two-lines found-name"><div><a class="break" href="${path(x)}"><strong>${itemName(x)}</strong></a></div><div class="muted">${sshFile(x) ? fileState(x) : network(x) ? 'Seen on the network' : 'Public log'}</div></div>` },
+        { id: 'place', label: 'Where', sort: true, fit: !items.some(sshFile), cell: (x) => html`<span class="break">${observedAt(x, names)}</span>` },
         { id: 'seen', label: 'Last seen', sort: true, fit: true, type: 'date', cell: (x) => V.parts.moment(x.lastSeen) },
         { id: 'expires', label: 'Until', sort: true, fit: true, type: 'date', first: 'asc', cell: (x) => date(x.notAfter) },
         { id: 'match', label: 'State', sort: true, type: 'severity', words: ['managed first', 'not managed first'], cell: (x) => html`<div class="two-lines">${matchState(x.match.status)}${x.findings.length > 0 && html`<div class="muted">${sightingFinding(x)}${x.findings.length > 1 && ` and ${x.findings.length - 1} more`}</div>`}</div>` },
-        { id: 'next', label: 'Next', cell: (x) => V.parts.next(V.takeover.canManage(x) && may('manage') ? { words: 'Let VERNIMP manage it…', href: path(x) } : {}) },
+        { id: 'next', label: 'Next', cell: (x) => V.parts.next(sshFile(x) ? { words: 'Watched services', href: '#discovery/monitored-endpoints' } : V.takeover.canManage(x) && may('manage') ? { words: 'Let VERNIMP manage it…', href: path(x) } : {}) },
         { id: 'findings', label: 'Problems', sort: true, optional: true, type: 'number', words: ['fewest first', 'most first'], first: 'desc', cell: (x) => (x.findings.length ? html`<ul class="plain">${x.findings.map((f) => html`<li>${findingName(f.code)}</li>`)}</ul>` : V.parts.none) },
         { id: 'issuer', label: 'Issuer', sort: true, optional: true, cell: (x) => issuer(x.issuer) },
         { id: 'key', label: 'Key', sort: true, optional: true, cell: (x) => `${x.keyType || 'Unknown'}${x.keyBits ? ` · ${x.keyBits} bits` : ''}${x.curve ? ` · ${x.curve}` : ''}` },
@@ -171,7 +175,7 @@
       // An address can name an expiry the list does not offer.
       if (EXPIRY.some(([value]) => value && value === expiry)) query.expiresBy = new Date(clock.now() + Number(expiry) * day).toISOString();
       if (!Object.hasOwn(MATCH, query.match)) delete query.match;
-      return api.isSample() ? { items: [], total: 0, all: 0, next: '' } : api.call('discoverySightings', { query });
+      return api.call('discoverySightings', { query });
     }, 'items');
     return { ...page, names: page.items.some((x) => !network(x)) ? await sourceNames() : {} };
   }
@@ -279,7 +283,7 @@
     async load({ id }) {
       const [sighting, names] = await Promise.all([load('discoverySighting', { id }), sourceNames()]);
       const [{ certificates }, monitors, quiet] = await Promise.all([
-        sighting.match.status === 'candidate' && may('manage') ? load('certificates') : { certificates: [] },
+        !sshFile(sighting) && sighting.match.status === 'candidate' && may('manage') ? load('certificates') : { certificates: [] },
         canMonitor(sighting) ? load('monitorEndpoints').then((r) => r.endpoints, () => null) : [],
         network(sighting) ? load('certificatesElsewhere').then((r) => r.choices, () => null) : null,
       ]);
@@ -292,20 +296,21 @@
       const chain = V.pieces.CHAIN[x.chainResult] || ['neutral', 'No served chain observed'];
       const matches = x.match.certificates || [];
       const claim = x.claim;
-      const pemLabel = network(x) ? 'Public certificate chain (PEM)' : x.precertificate ? 'Logged precertificate (PEM)' : 'Logged certificate (PEM)';
-      const place = html`<span class="break">${observedAt(x, names)}</span> · ${network(x)
+      const pemLabel = sshFile(x) || network(x) ? 'Public certificate chain (PEM)' : x.precertificate ? 'Logged precertificate (PEM)' : 'Logged certificate (PEM)';
+      const place = html`<span class="break">${observedAt(x, names)}</span> · ${sshFile(x)
+        ? html`<a href="${filePlace(x) ? sshHref(filePlace(x)[1]) : sshList}">Review SSH host</a>` : network(x)
         ? html`<a href="#discovery/scan-jobs">Review scan runs</a>`
         : html`<a href="#discovery/ct-watches">Review domain watches</a>`}`;
       return html`${title(itemName(x), place, linkButton('All found certificates', inventoryHref(route)))}
         ${facts([['State', inArchive(x) ? V.parts.state('grey', 'In the archive') : matchState(x.match.status), MATCH_RULE[x.match.rule]],
-          ['Last seen', when(x.lastSeen), network(x) ? 'At this endpoint' : 'In public logs'], ['Expires', when(x.notAfter)],
-          ['Chain result', chip(...chain)]])}
+          ['Last seen', when(x.lastSeen), sshFile(x) ? 'On disk' : network(x) ? 'At this endpoint' : 'In public logs'], ['Expires', when(x.notAfter)],
+          sshFile(x) ? ['File', fileState(x)] : ['Chain result', chip(...chain)]])}
         ${x.findings.length ? panel('Findings', html`${ipMismatch(x) && html`<p>The scan checked <strong>${x.host}</strong>. A DNS name or wildcard cannot cover an IP address.
           To check what users see, use the service’s DNS name in <a href="#discovery/monitored-endpoints">Watched services</a>.
           An inventory match identifies the certificate independently of this check.</p>`}${x.findings.map(causeBlock)}`, { count: x.findings.length })
           : html`<p class="muted">No findings in the recorded evidence.</p>`}
-        ${nextSteps(x, monitors, quiet)}
-        ${panel('Certificate management', html`${!claim && html`<p>${inArchive(x) ? 'VERNIMP holds this certificate in the archive. It is not renewed.' : matchHelp[x.match.status]}</p>`}
+        ${sshFile(x) ? panel('File on disk', html`<p>${{ current: 'This certificate was in the file at the last successful check.', stale: 'This is the last known certificate. The file needs another successful check.', history: 'This earlier observation is no longer current.' }[x.fileState]} ${liveService()}</p>`) : nextSteps(x, monitors, quiet)}
+        ${panel('Certificate management', html`${!claim && html`<p>${inArchive(x) ? 'VERNIMP holds this certificate in the archive. It is not renewed.' : sshFile(x) && x.match.status === 'matched' ? 'VERNIMP holds a matching version of the certificate in this file.' : matchHelp[x.match.status]}</p>`}
           ${matches.length > 0 && (!claim || x.match.status === 'matched' || certificates.some((c) => c.currentVersion === 0 && x.match.rule !== 'claim')) && html`<ul class="plain spaced">
             ${matches.map((m) => {
               const cert = certificates.find((c) => c.id === m.certificateId);
@@ -328,13 +333,13 @@
           ['Key', `${x.keyType}${x.keyBits ? ` · ${x.keyBits} bits` : ''}${x.curve ? ` · ${x.curve}` : ''}`],
           ['Signature', x.signatureAlgorithm], ['Leaf fingerprint', fingerprint(x.fingerprint)],
           ['Public key fingerprint', fingerprint(x.spkiFingerprint)],
-          ['Source', names[x.sourceId] || x.sourceId], ['First seen', when(x.firstSeen)], ['Last seen', when(x.lastSeen)],
+          ['Source', sshFile(x) ? 'SSH certificate files' : names[x.sourceId] || x.sourceId], ['First seen', when(x.firstSeen)], ['Last seen', when(x.lastSeen)],
           ...(x.tlsVersion ? [['Negotiated TLS', html`${x.tlsVersion} ${x.tlsWeak && chip('warning', 'Weak transport')}`],
             ['Cipher suite', html`<code class="break">${x.tlsCipherSuite}</code>`]] : []),
           ...(x.precertificate ? [['CT record', 'Precertificate']] : []),
           ...(x.ctIssueMatch ? [['VERNIMP issuance matched by', MATCH_RULE[x.ctIssueMatch] || x.ctIssueMatch]] : []),
         ]))}
-        ${panel('Chain and trust', html`${network(x) ? facts([
+        ${panel(sshFile(x) ? 'Public certificate file' : 'Chain and trust', html`${sshFile(x) ? 'The file alone cannot establish the chain or name a client sees.' : network(x) ? facts([
           ['Chain result', chip(...chain)],
           ['Root sets used', x.trustRoots?.map((key) => ROOTS[key] || key).join(', ') || 'None recorded'],
           ['Certificates presented', x.presentedCerts],
@@ -817,12 +822,12 @@
       const manage = may('manage');
       return html`${heading('sources', 'Manage network ranges, public log sources and expiry warnings.')}
         ${panel('Networks that VERNIMP may check', html`<p><a href="#discovery/scan-jobs">Scans</a> check only these ranges.
-          <a href="#discovery/monitored-endpoints">Watched services</a> need them for private addresses and can also check public ones.</p>
+          <a href="#discovery/monitored-endpoints">Watched services</a> and <a href="#discovery/ssh-hosts">SSH hosts</a> need them for private addresses and can also check public ones.</p>
           ${networkPolicyChanged ? html`<p class="notice">Installation limits changed. Review the allowed networks or restore defaults to resume checks.</p>`
             : networkOverride && html`<p class="hint">Using the ranges selected in this console.</p>`}
           ${!Array.isArray(scanAllowlist) ? scanRestriction(scanAllowlist).notice : scanAllowlist.length ? html`<ul class="plain">
           ${scanAllowlist.map((prefix) => html`<li><code class="break">${prefix}</code></li>`)}
-        </ul>` : empty('No approved network ranges', `${networkOverride ? 'Scans and all endpoint checks are stopped.' : 'Scans are blocked, and watched services check public addresses only.'} A console administrator can add approved networks here.`)}`,
+        </ul>` : empty('No approved network ranges', `${networkOverride ? 'Scans and all endpoint checks are stopped.' : 'Scans are blocked, and watched services and SSH hosts check public addresses only.'} A console administrator can add approved networks here.`)}`,
           { actions: manage && !api.isSample() && networkRevision && Array.isArray(scanAllowlist) && action(scanAllowlist.length ? 'Edit network ranges…' : 'Add network ranges…', 'edit-network-ranges') })}
         ${panel('Log sources', html`<p>Choose a provider under <a href="#discovery/ct-watches">Public logs</a>.
           Each watch sends its domain to its primary source. A retry can send it to a second source only if you select one on that watch.</p>
@@ -843,11 +848,11 @@
     },
   };
 
-  function editor(heading, submit, fields, onSubmit, done, { intro = '', redrawOn = [], clearAfterAttempt = [], reload = () => V.app.reload() } = {}) {
+  function editor(heading, submit, fields, onSubmit, done, { intro = '', redrawOn = [], clearAfterAttempt = [], onChange, reload = () => V.app.reload() } = {}) {
     const root = openModal(html`<h2 id="modal-title">${heading}</h2><div id="discovery-editor"></div>`);
     const host = $('#discovery-editor', root);
     V.forms.mount(host, {
-      id: 'discovery-edit', labelledBy: 'modal-title', onCancel: closeModal, submit, fields, redrawOn, intro, clearAfterAttempt,
+      id: 'discovery-edit', labelledBy: 'modal-title', onCancel: closeModal, submit, fields, redrawOn, intro, clearAfterAttempt, onChange,
       async onSubmit(values, context) {
         try {
           return await onSubmit(values, context);
@@ -856,11 +861,11 @@
           throw error;
         }
       },
-      onSuccess() {
+      onSuccess(result) {
         if (!host.isConnected || !root.closest('dialog').open) return;
         closeModal();
         toast(done);
-        reload();
+        reload(result);
       },
     });
     $('input, select, textarea', host)?.focus();
@@ -1084,6 +1089,246 @@
   V.actions.register('discovery-edit-policy', () => editor('Edit expiry warning', 'Save warning window',
     [{ ...numbers('expiringDays', 'Warn before expiry (days)', V.current.data.policy.expiringDays, 1, 365), hint: 'Also applies to the expiry alerts of managed certificates.' }],
     (body) => api.call('setDiscoveryPolicy', { body }), 'Expiry warning updated.'));
+
+  // A file records only what was on disk at the last successful read.
+  const sshList = '#discovery/ssh-hosts';
+  const sshHref = (id) => idPath(sshList, id);
+  const sshAdmin = () => may('manage') && !api.isSample();
+  const liveService = () => html`To check the live service, use <a href="#discovery/monitored-endpoints">Watched services</a>.`;
+  const hostCommand = 'ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub -E sha256';
+  const fileHelp = {
+    pending: 'Awaiting a check.',
+    check_failed: 'VERNIMP could not run the check. Review the job and the login key. Scheduled checks stop until an administrator edits the host or a manual check succeeds.',
+    observed: 'Review the certificate names and expiry.',
+    host_key_changed: 'The host key changed. Sign-in stopped. Verify the key on the host’s own console before editing the saved fingerprint.',
+    weak_host_key: 'The server signs with its RSA host key only in SHA-1, which VERNIMP does not accept. Nobody can tell whether the key changed. Update the SSH server or save the fingerprint of its Ed25519 or ECDSA key.',
+    off: 'Checks are off. Review the scan allowlist and tenant networks.',
+    review: 'Network settings changed. Review the approved ranges before resuming checks.',
+    refused: 'The address is outside the allowed networks. Check the scan allowlist and tenant networks.',
+    unavailable: 'The host could not be reached. Check the address, SSH port and connectivity.',
+    disconnected: 'The connection ended early. Check connectivity and the SSH server log.',
+    login_failed: 'Sign-in failed. Check the account and its authorized_keys line.',
+    subsystem_failed: 'SFTP did not start. Enable the OpenSSH SFTP subsystem and check the account restrictions.',
+    missing: 'The file was not found. Check the path and any symlink target.',
+    permission_denied: 'Permission denied. Check directory traversal and read access to the target.',
+    refused_path: 'The path or link target is excluded. Choose a safe path to a public certificate.',
+    not_regular: 'The target is not a regular file. Choose the certificate file itself.',
+    too_large: 'The file exceeds 256 KiB. Use a smaller public certificate chain.',
+    changed: 'The file changed during the read. Check again after renewal finishes.',
+    invalid_response: 'SFTP returned an unexpected response. Check the SFTP service and logs.',
+    eof: 'SFTP ended the read early. Check the SFTP service and file size.',
+    read_failed: 'The file could not be read. Check the SFTP service and permissions.',
+    contains_private_key: 'The file contains a private key. Remove the account’s access and choose a public-only copy.',
+    not_a_certificate: 'No usable certificate was found. Choose a public DER certificate or a PEM chain with the leaf first.',
+  };
+  const fileStatus = (f) => f.stale ? ['warning', 'Stale'] : f.outcome === 'observed' ? ['success', 'Observed']
+    : f.outcome === 'pending' ? ['neutral', 'Pending'] : f.outcome === 'host_key_changed' ? ['error', 'Host key changed']
+    : ['refused', 'refused_path', 'contains_private_key'].includes(f.outcome) ? ['error', 'Refused'] : ['warning', 'Not read'];
+  const sshSchedule = (h) => !h.paused && h.intervalSeconds && !h.nextRun && h.files.some((f) => f.outcome === 'check_failed')
+    ? chip('warning', 'Stopped') : schedule(h);
+  const fileResult = (f) => html`${chip(...fileStatus(f))}
+    ${f.sightingId && html`<div><a href="${sightingPath(f.sightingId)}">${f.stale ? 'Last known certificate' : 'Current certificate'}</a></div>`}
+    ${f.stale && f.lastSuccess && html`<small>Last read ${when(f.lastSuccess)}</small>`}`;
+  const fileReason = (h, f) => html`${fileHelp[f.outcome] || 'No result. Review the last job and check again.'}
+    ${f.outcome === 'pending' && (h.paused ? ' An administrator must activate this host first.' : h.intervalSeconds ? ' Run a check now or wait for the next scheduled check.' : ' Ask an operator to check now.')}
+    ${['off', 'review', 'refused'].includes(f.outcome) && html` <a href="#discovery/sources">Review networks</a>`}`;
+  const sshAddress = (h) => html`<span class="break">${h.username}@${scanAddress(h)}</span>`;
+  const sshPath = (f) => html`<code class="break">${f.path}</code>`;
+  views['discovery-ssh-hosts'] = {
+    section: 'discovery', title: 'SSH hosts',
+    load: () => load('discoverySSHHosts'),
+    render({ items }) {
+      const rows = items.flatMap((h) => h.files.map((f) => ({ h, f })));
+      return html`${heading('ssh-hosts', html`Read public certificate files over SFTP. ${liveService()}`,
+        sshAdmin() && action('Add SSH host…', 'ssh-edit', { tone: 'primary' }))}
+        ${!api.isSample() && !sshAdmin() && html`<p class="muted">${access()}</p>`}
+        ${panel('SSH hosts', rows.length ? V.tables.list('ssh-files', rows, {
+          caption: 'SSH certificate files', noun: 'files', placeholder: 'Search host or file', sort: 'host',
+          search: ({ h, f }) => [h.name, h.host, h.username, f.path, fileStatus(f)[1], fileHelp[f.outcome]],
+          columns: [
+            { id: 'host', label: 'Host', locked: true, value: ({ h }) => h.name, cell: ({ h }) => html`<a class="break" href="${sshHref(h.id)}"><strong>${h.name}</strong></a><small>${sshAddress(h)}</small>` },
+            { id: 'path', label: 'File', value: ({ f }) => f.path, cell: ({ f }) => sshPath(f) },
+            { id: 'result', label: 'Result', value: ({ f }) => fileStatus(f)[1], cell: ({ f }) => fileResult(f) },
+            { id: 'reason', label: 'What to do', cell: ({ h, f }) => fileReason(h, f) },
+            { id: 'next', label: 'Next check', cell: ({ h }) => sshSchedule(h) },
+          ],
+        }) : empty('No SSH hosts yet', 'An administrator can add a host with a dedicated read-only account and a list of public certificate files.'), { count: items.length })}`;
+    },
+  };
+
+  function sshSetup(h) {
+    return html`<ol class="spaced-list">
+      <li>Enable SFTP. Give <strong class="break">${h.username}</strong> no password login, sudo rights or access to private keys. Allow directory traversal and read access only to the public files and their link targets.</li>
+      <li>Put this single line in the account’s <code class="break">.ssh/authorized_keys</code>. Keep both restrictions for read-only SFTP. Remove any previous line for this entry.</li>
+    </ol>${V.parts.copy(h.authorizedKey, 'authorized_keys line')}`;
+  }
+
+  views['discovery-ssh-host'] = {
+    section: 'discovery', parent: ['discovery/ssh-hosts', 'SSH hosts'],
+    title: ({ host }) => host?.name || 'SSH host not found or removed',
+    async load({ id }) {
+      const { items } = await load('discoverySSHHosts');
+      return { host: items.find((h) => h.id === id) };
+    },
+    busy: ({ host }) => activeRun(host?.lastJobState),
+    render({ host: h }, { install } = {}) {
+      if (!h) return empty('SSH host not found or removed', 'Check the address or look for earlier certificates in Discovery history.', linkButton('SSH hosts', sshList));
+      const admin = sshAdmin(), checking = activeRun(h.lastJobState);
+      const changed = h.presented || h.files.some((f) => f.outcome === 'host_key_changed');
+      const activate = admin && h.paused && action('Activate and check now', 'ssh-activate', { tone: 'primary' });
+      return html`${title(h.name, sshAddress(h), [
+        !h.paused && may('deploy') && !api.isSample() && !checking && action('Check now', 'ssh-check', { level: 'deploy', tone: 'primary' }),
+        admin && action('Edit…', 'ssh-edit'), admin && !h.paused && action('Pause…', 'ssh-pause'),
+      ])}
+      ${changed && html`<div class="notice" role="alert"><strong>Host key changed. Sign-in stopped.</strong>
+        <p>Check for an unexpected host or key change. On the host’s own console run ${V.parts.copy(hostCommand, 'fingerprint command')}.
+        For an ECDSA or RSA key, use that file instead. Only change the saved key after checking it there. An unverified connection could lead to an impostor.</p>
+        ${facts([['Saved fingerprint', html`<code class="break">${h.hostKey}</code>`], ['Presented fingerprint', html`<code class="break">${h.presented || 'Not recorded'}</code>`]])}</div>`}
+      ${facts([['Next check', sshSchedule(h)], ['Interval', h.intervalSeconds ? `${h.intervalSeconds} seconds` : 'Manual only'],
+        ['Last job', h.lastJob ? html`<a href="${jobPath(h.lastJob)}">${h.lastJobState ? statusText(h.lastJobState) : 'Open job'}</a>` : 'No check yet'],
+        ...(!changed ? [['Saved host key', html`<code class="break">${h.hostKey}</code>`]] : [])])}
+      ${checking && html`<p class="notice" role="status">Check in progress. The files below show the previous results.</p>`}
+      ${h.files.some((f) => f.outcome === 'check_failed') && html`<p class="notice" role="alert">The latest check failed. Any certificate results below are older than this failed check. Review the last job before trying again.</p>`}
+      ${admin && h.paused && panel('Set up the login key', html`${sshSetup(h)}
+        ${changed && html`<p class="notice">Verify the host key on the host’s own console before activating.</p>`}<div class="actions">${activate}</div>`)}
+      ${panel('Certificate files', html`<p>${liveService()}</p>${table(['File', 'Result', 'Last checked', 'What to do'],
+        h.files.map((f) => [sshPath(f), fileResult(f), f.checked ? when(f.checked) : 'Never', fileReason(h, f)]), 'Certificate files on this host')}`)}
+      ${admin && panel('Manage host', html`${!h.paused && html`<details data-detail="ssh-login-key" ${install && html`open`}><summary>Install the login key</summary>${sshSetup(h)}</details>`}
+        <div class="actions">${action('Replace login key…', 'ssh-replace')}${action('Delete…', 'ssh-delete', { tone: 'danger' })}</div>`)}`;
+    },
+  };
+
+  const sshInput = ({ name, host, port, username, hostKey, paths, intervalSeconds, paused, revision }) =>
+    ({ name, host, port, username, hostKey, paths, intervalSeconds, paused, revision });
+  const sshConflict = 'The host changed or a check is still running. Refresh the host and review its settings before trying again.';
+  const sshKeyHint = () => html`On the host’s own console, run ${V.parts.copy(hostCommand, 'fingerprint command')}.
+    For an ECDSA or RSA key, use that file instead. Copy only the part that starts with SHA256: or enter the full OpenSSH public key line. Never copy a key from an unverified connection. An impostor could supply its own key.`;
+
+  const byteLength = (v) => new TextEncoder().encode(v).length;
+  function sshPathsProblem(paths) {
+    if (paths.length > 32) return 'Enter at most 32 paths.';
+    for (const [i, path] of paths.entries()) {
+      const problem = (why) => `Path ${i + 1} (${path}): ${why}`;
+      if (!path.startsWith('/') || path === '/') return problem('Enter an absolute file path.');
+      if (byteLength(path) > 448) return problem('Use at most 448 bytes.');
+      if (paths.indexOf(path) !== i) return problem('Remove this duplicate.');
+      if (/\/(?:\.{0,2})(?:\/|$)/.test(path)) return problem('Remove empty, . or .. path components.');
+      if (/[*?[\]{}\\\p{Cc}]/u.test(path)) return problem('Remove patterns, backslashes and control characters.');
+      if (/^\/(?:proc|sys|dev)(?:\/|$)/i.test(path)) return problem('Device and kernel files are excluded.');
+      if (/\/(?:privkey|id_|ssh_host_)/i.test(path)) return problem('Names starting with privkey, id_ or ssh_host_ are excluded.');
+      if (/(?:\.(?:key|pfx|p12|jks|p8|ppk|keystore)|[-._/]key\.pem)(?:\/|$)/i.test(path)) return problem('Private key and keystore file names are excluded.');
+    }
+    return '';
+  }
+
+  V.actions.register('ssh-edit', () => {
+    if (!sshAdmin()) return;
+    let saved = V.current.data.host;
+    const h = saved || { port: 22, intervalSeconds: 0, paused: true };
+    const fields = [
+      { ...nameInput(h.name), validate: (v) => byteLength(v) > 80 ? 'Use at most 80 bytes for the name.' : '' },
+      { ...required('host', 'Address', h.host), validate: (v) => /[@\[\]%/\s]/.test(v) || (v.includes(':') && !URL.canParse(`https://[${v}]/`))
+        ? 'Enter a host name or IP address without an account, port, brackets or zone.' : '' },
+      numbers('port', 'SSH port', h.port, 1, 65535),
+      { ...required('username', 'Account', h.username), validate: (v) => byteLength(v) > 128 ? 'Use at most 128 bytes for the account.' : '' },
+      { ...required('hostKey', 'Host key', h.hostKey, 'textarea'), rows: 2, mono: true, hint: sshKeyHint(),
+        validate: (v) => /^(SHA256:[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]|(?:ssh-|ecdsa-|sk-)[\w@.-]+[ \t]+[A-Za-z0-9+/]+=*(?:[ \t]+.*)?)$/.test(v)
+          ? '' : 'Enter a SHA256 fingerprint or one OpenSSH public key line.' },
+      { type: 'checkbox', name: 'confirmed', label: 'I checked this key on the host’s own console.',
+        validate: (v, all) => !v && (!saved || all.hostKey !== saved.hostKey || all.host !== saved.host || all.port !== saved.port)
+          ? 'Check the key on the host before saving this address or fingerprint.' : '' },
+      { ...required('paths', 'Public certificate files', h.paths, 'list'), rows: 4, hint: 'Enter 1 to 32 absolute paths, one per line. Use public files only, up to 256 KiB each. No patterns, parent directories, /proc, /sys or /dev. Avoid names starting with privkey, id_ or ssh_host_ and files ending in key.pem, .key, .p8, .ppk, .pfx, .p12, .jks or .keystore.',
+        validate: sshPathsProblem },
+      { ...numbers('intervalSeconds', 'Interval in seconds', h.intervalSeconds, 0, 2592000), hint: 'Use 0 for manual checks only, or 60 to 2,592,000 seconds (30 days).',
+        validate: (n) => n && n < 60 ? 'Use 0 or at least 60 seconds.' : '' }];
+    editor(saved ? 'Edit SSH host' : 'Add SSH host', saved ? 'Save changes' : 'Save paused host', fields, async (values) => {
+      const review = $('#ssh-review input');
+      if (review && !review.checked) throw new api.ApiError('Review the current settings and confirm the changes before saving.');
+      const body = sshInput({ ...values, hostKey: values.hostKey.replace(/[ \t]+/, ' '), paused: saved?.paused ?? true, revision: saved?.revision });
+      try {
+        return await save('createSSHHost', 'updateSSHHost', saved?.id)(body);
+      } catch (error) {
+        const removed = 'This host was removed. Your entries are still here to copy.';
+        if (saved && error.status === 404) throw new api.ApiError(removed);
+        if (!saved || error.status !== 409) throw error;
+        const box = $('#ssh-review');
+        const latest = await load('discoverySSHHosts').then(({ items }) => items.find((x) => x.id === saved.id), () => {
+          throw new api.ApiError('Conflict. Nothing was saved. The current settings could not be loaded. Your entries are still here. Try again to review the changes.');
+        });
+        if (!latest) throw new api.ApiError(removed);
+        if (latest.revision === saved.revision) throw new api.ApiError(sshConflict);
+        if (!box?.isConnected) throw error;
+        saved = latest;
+        $('#discovery-edit-confirmed').checked = false;
+        put(box, html`<div class="notice"><strong>Current settings on the server</strong>
+          ${facts([['Name', latest.name], ['Account and address', sshAddress(latest)], ['Host key', html`<code class="break">${latest.hostKey}</code>`],
+            ['Files', latest.paths.map((path) => html`<div class="break">${path}</div>`)], ['Interval', latest.intervalSeconds ? `${latest.intervalSeconds} seconds` : 'Manual only'], ['Next check', schedule(latest)]])}
+          <label class="check"><input type="checkbox"><span>I reviewed these settings and want to save my entries below.</span></label></div>`);
+        requestAnimationFrame(() => box.scrollIntoView({ block: 'start' }));
+        throw new api.ApiError('Someone changed this host. Your entries are still here. Review the current settings above before saving again.');
+      }
+    }, saved ? 'SSH host updated.' : 'Host saved. Install the login key before activating.', {
+      intro: html`<p>${saved ? 'The login key and history stay. The schedule restarts with the saved interval. Changing the address or port starts a new file list. Removed files stay in history.' : 'New hosts start paused. After saving, install the login key on the host.'}</p><div id="ssh-review"></div>`,
+      onChange: (_, name) => {
+        if (['host', 'hostKey', 'port'].includes(name)) $('#discovery-edit-confirmed').checked = false;
+      },
+      reload: (result) => saved ? V.app.reload() : location.hash = sshHref(result.id),
+    });
+  });
+
+  const sshChanges = {
+    pause: ['Pause checks', 'Stop automatic and manual checks. The login key, interval and history stay. Previous readings become stale until the next successful check.', 'updateSSHHost'],
+    replace: ['Replace login key', 'VERNIMP deletes the old encrypted login key. The interval, pause setting and history stay. An active schedule starts its interval again. Previous readings become stale. Remove the old line on the host and install the new one before the next check.', 'replaceSSHKey'],
+    delete: ['Delete SSH host', 'Wait for any running check to finish. VERNIMP removes the encrypted login key, file list and schedule. Discovery history stays. Remove this entry’s authorized_keys line on the host yourself.', 'deleteSSHHost'],
+  };
+  for (const [kind, [label, explanation, endpoint]] of Object.entries(sshChanges)) {
+    V.actions.register(`ssh-${kind}`, () => {
+      const h = V.current.data.host;
+      if (!sshAdmin() || !h) return;
+      editor(`${label}?`, label, [], async () => {
+        const revision = { revision: h.revision };
+        try {
+          return await api.call(endpoint, { params: { id: h.id }, ...(kind === 'delete' ? { query: revision } :
+            { body: kind === 'pause' ? { ...sshInput(h), paused: true } : revision }) });
+        } catch (error) {
+          if (error.status === 409) throw new api.ApiError(sshConflict);
+          throw error;
+        }
+      }, { pause: 'Checks paused.', replace: 'Login key replaced. Install the new line.', delete: 'SSH host deleted.' }[kind], {
+        intro: html`<p class="break"><strong>${h.name}</strong> · ${sshAddress(h)}</p><p>${explanation}</p>
+          ${kind !== 'pause' && V.parts.copy(h.authorizedKey, 'old authorized_keys line')}`,
+        reload: () => {
+          if (kind === 'delete') location.hash = sshList;
+          else if (kind === 'replace' && !h.paused && location.hash !== sshHref(h.id) + '?install=1') location.hash = sshHref(h.id) + '?install=1';
+          else return V.app.reload();
+        },
+      });
+    });
+  }
+
+  for (const cmd of ['ssh-check', 'ssh-activate']) {
+    V.actions.register(cmd, async (el) => {
+      const h = V.current.data.host;
+      if (!h || api.isSample() || !may('deploy') || (h.paused && !sshAdmin()) || h.paused !== (cmd === 'ssh-activate')) return;
+      const params = { id: h.id }, endpoint = 'runSSHHost';
+      el.disabled = true;
+      let activated = false;
+      try {
+        if (h.paused) {
+          await api.call('updateSSHHost', { params, body: { ...sshInput(h), paused: false } });
+          activated = true;
+        }
+        const job = await api.call(endpoint, { params, idempotencyKey: keyForRun(params, endpoint) });
+        keyForRun.forget(params, endpoint);
+        toast(activated ? 'Host activated. Check requested.' : 'Check requested.', { carry: true });
+        if (el.isConnected) location.hash = sshHref(h.id) + '?job=' + encodeURIComponent(job.id);
+      } catch (error) {
+        toast((activated ? 'Host activated. ' : '') + (error.status === 409 ? sshConflict : V.forms.explain(error)), { tone: 'error' });
+        el.disabled = false;
+        if (el.isConnected && (activated || error.status === 409)) await V.app.reload();
+      }
+    });
+  }
 
   const keyForRun = api.keyed();
   for (const [actionName, endpoint, path] of [

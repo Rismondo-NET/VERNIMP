@@ -5,4 +5,4 @@ package store
 // old one: finished runs may go, and a run that a stop interrupts is simply
 // repeated. Every other kind of job is the record of a change. The list holds
 // exactly the kinds that the server registers with Engine.RegisterObserver.
-const ReadingJobs = `'monitor_probe','discovery_scan','discovery_ct_poll','read_adcs_crl'`
+const ReadingJobs = `'monitor_probe','discovery_scan','discovery_ssh','discovery_ct_poll','read_adcs_crl'`

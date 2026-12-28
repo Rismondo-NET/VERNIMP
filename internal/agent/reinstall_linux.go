@@ -137,21 +137,59 @@ func (h linuxHost) otherServer(ctx context.Context, c clock.Clock, config linuxC
 // enrolled reports that it has an identity.
 func (h linuxHost) replace(ctx context.Context, c clock.Clock, config linuxConfig, old *linuxConfig, again string, rootPEM, image []byte, silent bool, in *bufio.Reader, out io.Writer) (enrolled bool, err error) {
 	registered := h.registered()
+	// Neither a cancelled prompt nor a cancelled silent setup may leave the previous service stopped.
+	restart := func(cause error) error {
+		if !registered {
+			return cause
+		}
+		recovery := context.WithoutCancel(ctx)
+		if !silent { // somebody waits for the answer
+			var cancel context.CancelFunc
+			recovery, cancel = clock.WithTimeout(recovery, requestBudget)
+			defer cancel()
+		}
+		if err := h.control(recovery, "start", linuxWatchdogPath, linuxServiceName); err != nil {
+			if silent { // scripts can depend on the text
+				return errors.Join(cause, err)
+			}
+			return errors.Join(cause, fmt.Errorf("could not restart the agent. Run sudo systemctl status %s: %w", linuxServiceName, err))
+		}
+		if errors.Is(cause, ErrInstallCancelled) {
+			return fmt.Errorf("%w. Nothing was changed. The previous service was restarted", ErrInstallCancelled)
+		}
+		return cause
+	}
 	if registered {
 		if h.control(ctx, "stop", linuxWatchdogPath, linuxWatchdogName, linuxServiceName) != nil {
-			return false, errors.New("could not stop the agent. Nothing was changed")
+			stopped := errors.New("could not stop the agent. Nothing was changed")
+			switch {
+			case ctx.Err() == nil:
+				return false, stopped
+			case silent:
+				return false, restart(stopped)
+			}
+			return false, restart(ErrInstallCancelled)
 		}
 	}
 	free, err := h.holdRoots(ctx, c)
 	if err != nil {
-		if registered {
-			err = errors.Join(err, h.control(ctx, "start", linuxWatchdogPath, linuxServiceName))
+		if silent {
+			return false, fmt.Errorf("%w. Nothing was changed", restart(err))
 		}
-		return false, fmt.Errorf("%w. Nothing was changed", err)
+		return false, restart(fmt.Errorf("%w. Nothing was changed", err))
 	}
 	defer free()
 	enrolled, aside, err := h.settle(ctx, c, config, old, again, silent, in, out)
-	if err == nil && aside != "" {
+	if err != nil {
+		free()
+		return false, restart(err)
+	}
+	if !silent && ctx.Err() != nil {
+		free()
+		return false, restart(ErrInstallCancelled)
+	}
+	linuxInstallProgress(silent, out)
+	if aside != "" {
 		// The pins of the publisher stay, and so does the newest key they led to.
 		rotation := filepath.Join(h.paths.state, publisherRotationFile)
 		accepted, unread := linuxReadPrivate(rotation, updates.SignatureLimit)
@@ -179,10 +217,10 @@ func (h linuxHost) replace(ctx context.Context, c clock.Clock, config linuxConfi
 		err = h.write(ctx, config, rootPEM, image)
 	}
 	free()
-	switch {
-	case err != nil && registered:
-		err = errors.Join(err, h.control(ctx, "start", linuxWatchdogPath, linuxServiceName))
-	case err == nil && !linuxMissing(filepath.Join(h.paths.state, "identity.json")):
+	if err != nil {
+		return enrolled, restart(err)
+	}
+	if !linuxMissing(filepath.Join(h.paths.state, "identity.json")) {
 		err = h.manage(ctx, "start", linuxServiceName)
 	}
 	return enrolled, err
@@ -237,7 +275,7 @@ func (h linuxHost) settle(ctx context.Context, c clock.Clock, config linuxConfig
 	line, err := in.ReadSlice('\n')
 	_, _ = fmt.Fprintln(out)
 	if err != nil && !errors.Is(err, io.EOF) || string(bytes.TrimSpace(line)) != "yes" {
-		return false, "", errors.New("installation cancelled. Nothing was changed")
+		return false, "", fmt.Errorf("%w. No files were replaced", ErrInstallCancelled)
 	}
 	return false, aside, nil
 }

@@ -36,6 +36,13 @@ func TestFreshTenantPreparation(t *testing.T) {
 	out, err := runHost(h, "", args...)
 	require(t, err)
 	check(t, h, out)
+	wantAll(t, out, "Stop before signing in")
+	out, err = runHost(h, "", "setup-link")
+	require(t, err)
+	wantAll(t, out, "Stop before signing in")
+	if strings.Contains(out, "4. Sign in") {
+		t.Fatal("tenant preparation suggested sign in")
+	}
 	for _, bad := range []string{`{"prepare_tenant_service":true}`, `{"prepare_tenant_service":true,"update_repository":"example/test"}`, `{"prepare_tenant_service":true,"update_repository":"","data_dir":"/srv/custom"}`} {
 		x := fixture()
 		giveAnswers(x, bad)

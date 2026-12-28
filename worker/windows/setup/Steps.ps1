@@ -115,6 +115,12 @@ function Get-SetupSettings([string] $ServerUrl, [string] $Root, [string] $Folder
     [IO.File]::Delete((Join-Path $Folder 'vernimp-root.pem')) # of an attempt before
     $configured = Read-SetupConfiguration $file $Folder
     if ($configured.ServerUrl -cne $ServerUrl -or !$configured.Fingerprint.StartsWith($Root, [StringComparison]::Ordinal)) { throw 'setup_unknown' }
+    # This first response is not yet authenticated. Only suggest a clock
+    # check, never set the time or make a trust decision from this header.
+    $date = $answer.Headers.Date
+    if ($null -ne $date) {
+        $configured.ClockWarning = [Math]::Abs(((& (New-WorkerClock).Utc) - $date.UtcDateTime).TotalSeconds) -gt 300
+    }
     return $configured
 }
 # A computer without an agent: loads the settings of the server for the comparison. Typed values can be corrected.
@@ -123,7 +129,7 @@ function Get-SetupConnect($Server, [string] $Name) {
     catch { return @{ Step = $(if ($Server['Typed']) { 'Ask' } else { 'Unreachable' }); Message = Get-SetupLoadFailure $Server.ServerUrl $_.Exception.Message } }
 }
 function Get-SetupLoadFailure([string] $ServerUrl, [string] $Reason) {
-    if ($Reason -ceq 'setup_unreachable') { return "This computer can't reach the VERNIMP server at $ServerUrl. Check the network, the name in DNS and the firewalls between them. Nothing was changed on this computer." }
+    if ($Reason -ceq 'setup_unreachable') { return "This computer can't reach the VERNIMP server at $ServerUrl. Check the agent port in Systems > Agents > Install an agent, DNS and outbound HTTPS. Then try again. Nothing was changed on this computer." }
     return "The server at $ServerUrl answers, but not with the root certificate that this setup expects. Compare the address and the SHA-256 with VERNIMP, or download the setup there again. Nothing was changed on this computer."
 }
 
@@ -573,6 +579,19 @@ function Get-SetupAside([string] $Directory, [string] $Key) { return $Directory 
 
 # Only identity.json makes a folder an agent. It goes last, so a folder without it is a move that was cut off.
 function Test-SetupAsideOpen([string] $Aside) { return [IO.Directory]::Exists($Aside) -and ![IO.File]::Exists((Join-Path $Aside 'identity.json')) }
+
+# DriveInfo describes the drive root. Do not report a measurement across a
+# mounted folder or junction. The actual installation still checks every write.
+function Get-SetupFreeSpace([string] $Path) {
+    try {
+        $folder = [IO.DirectoryInfo]::new($Path)
+        while ($folder) {
+            if (!$folder.Exists -or ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return }
+            $folder = $folder.Parent
+        }
+        return [IO.DriveInfo]::new([IO.Path]::GetPathRoot($Path)).AvailableFreeSpace
+    } catch { return }
+}
 
 # Another program can have a file open for a moment.
 function Invoke-SetupRetry($Clock, [scriptblock] $Do) {
@@ -1183,7 +1202,9 @@ if ($Phase -eq 'Define') { return }
 $failure = 'Check that you have administrator rights, Windows Server 2019 or later, .NET Framework 4.8 and permission to run Windows PowerShell scripts.'
 try {
     Assert-WorkerAdmin
+    $failure = 'This computer needs Windows Server 2019 or later (x64), Windows PowerShell 5.1 and .NET Framework 4.8. Check the installed versions and ask the administrator whether policy restricts PowerShell to Constrained Language mode.'
     Assert-WorkerRuntime
+    $failure = 'Windows policy prevented setup. Ask the administrator to check the PowerShell policy and the application event log before running setup again.'
     Assert-WorkerInstallationPolicy
     if ($WizardData['InstalledAdcs']) {
         # No setup file, server lookup, repair or enrollment. The service can
@@ -1424,7 +1445,24 @@ try {
     if ($Phase -ceq 'Return') { throw 'identity_changed' }
     if (!$existing -and $Phase -eq 'Check') {
         if (Get-OwnedWorkerTask $directory) { throw 'existing_task' }
-        return (Get-SetupConnect $server (Get-WorkerLocalFqdn))
+        $page = Get-SetupConnect $server (Get-WorkerLocalFqdn)
+        if ($page.Step -ceq 'Connect') {
+            $program = [IO.FileInfo]::new((Join-Path $PSScriptRoot 'vernimp-agent.exe'))
+            $target = Get-WorkerSystemFolder ProgramFiles
+            $page.Destination = Join-Path $target 'VERNIMP Agent'
+            $page.Data = $directory
+            if ($program.Exists) {
+                $page.Version = [Diagnostics.FileVersionInfo]::GetVersionInfo($program.FullName).ProductVersion
+                $available = Get-SetupFreeSpace $target
+                if ($null -ne $available) {
+                    if ($available -lt $program.Length) {
+                        return @{ Step = 'Space'; Message = "Free at least $([Math]::Ceiling($program.Length / 1MB)) MB for the program in $target, then choose Try again. No request was sent." }
+                    }
+                    $page.SpaceChecked = $true
+                }
+            }
+        }
+        return $page
     }
     Initialize-WorkerTls
     if ($Phase -eq 'Enrol') {

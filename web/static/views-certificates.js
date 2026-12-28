@@ -480,7 +480,7 @@
     const ticks = [];
     if (spanDays > 45) for (let k = 1, start = new Date(lo); k < 9; k++) {
       const t = new Date(start.getFullYear(), Math.floor(start.getMonth() / step) * step + k * step, 1);
-      if (x(+t) > 3 && x(+t) < 94 && Math.abs(x(+t) - x(at)) > 10) ticks.push([pct(+t), step >= 12 ? t.getFullYear() : t.getMonth() === 0 || step >= 6 ? `${month.format(t)} ${t.getFullYear()}` : month.format(t)]);
+      if (x(+t) > 3 && x(+t) < 94 && Math.abs(x(+t) - x(at)) > 10) ticks.push([pct(+t), step >= 12 ? t.getFullYear() : t.getMonth() === 0 || step >= 6 ? `${month.format(t)} ${t.getFullYear()}` : month.format(t), Math.abs(x(+t) - x(at)) < 22]);
     }
     return html`<div class="life ${bad}">${rows.map((r) => html`<div class="life-row is-${r.k}"><div class="life-name"><b>${r.name}</b><span>${r.note}</span></div>
         <svg class="life-line" aria-hidden="true"><line class="life-now" x1="${pct(at)}" x2="${pct(at)}" y1="0" y2="100%" /><svg y="50%" overflow="visible">
@@ -490,7 +490,7 @@
           ${r.k === 'plan' && html`<svg x="${pct(r.from)}" overflow="visible"><path class="life-renew" d="M0-7 7 0 0 7-7 0Z" /></svg>`}
           ${r.k === 'service' && html`<svg x="${pct(at)}" overflow="visible"><circle class="life-seen ${r.seen}" r="5" /></svg>`}</svg></svg>
         <div class="life-ends"><b>${r.end[0]}</b><span>${r.end[1]}</span></div></div>`)}<div class="life-row life-axis" aria-hidden="true"><span></span><svg height="18"><text class="is-now" x="${pct(at)}" y="13" text-anchor="${x(at) < 8 ? 'start' : 'middle'}">Today</text>
-      ${ticks.map(([p, words]) => html`<text x="${p}" y="13" text-anchor="middle">${words}</text>`)}</svg><span></span></div></div>`;
+      ${ticks.map(([p, words, near]) => html`<text class="${near ? 'is-near' : ''}" x="${p}" y="13" text-anchor="middle">${words}</text>`)}</svg><span></span></div></div>`;
   }
 
   // ---- one certificate: what to do ------------------------------------------------------------

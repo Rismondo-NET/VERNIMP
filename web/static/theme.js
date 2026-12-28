@@ -44,3 +44,45 @@
     }
   });
 })();
+
+// An explicit choice wins over the narrow desktop default. The phone has its own menu.
+(() => {
+  const key = 'vernimp-nav';
+  const compact = window.matchMedia('(max-width: 900px)');
+  let choice;
+  try {
+    choice = localStorage.getItem(key);
+  } catch {
+    /* Use the viewport default. */
+  }
+  function apply() {
+    const rail = choice === 'rail' || (choice !== 'expanded' && compact.matches);
+    document.documentElement.dataset.nav = rail ? 'rail' : 'expanded';
+    const button = document.getElementById('nav-collapse');
+    if (!button) return;
+    button.setAttribute('aria-expanded', String(!rail));
+    button.setAttribute('aria-label', rail ? 'Expand menu' : 'Collapse menu');
+    button.querySelector('span').textContent = rail ? 'Expand' : 'Collapse menu';
+    if (button === document.activeElement) button.scrollIntoView({ block: 'nearest' });
+  }
+  apply();
+  document.addEventListener('DOMContentLoaded', () => {
+    apply();
+    document.getElementById('nav-collapse')?.addEventListener('click', () => {
+      choice = document.documentElement.dataset.nav === 'rail' ? 'expanded' : 'rail';
+      apply();
+      try {
+        localStorage.setItem(key, choice);
+      } catch {
+        /* Keep the choice for this page. */
+      }
+    });
+  });
+  compact.addEventListener('change', apply);
+  window.addEventListener('storage', (event) => {
+    if (event.key === key || event.key === null) {
+      choice = event.newValue;
+      apply();
+    }
+  });
+})();

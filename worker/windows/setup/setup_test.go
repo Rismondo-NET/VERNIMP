@@ -65,3 +65,21 @@ func TestBootstrapPayload(t *testing.T) {
 		}
 	}
 }
+
+func TestWizardRootComparison(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile("Wizard.ps1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, page, start := strings.Cut(string(raw), "'Connect' {")
+	connect, _, end := strings.Cut(page, "'Correct' {")
+	if !start || !end || !strings.Contains(connect, "'Wait' 'Compare the address and root certificate'") || strings.Contains(connect, "'Ok'") || !strings.Contains(connect, "$controls.RootConfirmed.IsChecked = $false") {
+		t.Fatal("the comparison page must wait for a fresh root comparison")
+	}
+	for _, handler := range []string{"$controls.RootConfirmed.Add_Checked(", "$controls.RootConfirmed.Add_Unchecked("} {
+		if !strings.Contains(string(raw), handler) {
+			t.Errorf("missing comparison event %s", handler)
+		}
+	}
+}

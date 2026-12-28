@@ -1,11 +1,12 @@
 <p align="center">
-  <img src="web/brand/readme-banner.svg" width="100%" alt="VERNIMP — Certificates In. Trust Out.">
+  <img src="web/brand/readme-banner.svg" width="100%" alt="VERNIMP. Certificates In. Trust Out.">
 </p>
 
 <p align="center">
   <a href="https://github.com/Rismondo-NET/VERNIMP/releases/latest"><strong>Download a release</strong></a> ·
   <a href="https://rismondo-net.github.io/VERNIMP/">Try the interactive demo</a> ·
   <a href="docs/installation/README.md">Install on Linux</a> ·
+  <a href="#your-first-certificate">Verify your first certificate</a> ·
   <a href="docs/issuers/README.md">Connect an issuer</a> ·
   <a href="docs/consumers/README.md">Deliver a certificate</a> ·
   <a href="api/openapi.yaml">API</a> ·
@@ -14,7 +15,9 @@
 
 # VERNIMP
 
-VERNIMP is a self-hosted TLS certificate manager. It orders certificates, delivers them to the services you choose and checks what clients actually receive. A single certificate can serve a firewall, a web server and several published applications. Each destination has its own delivery history and verification result.
+VERNIMP is a self-hosted TLS certificate manager for administrators who renew certificates across appliances, servers and cloud services. It orders a certificate, delivers it to each destination and checks what each reachable TLS endpoint presents. Each destination has its own history.
+
+If you manage just one web server that already renews and reloads its certificate reliably, keep that setup. VERNIMP needs a Linux server of its own to run and back up.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-dark.png">
@@ -35,14 +38,30 @@ The script checks the release against GitHub’s SHA-256 digest. You can also [c
 
 1. [Check the printed fingerprint and create the first administrator](docs/installation/README.md#3-open-the-link). The setup guide opens at **Backup**.
 2. [Issue a test certificate](docs/installation/README.md#4-issue-a-test-certificate) for a service that can safely serve an untrusted certificate. For an internal test, **A CA of my own, here** needs no public domain.
-3. [Deliver it to the system](docs/installation/README.md#5-deliver-it-and-check-the-live-service). Check what clients receive and when it renews. In production, [approve unattended renewal and delivery](docs/installation/README.md#6-check-renewal-and-alerts) for the places you choose.
+3. Allow the address of the system, then [deliver the certificate](docs/installation/README.md#5-deliver-it-and-check-the-live-service). Compare the live fingerprint with the expected one. Check the name and chain trust separately. A test certificate can match and still be untrusted.
+4. In production, [approve unattended renewal and delivery](docs/installation/README.md#6-check-renewal-and-alerts) for the places you choose.
 
 ## Where it fits
 
-- **Issuance** · Use ACME with DNS, HTTP or TLS checks, Microsoft AD CS or a VERNIMP issuing CA. Import existing certificates or handle a manual CSR. The [issuer guide](docs/issuers/README.md) explains which sources renew automatically.
-- **Appliances and cloud services** · Connect directly to systems such as FortiGate, MikroTik RouterOS, TrueNAS, Proxmox, Kubernetes, FLYTIMP, STYRIMP and Microsoft Entra Application Proxy. The [consumer matrix](docs/consumers/README.md) lists supported operations, verification, rollback limits and which integrations have only been exercised with simulators.
-- **Windows and Linux** · Download a configured [agent](docs/agents/README.md). A computer can ask to join, use a one-time code or join with its whole fleet. Confirmed computers start in inspection mode. Grant delivery separately.
-- **Operations** · See [what needs attention](docs/operations/README.md), review production changes and retry a failed delivery using the same certificate version. A failed destination can be handled independently of the others.
+### Automatic certificate renewal
+
+For shorter certificate lifetimes, choose a source that can renew unattended. Use [ACME](docs/issuers/README.md), the protocol of Let’s Encrypt, and prove domain control with a DNS record. You can also connect Microsoft’s certificate authority (AD CS) or run an internal CA in VERNIMP. If you sign requests (CSRs) by hand, you still need to return each signed certificate.
+
+Approve production renewal and delivery for the intended destinations. If one fails, you can retry it with the same certificate. Check the [consumer matrix](docs/consumers/README.md#supported-systems) for rollback limits and evidence for each operation.
+
+- **FortiGate** import and selection were tested on one FortiOS 8.0.3 device. Its administrative and authentication portal listeners then served the new certificate. Rollback on hardware remains untested.
+- **MikroTik** WebFig, API and SSTP were tested on a RouterOS 7.24.8 virtual router, with renewal and rollback. Reverse proxy tests used a simulator.
+- **TrueNAS** had one first delivery through the JSON-RPC API seen live. The edition and version were not recorded. Renewal, rollback and the REST API of CORE have simulator coverage only.
+- **Proxmox VE** node HTTPS certificates and **Kubernetes** TLS Secrets (1.28 or later) have simulator coverage only.
+- **IIS** HTTPS bindings and the receive connectors, IMAP and POP of one **Exchange Server Subscription Edition** server were observed on real systems with the [Windows agent](docs/agents/README.md). Exchange 2019 and hybrid deployments are untested.
+
+### Device certificates
+
+Computers, phones and network devices can [enroll through SCEP or EST](docs/issuers/README.md#ad-cs-certificates-for-scep-and-est-devices). For Microsoft Intune, follow the [SCEP pilot](docs/DEVICE-CERTIFICATES.md). The Windows 11 pilot with AD CS on VERNIMP 0.1.49 covered first issuance on one PC. Renewal was not tested.
+
+### Certificate monitoring and discovery
+
+Use read-only discovery on allowed networks and [monitor expiry with Prometheus](docs/operations/README.md#choose-a-monitoring-integration). A discovery result gives no permission to deliver. After renewal, check the live service again. A system can report the new certificate while its listener still serves the old one.
 
 ## Requirements
 
@@ -52,15 +71,21 @@ The script checks the release against GitHub’s SHA-256 digest. You can also [c
 | Windows agent | Windows Server 2019 or later, x64, with Windows PowerShell 5.1 and .NET Framework 4.8 |
 | Linux agent | A systemd host, amd64 or arm64 |
 
+You provide the Linux system: a virtual machine, a container or a physical server. VERNIMP installs, updates, backs up and restores inside it. Setup never asks for access to a hypervisor and changes nothing on one. If the system lacks something VERNIMP needs, use another supported system. Do not weaken the host for it. Delivering a certificate to Proxmox VE is a separate, optional connection.
+
+The installer accepts the systems in the table. Tested so far are Debian 13 and an installation on Ubuntu 24.04. The Windows agent was tested on Windows Server 2025. Test other versions before production.
+
+Release 0.0.5 was installed in an unprivileged Debian 13 LXC container without nesting. Later releases, up to 0.1.52, have run in an unprivileged Debian 13 container. The current release has not completed the full installation test in such a container or in a virtual machine.
+
 Appliances and cloud services need no agent. The server reaches them through their own management API.
 
 ## How it protects keys and systems
 
-- **Secrets are encrypted at rest.** Private keys and credentials are stored encrypted. The key that opens a backup is kept apart from the archive.
-- **Staging comes first.** Nothing is ordered from a production CA or written to a production system until an administrator approves the named objects and actions.
-- **Delivered is not the same as verified.** Only a TLS connection opened by the server marks an endpoint as verified. Fingerprint, name and chain trust are separate results.
-- **A repeat never issues again.** Retry and redeploy use the certificate that already exists. After an uncertain outcome VERNIMP reads the state back before it repeats anything.
-- **Changes are recorded.** The audit history is a hash chain, so later edits are detectable.
+- **Secrets are encrypted at rest.** Private keys and credentials are stored encrypted. A backup archive does not contain the key that opens it. Store both off the server, in separate places.
+- **Staging comes first.** By default, nothing is ordered from a production CA or written to a production system without an administrator’s approval that names the objects and actions. A standing approval can cover later renewals. Administrators can allow MCP tokens to act without this step.
+- **Live verification is separate.** Only a TLS connection opened by the server marks an endpoint as verified. Fingerprint, name and chain trust are separate results.
+- **Delivery retries reuse the existing certificate.** Redeploy uses the same version too. After an uncertain outcome VERNIMP reads the state back before it repeats anything.
+- **Changes are recorded.** The audit history is a hash chain that shows changed entries. To detect a complete rewrite or rollback, keep a recorded audit position outside the server.
 
 ## Project status
 
@@ -96,7 +121,11 @@ Release archives come from [tools/package.ps1](tools/package.ps1), which also co
 | Daily work, monitoring and updates | [Operations guide](docs/operations/README.md) |
 | Something went wrong | [Recovery runbook](docs/RUNBOOK.md) |
 
-Report bugs and ask questions in the [issues](https://github.com/Rismondo-NET/VERNIMP/issues). Remove host names, addresses and credentials first.
+Public issues need invented examples. Remove identifying details, credentials and captures. [Report vulnerabilities privately](https://github.com/Rismondo-NET/VERNIMP/security/advisories/new).
+
+- [Report an integration result](https://github.com/Rismondo-NET/VERNIMP/issues/new?template=integration-report.yml), whether it worked or failed.
+- [Report a bug](https://github.com/Rismondo-NET/VERNIMP/issues/new?template=bug.yml) or [request an integration](https://github.com/Rismondo-NET/VERNIMP/issues/new?template=integration-request.yml).
+- [Flag a documentation problem](https://github.com/Rismondo-NET/VERNIMP/issues/new?template=documentation.yml) or [ask a question](https://github.com/Rismondo-NET/VERNIMP/issues/new?template=question.yml).
 
 [Contribute](CONTRIBUTING.md) · [Report a security issue](SECURITY.md) · [HTTP API](api/openapi.yaml) · [Agent protocol](docs/WORKER-PROTOCOL.md)
 

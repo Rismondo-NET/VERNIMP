@@ -104,6 +104,7 @@ func splitAuthorityOtherRefs() []struct{ table, column string } {
 		{"ca_profiles", "account_key_secret_id"},
 		{"ca_profiles", "eab_hmac_secret_id"},
 		{"connection_profiles", "auth_secret_id"},
+		{"discovery_ssh_hosts", "key_secret_id"},
 		{"discovery_sources", "ct_token_secret_id"},
 		{"dns_profiles", "credential_secret_id"},
 		{"heartbeat_settings", "url_secret_id"},

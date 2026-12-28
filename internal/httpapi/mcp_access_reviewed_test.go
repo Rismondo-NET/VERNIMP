@@ -255,6 +255,7 @@ GET /api/v1/discovery/monitor-policy
 GET /api/v1/discovery/monitored-endpoints
 GET /api/v1/discovery/monitored-endpoints/{id}
 GET /api/v1/discovery/policy
+GET /api/v1/discovery/ssh-hosts
 GET /api/v1/discovery/scan-jobs
 GET /api/v1/discovery/scan-runs/{id}
 GET /api/v1/discovery/sightings
@@ -266,12 +267,16 @@ GET /api/v1/discovery/summary
 DELETE /api/v1/discovery/ct-watches/{id}
 DELETE /api/v1/discovery/ct-watches/{id}/issuances/{sightingId}/acknowledgement
 DELETE /api/v1/discovery/monitored-endpoints/{id}
+DELETE /api/v1/discovery/ssh-hosts/{id}
 DELETE /api/v1/discovery/scan-jobs/{id}
 DELETE /api/v1/discovery/sightings/{id}/claim/draft
 POST /api/v1/discovery/ct-watches
 POST /api/v1/discovery/ct-watches/{id}/poll
 POST /api/v1/discovery/monitored-endpoints
 POST /api/v1/discovery/monitored-endpoints/{id}/probe
+POST /api/v1/discovery/ssh-hosts
+POST /api/v1/discovery/ssh-hosts/{id}/replace-key
+POST /api/v1/discovery/ssh-hosts/{id}/run
 POST /api/v1/discovery/scan-jobs
 POST /api/v1/discovery/scan-jobs/{id}/run
 POST /api/v1/discovery/sightings/{id}/claim
@@ -282,6 +287,7 @@ PUT /api/v1/discovery/monitor-policy
 PUT /api/v1/discovery/monitored-endpoints/{id}
 PUT /api/v1/discovery/networks
 PUT /api/v1/discovery/policy
+PUT /api/v1/discovery/ssh-hosts/{id}
 PUT /api/v1/discovery/scan-jobs/{id}
 `},
 	{area: "reports", kind: mcpRead, routes: `

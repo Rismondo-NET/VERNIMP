@@ -56,6 +56,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/linuxservices"
 	"github.com/Rismondo-NET/VERNIMP/internal/mysqlwire"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/updates"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
@@ -2914,12 +2915,355 @@ func TestLinuxDefaultHostname(t *testing.T) {
 	}
 }
 
+func TestLinuxSetupReviewChangesNameWithoutWriting(t *testing.T) {
+	t.Parallel()
+	c := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	cert, pem := setupTestRoot(t)
+	o := linuxInstallOptions{setup: writeSetup(t, setupJSON(t, map[string]any{"version": 1, "serverUrl": "https://worker.lab.test:9443", "rootPem": pem, "rootSha256": pki.Fingerprint(cert)}))}
+	h := testLinuxHost(t, &systemdLog{})
+	h.hostname = func() (string, error) { return "web01", nil }
+	checked := false
+	h.listener = func(_ context.Context, _ clock.Clock, config linuxConfig, _ linuxSetup, _ io.Writer) error {
+		checked = true
+		if config.Hostname != "new.lab.test" {
+			t.Fatal("did not use corrected name")
+		}
+		return errors.New("agent port off")
+	}
+	var out bytes.Buffer
+	err := h.install(t.Context(), c, "1.2.3", o, strings.NewReader("short\nold.lab.test\nname\nNEW.lab.test.\n\n"), &out)
+	if err == nil || checked || !linuxMissing(h.paths.state) || !strings.Contains(out.String(), "new.lab.test") {
+		t.Fatalf("review: %v %s", err, out.String())
+	}
+	o.hostname = "new.lab.test"
+	err = h.install(t.Context(), c, "1.2.3", o, strings.NewReader("yes\n\n"), &out)
+	if err == nil || !strings.Contains(out.String(), "Blocked") || !checked || !linuxMissing(h.paths.configDir) {
+		t.Fatalf("blocked: %v", err)
+	}
+}
+
+func TestLinuxSetupInterruptDuringCheck(t *testing.T) {
+	t.Parallel()
+	c := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	cert, pem := setupTestRoot(t)
+	pin := pki.Fingerprint(cert)
+	o := linuxInstallOptions{setup: writeSetup(t, setupJSON(t, map[string]any{"version": 1, "serverUrl": "https://worker.lab.test:9443", "rootPem": pem, "rootSha256": pin}))}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	h := testLinuxHost(t, &systemdLog{})
+	h.listener = func(context.Context, clock.Clock, linuxConfig, linuxSetup, io.Writer) error {
+		cancel()
+		return errors.New("worker request failed")
+	}
+	var out bytes.Buffer
+	err := h.install(ctx, c, "1.2.3", o, strings.NewReader("yes\n\n"), &out)
+	if err == nil || !strings.Contains(err.Error(), "cancelled") || strings.Contains(out.String(), "Can wait") || !linuxMissing(h.paths.state) {
+		t.Fatalf("interrupted check: %v %s", err, out.String())
+	}
+}
+
+func TestLinuxSetupInputInterrupt(t *testing.T) {
+	t.Parallel()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := (linuxSetupInput{ctx, r}).Read(make([]byte, 1)); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+}
+
+func TestLinuxCheckListener(t *testing.T) {
+	t.Parallel()
+	c := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	for _, status := range []int{404, 429, 503} {
+		s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != "GET" || r.ContentLength != 0 || len(r.TLS.PeerCertificates) > 0 {
+				t.Error("expected anonymous read")
+			}
+			w.Header().Set("Date", c.Now().Add(-6*time.Minute).Format(http.TimeFormat))
+			w.WriteHeader(status)
+		}))
+		setup := linuxSetup{sha256: pki.Fingerprint(s.Certificate()), rootPEM: pki.EncodeCertificatesPEM(s.Certificate())}
+		var out strings.Builder
+		err := linuxCheckListener(t.Context(), c, linuxConfig{Server: s.URL}, setup, &out)
+		s.Close()
+		if err != nil || !strings.Contains(out.String(), "Can wait: the computer clock differs from the server by 6m0s") {
+			t.Fatalf("HTTP %d, clock warning: %v %s", status, err, out.String())
+		}
+	}
+}
+
+// The same cases are run against the 19676391 installer during compatibility
+// checks. A failed enrollment still leaves the program ready for a retry.
+func TestLinuxSilentCompatibility(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		skew    time.Duration
+		status  int
+		offline bool
+	}{
+		{"clock6min", -6 * time.Minute, 200, false}, {"busy503", 0, 503, false}, {"busy429", 0, 429, false}, {"offline", 0, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+			var requests atomic.Int32
+			s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Date", c.Now().Add(tc.skew).Format(http.TimeFormat))
+				if strings.HasSuffix(r.URL.Path, "/enrol") {
+					requests.Add(1)
+					w.WriteHeader(202)
+					return
+				}
+				w.WriteHeader(tc.status)
+			}))
+			defer s.Close()
+			pin := pki.Fingerprint(s.Certificate())
+			o := linuxInstallOptions{silent: true, rootSHA256: pin, setup: writeSetup(t, setupJSON(t, map[string]any{"version": 1, "serverUrl": s.URL, "rootPem": string(pki.EncodeCertificatesPEM(s.Certificate())), "rootSha256": pin}))}
+			if tc.offline {
+				s.Close()
+			}
+			h := testLinuxHost(t, &systemdLog{})
+			h.listener = linuxCheckListener
+			h.machine = func(context.Context, int, io.Writer) error { return errors.New("low space") }
+			var out strings.Builder
+			err := h.install(t.Context(), c, "1.2.3", o, refuseRead{t}, &out)
+			if (err != nil) != tc.offline || linuxMissing(h.paths.serviceImage) || linuxMissing(h.paths.config) {
+				t.Fatalf("installation: %v", err)
+			}
+			prefix := fmt.Sprintf("Agent address:    %s\nHostname:         linux.lab.test\nRoot SHA-256:     %s (matches --root-sha256)\nInstalled the agent, systemd service and update watchdog. Configuration is in %s and protected state is in %s.\n", s.URL, pin, h.paths.config, h.paths.state)
+			key, loadErr := linuxLoadIdentityKey(h.paths.state)
+			if loadErr != nil {
+				t.Fatal(loadErr)
+			}
+			var expected strings.Builder
+			expected.WriteString(prefix)
+			if err := linuxPrintFingerprint(&expected, key); err != nil {
+				t.Fatal(err)
+			}
+			if tc.offline {
+				if requests.Load() != 0 || !strings.Contains(err.Error(), "resume with vernimp-agent enroll --adopt") {
+					t.Fatalf("offline recovery: %v", err)
+				}
+			} else {
+				if requests.Load() != 1 {
+					t.Fatal("expected one enrollment")
+				}
+				expected.WriteString("This computer asked to join. An administrator confirms it under Agents in the console. It only inspects until you allow delivery on its page.\n")
+			}
+			if out.String() != expected.String() {
+				t.Fatalf("silent output changed: got %d bytes, want %d", out.Len(), expected.Len())
+			}
+		})
+	}
+}
+
+// What a silent reinstall says when the previous service does not start again,
+// or when it is cancelled, is the text of 19676391.
+func TestLinuxSilentReinstallFailures(t *testing.T) {
+	t.Parallel()
+	_, c, h, systemd, o := testLinuxSilentEnrollment(t, true)
+	systemd.hook = func(args []string) error {
+		if args[0] == "start" {
+			return errors.New("start failed")
+		}
+		return nil
+	}
+	run := func(ctx context.Context) string {
+		t.Helper()
+		systemd.calls = nil
+		return fmt.Sprint(h.install(ctx, c, "1.2.4", o, refuseRead{t}, io.Discard))
+	}
+	h.manage = func(ctx context.Context, args ...string) error {
+		if args[0] == "start" && ctx.Err() != nil {
+			t.Error("the start of the previous service was cancelled")
+		}
+		return systemd.manage(ctx, args...)
+	}
+	pending := filepath.Join(h.paths.state, "update-ready")
+	if err := os.WriteFile(pending, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := run(t.Context()), "an update of this agent is running. Wait a few minutes and run the setup again. Nothing was changed\nstart failed"; got != want {
+		t.Fatalf("failed restart: %q", got)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	systemd.hook = func(args []string) error {
+		if args[0] == "stop" {
+			cancel()
+			return ctx.Err()
+		}
+		return nil
+	}
+	// Unlike 19676391, the previous service comes back.
+	if got := run(ctx); got != "could not stop the agent. Nothing was changed" || !slices.Equal(systemd.verbs(), []string{"stop", "start"}) {
+		t.Fatalf("cancelled: %q %v", got, systemd.verbs())
+	}
+}
+
+func TestLinuxCheckListenerTenant(t *testing.T) {
+	t.Parallel()
+	a, c, _, _ := testLinuxWorkerListener(t)
+	root, err := a.CA.AgentRoot(store.Tenant{ID: "alpha", Created: c.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := root.IssueServer([]string{root.Name}, c.Now(), 48*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair, err := tls.X509KeyPair(leaf.CertPEM, leaf.Key.Reveal())
+	leaf.Key.Zero()
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := a.API.WorkerHandler()
+	var calls atomic.Int32
+	s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != root.Name || r.TLS.ServerName != root.Name {
+			t.Error("wrong tenant routing")
+		}
+		calls.Add(1)
+		handler.ServeHTTP(w, r)
+	}))
+	s.TLS = &tls.Config{Certificates: []tls.Certificate{pair}, Time: c.Now, MinVersion: tls.VersionTLS12}
+	s.StartTLS()
+	defer s.Close()
+	setup := linuxSetup{sha256: pki.Fingerprint(root.Certificate()), rootPEM: pki.EncodeCertificatesPEM(root.Certificate())}
+	if err := linuxCheckListener(t.Context(), c, linuxConfig{Server: s.URL}, setup, io.Discard); err != nil || calls.Load() != 1 {
+		t.Fatalf("tenant probe: %v", err)
+	}
+}
+
+func TestLinuxInstallProgramSpace(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		disk unix.Statfs_t
+		pass bool
+	}{
+		{"read only", unix.Statfs_t{Flags: unix.ST_RDONLY, Bavail: 8, Bsize: 4096}, false},
+		{"low", unix.Statfs_t{Bavail: 2, Frsize: 1024, Bsize: 4096}, false},
+		{"enough", unix.Statfs_t{Bavail: 3, Frsize: 1024, Bsize: 512}, true},
+		{"fallback", unix.Statfs_t{Bavail: 3, Bsize: 1024}, true},
+	} {
+		if err := linuxProgramSpace(tc.disk, "/usr/local/lib", 1024, io.Discard); (err == nil) != tc.pass {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+	}
+}
+
+func TestLinuxInstallCommandChecks(t *testing.T) {
+	t.Parallel()
+	if linuxSystemHost.machine == nil || linuxSystemHost.listener == nil {
+		t.Fatal("missing installer checks")
+	}
+	c := skippingClock{clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))}
+	cert, pem := setupTestRoot(t)
+	path := writeSetup(t, setupJSON(t, map[string]any{"version": 1, "serverUrl": "https://worker.lab.test:9443", "rootPem": pem, "rootSha256": pki.Fingerprint(cert)}))
+	h := testLinuxHost(t, &systemdLog{})
+	var checks, probes, active int
+	h.machine = func(context.Context, int, io.Writer) error {
+		checks++
+		if checks > 1 {
+			return errors.New("low space")
+		}
+		return nil
+	}
+	h.listener = func(context.Context, clock.Clock, linuxConfig, linuxSetup, io.Writer) error {
+		probes++
+		return errors.New("agent port off")
+	}
+	h.manage = func(ctx context.Context, args ...string) error {
+		if args[0] == "is-active" {
+			active++
+			if active != 1 {
+				return errors.New("restarting")
+			}
+		}
+		return ctx.Err()
+	}
+	var out strings.Builder
+	run := func(input string) error {
+		out.Reset()
+		return h.installCommand(t.Context(), c, "1.2.3", []string{"--setup", path}, strings.NewReader(input), &out)
+	}
+	if err := run("yes\noffline\n"); err != nil || checks != 1 || probes != 1 || active != 6 || !strings.Contains(out.String(), "sudo systemctl status "+linuxWatchdogPath) || c.Elapsed() != 5*time.Second {
+		t.Fatalf("offline install: %v %s", err, out.String())
+	}
+	if err := run("yes\n"); err != nil || checks != 2 || probes != 2 || !strings.Contains(out.String(), "low space") || !strings.Contains(out.String(), "Can wait: agent port off") {
+		t.Fatalf("repair: %v %s", err, out.String())
+	}
+	if err := run("name\nother.lab.test\nyes\n"); !errors.Is(err, ErrInstallCancelled) || strings.Contains(out.String(), "name to correct") || strings.Contains(out.String(), "other.lab.test") {
+		t.Fatalf("rename: %v %s", err, out.String())
+	}
+	// Interrupt the new-key question after systemd stopped the old service.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	restarted := false
+	h.manage = func(ctx context.Context, args ...string) error {
+		if args[0] == "start" {
+			_, bounded := ctx.Deadline()
+			restarted = bounded && ctx.Err() == nil
+		}
+		return ctx.Err()
+	}
+	out.Reset()
+	answers := io.MultiReader(strings.NewReader("yes\n"), readerFunc(func([]byte) (int, error) { cancel(); return 0, ctx.Err() }))
+	err := h.installCommand(ctx, c, "1.2.3", []string{"--setup", path, "--hostname", "other.lab.test"}, answers, &out)
+	if !errors.Is(err, ErrInstallCancelled) || !restarted || !strings.Contains(out.String(), "new key") || strings.Contains(out.String(), "Installing program") {
+		t.Fatalf("restart: %v %s", err, out.String())
+	}
+}
+
+func TestLinuxAskNameEOF(t *testing.T) {
+	t.Parallel()
+	name, err := linuxAskName(bufio.NewReader(strings.NewReader("host.lab.test")), io.Discard)
+	if err != nil || name != "host.lab.test" {
+		t.Fatal(name, err)
+	}
+	if _, err := linuxAskName(bufio.NewReader(strings.NewReader("")), io.Discard); err == nil || !strings.Contains(err.Error(), "--hostname NAME") {
+		t.Fatal(err)
+	}
+}
+
+func TestLinuxSetupReviewLine(t *testing.T) {
+	t.Parallel()
+	js, err := os.ReadFile("../../web/static/views-hosts.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, after, ok := strings.Cut(string(js), "const reviewLinux = (origin, line) => \x60")
+	line, _, end := strings.Cut(after, "\x60")
+	if !ok || !end {
+		t.Fatal("missing interactive command")
+	}
+	line = strings.NewReplacer("${origin}", "https://worker.lab.test:9443", "${line}", "printf verified").Replace(line)
+	for _, shell := range []string{"sh", "bash"} {
+		for _, answer := range []string{"yes", "no", ""} {
+			cmd := exec.CommandContext(t.Context(), shell, "-c", line)
+			cmd.Stdin = strings.NewReader(answer + "\n")
+			out, err := cmd.CombinedOutput()
+			if (err == nil) != (answer == "yes") || bytes.Contains(out, []byte("verified")) != (answer == "yes") || !bytes.Contains(out, []byte("worker.lab.test:9443")) {
+				t.Errorf("%s %q: %v %s", shell, answer, err, out)
+			}
+		}
+	}
+}
 func TestLinuxConfirmSetupRequiresYes(t *testing.T) {
 	t.Parallel()
 	setup := linuxSetup{server: "https://worker.example.test:8444", sha256: strings.Repeat("ab", 32)}
 	for _, input := range []string{"yes\n", "yes", "  yes \r\n"} {
 		var out bytes.Buffer
-		if err := linuxConfirmSetup(strings.NewReader(input), &out, setup, "web01"); err != nil {
+		if err := linuxConfirmSetup(strings.NewReader(input), &out, setup, "web01", true); err != nil {
 			t.Fatalf("%q: %v", input, err)
 		}
 		for _, want := range []string{setup.server, setup.sha256, "web01", "Type yes"} {
@@ -2929,7 +3273,7 @@ func TestLinuxConfirmSetupRequiresYes(t *testing.T) {
 		}
 	}
 	for _, input := range []string{"", "\n", "y\n", "YES\n", "yes please\n", "no\n", strings.Repeat("y", 100) + "\n"} {
-		if err := linuxConfirmSetup(strings.NewReader(input), &bytes.Buffer{}, setup, "web01"); err == nil || !strings.Contains(err.Error(), "Nothing was written") {
+		if err := linuxConfirmSetup(strings.NewReader(input), &bytes.Buffer{}, setup, "web01", true); err == nil || !strings.Contains(err.Error(), "Nothing was written") {
 			t.Fatalf("%q: accepted or unclear error %v", input, err)
 		}
 	}

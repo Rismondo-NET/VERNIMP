@@ -53,7 +53,7 @@ func onlyObservedEndpoint(endpoints []Endpoint, host string, port int) bool {
 // host is empty for one that was not imported or not found on a system.
 func importSeenAt(ctx context.Context, q Querier, version string) (host string, port int, err error) {
 	err = q.QueryRowContext(ctx, `SELECT s.host,s.port FROM discovery_imports i JOIN discovery_sightings s
-		ON s.id=i.sighting_id WHERE i.version_id=?`, version).Scan(&host, &port)
+		ON s.id=i.sighting_id WHERE i.version_id=? AND s.source_id='network_scan'`, version).Scan(&host, &port)
 	return host, port, notFound(err)
 }
 

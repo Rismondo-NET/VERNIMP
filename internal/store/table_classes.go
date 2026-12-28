@@ -179,6 +179,8 @@ var tableClasses = map[string]tableClass{
 	"discovery_policy":                tenantOnly,
 	"discovery_scan_attempts":         tenantOnly,
 	"discovery_scan_jobs":             tenantOnly,
+	"discovery_ssh_hosts":             tenantOnly,
+	"discovery_ssh_files":             tenantOnly,
 	"discovery_sightings":             tenantOnly,
 	"discovery_sources":               tenantOnly,
 	"report_provider":                 tenantOnly, // The sender a tenant prints on its own reports.

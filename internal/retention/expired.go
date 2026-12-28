@@ -103,7 +103,7 @@ func ReadUses(ctx context.Context, q store.Querier, now time.Time) (Uses, error)
 			WHERE fingerprint<>'' GROUP BY endpoint_id`, nil},
 		// Several certificates can be served at one place at the same time.
 		{u.fingerprints, "A discovery scan last found it in use.", `SELECT s.fingerprint,0 FROM discovery_sightings s JOIN discovery_sources d ON d.id=s.source_id
-			WHERE d.kind<>'ct_log' AND s.last_seen_ms=(SELECT max(last_seen_ms) FROM discovery_sightings WHERE source_id=s.source_id AND place=s.place)`, nil},
+			WHERE d.kind NOT IN ('ct_log','ssh_files') AND s.last_seen_ms=(SELECT max(last_seen_ms) FROM discovery_sightings WHERE source_id=s.source_id AND place=s.place)`, nil},
 		{u.fingerprints, "The console uses it.", `SELECT fingerprint,0 FROM console_selections`, nil},
 		{u.versions, "The console uses it.", `SELECT version_id,0 FROM console_selections`, nil},
 		{u.versions, "Its revocation at the CA is not confirmed yet.", `SELECT version_id,0 FROM acme_revocations WHERE state='unknown'`, nil},

@@ -87,6 +87,8 @@ var raisedAlerts = map[string][]alertCase{
 	`deploy/supersession.go | "consumer" | condition`:                                          {{"consumer", "target", "deploy_failed:b"}},
 	`discovery/ct_poll.go | ctWatchType | cause.DiscoveryCTExternal`:                           {{"discovery_ct_watch", "watch", cause.DiscoveryCTExternal}},
 	`discovery/ct_poll.go | ctWatchType | cause.DiscoveryCTPollFailed`:                         {{"discovery_ct_watch", "watch", cause.DiscoveryCTPollFailed}},
+	`discovery/ssh_jobs.go | sshObject | sshChanged`:                                           {{"discovery_ssh_host", "ssh", "ssh_host_key_changed"}},
+	`discovery/ssh_jobs.go | sshObject | sshFailed`:                                            {{"discovery_ssh_host", "ssh", "ssh_check_failed"}},
 	`discovery/scan.go | scanObject | cause.DiscoveryScanFailed`:                               {{"discovery_scan_job", "scan", cause.DiscoveryScanFailed}},
 	`erasure/erasure.go | AlertObjectType | ConditionInvalid`:                                  {{"system", "erasures", cause.ErasureLedgerInvalid}},
 	`erasure/erasure.go | AlertObjectType | ConditionWALUnconfirmed`:                           {{"system", "erasures", cause.ErasureWALUnconfirmed}},
@@ -157,6 +159,7 @@ var raisedAlerts = map[string][]alertCase{
 var alertLinks = map[string]string{
 	"acme_profile_account": "settings/acme/enroll", "agent_release": "settings/updates", "approval": "approvals", "ca_profile": "settings/ca?profile=ca", "ca_profile issuing": "settings/ca/vernimp/issuing", "ca_reissue": "certificates/replace/replacement",
 	"certificate": "certificates/a", "connection_profile": "consumers/connections/p", "consumer": "consumers/target", "customer_report": "reports/report/2026-11", "discovery_ct_watch": "discovery/ct-watches/watch",
+	"discovery_ssh_host": "discovery/ssh-hosts/ssh",
 	"discovery_scan_job": "discovery/scan-jobs", "dns_profile": "settings/dns?profile=dns", "dns_record": "settings/dns?profile=dns", "found_certificate": "discovery/sightings/sight_1", "job": "jobs/issue-a",
 	"monitored_endpoint": "discovery/monitored-endpoints/endpoint", "notification_channel": "settings/notifications", "release": "settings/updates", "scep_profile": "settings/scep/scep", "sign_in": "settings/signin", "system_setup": "secure/setup",
 	"tenant": "settings/tenants", "worker_host": "hosts/host-1",
@@ -242,6 +245,8 @@ func alertFixture(t *testing.T) *Service {
  INSERT INTO scep_profiles(id,name,ca_id,environment,policy,created_by,created_ms,updated_ms) VALUES('scep','Printer enrollment','ca','lab','{}','requester',0,0);
  INSERT INTO discovery_sources(id,kind,name) VALUES('ct','ct','CT');
  INSERT INTO discovery_ct_watches(id,source_id,domain,interval_seconds,expected_issuers,paused,revision) VALUES('watch','ct','example.test',3600,'[]',0,1);
+ INSERT INTO secrets(id,object_id,purpose,key_version,wrapped_dek,ciphertext,created_ms) VALUES('ssh-secret','ssh','discovery-ssh-key',1,X'00',X'00',0);
+ INSERT INTO discovery_ssh_hosts(id,settings,public_key,key_secret_id,revision) VALUES('ssh','{"name":"File server"}','','ssh-secret',1);
  INSERT INTO discovery_scan_jobs(id,name,settings,paused,revision) VALUES('scan','Server room','{}',0,1);
  INSERT INTO customer_reports(id,revision,customer,spec,created_ms) VALUES('report',1,'Example Customer','{}',0);
  INSERT INTO monitored_endpoints(id,name,host,port,protocol,sni,interval_seconds,thresholds,paused,next_probe_ms) VALUES('endpoint','Intranet','web.example.test',443,'tls','web.example.test',3600,'[]',0,0);`)

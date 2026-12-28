@@ -226,3 +226,43 @@ test('a place that a replaced device does not have says so and keeps its action'
   assert.equal(next.label, 'Deliver');
   assert.match(next.note, /did not have this place/);
 });
+
+test('after returning, only deliverable test certificates are offered, newest first, with older choices available', async () => {
+  const ready = { ...cert, totalBindings: 0, verifiedBindings: 0, notAfter: '2026-03-01T00:00:00Z' };
+  const rows = Array.from({ length: 5 }, (_, i) => ({ ...ready, id: 'ready' + i, name: 'Ready ' + i, createdAt: '2025-12-2' + i + 'T00:00:00Z' }));
+  const excluded = [
+    // Imports are identified on the binding. The inventory flags a restricted
+    // imported key and counts the original place, never an 'imported' field.
+    { name: 'Restricted import', keyDeliveryRestricted: true, totalBindings: 1 },
+    { environment: 'production' }, { deleted: true }, { source: 'scep' }, { source: 'est' }, { source: 'csr' },
+    { state: 'expired' }, { state: 'revoked' }, { notAfter: '2025-12-01T00:00:00Z' }, { leakedKeyValid: true },
+    { archived: true }, { keyDeliveryRestricted: true }, { keyComputer: { id: 'host' } }, { registrationOnly: true },
+    { registrationFor: [{ id: 'p' }] }, { totalBindings: 1 },
+  ];
+  const certificates = [...rows, ...excluded.map((change, i) => ({ ...ready, ...change, id: 'excluded' + i })),
+    ...rows.map((row, i) => ({ ...row, currentVersion: 0, id: 'pending' + i, name: 'Order ' + i }))];
+  const text = await consoleViews({ certificates: { certificates } }).review();
+  assert.deepEqual([...text.matchAll(/href="#secure\?certificate=([^"]+)"/g)].map((m) => m[1]), rows.map((r) => r.id).reverse());
+  assert.match(text, /Use Ready 2[^]*Show 2 more[^]*Use Ready 1/);
+  assert.match(text, /Check Order 4[^]*Check Order 2[^]*Show 2 more[^]*Check Order 0/);
+  assert.match(text, /Refresh certificates/);
+  assert.match(await consoleViews({ certificates: null }).review(), /Could not load <a href="#certificates">Certificates/);
+});
+
+test('delivery evidence never overrules expiry, a refusal, another served version or an unresolved incident', async () => {
+  for (const [fields, message] of [
+    [{ state: 'expired' }, /expired/], [{ state: 'revoked' }, /revoked/],
+    [{ trouble: { kind: 'renewal' }, status: { code: 'failed' } }, /review the problem/],
+    [{ trouble: { kind: 'not_accepted', code: 'name' } }, /does not cover/],
+    [{ environment: 'staging', trouble: { kind: 'not_accepted', code: 'untrusted' } }, /fingerprint matches.*common in staging.*Skip this step/],
+    [{ trouble: { kind: 'wrong_served' } }, /another certificate/], [{ trouble: { kind: 'old_served' } }, /another certificate/],
+    [{ trouble: { kind: 'renewal' }, seen: 'other' }, /another certificate/],
+    [{ status: { code: 'undelivered' }, verifiedBindings: 0 }, /has not been delivered/],
+    [{ servedNotAfter: '2025-11-02T10:00:00Z' }, /last seen has expired/],
+    [{ verifiedBindings: 0 }, /Delivery is not confirmed/],
+  ]) {
+    const text = await consoleViews({ certificates: { certificates: [{ ...cert, ...fields }] } }).review();
+    assert.match(text, message);
+    assert.doesNotMatch(text, /Seen live|VERNIMP has seen a certificate in use/);
+  }
+});

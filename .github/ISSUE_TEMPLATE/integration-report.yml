@@ -1,0 +1,70 @@
+name: Integration report
+description: Share a success, partial result or failure on a specific system.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Remove host names, addresses, account names, tenant IDs, tokens, keys, device configurations and captures. Use invented examples.
+        [Report vulnerabilities privately](https://github.com/Rismondo-NET/VERNIMP/security/advisories/new).
+  - type: input
+    id: version
+    attributes:
+      label: VERNIMP version
+      description: Include the agent version if used.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System, edition and version
+      description: Include the firmware or API version if known. Say which details are unknown.
+    validations:
+      required: true
+  - type: dropdown
+    id: environment
+    attributes:
+      label: Test environment
+      options:
+        - Real device
+        - Virtual machine
+        - Container
+        - Vendor sandbox
+        - Simulator
+        - Other (describe below)
+    validations:
+      required: true
+  - type: input
+    id: operation
+    attributes:
+      label: Operation and destination
+      description: For example, first delivery, replacement, scheduled renewal or rollback on the web interface.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What worked or failed?
+      description: Describe the steps and outcome, including any recovery needed.
+    validations:
+      required: true
+  - type: textarea
+    id: readback
+    attributes:
+      label: Management read-back
+      description: Which certificate did the system report as selected? Say if unknown or unavailable.
+    validations:
+      required: true
+  - type: textarea
+    id: tls
+    attributes:
+      label: Live TLS check
+      description: Did the endpoint serve the expected certificate? Include name and trust results if known. Say if not checked or no endpoint exists.
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Public information
+      options:
+        - label: I have removed the sensitive details listed above.
+          required: true

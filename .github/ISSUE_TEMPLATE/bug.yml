@@ -1,0 +1,37 @@
+name: Bug report
+description: Describe a reproducible problem in VERNIMP.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Remove host names, addresses, account names, tenant IDs, tokens, keys, device configurations and captures. Use invented examples.
+        [Report vulnerabilities privately](https://github.com/Rismondo-NET/VERNIMP/security/advisories/new).
+  - type: input
+    id: version
+    attributes:
+      label: VERNIMP version
+      description: Include agent version and operating system if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Use a small example with invented values.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual result
+      description: What did you expect and what happened instead?
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Public information
+      options:
+        - label: I have removed the sensitive details listed above.
+          required: true

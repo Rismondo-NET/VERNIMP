@@ -278,7 +278,13 @@ func (c *command) questions(ctx context.Context, f setupFlags, version string) (
 	if err != nil {
 		return a, err
 	}
-	c.say("\nVERNIMP %s: installation\n\nPress Enter to accept the value in brackets. Nothing is changed until you confirm at the end.\n", version)
+	c.say("\nVERNIMP %s: installation\n\nEnter accepts each proposed value. Ctrl+C cancels.\nNo installation changes until you type y at review.\nBrowsers use this address. Set up the separate agent\nport later in the console.\n", version)
+	return c.askFields(ctx, a, f, own, choices, false)
+}
+
+// askFields also edits a single field at review. The other fields come
+// from the previous answers, even when a proposal has since changed.
+func (c *command) askFields(ctx context.Context, a Answers, f setupFlags, own, choices []localAddress, edit bool) (Answers, error) {
 	n, total := 0, 0
 	for _, given := range []string{f.listen, f.names, f.dataDir} {
 		if given == "" {
@@ -292,7 +298,10 @@ func (c *command) questions(ctx context.Context, f setupFlags, version string) (
 	proposal := netip.MustParseAddrPort(a.Listen)
 	if f.listen == "" {
 		title("Address of the console")
-		c.say("%s", usedPortNote(proposal))
+		c.say("   Choose a private IP your browser can reach.\n   For SSH access only, enter 127.0.0.1:8443.\n")
+		if !edit {
+			c.say("%s", usedPortNote(proposal))
+		}
 		question := "   Address and port [" + proposal.String() + "]: "
 		var ips []netip.Addr
 		switch {
@@ -309,7 +318,7 @@ func (c *command) questions(ctx context.Context, f setupFlags, version string) (
 			}
 			question = "   Number, or address and port [" + proposal.String() + "]: "
 		case len(choices) == 0:
-			c.say("   This server has no private address. The console is then reachable only on the server\n   itself, or from your computer through an SSH tunnel. The last screen shows the command.\n")
+			c.say("   This server has no private address. Use SSH.\n   The last screen shows the tunnel command.\n")
 		}
 		if err := c.ask(question, proposal.String(), func(typed string) string {
 			ap, problem := parseListen(typed, proposal, ips)
@@ -328,15 +337,15 @@ func (c *command) questions(ctx context.Context, f setupFlags, version string) (
 	if f.names == "" {
 		title("Name of the console")
 		proposed := strings.Join(a.AllowedHosts[1:], ", ")
-		if ip.IsLoopback() {
+		if ip.IsLoopback() && !edit {
 			proposed = ""
 		}
-		c.say("   The name people type in the browser. The address %s always works too.\n", ip)
+		c.say("   Optional browser name, e.g. console.example.test.\n   Use %s without public DNS.\n", ip)
 		question := "   Name [" + proposed + "]: "
 		if proposed == "" {
-			question = "   Name, for example console.example.test, or Enter for none: "
+			question = "   Name (e.g. console.example.test), Enter for none: "
 		} else {
-			c.say("   Type none to use only the address, or several names separated by commas.\n")
+			c.say("   Type none for IP only, or names separated by commas.\n")
 		}
 		if err := c.ask(question, proposed, func(typed string) string {
 			names, problem := parseNames(typed, a.Listen)
@@ -347,17 +356,20 @@ func (c *command) questions(ctx context.Context, f setupFlags, version string) (
 		}); err != nil {
 			return a, err
 		}
+	} else {
+		a.AllowedHosts, _ = parseNames(f.names, a.Listen)
+	}
+	if f.names == "" || edit && f.listen == "" {
 		for _, name := range a.AllowedHosts[1:] {
 			if _, err := netip.ParseAddr(name); err != nil && !ip.IsLoopback() {
 				note, _ := c.host.lookupName(ctx, name).about(name, ip)
 				c.say("   %s\n", note)
 			}
 		}
-	} else {
-		a.AllowedHosts, _ = parseNames(f.names, a.Listen)
 	}
 	if f.dataDir == "" {
 		title("Folder for the database and its backups")
+		c.say("   Choose a new folder. This choice is permanent.\n   Leave space for future backups.\n")
 		free := ""
 		if n, err := c.host.space(a.DataDir); err == nil {
 			free = " (" + size(n) + " free)"
@@ -420,30 +432,127 @@ func (c *command) planFirewall(ctx context.Context, a Answers, ask, want bool) (
 	return &s.firewallRule, nil
 }
 
-// confirmPlan shows once, before anything is written, what will be done.
-func (c *command) confirmPlan(b *Bundle, a Answers, set serverSettings, rule *firewallRule) error {
+// reviewPlan is for a fresh interactive installation only. A change to the
+// listener invalidates any firewall consent for the previous address.
+func (c *command) reviewPlan(ctx context.Context, i systemInfo, b *Bundle, a Answers, named settingsAnswers, force, open bool) (Answers, bool, *firewallRule, error) {
+	var rule *firewallRule
+	checkFirewall := true
+	for {
+		forced, err := c.preflight(ctx, i, b, a, named, nil, force)
+		if err != nil && !errors.Is(err, errPreflightBlocked) {
+			return a, false, nil, err
+		}
+		blocked := err != nil
+		if blocked {
+			c.say("Fix the problem and type r to check again.\n")
+		} else {
+			c.say("Passed: service checks, disk space and HTTPS port.\n")
+			if checkFirewall {
+				c.firewallNote = ""
+				rule, err = c.planFirewall(ctx, a, true, open)
+				if err != nil {
+					return a, false, nil, err
+				}
+				checkFirewall = false
+			}
+			c.showPlan(b, a, freshSet(named), rule)
+		}
+		c.say("Type 1 to change address, 2 names or 3 folder.\n")
+		if !blocked && (rule != nil || c.firewallNote != "") {
+			c.say("Type 4 to reconsider the firewall rule.\n")
+		}
+		prompt := "Install now? [y/N]: "
+		if blocked {
+			prompt = "Check again, change or cancel [r/1-3/N]: "
+		}
+	askAgain:
+		typed, readErr := c.input(prompt)
+		if readErr != nil {
+			return a, false, nil, readErr
+		}
+		switch strings.ToLower(typed) {
+		case "y", "yes":
+			if !blocked {
+				return a, forced, rule, nil
+			}
+		case "", "n", "no":
+			return a, false, nil, errStopped
+		case "r":
+			i = c.host.info(ctx)
+			continue
+		case "4":
+			if !blocked && (rule != nil || c.firewallNote != "") {
+				checkFirewall, open = true, false
+				continue
+			}
+		case "1", "2", "3":
+			f := setupFlags{listen: a.Listen, names: strings.Join(a.AllowedHosts[1:], ","), dataDir: a.DataDir}
+			if f.names == "" {
+				f.names = "none"
+			}
+			switch typed {
+			case "1":
+				f.listen = ""
+			case "2":
+				f.names = ""
+			case "3":
+				f.dataDir = ""
+			}
+			own, _ := c.host.addresses()
+			next, e := c.askFields(ctx, a, f, own, consoleAddresses(own), true)
+			if e != nil {
+				return a, false, nil, e
+			}
+			if e = next.validate(); e != nil {
+				return a, false, nil, e
+			}
+			if e = validateSettings(next.config(), freshSet(named)); e != nil {
+				return a, false, nil, e
+			}
+			if next.Listen != a.Listen {
+				checkFirewall, open = true, false
+			}
+			a = next
+			continue
+		}
+		if blocked {
+			c.say("Type r to check again, 1, 2, 3 or n to cancel.\n")
+		} else {
+			c.say("Type y for yes or n for no, or a setting number.\n")
+		}
+		goto askAgain
+	}
+}
+
+func (c *command) showPlan(b *Bundle, a Answers, set serverSettings, rule *firewallRule) {
 	c.say("VERNIMP %s will be installed like this:\n\n", b.Version)
-	row := func(name, value string) { c.say("   %-11s%s\n", name, value) }
-	row("Address", a.Listen)
-	row("Names", strings.Join(a.AllowedHosts, ", "))
-	row("Data", a.DataDir)
+	row := func(name, value string) { c.say(" %-12s%s\n", name, value) }
+	row("1 Address", a.Listen)
+	row("2 Names", strings.Join(a.AllowedHosts, ", "))
+	row("3 Data", a.DataDir)
+	if rule != nil {
+		row("4 Firewall", fmt.Sprintf("%s opens port %d %s", rule.Tool, rule.Port, rule.scope()))
+	} else {
+		row("Firewall", "no rule added")
+	}
+	if netip.MustParseAddrPort(a.Listen).Addr().IsLoopback() {
+		row("Access", "this server or an SSH tunnel only")
+	} else {
+		row("Access", "anyone who can reach this port")
+	}
 	row("Program", optDir)
-	row("Settings", configDir+", with the key that encrypts the database")
-	row("Services", "vernimpd, a daily backup and the updater, started by systemd")
-	row("Account", account+", a system account nobody can sign in with")
+	row("Settings", configDir+" and the database key")
+	row("Services", "systemd starts vernimpd and enables")
+	row("", "daily backups and the updater")
+	row("Account", account+" (no login)")
+	row("Downloads", "none needed to finish installation")
+	row("Network", "HTTPS on the address above")
 	if set.UpdateRepository == "" {
 		row("Updates", "off")
 	} else {
-		row("Updates", "looks for new versions at github.com/"+set.UpdateRepository)
+		row("Updates", "checks github.com/"+set.UpdateRepository)
 	}
-	if rule != nil {
-		row("Firewall", fmt.Sprintf("%s opens port %d %s", rule.Tool, rule.Port, rule.scope()))
-	}
-	c.say("\n")
-	if yes, err := c.yesNo("Install now? [Y/n]: ", true); err != nil || yes {
-		return err
-	}
-	return errStopped
+	c.say("\nIf interrupted after y, repeat the same command.\nRecorded steps and data are kept. Finish setup first,\nthen remove the program if needed:\n  sudo /opt/vernimp/current/vernimp-installer uninstall\n")
 }
 
 // yesNo asks until the answer is one of those it names. Enter is the proposal.
@@ -508,34 +617,49 @@ func spelledFingerprint(digest string) string {
 func (c *command) handOver(ctx context.Context, a Answers, ca []byte, version string) error {
 	a = c.inUse(a)
 	link := app.SetupLink(c.origin(ctx, a), string(c.token.Reveal()))
+	c.say("\nInstalled. HTTPS answered on this server.\nSetup is waiting for the first administrator.\n\n1. Open the private link in your browser. Do not share it.\n")
 	until := c.tokenUntil.Local().Format("15:04 MST")
 	if c.linkToFile || !c.outTerminal() {
 		if err := c.host.write(setupLinkPath, []byte(link+"\n"), 0o600, rootOwner); err != nil {
 			return fmt.Errorf("the one-time link could not be written: %w", err)
 		}
-		c.say("\nThe link for the first administrator is in %s, which only root can read.\nIt works once, until %s. Show it with: sudo cat %s\n", setupLinkPath, until, setupLinkPath)
+		c.say("\nThe link for the first administrator is in %s, which only root can read.\nIt works once, until %s. Open it in your browser.\nShow it with: sudo cat %s\n", setupLinkPath, until, setupLinkPath)
 	} else {
 		if err := c.dropSetupLink(); err != nil {
 			return err
 		}
-		c.say("\nOpen this link in your browser to create the administrator:\n\n   %s\n\nIt works once, until %s.\n", link, until)
+		c.say("\n   %s\n\nIt works once, until %s.\n", link, until)
 	}
 	listen, _ := netip.ParseAddrPort(a.Listen)
 	if listen.Addr().IsLoopback() {
-		c.say("\nThe console answers only on this server. From your computer, first open an SSH tunnel\nand leave it open:\n\n   ssh -L %d:%s your-name@this-server\n", listen.Port(), a.Listen)
+		c.say("\nFrom your computer, open an SSH tunnel first.\nUse your SSH login and server. Leave it open.\n   ssh -L %d:%s your-name@this-server\n", listen.Port(), a.Listen)
 	}
+	c.say("\n2. Check the certificate before continuing.\n")
 	c.sayFingerprint(ctx, a, ca, version)
-	c.say("\nLink expired or lost? Make a new one: sudo %s setup-link\n", installerCommand)
+	c.say("\n3. Only after a match, create the administrator.\n")
+	cfg, err := c.retainedConfig()
+	if err != nil {
+		c.say("Cannot confirm whether this server is prepared for tenants.\nCheck the configuration before signing in.\n")
+	} else if cfg.PreparingTenants {
+		c.say("Stop before signing in for tenant conversion.\n")
+	} else {
+		c.say("4. Sign in. Follow the setup guide to back up and\n   request a test certificate from a staging issuer.\n")
+	}
+	c.say("\nCannot connect? Check the address and firewall for\nTCP port %d from your computer. Keep it private.\n", listen.Port())
+	if !listen.Addr().IsLoopback() {
+		c.say("If SSH works, use this tunnel on your computer.\nReplace your-name@this-server with your SSH login.\n   ssh -D 127.0.0.1:1080 your-name@this-server\nIn a separate Firefox profile, use Network Settings,\nManual proxy, SOCKS5, host 127.0.0.1, port 1080.\nAll browsing in that profile goes through this server.\nOpen the original link. Close the profile when done.\n")
+	}
+	c.say("\nLink expired or lost? Make a new one:\n   sudo %s setup-link\nStatus and service log:\n   sudo %s status\n   sudo journalctl -u vernimpd.service -b\n", installerCommand, installerCommand)
 	return nil
 }
 
 func (c *command) sayFingerprint(ctx context.Context, a Answers, ca []byte, version string) {
 	leaf, err := c.host.consoleLeaf(ctx, c.clk, a, ca, version)
 	if err != nil || !hashPattern.MatchString(leaf) {
-		c.say("\nThe browser will warn about the certificate. Its fingerprint could not be read now.\nThe CA certificate to trust is %s.\n", caPath)
+		c.say("\nIts fingerprint could not be read now. Stop here.\nCheck the service and request a new link.\nThe CA certificate to trust is %s.\n", caPath)
 		return
 	}
-	c.say("\nThe browser will warn: it does not know this server yet. Open the certificate in the warning\nand compare its SHA-256 fingerprint before you continue. Chrome and Edge show\n\n   %s\n\nFirefox and Safari show\n\n   %s\n\nIf it differs, close the page: you are not connected to this server.\n", leaf, spelledFingerprint(leaf))
+	c.say("\nIn the browser warning, view the server certificate.\nCompare every digit of its SHA-256 fingerprint.\nChrome and Edge show\n\n   %s\n\nFirefox and Safari show\n\n   %s\n\nIf it differs, close the page. Do not sign in.\n", leaf, spelledFingerprint(leaf))
 }
 
 func (c *command) dropSetupLink() error {
@@ -654,17 +778,28 @@ func (c *command) explain(ctx context.Context, err error) error {
 	return fmt.Errorf("%w\n\nNothing was changed", err)
 }
 
-// logTail shows why the service did not become ready.
+// Report only fixed diagnoses. Raw journal entries can contain secrets.
 func (c *command) logTail(ctx context.Context) {
-	lines := c.host.serviceLog(context.WithoutCancel(ctx))
-	if len(lines) == 0 {
-		return
+	log := strings.ToLower(strings.Join(c.host.serviceLog(context.WithoutCancel(ctx)), "\n"))
+	for _, test := range []struct{ match, need string }{
+		{"failed at step namespace", "mount namespaces"},
+		{"failed to set up mount namespacing", "mount namespaces"},
+		{"failed at step credentials", "systemd service credentials"},
+		{"failed to set up credentials", "systemd service credentials"},
+		{"failed at step seccomp", "seccomp system call filters"},
+		{"failed to apply syscall filters", "seccomp system call filters"},
+	} {
+		if strings.Contains(log, test.match) {
+			c.say("Service startup failed while setting up %s.\nUse a supported guest that allows this capability.\n", test.need)
+			return
+		}
 	}
-	c.say("\nThe last log lines of the service:\n\n")
-	for _, l := range lines {
-		c.say("   %s\n", quietControls(l))
+	for _, cause := range []string{"address already in use", "cannot listen", "permission denied", "no space left on device"} {
+		if strings.Contains(log, cause) {
+			c.say("Service log reports: %s.\n", cause)
+			return
+		}
 	}
-	c.say("\n")
 }
 
 // quietControls keeps a log line from controlling the terminal.

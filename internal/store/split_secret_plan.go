@@ -104,7 +104,7 @@ func splitSecretPurpose(purpose string) (SplitSecretClass, bool) {
 		return SplitSecretPlatformPair, true
 	case "acme-account-key", "acme-eab-hmac-key", "acme-server-eab", "certificate-key", "issuing-ca-key", "dns-credential",
 		"device-token", "certificate_assertion", "supplied_secret", "worker-pfx-password", "linux-pkcs12-password",
-		"discovery-cert-spotter-token", "heartbeat-url", "scep-challenge", "scep-ra-key", "scep-intune-key", "secret-store-sign-in":
+		"discovery-ssh-key", "discovery-cert-spotter-token", "heartbeat-url", "scep-challenge", "scep-ra-key", "scep-intune-key", "secret-store-sign-in":
 		return SplitSecretTenant, true
 	}
 	if field, ok := strings.CutPrefix(purpose, "notification_"); ok && field != "" {
@@ -301,6 +301,8 @@ func splitSecretReference(table, column string) (string, bool) {
 		// its owner in secrets, also after it was replaced.
 		credential := ` FROM main.secrets c WHERE c.id=r.secret_id AND c.purpose IN ('dns-credential','device-token','supplied_secret'))`
 		owner, purpose = `(SELECT c.object_id`+credential, `(SELECT c.purpose`+credential
+	case "discovery_ssh_hosts.key_secret_id":
+		owner, purpose = "r.id", "'discovery-ssh-key'"
 	case "discovery_sources.ct_token_secret_id":
 		owner = `CASE WHEN r.kind='ct_log' AND json_extract(r.settings,'$.provider')='cert_spotter'
 			AND (SELECT count(*) FROM json_each(r.settings) WHERE lower(key)='provider')=1 THEN r.id END`

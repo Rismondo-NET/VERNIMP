@@ -791,6 +791,14 @@ api:POST /api/v1/consumers/{id}/bindings/{bindingId}/initialization/preview
 api:POST /api/v1/consumers/{id}/bindings/{bindingId}/initialization/reauth
 api:POST /api/v1/consumers/{id}/bindings/{bindingId}/preflights
 `},
+	{step: "excluded", reason: "SSH inventory requires a separately provisioned host account and a verified host key after setup.", items: `
+api:GET /api/v1/discovery/ssh-hosts
+api:POST /api/v1/discovery/ssh-hosts
+api:PUT /api/v1/discovery/ssh-hosts/{id}
+api:DELETE /api/v1/discovery/ssh-hosts/{id}
+api:POST /api/v1/discovery/ssh-hosts/{id}/replace-key
+api:POST /api/v1/discovery/ssh-hosts/{id}/run
+`},
 	{step: "excluded", reason: "Deleting saved schedules, CT monitoring and adopting discovered certificates are administrative tasks after initial setup. CT fallback requires explicit authorization to share each watched domain with a second saved source.", items: `
 api:DELETE /api/v1/discovery/ct-watches/{id}
 api:DELETE /api/v1/discovery/ct-watches/{id}/issuances/{sightingId}/acknowledgement

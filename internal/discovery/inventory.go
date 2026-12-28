@@ -122,6 +122,7 @@ type Sighting struct {
 	Match           Match         `json:"match"`
 	Claim           *Claim        `json:"claim,omitempty"`
 	Facts
+	FileState     string `json:"fileState,omitempty"`
 	latestAtPlace bool
 	ctTBS         string
 	row           int64
@@ -272,7 +273,8 @@ func recordSighting(ctx context.Context, q store.Querier, x *Sighting) error {
 	return err
 }
 
-const sightingColumns = `id,source_id,place,host,port,protocol,fingerprint,spki_fingerprint,facts,first_seen_ms,last_seen_ms,ct_tbs,rowid`
+const sightingColumns = `id,source_id,place,host,port,protocol,fingerprint,spki_fingerprint,facts,first_seen_ms,last_seen_ms,ct_tbs,rowid,
+ CASE WHEN s.source_id='ssh_files' THEN COALESCE((SELECT CASE WHEN outcome='observed' THEN 'current' ELSE 'stale' END FROM discovery_ssh_files WHERE sighting_id=s.id),'history') ELSE '' END`
 const latestAtPlace = `NOT EXISTS(SELECT 1 FROM discovery_sightings newer WHERE newer.source_id=s.source_id AND newer.place=s.place
 	AND (newer.last_seen_ms>s.last_seen_ms OR (newer.last_seen_ms=s.last_seen_ms AND newer.rowid>s.rowid)))`
 
@@ -281,7 +283,7 @@ func readSighting(r interface{ Scan(...any) error }) (Sighting, error) {
 	var first, last int64
 	var facts string
 	err := r.Scan(&x.ID, &x.SourceID, &x.Place, &x.Host, &x.Port, &x.Protocol, &x.Fingerprint,
-		&x.SPKIFingerprint, &facts, &first, &last, &x.ctTBS, &x.row, &x.ChainPEM, &x.latestAtPlace)
+		&x.SPKIFingerprint, &facts, &first, &last, &x.ctTBS, &x.row, &x.FileState, &x.ChainPEM, &x.latestAtPlace)
 	if errors.Is(err, sql.ErrNoRows) {
 		return x, store.ErrNotFound
 	}

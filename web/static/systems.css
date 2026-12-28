@@ -22,7 +22,7 @@
   justify-content: space-between;
 }
 .system-access > dl { flex: 1 1 28rem; margin: 0; }
-.system-access > .actions { flex: none; margin: 0; }
+.system-access > .actions { flex: none; max-width: 100%; margin: 0; }
 /* The one check of the page, beside the time of the last one. */
 .answer-head p:has(> [data-action="check-system"]) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .answer-head [data-action="check-system"] { min-height: 28px; padding-block: 2px; font-size: var(--type-supporting); }

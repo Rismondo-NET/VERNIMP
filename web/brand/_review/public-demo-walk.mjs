@@ -1,4 +1,4 @@
-// Local browser smoke test. Uses the same static preview and installed Edge as other console walks.
+// Local browser smoke test. Uses the same static preview and installed Chrome or Edge as other console walks.
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { build, output, prefix, preview } from '../../../tools/public-demo.mjs';
@@ -17,7 +17,8 @@ const entry = origin + prefix;
 // Addresses that only an administrator is offered. The viewer gets a page that says so, or the list behind it.
 const GUARDED = ['#certificates/new', '#certificates/replace', '#certificates/incident', '#certificates/manual/new', '#certificates/sign-csr', '#secure',
   '#settings/ca/new', '#settings/scep/new', '#settings/users', '#settings/signin', '#settings/teams', '#settings/server', '#settings/secret-stores', '#settings/setup'];
-const DETAILS = ['#certificates/crt_vpn', '#systems/con_vpn', '#deployments/dep_vpn2', '#jobs/job_dep_vpn2', '#activity?show=jobs', '#activity?show=history', '#activity?show=alerts', '#reports/inventory', '#reports/trust'];
+const STORIES = ['#deployments/dep_vpn2', '#certificates/crt_fw', '#discovery', '#certificates?list=devices'];
+const DETAILS = [...STORIES, '#discovery/sightings/sight_archive', '#settings/scep/scp_scep', '#settings/scep/scp_est', '#certificates/crt_vpn', '#systems/con_vpn', '#deployments/dep_vpn2', '#jobs/job_dep_vpn2', '#activity?show=jobs', '#activity?show=history', '#activity?show=alerts', '#reports/inventory', '#reports/trust'];
 
 const heading = (page, text) => page.wait(
   `document.querySelector('#main h1')?.textContent.includes(${JSON.stringify(text)})`, text,
@@ -142,12 +143,24 @@ try {
   await has(desktop, '#task-objects a[href="#consumers/cns_fw"]');
   await desktop.click('#task-objects a[href="#consumers/cns_fw"]');
   await heading(desktop, 'Edge firewall');
-  assert.match(await desktop.text('#main'), /The right certificate is served/i);
+  assert.match(await desktop.text('#main'), /Both places serve the right certificate/i);
 
   // Every page that a link of the demo leads to opens, and no link leads out of it.
   const menu = await links(desktop, '#main-navigation a:not([hidden])');
   assert.ok(menu.length >= 8, menu.join(' '));
-  const found = new Set([...menu, ...GUARDED]), settings = [], pressed = new Set(), nested = new Set();
+  assert.deepEqual(await links(desktop, '#banners a'), STORIES);
+  await desktop.eval("document.querySelector('#banners a').focus()");
+  for (const hash of STORIES) {
+    assert.equal(await desktop.eval('document.activeElement.hash'), hash);
+    await desktop.key('Tab', 9);
+  }
+  for (const [i, words] of [/VPN gateway/, /Administrative HTTPS listener.*Authentication portal/i, /archive.example.test.*Not managed/, /Access switches/].entries()) {
+    await desktop.eval(`document.querySelector('#banners a[href="${STORIES[i]}"]').focus()`);
+    await desktop.key('Enter', 13, '\r');
+    await desktop.wait(`Vernimp.current.hash === "${STORIES[i]}" && !!Vernimp.current.data`, STORIES[i]);
+    assert.match(await desktop.text('#main'), words);
+  }
+  const found = new Set([...menu, ...STORIES, ...GUARDED]), settings = [], pressed = new Set(), nested = new Set();
   for (const hash of found) {
     await open(desktop, hash);
     assert.equal(await desktop.eval(`Vernimp.current.name === 'not-found' || /could not be loaded/.test(document.querySelector('#main h1')?.textContent)`), false, `${hash} does not open`);
@@ -218,7 +231,7 @@ try {
   staticOnly(mobile);
 
   // Every menu entry and every settings page, wide and narrow, light and dark.
-  await Promise.all([[1280, 900, 'light'], [1280, 900, 'dark'], [390, 844, 'light'], [390, 844, 'dark']].map(async ([width, height, scheme]) => {
+  await Promise.all([[1280, 900, 'light'], [1280, 900, 'dark'], [800, 900, 'light'], [800, 900, 'dark'], [390, 844, 'light'], [390, 844, 'dark']].map(async ([width, height, scheme]) => {
     const page = await browser.newPage({ width, height, scheme, context: await browser.newContext() });
     await page.goto(entry);
     await heading(page, 'Overview');

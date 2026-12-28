@@ -4,11 +4,30 @@ Details behind the [installation guide](README.md). You do not need this page fo
 
 [Overview](../../README.md) · [Installation guide](README.md) · [Runbook](../RUNBOOK.md)
 
+## Prepare the guest
+
+Your administrator supplies a dedicated Linux guest. Work inside it for installation, updates, backup, restore, diagnostics and removal. VERNIMP uses native systemd services. It needs no virtualization credentials, management network or host integration.
+
+- **Operating system and CPU.** The published launcher targets x86-64. Use Debian 12 or 13, Ubuntu 22.04, 24.04 or 26.04 LTS, or a supported RHEL-family distribution from version 9 (RHEL, CentOS, Rocky Linux, AlmaLinux, Oracle Linux or EuroLinux). The guest needs systemd as PID 1 with support for the supplied service directives, including credentials and seccomp system-call filtering. If a capability is missing, use a supported guest. A new installation refuses an old systemd even with `--force-unsupported`. An existing installation can continue with an explicit or recorded override. The override cannot supply missing systemd features.
+- **Sizing recommendation.** Start with two virtual CPUs, 2 GiB RAM and 2 GiB free disk space plus room for database growth, updates and backups. These are planning figures. Installation checks for 512 MiB free on each filesystem used for program, settings and data. Staging under `/root` needs roughly six times the compressed archive size plus 64 MiB.
+- **Rights and tools.** Use root or sudo inside the guest. Have a working clock, core utilities, awk, flock, tar, gzip and, for downloads, curl or wget with trusted HTTPS roots.
+- **Network.** Reserve a private browser address and TCP 8443 (alternatives 9443 and 10443), or use loopback and SSH. DNS is optional for IP access. For names, arrange resolution from client computers. Configure agent access separately later. Review any guest firewall rule before accepting it.
+- **Outbound dependencies.** Online installation needs DNS and HTTPS on TCP 443 to `raw.githubusercontent.com`, `api.github.com`, `github.com`, `release-assets.githubusercontent.com` and `objects.githubusercontent.com`. An offline archive avoids download access. Allow the chosen update source and, when needed, staging issuer and DNS provider endpoints for later operations.
+- **Recovery.** Plan protected storage outside this guest for verified archives, configuration and deletion records. Keep the matching encryption key separately. Verify a restore before relying on backups. Retain the previous release and a fresh backup before upgrades.
+
+**Test evidence.** Local systemd-nspawn fixtures used Debian 13 and Ubuntu 24.04 on amd64 with a two-CPU quota and a 1500 MiB memory limit. They exercise installation with synthetic data. They establish neither production capacity nor current-release qualification in LXC or a separate VM.
+
+## Review before installing
+
+For a fresh guided installation, Enter accepts a proposed answer. The installer checks the release, host, free space, systemd services and proposed HTTPS listener. A **STOP** prevents installation. Correct it and choose **Check again**. If it appears after the questions, type `r` or change the affected answer. The other answers stay in this session. Check warnings before issuing certificates, especially the clock.
+
+From 0.1.54, at **Install now? [y/N]**, type `1` for the address, `2` for names or `3` for the data folder. Use `4` when offered to reconsider a firewall rule. Changing the address or port requires a fresh firewall decision if a rule is needed. Check the revised summary and type **y** to install. Enter or `n` cancels. On earlier releases the prompt **[Y/n]** means Enter installs. Type `n` to cancel there. The unattended and answers-file routes bypass this review. A guided reinstall after ordinary removal asks before reusing retained data. An interrupted installation continues from its recorded intent.
+
 ## Choices to get right
 
 - **The data folder is permanent.** Use an unused path under `/var/lib`, `/srv`, `/mnt` or `/opt`, outside `/opt/vernimp`. Its parents must exist and be owned by root.
-- **The address.** The installer proposes the private address of the main network connection with port 8443. It must be an address of this server and a free port from 1024 to 65535. You can change it later in the console.
-- **The names.** The certificate authority inside the console can sign only the names given at installation, names below them and private addresses. A name added later outside that set needs a certificate from another CA, which the console can obtain and renew itself.
+- **The address.** The installer proposes the private address of the main network connection with port 8443. It must be an address of this server and a free port from 1024 to 65535. You can change it later in the console. This is the browser address. Configure the separate agent port in the console later.
+- **The names.** Use `none` for IP-only access. A loopback entry such as `127.0.1.1` in the server’s `/etc/hosts` tells you nothing about what your workstation resolves. Ask the DNS administrator to point a private name to this server’s private address. The certificate authority inside the console can sign only the names given at installation, names below them and private addresses. A name added later outside that set needs a certificate from another CA, which the console can obtain and renew itself.
 - **No private address.** The console then listens on `127.0.0.1:8443` only. Open an SSH tunnel from your computer, leave it open, and use the link from the installer. The last screen shows the command:
 
   ```sh
@@ -196,7 +215,7 @@ The server needs outbound HTTPS to `api.github.com`. Downloads may redirect to `
 Use this path for hosts without outbound access. It has no automatic rollback.
 
 1. Download and verify the newer release as under [Install by hand](#install-by-hand), and stay in its `vernimp-release` directory.
-2. Check `/opt/vernimp/current/vernimp-installer status` and resolve any drift first.
+2. Check `/opt/vernimp/current/vernimp-installer status` and resolve any drift first. Then run `./vernimp-installer preflight` from the new media while the old release still runs. One `STOP` line says that another release is installed. This is expected. With any other `STOP` line, do not uninstall yet. For example, the installer needs systemd as PID 1 with seccomp.
 3. Run `/opt/vernimp/current/vernimp-installer uninstall`. This stops the server and keeps the configuration, data, key and accounts. **Never add `--purge` for an upgrade.**
 4. Run `./vernimp-installer status` from the new media and require phase `removed`. Then run `./vernimp-installer preflight` and `sh deploy/install.sh "${media[@]}"` without `--answers`. The installer reuses the recorded settings and issues no new token.
 5. Repeat the [checks](#check-the-installation).
@@ -231,6 +250,13 @@ The restored database lacks changes after the backup. Orders already placed at a
 | Prometheus metrics | **Settings → Monitoring** creates a bearer token that enables `GET /metrics` on the console listener |
 
 ## If installation stops
+
+- **During download, verification or questions**, Ctrl+C discards temporary media and answers. The installation has made no persistent configuration changes. Repeat the starting command. An abrupt shutdown may leave a marked private staging directory. The launcher checks and clears it on the next run.
+- **After confirmation**, Ctrl+C can leave a service account, settings, files, a database or running services. Repeat the original command with the same options and archive. Keep the installation record and key in place. The launcher discards its temporary copy. To remove an unfinished installation without completing it first, unpack the same verified archive again and run `sudo ./vernimp-installer uninstall` from the matching verified release. Ordinary removal keeps data. See [Remove VERNIMP](#remove-vernimp) before considering a purge.
+- **After the service starts**, a successful local HTTPS check confirms the server is running. Browser access, administrator creation, backup and staging issuance still need verification. For a lost link run `sudo /opt/vernimp/current/vernimp-installer setup-link` and compare the server certificate’s SHA-256 fingerprint before entering credentials.
+- **If the browser cannot connect**, check routing and firewall access to the chosen TCP port from the workstation. For a loopback listener use the tunnel above. For a private IP, run `ssh -D 127.0.0.1:1080 your-name@this-server` on your workstation and use a separate Firefox profile. In *Settings → Network Settings → Settings*, choose *Manual proxy configuration*, enter `127.0.0.1` as the SOCKS host, port `1080`, and select *SOCKS v5*. All browsing in that profile goes through the server. Open the original URL, then close the profile and tunnel.
+
+**Support.** There is no separate installer log. Before installation, note the failed check and its message. After installation, run `sudo /opt/vernimp/current/vernimp-installer status --redacted` or `sudo ./vernimp-installer status --redacted` from verified media. From 0.1.54 this prints version, phase, integrity and service checks with private details omitted. Missing records, drift and failed services return a nonzero exit code. For older releases keep ordinary status output private. Use ordinary `status` locally for drift. Inspect `sudo journalctl -u vernimpd.service -b` locally and never send the raw journal, setup link, passwords or key.
 
 Run the same command again. The installer records each step and continues with the same version and answers. If the server has another address by then, or another program took the port, add `--listen ADDRESS:PORT`: until the installation is finished, the address and the names can change. This also holds for a new installation that continues with kept data. An address that was changed by hand in the kept `vernimpd.json` is not taken over: name it with `--listen`. It never starts over an existing database. `status` shows how far it came, and `journalctl -u vernimpd.service -b` why the service does not start.
 
