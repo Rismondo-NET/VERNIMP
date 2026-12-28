@@ -56,6 +56,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/processwork"
 	"github.com/Rismondo-NET/VERNIMP/internal/secretstore"
 	"github.com/Rismondo-NET/VERNIMP/internal/serversettings"
+	"github.com/Rismondo-NET/VERNIMP/internal/serverstop"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/tenancy"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
@@ -223,6 +224,7 @@ type Options struct {
 	ManagedUpdates     bool
 	WorkerAdapter      string        // adapter name supplied by the command, not configuration
 	WorkerHold         time.Duration // see workerchan.Channel.Hold
+	SCEPWait           time.Duration // see scep.Options.AnswerWait
 	WorkerDNS          func(*workerchan.Channel, *engine.Engine) dnsprovider.Definition
 	// LoopbackForTests lets objects of any environment reach loopback addresses,
 	// so that a test can drive production objects against doubles. It is not
@@ -632,7 +634,7 @@ func (a *App) wireCell(ctx context.Context, opt Options, envs authz.Environments
 	notifications.Overview = a.API
 	a.API.RecoverAdmin = a.recoverer(keys.Vault, clk, platform.Auth).recover
 	svc.ConsoleDefaultURL, svc.ConsolePublicURL, svc.AgentConsoleOptions = defaultURL, publicURL, a.agentConsoleOptions
-	svc.ESTOrigin, svc.IntuneNames = estOrigin(cfg, publicURL), opt.IntuneNamesForTests
+	svc.ESTOrigin, svc.IntuneNames, svc.SCEPWait = estOrigin(cfg, publicURL), opt.IntuneNamesForTests, opt.SCEPWait
 	svc.HostSettings = &lifecycle.HostSettings{
 		ConsoleListen: cfg.Listen, AgentListen: cfg.WorkerListen, AllowedHosts: append([]string{}, cfg.AllowedHosts...),
 		PublicAllowed: cfg.AllowPublicListen, FileTLS: cfg.TLSCert != "", TickSeconds: int(cfg.tickInterval() / time.Second),
@@ -976,6 +978,7 @@ func (a *App) RunUntilReload(ctx context.Context, l net.Listener) (bool, error) 
 		requests = &runtimeRequests{}
 	}
 	requests.protect(srv)
+	announceStop(srv)
 	worker, workerDone, err := a.startWorker(requests)
 	if err != nil {
 		return false, fmt.Errorf("worker listener: %w", err)
@@ -1094,4 +1097,26 @@ func drainListener(process context.Context, reload bool, srv drainingServer) err
 		_ = srv.Close()
 	}
 	return err
+}
+
+// announceStop lets a request of srv that waits on purpose see the shutdown,
+// which waits for it. Call it before srv serves.
+func announceStop(srv *http.Server) {
+	stopping := make(chan struct{})
+	base := srv.BaseContext
+	srv.BaseContext = func(l net.Listener) context.Context {
+		ctx := context.Background()
+		if base != nil {
+			ctx = base(l)
+		}
+		return serverstop.With(ctx, func() bool {
+			select {
+			case <-stopping:
+				return true
+			default:
+				return false
+			}
+		})
+	}
+	srv.RegisterOnShutdown(sync.OnceFunc(func() { close(stopping) }))
 }

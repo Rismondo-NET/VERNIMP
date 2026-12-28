@@ -49,6 +49,7 @@ var (
 	errHeld     = errors.New("enrollment is paused")
 	errLater    = errors.New("the request has to be repeated")
 	errBusy     = errors.New("too many requests wait for an answer")
+	errGone     = errors.New("the client has closed the connection")
 	errValidate = errors.New("Intune has to validate the challenge first")
 )
 
@@ -85,6 +86,10 @@ type Options struct {
 	Intune *intune.Client
 	// IntuneNames lets a new profile leave names to Intune, see managedKinds.
 	IntuneNames bool
+	// AnswerWait is how long the first answer waits for an AD CS CA, see the
+	// constant AnswerWait. Zero, as in tests with a clock that stands still,
+	// answers at once.
+	AnswerWait time.Duration
 }
 
 // Server answers the devices of one installation or tenant that enroll through
@@ -96,6 +101,7 @@ type Server struct {
 	sources  *ratelimit.Limiter
 	profiles *ratelimit.Limiter
 	busy     chan struct{}
+	held     chan struct{} // devices that wait for their first answer, see awaitOrder
 
 	mu     sync.Mutex
 	intune map[string]*intuneLane // by profile
@@ -116,7 +122,7 @@ func New(ca *issuingca.Authority, opt Options) (*Server, error) {
 	return &Server{ca: ca, opts: opt,
 		sources:  &ratelimit.Limiter{Clock: ca.Clock, Burst: 60, Every: 500 * time.Millisecond, MaxKeys: 4096},
 		profiles: &ratelimit.Limiter{Clock: ca.Clock, Burst: 600, Every: 100 * time.Millisecond, MaxKeys: 4096},
-		busy:     make(chan struct{}, 8), intune: map[string]*intuneLane{}, readings: map[string]*tenantReading{}}, nil
+		busy:     make(chan struct{}, 8), held: make(chan struct{}, maxWaiting), intune: map[string]*intuneLane{}, readings: map[string]*tenantReading{}}, nil
 }
 
 func origin(raw, scheme string) string {

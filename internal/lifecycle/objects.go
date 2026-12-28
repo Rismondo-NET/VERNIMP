@@ -101,6 +101,7 @@ type Service struct {
 	ESTOrigin     string         // HTTPS address of the EST listener, empty when it is off
 	Intune        *intune.Client // nil: the public cloud, reached through Guard
 	IntuneNames   bool           // see scep.Options
+	SCEPWait      time.Duration  // see scep.Options.AnswerWait
 	Deployer      *deploy.Deployer
 	Adapters      *adapters.Registry
 	DNS           *dnsprovider.Registry

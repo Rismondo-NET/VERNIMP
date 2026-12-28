@@ -836,6 +836,10 @@ func (edge *Server) workerListener() http.Handler {
 				}
 				setRequestHeaders()
 				s.setWorkerPollHeaders(r.Context(), w, v.Mode)
+				if v.AskAgain {
+					// An agent from before this release ignores it on this answer.
+					w.Header().Set("Retry-After", "1")
+				}
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}

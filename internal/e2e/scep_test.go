@@ -114,6 +114,16 @@ func (d *scepDevice) ask(kind wire.MessageType, key *rsa.PrivateKey, challenge s
 // askWith is ask with the answer of GetCACert that the device kept.
 func (d *scepDevice) askWith(certs []*x509.Certificate, kind wire.MessageType, key *rsa.PrivateKey, challenge string, content x509.CertificateRequest) *wire.PKIMessage {
 	d.w.t.Helper()
+	status, reply := d.post(certs, kind, key, challenge, content)
+	if status != http.StatusOK {
+		d.w.t.Fatalf("PKIOperation = %d", status)
+	}
+	return reply
+}
+
+// post is askWith for an answer that can be an HTTP error, which has no reply.
+func (d *scepDevice) post(certs []*x509.Certificate, kind wire.MessageType, key *rsa.PrivateKey, challenge string, content x509.CertificateRequest) (int, *wire.PKIMessage) {
+	d.w.t.Helper()
 	der, err := x509util.CreateCertificateRequest(rand.Reader, &x509util.CertificateRequest{ChallengePassword: challenge, CertificateRequest: content}, key)
 	if err != nil {
 		d.w.t.Fatal(err)
@@ -131,7 +141,7 @@ func (d *scepDevice) askWith(certs []*x509.Certificate, kind wire.MessageType, k
 	}
 	status, data := d.call(http.MethodPost, "PKIOperation", msg.Raw)
 	if status != http.StatusOK {
-		d.w.t.Fatalf("PKIOperation = %d %s", status, data)
+		return status, nil
 	}
 	reply, err := wire.ParsePKIMessage(data, wire.WithCACerts(certs))
 	if err != nil {
@@ -142,7 +152,7 @@ func (d *scepDevice) askWith(certs []*x509.Certificate, kind wire.MessageType, k
 			d.w.t.Fatal(err)
 		}
 	}
-	return reply
+	return status, reply
 }
 
 func enableSCEP(w *world) {

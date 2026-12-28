@@ -127,6 +127,7 @@ func (s *Server) dispatch(ctx context.Context, p Profile, m *message, credential
 	default:
 		return reply{}, nil, refuse(wire.BadRequest, causeOperation)
 	}
+	arrived := s.now()
 	plain, err := m.open(credentials, p.Allow3DES)
 	if err != nil {
 		return reply{}, nil, err
@@ -167,6 +168,9 @@ func (s *Server) dispatch(ctx context.Context, p Profile, m *message, credential
 	r, err := enroll()
 	if p.Authorization == AuthIntune {
 		r, err = s.withIntune(ctx, p, m, req, r, err, enroll)
+	}
+	if err == nil && r.status == wire.PENDING {
+		r, err = s.awaitOrder(ctx, p, m, r, arrived)
 	}
 	return r, req, err
 }
@@ -1063,20 +1067,29 @@ func (s *Server) checkPredecessors(ctx context.Context, q store.Querier, row rec
 	return s.checkLine(ctx, q, p, row.replaces, false)
 }
 
-// poll answers CertPoll. The transaction belongs to whoever holds the key of
+// asked finds the request that a CertPoll with this message asks about, and when
+// it was made. The transaction belongs to whoever holds the key of
 // the request, or the key or the certificate that signed it. A request that ended without
 // a certificate, at the public CA or because nobody decided, has that as its
 // outcome. One that was refused at once is no request to ask about, so an older
 // one of the same transaction still answers.
-func (s *Server) poll(ctx context.Context, p Profile, m *message) (reply, error) {
+func (s *Server) asked(ctx context.Context, p Profile, m *message) (record, time.Time, error) {
 	q := s.db()
 	previous, _, err := s.signedBy(ctx, q, p, m.signer)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return reply{}, err
+		return record{}, time.Time{}, err
 	}
-	row, err := scanRecord(q.QueryRowContext(ctx, "SELECT "+recordColumns+` FROM scep_requests WHERE profile_id=?1 AND transaction_id=?2
+	var created int64
+	row, err := scanRecord(scanWith{q.QueryRowContext(ctx, "SELECT "+recordColumns+`,created_ms FROM scep_requests WHERE profile_id=?1 AND transaction_id=?2
 		AND (?3 IN (key_hash,signer_hash) OR (?4<>'' AND replaces=?4)) ORDER BY state='refused' AND job_id='' AND cause<>?5,created_ms DESC,rowid DESC LIMIT 1`,
-		p.ID, m.transaction, digestOf(m.signer.RawSubjectPublicKeyInfo), previous.version, causeAbandoned))
+		p.ID, m.transaction, digestOf(m.signer.RawSubjectPublicKeyInfo), previous.version, causeAbandoned), &created})
+	return row, store.T(created), err
+}
+
+// poll answers CertPoll.
+func (s *Server) poll(ctx context.Context, p Profile, m *message) (reply, error) {
+	q := s.db()
+	row, _, err := s.asked(ctx, p, m)
 	if errors.Is(err, store.ErrNotFound) {
 		return reply{}, refuse(wire.BadCertID, causeUnknownRequest)
 	}

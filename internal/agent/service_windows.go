@@ -129,6 +129,7 @@ func (s windowsService) run(ctx context.Context, ready chan<- struct{}) (err err
 	if err := initialStop(initial, err); err != nil {
 		return err
 	}
+	worker.stopping = ctx.Done()
 	loop := newServiceLoop(s.clock, worker.exchange, s.version, initial)
 	allowTray := allowRequestClient(paths.trayExecutable())
 	submissions := make(traySubmissions)
@@ -153,7 +154,7 @@ func (s windowsService) run(ctx context.Context, ready chan<- struct{}) (err err
 		}()
 		defer func() { stopEntry(); <-entryDone }()
 		loop.condition("connecting")
-		return submissions.serve(runCtx, s.clock, allowTray, loop.Run, &loop.tracking, loop.Status(), store)
+		return submissions.serve(runCtx, s.clock, allowTray, loop.Run, loop.handOff, &loop.tracking, loop.Status(), store)
 	}
 	// Only the installed tray of an interactive session receives the request code.
 	status := func(h windows.Handle) Status {

@@ -11,7 +11,9 @@ import (
 	"modernc.org/sqlite"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
+	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/httpapi"
+	"github.com/Rismondo-NET/VERNIMP/internal/serverstop"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -101,6 +103,29 @@ func (g *tenantAdmission) closeIdle() bool {
 	return true
 }
 
+// closeWaited is closeIdle for a caller without the platform writer. Agents and
+// devices that only wait for something to do end their requests when the tenant
+// closes. An agent of an AD CS CA waits nearly all the time, so without this
+// there would be hardly a moment without a request.
+func (g *tenantAdmission) closeWaited(ctx context.Context) bool {
+	g.mu.Lock()
+	closed := g.closed
+	g.closed = true
+	g.mu.Unlock()
+	if closed {
+		return false
+	}
+	ctx, cancel := clock.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	for g.count() != 0 {
+		if clock.Real().Sleep(ctx, 50*time.Millisecond) != nil {
+			g.reopen()
+			return false
+		}
+	}
+	return true
+}
+
 func (g *tenantAdmission) reopen() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -135,6 +160,14 @@ func (r *tenantRequest) bind(g *tenantAdmission) bool {
 	return true
 }
 
+// closing says that the tenant of the request takes no more of them.
+func (r *tenantRequest) closing() bool {
+	r.mu.Lock()
+	gate := r.gate
+	r.mu.Unlock()
+	return gate != nil && !gate.open()
+}
+
 func (r *tenantRequest) finish() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -149,7 +182,7 @@ func (r *tenantRequest) finish() {
 func withTenantRequest(r *http.Request) (*http.Request, func()) {
 	ctx, cancel := context.WithCancel(r.Context())
 	scope := &tenantRequest{cancel: cancel}
-	return r.WithContext(context.WithValue(ctx, splitRequestKey{}, scope)), scope.finish
+	return r.WithContext(serverstop.With(context.WithValue(ctx, splitRequestKey{}, scope), scope.closing)), scope.finish
 }
 
 func (a *App) splitRequest(next http.Handler) http.Handler {

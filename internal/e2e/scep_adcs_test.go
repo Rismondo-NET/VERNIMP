@@ -25,6 +25,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/workerdouble"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
 
@@ -35,6 +36,7 @@ const deviceAgentRelease = "1.1.51"
 type deviceCA struct {
 	*world
 	peer         workerchan.Peer
+	agent        *workerdouble.Double // the same host as peer, over HTTP
 	intermediate testCA
 	ca           string
 	next         int32
@@ -43,11 +45,11 @@ type deviceCA struct {
 
 func newDeviceCA(t *testing.T, environment string) *deviceCA {
 	t.Helper()
-	w, _, intermediate, peer, settings, _ := newADCSWorld(t)
+	w, _, intermediate, peer, settings, agent := newADCSWorld(t)
 	w.clk.StepBack(time.Hour) // the CMS library signs with the wall clock
 	enableSCEP(w)
 	settings["environment"] = environment
-	d := &deviceCA{world: w, peer: peer, intermediate: intermediate, next: 100, release: deviceAgentRelease}
+	d := &deviceCA{world: w, peer: peer, agent: agent, intermediate: intermediate, next: 100, release: deviceAgentRelease}
 	d.ca = id(w, w.admin().must(201, "POST", adcsPath, settings))
 	d.poll() // the host reports its release
 	return d

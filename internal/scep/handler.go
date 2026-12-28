@@ -238,6 +238,7 @@ func (s *Server) readBody(w http.ResponseWriter, r *http.Request, p Profile, lim
 // failed answers a request that has no outcome.
 func (s *Server) failed(w http.ResponseWriter, r *http.Request, p Profile, err error) {
 	switch {
+	case errors.Is(err, errGone): // nobody reads an answer
 	case errors.Is(err, errBusy):
 		s.stoppedAt(r, p, "limit")
 		busy(w)

@@ -90,7 +90,7 @@ Error bodies are `{"error":"<fixed message>"}`; do not depend on the text for br
 
 | Cadence | Value |
 | --- | --- |
-| Idle poll | 30 seconds plus up to 5 seconds random extra wait; the server does not hold polls open |
+| Idle poll | 30 seconds plus up to 5 seconds random extra wait. If the idle `204` carries `Retry-After`, wait that many seconds instead, never longer than 30. See [Held polls](#held-polls) |
 | After reporting an operation | Poll again immediately |
 | No HTTP answer (no connection, timeout, TLS failure) | Doubles from 2 to 4 seconds up to between 8 and 16 seconds, at a random time. Longer waits would open the silent alert after an outage of less than four minutes. Never repeat an artifact fetch |
 | `429` or `5xx` | Doubles from 2 to 4 seconds up to between 230 and 290 seconds, at a random time, until a poll succeeds; `Retry-After` counts if it is longer, up to 10 minutes. A report within its lease waits at most 16 seconds unless `Retry-After` is longer. Never repeat an artifact fetch |
@@ -101,6 +101,15 @@ Error bodies are `{"error":"<fixed message>"}`; do not depend on the text for br
 | Silent alert | 5 minutes after last poll (or host creation before the first poll), or after the server started if that is later |
 
 Worker buckets do not share any state with the console's rate limits. An identity with less than 10 days left opens the alert `host_identity_expiring`, because the agent renews from 20 days on. A renewal closes it. When the leaf expires, the alert `host_identity_expired` replaces it until the agent has a new identity (see [Outdated identities](#outdated-identities)); affected deliveries park with `host_identity_expired`, not a terminal failure. When the host has a valid identity again and allows delivery, automatic redelivery continues such a delivery with its own job, under a valid matching production approval when one is required.
+
+### Held polls
+
+The server can answer a poll later. It holds an idle poll for up to 6 seconds, less than the 10 seconds an agent gives a request, and answers `200` as soon as there is an operation. It does so in two cases:
+
+- A job for this host is under way and has its next step within these seconds.
+- The host is an agent of an AD CS CA that an enabled SCEP or EST profile uses, and its poll says that it may request certificates (`Vernimp-Adcs-Permission: on` or `file`). Devices ask at any time and wait only briefly. Such a poll is always held. If it ends without an operation, the `204` carries `Retry-After: 1`, and the agent polls again after one second instead of its idle wait.
+
+An agent that does not know `Retry-After` on a `204` ignores it and keeps its idle wait. An older server never sends it there. While it holds a poll, the server reads its database four times a second. It writes only when the poll arrives and when a new operation is offered. The last contact is the time at which the poll arrived. The server ends a held poll when it stops or when the customer is suspended or restored. An agent that stops does not wait for it.
 
 ## Bootstrap, identity and renewal
 

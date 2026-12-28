@@ -134,7 +134,7 @@ func (a *App) restoreTenant(ctx context.Context, token, active, id, operation, p
 	}); err != nil {
 		return "", err
 	}
-	if !a.recoveryFiles(c) || !c.admission.closeIdle() {
+	if !a.recoveryFiles(c) || !c.admission.closeWaited(ctx) {
 		return "", store.ErrConflict
 	}
 	restored := false

@@ -50,6 +50,7 @@ func (a *App) serveEST(ctx context.Context, requests *runtimeRequests) {
 		func(ctx context.Context, l net.Listener) error {
 			srv := a.estServer()
 			requests.protect(srv)
+			announceStop(srv)
 			served := make(chan error, 1)
 			go func() { served <- srv.ServeTLS(l, "", "") }()
 			select {
