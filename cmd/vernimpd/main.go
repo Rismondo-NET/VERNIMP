@@ -28,6 +28,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider/route53"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider/windowsdns"
 	"github.com/Rismondo-NET/VERNIMP/internal/logging"
+	"github.com/Rismondo-NET/VERNIMP/internal/scep"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
 
@@ -230,6 +231,7 @@ func options(log *slog.Logger) app.Options {
 		PersistentAdapters: builtin.Persistent(),
 		WorkerAdapter:      builtin.WorkerAdapterType,
 		WorkerHold:         workerchan.AgentHold,
+		SCEPWait:           scep.AnswerWait,
 		// Every DNS provider this binary is built with. The lab provider is
 		// marked lab only and is refused for anything else; "" is Cloudflare's
 		// own API address, which only code can choose.

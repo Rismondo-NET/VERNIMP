@@ -110,6 +110,7 @@ func tooMany(w http.ResponseWriter, wait time.Duration) {
 
 // ServeSCEP keeps unmatched addresses on the listener, outside the tenant.
 func (s *Server) ServeSCEP(w http.ResponseWriter, r *http.Request, unmatched *Attempts) {
+	arrived := s.now()
 	id, ok := SplitPath(r.URL)
 	if !ok {
 		unmatched.Missing(s.now(), r.RemoteAddr, ProtocolSCEP)
@@ -163,14 +164,14 @@ func (s *Server) ServeSCEP(w http.ResponseWriter, r *http.Request, unmatched *At
 		}
 		s.write(w, kind, data)
 	case "PKIOperation":
-		s.pkiOperation(w, r, p, query.Get("message"), host)
+		s.pkiOperation(w, r, p, query.Get("message"), host, arrived)
 	default:
 		s.stoppedAt(r, p, "operation")
 		fail(w, http.StatusBadRequest, "this SCEP operation is not supported")
 	}
 }
 
-func (s *Server) pkiOperation(w http.ResponseWriter, r *http.Request, p Profile, message, host string) {
+func (s *Server) pkiOperation(w http.ResponseWriter, r *http.Request, p Profile, message, host string, arrived time.Time) {
 	if ok, wait := s.profiles.Allow(p.ID); !ok {
 		s.stoppedAt(r, p, "limit")
 		tooMany(w, wait)
@@ -209,7 +210,7 @@ func (s *Server) pkiOperation(w http.ResponseWriter, r *http.Request, p Profile,
 		return
 	}
 	defer t.leave()
-	data, err := s.operate(r.Context(), p, raw, host, t)
+	data, err := s.operate(r.Context(), p, raw, host, t, arrived)
 	if err != nil {
 		s.failed(w, r, p, err)
 		return
@@ -238,6 +239,7 @@ func (s *Server) readBody(w http.ResponseWriter, r *http.Request, p Profile, lim
 // failed answers a request that has no outcome.
 func (s *Server) failed(w http.ResponseWriter, r *http.Request, p Profile, err error) {
 	switch {
+	case errors.Is(err, errGone): // nobody reads an answer
 	case errors.Is(err, errBusy):
 		s.stoppedAt(r, p, "limit")
 		busy(w)

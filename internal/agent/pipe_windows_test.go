@@ -2344,7 +2344,7 @@ func TestSubmitPipeNeedsExactlyOneExplicitCommandFromAllowedTray(t *testing.T) {
 					return
 				}
 				close(connected)
-				done <- q.serveOne(ctx, h, allow, nil, nil)
+				done <- q.serveOne(ctx, h, allow, nil, nil, nil)
 			}()
 			switch test {
 			case "send", "lost reply", "selected":
@@ -3024,7 +3024,7 @@ func TestTrackedPipeSeparatesReadFromSend(t *testing.T) {
 						t.Error("unexpected read")
 					}
 					return tag + "=pending"
-				}, &history)
+				}, &history, nil)
 			}()
 			switch test {
 			case "send", "lost reply":
@@ -3653,7 +3653,7 @@ func TestProposalPipeAndPoll(t *testing.T) {
 					done <- err
 					return
 				}
-				done <- q.serveOne(ctx, h, func(windows.Handle) (requestClient, error) { return requestClient{admin: tc.admin}, nil }, nil, nil)
+				done <- q.serveOne(ctx, h, func(windows.Handle) (requestClient, error) { return requestClient{admin: tc.admin}, nil }, nil, nil, nil)
 			}()
 			tag, proposal := newTrayTag(), "adoption:"+strings.Repeat("e", 64)
 			result := make(chan sendResult, 1)
@@ -4879,7 +4879,7 @@ func TestTrayHistoryAfterProcessExit(t *testing.T) {
 		go func() {
 			err := connectStatus(ctx, h)
 			if err == nil {
-				err = q.serveOne(ctx, h, authorize, func(query string) string { return tracking.read(query, c.Now()) }, &history)
+				err = q.serveOne(ctx, h, authorize, func(query string) string { return tracking.read(query, c.Now()) }, &history, nil)
 			}
 			windows.CloseHandle(h)
 			done <- err
@@ -5032,7 +5032,7 @@ func TestTrayHistoryRetryAfterLocalSend(t *testing.T) {
 		go func() {
 			err := connectStatus(ctx, pipe)
 			if err == nil {
-				err = q.serveOne(ctx, pipe, allow, nil, &h)
+				err = q.serveOne(ctx, pipe, allow, nil, &h, nil)
 			}
 			windows.CloseHandle(pipe)
 			done <- err
@@ -7576,7 +7576,7 @@ func TestTrayHistoryStoreThroughPipe(t *testing.T) {
 			go func() {
 				err := connectStatus(ctx, pipe)
 				if err == nil {
-					err = q.serveOne(ctx, pipe, func(windows.Handle) (requestClient, error) { return client, nil }, nil, service)
+					err = q.serveOne(ctx, pipe, func(windows.Handle) (requestClient, error) { return client, nil }, nil, service, nil)
 				}
 				windows.CloseHandle(pipe)
 				done <- err
@@ -8250,6 +8250,116 @@ func TestTrayPromisesChecksOnlyWhileItPolls(t *testing.T) {
 	for name, s := range map[string]Status{"no contact": silent, "refused": refused} {
 		if _, text := sent.guidance(requestChecks(s, now)); strings.Contains(text, "checks its state at each contact") {
 			t.Errorf("%s: %q", name, text)
+		}
+	}
+}
+
+// An agent that waits at the server has a second between two polls. A request
+// from the tray then gets its full time, and the next poll waits for it.
+func TestTrayRequestBetweenHeldPolls(t *testing.T) {
+	c := clock.NewFake(time.Unix(100, 0))
+	var actions []string
+	q := make(traySubmissions, 1)
+	loop := NewLoop(c, func(req Request, _ time.Duration) (Reply, error) {
+		actions = append(actions, req.Action)
+		if req.Action == "request_certificate" {
+			if req.BudgetMS != requestBudget.Milliseconds() {
+				t.Errorf("budget = %d", req.BudgetMS)
+			}
+			c.Advance(4 * time.Second)
+			return Reply{Status: 202}, nil
+		}
+		return Reply{Status: 204, RetryAfter: 1, Mode: "inspect"}, nil
+	}, "test", Reply{Expiry: c.Now().Add(60 * 24 * time.Hour)})
+	loop.idle = q.idleWait(loop)
+	result := make(chan sendResult, 1)
+	q <- traySubmission{answer: result}
+	delay, err := loop.cycle(t.Context())
+	if err != nil || delay != 0 || <-result != sendAccepted || strings.Join(actions, ",") != "poll,request_certificate" {
+		t.Fatalf("pause %v, %v, %v", delay, actions, err)
+	}
+	if loop.handOff() != handOffWait {
+		t.Fatal("a request does not wait for the end of a held poll")
+	}
+	loop.soon.Store(0)
+	if loop.handOff() != 0 {
+		t.Fatal("a request waits although the agent has its usual pause")
+	}
+}
+
+// The tray request that arrives during a held poll is taken after it. If the
+// agent stays busy, the answer is the same as before.
+func TestTrayRequestWaitsForAHeldPoll(t *testing.T) {
+	for _, taken := range []bool{true, false} {
+		ctx, cancel := clock.WithTimeout(t.Context(), 5*time.Second)
+		name, h, owner := testSubmitPipe(t)
+		q := make(traySubmissions)
+		over, waiting := make(chan time.Time, 1), make(chan struct{})
+		done := make(chan error, 1)
+		go func() {
+			defer windows.CloseHandle(h)
+			if err := connectStatus(ctx, h); err != nil {
+				done <- err
+				return
+			}
+			done <- q.serveOne(ctx, h, func(windows.Handle) (requestClient, error) { return requestClient{admin: true}, nil }, nil, nil,
+				func() <-chan time.Time { close(waiting); return over })
+		}()
+		result := make(chan sendResult, 1)
+		go func() { result <- sendFromTray(ctx, name, owner, "", "") }()
+		want := sendBusy
+		select {
+		case <-waiting:
+		case <-ctx.Done():
+			t.Fatal("the request did not wait")
+		}
+		if taken {
+			want = sendAccepted
+			select {
+			case s := <-q:
+				s.answer <- sendAccepted
+			case <-ctx.Done():
+				t.Fatal("the request was not handed over")
+			}
+		} else {
+			over <- time.Time{}
+		}
+		if got := <-result; got != want {
+			t.Fatalf("taken %v: result %d, want %d", taken, got, want)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		cancel()
+	}
+}
+
+// The server can hold a poll for seconds. The service does not wait for it when
+// it stops, and other commands are not cut short.
+func TestServiceStopEndsAHeldPoll(t *testing.T) {
+	for _, action := range []string{"poll", "report"} {
+		dir := t.TempDir()
+		if err := extractWorkerFiles(dir); err != nil {
+			t.Fatal(err)
+		}
+		child := exec.Command("ping", "-n", "60", "127.0.0.1") // a process that answers nothing
+		if err := child.Start(); err != nil {
+			t.Fatal(err)
+		}
+		in, err := os.CreateTemp(t.TempDir(), "requests")
+		if err != nil {
+			t.Fatal(err)
+		}
+		stopping := make(chan struct{})
+		close(stopping)
+		b := &bridge{cmd: child, code: dir, input: in, reply: make(chan Reply), stopping: stopping}
+		from := clock.Real().Elapsed()
+		_, err = b.exchange(Request{Action: action}, 3*time.Second)
+		took := clock.Real().Elapsed() - from
+		_ = child.Wait()
+		_ = in.Close()
+		if err == nil || action == "poll" && took > 2500*time.Millisecond || action == "report" && took < 2900*time.Millisecond {
+			t.Fatalf("%s ended after %s: %v", action, took, err)
 		}
 	}
 }

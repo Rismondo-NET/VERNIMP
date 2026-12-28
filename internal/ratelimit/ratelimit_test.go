@@ -140,3 +140,36 @@ func TestSourceThatSignedInIsNotPushedIntoTheSharedBucket(t *testing.T) {
 		t.Errorf("%d trusted sources", n)
 	}
 }
+
+// An agent that waits at the server is a request of some seconds. The time it
+// takes counts for its source like any other, so polls in a row never use the
+// source up for its neighbours.
+func TestALongRequestLosesNoTokens(t *testing.T) {
+	for _, known := range []bool{false, true} {
+		clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+		l := &Limiter{Clock: clk, Burst: 10, Every: time.Second}
+		if known {
+			l.Allow("a")
+			l.Refund("a")
+		}
+		for range 10 { // spent by others behind the same address
+			if ok, _ := l.Allow("a"); !ok {
+				t.Fatal("refused inside the burst")
+			}
+		}
+		clk.Advance(time.Second)
+		if ok, _ := l.Allow("a"); !ok {
+			t.Fatal("no token after the interval")
+		}
+		clk.Advance(6 * time.Second)
+		l.Refund("a")
+		for i := range 7 {
+			if ok, _ := l.Allow("a"); !ok {
+				t.Fatalf("known %v: only %d tokens after a request of six seconds", known, i)
+			}
+		}
+		if ok, _ := l.Allow("a"); ok {
+			t.Fatal("more tokens than the time brought")
+		}
+	}
+}

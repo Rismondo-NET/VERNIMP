@@ -73,6 +73,7 @@ func (a *App) startWorker(requests *runtimeRequests) (*http.Server, <-chan error
 	}
 	srv := a.workerServer()
 	requests.protect(srv)
+	announceStop(srv)
 	done := make(chan error, 1)
 	go func() { done <- srv.ServeTLS(l, "", "") }()
 	return srv, done, nil

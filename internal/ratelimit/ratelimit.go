@@ -139,14 +139,15 @@ func (l *Limiter) Refund(key string) {
 	defer l.mu.Unlock()
 	now := l.Clock.Now()
 	if b, ok := l.trusted[key]; ok {
+		l.refill(b, now) // the request may have taken a while
 		b.tokens = min(float64(l.Burst), b.tokens+1)
-		b.at = now
 		return
 	}
 	// The bucket it was spending from may be the shared one, whose tokens belong
 	// to everybody: the source starts with a full bucket of its own instead.
 	if b, ok := l.buckets[key]; ok {
 		delete(l.buckets, key)
+		l.refill(b, now)
 		b.tokens = min(float64(l.Burst), b.tokens+1)
 		l.keepApart(key, b, now)
 		return

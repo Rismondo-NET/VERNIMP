@@ -23,7 +23,10 @@ const (
 	submitCommand  = "send"
 	submitPrefix   = submitCommand + ":"
 	submitLimit    = len("check:") + 33*requesttrack.Limit - 1
-	submitTimeout  = requestBudget + 8*time.Second
+	submitTimeout  = requestBudget + handOffWait + 8*time.Second
+	// handOffWait is how long a request waits for the end of a poll that the
+	// server holds. Such an agent is hardly ever idle.
+	handOffWait = 8 * time.Second
 )
 
 // This ordered vocabulary is also the only source of visible picker text.
@@ -275,6 +278,14 @@ func (t traySubmission) offered(s Status, now time.Time) bool {
 
 type traySubmissions chan traySubmission
 
+// handOff is how long a request may wait for this loop to take it.
+func (l *Loop) handOff() time.Duration {
+	if l.waitsAtServer() {
+		return handOffWait
+	}
+	return 0
+}
+
 func (q traySubmissions) idleWait(l *Loop) func(context.Context, time.Duration) (time.Duration, error) {
 	return func(ctx context.Context, delay time.Duration) (time.Duration, error) {
 		next := l.clock.Now().Add(delay)
@@ -287,6 +298,9 @@ func (q traySubmissions) idleWait(l *Loop) func(context.Context, time.Duration) 
 			result := submission.answer
 			now := l.clock.Now()
 			budget := min(requestBudget, next.Sub(now)-5*time.Second)
+			if l.waitsAtServer() { // the pause is short, and the next poll waits for the request
+				budget = requestBudget
+			}
 			if ctx.Err() != nil || budget < time.Second || !now.Before(l.expiry) {
 				result <- sendBusy
 			} else if !submission.offered(l.Status(), now) {
@@ -325,7 +339,7 @@ func createSubmitInstance(name *uint16, sd *windows.SECURITY_DESCRIPTOR, first b
 		windows.PIPE_UNLIMITED_INSTANCES, 42*requesttrack.Limit, uint32(submitLimit), 0, &sa)
 }
 
-func (q traySubmissions) serve(ctx context.Context, c clock.Clock, allow trayAuthorization, work func(context.Context) error, tracking *requestLookups, status Status, store *historyStore) error {
+func (q traySubmissions) serve(ctx context.Context, c clock.Clock, allow trayAuthorization, work func(context.Context) error, handOff func() time.Duration, tracking *requestLookups, status Status, store *historyStore) error {
 	history := newServiceHistory(c, historyScope(status), store)
 	start := func() (windows.Handle, error) {
 		sd, err := windows.SecurityDescriptorFromString(submitPipeSDDL)
@@ -336,12 +350,17 @@ func (q traySubmissions) serve(ctx context.Context, c clock.Clock, allow trayAut
 	}
 	return withPipePublisher(ctx, c, start, func(ctx context.Context, h windows.Handle) error {
 		return runLocalPipe(ctx, c, h, submitPipeName, submitPipeSDDL, createSubmitInstance, submitTimeout, func(ctx context.Context, h windows.Handle) error {
-			return q.serveOne(ctx, h, allow, func(query string) string { return tracking.read(query, c.Now()) }, history)
+			return q.serveOne(ctx, h, allow, func(query string) string { return tracking.read(query, c.Now()) }, history, func() <-chan time.Time {
+				if d := handOff(); d > 0 {
+					return c.After(d)
+				}
+				return nil
+			})
 		})
 	}, work)
 }
 
-func (q traySubmissions) serveOne(ctx context.Context, h windows.Handle, allow trayAuthorization, lookup func(string) string, history *serviceHistory) error {
+func (q traySubmissions) serveOne(ctx context.Context, h windows.Handle, allow trayAuthorization, lookup func(string) string, history *serviceHistory, handOff func() <-chan time.Time) error {
 	client, err := allow(h)
 	if err != nil {
 		return nil
@@ -401,14 +420,31 @@ func (q traySubmissions) serveOne(ctx context.Context, h windows.Handle, allow t
 	if history != nil {
 		at = history.clock.Now()
 	}
+	submission := traySubmission{destination: destination, answer: answer, tag: tag, proposal: proposal}
+	var wait <-chan time.Time
+	if handOff != nil {
+		wait = handOff()
+	}
+	taken := false
 	select {
-	case q <- traySubmission{destination: destination, answer: answer, tag: tag, proposal: proposal}:
+	case q <- submission:
+		taken = true
+	default:
+		if wait != nil {
+			select {
+			case q <- submission:
+				taken = true
+			case <-wait:
+			case <-ctx.Done():
+			}
+		}
+	}
+	if taken {
 		select {
 		case result = <-answer:
 		case <-ctx.Done():
 			result = sendUnknown
 		}
-	default:
 	}
 	if history != nil {
 		history.remember(client.historyOwner(), at, tag, destination, proposal, result)

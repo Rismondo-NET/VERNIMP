@@ -568,6 +568,9 @@ type Lease struct {
 	// AgentRoot is the root of the host's tenant, for an agent that can change
 	// to it.
 	AgentRoot []byte
+	// AskAgain is set only without an operation: the agent should poll again at
+	// once instead of after its usual pause (see PollHeld).
+	AskAgain bool
 }
 
 func ready(ctx context.Context, tx *sql.Tx) error {

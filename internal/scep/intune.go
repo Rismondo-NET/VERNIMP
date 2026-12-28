@@ -365,16 +365,23 @@ func (s *Server) intuneRefusal(err error) error {
 // devices, the caller always looks again, since a new reading can have decided
 // about a certificate that Intune knows already.
 func (s *Server) report(ctx context.Context, p Profile, transaction string) bool {
+	ended, _ := s.reportFor(ctx, p, transaction) // if busy, the device asks again
+	return ended
+}
+
+// reportFor is report for a caller that can try again: busy says that nothing
+// was done, because another caller sends reports of this profile.
+func (s *Server) reportFor(ctx context.Context, p Profile, transaction string) (ended, busy bool) {
 	if err := s.proveDevices(ctx, p.ID, proofLife, proofRetry, proofWait); err != nil {
 		s.opts.Log.Error("the profiles in Intune could not be read", "error", err.Error())
 	}
 	lane := s.lane(p.ID)
 	if !lane.reporting.TryLock() {
-		return false // the device asks again
+		return false, true
 	}
 	defer lane.reporting.Unlock()
 	if s.requireWork(ctx, s.db()) != nil {
-		return false
+		return false, false
 	}
 	type open struct {
 		record
@@ -403,13 +410,14 @@ func (s *Server) report(ctx context.Context, p Profile, transaction string) bool
 		return errors.Join(err, rows.Err(), rows.Close())
 	}); err != nil {
 		s.opts.Log.Error("reports to Intune could not be read", "error", err.Error())
-		return false
+		return false, false
 	}
 	slices.SortStableFunc(waiting, func(a, b open) int { return cmp.Compare(lane.failed[a.id], lane.failed[b.id]) })
 	if len(waiting) > reportBatch {
 		waiting = waiting[:reportBatch]
 	}
-	ended, failures := p.WithoutList, 0
+	ended = p.WithoutList
+	failures := 0
 	for _, o := range waiting {
 		var err error
 		if o.guarded() {
@@ -434,7 +442,7 @@ func (s *Server) report(ctx context.Context, p Profile, transaction string) bool
 			lane.attempts++
 			lane.failed[o.id] = lane.attempts
 			if failures++; failures == reportFailures {
-				return ended
+				return ended, false
 			}
 			continue
 		}
@@ -451,12 +459,12 @@ func (s *Server) report(ctx context.Context, p Profile, transaction string) bool
 			return s.event(ctx, tx, "system", "scep.intune_reported", p.ID, detail)
 		}); err != nil {
 			s.opts.Log.Error("the result of a report to Intune was not recorded", "request", o.id, "error", err.Error())
-			return ended
+			return ended, false
 		}
 		delete(lane.failed, o.id)
 		ended = true
 	}
-	return ended
+	return ended, false
 }
 
 // errUnproven holds back a report until VERNIMP can tell whether the device may

@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
@@ -164,6 +165,11 @@ type Loop struct {
 	// Optional Windows tray work runs on this goroutine only during the
 	// idle wait after a successful poll with no lease or pending update.
 	idle func(context.Context, time.Duration) (time.Duration, error)
+	// soon is the pause that the server asked for after the last poll, in
+	// nanoseconds, zero for the usual one. An agent of an AD CS CA for devices
+	// waits at the server instead of here. The tray pipe reads it too.
+	soon     atomic.Int64
+	settleAt time.Time // in that rhythm, not before
 
 	// The change to the root of the host's tenant: what the next poll says about
 	// it, "" for a backend that cannot change, and when to try again.
@@ -233,6 +239,18 @@ func (l *Loop) Run(ctx context.Context) error {
 
 func idleDelay() time.Duration {
 	return (30 + time.Duration(rand.IntN(6))) * time.Second
+}
+
+// waitsAtServer says that the server holds the polls of this agent.
+func (l *Loop) waitsAtServer() bool { return l.soon.Load() > 0 }
+
+// pause is the wait after a poll that brought no work. The server can only
+// shorten it.
+func (l *Loop) pause() time.Duration {
+	if d := time.Duration(l.soon.Load()); d > 0 {
+		return d
+	}
+	return idleDelay()
 }
 
 // retryDelay is the one wait after everything that is not an answer to work
@@ -319,6 +337,10 @@ func (l *Loop) cycle(ctx context.Context) (time.Duration, error) {
 		return 0, err
 	}
 	l.requests.observePoll(answer, l.clock.Now())
+	l.soon.Store(0)
+	if answer.Status == http.StatusNoContent && answer.RetryAfter > 0 {
+		l.soon.Store(int64(time.Duration(min(answer.RetryAfter, 30)) * time.Second))
+	}
 	if answer.Status != http.StatusOK && answer.Status != http.StatusNoContent {
 		l.publish(func(s *Status) {
 			s.RequestDestinations, s.RequestOffer, s.RequestStatus, s.RequestScope = "", "", "", ""
@@ -408,7 +430,10 @@ func (l *Loop) cycle(ctx context.Context) (time.Duration, error) {
 		}
 		return 0, l.lease(ctx, deadline, consoleMode(answer.Mode))
 	}
-	if answer.Settle && ctx.Err() == nil {
+	// Reading the unfinished changes back is work for the computer. It keeps its
+	// interval when the polls come sooner.
+	if answer.Settle && ctx.Err() == nil && !(l.waitsAtServer() && sent.Before(l.settleAt)) {
+		l.settleAt = sent.Add(30 * time.Second)
 		settled, err := l.call("settle", requestBudget)
 		if err != nil {
 			return 0, err
@@ -425,9 +450,9 @@ func (l *Loop) cycle(ctx context.Context) (time.Duration, error) {
 		return l.changeRoot(answer.AgentRoot)
 	}
 	if l.idle != nil {
-		return l.idle(ctx, idleDelay())
+		return l.idle(ctx, l.pause())
 	}
-	return idleDelay(), nil
+	return l.pause(), nil
 }
 
 func (l *Loop) softwareLease(ctx context.Context, deadline time.Time, answer Reply) (time.Duration, error) {
@@ -572,7 +597,7 @@ func (l *Loop) renew() (time.Duration, error) {
 	case answer.Status >= 500, answer.Status == 0:
 		return l.backoff(answer), nil
 	}
-	return idleDelay(), nil
+	return l.pause(), nil
 }
 
 // recoverIdentity asks for a new identity with one that the server does not
@@ -618,7 +643,7 @@ func (l *Loop) changeRoot(offer string) (time.Duration, error) {
 	}
 	l.rootAt = l.clock.Now().Add(min(time.Minute<<min(l.rootFailures, 6), time.Hour))
 	l.rootFailures++
-	return idleDelay(), nil
+	return l.pause(), nil
 }
 
 func (l *Loop) lease(ctx context.Context, deadline time.Time, mode string) (err error) {

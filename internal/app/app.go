@@ -56,6 +56,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/processwork"
 	"github.com/Rismondo-NET/VERNIMP/internal/secretstore"
 	"github.com/Rismondo-NET/VERNIMP/internal/serversettings"
+	"github.com/Rismondo-NET/VERNIMP/internal/serverstop"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/tenancy"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
@@ -223,6 +224,7 @@ type Options struct {
 	ManagedUpdates     bool
 	WorkerAdapter      string        // adapter name supplied by the command, not configuration
 	WorkerHold         time.Duration // see workerchan.Channel.Hold
+	SCEPWait           time.Duration // see scep.Options.AnswerWait
 	WorkerDNS          func(*workerchan.Channel, *engine.Engine) dnsprovider.Definition
 	// LoopbackForTests lets objects of any environment reach loopback addresses,
 	// so that a test can drive production objects against doubles. It is not
@@ -632,7 +634,7 @@ func (a *App) wireCell(ctx context.Context, opt Options, envs authz.Environments
 	notifications.Overview = a.API
 	a.API.RecoverAdmin = a.recoverer(keys.Vault, clk, platform.Auth).recover
 	svc.ConsoleDefaultURL, svc.ConsolePublicURL, svc.AgentConsoleOptions = defaultURL, publicURL, a.agentConsoleOptions
-	svc.ESTOrigin, svc.IntuneNames = estOrigin(cfg, publicURL), opt.IntuneNamesForTests
+	svc.ESTOrigin, svc.IntuneNames, svc.SCEPWait = estOrigin(cfg, publicURL), opt.IntuneNamesForTests, opt.SCEPWait
 	svc.HostSettings = &lifecycle.HostSettings{
 		ConsoleListen: cfg.Listen, AgentListen: cfg.WorkerListen, AllowedHosts: append([]string{}, cfg.AllowedHosts...),
 		PublicAllowed: cfg.AllowPublicListen, FileTLS: cfg.TLSCert != "", TickSeconds: int(cfg.tickInterval() / time.Second),
@@ -865,7 +867,7 @@ func (a *App) Run(ctx context.Context, l net.Listener) error {
 	return err
 }
 
-// One gate per split run, shared by both listeners. A disconnected
+// One gate per run, shared by all listeners. A disconnected
 // HTTP/2 peer can leave a handler running after Server.Shutdown returns.
 // Platform requests and pre-routing callbacks need no tenant admission.
 type runtimeRequests struct {
@@ -883,6 +885,27 @@ func (g *runtimeRequests) seal() bool {
 	idle := !g.closed && g.active == 0
 	g.closed = true
 	return idle
+}
+
+// sealWhenIdle gives the last requests a moment to end. Server.Shutdown does not
+// wait for a plain HTTP request, because its connection never got past the first
+// byte for the server. A reload can take the time that a device waits for its
+// answer; the end of the process cannot.
+func (g *runtimeRequests) sealWhenIdle(process context.Context, reload bool) bool {
+	if g == nil {
+		return true
+	}
+	wait := func(ctx context.Context, limit time.Duration) {
+		ctx, done := clock.WithTimeout(ctx, limit)
+		defer done()
+		for g.count() != 0 && clock.Real().Sleep(ctx, 20*time.Millisecond) == nil {
+		}
+	}
+	if reload {
+		wait(process, 15*time.Second)
+	}
+	wait(context.WithoutCancel(process), 2*time.Second)
+	return g.seal()
 }
 
 func (g *runtimeRequests) protect(srv *http.Server) {
@@ -971,11 +994,9 @@ func (a *App) RunUntilReload(ctx context.Context, l net.Listener) (bool, error) 
 		// refresh path raises an alert; startWorker stays off without a leaf.
 		nextConsole, _ = a.refreshConsoleCertificate(ctx)
 	}
-	var requests *runtimeRequests
-	if a.cells() != nil {
-		requests = &runtimeRequests{}
-	}
+	requests := &runtimeRequests{}
 	requests.protect(srv)
+	stopping := announceStop(srv)
 	worker, workerDone, err := a.startWorker(requests)
 	if err != nil {
 		return false, fmt.Errorf("worker listener: %w", err)
@@ -1021,7 +1042,7 @@ func (a *App) RunUntilReload(ctx context.Context, l net.Listener) (bool, error) 
 	})
 	served := make(chan error, 1)
 	// The same port answers plain HTTP with a redirect to HTTPS.
-	redirecting := a.redirectListener(l, requests)
+	redirecting := a.redirectListener(l, requests, stopping)
 	go func() { served <- srv.ServeTLS(redirecting, "", "") }()
 	if err := a.recordConsole(); err != nil {
 		a.Log.Error("the console address could not be recorded for the installer", "error", err.Error())
@@ -1064,7 +1085,8 @@ func (a *App) RunUntilReload(ctx context.Context, l net.Listener) (bool, error) 
 	}
 	wg.Wait()
 	stopCell()
-	if !requests.seal() {
+	// With tenants, a request that is still busy must not meet another runtime.
+	if !requests.sealWhenIdle(process, reload) && a.cells() != nil {
 		return false, tenancy.ErrUnavailable
 	}
 	err = errors.Join(err, workerErr)
@@ -1094,4 +1116,29 @@ func drainListener(process context.Context, reload bool, srv drainingServer) err
 		_ = srv.Close()
 	}
 	return err
+}
+
+// announceStop lets a request of srv that waits on purpose see the shutdown,
+// which waits for it. Call it before srv serves. A request that srv does not
+// parse itself needs the returned function.
+func announceStop(srv *http.Server) (stopping func() bool) {
+	stop := make(chan struct{})
+	stopping = func() bool {
+		select {
+		case <-stop:
+			return true
+		default:
+			return false
+		}
+	}
+	base := srv.BaseContext
+	srv.BaseContext = func(l net.Listener) context.Context {
+		ctx := context.Background()
+		if base != nil {
+			ctx = base(l)
+		}
+		return serverstop.With(ctx, stopping)
+	}
+	srv.RegisterOnShutdown(sync.OnceFunc(func() { close(stop) }))
+	return stopping
 }

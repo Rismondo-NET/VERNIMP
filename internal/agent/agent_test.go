@@ -157,3 +157,68 @@ func TestStatusJSONUsesOnlyPublicMetadata(t *testing.T) {
 		}
 	}
 }
+
+// An agent of an AD CS CA for devices waits at the server. The server asks for
+// that with each idle answer, and an older one never does.
+func TestTheServerCanAskForTheNextPollAtOnce(t *testing.T) {
+	t.Parallel()
+	l, _ := testLoop(t,
+		replyStep{"poll", Reply{Status: 204}, 0},
+		replyStep{"poll", Reply{Status: 204, RetryAfter: 1}, 6 * time.Second},
+		replyStep{"poll", Reply{Status: 204, RetryAfter: 900}, 0},
+		replyStep{"poll", Reply{Status: 409, RetryAfter: 1}, 0},
+		replyStep{"poll", Reply{Status: 204, RetryAfter: 1}, 0},
+		replyStep{"poll", Reply{Status: 0, Failure: "transport"}, 0},
+		replyStep{"poll", Reply{Status: 204}, 0},
+	)
+	for i, want := range []struct {
+		low, high time.Duration
+		soon      bool
+	}{
+		{30 * time.Second, 35 * time.Second, false},
+		{time.Second, time.Second, true},
+		{30 * time.Second, 30 * time.Second, true},
+		{30 * time.Second, 35 * time.Second, false},
+		{time.Second, time.Second, true},
+		{time.Second, 4 * time.Second, false},
+		{30 * time.Second, 35 * time.Second, false},
+	} {
+		delay, err := l.cycle(t.Context())
+		if err != nil || delay < want.low || delay > want.high || l.waitsAtServer() != want.soon {
+			t.Fatalf("poll %d: pause %v, at the server %v, %v", i+1, delay, l.waitsAtServer(), err)
+		}
+	}
+}
+
+// Changes that need a person can stay open for days. Reading them back is not
+// repeated with every poll of an agent that waits at the server.
+func TestUnfinishedChangesAreReadAtTheUsualInterval(t *testing.T) {
+	t.Parallel()
+	held := Reply{Status: 204, RetryAfter: 1, Settle: true}
+	l, c := testLoop(t,
+		replyStep{"poll", held, 6 * time.Second}, replyStep{"settle", Reply{Held: true}, 0},
+		replyStep{"poll", held, 6 * time.Second},
+		replyStep{"poll", held, 25 * time.Second},
+		replyStep{"poll", held, 0}, replyStep{"settle", Reply{Held: true}, 0},
+	)
+	for range 4 {
+		if delay, err := l.cycle(t.Context()); err != nil || delay != time.Second {
+			t.Fatalf("pause %v, %v", delay, err)
+		}
+		c.Advance(time.Second)
+	}
+}
+
+// The renewal of the identity keeps the rhythm, and its limit of once an hour.
+func TestRenewalKeepsThePollsAtTheServer(t *testing.T) {
+	t.Parallel()
+	idle := Reply{Status: 204, RetryAfter: 1}
+	l, c := testLoop(t, replyStep{"poll", idle, 0}, replyStep{"renew", Reply{Status: 409}, 0}, replyStep{"poll", idle, 0})
+	l.expiry = c.Now().Add(10 * 24 * time.Hour)
+	for range 2 {
+		if delay, err := l.cycle(t.Context()); err != nil || delay != time.Second {
+			t.Fatalf("pause %v, %v", delay, err)
+		}
+		c.Advance(time.Second)
+	}
+}

@@ -95,6 +95,8 @@ type bridge struct {
 	input io.WriteCloser
 	reply <-chan Reply
 	done  <-chan error
+	// stopping is closed when the service stops. nil waits for every answer.
+	stopping <-chan struct{}
 }
 
 // A service crash must release the PowerShell instance lock and must not
@@ -409,17 +411,30 @@ func (b *bridge) exchange(req Request, timeout time.Duration) (Reply, error) {
 		defer cancel()
 		timedOut = ctx.Done()
 	}
-	select {
-	case reply, ok := <-b.reply:
-		if !ok {
-			return Reply{}, errors.New("Windows operation process returned no valid reply")
+	// The server can hold a poll for seconds. Nothing has begun on this computer
+	// then, and work that the answer may bring is read back later.
+	var stopping <-chan struct{}
+	if req.Action == "poll" {
+		stopping = b.stopping
+	}
+	for {
+		select {
+		case reply, ok := <-b.reply:
+			if !ok {
+				return Reply{}, errors.New("Windows operation process returned no valid reply")
+			}
+			return reply, nil
+		case <-stopping:
+			stopping = nil
+			ctx, cancel := clock.WithTimeout(context.Background(), min(time.Second, timeout))
+			defer cancel()
+			timedOut = ctx.Done()
+		case <-timedOut:
+			// Kill only the specific child we started. Task takeover reconciles
+			// an uncertain scheduler action before it is attempted again.
+			_ = b.cmd.Process.Kill()
+			return Reply{}, errors.New("Windows operation process timed out")
 		}
-		return reply, nil
-	case <-timedOut:
-		// Kill only the specific child we started. Task takeover reconciles
-		// an uncertain scheduler action before it is attempted again.
-		_ = b.cmd.Process.Kill()
-		return Reply{}, errors.New("Windows operation process timed out")
 	}
 }
 

@@ -93,13 +93,17 @@ type Double struct {
 	RootName, RootReport string
 	RootOffer            []byte
 	// ClockOff is how far its clock is from the right time, as it says it.
-	ClockOff               time.Duration
-	Key                    *ecdsa.PrivateKey
-	Receipt                string
-	ID                     string
-	Peer                   tls.Certificate
-	Faults                 Faults
-	DNSChallenge           bool
+	ClockOff     time.Duration
+	Key          *ecdsa.PrivateKey
+	Receipt      string
+	ID           string
+	Peer         tls.Certificate
+	Faults       Faults
+	DNSChallenge bool
+	// ADCS is what a current Windows agent says about certificate requests to AD CS
+	// (workerchan.ADCSPermissionOn), empty for an agent that makes none. AskAgain is
+	// the Retry-After of the last poll answer.
+	ADCS, AskAgain         string
 	PayloadVersion         string
 	RoleReport, RolePolicy string
 	RequestDestinations    string
@@ -252,6 +256,12 @@ func (d *Double) request(ctx context.Context, path string, body any, peer *tls.C
 	if path == prefix+"poll" && d.DNSChallenge {
 		r.Header.Set("Vernimp-Worker-DNS", "1")
 	}
+	if path == prefix+"poll" && d.ADCS != "" {
+		r.Header.Set("Vernimp-Agent-Enrollment", "1")
+		r.Header.Set("Vernimp-Agent-Enrollment-Recovery", "1")
+		r.Header.Set("Vernimp-Agent-Update", "1")
+		r.Header.Set(workerchan.ADCSPermissionHeader, d.ADCS)
+	}
 	if path == prefix+"poll" && d.TrustRoots != "" {
 		header := workerchan.TrustRootsHeader
 		if d.Linux != nil {
@@ -373,7 +383,7 @@ func (d *Double) Poll(ctx context.Context) (Lease, int, error) {
 		body["linux"] = d.Linux
 	}
 	status, raw, header, err := d.request(ctx, prefix+"poll", body, &d.Peer)
-	d.Features = header.Get("Vernimp-Worker-Features")
+	d.Features, d.AskAgain = header.Get("Vernimp-Worker-Features"), header.Get("Retry-After")
 	d.RolePolicy = header.Get("Vernimp-Windows-Roles")
 	d.RootOffer, _ = base64.StdEncoding.DecodeString(header.Get("Vernimp-Agent-Root"))
 	var l Lease
