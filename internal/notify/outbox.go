@@ -323,6 +323,7 @@ func (s *Service) attempt(ctx context.Context, p *profile, m *Message) (r Result
 			return r // The document could not be written. Nothing was sent.
 		}
 	}
+	m.server = s.installation
 	if m.Overview != nil {
 		if err := s.addOverview(p, m); err != nil {
 			return Result{}.failed(Parked, "message", "notification_message_invalid", "The summary could not be written and was not sent.")

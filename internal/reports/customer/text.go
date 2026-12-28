@@ -39,7 +39,7 @@ var texts = map[string]map[string]string{
 		"n.place.one": "1 installation", "n.place": "%d installations",
 		"internal": "Internal address", "unnamed": "Certificate without a name", "unknown": "Not recorded",
 		"mail.test":     "This is a test. It was not sent to the customer.",
-		"mail.attached": "The full report is attached as a PDF, the list as CSV.", "mail.reply": "Questions? Just reply to this mail.",
+		"mail.attached": "The full report is attached as a PDF, the list as CSV.", "mail.more": "And %d more. The attached report has all of them.", "mail.reply": "Questions? Just reply to this mail.",
 
 		"csv.record": "Record", "csv.from": "Period from", "csv.to": "Period to", "csv.asof": "Data as of", "csv.customer": "Customer", "csv.fingerprint": "SHA-256 fingerprint", "csv.zone": "Time zone",
 		"csv.kind.certificate": "Certificate", "csv.kind.device": "Client or device", "csv.kind.issue": "Issue", "csv.kind.delivery": "Installation", "csv.kind.service": "Service", "csv.kind.incident": "Incident",
@@ -80,7 +80,7 @@ var texts = map[string]map[string]string{
 		"n.place.one": "1 Installation", "n.place": "%d Installationen",
 		"internal": "Interne Adresse", "unnamed": "Zertifikat ohne Namen", "unknown": "Nicht aufgezeichnet",
 		"mail.test":     "Dies ist ein Test. Er wurde nicht an den Kunden gesendet.",
-		"mail.attached": "Der ganze Bericht liegt als PDF bei, die Liste als CSV.", "mail.reply": "Fragen? Antworten Sie einfach auf diese Mail.",
+		"mail.attached": "Der ganze Bericht liegt als PDF bei, die Liste als CSV.", "mail.more": "Und %d weitere. Im beigefügten Bericht stehen alle.", "mail.reply": "Fragen? Antworten Sie einfach auf diese Mail.",
 
 		"csv.record": "Datensatz", "csv.from": "Zeitraum von", "csv.to": "Zeitraum bis", "csv.asof": "Datenstand", "csv.customer": "Kunde", "csv.fingerprint": "SHA-256-Fingerabdruck", "csv.zone": "Zeitzone",
 		"csv.kind.certificate": "Zertifikat", "csv.kind.device": "Client oder Gerät", "csv.kind.issue": "Ausstellung", "csv.kind.delivery": "Installation", "csv.kind.service": "Dienst", "csv.kind.incident": "Störung",

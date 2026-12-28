@@ -33,6 +33,7 @@ type Message struct {
 	Recipient string `json:"recipient,omitempty"`
 	mail      *customer.Copy
 	removed   bool // the object of the alert is gone
+	server    bool // the channel is one of the installation, not of a tenant
 }
 
 // AlertGroup lists the alerts of one kind that share a message.
@@ -113,15 +114,19 @@ func (m Message) plainText() string {
 	if m.ExpiryWindow != nil {
 		b.WriteString(m.ExpiryWindow.text())
 	}
-	// The sentences of a cause and its evidence carry times as the API does.
-	text := isoTime.ReplaceAllStringFunc(b.String(), func(v string) string {
+	return fmt.Sprintf("%s\nConsole: %s\n", readable(b.String()), m.URL)
+}
+
+// readable writes the times in a text for a reader. The sentences of a cause
+// and its evidence carry them as the API does.
+func readable(text string) string {
+	return isoTime.ReplaceAllStringFunc(text, func(v string) string {
 		at, err := time.Parse(time.RFC3339, v)
 		if err != nil {
 			return v
 		}
 		return date(at)
 	})
-	return fmt.Sprintf("%s\nConsole: %s\n", text, m.URL)
 }
 
 func (g AlertGroup) text(shared *MessageCause) string {
@@ -146,13 +151,7 @@ func (m Message) summaryText() string {
 	var b strings.Builder
 	d := m.Summary
 	fmt.Fprintf(&b, "Activity since %s through %s. Next summary: %s.\n", date(d.From), date(d.Through), date(d.Next))
-	for _, section := range []struct {
-		heading string
-		items   []DigestItem
-	}{
-		{"Renewals completed", d.Renewals}, {"Deliveries verified", d.Deliveries}, {"Open alerts", d.OpenAlerts},
-		{"Approvals ending before the next summary", d.UpcomingApprovals}, {"Certificates expiring before the next summary", d.UpcomingExpiries}, {"Collected events", d.CollectedEvents},
-	} {
+	for _, section := range d.sections() {
 		fmt.Fprintf(&b, "\n%s\n", section.heading)
 		if len(section.items) == 0 {
 			fmt.Fprintln(&b, "None.")
@@ -171,16 +170,35 @@ func (m Message) summaryText() string {
 	return b.String()
 }
 
+type digestSection struct {
+	heading string
+	items   []DigestItem
+}
+
+func (d Digest) sections() []digestSection {
+	return []digestSection{
+		{"Renewals completed", d.Renewals}, {"Deliveries verified", d.Deliveries}, {"Open alerts", d.OpenAlerts},
+		{"Approvals ending before the next summary", d.UpcomingApprovals}, {"Certificates expiring before the next summary", d.UpcomingExpiries}, {"Collected events", d.CollectedEvents},
+	}
+}
+
 func writeCause(b *strings.Builder, c *MessageCause) {
 	fmt.Fprintf(b, "%s\n", c.Summary)
 	writeEvidence(b, c, false)
 }
 
-// Mail keeps the names and dates. The webhook also carries the identifiers
-// and structured codes. A group shares its headline, never an item's deadline.
 func writeEvidence(b *strings.Builder, c *MessageCause, grouped bool) {
+	for _, fact := range c.facts(grouped) {
+		fmt.Fprintf(b, "  %s: %s\n", fact[0], fact[1])
+	}
+}
+
+// facts of a mail are the names and dates. The webhook also carries the
+// identifiers and structured codes. A group shares its headline, never an
+// item's deadline.
+func (c *MessageCause) facts(grouped bool) (out [][2]string) {
 	if kind := map[string]string{"single_use": "Single-use", "standing": "Standing", "standing_or_single_use": "Standing or single-use"}[c.Evidence["approvalKind"]]; kind != "" {
-		fmt.Fprintf(b, "  Approval: %s\n", kind)
+		out = append(out, [2]string{"Approval", kind})
 	}
 	for _, field := range []struct{ key, label string }{
 		{"certificateName", "Certificate"}, {"due_at", "Approval needed by"}, {"expires_at", "Expires"},
@@ -196,8 +214,9 @@ func writeEvidence(b *strings.Builder, c *MessageCause, grouped bool) {
 		if grouped && (field.key == "expectedFingerprint" || field.key == "servedFingerprint") {
 			continue
 		}
-		fmt.Fprintf(b, "  %s: %s\n", field.label, value)
+		out = append(out, [2]string{field.label, value})
 	}
+	return out
 }
 
 var isoTime = regexp.MustCompile(`\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z\b`)

@@ -83,8 +83,11 @@ func TestNotificationSMTPTLSAndHeaderInjection(t *testing.T) {
 				if err != nil || !at.Equal(w.clk.Now().Truncate(time.Second)) {
 					t.Fatal("Date does not come from the injected clock")
 				}
-				if !strings.Contains(msg.Header.Get("Content-Type"), "UTF-8") || msg.Header.Get("Message-ID") == "" {
+				if msg.Header.Get("Message-ID") == "" || strings.Count(messages[0], "charset=UTF-8") != 2 {
 					t.Fatal("required mail headers are missing")
+				}
+				if subject, text, page := overviewParts(t, messages[0]); subject != "VERNIMP TEST: Mail relay" || !strings.Contains(text, "This is a test notification.") || !strings.Contains(page, "This is a test notification.") {
+					t.Fatalf("%s\n%s\n%s", subject, text, page)
 				}
 				tos, err := msg.Header.AddressList("To")
 				if err != nil || len(tos) != 2 {

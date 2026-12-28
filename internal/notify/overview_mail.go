@@ -1,19 +1,17 @@
 package notify
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html/template"
 	"net/url"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/mailframe"
 	"github.com/Rismondo-NET/VERNIMP/internal/reports/customer"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
@@ -275,11 +273,6 @@ type overviewPage struct {
 	Audit         string
 }
 
-//go:embed overview_mail.html
-var overviewSource string
-
-var overviewTemplate = template.Must(template.New("overview").Parse(overviewSource))
-
 func plural(n int, one, many string) string {
 	if n == 1 {
 		return "1 " + one
@@ -472,9 +465,38 @@ func (p overviewPage) text() string {
 // OverviewMail writes the mail. Subject, text and HTML come from one page.
 func (s *Service) OverviewMail(o *Overview) (customer.Mail, error) {
 	p := s.overviewPage(o)
-	var b bytes.Buffer
-	err := overviewTemplate.Execute(&b, p)
-	return customer.Mail{Subject: p.Subject, Text: p.text(), HTML: b.String()}, err
+	page := p.frame()
+	page.Button, page.URL = "Open the overview", s.consoleLink("overview")
+	html, err := page.HTML()
+	return customer.Mail{Subject: p.Subject, Text: p.text(), HTML: html}, err
+}
+
+// frame is the same page in the look of the console.
+func (p overviewPage) frame() mailframe.Page {
+	rows := func(lines []overviewLine) (out []mailframe.Row) {
+		for _, l := range lines {
+			out = append(out, mailframe.Row{Title: l.Title, Text: l.Text, URL: l.URL, Label: l.Label, Inline: !l.Lead})
+		}
+		return out
+	}
+	f := mailframe.Page{Language: "en", Subject: p.Subject, Title: []string{p.Head}, Lead: p.Lead}
+	if len(p.Needs) > 0 {
+		f.Sections = append(f.Sections, mailframe.Section{Rows: rows(p.Needs)})
+	}
+	for _, s := range p.Sections {
+		f.Sections = append(f.Sections, mailframe.Section{Title: s.Title, Rows: rows(s.Lines)})
+	}
+	if p.Quiet != "" {
+		f.Closing = []string{p.Quiet}
+	}
+	f.Foot = []mailframe.Foot{{Text: p.Foot, URL: p.Change, Label: p.Label}}
+	if !strings.HasPrefix(p.Change, "https://") { // no address, no link
+		f.Foot = []mailframe.Foot{{Text: strings.TrimSpace(p.Foot + " " + p.Label + " under Reports → Weekly mail.")}}
+	}
+	if p.Audit != "" {
+		f.Foot = append(f.Foot, mailframe.Foot{Text: p.Audit})
+	}
+	return f
 }
 
 // PreviewOverview is the mail with the facts that the caller has read.

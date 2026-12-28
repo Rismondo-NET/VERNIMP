@@ -447,7 +447,7 @@ func (a Acting) SendCustomerReport(ctx context.Context, id string, in ReportSend
 		}
 		send.Finding = r.Finding()
 	}
-	if !notify.ReportFits(send.Files) {
+	if !notify.ReportFits(send.Copy) {
 		return none, conflictf(reportTooLarge)
 	}
 	if in.Subject != "" {
@@ -678,7 +678,7 @@ func (s *Service) writeDueReport(ctx context.Context, x customer.Send) error {
 			return customer.Fail(ctx, tx, x.ID, reportNotWritten, s.Clock.Now())
 		})
 	}
-	if !notify.ReportFits(x.Files) {
+	if !notify.ReportFits(x.Copy) {
 		return fail(strings.ToUpper(reportTooLarge[:1]) + reportTooLarge[1:] + ".")
 	}
 	return s.DB.Tx(ctx, func(tx *sql.Tx) error {

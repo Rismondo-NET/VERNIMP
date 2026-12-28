@@ -10,6 +10,9 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
+// stillOpen starts the subject of a reminder.
+const stillOpen = "Still open: "
+
 func canRemind(m Message) bool {
 	return m.Event == Failure && m.Object != nil && m.Cause != nil && m.Cause.Severity == "error" &&
 		m.Cause.Code != "expired" && !strings.HasSuffix(m.Cause.Code, "_expired")
@@ -91,7 +94,7 @@ func (s *Service) releaseReminders(ctx context.Context, tx *sql.Tx, now time.Tim
 			return err
 		}
 		m.EventID = "reminder:" + c.id
-		m.Subject = "Still open: " + m.Object.Name
+		m.Subject = stillOpen + m.Object.Name
 		m.OccurredAt = now.UTC()
 		id, err := s.queueRule(ctx, tx, selected, c.channel, m)
 		if err != nil {

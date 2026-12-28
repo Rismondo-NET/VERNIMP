@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/mailframe"
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
 	"github.com/Rismondo-NET/VERNIMP/internal/reports/customer"
 )
@@ -101,19 +102,17 @@ func (smtpKind) validate(p profile) error {
 	return err
 }
 
+// mailBytes writes every mail in the same way: the text, the same in the look
+// of the console, and the files if there are any.
 func mailBytes(m Message, from *mail.Address, to []*mail.Address, now time.Time) ([]byte, error) {
-	if m.mail != nil {
-		return reportBytes(m, from, to, now)
+	if m.mail == nil {
+		html, err := m.html()
+		if err != nil {
+			return nil, err
+		}
+		m.mail = &customer.Copy{Mail: customer.Mail{Subject: m.Subject, Text: m.plainText(), HTML: html}}
 	}
-	if strings.ContainsAny(m.Subject, "\r\n\x00") || !label.MatchString(m.ID) {
-		return nil, ErrInvalid
-	}
-	var b bytes.Buffer
-	mailHead(&b, m.ID, from, to, now)
-	fmt.Fprintf(&b, "\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n", mime.BEncoding.Encode("UTF-8", m.Subject))
-	w := quotedprintable.NewWriter(&b)
-	_, err := w.Write([]byte(m.plainText()))
-	return b.Bytes(), errors.Join(err, w.Close())
+	return copyBytes(m, from, to, now)
 }
 
 func mailHead(b *bytes.Buffer, id string, from *mail.Address, to []*mail.Address, now time.Time) {
@@ -126,9 +125,9 @@ func mailHead(b *bytes.Buffer, id string, from *mail.Address, to []*mail.Address
 	}
 }
 
-// reportBytes writes the text and the files, if there are any. Replies to a
-// report go to the provider's contact address, not to the channel's sender.
-func reportBytes(m Message, from *mail.Address, to []*mail.Address, now time.Time) ([]byte, error) {
+// copyBytes writes the text, the HTML with its picture, and the files. Replies
+// to a report go to the provider's contact address, not to the channel's sender.
+func copyBytes(m Message, from *mail.Address, to []*mail.Address, now time.Time) ([]byte, error) {
 	if strings.ContainsAny(m.mail.Subject, "\r\n\x00") || !label.MatchString(m.ID) {
 		return nil, ErrInvalid
 	}
@@ -142,29 +141,13 @@ func reportBytes(m Message, from *mail.Address, to []*mail.Address, now time.Tim
 		fmt.Fprintf(&b, "\r\nReply-To: %s", reply)
 	}
 	fmt.Fprintf(&b, "\r\nSubject: %s\r\nMIME-Version: 1.0\r\n", mime.BEncoding.Encode("UTF-8", m.mail.Subject))
-	// The same text twice: a mail program shows the last form it knows.
-	var both bytes.Buffer
-	forms := multipart.NewWriter(&both)
-	for _, form := range [][2]string{{"text/plain", m.mail.Text}, {"text/html", m.mail.HTML}} {
-		part, err := forms.CreatePart(textproto.MIMEHeader{"Content-Type": {form[0] + "; charset=UTF-8"}, "Content-Transfer-Encoding": {"quoted-printable"}})
-		if err != nil {
-			return nil, err
-		}
-		w := quotedprintable.NewWriter(part)
-		if _, err := w.Write([]byte(form[1])); err != nil {
-			return nil, err
-		}
-		if err := w.Close(); err != nil {
-			return nil, err
-		}
-	}
-	if err := forms.Close(); err != nil {
+	kind, body, err := mailBody(m.mail.Mail, "logo."+m.ID+"@vernimp.invalid")
+	if err != nil {
 		return nil, err
 	}
-	kind := fmt.Sprintf("multipart/alternative; boundary=%q", forms.Boundary())
 	if len(m.mail.Files) == 0 {
 		fmt.Fprintf(&b, "Content-Type: %s\r\n\r\n", kind)
-		_, err := b.Write(both.Bytes())
+		_, err := b.Write(body)
 		return b.Bytes(), err
 	}
 	parts := multipart.NewWriter(&b)
@@ -173,7 +156,7 @@ func reportBytes(m Message, from *mail.Address, to []*mail.Address, now time.Tim
 	if err != nil {
 		return nil, err
 	}
-	if _, err := text.Write(both.Bytes()); err != nil {
+	if _, err := text.Write(body); err != nil {
 		return nil, err
 	}
 	for _, f := range m.mail.Files {
@@ -186,16 +169,70 @@ func reportBytes(m Message, from *mail.Address, to []*mail.Address, now time.Tim
 		if err != nil {
 			return nil, err
 		}
-		for data := base64.StdEncoding.EncodeToString(f.Data); data != ""; {
-			n := min(76, len(data))
-			if _, err := io.WriteString(part, data[:n]+"\r\n"); err != nil {
-				return nil, err
-			}
-			data = data[n:]
+		if err := writeBase64(part, f.Data); err != nil {
+			return nil, err
 		}
 	}
 	err = parts.Close()
 	return b.Bytes(), err
+}
+
+// mailBody is the text and the same as HTML: a mail program shows the last form
+// it knows. The picture belongs to them and is not an attachment. Its Content-ID
+// is that of this mail alone, because a mail program can keep pictures by it.
+func mailBody(m customer.Mail, contentID string) (kind string, body []byte, err error) {
+	html, picture := mailframe.Parts(m.HTML, contentID)
+	var both bytes.Buffer
+	forms := multipart.NewWriter(&both)
+	for _, form := range [][2]string{{"text/plain", m.Text}, {"text/html", html}} {
+		part, err := forms.CreatePart(textproto.MIMEHeader{"Content-Type": {form[0] + "; charset=UTF-8"}, "Content-Transfer-Encoding": {"quoted-printable"}})
+		if err != nil {
+			return "", nil, err
+		}
+		w := quotedprintable.NewWriter(part)
+		if _, err := w.Write([]byte(form[1])); err != nil {
+			return "", nil, err
+		}
+		if err := w.Close(); err != nil {
+			return "", nil, err
+		}
+	}
+	if err := forms.Close(); err != nil {
+		return "", nil, err
+	}
+	kind = fmt.Sprintf("multipart/alternative; boundary=%q", forms.Boundary())
+	if picture == nil {
+		return kind, both.Bytes(), nil
+	}
+	var b bytes.Buffer
+	parts := multipart.NewWriter(&b)
+	text, err := parts.CreatePart(textproto.MIMEHeader{"Content-Type": {kind}})
+	if err != nil {
+		return "", nil, err
+	}
+	if _, err := text.Write(both.Bytes()); err != nil {
+		return "", nil, err
+	}
+	image, err := parts.CreatePart(textproto.MIMEHeader{"Content-Type": {"image/png"}, "Content-Transfer-Encoding": {"base64"},
+		"Content-ID": {"<" + contentID + ">"}, "Content-Disposition": {`inline; filename="logo.png"`}})
+	if err != nil {
+		return "", nil, err
+	}
+	if err := errors.Join(writeBase64(image, picture), parts.Close()); err != nil {
+		return "", nil, err
+	}
+	return fmt.Sprintf("multipart/related; type=\"multipart/alternative\"; boundary=%q", parts.Boundary()), b.Bytes(), nil
+}
+
+func writeBase64(w io.Writer, raw []byte) error {
+	for data := base64.StdEncoding.EncodeToString(raw); data != ""; {
+		n := min(76, len(data))
+		if _, err := io.WriteString(w, data[:n]+"\r\n"); err != nil {
+			return err
+		}
+		data = data[n:]
+	}
+	return nil
 }
 
 func (smtpKind) send(ctx context.Context, t transport, p profile, m Message) Result {

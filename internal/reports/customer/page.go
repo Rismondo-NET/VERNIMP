@@ -537,7 +537,6 @@ var viewBox = regexp.MustCompile(`viewBox="([^"]*)"`)
 
 // logo gives the picture a size that fits its corner.
 func (v *view) logo(p Provider) error {
-	const width, height = 150, 34
 	// The PDF writer needs a width for every column.
 	v.SenderShare = "54%"
 	if p.LogoType == "" {
@@ -563,11 +562,7 @@ func (v *view) logo(p Provider) error {
 		}
 		w, h = float64(c.Width), float64(c.Height)
 	}
-	if w <= 0 || h <= 0 {
-		w, h = height, height
-	}
-	scale := min(width/w, height/h)
-	v.LogoWidth, v.LogoHeight = max(1, int(w*scale)), max(1, int(h*scale))
+	v.LogoWidth, v.LogoHeight = logoSize(w, h)
 	share := float64(v.LogoWidth+12) / 666 * 100
 	v.LogoShare, v.SenderShare = percent(share), percent(54-share)
 	if p.LogoType == "image/png" {
@@ -577,6 +572,16 @@ func (v *view) logo(p Provider) error {
 	// Rebuilt by cleanSVG from known elements.
 	v.Logo = template.HTML(strings.Replace(string(raw), "<svg ", fmt.Sprintf(`<svg width="%d" height="%d" `, v.LogoWidth, v.LogoHeight), 1))
 	return nil
+}
+
+// logoSize fits a logo into its corner of the report and of the mail.
+func logoSize(w, h float64) (int, int) {
+	const width, height = 150, 34
+	if w <= 0 || h <= 0 {
+		w, h = height, height
+	}
+	scale := min(width/w, height/h)
+	return max(1, int(w*scale)), max(1, int(h*scale))
 }
 
 // ---- the graphic ----

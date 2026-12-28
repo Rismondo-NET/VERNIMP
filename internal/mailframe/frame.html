@@ -1,0 +1,53 @@
+{{define "name"}}{{if link .URL}}<a class="link" href="{{link .URL}}" style="color:[link]">{{.Title}}</a>{{else}}<strong>{{.Title}}</strong>{{end}}{{end -}}
+{{define "row"}}<tr><td class="line ink" style="padding:11px 0;border-top:1px solid [line];color:[ink];[body]">
+{{- if .Label}}<strong>{{.Title}}</strong>{{with .Text}}<br><span class="soft" style="color:[muted]">{{.}}</span>{{end}}{{if link .URL}}<br><a class="link" href="{{link .URL}}" style="color:[link]">{{.Label}}</a>{{end}}
+{{- else if .Inline}}{{template "name" .}} {{.Text}}
+{{- else}}{{template "name" .}}{{with .Text}}<br><span class="soft" style="color:[muted]">{{.}}</span>{{end}}{{end}}
+{{- range .More}}<br><span class="soft" style="color:[muted]">{{.}}</span>{{end}}</td></tr>
+{{end -}}
+<!doctype html>
+<html lang="{{.Language}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><meta name="supported-color-schemes" content="light dark"><title>{{.Subject}}</title>
+<style>
+:root{color-scheme:light dark;supported-color-schemes:light dark}
+@media (max-width:480px){
+.edge{padding:0!important}
+.pad{padding-left:16px!important;padding-right:16px!important}
+}
+@media (prefers-color-scheme:dark){
+.page{background:[dark paper]!important}
+.card{background:[dark surface]!important;border-color:[dark line]!important}
+.line{border-color:[dark line]!important}
+.ink{color:[dark ink]!important}
+.soft{color:[dark muted]!important}
+.link{color:[dark link]!important}
+.success{color:[dark success]!important}
+.warning{color:[dark orange]!important}
+.error{color:[dark red]!important}
+.info{color:[dark info]!important}
+}
+</style></head>
+<body class="page" style="margin:0;padding:0;background:[paper]">
+<table class="page" role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="[paper]" style="width:100%;table-layout:fixed;background:[paper]"><tr><td class="edge" align="center" style="padding:24px 12px">
+<table class="card" role="presentation" width="600" cellpadding="0" cellspacing="0" bgcolor="[surface]" style="width:600px;max-width:100%;table-layout:fixed;border-collapse:separate;background:[surface];border:1px solid [line];border-radius:[radius];overflow:hidden">
+{{with .Sender}}<tr><td class="pad line" bgcolor="[surface]" style="padding:16px 24px;border-bottom:1px solid [line];background:[surface];text-align:left"><table role="presentation" cellpadding="0" cellspacing="0"><tr>{{if .Image}}<td valign="middle" width="{{.Width}}" style="padding-right:12px"><img src="{{.Image}}" width="{{.Width}}" height="{{.Height}}" alt="Logo" style="display:block;border:0;color:[ink];[small]"></td>{{end}}<td valign="middle" style="color:[ink];[section];overflow-wrap:anywhere"><strong>{{.Name}}</strong></td></tr></table></td></tr>
+{{else}}<tr><td class="pad" bgcolor="[graphite]" style="padding:14px 24px;background:[graphite];text-align:left"><table role="presentation" cellpadding="0" cellspacing="0"><tr><td valign="middle" width="32" style="padding-right:10px"><img src="{{.Mark}}" width="32" height="32" alt="Logo" style="display:block;border:0;color:[white];[small]"></td><td valign="middle" style="color:[white];font-family:'Arial Black','Segoe UI',Arial,sans-serif;font-size:20px;font-weight:900;line-height:1.2;letter-spacing:-1px">VERN<span style="color:[accent]">IMP</span></td></tr></table></td></tr>
+{{end}}<tr><td class="pad ink" style="padding:24px 24px 28px;text-align:left;color:[ink];[body];overflow-wrap:anywhere;word-break:break-word">
+{{with .Notice}}<p class="soft" style="margin:0 0 12px;color:[muted]">{{.}}</p>
+{{end}}{{with .Status}}<p class="{{.Tone}}" style="margin:0 0 6px;[body];{{if eq .Tone "error"}}color:[red]{{else if eq .Tone "warning"}}color:[orange]{{else if eq .Tone "success"}}color:[success]{{else}}color:[info]{{end}}"><strong>&#9679;&nbsp;{{.Word}}</strong></p>
+{{end}}<h1 class="ink" style="margin:0 0 {{if .About}}4{{else}}14{{end}}px;color:[ink];[title]">{{range $i, $part := .Title}}{{if $i}}<br>{{end}}{{$part}}{{end}}</h1>
+{{with .About}}<p class="soft" style="margin:0 0 14px;color:[muted]">{{.}}</p>
+{{end}}{{range .Lead}}<p style="margin:0 0 10px">{{.}}</p>
+{{end}}{{if .Button}}{{if link .URL}}<table role="presentation" cellpadding="0" cellspacing="0" style="margin:18px 0 22px"><tr><td align="center" bgcolor="[accent]" style="background:[accent];border-radius:[radius];mso-padding-alt:11px 18px"><a href="{{link .URL}}" style="display:inline-block;padding:11px 18px;color:[accent ink];[body];text-decoration:none"><strong>{{.Button}}</strong></a></td></tr></table>
+{{else}}<p class="soft" style="margin:14px 0;color:[muted]">This mail has no links because the server has no address yet. It is set under Settings → Server settings → Console access.</p>
+{{end}}{{end}}{{if .Facts}}<table width="100%" cellpadding="0" cellspacing="0" style="width:100%;table-layout:fixed;margin:0 0 4px">
+{{range .Facts}}<tr><th class="line soft" scope="row" align="left" valign="top" width="36%" style="padding:9px 12px 9px 0;border-top:1px solid [line];color:[muted];text-align:left;[detail]">{{index . 0}}</th><td class="line ink" valign="top" style="padding:9px 0;border-top:1px solid [line];color:[ink];[detail]">{{index . 1}}</td></tr>
+{{end}}</table>
+{{end}}{{range .Sections}}{{with .Title}}<h2 class="ink" style="margin:26px 0 8px;color:[ink];[section]"><strong>{{.}}</strong></h2>
+{{end}}{{if .Rows}}<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="width:100%;table-layout:fixed">
+{{range .Rows}}{{template "row" .}}{{end}}</table>
+{{end}}{{with .Note}}<p class="soft" style="margin:6px 0 10px;color:[muted]">{{.}}</p>
+{{end}}{{end}}{{range .Closing}}<p class="soft" style="margin:16px 0 0;color:[muted]">{{.}}</p>
+{{end}}{{if .Said}}<p style="margin:16px 0 0">{{range $i, $part := .Said}}{{if $i}}<br>{{end}}{{$part}}{{end}}</p>
+{{end}}</td></tr>
+<tr><td class="pad line soft" style="padding:14px 24px 18px;border-top:1px solid [line];text-align:left;color:[muted];[small];overflow-wrap:anywhere;word-break:break-word">{{range $i, $part := .Foot}}{{if $i}}<br>{{end}}{{.Text}}{{if and .Label (link .URL)}}{{if .Text}} {{end}}<a class="link" href="{{link .URL}}" style="color:[link]">{{.Label}}</a>{{end}}{{end}}</td></tr>
+</table></td></tr></table></body></html>

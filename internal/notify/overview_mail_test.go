@@ -13,6 +13,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+	"github.com/Rismondo-NET/VERNIMP/internal/mailframe"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -114,8 +115,14 @@ func TestOverviewMailSaysTheAnswerFirst(t *testing.T) {
 				}
 			}
 			// Nothing is loaded from anywhere, and it has a dark form.
+			// Its only picture is inside.
+			html, logo := mailframe.Parts(got.HTML, "logo.nmsg_1@vernimp.invalid")
+			html = strings.Replace(html, `<img src="cid:logo.nmsg_1@vernimp.invalid"`, "", 1)
+			if logo == nil {
+				t.Error("no logo")
+			}
 			for _, never := range []string{"<img", "src=", "url(", "<link", "@import", "<script", "ZgotmplZ"} {
-				if strings.Contains(got.HTML, never) {
+				if strings.Contains(html, never) {
 					t.Errorf("the mail contains %s", never)
 				}
 			}
@@ -158,7 +165,9 @@ func TestOverviewMailHasTwoFormsAndNoAttachment(t *testing.T) {
 	raw, err := mailBytes(m, to[0], to, s.clk.Now())
 	checkRouting(t, err)
 	head, body, _ := strings.Cut(string(raw), "\r\n\r\n")
-	if !strings.Contains(head, "Content-Type: multipart/alternative;") || strings.Contains(string(raw), "multipart/mixed") ||
+	// The two forms are one part, beside the logo that the second one shows.
+	if !strings.Contains(head, "Content-Type: multipart/related;") || !strings.Contains(body, "Content-Type: multipart/alternative;") ||
+		strings.Contains(string(raw), "attachment") || strings.Contains(string(raw), "multipart/mixed") ||
 		strings.Index(body, "text/plain") < 0 || strings.Index(body, "text/plain") > strings.Index(body, "text/html") {
 		t.Fatal(string(raw))
 	}

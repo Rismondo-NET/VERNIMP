@@ -51,6 +51,11 @@ func TestManyAlertsOfOneKindShareAMessage(t *testing.T) {
 	if m.Group == nil || m.Subject != "Failure: 60 computers do not contact VERNIMP" || m.Event != Failure || m.Group.Count != 60 || len(m.Group.Alerts) != groupShown || !m.Group.Truncated {
 		t.Fatalf("group %+v", m)
 	}
+	html, err := m.html()
+	checkRouting(t, err)
+	if _, body, _ := strings.Cut(html, "<body"); strings.Count(body, "60 computers do not contact VERNIMP") != 1 {
+		t.Error("the mail does not have its headline once")
+	}
 	text := m.plainText()
 	for _, want := range []string{"All are in 192.0.2.0/24.", m.NextAction, "- web-000.example.test", "Last contact: 31 December 2025, 23:07 UTC.", "#hosts/h007", "And 10 more."} {
 		if !strings.Contains(text, want) {

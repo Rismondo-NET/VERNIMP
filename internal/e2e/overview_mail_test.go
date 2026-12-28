@@ -23,10 +23,18 @@ func overviewParts(t *testing.T, raw string) (subject, text, page string) {
 		t.Fatal(err)
 	}
 	kind, params, err := mime.ParseMediaType(m.Header.Get("Content-Type"))
-	if err != nil || kind != "multipart/alternative" {
+	if err != nil || kind != "multipart/related" {
 		t.Fatalf("content type %q: %v", kind, err)
 	}
-	r := multipart.NewReader(m.Body, params["boundary"])
+	outer := multipart.NewReader(m.Body, params["boundary"])
+	both, err := outer.NextPart()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kind, params, err = mime.ParseMediaType(both.Header.Get("Content-Type")); err != nil || kind != "multipart/alternative" {
+		t.Fatalf("forms %q: %v", kind, err)
+	}
+	r := multipart.NewReader(both, params["boundary"])
 	read := func(want string) string {
 		p, err := r.NextPart() // it decodes quoted-printable
 		if err != nil {
@@ -45,6 +53,13 @@ func overviewParts(t *testing.T, raw string) (subject, text, page string) {
 	if _, err := r.NextPart(); err != io.EOF {
 		t.Fatalf("a third part: %v", err)
 	}
+	logo, err := outer.NextPart()
+	if err != nil || logo.Header.Get("Content-Type") != "image/png" || !strings.HasPrefix(logo.Header.Get("Content-Disposition"), "inline") || !strings.Contains(page, `src="cid:`+strings.Trim(logo.Header.Get("Content-ID"), "<>")+`"`) {
+		t.Fatalf("logo: %v", err)
+	}
+	if _, err := outer.NextPart(); err != io.EOF {
+		t.Fatalf("more than the logo: %v", err)
+	}
 	if subject, err = new(mime.WordDecoder).DecodeHeader(m.Header.Get("Subject")); err != nil {
 		t.Fatal(err)
 	}
@@ -58,6 +73,8 @@ func smtpMails(s *notifydouble.SMTP) (recipients [][]string, raw []string) {
 
 func TestOverviewMailByEmail(t *testing.T) {
 	w := newWorldWith(t, worldOptions{loopback: true})
+	w.cfg.PublicURL = "https://console.example.test:8443" // a mail has links only with an address
+	w.restart()
 	w.configure(options{})
 	smtp := notifydouble.StartSMTP(t, w.clk.Now(), notifydouble.SMTPOptions{Mode: "starttls"})
 	admin := w.admin()
@@ -110,7 +127,7 @@ func TestOverviewMailByEmail(t *testing.T) {
 		t.Fatalf("subject %q for %d, text:\n%s", subject, count, text)
 	}
 	for _, form := range []string{text, page} {
-		if strings.Contains(form, "quoted by a device") || !strings.Contains(form, "#certificates/"+w.certID) || !strings.Contains(form, "#reports/weekly") {
+		if strings.Contains(form, "quoted by a device") || !strings.Contains(form, w.cfg.PublicURL+"/#certificates/"+w.certID) || !strings.Contains(form, w.cfg.PublicURL+"/#reports/weekly") {
 			t.Fatalf("the mail:\n%s", form)
 		}
 	}
