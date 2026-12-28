@@ -480,6 +480,17 @@ func TestProposedNamesSayWhatNoRequestMayHave(t *testing.T) {
 		{true, "CN=,OU=scp_x", []string{"dns|a.example.test"}, "empty field"},
 		{true, "CN=x,OU=scp_x,O=", nil, "empty field"},
 		{true, "CN=x,OU=scp_x,E={{UserName}}", nil, "no at sign"},
+		{true, "CN=x,OU=scp_x,E=\u00fc{{EmailAddress}}", nil, "ASCII"},
+		{true, "CN=x,OU=scp_x,E={{EmailAddress}}", nil, ""},
+		{true, "CN=x,OU=scp_x,E=x@{{DeviceName}}.\u00f6.example.test", nil, "ASCII"},
+		// A device ID has 36 characters.
+		{true, "CN={{AAD_Device_ID}}" + strings.Repeat("a", 28) + ",OU=scp_x", nil, ""},
+		{true, "CN={{AAD_Device_ID}}" + strings.Repeat("a", 29) + ",OU=scp_x", nil, "longer"},
+		{true, "CN=x,OU=scp_x,O={{DeviceId}}" + strings.Repeat("a", 92), nil, ""},
+		{true, "CN=x,OU=scp_x,O={{DeviceId}}" + strings.Repeat("a", 93), nil, "longer"},
+		{false, "CN={{AzureADDeviceId}}" + strings.Repeat("a", 29), nil, "longer"},
+		{false, "CN=x", []string{"dns|" + strings.Repeat("a", 27) + "{{DeviceId}}.example.test"}, ""},
+		{false, "CN=x", []string{"dns|" + strings.Repeat("a", 28) + "{{DeviceId}}.example.test"}, "as a DNS name"},
 	} {
 		// The lists allow everything that they can.
 		p := Profile{ID: "scp_x", Issuer: issuerVernimp, Settings: Settings{Authorization: AuthIntune, KeyTypes: []string{string(pki.ECDSAP256)}, KeyUsages: []string{"digital_signature"}, ExtendedUsage: []string{"client_auth"},

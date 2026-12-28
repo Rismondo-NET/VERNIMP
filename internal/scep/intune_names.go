@@ -61,6 +61,8 @@ var (
 	addressVariables = []string{"UserPrincipalName", "OnPremisesUserPrincipalName", "EmailAddress"}
 	// Without a dot the value stays within one label of a DNS name.
 	labelVariables = []string{"DeviceName", "AAD_Device_ID", "AzureADDeviceId", "DeviceId", "Device_Serial", "SerialNumber", "Device_IMEI", "IMEINumber", "IMEI", "MEID", "WiFiMacAddress"}
+	// These are always a UUID.
+	deviceIDVariables = []string{"AAD_Device_ID", "AzureADDeviceId", "DeviceId"}
 	// The keywords of Intune that VERNIMP has a list for.
 	subjectOfIntune = map[string]string{"E": fieldEmail, "EMAIL": fieldEmail, "S": "ST", "ST": "ST", "O": "O", "OU": "OU", "L": "L", "C": "C", fieldDomain: fieldDomain, "SERIALNUMBER": "SERIALNUMBER"}
 	// A prefix that is only a scheme allows all of it. That is right for a scheme
@@ -201,12 +203,11 @@ func (p Profile) compareNames(f intune.CertificateProfile) ProposedNames {
 		return out
 	}
 	for i, a := range f.Alternatives {
-		_, fixed := intune.Variables(a.Text)
 		same := func(o intune.AlternativeName) bool {
 			return o.Kind == a.Kind && (o.Text == a.Text || a.Kind == intune.SANDNS && strings.EqualFold(o.Text, a.Text))
 		}
 		switch known := slices.Contains([]string{intune.SANDNS, intune.SANEmail, intune.SANUPN, intune.SANURI}, a.Kind); {
-		case known && (!cleanText(sample(fixed), 1024) || a.Kind != intune.SANUPN && !namepolicy.ASCII(a.Text)):
+		case known && (!cleanText(sample(a.Text), 1024) || a.Kind != intune.SANUPN && !namepolicy.ASCII(a.Text)):
 			unclear(OpenName{Reason: "VERNIMP does not accept " + shown(a.Text, 100) + " as an alternative name. Correct it in Intune."})
 			continue
 		case known && slices.ContainsFunc(f.Alternatives[:i], same):
@@ -297,7 +298,7 @@ func (p Profile) compareCommonName(text string, alternatives []intune.Alternativ
 	case p.manages(managedCommonName) && len(p.Names.CommonNames) == 0 && p.forServers():
 		// Old programs read the common name as the name of a server, see
 		// allowAsSent.
-		deviceID := len(vars) == 1 && text == braces(vars[0]) && oneOf([]string{"AAD_Device_ID", "AzureADDeviceId", "DeviceId"}, vars[0])
+		deviceID := len(vars) == 1 && text == braces(vars[0]) && oneOf(deviceIDVariables, vars[0])
 		if deviceID || uuid.MatchString(strings.ToLower(text)) || repeated {
 			return
 		}
@@ -349,12 +350,11 @@ func (p Profile) compareField(f intune.SubjectField, add func(list, field string
 	case slices.Contains(vars, directoryName):
 		add(listSubject, "", open(braces(directoryName)+" becomes several fields, for example OU and DC, and does not show their values."))
 	case field == fieldEmail:
-		d := addressEntry(f.Value)
-		switch {
-		case d.value != "": // an address, so its text can be the entry
-			d = textEntry(field, f.Value)
-		case !d.inIntune:
-			d.reason += " The entry has the form " + fieldEmail + "=*@example.test."
+		d := textEntry(field, f.Value)
+		if address := addressEntry(f.Value); !d.inIntune && address.value == "" {
+			if d = address; !d.inIntune {
+				d.reason += " The entry has the form " + fieldEmail + "=*@example.test."
+			}
 		}
 		add(listSubject, field, d)
 	default:
@@ -365,15 +365,15 @@ func (p Profile) compareField(f intune.SubjectField, add func(list, field string
 // textEntry replaces each variable with an asterisk, which stands for any text.
 func textEntry(field, text string) derived {
 	_, fixed := intune.Variables(text)
-	whole := strings.Join(fixed, "")
+	least := sample(text)
 	switch {
 	case text == "":
 		return correct("The subject has an empty field, and VERNIMP refuses that. Correct it in Intune.")
-	case strings.Contains(whole, "*"):
+	case strings.Contains(text, "*"):
 		return open("The text in Intune has an asterisk, and here an asterisk stands for any text.")
 	case (field == fieldEmail || field == fieldDomain) && !namepolicy.ASCII(text):
 		return correct("VERNIMP does not accept " + shown(text, 100) + " in the subject field " + field + ". Use only ASCII characters in Intune.")
-	case len(whole) > fieldLimit(field) || field == "CN" && len([]rune(whole)) > 64:
+	case len(least) > fieldLimit(field) || field == "CN" && len([]rune(least)) > 64:
 		return correct("A subject field is longer than VERNIMP accepts. Shorten it in Intune.")
 	}
 	value := strings.Join(fixed, "*")
@@ -383,14 +383,25 @@ func textEntry(field, text string) derived {
 	return derived{value: value}
 }
 
-// sample puts a plain value in the place of each variable, to see whether an
-// entry allows the result.
-func sample(fixed []string) string { return strings.Join(fixed, "x1") }
+// sample puts a plain value in the place of each variable, to see whether a
+// request can have the result. No device has a shorter one.
+func sample(text string) string {
+	vars, fixed := intune.Variables(text)
+	out := fixed[0]
+	for i, v := range vars {
+		value := "x"
+		if oneOf(deviceIDVariables, v) {
+			value = "00000000-0000-0000-0000-000000000000"
+		}
+		out += value + fixed[i+1]
+	}
+	return out
+}
 
 // dnsEntry gives the name itself, or *.domain if variables only stand in the
 // first label.
 func dnsEntry(text string) derived {
-	vars, fixed := intune.Variables(text)
+	vars, _ := intune.Variables(text)
 	label, domain, found := strings.Cut(text, ".")
 	first, around := intune.Variables(label)
 	dotted := slices.IndexFunc(vars, func(v string) bool { return !oneOf(labelVariables, v) })
@@ -404,7 +415,7 @@ func dnsEntry(text string) derived {
 		return correct("The DNS name " + shown(text, 100) + " has no domain, and VERNIMP refuses such a name. Add the domain in Intune, for example " + braces(vars[0]) + ".ad.example.test.")
 	case len(vars) > len(first):
 		return open("The domain of the DNS name " + shown(text, 100) + " has a variable, so it does not show.")
-	case !namepolicy.ValidDNSName(sample(fixed)), net.ParseIP(text) != nil:
+	case !namepolicy.ValidDNSName(sample(text)), net.ParseIP(text) != nil:
 		return correct("VERNIMP does not accept " + shown(text, 100) + " as a DNS name. Correct it in Intune.")
 	case len(vars) == 0:
 		return derived{value: strings.ToLower(text)}
@@ -444,7 +455,7 @@ func addressEntry(text string) derived {
 		return open("The domain of " + shown(text, 100) + " has a variable, so it does not show.")
 	}
 	domain = strings.ToLower(domain)
-	if !namepolicy.ValidDNSName(domain) || !atDomain([]string{domain}, sample(fixed)) {
+	if !namepolicy.ValidDNSName(domain) || !atDomain([]string{domain}, sample(text)) {
 		return correct("VERNIMP does not accept " + shown(text, 100) + " as an address. Correct it in Intune.")
 	}
 	return derived{value: domain, wider: lost(text, strings.Join(around, ""))}
@@ -478,7 +489,7 @@ func uriEntry(text string) derived {
 		return open("An entry for " + shown(text, 100) + " would allow the identifier (SID) of every Windows account.")
 	}
 	n := Names{URIPrefixes: []string{head}}
-	if n.validate() != nil || !uriWithin(head, sample(fixed)) || !usualURI(sample(fixed)) {
+	if n.validate() != nil || !uriWithin(head, sample(text)) || !usualURI(sample(text)) {
 		return correct("VERNIMP does not accept " + shown(text, 100) + " as a URI. Correct it in Intune.")
 	}
 	if len(vars) == 0 {
