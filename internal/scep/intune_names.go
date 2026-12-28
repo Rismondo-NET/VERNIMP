@@ -1,7 +1,9 @@
 package scep
 
 import (
+	"cmp"
 	"errors"
+	"net"
 	"net/url"
 	"slices"
 	"strings"
@@ -90,6 +92,11 @@ type derived struct {
 func open(reason string) derived    { return derived{reason: reason} }
 func correct(reason string) derived { return derived{reason: reason, inIntune: true} }
 
+// finalError is a refusal that no edit of the profile ends.
+type finalError struct{ error }
+
+func (e finalError) Unwrap() error { return e.error }
+
 // proposeNames compares the names of the Intune profiles with those that p allows.
 // The CA can have limits of its own, so saves is the check for saving, and what
 // it refuses is not proposed. It reads the database, so it runs at most twice and
@@ -109,9 +116,14 @@ func (p Profile) proposeNames(found []intune.CertificateProfile, saves func(Name
 	}
 	refused := func(err error) bool { return errors.Is(err, ErrInput) || errors.Is(err, ErrConflict) }
 	if err := saves(p.Names); refused(err) {
+		reason := "VERNIMP proposes no entries, because this SCEP profile cannot be saved as it is: " + err.Error() + "."
+		final := errors.As(err, new(finalError))
+		if !final && !errors.Is(err, ErrConflict) { // those say themselves what to do
+			reason += " Choose Edit on this page and correct this first."
+		}
 		for _, n := range out {
-			if len(n.Missing)+len(n.Open) != 0 {
-				*n = ProposedNames{Missing: []MissingName{}, Open: []OpenName{{Reason: "VERNIMP proposes no entries, because this SCEP profile cannot be saved as it is: " + err.Error() + ". Choose Edit on this page and correct this first."}}}
+			if final || len(n.Missing)+len(n.Open) != 0 {
+				*n = ProposedNames{Missing: []MissingName{}, Open: []OpenName{{Reason: reason}}}
 			}
 		}
 		return out, nil
@@ -188,7 +200,19 @@ func (p Profile) compareNames(f intune.CertificateProfile) ProposedNames {
 		unclear(OpenName{Reason: "The profile has more alternative names than VERNIMP accepts in a request. Remove some in Intune."})
 		return out
 	}
-	for _, a := range f.Alternatives {
+	for i, a := range f.Alternatives {
+		_, fixed := intune.Variables(a.Text)
+		same := func(o intune.AlternativeName) bool {
+			return o.Kind == a.Kind && (o.Text == a.Text || a.Kind == intune.SANDNS && strings.EqualFold(o.Text, a.Text))
+		}
+		switch known := slices.Contains([]string{intune.SANDNS, intune.SANEmail, intune.SANUPN, intune.SANURI}, a.Kind); {
+		case known && (!cleanText(sample(fixed), 1024) || a.Kind != intune.SANUPN && !namepolicy.ASCII(a.Text)):
+			unclear(OpenName{Reason: "VERNIMP does not accept " + shown(a.Text, 100) + " as an alternative name. Correct it in Intune."})
+			continue
+		case known && slices.ContainsFunc(f.Alternatives[:i], same):
+			unclear(OpenName{Reason: "The profile has the alternative name " + shown(a.Text, 100) + " more than once, and VERNIMP refuses that. Keep one in Intune."})
+			continue
+		}
 		switch a.Kind {
 		case intune.SANDNS:
 			add(listDNS, "", dnsEntry(a.Text))
@@ -205,8 +229,15 @@ func (p Profile) compareNames(f intune.CertificateProfile) ProposedNames {
 
 	fields, reason := f.Subject()
 	if reason != "" {
-		unclear(OpenName{List: listCommonNames, Listed: p.Names.has(listCommonNames, ""), Reason: reason})
+		o := OpenName{List: listCommonNames, Listed: p.Names.has(listCommonNames, ""), Reason: reason}
+		if p.manages(managedCommonName) && !o.Listed {
+			o.List = "" // an entry would narrow what Intune decides
+		}
+		unclear(o)
 		return out
+	}
+	for _, reason := range p.managedForm(fields) {
+		unclear(OpenName{Reason: reason})
 	}
 	names := 0
 	for _, field := range fields {
@@ -226,12 +257,56 @@ func (p Profile) compareNames(f intune.CertificateProfile) ProposedNames {
 	return out
 }
 
+// managedForm says what checkMark and checkShape would refuse in the subject of a
+// profile with names that Intune manages.
+func (p Profile) managedForm(fields []intune.SubjectField) (reasons []string) {
+	if len(p.managed()) == 0 {
+		return nil
+	}
+	marks, seen := 0, map[string]bool{}
+	for _, f := range fields {
+		field := cmp.Or(subjectOfIntune[f.Key], f.Key)
+		if p.isMark(attribute{field, f.Value}) {
+			marks++
+		}
+		if seen[field] && field != "CN" && field != "OU" && field != fieldDomain {
+			reasons = append(reasons, "The subject has the field "+f.Key+" more than once, and VERNIMP refuses that. Keep one in Intune.")
+		}
+		seen[field] = true
+		if strings.Contains(f.Value, "*") {
+			reasons = append(reasons, "VERNIMP refuses an asterisk in the subject. Remove it in Intune.")
+		}
+	}
+	if marks != 1 {
+		reasons = append(reasons, "Every request needs OU="+p.ID+" exactly once. Correct the subject name format in Intune.")
+	}
+	return reasons
+}
+
 func (p Profile) compareCommonName(text string, alternatives []intune.AlternativeName, add func(list, field string, d derived)) {
-	if vars, _ := intune.Variables(text); slices.Contains(vars, directoryName) {
+	vars, _ := intune.Variables(text)
+	if slices.Contains(vars, directoryName) && !(p.manages(managedSubject) && len(p.Names.Subject) == 0) {
 		add(listSubject, "", open(braces(directoryName)+" becomes several fields, for example OU and DC, and does not show their values."))
 	}
 	d := textEntry("CN", text)
+	repeated := slices.ContainsFunc(alternatives, func(a intune.AlternativeName) bool { return strings.EqualFold(a.Text, text) })
 	switch {
+	case d.inIntune:
+		add(listSubject, "", d)
+		return
+	case p.manages(managedCommonName) && len(p.Names.CommonNames) == 0 && p.forServers():
+		// Old programs read the common name as the name of a server, see
+		// allowAsSent.
+		deviceID := len(vars) == 1 && text == braces(vars[0]) && oneOf([]string{"AAD_Device_ID", "AzureADDeviceId", "DeviceId"}, vars[0])
+		if deviceID || uuid.MatchString(strings.ToLower(text)) || repeated {
+			return
+		}
+		name := dnsEntry(text)
+		if name.inIntune {
+			name = correct("This SCEP profile is for server authentication, so the common name " + shown(text, 100) + " has to be a device ID, repeat an alternative name or be an allowed DNS name. Change it in Intune.")
+		}
+		add(listDNS, "", name)
+		return
 	case p.manages(managedCommonName):
 		// Next to Intune a list applies to every common name, also to one that
 		// repeats an alternative name. Without a list an entry would narrow what
@@ -240,7 +315,7 @@ func (p Profile) compareCommonName(text string, alternatives []intune.Alternativ
 			add(listCommonNames, "", d)
 		}
 		return
-	case text != "" && slices.ContainsFunc(alternatives, func(a intune.AlternativeName) bool { return strings.EqualFold(a.Text, text) }):
+	case repeated:
 		return // a common name that repeats an alternative name needs no entry
 	case d.value != "" && p.Names.covers(NameEntry{listCommonNames, d.value}):
 		return
@@ -258,10 +333,19 @@ func (p Profile) compareCommonName(text string, alternatives []intune.Alternativ
 func (p Profile) compareField(f intune.SubjectField, add func(list, field string, d derived)) {
 	field := subjectOfIntune[f.Key]
 	vars, _ := intune.Variables(f.Value)
+	// Without a list Intune decides, and only what no request may have counts.
+	if p.manages(managedSubject) && len(p.Names.Subject[field]) == 0 {
+		say := add
+		add = func(list, field string, d derived) {
+			if d.inIntune {
+				say(list, field, d)
+			}
+		}
+	}
 	switch {
 	case field == "":
 		add(listSubject, "", correct("VERNIMP does not accept the subject field "+f.Key+". Remove it in Intune."))
-	case p.isMark(attribute{field, f.Value}), p.manages(managedSubject) && len(p.Names.Subject[field]) == 0:
+	case p.isMark(attribute{field, f.Value}):
 	case slices.Contains(vars, directoryName):
 		add(listSubject, "", open(braces(directoryName)+" becomes several fields, for example OU and DC, and does not show their values."))
 	case field == fieldEmail:
@@ -287,6 +371,8 @@ func textEntry(field, text string) derived {
 		return correct("The subject has an empty field, and VERNIMP refuses that. Correct it in Intune.")
 	case strings.Contains(whole, "*"):
 		return open("The text in Intune has an asterisk, and here an asterisk stands for any text.")
+	case (field == fieldEmail || field == fieldDomain) && !namepolicy.ASCII(text):
+		return correct("VERNIMP does not accept " + shown(text, 100) + " in the subject field " + field + ". Use only ASCII characters in Intune.")
 	case len(whole) > fieldLimit(field) || field == "CN" && len([]rune(whole)) > 64:
 		return correct("A subject field is longer than VERNIMP accepts. Shorten it in Intune.")
 	}
@@ -318,7 +404,7 @@ func dnsEntry(text string) derived {
 		return correct("The DNS name " + shown(text, 100) + " has no domain, and VERNIMP refuses such a name. Add the domain in Intune, for example " + braces(vars[0]) + ".ad.example.test.")
 	case len(vars) > len(first):
 		return open("The domain of the DNS name " + shown(text, 100) + " has a variable, so it does not show.")
-	case !namepolicy.ValidDNSName(sample(fixed)):
+	case !namepolicy.ValidDNSName(sample(fixed)), net.ParseIP(text) != nil:
 		return correct("VERNIMP does not accept " + shown(text, 100) + " as a DNS name. Correct it in Intune.")
 	case len(vars) == 0:
 		return derived{value: strings.ToLower(text)}
@@ -392,13 +478,19 @@ func uriEntry(text string) derived {
 		return open("An entry for " + shown(text, 100) + " would allow the identifier (SID) of every Windows account.")
 	}
 	n := Names{URIPrefixes: []string{head}}
-	if n.validate() != nil || !uriWithin(head, sample(fixed)) {
+	if n.validate() != nil || !uriWithin(head, sample(fixed)) || !usualURI(sample(fixed)) {
 		return correct("VERNIMP does not accept " + shown(text, 100) + " as a URI. Correct it in Intune.")
 	}
 	if len(vars) == 0 {
 		return derived{value: head}
 	}
 	return derived{value: head, wider: lost(text, strings.TrimPrefix(strings.Join(fixed, ""), head))}
+}
+
+// usualURI says whether a request can have this URI, see parseSANs.
+func usualURI(text string) bool {
+	u, err := url.Parse(text)
+	return err == nil && strings.EqualFold(text, u.String()) && (u.Host == "" || !slices.Contains(strings.Split(u.Host, "."), ""))
 }
 
 // lost is the text in Intune if a fixed part of it is not in the entry.

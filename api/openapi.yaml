@@ -1445,7 +1445,7 @@ paths:
                           properties:
                             missing:
                               type: array
-                              description: Entries that the profile does not cover yet. Saving accepted each of them in a check without effect. If the profile cannot be saved as it is, the list is empty and open has the reason.
+                              description: Entries that the profile does not cover yet. Saving accepted the entries of one Intune profile together in a check without effect, and a VERNIMP CA would sign the DNS names. Those of several Intune profiles together can be more than the 200 that a list holds. If the profile cannot be saved as it is, the list is empty and open has the reason.
                               items:
                                 type: object
                                 required: [list, value]

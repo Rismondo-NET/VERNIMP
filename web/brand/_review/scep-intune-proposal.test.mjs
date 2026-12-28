@@ -138,6 +138,54 @@ test('the names of the Intune profiles reach the form and are saved with it', ()
   // Another setting that somebody changed meanwhile is in the form, so saving keeps it.
   stored.maxPerHour = 25;
 
+  // Each of two Intune profiles fits into the last place of a list, both do not.
+  const kept = stored.names;
+  stored.names = { ...names(), dns: Array.from({ length: 199 }, (_, i) => `h${i}.example.test`) };
+  result.profiles = ['a', 'b'].map((name) => item(`Last ${name}`, 'CN=Kiosk-1', { missing: [{ list: 'dns', value: `${name}.example.org` }], open: [] }));
+  await page.click(READ);
+  await settled('Last b');
+  await page.click(ADD);
+  await page.wait(`document.querySelector('#toast')?.textContent.includes('DNS names would have 201 entries')`, 'the full list', 8000);
+  assert.match(await page.text('#toast'), /holds up to 200\. Select fewer Intune profiles/);
+  assert.equal(await page.eval(`document.querySelector('#modal').open`), false);
+  await page.click('[name=intuneSource][value="1"]');
+  await page.click(ADD);
+  await page.wait(`!!document.querySelector('#scep-profile-edit')`, 'the form with one of them', 8000);
+  assert.equal((await value('dns')).split('\n').length, 200);
+  await page.click('#scep-profile-edit-cancel');
+  await page.wait(`!document.querySelector('#modal').open`, 'closed again', 8000);
+  stored.names = kept;
+  result.profiles = profiles;
+  await page.click(READ);
+  await settled('Laptops <b>north</b>');
+
+  // While one of the two actions waits for its answer, the other one does not start, and both work afterwards.
+  await page.eval(`(() => { const send = window.fetch; window.asked = []; window.fetch = async (url, o = {}) => {
+    const path = new URL(url, location.href).pathname, kind = path.endsWith('/intune-profiles') ? 'read' : path.endsWith('/${ID}') && (o.method || 'GET') === 'GET' ? 'profile' : '';
+    if (kind) window.asked.push(kind);
+    if (kind && kind === window.held) await new Promise((go) => { window.go = go; });
+    return send(url, o); }; })()`);
+  const asked = () => page.eval('window.asked.join()');
+  const start = async (kind, action, other) => {
+    await page.eval(`window.asked = []; window.go = null; window.held = '${kind}'`);
+    await page.click(action);
+    await page.wait('!!window.go', kind + ' is waiting', 8000);
+    await page.click(other);
+    assert.equal(await asked(), kind, 'nothing else starts');
+    await page.eval(`window.held = ''; window.go()`);
+  };
+  await start('profile', ADD, READ);
+  await page.wait(`!!document.querySelector('#scep-profile-edit')`, 'the form after waiting', 8000);
+  await page.click('#scep-profile-edit-cancel');
+  await page.wait(`!document.querySelector('#modal').open`, 'closed after waiting', 8000);
+  await page.eval('window.asked = []');
+  await page.click(READ);
+  await settled('Laptops <b>north</b>');
+  assert.equal(await asked(), 'read', 'reading works again');
+  await start('read', READ, ADD);
+  await settled('Laptops <b>north</b>');
+  assert.equal(await page.eval(`document.querySelector('#modal').open`), false);
+
   // The form has what was there and what is new, in sight, and nothing is sent yet.
   await page.click(ADD);
   await page.wait(`!!document.querySelector('#scep-profile-edit')`, 'the form', 8000);

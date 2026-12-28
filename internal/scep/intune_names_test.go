@@ -1,6 +1,9 @@
 package scep
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
@@ -14,6 +17,7 @@ import (
 
 	wire "github.com/smallstep/scep"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/issuingca"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/scep/intune"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -399,6 +403,116 @@ func TestProposedNamesNextToManagedCommonNames(t *testing.T) {
 	}
 }
 
+// Without a list, a common name that Intune manages still has to be a device ID
+// or an allowed DNS name in a certificate for servers.
+func TestProposedNamesForServersWithManagedCommonNames(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		usage, cn, san, want string
+		after                bool // allowed with the entries
+	}{
+		{"server_auth", "{{DeviceName}}.other.example.org", "", "dns *.other.example.org", true},
+		{"server_auth", "{{DeviceName}}.other.example.org", "{{DeviceName}}.example.test", "dns *.other.example.org", true},
+		{"server_auth", "{{DeviceName}}.example.test", "", "", true},
+		{"server_auth", "{{DeviceName}}.example.test", "{{DeviceName}}.example.test", "", true},
+		{"server_auth", "{{AAD_Device_ID}}", "", "", true},
+		{"server_auth", "{{DeviceName}}", "", "open ", false},
+		{"server_auth", "PC-{{AAD_Device_ID}}", "", "open ", false},
+		{"server_auth", "{{FullyQualifiedDomainName}}", "", "open dns", false},
+		{"client_auth", "{{DeviceName}}", "", "", true},
+	} {
+		p := Profile{ID: "scp_x", Issuer: issuerVernimp, Settings: Settings{Authorization: AuthIntune, KeyTypes: []string{"rsa-2048"}, ExtendedUsage: []string{c.usage},
+			Names: Names{Intune: []string{managedCommonName}, DNS: []string{"*.example.test"}}}}
+		f := intune.CertificateProfile{Format: "custom", Custom: "CN=" + c.cn + ",OU=scp_x"}
+		r := &request{keyType: "rsa-2048", identity: identity{Subject: []attribute{{"CN", resolve(c.cn)}, {"OU", "scp_x"}}}}
+		if c.san != "" {
+			f.Alternatives = []intune.AlternativeName{{Kind: intune.SANDNS, Text: c.san}}
+			r.identity.SANs = []pki.SAN{{Type: pki.SANDNS, Value: resolve(c.san)}}
+		}
+		got := p.compareNames(f)
+		if got.text() != c.want {
+			t.Errorf("%+v: got %+v", c, got)
+		}
+		if err := p.allowAsSent(r); (err == nil) != (c.want == "") {
+			t.Errorf("%+v: the rule says %v", c, err)
+		}
+		for _, e := range got.Missing {
+			p.Names = p.Names.with(e.NameEntry)
+		}
+		if err := p.allowAsSent(r); (err == nil) != c.after {
+			t.Errorf("%+v: with the entries the rule says %v", c, err)
+		}
+	}
+}
+
+// What the parser or the rules refuse whatever the lists say is named, with no
+// list to enter it in. Each case goes through the parser and the rules too.
+func TestProposedNamesSayWhatNoRequestMayHave(t *testing.T) {
+	t.Parallel()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	long := strings.Repeat("a", 60) + ".example.test"
+	for _, c := range []struct {
+		managed bool
+		format  string
+		sans    []string
+		says    string // empty if the request is fine
+	}{
+		{false, "CN=x", []string{"dns|a.example.test", "upn|j\u00f6rg@example.test", "uri|https://example.test/a"}, ""},
+		{false, "CN=x", []string{"dns|a.example.test", "dns|A.example.test"}, "more than once"},
+		{false, "CN=x", []string{"uri|urn:uuid:{{DeviceId}}", "uri|urn:uuid:{{DeviceId}}"}, "more than once"},
+		{false, "CN=x", []string{"dns|192.0.2.1"}, "as a DNS name"},
+		{false, "CN=x", []string{"email|j\u00f6rg@example.test"}, "as an alternative name"},
+		{false, "CN=x", []string{"uri|https://example.test/j\u00f6rg"}, "as an alternative name"},
+		{false, "CN=x", []string{"uri|https://example.test/a b"}, "as a URI"},
+		{false, "CN=x", []string{"uri|https://a..example.test/b"}, "as a URI"},
+		{false, "CN=x,DC=\u00f6", nil, "ASCII"},
+		{false, "CN=x,E=j\u00f6rg@example.test", nil, "ASCII"},
+		{false, "CN=" + long, []string{"dns|" + long}, "longer"},
+		{true, "CN=x,OU=scp_x,O=Any,OU=More", nil, ""},
+		{true, "CN=x,O=Any", nil, "OU=scp_x exactly once"},
+		{true, "CN=x,OU=scp_x,OU=scp_x", nil, "OU=scp_x exactly once"},
+		{true, "CN=x,OU=scp_x,O=a,O=b", nil, "more than once"},
+		{true, "CN=x,OU=scp_x,O=a*", nil, "asterisk"},
+		{true, "CN=x*,OU=scp_x", nil, "asterisk"},
+		{true, "CN=,OU=scp_x", []string{"dns|a.example.test"}, "empty field"},
+		{true, "CN=x,OU=scp_x,O=", nil, "empty field"},
+		{true, "CN=x,OU=scp_x,E={{UserName}}", nil, "no at sign"},
+	} {
+		// The lists allow everything that they can.
+		p := Profile{ID: "scp_x", Issuer: issuerVernimp, Settings: Settings{Authorization: AuthIntune, KeyTypes: []string{string(pki.ECDSAP256)}, KeyUsages: []string{"digital_signature"}, ExtendedUsage: []string{"client_auth"},
+			Names: Names{DNS: []string{"*.example.test", "192.0.2.1"}, EmailDomains: []string{"example.test"}, UPNSuffixes: []string{"example.test"}, URIPrefixes: []string{"https://", "urn:uuid:"}}}}
+		if c.managed {
+			p.Names.Intune = managedKinds
+		} else {
+			p.Names.CommonNames, p.Names.Subject = []string{"*"}, map[string][]string{"OU": {"*"}, "O": {"*"}, fieldDomain: {"*"}, fieldEmail: {"*"}}
+		}
+		f := intune.CertificateProfile{Format: "custom", Custom: c.format}
+		for _, s := range c.sans {
+			kind, text, _ := strings.Cut(s, "|")
+			f.Alternatives = append(f.Alternatives, intune.AlternativeName{Kind: map[string]string{"dns": intune.SANDNS, "email": intune.SANEmail, "upn": intune.SANUPN, "uri": intune.SANURI}[kind], Text: text})
+		}
+		got := p.compareNames(f)
+		said := slices.ContainsFunc(got.Open, func(o OpenName) bool { return o.List == "" && strings.Contains(o.Reason, c.says) })
+		if c.says == "" && got.text() != "" || c.says != "" && (!said || len(got.Missing) != 0) {
+			t.Errorf("%s %v = %+v, want %q", c.format, c.sans, got, c.says)
+		}
+		template := asIntune(t, c.format, c.sans)
+		der, err := x509.CreateCertificateRequest(rand.Reader, &template, key)
+		if err == nil {
+			var r *request
+			if r, err = parseCSR(der, true); err == nil {
+				err = p.allowAsSent(r)
+			}
+		}
+		if (err == nil) != (c.says == "") {
+			t.Errorf("%s %v: the request ends with %v", c.format, c.sans, err)
+		}
+	}
+}
+
 // Only what the profile does not allow yet is proposed, and only from the Intune
 // profiles that send their devices here or do not say where.
 func TestProposedNamesBelongToTheProfile(t *testing.T) {
@@ -517,6 +631,58 @@ func TestNoProposalForAProfileThatCannotBeSaved(t *testing.T) {
 	}
 	if got := out.Items[1].Names; got.text() != "" {
 		t.Errorf("with nothing missing = %+v", got)
+	}
+}
+
+// Saving refuses every change of these profiles, so there is nothing to edit.
+func TestNoProposalForAProfileThatStaysAsItIs(t *testing.T) {
+	t.Parallel()
+	w, d, p := managing(t, 0, store.EnvLab, nil, nil)
+	format := graphProfile("one", "CN={{AAD_Device_ID}},OU="+p.ID, []string{p.URL}, "dns|a.example.test")
+	if got := proposedBy(t, w, d, p, format).Items[0].Names; got.text() != "dns a.example.test" {
+		t.Fatalf("with the option = %+v", got)
+	}
+	w.s.opts.IntuneNames = false
+	got := proposedBy(t, w, d, p, format).Items[0].Names
+	if got.text() != "open " || !strings.Contains(got.Open[0].Reason, "this profile stays off. Create a new profile with a list of names") || strings.Contains(got.Open[0].Reason, "Choose Edit") {
+		t.Errorf("without the option = %+v", got)
+	}
+	if _, err := w.take(p, p.Names.with(NameEntry{listDNS, "a.example.test"})); err == nil {
+		t.Error("the entry can be saved")
+	}
+	// The profile belongs to another environment than its CA by now.
+	w, d, p = managed(t, 0)
+	_, err := w.s.db().ExecContext(w.ctx, "UPDATE scep_profiles SET environment='staging' WHERE id=?", p.ID)
+	w.ok(err)
+	got = proposedBy(t, w, d, p, graphProfile("one", "CN=Kiosk", []string{p.URL})).Items[0].Names
+	_, saving := w.take(p, p.Names.with(NameEntry{listCommonNames, "Kiosk"}))
+	if saving == nil || got.text() != "open " || !strings.Contains(got.Open[0].Reason, saving.Error()) {
+		t.Errorf("another environment = %+v, saving says %v", got, saving)
+	}
+}
+
+// A profile can be saved with DNS names that its CA does not sign.
+func TestProposedNamesAreWhatTheCASigns(t *testing.T) {
+	t.Parallel()
+	w, d, _ := managed(t, 0)
+	ca := w.root("Names only", store.EnvLab, issuingca.Policy{EKUTemplate: "tls_both", AllowedNamePatterns: []string{"*.example.test"}})
+	p, _ := w.profile("Limited", AuthIntune, func(in *ProfileInput) {
+		in.CAID, in.Intune, in.Names = ca, &Intune{TenantID: intunedouble.Tenant, ClientID: intunedouble.Client}, Names{DNS: []string{"kiosk.example.test"}}
+	})
+	p, err := w.s.Profile(w.ctx, p.ID)
+	w.ok(err)
+	d.Register(p.IntuneCertificate.PEM)
+	got := proposedBy(t, w, d, p, graphProfile("one", "CN={{DeviceName}}.example.test", []string{p.URL}, "dns|{{DeviceName}}.example.test", "dns|{{DeviceName}}.example.org")).Items[0].Names
+	if got.text() != "dns *.example.test; open " || !strings.Contains(got.Open[0].Reason, "The CA would not allow x1.example.org") {
+		t.Errorf("proposal = %+v", got)
+	}
+	p, err = w.take(p, p.Names.with(NameEntry{listDNS, "*.example.test"}, NameEntry{listDNS, "*.example.org"}))
+	w.ok(err)
+	for i, name := range []string{"pc.example.test", "pc.example.org"} {
+		d.Issue(name, name)
+		if a := w.device(p, i+1, name, name).enroll(); (a.status == wire.SUCCESS) != (i == 0) {
+			t.Errorf("%s: %v", name, a)
+		}
 	}
 }
 

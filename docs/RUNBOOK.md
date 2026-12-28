@@ -951,6 +951,8 @@ You do not have to work out the allowed names of a SCEP profile yourself. On the
 
 - Some lists cannot hold a fixed part of the text. `PC-{{DeviceName}}.example.test` becomes `*.example.test`, and an email address becomes its domain. The entry then says **Wider than** with the text in Intune.
 - If the profile cannot be saved as it is, for example because its CA became stricter, there are no entries. The page names the reason. Choose **Edit**, correct it, and then choose **Read again**.
+- The page also names what no entry can allow because every such request is refused: the same alternative name twice, an address or URI that is not written in the usual way, or a DNS name that the VERNIMP CA does not sign. For a profile with names managed by Intune, that includes a missing `OU=` with the ID of the profile.
+- A list holds up to 200 entries. If the selected Intune profiles need more together, the form does not open. Select fewer of them.
 - **Add names…** loads the profile again first. If somebody changed the allowed names after the comparison, the form does not open and the page asks for **Read again**. While the form is open, it is like any other edit: if two people save the same profile, the later one replaces the earlier one.
 - **Allow any common name** can be selected in the form because of an Intune profile. If you clear it, the common names from before and the other proposed ones are there again.
 - What the text in Intune does not show is not guessed. `{{UserPrincipalName}}`, `{{EmailAddress}}` and `{{FullyQualifiedDomainName}}` do not show a domain, so the page names the list and you enter the domain there. If the list has entries already, check that they cover it.

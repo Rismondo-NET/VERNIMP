@@ -1063,6 +1063,12 @@
     if (anyName) names.commonNames = names.commonNames.filter((name) => name !== '*');
     return { ...p, names, anyName };
   }
+  // The server refuses a longer list. Each Intune profile fits alone, but several together can be too many.
+  const MAX_ENTRIES = 200;
+  const overfull = ({ names, anyName }) => [
+    ...NAMES.filter(([key]) => !(anyName && key === 'commonNames')).map(([key, label]) => ({ name: label, length: names[key]?.length || 0 })),
+    ...Object.entries(names.subject || {}).map(([field, values]) => ({ name: `The subject field ${field}`, length: values.length })),
+  ].find((list) => list.length > MAX_ENTRIES);
   V.actions.register('add-scep-intune-names', async (el) => {
     const page = V.current;
     const { token, data } = page;
@@ -1077,14 +1083,17 @@
       return;
     } finally { asked.opening = false; }
     if (page.token !== token || $('#modal')?.open) return;
-    page.data = { ...page.data, profile: fresh };
     const now = readingOf(fresh);
+    if (now && now !== asked) return; // another reading has begun
+    page.data = { ...page.data, profile: fresh };
     if (!now?.list || !sameNames(fresh, now.list)) {
       toast('This profile changed after the comparison. Choose “Read again”.');
       await V.app.reload();
       return $('#scep-intune-names [data-action=read-scep-intune-profiles]')?.focus();
     }
     const chosen = chosenSources(now.list);
+    const full = overfull(withNames(fresh, page.data, chosen.flatMap((i) => i.names.missing)));
+    if (full) return toast(`${full.name} would have ${full.length} entries, and a list holds up to ${MAX_ENTRIES}. Select fewer Intune profiles.`);
     const unique = (rows) => [...new Map(rows.map((row) => [JSON.stringify(row), row])).values()];
     editProfile(el, { entries: unique(chosen.flatMap((i) => i.names.missing)), open: unique(chosen.flatMap((i) => toEnter(i.names))) });
   });
@@ -1116,8 +1125,9 @@
   }
   async function readProfileNames() {
     const { profile: p } = V.current.data;
-    if (readingOf(p)?.busy) return;
-    const mine = reading = { ...reading, token: V.current.token, connection: connectionOf(p), busy: true };
+    const last = readingOf(p);
+    if (last?.busy || last?.opening) return;
+    const mine = reading = { ...reading, opening: false, token: V.current.token, connection: connectionOf(p), busy: true };
     const wanted = () => readingOf(V.current.data?.profile) === mine;
     // Somebody else changed the connection or removed the profile, and this page still shows the earlier one. A 409 can
     // have another reason, which the server names. Either way nothing that belongs to the earlier state stays.
