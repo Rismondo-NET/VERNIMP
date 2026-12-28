@@ -121,7 +121,7 @@ func reviewedState(path, name string) bool {
 		"internal/scep/csr.go":                          "oidSAN oidBasicConstraints oidKeyUsage oidUPN subjectTypes",
 		"internal/scep/est.go":                          "oidRSA oidEC curveOIDs rsaSizes",
 		"internal/scep/intune.go":                       "reportable",
-		"internal/scep/intune_names.go":                 "addressVariables labelVariables subjectOfIntune sharedSchemes",                                   // names of Microsoft and of schemes, only read
+		"internal/scep/intune_names.go":                 "addressVariables labelVariables deviceIDVariables subjectOfIntune sharedSchemes",                 // names of Microsoft and of schemes, only read
 		"internal/scep/intune_setup.go":                 "intuneSetup errIntuneExpired",                                                                    // embedded script, only read, and a fixed answer
 		"internal/scep/intune/classify.go":              "appleFormats otherFormats kinds fromDevice fromUser plainUser notOnAOSP notOnWorkProfile fields", // names of Microsoft, only read
 		"internal/scep/intune/intune.go":                "Codes",

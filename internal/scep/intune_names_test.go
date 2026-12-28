@@ -489,6 +489,8 @@ func TestProposedNamesSayWhatNoRequestMayHave(t *testing.T) {
 		{true, "CN=x,OU=scp_x,O={{DeviceId}}" + strings.Repeat("a", 92), nil, ""},
 		{true, "CN=x,OU=scp_x,O={{DeviceId}}" + strings.Repeat("a", 93), nil, "longer"},
 		{false, "CN={{AzureADDeviceId}}" + strings.Repeat("a", 29), nil, "longer"},
+		{false, "CN={{AAD_Device_ID}}*" + strings.Repeat("a", 28), nil, "longer"},
+		{false, "CN=x,E=\u00fc*{{EmailAddress}}", nil, "ASCII"},
 		{false, "CN=x", []string{"dns|" + strings.Repeat("a", 27) + "{{DeviceId}}.example.test"}, ""},
 		{false, "CN=x", []string{"dns|" + strings.Repeat("a", 28) + "{{DeviceId}}.example.test"}, "as a DNS name"},
 	} {

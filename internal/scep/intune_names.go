@@ -369,12 +369,12 @@ func textEntry(field, text string) derived {
 	switch {
 	case text == "":
 		return correct("The subject has an empty field, and VERNIMP refuses that. Correct it in Intune.")
-	case strings.Contains(text, "*"):
-		return open("The text in Intune has an asterisk, and here an asterisk stands for any text.")
 	case (field == fieldEmail || field == fieldDomain) && !namepolicy.ASCII(text):
 		return correct("VERNIMP does not accept " + shown(text, 100) + " in the subject field " + field + ". Use only ASCII characters in Intune.")
 	case len(least) > fieldLimit(field) || field == "CN" && len([]rune(least)) > 64:
 		return correct("A subject field is longer than VERNIMP accepts. Shorten it in Intune.")
+	case strings.Contains(text, "*"):
+		return open("The text in Intune has an asterisk, and here an asterisk stands for any text.")
 	}
 	value := strings.Join(fixed, "*")
 	for strings.Contains(value, "**") {
