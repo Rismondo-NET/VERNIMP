@@ -118,3 +118,71 @@ func TestSealDoesNotWaitForEver(t *testing.T) {
 		t.Fatal("a busy runtime was given up")
 	}
 }
+
+// heldConn does not finish an answer before release is closed, whatever happens
+// to the connection. It stands for a request that is busy elsewhere.
+type heldConn struct {
+	net.Conn
+	writing chan<- struct{}
+	release <-chan struct{}
+}
+
+func (c *heldConn) Write([]byte) (int, error) {
+	c.writing <- struct{}{}
+	<-c.release
+	return 0, net.ErrClosed
+}
+
+type heldListener struct {
+	net.Listener
+	writing chan<- struct{}
+	release <-chan struct{}
+}
+
+func (l *heldListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &heldConn{c, l.writing, l.release}, nil
+}
+
+// Without tenants too, the database stays open until a plain request is done.
+func TestReloadWithoutTenantsWaitsForAPlainRequest(t *testing.T) {
+	t.Parallel()
+	a := newInitializedSite(t).open()
+	defer a.Close()
+	if a.cells() != nil {
+		t.Fatal("this installation has tenants")
+	}
+	inner, err := net.Listen("tcp", "127.0.0.1:0")
+	splitCheck(t, err)
+	writing, release, reload := make(chan struct{}, 1), make(chan struct{}), make(chan struct{})
+	a.consoleAddressReload = reload
+	type result struct {
+		reload bool
+		err    error
+	}
+	done := make(chan result, 1)
+	go func() {
+		again, err := a.RunUntilReload(t.Context(), &heldListener{inner, writing, release})
+		done <- result{again, err}
+	}()
+	c, err := net.Dial("tcp", inner.Addr().String())
+	splitCheck(t, err)
+	defer c.Close()
+	_, err = io.WriteString(c, "GET /scep/x HTTP/1.1\r\nHost: console.example.test\r\n\r\n")
+	splitCheck(t, err)
+	<-writing
+	splitCheck(t, clock.Real().Sleep(t.Context(), 6500*time.Millisecond)) // the server gives up on the connection
+	close(reload)
+	select {
+	case got := <-done:
+		t.Fatalf("the runtime ended during the request: %+v", got)
+	case <-clock.Real().After(2 * time.Second):
+	}
+	close(release)
+	if got := <-done; got.err != nil || !got.reload {
+		t.Fatalf("no reload after the request: %+v", got)
+	}
+}

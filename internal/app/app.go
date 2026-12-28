@@ -867,7 +867,7 @@ func (a *App) Run(ctx context.Context, l net.Listener) error {
 	return err
 }
 
-// One gate per split run, shared by both listeners. A disconnected
+// One gate per run, shared by all listeners. A disconnected
 // HTTP/2 peer can leave a handler running after Server.Shutdown returns.
 // Platform requests and pre-routing callbacks need no tenant admission.
 type runtimeRequests struct {
@@ -994,10 +994,7 @@ func (a *App) RunUntilReload(ctx context.Context, l net.Listener) (bool, error) 
 		// refresh path raises an alert; startWorker stays off without a leaf.
 		nextConsole, _ = a.refreshConsoleCertificate(ctx)
 	}
-	var requests *runtimeRequests
-	if a.cells() != nil {
-		requests = &runtimeRequests{}
-	}
+	requests := &runtimeRequests{}
 	requests.protect(srv)
 	stopping := announceStop(srv)
 	worker, workerDone, err := a.startWorker(requests)
@@ -1088,7 +1085,8 @@ func (a *App) RunUntilReload(ctx context.Context, l net.Listener) (bool, error) 
 	}
 	wg.Wait()
 	stopCell()
-	if !requests.sealWhenIdle(process, reload) {
+	// With tenants, a request that is still busy must not meet another runtime.
+	if !requests.sealWhenIdle(process, reload) && a.cells() != nil {
 		return false, tenancy.ErrUnavailable
 	}
 	err = errors.Join(err, workerErr)
