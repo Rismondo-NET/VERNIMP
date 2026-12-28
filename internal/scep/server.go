@@ -176,6 +176,18 @@ const profileFrom = ` FROM scep_profiles p JOIN ca_profiles ca ON ca.id=p.ca_id 
 
 const namesClosed = "this release cannot leave names to Intune. Remove names.intune and list the names this profile allows"
 
+func closedProfile() error {
+	return input("this release cannot leave names to Intune, so this profile stays off. Create a new profile with a list of names")
+}
+
+// stays refuses settings that put the profile into another environment.
+func (p Profile) stays(environment string) error {
+	if environment != p.Environment {
+		return input("this change moves the profile to the " + environment + " environment. Create another profile")
+	}
+	return nil
+}
+
 func (s *Server) closedNames(p Settings) bool {
 	return len(p.managed()) != 0 && !s.opts.IntuneNames
 }
@@ -655,7 +667,7 @@ func (s *Server) UpdateProfile(ctx context.Context, actor, id string, in Profile
 		// An empty list stays what it was. It never opens a profile that had one.
 		in.WithoutList = in.WithoutList || p.WithoutList && len(in.Names.CommonNames) == 0
 		if s.closedNames(p.Settings) {
-			return input("this release cannot leave names to Intune, so this profile stays off. Create a new profile with a list of names")
+			return closedProfile()
 		}
 		if len(in.Names.Intune) != 0 && !s.opts.IntuneNames {
 			return input(namesClosed)
@@ -694,8 +706,8 @@ func (s *Server) UpdateProfile(ctx context.Context, actor, id string, in Profile
 				return conflict("this profile has issued certificates or has open requests, so it stays with its Entra tenant. Create another profile for another tenant")
 			}
 		}
-		if ca.Environment != p.Environment {
-			return input("this change moves the profile to the " + ca.Environment + " environment. Create another profile")
+		if err := p.stays(ca.Environment); err != nil {
+			return err
 		}
 		registration := in.RegistrationCertificateID != p.RegistrationCertificateID
 		if registration && in.RegistrationCertificateID != "" {

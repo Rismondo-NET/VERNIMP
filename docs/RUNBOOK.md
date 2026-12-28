@@ -937,6 +937,30 @@ A [device identity profile without a list](#certificates-with-the-entra-device-i
 - If you choose another authorization for a profile, VERNIMP ends its relation to Intune. Open reports are dropped, and devices with an open request get their certificate without a report, even if you connect the profile again.
 - VERNIMP does not revoke a certificate when a device is wiped or leaves Intune. Revoke it under **Enrollments**.
 
+**Take over the names from the Intune profiles**
+
+You do not have to work out the allowed names of a SCEP profile yourself. On the page of the connected profile, an administrator chooses **Read profiles** under **Names in the Intune profiles**. **Compare names** leads there from the result of **Check connection** and from an enrollment that was refused because of a name. **Names this profile has to allow** then lists what is missing, for each Intune profile. Select the Intune profiles and choose **Add names…**. The usual form opens with the entries added to those that are there. Nothing is saved before you choose **Save profile**, and a production profile then needs its approval again as after any other edit. Afterwards choose **Read again** to compare once more.
+
+| In Intune | Entry |
+| --- | --- |
+| DNS `{{DeviceName}}.ad.example.test` | DNS name `*.ad.example.test`. It allows every name one level below. |
+| Email or user principal name `{{UserName}}@example.test` | The domain `example.test`. |
+| URI `tag:microsoft.com,2022-09-14:sid:{{OnPremisesSecurityIdentifier}}` | The URI prefix `tag:microsoft.com,2022-09-14:sid:`, only for exactly this text. An entry ends at a whole part, so for `https://example.test/pc-{{DeviceName}}` it is `https://example.test/`. |
+| Common name `PC-{{SerialNumber}}` | Common name `PC-*`. A variable alone needs **Allow any common name**. A common name that repeats an alternative name needs no entry. |
+| Other subject fields, for example `O=Example` or `E=service-{{UserName}}@example.test` | The same field and value, with an asterisk for each variable: `EMAILADDRESS=service-*@example.test`. |
+
+- Some lists cannot hold a fixed part of the text. `PC-{{DeviceName}}.example.test` becomes `*.example.test`, and an email address becomes its domain. The entry then says **Wider than** with the text in Intune.
+- If the profile cannot be saved as it is, for example because its CA became stricter, there are no entries. The page names the reason. Choose **Edit**, correct it, and then choose **Read again**.
+- The page also names what no entry can allow because every such request is refused: the same alternative name twice, an address or URI that is not written in the usual way, or a DNS name that the VERNIMP CA does not sign. For a profile with names managed by Intune, that includes a missing `OU=` with the ID of the profile.
+- A list holds up to 200 entries. If the selected Intune profiles need more together, the form does not open. Select fewer of them.
+- **Add names…** loads the profile again first. If somebody changed the allowed names after the comparison, the form does not open and the page asks for **Read again**. While the form is open, it is like any other edit: if two people save the same profile, the later one replaces the earlier one.
+- **Allow any common name** can be selected in the form because of an Intune profile. If you clear it, the common names from before and the other proposed ones are there again.
+- What the text in Intune does not show is not guessed. `{{UserPrincipalName}}`, `{{EmailAddress}}` and `{{FullyQualifiedDomainName}}` do not show a domain, so the page names the list and you enter the domain there. If the list has entries already, check that they cover it.
+- Some names no entry can allow, for example `{{DeviceName}}` alone as a DNS name, because VERNIMP refuses a DNS name without a domain. The page then says what to change in Intune.
+- Only Intune profiles whose **SCEP Server URLs** have the address of this profile are compared. One for which Microsoft Graph sent no address is shown too, but not selected. If the devices use another address than the one on the page, for example that of a proxy, the profile counts as one of another server.
+- With Microsoft AD CS, a certificate with an email address, a user name or an account identifier (SID) can sign in to Windows as that account. The form says what else that needs.
+- The comparison is never stored, and nothing that issues, checks or approves a certificate reads it. Device identity profiles do not have it, because their names are fixed.
+
 **See which names the Intune profiles can request**
 
 A system that recognizes devices by the common name, for example network access, trusts that nobody can get the Entra device ID of another device into a certificate. Whether that holds depends on the **Subject name format** of every SCEP certificate profile in Intune. On the page of a connected SCEP profile, an administrator can choose **Read profiles** under **Names in the Intune profiles**. VERNIMP then reads the SCEP certificate profiles that Microsoft Graph returns for its app registration under device configurations and says for each one:

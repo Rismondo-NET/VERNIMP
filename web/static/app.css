@@ -4592,6 +4592,22 @@ th:is([aria-sort='ascending'], [aria-sort='descending']) .table-sort {
   cursor: pointer;
   font-weight: var(--weight-semibold);
 }
+.intune-names > section {
+  padding-block: var(--space-3);
+}
+.intune-names > section + section {
+  border-top: 1px solid var(--line);
+}
+.intune-names small {
+  display: block;
+  color: var(--muted);
+}
+.intune-names ul {
+  margin: var(--space-2) 0 0;
+}
+.intune-names-add {
+  margin-bottom: var(--space-4);
+}
 .attempt-sources ul:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: -2px;

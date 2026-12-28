@@ -206,28 +206,17 @@ func unclear(reason string) Verdict {
 }
 
 func classifyCustom(custom string) Verdict {
-	if strings.TrimSpace(custom) == "" {
-		return unclear("The subject name format is custom, but Microsoft Graph sent no text for it.")
-	}
-	// Escaping, quoting, several values in one field and characters that nobody
-	// sees, or that count as a space, can change where the common name ends.
-	if strings.ContainsAny(custom, "\"\\+;#<>") || strings.ContainsFunc(custom, func(r rune) bool { return r != ' ' && unicode.In(r, unicode.C, unicode.Z) }) {
-		return unclear("The subject name format has quotation marks, a backslash or other special characters, so it is not certain what the common name becomes.")
+	found, reason := subjectFields(custom)
+	if reason != "" {
+		return unclear(reason)
 	}
 	name, count, others := "", 0, []string(nil)
-	for field := range strings.SplitSeq(custom, ",") {
-		key, value, ok := strings.Cut(field, "=")
-		if key = strings.ToUpper(strings.Trim(key, " ")); !ok || strings.Contains(value, "=") || !slices.Contains(fields, key) {
-			return unclear("VERNIMP cannot read the subject name format with certainty.")
-		}
-		if strings.ContainsAny(variable.ReplaceAllString(value, ""), "{}") {
-			return unclear("The subject name format has a variable that is not written as {{Name}}.")
-		}
-		if key == "CN" {
-			count, name = count+1, strings.Trim(value, " ")
+	for _, f := range found {
+		if f.Key == "CN" {
+			count, name = count+1, f.Value
 			continue
 		}
-		others = append(others, variablesOf(value)...)
+		others = append(others, variablesOf(f.Value)...)
 	}
 	inName := variablesOf(name)
 	switch {
@@ -281,6 +270,61 @@ func classifyCustom(custom string) Verdict {
 	}
 	v.name = name
 	return v
+}
+
+// SubjectField is one field of a subject name format, with its keyword in
+// capitals.
+type SubjectField struct{ Key, Value string }
+
+// subjectFields splits a custom text, or says why it cannot be read with
+// certainty.
+func subjectFields(custom string) (out []SubjectField, reason string) {
+	if strings.TrimSpace(custom) == "" {
+		return nil, "The subject name format is custom, but Microsoft Graph sent no text for it."
+	}
+	// Escaping, quoting, several values in one field and characters that nobody
+	// sees, or that count as a space, can change where the common name ends.
+	if strings.ContainsAny(custom, "\"\\+;#<>") || strings.ContainsFunc(custom, hidden) {
+		return nil, "The subject name format has quotation marks, a backslash or other special characters, so it is not certain what the common name becomes."
+	}
+	for field := range strings.SplitSeq(custom, ",") {
+		key, value, ok := strings.Cut(field, "=")
+		if key = strings.ToUpper(strings.Trim(key, " ")); !ok || strings.Contains(value, "=") || !slices.Contains(fields, key) {
+			return nil, "VERNIMP cannot read the subject name format with certainty."
+		}
+		if strayBraces(value) {
+			return nil, "The subject name format has a variable that is not written as {{Name}}."
+		}
+		out = append(out, SubjectField{key, strings.Trim(value, " ")})
+	}
+	return out, ""
+}
+
+func hidden(r rune) bool { return r != ' ' && unicode.In(r, unicode.C, unicode.Z) }
+
+func strayBraces(text string) bool {
+	return strings.ContainsAny(variable.ReplaceAllString(text, ""), "{}")
+}
+
+// Subject returns the fields that this profile puts into a subject, or says why
+// they cannot be read. Microsoft does not document what the ready-made formats
+// contain exactly, so their common name is a variable that nobody knows.
+func (p CertificateProfile) Subject() ([]SubjectField, string) {
+	switch {
+	case p.Format == formatCustom:
+		return subjectFields(p.Custom)
+	case p.FormatName == "":
+		return nil, "VERNIMP does not know the subject name format of this profile."
+	case p.Format == "commonNameIncludingEmail":
+		return []SubjectField{{"CN", "{{CommonName}}"}, {"E", "{{EmailAddress}}"}}, ""
+	}
+	return []SubjectField{{"CN", "{{CommonName}}"}}, ""
+}
+
+// Variables returns the names of the variables in a text, and the text around
+// them: one piece more than there are names.
+func Variables(text string) (names, fixed []string) {
+	return variablesOf(text), variable.Split(text, -1)
 }
 
 func variablesOf(text string) (out []string) {

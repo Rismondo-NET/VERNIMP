@@ -312,7 +312,7 @@
     // entered since. The form keeps values across a redraw, so a tick from before a change of the method is dropped. A box that
     // somebody cleared stays cleared.
     if (!offersAny && values.anyCommonName) delete values.anyCommonName;
-    const savedAny = !!p && mayAllowAny(p, p, { ca, intuneNames }) && anyCommonName(p.names);
+    const savedAny = !!p && mayAllowAny(p, p, { ca, intuneNames }) && (!!p.anyName || anyCommonName(p.names));
     const startsAny = savedAny && !filled(values.commonNames);
     const anyName = (_, all) => (offersAny && all.anyCommonName) || NAMES.some(([key]) => all[key]?.length) ? ''
       : offersAny ? 'Allow at least one kind of name, or select “Allow any common name”.' : 'Allow at least one kind of name.';
@@ -365,7 +365,7 @@
       offersAny && { name: 'anyCommonName', label: 'Allow any common name', section: namesSection, type: 'checkbox', value: startsAny,
         hint: 'VERNIMP asks Intune about each request, then accepts the common name in it. Alternative names and other subject fields still need an entry below.' },
       ...(publicCA ? NAMES.slice(0, 1) : NAMES).map(([key, label, hint], i) => ({ name: key, ...beside(key, label, (printer || est) && key === 'uriPrefixes' ? 'The start of allowed URIs, for example https://example.test/printers.' : hint), type: 'list', rows: 2,
-        value: key === 'commonNames' && savedAny ? [] : p?.names[key] || [],
+        value: key === 'commonNames' && savedAny ? p.names.commonNames.filter((name) => name !== '*') : p?.names[key] || [],
         ...(offersAny && key === 'commonNames' && { showWhen: (v) => !(v.anyCommonName ?? startsAny) }),
         ...(i === 0 ? { ...(!publicCA && !offersAny && !(canManage && authOf(p, values) === 'intune') && { section: 'Allowed names' }), ...(!managed && { validate: anyName, validateEmpty: true, validateWith: [...(offersAny ? ['anyCommonName'] : []), ...NAMES.slice(1).map(([other]) => other)] }),
           ...(purpose && !managed && { ...(!offersAny && { section: namesSection }), required: publicCA }) } : {}),
@@ -612,6 +612,9 @@
       return { profile, caProfiles, dnsProfiles, ca, requests, attempts, challenges, registrations, script };
     },
     bind(main, { profile: p, script }) {
+      // A choice in the comparison with Intune outlives a redraw of the page.
+      const names = $('#scep-intune-names', main);
+      if (names) names.onchange = ({ target }) => { const now = readingOf(V.current.data.profile); if (now?.list && target.name === 'intuneSource') (now.list.chosen ||= {})[target.value] = target.checked; };
       const host = $('#scep-intune-connect', main);
       if (!host) return;
       V.forms.mount(host, {
@@ -642,7 +645,7 @@
           ${button(p.challengeSet ? 'Replace challenge…' : 'Create challenge', { action: 'rotate-scep-challenge' })}`)}
         ${admin && p.authorization === 'one_time' && challengePanel(p, challenges)}
         ${p.authorization === 'intune' && p.status !== 'connect_needed' && intunePanel(p, ca, admin, script)}
-        ${admin && p.authorization === 'intune' && p.intune && profileNames(p)}
+        ${admin && p.authorization === 'intune' && p.intune && profileNames(p, ca)}
         ${attempts.length > 0 && deviceAttempts(attempts)}
         ${history(p, ca, requests, admin)}
         ${policy(p, ca, dnsProfiles)}
@@ -973,17 +976,19 @@
     open: ['warning', 'Could be the ID of another device'], unknown: ['neutral', 'Unknown'],
   };
   const PROFILE_NAMES = 'Names in the Intune profiles';
-  const profileNames = (p) => html`<div id="scep-intune-names">${profileNamesPanel(p)}</div><p class="visually-hidden" role="status" id="scep-intune-names-status"></p>`;
-  function profileNamesPanel(p) {
+  const profileNames = (p, ca) => html`<div id="scep-intune-names">${profileNamesPanel(p, ca)}</div><p class="visually-hidden" role="status" id="scep-intune-names-status"></p>`;
+  function profileNamesPanel(p, ca) {
     const now = readingOf(p);
     const { busy, answer } = now || {};
     // An earlier list stays below a failure. That there was none before says nothing then.
     const list = now?.list && (now.list === answer || now.list.profiles.length) ? now.list : null;
-    return panel(PROFILE_NAMES, html`<p>See whether a SCEP certificate profile in Intune can request, as its common name, the ID that another device has in Entra ID. This matters if a system, for example network access, recognizes devices by that name. The list is information only.${p.withoutList ? ' VERNIMP checks the same profiles by itself before it issues.' : ' It does not change what VERNIMP issues.'}</p>
+    return panel(PROFILE_NAMES, html`${!isDevice(p) && html`<p>Compare the SCEP certificate profiles in Intune with the names that this profile allows. VERNIMP proposes the missing entries, and you decide what is saved.</p>`}
+      <p>${isDevice(p) ? 'See' : 'Also see'} whether a SCEP certificate profile in Intune can request, as its common name, the ID that another device has in Entra ID. This matters if a system, for example network access, recognizes devices by that name. The list is information only.${p.withoutList ? ' VERNIMP checks the same profiles by itself before it issues.' : ' It does not change what VERNIMP issues.'}</p>
       ${busy && html`<p class="inspect-status"><span class="spinner" aria-hidden="true"></span> <span>Reading the profiles from Microsoft Graph…</span></p>`}
       ${!busy && answer?.state === 'refused' && accessRefused(p, now)}
       ${!busy && answer?.state === 'failed' && html`<div class="notice" role="group" aria-label="Reading failed"><p><strong>The profiles could not be read.</strong> ${answer.message}</p></div>`}
       ${!busy && !answer && html`<p>Not read yet. VERNIMP does not store the profiles, so you see them until you leave this page.</p>`}
+      ${list && !isDevice(p) && proposal(p, ca, now)}
       ${list && nameList(list, answer !== list)}`, {
       count: list?.profiles.length,
       actions: html`<button type="button" data-action="read-scep-intune-profiles" aria-disabled="${String(!!busy)}">${now ? 'Read again' : 'Read profiles'}</button>`,
@@ -1009,6 +1014,100 @@
         <li><h3>Read the profiles</h3><p>Entra ID can need a few minutes. Then choose <strong>Read again</strong> above.</p></li>
       </ol>`;
   }
+  // ---- the entries that the Intune profiles need. Only the form that edits the profile saves them.
+  const LISTS = [...NAMES.map(([key, label]) => [key, label]), ['subject', 'Other subject fields']];
+  const listName = (key) => LISTS.find(([list]) => list === key)[1];
+  const isAccount = ({ list, value = '' }) => ['emailDomains', 'upnSuffixes'].includes(list) || (list === 'uriPrefixes' && ACCOUNT_URI.test(value)) || (list === 'subject' && value.startsWith('EMAILADDRESS='));
+  const ACCOUNT_NAMES = 'A certificate with an email address, a user name or an account identifier (SID) can sign in to Windows as that account.';
+  // An open name whose list has entries can be allowed already, so it is only worth a look.
+  const toEnter = (names) => names.open.filter((o) => o.list && !o.listed);
+  const toTake = ({ names }) => !!names && (names.missing.length > 0 || toEnter(names).length > 0);
+  const openText = (o) => `${o.reason}${!o.list ? '' : o.listed ? ` Check that the entries under ${listName(o.list)} cover it.` : ` Enter it under ${listName(o.list)}.`}`;
+  const chosenSources = ({ profiles, chosen = {} }) => profiles.filter((i, n) => toTake(i) && (chosen[n] ?? i.here));
+  // Whether the names of the profile are still those that the server compared.
+  const sameNames = (p, list) => JSON.stringify(list.comparedNames) === JSON.stringify(p.names);
+  function proposal(p, ca, { list }) {
+    const heading = html`<h3>Names this profile has to allow</h3>`;
+    // The rules can change while the list stays in sight.
+    if (!sameNames(p, list)) return html`${heading}<p>The allowed names changed after this comparison. Choose <strong>Read again</strong> to compare them.</p>`;
+    const compared = list.profiles.map((i, n) => ({ ...i, n })).filter((i) => i.names);
+    const own = compared.some((i) => i.here);
+    const elsewhere = !own && html`<p>No Intune profile in this list has the address of this profile. In Intune, enter <code class="break">${p.url}</code> under <strong>SCEP Server URLs</strong>, then choose <strong>Read again</strong>.</p>`;
+    const some = compared.filter((i) => i.names.missing.length || i.names.open.length);
+    const take = some.some(toTake);
+    if (!some.length) return html`${heading}${elsewhere || html`<p>No entries are missing.</p>`}`;
+    const account = isADCS(ca) && some.some((i) => [...i.names.missing, ...toEnter(i.names)].some(isAccount));
+    const source = (i) => html`<strong class="break">${i.name || 'Without a name'}</strong><small>${[i.platform, CERTIFICATE_TYPE[i.certificateType]].filter(Boolean).join(' · ')}</small>
+      ${!i.here && html`<small>Microsoft Graph sent no server address for it. Select it only if its devices use this profile.</small>`}`;
+    return html`${heading}${elsewhere}
+      ${!some.some((i) => i.names.missing.length) && html`<p>VERNIMP has no entry to propose.</p>`}
+      <div class="intune-names">${some.map((i) => html`<section aria-label="${i.name}">
+        ${toTake(i) ? html`<label class="check"><input type="checkbox" name="intuneSource" value="${i.n}" ${(list.chosen?.[i.n] ?? i.here) && html`checked`} /><span>${source(i)}</span></label>` : html`<p>${source(i)}</p>`}
+        ${i.names.missing.length > 0 && html`<dl class="definition">${LISTS.map(([key, label]) => [label, i.names.missing.filter((e) => e.list === key)]).filter(([, entries]) => entries.length)
+          .map(([label, entries]) => html`<div><dt>${label}</dt><dd>${entries.map((e) => html`<div>${e.list === 'commonNames' && e.value === '*' ? 'Any common name' : html`<code class="break">${e.value}</code>`}${e.wider && html`<small class="break">Wider than ${e.wider.join(', ')} in Intune.</small>`}</div>`)}</dd></div>`)}</dl>`}
+        ${i.names.open.length > 0 && html`<ul>${i.names.open.map((o) => html`<li class="break">${openText(o)}</li>`)}</ul>`}</section>`)}</div>
+      ${account && html`<p>${ACCOUNT_NAMES}</p>`}
+      ${take && html`<div class="actions intune-names-add">${button('Add names…', { action: 'add-scep-intune-names', tone: 'primary' })}</div>`}`;
+  }
+  // The profile as the form shows it, with the entries of the chosen Intune profiles. What it has stays.
+  function withNames(p, data, entries) {
+    const names = structuredClone(p.names);
+    const add = (list, value) => { if (!list.includes(value)) list.push(value); };
+    for (const { list, value } of entries) {
+      if (list !== 'subject') { add(names[list] ||= [], value); continue; }
+      const [field, ...rest] = value.split('=');
+      add((names.subject ||= {})[field] ||= [], rest.join('='));
+    }
+    // The form has a box for any common name. The other entries wait behind it, for somebody who clears it.
+    const anyName = !!names.commonNames?.includes('*') && mayAllowAny(p, p, data);
+    if (anyName) names.commonNames = names.commonNames.filter((name) => name !== '*');
+    return { ...p, names, anyName };
+  }
+  // The server refuses a longer list. Each Intune profile fits alone, but several together can be too many.
+  const MAX_ENTRIES = 200;
+  const overfull = ({ names, anyName }) => [
+    ...NAMES.filter(([key]) => !(anyName && key === 'commonNames')).map(([key, label]) => ({ name: label, length: names[key]?.length || 0 })),
+    ...Object.entries(names.subject || {}).map(([field, values]) => ({ name: `The subject field ${field}`, length: values.length })),
+  ].find((list) => list.length > MAX_ENTRIES);
+  V.actions.register('add-scep-intune-names', async (el) => {
+    const page = V.current;
+    const { token, data } = page;
+    const asked = readingOf(data.profile);
+    if (!asked?.list || asked.busy || asked.opening) return;
+    if (!chosenSources(asked.list).length) return toast('Select at least one Intune profile.');
+    // Saving replaces the whole profile, so the form starts from what is stored now, not from what this page read earlier.
+    let fresh;
+    asked.opening = true;
+    try { fresh = await load('scepProfile', data.profile.id); } catch (error) {
+      if (page.token === token) toast(V.forms.explain(error, { write: false }));
+      return;
+    } finally { asked.opening = false; }
+    if (page.token !== token || $('#modal')?.open) return;
+    const now = readingOf(fresh);
+    if (now && now !== asked) return; // another reading has begun
+    page.data = { ...page.data, profile: fresh };
+    if (!now?.list || !sameNames(fresh, now.list)) {
+      toast('This profile changed after the comparison. Choose “Read again”.');
+      await V.app.reload();
+      return $('#scep-intune-names [data-action=read-scep-intune-profiles]')?.focus();
+    }
+    const chosen = chosenSources(now.list);
+    const full = overfull(withNames(fresh, page.data, chosen.flatMap((i) => i.names.missing)));
+    if (full) return toast(`${full.name} would have ${full.length} entries, and a list holds up to ${MAX_ENTRIES}. Select fewer Intune profiles.`);
+    const unique = (rows) => [...new Map(rows.map((row) => [JSON.stringify(row), row])).values()];
+    editProfile(el, { entries: unique(chosen.flatMap((i) => i.names.missing)), open: unique(chosen.flatMap((i) => toEnter(i.names))) });
+  });
+  // From another place of the page, or from the dialog after the check of the connection.
+  const mayCompare = (p) => may('manage') && p?.authorization === 'intune' && !!p.intune && !isDevice(p);
+  V.actions.register('compare-scep-intune-names', async () => {
+    if ($('#modal')?.open) { closeModal(); await V.app.reload(); }
+    const start = $('#scep-intune-names [data-action=read-scep-intune-profiles]');
+    if (!start) return;
+    $('#scep-intune-names').scrollIntoView({ block: 'start' });
+    start.focus({ preventScroll: true });
+    await readProfileNames();
+  });
+
   const CERTIFICATE_TYPE = { machine: 'Device certificate', user: 'User certificate' };
   function nameList({ profiles, readAt }, old) {
     const scope = html`<p>The list holds the SCEP profiles that Microsoft Graph returned for this app in device configurations. Certificate requests in custom profiles and in other lists of Intune do not show here.</p>`;
@@ -1026,8 +1125,9 @@
   }
   async function readProfileNames() {
     const { profile: p } = V.current.data;
-    if (readingOf(p)?.busy) return;
-    const mine = reading = { ...reading, token: V.current.token, connection: connectionOf(p), busy: true };
+    const last = readingOf(p);
+    if (last?.busy || last?.opening) return;
+    const mine = reading = { ...reading, opening: false, token: V.current.token, connection: connectionOf(p), busy: true };
     const wanted = () => readingOf(V.current.data?.profile) === mine;
     // Somebody else changed the connection or removed the profile, and this page still shows the earlier one. A 409 can
     // have another reason, which the server names. Either way nothing that belongs to the earlier state stays.
@@ -1043,7 +1143,7 @@
       if (!wanted() || !host) return;
       const back = host.contains(document.activeElement);
       const open = [...host.querySelectorAll('details[open]')].map((d) => d.dataset.detail);
-      put(host, profileNamesPanel(V.current.data.profile));
+      put(host, profileNamesPanel(V.current.data.profile, V.current.data.ca));
       for (const d of host.querySelectorAll('details')) d.open = open.includes(d.dataset.detail);
       if (back) $('[data-action=read-scep-intune-profiles]', host).focus({ preventScroll: true });
       $('#scep-intune-names-status').textContent = words;
@@ -1067,6 +1167,8 @@
       mine.answer = { state: 'failed', message: message || V.forms.explain(error, { write: false }) };
     }
     mine.busy = false;
+    // Somebody else changed the names since this page read them. Without the new ones, reading again would not help.
+    if (mine.answer.state === 'read' && mine.list?.comparedNames && !sameNames(V.current.data.profile, mine.list)) await V.app.reload();
     show(mine.answer.state === 'read' ? `${plural(mine.answer.profiles.length, 'profile')} read.` : mine.answer.state === 'failed' ? 'The profiles could not be read.' : 'Microsoft Graph refused access.');
   }
 
@@ -1216,7 +1318,8 @@
         (r.state === 'issued' && !r.revoked && r.report === 'pending' && 'VERNIMP retries the report for up to 7 days after receiving the request.') ||
         (r.state !== 'issuing' ? '–' : r.adcsRequestId ? 'A CA manager may have to issue the request at the CA.' : `The ${isADCS(ca) ? 'request' : 'order'} is running. Open the certificate for its steps.`)}${r.adcsRequestId && (r.caMessage || !r.message?.includes(`request ${r.adcsRequestId}`)) && html`<small class="break">AD CS request ${r.adcsRequestId}${r.caMessage && ': ' + r.caMessage}</small>`}${r.decidedBy && html`<small>${r.state === 'denied' ? 'Denied' : 'Approved'} by ${r.decidedBy}</small>`}`,
       dateTime(r.createdAt),
-      admin && V.ui.rowActions(`enrollment-actions-${r.id}`, requested(r), r.state === 'pending' && button('Approve…', { action: 'approve-scep-request', data: { id: r.id } }), [
+      admin && V.ui.rowActions(`enrollment-actions-${r.id}`, requested(r), r.state === 'pending' ? button('Approve…', { action: 'approve-scep-request', data: { id: r.id } })
+        : r.state === 'refused' && /^(name|subject(:.*)?)$/.test(r.cause || '') && mayCompare(p) && button('Compare names', { action: 'compare-scep-intune-names' }), [
         r.state === 'pending' && button('Deny…', { action: 'deny-scep-request', data: { id: r.id } }),
         r.state === 'issued' && !r.revoked && (isPublic(ca) ? linkButton('Open to revoke', '#certificates/' + r.certificateId)
           : isADCS(ca) ? button('Mark as revoked…', { action: 'record-scep-revocation', data: { id: r.id } }) : button('Revoke…', { action: 'revoke-scep-certificate', data: { id: r.id } }))]),
@@ -1286,19 +1389,32 @@
     ({ name, ...(kind && { kind }), ...(withoutList && { withoutList }), protocol, caId, ...(template && { template }), ...(registrationCertificateId && { registrationCertificateId }), dnsProfileIds, authorization, names, keyTypes, keyUsages, extendedKeyUsages, validityDays, allowRenewal, renewalDays, maxPerHour, allowHttp, ...(allow3des && { allow3des }), enabled, ...(intune && { intune }) });
   const update = (p, changes) => api.call('updateSCEPProfile', { params: { id: p.id }, body: { ...settingsOf(p), ...changes } });
 
-  V.actions.register('edit-scep-profile', (el) => {
+  V.actions.register('edit-scep-profile', (el) => editProfile(el));
+  // With additions, the form starts with entries that the Intune profiles need. They are not saved before somebody saves the form.
+  function editProfile(el, additions) {
     const data = V.current.data;
     const { profile: p } = data;
     const granted = p.grantState === 'active';
     const adcsNote = isADCS(data.ca) ? ' A request that already waits at the CA can end with a certificate to revoke.' : '';
-    const root = V.ui.openEditor('Edit ' + p.name, { wide: true, invoker: el,
+    const shown = additions ? withNames(p, data, additions.entries) : p;
+    const touched = additions && [...additions.entries, ...additions.open].map((e) => e.list);
+    // The names come first here. What changed, and what it means for accounts, does not wait in a closed part of the form.
+    const inSight = (fields) => {
+      if (!additions) return fields;
+      const all = fields.map((f) => touched.includes(f.name) || f.name === 'agentLimits' ? { ...f, advanced: false } : f);
+      const from = all.findIndex((f) => f.section?.startsWith('Allowed names')), to = all.findIndex((f) => f.name === 'subject') + 1;
+      return [...all.slice(from, to), ...all.slice(0, from), ...all.slice(to)];
+    };
+    const root = V.ui.openEditor((additions ? 'Add names to ' : 'Edit ') + p.name, { wide: true, invoker: el,
       description: (granted ? `Any change other than the name${isADCS(data.ca) && !isEST(p) ? ' or the registration certificate' : ''} ends the production grant. Approve the profile again afterwards.`
         : p.intune && !managedKinds(p).length ? 'Issued certificates stay as they are.' : 'Changes apply to the next request. Issued certificates stay as they are.') + adcsNote });
     const host = $('#form-host', root);
     if (host.querySelector('form')) return V.ui.focusEditor(root);
     V.forms.mount(host, {
       id: 'scep-profile-edit', labelledBy: 'modal-title', submit: 'Save profile', columns: true,
-      fields: (values) => isDevice(p) ? deviceFields(p, data, values) : profileFields(p, data, values), redrawOn: ['authorization'],
+      fields: (values) => isDevice(p) ? deviceFields(p, data, values) : inSight(profileFields(shown, data, values)), redrawOn: ['authorization'],
+      ...(additions && { intro: html`<div class="notice" role="group" aria-label="Names from Intune"><p><strong>${additions.entries.length ? 'The form has the entries from Intune. Check them, then save.' : 'Enter the names that Intune does not show, then save.'}</strong></p>
+        ${additions.open.length > 0 && html`<ul>${additions.open.map((o) => html`<li>${openText(o)}</li>`)}</ul>`}</div>` }),
       onCancel: () => V.ui.requestModalClose(),
       // A list ends the time without one, so the old value must not come along.
       onSubmit: (v) => update(p, isDevice(p) ? { withoutList: false, ...deviceBody(v, p) } : profileBody(v, p, data)),
@@ -1312,7 +1428,7 @@
       },
     });
     V.ui.focusEditor(root);
-  });
+  }
 
   V.actions.register('scep-without-label', (el) => {
     const { profile: p } = V.current.data;
@@ -1425,7 +1541,8 @@
       ${ok && !approve && now && (now.status === 'proof_needed' ? html`<p>${enrollmentStep(now.deviceEnrollment).why}</p><p><strong>Next:</strong> ${enrollmentStep(now.deviceEnrollment).next}</p>` : now.deviceEnrollment?.state === 'on' && html`<p>The Intune profile is right.${now.status === 'active' ? ' Devices can enroll.' : ' Devices cannot enroll yet. The profile page says why.'}</p>`)}
       ${script && ok && approve && html`<p><strong>Next:</strong> approve the enrollment on this page. Devices get no certificate before that.${script.scepProfile && !now && ' Then assign the profiles that the script named in Intune.'}</p>`}
       ${script?.scepProfile && ok && !approve && !now && html`<p><strong>Next:</strong> in Intune, assign the profiles that the script named to the same group of Windows devices. Start with one device.</p>`}
-      <div class="dialog-footer"><button type="button" class="primary" id="close-scep-check">Done</button></div>`);
+      ${ok && mayCompare(p) && html`<p>Before devices enroll, compare the names in the Intune profiles with the names this profile allows.</p>`}
+      <div class="dialog-footer">${ok && mayCompare(p) && button('Compare names', { action: 'compare-scep-intune-names' })}<button type="button" class="primary" id="close-scep-check">Done</button></div>`);
     $('#close-scep-check', root).onclick = () => { closeModal(); void V.app.reload(); };
     $('#close-scep-check', root).focus();
   }

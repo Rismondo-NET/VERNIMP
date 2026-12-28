@@ -14,7 +14,9 @@ import (
 	"unicode"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+	"github.com/Rismondo-NET/VERNIMP/internal/issuingca"
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
+	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/scep/intune"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
@@ -36,6 +38,9 @@ type IntuneProfiles struct {
 	Message string          `json:"message,omitempty"`
 	ReadAt  time.Time       `json:"readAt"`
 	Items   []IntuneProfile `json:"profiles"`
+	// Compared holds the allowed names that Names of each item was compared with.
+	// With other names in the profile the proposal is out of date.
+	Compared *Names `json:"comparedNames,omitempty"`
 }
 
 // IntuneConnection is what a list or a script belongs to. With another value the
@@ -71,6 +76,9 @@ type IntuneProfile struct {
 	Class  intune.Class `json:"class"`
 	Reason string       `json:"reason"`
 	Remedy string       `json:"remedy,omitempty"`
+	// Names is missing for a profile that sends its devices to another server.
+	// With it and without Here, Graph sent no address.
+	Names *ProposedNames `json:"names,omitempty"`
 }
 
 // ReadIntuneProfiles reads the SCEP certificate profiles from Microsoft Graph
@@ -130,8 +138,28 @@ func (s *Server) readIntuneProfiles(ctx context.Context, p Profile) (IntuneProfi
 			out.State = profilesRefused
 		}
 	}
-	for _, f := range found {
-		out.Items = append(out.Items, intuneProfile(p, f))
+	var compared []intune.CertificateProfile
+	var at []int
+	for i, f := range found {
+		out.Items = append(out.Items, intuneProfile(now, f))
+		if out.Items[i].Here || len(f.URLs) == 0 {
+			compared, at = append(compared, f), append(at, i)
+		}
+	}
+	// The names of a device identity profile are fixed.
+	if out.State == profilesRead && !now.deviceIdentity() {
+		out.Compared = &now.Names
+		saves, err := s.checkOfNames(ctx, now)
+		if err != nil {
+			return IntuneProfiles{}, err
+		}
+		names, err := now.proposeNames(compared, saves)
+		if err != nil {
+			return IntuneProfiles{}, err
+		}
+		for i, n := range names {
+			out.Items[at[i]].Names = n
+		}
 	}
 	// What concerns this profile comes first, then what needs a look.
 	settled := func(i IntuneProfile) int {
@@ -150,6 +178,61 @@ func (s *Server) readIntuneProfiles(ctx context.Context, p Profile) (IntuneProfi
 		return cmp.Or(cmp.Compare(settled(a), settled(b)), strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)))
 	})
 	return out, nil
+}
+
+// checkOfNames says whether UpdateProfile would save p with other names, and
+// whether a VERNIMP CA would sign the DNS names that they add. It writes nothing.
+func (s *Server) checkOfNames(ctx context.Context, p Profile) (func(Names) error, error) {
+	signs := func(string) error { return nil }
+	if p.Issuer == issuerVernimp {
+		ca, err := s.ca.Outlook(ctx, s.db(), p.CAID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return nil, err
+		}
+		policy, e := s.ca.LeafPolicy(ctx, s.db(), p.CAID)
+		if e != nil && !errors.Is(e, store.ErrNotFound) {
+			return nil, e
+		}
+		if err == nil && e == nil { // otherwise the check for saving names the problem
+			signs = func(dns string) error {
+				name := dns
+				if domain, any := strings.CutPrefix(dns, "*."); any {
+					name = "x1." + domain
+				}
+				order, err := issuingca.ProfileOrder(p.KeyTypes, p.leaf(identity{SANs: []pki.SAN{{Type: pki.SANDNS, Value: name}}}))
+				if err != nil {
+					return err
+				}
+				_, err = ca.Sign(ctx, s.db(), policy, "", order)
+				if no := (*issuingca.Refusal)(nil); errors.As(err, &no) {
+					return input(strings.TrimSuffix(no.Say, "."))
+				}
+				return err
+			}
+		}
+	}
+	return func(n Names) error {
+		if s.closedNames(p.Settings) {
+			return finalError{closedProfile()}
+		}
+		in := ProfileInput{Name: p.Name, CAID: p.CAID, Settings: p.Settings}
+		in.Names = n
+		ca, err := s.check(ctx, s.db(), &in)
+		if err != nil {
+			return err
+		}
+		if err := p.stays(ca.Environment); err != nil {
+			return finalError{err}
+		}
+		for _, dns := range n.DNS {
+			if !slices.Contains(p.Names.DNS, dns) {
+				if err := signs(dns); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}, nil
 }
 
 // connectedToIntune is a profile whose app registration can be used.
