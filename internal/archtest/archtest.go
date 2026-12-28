@@ -523,6 +523,7 @@ func checkGo(path string, src []byte) []Violation {
 
 	shipped := shippedSource(path)
 	activation, testServer := supervisedActivation(path, file), testServerActivation(path, file)
+	sftpCalls := sftpChannelCalls(path, file)
 
 	ast.Inspect(file, func(n ast.Node) bool {
 		if !isTest && !testServer && n != activation {
@@ -555,7 +556,7 @@ func checkGo(path string, src []byte) []Violation {
 		case *ast.SelectorExpr:
 			pkg, _ := x.X.(*ast.Ident)
 			sel := x.Sel.Name
-			if !testSupport && (sel == "InsecureIgnoreHostKey" || slices.Contains([]string{"Run", "Start", "Output", "CombinedOutput", "Shell", "SendRequest", "OpenChannel"}, sel)) {
+			if !testSupport && !sftpCalls[x] && (sel == "InsecureIgnoreHostKey" || slices.Contains([]string{"Run", "Start", "Output", "CombinedOutput", "Shell", "NewSession", "RequestSubsystem", "RequestPty", "Setenv", "SendRequest", "OpenChannel"}, sel)) {
 				for _, imp := range imports {
 					if imp == "golang.org/x/crypto/ssh" {
 						add(RuleArch, x.Pos(), "SSH clients must pin host keys and use only the SFTP subsystem")

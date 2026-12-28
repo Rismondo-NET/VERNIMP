@@ -1,4 +1,7 @@
 // Package sshfiles reads explicitly named public certificate files over SFTP.
+// Draining channel requests handles malformed exit notifications. It cannot
+// guarantee termination of x/crypto/ssh transport goroutines after malformed
+// lower-level SSH packets during a flood (observed with v0.60.0).
 package sshfiles
 
 import (
@@ -16,6 +19,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/processwork"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -228,19 +232,20 @@ func read(ctx context.Context, conn net.Conn, user, pin string, key ssh.Signer, 
 	}
 	client := ssh.NewClient(c, ch, r)
 	defer client.Close()
-	session, e := client.NewSession()
+	channel, incoming, e := client.OpenChannel("session", nil)
 	if e != nil {
 		return fail("subsystem_failed")
 	}
-	in, e := session.StdinPipe()
-	if e != nil {
+	// Session.wait can stop consuming requests on a malformed exit-status.
+	// Keep draining until disconnect so the SSH packet loop can observe Close.
+	go func() {
+		defer processwork.Contain(ctx, nil)
+		ssh.DiscardRequests(incoming)
+	}()
+	if ok, e := channel.SendRequest("subsystem", true, []byte("\x00\x00\x00\x04sftp")); e != nil || !ok {
 		return fail("subsystem_failed")
 	}
-	out, e := session.StdoutPipe()
-	if e != nil || session.RequestSubsystem("sftp") != nil {
-		return fail("subsystem_failed")
-	}
-	s := stream{in: out, out: in}
+	s := stream{in: channel, out: channel}
 	if _, code := s.request(1, 2, u32(3)); code != "" {
 		return fail(code)
 	}
