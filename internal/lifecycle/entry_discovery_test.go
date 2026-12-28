@@ -5,6 +5,9 @@ import "github.com/Rismondo-NET/VERNIMP/internal/authz"
 func init() {
 	registerActionRoles(map[string]authz.Action{
 		"DiscoverySources":      authz.Read,
+		"SSHHosts":              authz.Read,
+		"EditSSH":               authz.Manage,
+		"RunSSH":                authz.Deploy,
 		"SetDiscoveryNetworks":  authz.Manage,
 		"DiscoveryScanJobs":     authz.Read,
 		"SaveDiscoveryScan":     authz.Manage,

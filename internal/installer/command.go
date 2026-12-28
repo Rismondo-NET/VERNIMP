@@ -30,13 +30,13 @@ const usage = `Usage: vernimp-installer COMMAND [flags]
   preflight     Read-only offline checks (--release DIR, --answers FILE, --force-unsupported,
                 --allow-dirty, --unattended, --listen, --names, --data-dir).
   install       Install, or continue an interrupted installation (--release DIR). On a terminal
-                it asks at most three questions, each with a proposal, and shows a summary before
-                it writes anything. These replace the questions:
+                review the proposed settings. Type a number to edit or y to install.
+                Enter cancels at the review. These replace the questions:
                 --listen ADDRESS:PORT, --names NAME[,NAME], --data-dir DIR, or --answers FILE.
                 --unattended asks nothing: it uses the proposals and writes the one-time link for
                 the first administrator to /etc/vernimp/setup-link, readable by root only.
                 --open-firewall opens the console port in ufw or firewalld.
-                --verbose shows every check and step. --force-unsupported overrides a support check.
+                --verbose shows every check and step. --force-unsupported overrides the distribution check.
                 --allow-dirty declares a lab installation that accepts a release built from
                 uncommitted changes (+dirty); production installations refuse such releases.
                 Requires --archive FILE --expect-sha256 HEX.
@@ -47,6 +47,7 @@ const usage = `Usage: vernimp-installer COMMAND [flags]
                 --rebind-data binds the instance to its data directory after a restore or
                 storage move (service stopped; type the instance ID).
   status        Report installed version, paths, systemd states and drift without writing.
+                --redacted prints version, phase, integrity and service checks for support.
   tenant-service Install the supervisor drop-in after offline conversion on Linux.
                  Requires stopped services and disabled triggers. Does not start the service.
   tenant-upgrade Change an installed tenant service to a newer stable release with the same
@@ -153,7 +154,7 @@ func (c *command) run(ctx context.Context, args []string) (err error) {
 	f := flag.NewFlagSet(name, flag.ContinueOnError)
 	f.SetOutput(io.Discard) // Unknown flag values may contain secrets; do not echo them.
 	var release, answerFile, arch, archive, expected, signature, pins, rotation string
-	var force, purge, rebindData, adopt, allowNameFirst, allowDev, rollback bool
+	var redacted, force, purge, rebindData, adopt, allowNameFirst, allowDev, rollback bool
 	var setup setupFlags
 	switch name {
 	case "preflight", "install":
@@ -185,7 +186,9 @@ func (c *command) run(ctx context.Context, args []string) (err error) {
 		f.BoolVar(&rebindData, "rebind-data", false, "")
 	case "restore":
 		f.StringVar(&archive, "archive", "", "")
-	case "status", "tenant-service":
+	case "status":
+		f.BoolVar(&redacted, "redacted", false, "")
+	case "tenant-service":
 	case "tenant-upgrade":
 		f.BoolVar(&rollback, "rollback", false, "")
 		f.StringVar(&release, "release", ".", "")
@@ -285,6 +288,9 @@ func (c *command) run(ctx context.Context, args []string) (err error) {
 		return c.restore(ctx, archive)
 	}
 	if name == "status" {
+		if redacted {
+			return c.supportStatus(ctx, i.arch)
+		}
 		return c.status(ctx, i.arch)
 	}
 	if name == "tenant-service" {
@@ -401,8 +407,29 @@ func (c *command) setup(ctx context.Context, i systemInfo, req installRequest) e
 			if err := c.checkDirty(nil, b); err != nil {
 				return err
 			}
-			if err := c.preflightHost(ctx, i, b, req.force); err != nil {
-				return err
+			for {
+				err = c.preflightHost(ctx, i, b, req.force)
+				if err == nil {
+					break
+				}
+				if !asking || !errors.Is(err, errPreflightBlocked) {
+					return err
+				}
+				again, e := c.yesNo("Fix the STOP items. Check again? [y/N]: ", false)
+				if e != nil {
+					return e
+				}
+				if !again {
+					return err
+				}
+				i = c.host.info(ctx)
+			}
+			if asking {
+				c.say("Passed: release files, root and disk space.\nPassed: systemd can manage the supplied service files.\nNo managed installation or conflicting service found.\n")
+				if distroSupported(i) {
+					c.say("Passed: %s %s (%s).\n", i.distro, i.distroVersion, i.arch)
+				}
+				c.say("STOP blocks installation. Review warnings before first use.\n")
 			}
 		}
 		if asking {
@@ -459,7 +486,7 @@ func (c *command) setup(ctx context.Context, i systemInfo, req installRequest) e
 	// The rule judges new answers. Recorded ones were accepted when they were
 	// recorded; reconfigure changes them.
 	if s == nil || s.Phase != installed && !reflect.DeepEqual(a, s.Answers) {
-		if err := c.judgeInstallNames(a, req.allowNameFirst, installing && purgeTerminal(c.stdin)); err != nil {
+		if err := c.judgeInstallNames(a, req.allowNameFirst, installing && !req.flags.unattended && purgeTerminal(c.stdin)); err != nil {
 			return err
 		}
 	}
@@ -467,7 +494,7 @@ func (c *command) setup(ctx context.Context, i systemInfo, req installRequest) e
 		_, err := c.preflight(ctx, i, b, a, named, s, req.force)
 		return err
 	}
-	return c.install(ctx, i, b, a, named, explicit, req.force, s, first, installPlan{ask: asking, firewall: req.flags.firewall})
+	return c.install(ctx, i, b, a, named, explicit, req.force, s, first, installPlan{ask: asking, firewall: req.flags.firewall, reviewKept: s != nil && s.Phase == removed && req.answers == "" && !req.flags.unattended && purgeTerminal(c.stdin) && c.outTerminal()})
 }
 
 // recordedWith puts the values of a repeated command line over the recorded ones.
@@ -543,6 +570,59 @@ func (c *command) input(prompt string) (string, error) {
 		c.say("\n")
 		return "", errStopped
 	}
+}
+
+// Allow only validated version and phase, fixed unit names and booleans.
+// Never copy paths, identifiers, logs or underlying errors into this output.
+func (c *command) supportStatus(ctx context.Context, arch string) error {
+	s, err := c.state()
+	incomplete := err != nil
+	switch {
+	case err != nil:
+		c.say("Installation state unavailable.\n")
+	case s == nil:
+		c.say("No installer-managed installation is recorded.\n")
+		incomplete = true
+	default:
+		c.say("Version: %s (%s)\n", s.Version, s.Phase)
+		if s.Phase != installed || s.Restore != nil {
+			c.say("Installation or restore is incomplete.\n")
+			incomplete = true
+		} else {
+			// Run the ordinary integrity checks without exposing their details.
+			quiet := *c
+			quiet.out = io.Discard
+			link, linkErr := c.host.inspect(current)
+			if quiet.statusDrift(ctx, s, arch, link, linkErr) != nil || quiet.namesDrift(s) != nil {
+				c.say("Installed files or settings are missing, changed or unverifiable.\n")
+				incomplete = true
+			}
+		}
+		if c.noUpdatePhase() != nil {
+			c.say("Update unfinished or state unavailable.\n")
+			incomplete = true
+		}
+	}
+	for _, name := range units {
+		u, e := c.host.unit(ctx, name)
+		if e != nil {
+			incomplete = true
+			c.say("%s: state unavailable\n", name)
+			continue
+		}
+		state := u.active
+		if !slices.Contains([]string{"active", "inactive", "activating", "deactivating", "reloading", "failed"}, state) {
+			state = "unknown"
+		}
+		if state == "failed" || name == units[0] && (state != "active" || u.load != "loaded") {
+			incomplete = true
+		}
+		c.say("%s: loaded=%t active=%t enabled=%t state=%s\n", name, u.load == "loaded", state == "active", u.enabled == "enabled", state)
+	}
+	if incomplete {
+		return errors.New("status is incomplete; see the reported findings")
+	}
+	return nil
 }
 
 func (c *command) status(ctx context.Context, arch string) error {

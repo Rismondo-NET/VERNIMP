@@ -87,6 +87,8 @@
   .life .life-line { grid-column: 1 / -1; grid-row: 2; height: 30px; }
   .life-row.life-axis { display: block; }
   .life-axis > span { display: none; }
+  /* It would run into "Today" here. */
+  .life-axis .is-near { display: none; }
 }
 @media (max-width: 700px) {
   .life { padding-inline: var(--space-4); }

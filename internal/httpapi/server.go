@@ -458,6 +458,12 @@ func (s *Server) routes() []route {
 
 		{put, "/api/v1/discovery/networks", false, authz.Manage, s.setDiscoveryNetworks, scopeTenant, viaSession},
 		{get, "/api/v1/discovery/sources", false, authz.Read, s.discoverySources, scopeTenant, viaSession},
+		{get, "/api/v1/discovery/ssh-hosts", false, authz.Read, s.sshHosts, scopeTenant, viaSession},
+		{post, "/api/v1/discovery/ssh-hosts", false, authz.Manage, s.createSSH, scopeTenant, viaSession},
+		{put, "/api/v1/discovery/ssh-hosts/{id}", false, authz.Manage, s.updateSSH, scopeTenant, viaSession},
+		{del, "/api/v1/discovery/ssh-hosts/{id}", false, authz.Manage, s.deleteSSH, scopeTenant, viaSession},
+		{post, "/api/v1/discovery/ssh-hosts/{id}/replace-key", false, authz.Manage, s.replaceSSH, scopeTenant, viaSession},
+		{post, "/api/v1/discovery/ssh-hosts/{id}/run", false, authz.Deploy, s.runSSH, scopeTenant, viaSession},
 		{get, "/api/v1/discovery/scan-jobs", false, authz.Read, s.discoveryScanJobs, scopeTenant, viaSession},
 		{post, "/api/v1/discovery/scan-jobs", false, authz.Manage, s.createDiscoveryScan, scopeTenant, viaSession},
 		{put, "/api/v1/discovery/scan-jobs/{id}", false, authz.Manage, s.updateDiscoveryScan, scopeTenant, viaSession},

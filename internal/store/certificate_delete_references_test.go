@@ -66,6 +66,7 @@ var otherSecretColumns = map[secretColumn]string{
 	{"connection_profiles", "auth_secret_id"}:          "device credential or assertion key of a connection (device-token or the adapter's credential kind, internal/lifecycle)",
 	{"console_certificate", "key_secret_id"}:           "key of the console's own TLS certificate (console-key, internal/app/console.go)",
 	{"discovery_sources", "ct_token_secret_id"}:        "Cert Spotter API token (discovery-cert-spotter-token, internal/discovery)",
+	{"discovery_ssh_hosts", "key_secret_id"}:           "Per-host SSH login seed (discovery-ssh-key, internal/discovery)",
 	{"dns_profiles", "credential_secret_id"}:           "DNS provider credential (dns-credential, internal/lifecycle/objects.go)",
 	{"heartbeat_settings", "url_secret_id"}:            "heartbeat URL (heartbeat-url, internal/heartbeat)",
 	{"internal_ca", "key_secret_id"}:                   "key of the internal worker and console CA (internal-ca-key, internal/internalca)",

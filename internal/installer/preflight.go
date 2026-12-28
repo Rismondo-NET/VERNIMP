@@ -151,6 +151,8 @@ func (c *command) preflightHost(ctx context.Context, i systemInfo, b *Bundle, fo
 	return c.report(findings)
 }
 
+var errPreflightBlocked = errors.New("this server is not ready for the installation; see the lines marked STOP")
+
 func (c *command) report(findings []finding) error {
 	blocked := false
 	for _, f := range findings {
@@ -160,7 +162,7 @@ func (c *command) report(findings []finding) error {
 		}
 	}
 	if blocked {
-		return cause.With(errors.New("this server is not ready for the installation; see the lines marked STOP"), "installer_preflight_blocked", map[string]any{"severity": "stop"})
+		return cause.With(errPreflightBlocked, "installer_preflight_blocked", map[string]any{"severity": "stop"})
 	}
 	return nil
 }
@@ -195,21 +197,31 @@ func (c *command) examine(ctx context.Context, i systemInfo, b *Bundle, a *Answe
 		}
 	}
 	if !distroSupported(i) {
-		unsupported("This Linux distribution and release are outside the supported set.", "Use Debian 12/13, Ubuntu 22.04/24.04/26.04 LTS, or RHEL-family 9 or later.")
+		unsupported("This Linux distribution and release are outside the supported set. Found "+i.distro+" "+i.distroVersion+".", "Use a supported guest: Debian 12/13, Ubuntu 22.04/24.04/26.04 LTS, or RHEL-family 9 or later.")
 	} else {
 		add("INFO", "The distribution is supported.", "Keep it patched.")
 	}
+	if !i.systemdPID1 {
+		add("STOP", "Cannot confirm systemd as PID 1 in this guest.", "Use a supported guest booted with systemd.")
+	}
 	if i.managerVersion == 0 {
-		add("STOP", "A running systemd manager could not be queried.", "Boot a host or container with systemd as PID 1.")
+		add("STOP", "A running systemd manager could not be queried.", "Use a supported guest with systemd as PID 1.")
 	} else {
 		problem, err := unitSupport(b, i.managerVersion)
 		if err != nil {
 			return nil, false, err
 		}
 		if problem != "" {
-			unsupported(problem, "Upgrade systemd before installing.")
+			if s != nil && (force || s.Forced) {
+				forced = true
+				add("WARNING", problem, "Continuing an existing installation with the support override.")
+			} else {
+				add("STOP", problem, "Use a supported guest with a newer systemd.")
+			}
+		} else if !i.seccomp {
+			add("STOP", "Cannot confirm systemd seccomp support for SystemCallFilter.", "Use a supported guest with systemd built with +SECCOMP.")
 		} else {
-			add("INFO", fmt.Sprintf("systemd %d supports the shipped service directives.", i.managerVersion), "Check unit startup for kernel or container restrictions.")
+			add("INFO", fmt.Sprintf("systemd %d supports the shipped service directives.", i.managerVersion), "Service startup also depends on guest policy.")
 		}
 	}
 	places := []string{optDir, configDir}
@@ -218,7 +230,7 @@ func (c *command) examine(ctx context.Context, i systemInfo, b *Bundle, a *Answe
 	}
 	for _, p := range places {
 		if free, err := c.host.space(p); err != nil || free < neededSpace {
-			add("STOP", fmt.Sprintf("Could not establish 512 MiB free for %s.", p), "Make space on its filesystem and check the path.")
+			add("STOP", fmt.Sprintf("Could not establish 512 MiB free for %s (reported %s).", p, size(free)), "Free space inside the guest or use a supported guest with more disk space.")
 		} else {
 			add("INFO", fmt.Sprintf("At least 512 MiB is free for %s.", p), "Allow additional space for backups and database growth.")
 		}
@@ -231,7 +243,7 @@ func (c *command) examine(ctx context.Context, i systemInfo, b *Bundle, a *Answe
 	if i.synchronized == "yes" {
 		add("INFO", "The host reports that its clock is synchronised.", "Keep time synchronisation enabled.")
 	} else {
-		add("WARNING", "Clock synchronisation could not be confirmed.", "Certificates depend on the time. Check it with timedatectl and switch synchronisation on with: sudo timedatectl set-ntp true.")
+		add("WARNING", "Clock synchronisation could not be confirmed.\n", "Check time before issuing certificates: timedatectl\n To enable sync: sudo timedatectl set-ntp true.")
 	}
 	add("INFO", i.security, "Check the host's labels and network policy if access is blocked; the installer does not change policy.")
 	if i.virtualization != "" {

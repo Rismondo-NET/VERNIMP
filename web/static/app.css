@@ -365,7 +365,7 @@ main:focus,
 
 /* Shell. The sidebar stays dark in both themes. Every size, space, radius and weight is declared
    once for both: a theme changes colour, border colour and shadow only (the console walk compares
-   the two element by element). Values are those of the FLYTIMP console. */
+   the two element by element). */
 .shell {
   display: grid;
   grid-template-columns: 232px minmax(0, 1fr);
@@ -486,7 +486,7 @@ main:focus,
   display: block;
   min-width: 8.5rem;
 }
-@media (min-width: 1081px) and (max-width: 1439px) {
+@media (min-width: 1081px) and (max-width: 1479px) {
   .tenant-registry .inventory-rows :is(th, td):not(:first-child) {
     padding-inline: 6px;
   }
@@ -494,7 +494,7 @@ main:focus,
 /* Between the cards and the full width every column still fits: the actions stand below each other, headings and
    counts wrap, and only the sorted column shows its arrow. If a long name needs even more room, the list scrolls
    below its actions. */
-@media (min-width: 1081px) and (max-width: 1279px) {
+@media (min-width: 1081px) and (max-width: 1339px) {
   .tenant-registry td .row-actions {
     flex-direction: column;
     align-items: stretch;
@@ -517,6 +517,12 @@ main:focus,
     position: sticky;
     inset-inline-end: 0;
     background: var(--surface);
+  }
+}
+/* Fonts other than Segoe UI can need more room than the narrowest table has. */
+@media (min-width: 1081px) and (max-width: 1120px) {
+  .tenant-registry .inventory-rows :is(th, td):not(:first-child) {
+    padding-inline: 4px;
   }
 }
 .tenant-registry .tenant-bad {
@@ -951,6 +957,8 @@ button[data-action='hide-ct-warning'][aria-busy='true'] {
 #account-menu {
   position: absolute;
   inset: 56px 32px auto auto;
+  max-height: calc(100dvh - 72px);
+  overflow-y: auto;
   width: min(20rem, calc(100vw - 2 * var(--space-4)));
   margin: 0;
   padding: var(--space-4);
@@ -1147,6 +1155,103 @@ main {
   .toast {
     margin-inline: 24px;
   }
+}
+
+#nav-collapse {
+  display: none;
+}
+@media (min-width: 701px) {
+  #nav-collapse {
+    display: flex;
+    justify-content: flex-start;
+    gap: var(--space-2);
+    margin-top: auto;
+    min-height: 44px;
+    padding: 8px 12px;
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    font-weight: var(--weight-regular);
+  }
+  #nav-collapse:hover {
+    background: var(--hover);
+    color: var(--ink);
+  }
+  .sidebar-footer {
+    margin-top: 0;
+    padding-top: var(--space-2);
+  }
+  :root[data-nav='rail'] .shell {
+    grid-template-columns: 88px minmax(0, 1fr);
+  }
+  [data-nav='rail'] .shell > aside {
+    --sidebar-inline-inset: 6px;
+    padding-block: 12px;
+    scrollbar-width: none;
+  }
+  [data-nav='rail'] .shell .brand {
+    justify-content: center;
+    min-height: 44px;
+    margin: 0 0 8px;
+  }
+  [data-nav='rail'] .shell .brand-wordmark,
+  [data-nav='rail'] .nav-heading { display: none; }
+  [data-nav='rail'] .nav-group {
+    margin-top: 4px;
+    border-top: 1px solid var(--line);
+    padding-top: 6px;
+  }
+  [data-nav='rail'] #main-navigation a,
+  [data-nav='rail'] #nav-collapse {
+    flex-direction: column;
+    justify-content: center;
+    gap: 4px;
+    min-height: 54px;
+    padding: 6px 1px;
+    font-size: var(--type-metadata);
+    line-height: 1.2;
+    text-align: center;
+    overflow-wrap: anywhere;
+  }
+  [data-nav='rail'] :is(#main-navigation, #nav-collapse) .nav-icon {
+    width: 20px;
+    height: 20px;
+  }
+  [data-nav='rail'] .nav-direction {
+    transform: translateX(30px) scaleX(-1);
+  }
+  [data-nav='rail'] #tenant-context {
+    margin-inline: 0;
+    text-align: center;
+  }
+  [data-nav='rail'] #tenant-context :is(button, a) {
+    flex-direction: column;
+    padding: 6px 2px;
+    gap: 2px;
+    text-align: center;
+    white-space: normal;
+  }
+  [data-nav='rail'] #tenant-context strong { min-width: 0; max-width: 100%; }
+  [data-nav='rail'] #tenant-context bdi {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+  [data-nav='rail'] .sidebar-footer {
+    padding-inline: 0;
+    text-align: center;
+    font-size: var(--type-metadata);
+    line-height: 1.35;
+  }
+  [data-nav='rail'] #sidebar-status {
+    display: inline;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    vertical-align: baseline;
+  }
+  [data-nav='rail'] .status-dot { margin-right: 4px; }
+  [data-nav='rail'] .sidebar-legal { margin-inline: auto; }
 }
 
 /* Appearance switch */
@@ -1695,6 +1800,10 @@ td .installed-fingerprint {
   margin: var(--space-1) 0 0;
   font-size: var(--type-section);
   font-weight: var(--weight-semibold);
+}
+/* A copy button that moves below a long value keeps its distance. */
+.facts dd > code + [data-action='copy-scep-value'] {
+  margin-block: var(--space-1);
 }
 .facts dd small {
   display: block;

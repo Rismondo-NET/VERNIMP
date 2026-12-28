@@ -1019,12 +1019,16 @@
     'else echo "VERNIMP: The setup did not match. Copy the line from VERNIMP again. Nothing was installed." >&2; false; fi',
   ].join('; ');
 
+  // Only the line intended for an administrator at this computer asks for
+  // confirmation. Fleet commands remain usable without a terminal.
+  const reviewLinux = (origin, line) => `if printf '%s' 'Install or update the VERNIMP service and watchdog under /usr/local/lib/vernimp-agent? Outbound HTTPS to ${origin}. Type yes to continue: ' && read -r answer && [ "$answer" = yes ]; then ${line}; else echo "Cancelled. Nothing was installed."; false; fi`;
+
   /** Steps 1 and 2 of the dialog. */
   function setupSteps({ data, platform, host, wanted, requests }) {
     const at = agentAddress(data, wanted), root = data.rootSha256;
     // Without a port the server names no addresses either, so the port comes first.
     if (!at.port) return html`<p>Agents cannot connect yet: no port is set for them.${!V.serverSettings.allowed() && ' Ask a platform administrator to turn it on.'}</p>
-      ${V.serverSettings.allowed() && html`<div class="actions">${button('Turn on the port…', { action: 'agent-port', tone: 'primary' })}</div>`}`;
+      ${V.serverSettings.allowed() && html`<div class="actions">${button('Turn on the port…', { action: 'agent-port', tone: 'primary' })}</div><p>After the server restarts, reopen Install an agent.</p>`}`;
     if (!at.origin) return html`<p class="notice">The certificate of this server names no address that agents can use.
       ${ui.settingLink('#settings/server/console?setting=allowed_hosts', 'Review the allowed names', 'Ask a platform administrator to review the allowed names')}.</p>`;
     const windows = platform === 'windows', packages = data.packages.filter((p) => p.platform.startsWith(platform + '-')), version = packages[0]?.version;
@@ -1032,15 +1036,20 @@
     const code = data.adoptionDisabled && !host && html`<p>Setup asks for a code, because requests without one are off here.</p><div class="actions">${adminButton('Create a code…', 'add-host')}</div>`;
     const compare = html`<dl class="definition"><div><dt>Address</dt><dd>${at.origin}</dd></div>
       <div><dt>Root certificate SHA-256</dt><dd><code class="break">${root}</code></dd></div></dl>
-      <p class="muted">The comparison proves that the computer joins this server and no other.</p>`;
+      <p class="muted">Checking all 64 digits proves that the computer joins this server and no other.</p>`;
     if (!windows) {
       const digest = data.linuxSetup[at.name];
       if (!digest) return html`<p class="notice">This server cannot offer a line for Linux now. Close this dialog and open it again.</p>`;
-      return html`<ol class="host-steps"><li><h3>Copy this line</h3>
-          ${commandLine(linuxLine(at.origin, root, digest, data.adoptionDisabled && !host ? ' --ask-code' : ''), 'primary')}
-          <p class="muted">Version ${version}. The line checks what it loads before it installs anything.</p>${packageSource(packages)}</li>
+      return html`<ol class="host-steps"><li><h3>Copy the command</h3>
+          <p>Use root or sudo on Linux with systemd, curl and sha256sum. Check outbound HTTPS to <strong class="break">${at.origin}</strong>.</p>
+          <div class="host-command">${button('Copy', { action: 'copy-snippet', tone: 'primary' })}
+            <details class="snippet"><summary>Show the command</summary><pre class="update-command">${reviewLinux(at.origin, linuxLine(at.origin, root, digest, data.adoptionDisabled && !host ? ' --ask-code' : ''))}</pre></details></div>
+          <p class="muted">Version ${version}. Review the address in the terminal. The line checks both downloads before installation. No inbound port opens.</p>${packageSource(packages)}</li>
         <li><h3>Run it on ${host?.hostname || 'the computer'}</h3>
-          <p>${host ? 'Paste it in a terminal, as root or as a user of sudo. It updates the agent. The key of the agent stays.' : 'Paste it in a terminal, as root or as a user of sudo. At the end it shows the match code of the computer.'}</p>${code}</li></ol>`;
+          <p>${host ? 'Paste it in a terminal, as root or as a user of sudo. It updates the agent. The key of the agent stays.' : 'Paste it in a terminal. Have the full computer name ready, for example web01.example.net. Keep the match code on screen.'}</p>${code}
+          ${!host && html`<details class="destination"><summary>Check the server or install by hand</summary>${compare}
+            <p>Under Other ways, download the ZIP with this server’s settings. Extract it in a folder only root can change. Compare sha256sum of the program with Other ways. Stop on any difference. Make it executable with chmod +x. On ARM64, replace amd64 with arm64.</p>
+            ${commandLine('sudo ./vernimp-agent-linux-amd64 install --setup ./vernimp-setup.json')}</details>`}</li></ol>`;
     }
     if (!packages[0].setup_sha256) return html`<ol class="host-steps"><li><h3>Download two files</h3><div class="actions">${packageLink('Download the agent (.zip)', 'windows-amd64', { className: 'button primary' })}
           ${packageLink('Download the root certificate (.pem)', 'windows-amd64', { format: 'root', className: 'button' })}</div>
@@ -1051,12 +1060,16 @@
     const values = named ? compare : html`<p>Address:</p>${commandLine(at.origin)}<p>Root certificate SHA-256:</p>${commandLine(root)}
       <p class="muted">The SHA-256 proves that the computer joins this server and no other.</p>`;
     return html`<ol class="host-steps"><li><h3>Download the setup</h3>
+        <p>Use Windows Server 2019 or later (x64) with administrator rights. Check outbound HTTPS to <strong class="break">${at.name}</strong> on TCP port ${at.port}.</p>
         <div class="actions">${packageLink('Download for Windows', 'windows-amd64', { format: 'setup', workerName: at.name, className: 'button primary' })}</div>
-        <p class="muted">Version ${version}. ${named ? 'Keep the name of the file. It tells setup which server to ask:' : 'The address of this server is too long for the name of a file. Setup asks for it. The file is called'} <code class="break">${file}</code></p>${packageSource(packages)}</li>
+        <p class="muted">Version ${version}. ${named ? 'Keep the name of the file.' : 'The address of this server is too long for the name of a file. Setup asks for it. The file is called'} <code class="break">${file}</code></p>
+        <details class="destination"><summary>Verify the download before opening</summary>
+          <p>In PowerShell, run Get-FileHash on the downloaded file. Compare all 64 digits. Stop on any difference.</p>
+          <code class="break">${packages[0].setup_sha256}</code></details>${packageSource(packages)}</li>
       <li><h3>Open it on ${host?.hostname || 'the computer'}</h3>
         ${requests ? html`<p>Windows asks for an administrator. Choose <strong>Allow requests</strong>. If setup opens with another page, choose <strong>Certificate requests…</strong> first. Only this choice on the computer allows it.</p>` : html`<p>${!named ? html`Windows asks for an administrator. Setup asks for these two values.${host ? ' It updates the agent. The key of the agent stays.' : data.adoptionDisabled ? '' : html` Then choose <strong>Ask to join</strong>.`}`
           : host ? 'Windows asks for an administrator. Compare these values with what setup shows. It updates the agent. The key of the agent stays.'
-          : html`Windows asks for an administrator. Compare these values with what setup shows${data.adoptionDisabled ? '.' : html`, then choose <strong>Ask to join</strong>.`}`}</p>${values}`}${code}</li></ol>`;
+          : html`Compare these values with setup${data.adoptionDisabled ? '.' : html`, then choose <strong>Ask to join</strong>.`}`}</p>${values}`}${code}</li></ol>`;
   }
 
   /** What to look at when a computer does not appear, with the real address and port. */
@@ -1068,7 +1081,7 @@
       <li>The computer must reach <strong class="break">${name}</strong> on TCP port ${port}. A firewall between them must allow it. Test it there:
         ${commandLine(windows ? `Test-NetConnection ${name} -Port ${port}` : `curl -sk -o /dev/null -w '%{http_code}\\n' ${origin}/`)}
         <p>${windows ? html`<strong>TcpTestSucceeded</strong> must be True. If the name is not found, correct it in DNS.` : 'Every number other than 000 is good. If it is 000, check the name in DNS and the firewall.'}</p></li>
-      ${windows && html`<li>If Windows warns about an unknown publisher: the setup has no publisher signature. Choose <strong>More info</strong> and <strong>Run anyway</strong> for a file that you downloaded here.</li>`}
+      ${windows && html`<li>If Windows warns about an unknown publisher, check the file with <code>Get-FileHash</code> in PowerShell. Compare its SHA-256 with the setup below before opening it. Follow your organization’s policy.</li>`}
       ${program && html`<li>If Windows says <strong>Access is denied</strong> or that an administrator blocked it: Microsoft Defender can be the reason. Two of its rules block programs that are not signed and not widely known. If it was one of them, the Windows event log <strong>Windows Defender, Operational</strong> has an event 1121 with its name. Whoever manages Defender can allow these two files:
         <dl class="definition"><div><dt>SHA-256 of the setup</dt><dd><code class="break">${program.setup_sha256}</code></dd></div>
           <div><dt>SHA-256 of vernimp-agent.exe</dt><dd><code class="break">${program.binary_sha256}</code></dd></div></dl>
@@ -1098,7 +1111,7 @@
       <details class="destination"><summary>Other ways</summary>
         ${at.origin && at.names.length > 1 && html`<div class="field"><label for="setup-address">Address that the agent uses</label><select id="setup-address">${at.names.map((n) => html`<option value="${n}" ${n === at.name && html`selected`}>${n}</option>`)}</select></div>`}
         ${ui.settingOpen('address') && html`<p>${ui.settingLink('#settings/address', 'Change the address that agents connect to', '')}</p>`}
-        <p>With a code, a computer can join from a network that needs one. You confirm it all the same.</p><div class="actions">${codes}</div>
+        <p>${!data.adoptionDisabled && 'For one computer, try joining without a code first.'} Use a one-use code for a specific name and address, or a bulk code for a fleet in one environment. Never paste a code into a command.</p><div class="actions">${codes}</div>
         ${at.origin && packages.length > 0 && html`<p>Compare these files with the release record of VERNIMP.</p>
         <dl class="definition">${packages.map((p) => html`<div><dt>${platforms[p.platform] || p.platform}</dt><dd>
           ${p.setup_sha256 && html`${packageLink('Setup program (.exe)', p.platform, { format: 'exe' })}<small>SHA-256 <code class="break">${p.setup_sha256}</code></small>`}
@@ -1180,7 +1193,7 @@
       if (!reports || view.requests && h.adcs_permission !== 'on') { wait(waits); return false; }
       if (view.requests) { put(slot('compare'), ''); say(html`${V.parts.state('green', `${name} allows certificate requests`)}`); return ended(); }
       say(html`${V.parts.state('green', `${name} is connected`)}`);
-      put(slot('compare'), html`<p>${h.mode === 'deliver' ? 'It gets its certificates again.' : 'It only inspects until you allow delivery on its page.'}</p>
+      put(slot('compare'), html`<p>${h.mode === 'deliver' ? 'It gets its certificates again.' : 'It only inspects until you allow delivery on its page. Open the computer and choose Inspect now.'}</p>
         <div class="actions">${linkButton('Open the computer', '#systems/' + encodeURIComponent(h.id), 'primary')}${button('Install another agent…', { action: 'agent-downloads' })}</div>`);
       return ended();
     };
@@ -2525,7 +2538,7 @@
       ? why === 'copied' ? 'Two computers use the key of this computer. Switch the wrong one off first. Then resume this one if the right one shows the same name and key fingerprint. Its connection stays as it was.'
       : why === 'reinstate' ? 'The agent’s identity ended more than 30 days ago. Resume the computer only if its screen shows the same name and key fingerprint. Its key and its connection stay as they were.'
       : 'The restore paused this computer. Resume it only if the computer’s screen shows the same name and key fingerprint. Its key and its connection stay as they were.'
-      : 'Confirm only if the computer’s screen shows the same name and key fingerprint. This computer can receive private keys for its approved pairings.';
+      : 'Check the name, source address and environment. Enter the full key fingerprint from Windows setup or the Linux terminal. Stop on any mismatch. The computer starts in Inspect only.';
     const method = enrollmentWords(h);
     const root = openModal(html`<h2 id="modal-title">${heading}</h2><p>${intro}</p>
       <dl class="definition"><div><dt>Name</dt><dd>${h.hostname}</dd></div><div><dt>Source address</dt><dd>${h.address}</dd></div>
@@ -2589,6 +2602,7 @@
       </dl>
       <div class="match-panel">
         <p class="match-label" id="adopt-match-label">Match code on the computer</p>
+        <p>Compare all four groups with Windows setup or the Linux terminal. Check the source address too. Names can repeat. Stop if anything differs.</p>
         <p class="match-code" aria-labelledby="adopt-match-label">${matchCode(h)}</p>
         <details class="destination"><summary>Full key fingerprint</summary><code class="break">${h.fingerprint}</code></details>
       </div>

@@ -2,6 +2,30 @@
 
 Start with a small, reproducible case. Include the server and agent versions, operating system, integration, expected result and observed result. Use synthetic names and test data. Follow the [security reporting instructions](SECURITY.md) for sensitive findings.
 
+## Start without Go
+
+- [Report an integration result](https://github.com/Rismondo-NET/VERNIMP/issues/new?template=integration-report.yml). Failures and partial results help too.
+- [Point out a missing step](https://github.com/Rismondo-NET/VERNIMP/issues/new?template=documentation.yml) or fix one guide. Include the page, the step and what you expected to see.
+- [Suggest a correction](https://github.com/Rismondo-NET/VERNIMP/issues/new?template=documentation.yml) to the English or German wording of a report that VERNIMP creates for customers. Identify the section and give invented sample text.
+- [Describe one API exchange](https://github.com/Rismondo-NET/VERNIMP/issues/new?template=integration-request.yml) using a public vendor reference. Link the relevant version and section. Write your own small request and response with invented values. Leave out credentials, real configurations and captures.
+
+### From a simulator to a tested result
+
+A contributor can turn the example into a test fixture for an [adapter](internal/adapters). Cover a successful change and a failure, such as a timeout followed by a read-back. Record simulator coverage in the [consumer matrix](docs/consumers/README.md#supported-systems). A passing fixture alone cannot establish what a product does.
+
+For an observation from your own lab, give the VERNIMP and agent versions, product edition, firmware or software version and environment (device, VM, container, vendor sandbox or simulator). Name the place on the system that uses the certificate and the operation. Separate first delivery, replacement, scheduled renewal and rollback.
+
+Describe what the management API read back and what a fresh TLS connection served. Say whether the fingerprint matched, the name matched and the chain was trusted. Say when a check was unavailable. After review, update only the matrix entry for the operation and version observed. Keep the limits visible for everything else.
+
+## Quick local checks
+
+From the repository root, run the first command for guide links, image descriptions and issue forms. With the Go version in [go.mod](go.mod) and dependencies already available, it runs offline. The second command checks console wording in the guides with Node.js. Choose the check that fits your change.
+
+```sh
+go test -count=1 ./internal/archtest -run TestPublicDocs
+node --test web/brand/_review/guide-words.test.mjs
+```
+
 ## License of contributions
 
 VERNIMP is licensed under `AGPL-3.0-only`. By contributing you agree that your contribution is published under the same license. You keep your copyright.

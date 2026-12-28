@@ -591,6 +591,7 @@ func (a *App) wireCell(ctx context.Context, opt Options, envs authz.Environments
 	}
 	svc.Discovery = &discovery.Service{Adapters: opt.Adapters, DB: db, Clock: clk, Audit: aud, Engine: eng, Guard: guard, Keys: keys, Allowlist: scanAllowlist}
 	eng.RegisterObserver(discovery.ScanKind, svc.Discovery)
+	eng.RegisterObserver(discovery.SSHKind, discovery.SSHJobs{Service: svc.Discovery})
 	eng.RegisterObserver(discovery.CTKind, svc.Discovery.CTHandler())
 	svc.PortalGrants, svc.RequestPolicy = approvals, cfg.RequestPolicy
 	svc.Monitor = &monitor.Service{DB: db, Clock: clk, Audit: aud, Engine: eng, Discovery: svc.Discovery, Keys: keys, Approvals: approvals, Environments: envs}

@@ -44,6 +44,8 @@ var (
 	serverPages     = []string{"settings/address", "settings/server"}
 	tenantPageNames = map[string]string{"settings/updates": "Settings, Agent updates"}
 	tenantNext      = map[string]string{
+		"ssh_check_failed":            "Ask a tenant administrator to review the SSH check job and run it again.",
+		"ssh_host_key_changed":        "Ask a tenant administrator to verify the SSH host key on the server before changing the saved fingerprint.",
 		cause.ErasureLedgerInvalid:    "Ask the server administrator to restore the latest intact copy of the record. The runbook has the steps under Certificate key erasure.",
 		cause.ErasureWALUnconfirmed:   "VERNIMP tries again at the next start. If the alert stays open, ask the server administrator to check for other programs reading the tenant's database.",
 		"validation_listener_closed":  askServer + "check the port of the validation listener. VERNIMP tries again every 30 seconds.",

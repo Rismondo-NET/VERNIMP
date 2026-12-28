@@ -517,3 +517,58 @@ func TestSCEPProfileIsTurnedOffUnderAStricterCA(t *testing.T) {
 	settings["names"] = map[string]any{"dns": []string{"*.lab.example.test"}}
 	admin.must(200, "PUT", path, settings)
 }
+
+func TestSCEPProfileRevision(t *testing.T) {
+	w := newWorld(t)
+	enableSCEP(w)
+	admin, second := w.admin(), w.user("admin")
+	ca := id(w, admin.must(201, "POST", issuingCAsPath, map[string]any{"name": "Lab CA", "environment": "lab", "issuerUrl": "http://pki.example.test/scep.crt", "crlUrl": "http://pki.example.test/scep.crl"}))
+	body := scepBody(ca, "Printers", "static")
+	created := admin.must(201, "POST", scepProfiles, body)
+	path := scepProfiles + "/" + id(w, created)
+	revision := second.must(200, "GET", path, nil)["revision"]
+	if revision == nil || revision == "" || revision != created["revision"] {
+		t.Fatal("missing or inconsistent profile revision")
+	}
+	admin.must(200, "POST", path+"/challenge", nil)
+	body["revision"], body["name"] = revision, "East"
+	saved := admin.must(200, "PUT", path, body)
+	if saved["revision"] == revision {
+		t.Fatal("rename kept old revision")
+	}
+	body["name"] = "West"
+	w.exec("UPDATE users SET role='viewer' WHERE username='admin-user'")
+	denied := second.must(403, "PUT", path, body)
+	if denied["code"] != nil || denied["revision"] != nil || strings.Contains(fmt.Sprint(denied), "East") {
+		t.Fatal("permission refusal disclosed profile changes")
+	}
+	w.restart()
+	enableSCEP(w)
+	admin = w.admin()
+	if admin.must(200, "GET", path, nil)["revision"] != saved["revision"] {
+		t.Fatal("restart changed revision")
+	}
+	stale := admin.must(409, "PUT", path, body)
+	if len(stale) != 2 || stale["code"] != "scep_profile_changed" || !strings.Contains(fmt.Sprint(stale["error"]), "Someone else") {
+		t.Fatal("missing or unexpected conflict details")
+	}
+	delete(body, "revision")
+	west := admin.must(200, "PUT", path, body)
+	if west["name"] != "West" {
+		t.Fatal("legacy edit failed")
+	}
+	body["revision"], body["enabled"] = west["revision"], false
+	off := admin.must(200, "PUT", path, body)
+	if off["revision"] == west["revision"] {
+		t.Fatal("turning off kept old revision")
+	}
+	body["revision"], body["enabled"] = off["revision"], true
+	if admin.must(200, "PUT", path, body)["revision"] != west["revision"] {
+		t.Fatal("returning to the same settings changed revision")
+	}
+	body["revision"], body["validityDays"] = west["revision"], 25
+	if admin.must(200, "PUT", path, body)["revision"] == west["revision"] {
+		t.Fatal("policy change kept old revision")
+	}
+	admin.must(409, "PUT", path, body)
+}

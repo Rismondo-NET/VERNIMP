@@ -60,7 +60,26 @@
       const c = made ? { ...made.certificate, ...values.certificates?.certificates.find((listed) => listed.id === made.certificate.id) } : lastWithoutSystem(values);
       values.testCertificate = c && await readTest(c, made);
     }
-    if (active.id === 'targets') values.secure = await V.views.secure.load().catch(() => null);
+    if (active.id === 'targets') {
+      // Only carry an explicit choice from this visit. After a reload, offer existing certificates
+      // by name. Never assume that the newest one is the one the administrator meant.
+      const tests = (values.certificates?.certificates || []).filter((c) => nonProduction(c) && !c.source &&
+        !c.registrationOnly && !c.registrationFor?.length && !c.archived && !c.keyDeliveryRestricted && !c.keyComputer && !c.deleted)
+        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+      values.deliveryTests = tests;
+      const chosen = tests.find((c) => c.id === made?.certificate.id && !c.totalBindings && usable(c));
+      // A saved request can be refused, or deliberately left without an order.
+      // Only a running order should delay the form for adding a system.
+      const pending = tests.find((c) => c.id === made?.certificate.id && !c.currentVersion);
+      if (pending) {
+        const order = await readTest(pending, made);
+        if (order?.unknown || ordering(order?.latestIssueJob)) values.waitingFor = pending;
+      }
+      if (chosen) values.chosenId = chosen.id;
+      if (values.certificates && !values.waitingFor) {
+        values.secure = await V.views.secure.load({ certificate: chosen?.id }).catch(() => null);
+      }
+    }
     return { state, values, selection, made, dnsResults: new Map() };
   }
 
@@ -87,9 +106,11 @@
     dns: (values) => needsDNS(values) ? { text: 'Done when a provider is listed.', done: 'A provider is listed.', met: !!values.dnsProfiles?.dnsProfiles.length }
       : { done: 'Your sources do not ask for this.', met: true },
     targets({ certificates }) {
-      const has = (field) => !!certificates?.certificates.some((c) => c[field] > 0);
-      return { text: 'Done when a system uses a certificate from VERNIMP.', met: has('verifiedBindings') || has('unprobedBindings'),
-        done: has('verifiedBindings') ? 'VERNIMP has seen a certificate in use.' : 'A certificate is installed. That place shows nothing over the network to check.' };
+      const matches = (c) => !c.archived && !c.deleted && !deliveryProblem(c);
+      const verified = certificates?.certificates.some((c) => c.verifiedBindings > 0 && matches(c));
+      const installed = certificates?.certificates.some((c) => c.unprobedBindings > 0 && matches(c));
+      return { text: 'Done when a system uses a certificate from VERNIMP. For a live check, the fingerprint, name and chain must all pass.', met: !!(verified || installed),
+        done: verified ? 'VERNIMP has seen a certificate in use.' : 'A certificate is installed. Live verification is still open. Choose a service with a reachable TLS address to check what clients receive.' };
     },
     notifications: ({ notificationChannels, notificationOutbox }) => ({ text: 'Done when you send a test message.', done: 'Test message sent. Check that it arrived.', met: !!notificationChannels?.channels.some((c) => testSent({ notificationOutbox })(c.id)) }),
     signin(values, selection) {
@@ -180,6 +201,8 @@
   }, { page: '#settings/ca' });
   const nonProduction = (profile) => ['lab', 'staging'].includes(profile.environment);
 
+  const usable = (c) => c.currentVersion > 0 && !c.leakedKeyValid && !['expired', 'revoked'].includes(c.state) && Date.parse(c.notAfter) > ui.clock.now();
+
   function testProfiles(values) {
     const dnsProfiles = values.dnsProfiles?.dnsProfiles.filter(nonProduction) || [];
     const caProfiles = values.caProfiles?.caProfiles.filter((p) => nonProduction(p) && (
@@ -238,7 +261,7 @@
     const shown = !!data.values.testCertificate;
     const body = html`<div data-setup-list="issuance" role="status" tabindex="-1">${issuance(data)}</div>
       ${now(editor('test-certificate', data.made ? 'Make another test certificate' : 'Make a test certificate'), !shown)}`;
-    return first || shown ? section('Try it with a test certificate', shown ? '' : 'Use a short label for Display name. Under DNS SANs, enter the name people use to reach the service. Nothing is delivered yet.', body)
+    return first || shown ? section('Try it with a test certificate', shown ? '' : 'For Display name, try Test portal. Under DNS SANs, enter the name clients use, for example portal.example.test. Issuing leaves the service unchanged.', body)
       : another('Try it with a test certificate', body);
   }
   function scanList(values, runs = new Map()) {
@@ -309,13 +332,13 @@
     const unavailableCA = html`<p>Could not load the CA settings. <a href="#settings/ca">Open Certificate authorities</a> to try again.</p>`;
     const pick = html`${choice('sources', profiles.length ? 'Which kind?' : '', [
       ['public', 'A public CA', 'Let’s Encrypt and other ACME providers.'],
-      ['own', 'A CA of my own, here', 'For names inside your network.'],
+      ['own', 'A CA of my own, here', 'For a first test without public DNS.'],
       ['adcs', 'Our Microsoft AD CS', 'Your Windows CA signs, through an agent.'],
       ['existing', 'Certificates I already have', 'Found on your systems, or signed by hand.'],
     ], picked)}
       ${branch('public', picked, values.caCatalogue ? html`<p>Start with staging. Browsers won’t trust the test certificate. You’ll prove the name in the next step.</p>
         ${editor('ca', 'Add an ACME CA')}` : unavailableCA)}
-      ${branch('own', picked, values.caCatalogue ? html`<p>VERNIMP creates the CA and keeps its key encrypted. Your computers accept its certificates once they trust this CA.</p>${editor('issuing-ca', 'Create a VERNIMP CA')}` : unavailableCA)}
+      ${branch('own', picked, values.caCatalogue ? html`<p>Name the CA, for example Office test CA. Keep Staging for a private test service. VERNIMP encrypts the CA key. Clients need to trust this CA.</p>${editor('issuing-ca', 'Create a VERNIMP CA')}` : unavailableCA)}
       ${branch('adcs', picked, values.hosts ? editor('adcs', 'Add Microsoft AD CS')
         : html`<p>Could not load the computers. <a href="#agents">Open Agents</a> to check the Windows computer, then return to the setup guide.</p>`)}
       ${branch('existing', picked, html`<p>No source is needed for these. Discovery finds the certificates that your systems use now, and you decide which ones VERNIMP takes over. For a CA that only signs uploaded requests, VERNIMP prepares each request and you return the certificate.</p>
@@ -409,11 +432,68 @@
     };
   }
 
+  // A verified binding alone cannot establish client trust. The server may show
+  // a failed renewal ahead of the live check, so do not claim success under an incident.
+  function deliveryProblem(c) {
+    if (c.state === 'expired' || (c.notAfter && Date.parse(c.notAfter) <= ui.clock.now())) return 'This certificate has expired. Check renewal before delivering again.';
+    if (c.state === 'revoked' || c.status?.code === 'revoked') return 'This certificate was revoked. Deliver a valid replacement.';
+    if (c.leakedKeyValid || c.status?.code === 'leaked') return 'The private key is compromised. Replace it before delivery.';
+    if (['old_served', 'wrong_served'].includes(c.trouble?.kind) || ['old', 'other'].includes(c.seen))
+      return 'The service answered with another certificate. Check the listener and any proxy, then compare the fingerprints again.';
+    if (c.trouble?.kind === 'not_accepted') {
+      if (c.trouble.code === 'name') return 'The certificate does not cover the name. Compare the live check’s server name with the DNS names on the certificate.';
+      if (c.trouble.code === 'incomplete') return 'The chain is incomplete. Install the missing intermediate certificates on the service and check again.';
+      if (c.trouble.code === 'untrusted') return c.environment === 'staging'
+        ? 'The fingerprint matches. The chain is not trusted, which is common in staging. Verification stays open. Check the test client’s trusted roots or choose Skip this step to continue.'
+        : 'The chain is not trusted. Check the issuing CA and which roots the client trusts.';
+      return 'Clients can refuse this certificate. Open it to see why.';
+    }
+    if (c.trouble?.code === 'device_unreachable') return 'The system is unreachable. Check its address, port and firewall before retrying delivery.';
+    if (c.failedBindings) return 'Delivery needs attention. Check the service address, port and name before retrying.';
+    if (c.inProgressBindings) return 'Delivery is still in progress.';
+    if (c.trouble || ['not_accepted', 'failed', 'not_right'].includes(c.status?.code)) return 'Open the certificate to review the problem and check the live fingerprint, name and chain.';
+    if (c.servedNotAfter && Date.parse(c.servedNotAfter) <= ui.clock.now()) return 'The certificate last seen has expired. Check the service again.';
+    if (c.status?.code === 'undelivered') return 'This certificate has not been delivered. Open the place to review delivery.';
+    if (c.seen === 'stale') return 'The last check is out of date. Run a live check again.';
+    if (c.seen === 'never' && !c.unprobedBindings) return 'No live check yet. Review delivery and run a live check.';
+    return '';
+  }
+
+  function deliveryResult(c) {
+    const problem = deliveryProblem(c);
+    if (problem) return problem;
+    if (c.verifiedBindings) return 'Seen live. Check that the name matches and the chain is trusted too.';
+    if (c.unprobedBindings) return 'Installed without a live check. Add a reachable endpoint to see what clients receive.';
+    return 'Delivery is not confirmed. Open the place and check whether delivery has started.';
+  }
+
   // The step is the start of "Add a certificate" itself. The rest of that flow has pages of its own.
   function targets(values) {
     const agent = values.secure?.first && values.secure.adapters.some((a) => a.capabilities.async_external_actor);
-    return html`${agent && html`<p>For a computer, choose <strong>Windows or Linux server</strong>, then <strong>Get the agent</strong>. For a live check, choose a service this server can reach.</p>`}
-      ${values.secure ? V.views.secure.render(values.secure, { embedded: true }) : html`<p class="notice">Could not load your systems. <a href="#secure">Open Add a certificate…</a> to try again.</p>`}
+    const chosen = values.secure?.certificate;
+    const tests = values.deliveryTests || [];
+    const ready = tests.filter((c) => !c.totalBindings && usable(c));
+    const placed = tests.filter((c) => c.totalBindings);
+    const pending = tests.filter((c) => !c.totalBindings && !c.currentVersion);
+    const rows = (items, label, route, detail) => {
+      const group = (part) => html`<ul class="plain setup-rows">${part.map((c) => html`<li>
+        <div><a class="break" href="${route}${encodeURIComponent(c.id)}">${label}${c.name}</a> ${environment(c.environment)}</div>
+        ${detail && html`<p>${detail(c)}</p>`}</li>`)}</ul>`;
+      return html`${group(items.slice(0, SHOWN))}${items.length > SHOWN && html`<details><summary>Show ${items.length - SHOWN} more</summary>${group(items.slice(SHOWN))}</details>`}`;
+    };
+    return html`${chosen ? html`<p class="break">Use <strong>${chosen.name}</strong> ${environment(chosen.environment)} on a system in the same environment. Choose <strong>Deliver</strong> to approve this version and its private key. <strong>Order and deliver</strong> requests another certificate.</p>`
+      : ready.length > 0 && html`<p>Already issued? Choose a certificate to deliver its existing version.</p>
+        ${rows(ready, 'Use ', '#secure?certificate=')}`}
+      ${!chosen && pending.length > 0 && html`<p>Waiting for a certificate? Check the saved order before requesting another one.</p>
+        ${rows(pending, 'Check ', '#certificates/')}
+        ${actionButton('Refresh certificates', { action: 'reload-view' })}`}
+      ${placed.length > 0 && html`<p>Open the certificate for its places and renewal date. In <a href="#activity?show=deliveries">Deliveries</a>, open the delivery to compare fingerprints.</p>
+        ${rows(placed, '', '#certificates/', deliveryResult)}`}
+      ${(chosen || ready.length > 0) && html`<p>For a live check, enter the address and TLS port clients use, for example 443. ${serverSettings() && html`Allow only the test addresses in <a href="#settings/server/devices">Device networks</a> before connecting.`}</p>`}
+      ${agent && html`<p>For a computer, choose <strong>Windows or Linux server</strong>, then <strong>Get the agent</strong>. For a live check, choose a service this server can reach.</p>`}
+      ${!values.certificates ? html`<p class="notice">Could not load <a href="#certificates">Certificates</a>. Check the saved order before adding a system.</p>`
+        : values.waitingFor ? '' : values.chosenId && !chosen ? html`<p class="notice">Could not load the <a href="#certificates/${encodeURIComponent(values.chosenId)}">chosen certificate</a> and its systems. Check it before starting another order.</p>`
+        : values.secure ? V.views.secure.render(values.secure, { embedded: true }) : html`<p class="notice">Could not load your systems. <a href="#secure">Open Add a certificate…</a> to try again.</p>`}
       ${another('Only watch a system', html`<p>VERNIMP warns you before its certificate expires. Nothing is delivered.</p>${listHost('scans', scanList(values))}`)}
       ${serviceGuide(values.adapters)}
       ${more(
@@ -654,6 +734,19 @@
     const showTest = () => redraw(data.state, { focus: '[data-setup-list="issuance"]' });
     /** Reads the test certificate again while its order runs, less often after each failure. A dialog is left alone. */
     async function follow() {
+      if (data.values.waitingFor) {
+        const pending = data.values.waitingFor;
+        while (layout.isConnected) {
+          await new Promise((done) => setTimeout(done, 3000));
+          if (!layout.isConnected || V.app.expired) return;
+          if ($('#modal').open) continue;
+          const next = await readTest(pending, data.made);
+          if (!layout.isConnected || V.app.expired || $('#modal').open) return;
+          if (next?.unknown) return; // the saved order and Refresh remain available
+          if (next?.currentVersion || !ordering(next?.latestIssueJob)) return redraw(data.state);
+        }
+        return;
+      }
       const current = () => data.values.testCertificate;
       let failures = 0;
       while (current() && (current().unknown || (!current().currentVersion && ordering(current().latestIssueJob)))) {
@@ -678,7 +771,8 @@
       if (data.state.step === 'signin' && (signInConfig || tenantLDAPConfig)) V.views['settings-signin'].bind(layout, { ...signInConfig, ldapConfig, tenantLDAPConfig }, {}, { onSaved, brief: true });
     }
     bindSignIn();
-    if (data.values.secure) V.views.secure.bind(layout, data.values.secure, {}, { embedded: true });
+    const secure = data.values.secure;
+    if (secure) V.views.secure.bind(layout, secure, { certificate: secure.certificate?.id }, { embedded: true });
     V.setupGuide.open = true;
     openBranch();
     syncPrimary();
@@ -701,7 +795,7 @@
           if (problem.status === 401) return;
           failure = problem.updateHold ? 'A platform update is running. Try again when it is finished.'
             : problem.status === 409 ? problem.message.replace(/^conflict: /, '').replace(/^./, (c) => c.toUpperCase())
-            : 'The server did not confirm the backup. Open Backup and check the last archive before you start another one.';
+            : 'The server did not confirm the backup. Open Settings → Backup and check the last archive before you start another one.';
         } finally {
           busy = false;
         }

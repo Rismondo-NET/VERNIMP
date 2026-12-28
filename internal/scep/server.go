@@ -43,14 +43,15 @@ const (
 )
 
 var (
-	ErrInput    = errors.New("invalid SCEP configuration")
-	ErrConflict = errors.New("SCEP conflict")
-	errMissing  = errors.New("no such enrollment service")
-	errHeld     = errors.New("enrollment is paused")
-	errLater    = errors.New("the request has to be repeated")
-	errBusy     = errors.New("too many requests wait for an answer")
-	errGone     = errors.New("the client has closed the connection")
-	errValidate = errors.New("Intune has to validate the challenge first")
+	ErrInput          = errors.New("invalid SCEP configuration")
+	ErrConflict       = errors.New("SCEP conflict")
+	ErrProfileChanged = errors.New("Someone else changed this profile. Review the latest settings before saving again.")
+	errMissing        = errors.New("no such enrollment service")
+	errHeld           = errors.New("enrollment is paused")
+	errLater          = errors.New("the request has to be repeated")
+	errBusy           = errors.New("too many requests wait for an answer")
+	errGone           = errors.New("the client has closed the connection")
+	errValidate       = errors.New("Intune has to validate the challenge first")
 )
 
 type inputError struct{ detail string }
@@ -205,6 +206,9 @@ func (s *Server) scanProfile(row interface{ Scan(...any) error }) (Profile, erro
 	if err != nil {
 		return p, err
 	}
+	// Hash stored values before applying defaults or hiding disabled features.
+	digest := sha256.Sum256([]byte(store.JSONString([]any{p.Name, policy, p.Enabled})))
+	p.Revision = hex.EncodeToString(digest[:])
 	if err := json.Unmarshal([]byte(policy), &p.Settings); err != nil {
 		return p, err
 	}
@@ -349,9 +353,10 @@ func (s *Server) Profiles(ctx context.Context) ([]Profile, error) {
 // ProfileInput is what an administrator submits. The CA of a profile is fixed:
 // its certificates and its registration authority belong to it.
 type ProfileInput struct {
-	Name    string `json:"name"`
-	CAID    string `json:"caId"`
-	Enabled *bool  `json:"enabled,omitempty"`
+	Revision *string `json:"revision,omitempty"`
+	Name     string  `json:"name"`
+	CAID     string  `json:"caId"`
+	Enabled  *bool   `json:"enabled,omitempty"`
 	Settings
 }
 
@@ -623,6 +628,9 @@ func (s *Server) UpdateProfile(ctx context.Context, actor, id string, in Profile
 	if err != nil {
 		return Profile{}, challenge, err
 	}
+	if in.Revision != nil && *in.Revision != seen.Revision {
+		return Profile{}, challenge, ErrProfileChanged
+	}
 	if in.Authorization == AuthIntune && seen.intuneEnd == 0 {
 		if credential, err = s.newIntuneCredential(); err != nil {
 			return Profile{}, challenge, err
@@ -635,13 +643,36 @@ func (s *Server) UpdateProfile(ctx context.Context, actor, id string, in Profile
 		}
 	}
 	// What the CA answered before this change says nothing about the new settings.
-	if err := s.settle(ctx, id); err != nil {
-		return Profile{}, challenge, err
+	// A conditional save must also roll back settlement if another editor won.
+	if in.Revision == nil {
+		if err := s.settle(ctx, id); err != nil {
+			return Profile{}, challenge, err
+		}
 	}
 	err = s.ca.DB.Tx(ctx, func(tx *sql.Tx) error {
 		p, err := s.profile(ctx, tx, id)
 		if err != nil {
 			return err
+		}
+		if in.Revision != nil {
+			if *in.Revision != p.Revision {
+				return ErrProfileChanged
+			}
+			ids, err := finishedOrders(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			for _, order := range ids {
+				if err := s.settleOne(ctx, tx, order); err != nil {
+					return err
+				}
+			}
+			if len(ids) > 0 {
+				p, err = s.profile(ctx, tx, id)
+				if err != nil {
+					return err
+				}
+			}
 		}
 		if in.CAID == "" {
 			in.CAID = p.CAID

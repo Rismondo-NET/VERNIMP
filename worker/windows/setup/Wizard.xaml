@@ -442,6 +442,7 @@
           </CheckBox>
           <Label Target="{Binding ElementName=ServerName}">_DNS name of this computer</Label>
           <TextBox Name="ServerName" MaxLength="253" AutomationProperties.Name="DNS name of this computer"/>
+          <TextBlock Style="{StaticResource Small}" TextWrapping="Wrap">Use the full name, for example web01.example.net. Choose Ask to join if allowed. If a code is required, ask an administrator for one and expand Enrollment code and certificate requests.</TextBlock>
           <Expander Name="Optional" Margin="0,4,0,0" AutomationProperties.Name="Enrollment code and certificate requests, optional">
             <Expander.Header>
               <WrapPanel>
@@ -460,7 +461,7 @@
             <StackPanel>
               <Label Target="{Binding ElementName=Code}">Enrollment _code (optional)</Label>
               <PasswordBox Name="Code" Margin="0,0,0,6" AutomationProperties.Name="Enrollment code, optional" AutomationProperties.HelpText="Leave blank to ask without a code"/>
-              <TextBlock Style="{StaticResource Small}" Margin="0,0,0,12">Leave it blank to ask without a code. An administrator confirms this computer in VERNIMP in both cases.</TextBlock>
+              <TextBlock Style="{StaticResource Small}" Margin="0,0,0,12">Leave it blank to ask without a code. With a code, return here after confirmation to install the service.</TextBlock>
               <CheckBox Name="CertificateRequests" AutomationProperties.Name="Allow certificate requests to Microsoft AD CS through this computer" AutomationProperties.HelpText="Off unless selected. Run this setup again to change it.">
                 <AccessText TextWrapping="Wrap">Allow certificate _requests to Microsoft AD CS through this computer</AccessText>
               </CheckBox>

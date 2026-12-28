@@ -20,7 +20,7 @@ const profiles = [
 
 test('the names of the Intune profiles reach the form and are saved with it', () => runConsoleWalk('scep-intune-proposal', async ({ page, dev, capture }) => {
   const names = () => ({ dns: ['kiosk.example.test'], commonNames: ['Kiosk-*'], ipRanges: [], emailDomains: [], upnSuffixes: [], uriPrefixes: [], subject: {} });
-  const stored = { id: ID, name: 'Laptops', caId: 'ad', issuer: 'adcs', environment: 'lab', enabled: true, status: 'active', protocol: 'scep', authorization: 'intune', pending: 0, challengeSet: false, template: 'Laptops',
+  const stored = { id: ID, revision: 'original', name: 'Laptops', caId: 'ad', issuer: 'adcs', environment: 'lab', enabled: true, status: 'active', protocol: 'scep', authorization: 'intune', pending: 0, challengeSet: false, template: 'Laptops',
     intune: { tenantId: '00000000-0000-4000-8000-000000000001', clientId: '00000000-0000-4000-8000-000000000002' }, intuneCertificate: { pem: 'public', sha256: 'aa'.repeat(32), expiresAt: '2027-12-01T00:00:00Z', replacing: false },
     names: names(), keyTypes: ['rsa-2048'], keyUsages: ['digital_signature', 'key_encipherment'], extendedKeyUsages: ['client_auth'], validityDays: 0, allowRenewal: true, renewalDays: 30, maxPerHour: 60, allowHttp: false,
     url: 'https://pki.example.test/scep/' + ID, caFingerprint: 'AB:CD', createdAt: at };
@@ -36,10 +36,11 @@ test('the names of the Intune profiles reach the form and are saved with it', ()
   const connection = { profileId: ID, ...stored.intune, certificateSha256: stored.intuneCertificate.sha256 };
   let result = { state: 'refused', message: 'Microsoft Graph refused access.', readAt: at, profiles: [] };
   await page.size(1280, 900);
+  let stale = false;
   await page.rules([
     { match: (url, m) => m === 'POST' && path(url) === `scep-profiles/${ID}/intune-profiles`, get fulfill() { return { body: { connection, ...(result.state === 'read' && { comparedNames: stored.names }), ...result } }; } },
     { match: (url, m) => m === 'POST' && path(url) === `scep-profiles/${ID}/intune-check`, fulfill: { body: { ok: true, message: 'Entra ID accepts the certificate.' } } },
-    { match: (url, m) => m === 'PUT' && path(url) === `scep-profiles/${ID}`, get fulfill() { return { body: stored }; } },
+    { match: (url, m) => m === 'PUT' && path(url) === `scep-profiles/${ID}`, get fulfill() { return stale ? { code: 409, body: { code: 'scep_profile_changed', error: 'Someone else changed this profile.' } } : { body: stored }; } },
     { match: (url, m) => m === 'GET' && path(url) === `scep-profiles/${ID}/intune-script`, get fulfill() { return { body: { script: 'script', connection } }; } },
     ...Object.keys(answers).map((name) => ({ match: (url, m) => m === 'GET' && path(url) === name, get fulfill() { return { body: answers[name] }; } })),
     { match: (url, m) => m === 'GET' && new URL(url).pathname.startsWith('/api/v1/'), fulfill: { body: {} } },
@@ -137,6 +138,7 @@ test('the names of the Intune profiles reach the form and are saved with it', ()
   assert.equal(await page.eval(`!!document.querySelector('${ADD}')`), true);
   // Another setting that somebody changed meanwhile is in the form, so saving keeps it.
   stored.maxPerHour = 25;
+  stored.revision = 'opened';
 
   // Each of two Intune profiles fits into the last place of a list, both do not.
   const kept = stored.names;
@@ -201,16 +203,52 @@ test('the names of the Intune profiles reach the form and are saved with it', ()
   assert.equal(puts().length, 0);
   await looks('form', '#modal-title');
   await page.eval(`(() => { const f = document.querySelector('#scep-profile-edit [name=upnSuffixes]'); f.value = 'example.test'; f.dispatchEvent(new Event('input', { bubbles: true })); f.dispatchEvent(new Event('change', { bubbles: true })); })()`);
-  // The server answers the page after saving with the new names.
+  // Another administrator saves after the proposal opens. Resolve the overlap with the keyboard.
   await page.eval(`(() => { const send = window.fetch; window.fetch = (url, o = {}) => { if (o.method === 'PUT') window.sent = o.body; return send(url, o); }; })()`);
+  await page.fill('#scep-profile-edit [name=name]', 'My laptops');
+  stale = true;
+  Object.assign(stored, { revision: 'latest', name: 'Office laptops', maxPerHour: 31, names: { ...names(), dns: ['other.example.test'] }, challenge: 'never-display-this' });
+  await page.click('#scep-profile-edit-submit');
+  await page.wait(`document.activeElement?.matches('#scep-review h3')`, 'review changes', 8000);
+  assert.equal(JSON.parse(await page.eval('window.sent')).revision, 'opened');
+  assert.equal(await value('dns'), 'kiosk.example.test\n*.ad.example.test');
+  assert.match(await page.text('#scep-review'), /Someone else changed.*DNS names.*other.example.test.*Keep mine.*kiosk.example.test.*Certificates per hour.*31/s);
+  assert.doesNotMatch(await page.text('#modal'), /never-display-this/);
+  for (const width of [1280, 390]) for (const scheme of ['light', 'dark']) {
+    await page.size(width, 900);
+    await page.scheme(scheme);
+    assert.ok(await page.eval(`['#modal', '#scep-review'].every((s) => document.querySelector(s).scrollWidth <= document.querySelector(s).clientWidth)`));
+    assert.ok(await page.eval(`document.querySelector('#scep-review').clientHeight >= 300`));
+    if (capture) await page.shot(`conflict-${scheme}-${width}`, { viewport: true });
+  }
+  await page.key('Tab', 9);
+  assert.equal(await page.eval('document.activeElement.value'), 'mine');
+  await page.key('ArrowRight', 39);
+  assert.equal(await page.eval('document.activeElement.value'), 'latest');
+  await page.key('Tab', 9);
+  await page.key(' ', 32, ' ');
+  await page.key('Tab', 9);
+  await page.key('Enter', 13, '\r');
+  await page.wait(`!document.querySelector('#scep-review')`, 'merged form', 8000);
+  assert.equal(await value('name'), 'Office laptops');
+  assert.equal(await value('maxPerHour'), '31');
+  assert.equal(await value('upnSuffixes'), 'example.test');
+  assert.equal(puts().length, 1, 'updating the form does not save it');
+  await page.size(1280, 900);
+  await page.scheme('light');
+  stale = false;
+  delete stored.challenge;
+  // The server answers the page after saving with the new names.
   Object.assign(stored, { names: { ...names(), dns: ['kiosk.example.test', '*.ad.example.test'] } });
   await page.click('#scep-profile-edit-submit');
   await page.wait(`!document.querySelector('#modal').open`, 'saved', 8000);
   const body = JSON.parse(await page.eval('window.sent'));
   assert.deepEqual(body.names, { dns: ['kiosk.example.test', '*.ad.example.test'], commonNames: ['Kiosk-*', '*.ad.example.test'], ipRanges: [], emailDomains: [], upnSuffixes: ['example.test'], uriPrefixes: [SID], subject: { O: ['Example'] } });
   assert.equal(body.template, 'Laptops');
-  assert.equal(body.maxPerHour, 25, 'the change of somebody else stays');
-  assert.equal(puts().length, 1);
+  assert.equal(body.maxPerHour, 31, 'the change of somebody else stays');
+  assert.equal(body.revision, 'latest');
+  assert.equal(body.challenge, undefined);
+  assert.equal(puts().length, 2);
   // The comparison was made with the earlier names.
   await settled('The allowed names changed after this comparison');
   assert.equal(await page.eval(`!!document.querySelector('${ADD}')`), false);
@@ -230,7 +268,21 @@ test('the names of the Intune profiles reach the form and are saved with it', ()
   await page.click('#scep-profile-edit-cancel');
   await page.click('.editor-discard [data-discard-edits]');
   await page.wait(`!document.querySelector('#modal').open`, 'closed', 8000);
-  assert.equal(puts().length, 1, 'cancel saves nothing');
+  assert.equal(puts().length, 2, 'cancel saves nothing');
+
+  // Turning a profile off also replaces the settings. Ask again with the latest ones.
+  await page.click('[data-action=stop-scep-profile]');
+  stale = true;
+  Object.assign(stored, { revision: 'after-opening', maxPerHour: 44 });
+  await page.click('#scep-decision-confirm');
+  await page.wait(`document.querySelector('#modal').textContent.includes('Someone else changed')`, 'review before turning off', 8000);
+  assert.equal(JSON.parse(await page.eval('window.sent')).revision, 'latest');
+  assert.match(await page.text('#modal'), /Certificates per hour.*44/s);
+  stale = false;
+  await page.click('#scep-decision-confirm');
+  await page.wait(`!document.querySelector('#modal').open`, 'turned off', 8000);
+  const off = JSON.parse(await page.eval('window.sent'));
+  assert.deepEqual([off.enabled, off.revision, off.maxPerHour], [false, 'after-opening', 44]);
 
   // After the check of the connection.
   result.profiles = [item('Laptops', 'CN=Kiosk-1', { missing: [], open: [] })];

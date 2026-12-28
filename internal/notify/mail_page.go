@@ -175,6 +175,7 @@ func pageButton(link string) string {
 	for _, p := range []struct{ prefix, name string }{
 		{"certificates/replace/", "replacement"}, {"certificates/", "certificate"}, {"consumers/connections/", "connection"}, {"consumers/", "system"},
 		{"deployments/", "delivery"}, {"discovery/ct-watches/", "watched domain"}, {"discovery/monitored-endpoints/", "monitored endpoint"},
+		{"discovery/ssh-hosts/", "SSH host"},
 		{"discovery/sightings/", "certificate"}, {"hosts/", "agent"}, {"jobs/", "job"}, {"reports/", "report"}, {"reports", "reports"}, {"requests", "requests"},
 		{"settings/scep/", "enrollment profile"}, {"settings/ca/reissue/", "replacement"}, {"settings/ca/", "Certificate authorities"}, {"settings/notifications/", "notifications"},
 	} {

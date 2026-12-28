@@ -14,7 +14,7 @@ func retainedReferenceFields(slot string) (string, bool) {
 		"sign_in_flows.credential_id", "ldap_sign_in.bind_secret_id", "tenant_ldap_sign_in.bind_secret_id":
 		return "", true
 	case "ca_profiles.account_key_secret_id", "ca_profiles.eab_hmac_secret_id",
-		"dns_profiles.credential_secret_id", "secret_stores.credential_secret_id", "discovery_sources.ct_token_secret_id", "connection_profiles.auth_secret_id":
+		"dns_profiles.credential_secret_id", "secret_stores.credential_secret_id", "discovery_ssh_hosts.key_secret_id", "discovery_sources.ct_token_secret_id", "connection_profiles.auth_secret_id":
 		return `r.id`, true
 	case "secret_store_credentials.secret_id":
 		return `r.store_id`, true

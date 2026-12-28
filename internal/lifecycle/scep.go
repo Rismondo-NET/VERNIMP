@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -184,6 +185,8 @@ func scepError(err error) error {
 	switch {
 	case errors.Is(err, scep.ErrInput):
 		return invalid("%v", err)
+	case errors.Is(err, scep.ErrProfileChanged):
+		return fmt.Errorf("%w: %w", ErrConflict, err)
 	case errors.Is(err, scep.ErrConflict):
 		return conflictf("%v", err)
 	default:

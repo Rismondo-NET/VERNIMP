@@ -58,6 +58,7 @@ type systemInfo struct {
 	root                     bool
 	distro, distroVersion    string
 	managerVersion           int
+	systemdPID1, seccomp     bool
 	synchronized             string
 	security, virtualization string
 }

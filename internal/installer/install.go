@@ -380,8 +380,9 @@ func releaseInventory(b *Bundle) []string {
 
 // installPlan is how a new installation deals with the person in front of it.
 type installPlan struct {
-	ask      bool // show the summary and wait for Enter
-	firewall bool // the port may be opened without asking
+	reviewKept bool // confirm a guided reinstall over retained data
+	ask        bool // show the summary and require yes
+	firewall   bool // the port may be opened without asking
 }
 
 func (c *command) install(ctx context.Context, i systemInfo, b *Bundle, candidate Answers, named settingsAnswers, explicit, force bool, initial *installState, prepareTenant bool, plan installPlan) error {
@@ -444,25 +445,35 @@ func (c *command) install(ctx context.Context, i systemInfo, b *Bundle, candidat
 	if err != nil {
 		return err
 	}
-	forced, err := c.preflight(ctx, i, b, a, named, initial, force)
-	if err != nil {
-		return err
-	}
-	// What was agreed before an interruption is looked at again: the firewall may
-	// be off by now, the port open, or the address another one.
-	place := c.inUse(a)
-	if place.Listen != a.Listen && initial != nil && initial.Phase == installed {
-		// The service wrote that record. While it runs, a port is opened only
-		// where its console really answers.
-		if ca, err := c.caCertificate(); err != nil {
-			place = a
-		} else if _, err := c.host.consoleLeaf(ctx, c.clk, place, ca, b.Version); err != nil {
-			place = a
+	var forced bool
+	var rule *firewallRule
+	if initial == nil && plan.ask {
+		a, forced, rule, err = c.reviewPlan(ctx, i, b, a, named, force, plan.firewall)
+		if err != nil {
+			return err
 		}
-	}
-	rule, err := c.planFirewall(ctx, place, plan.ask, plan.firewall || initial != nil && initial.owes(openPort))
-	if err != nil {
-		return err
+		candidate = a // the locked recheck must use the reviewed answers
+	} else {
+		forced, err = c.preflight(ctx, i, b, a, named, initial, force)
+		if err != nil {
+			return err
+		}
+		// What was agreed before an interruption is looked at again: the firewall may
+		// be off by now, the port open, or the address another one.
+		place := c.inUse(a)
+		if place.Listen != a.Listen && initial != nil && initial.Phase == installed {
+			// The service wrote that record. While it runs, a port is opened only
+			// where its console really answers.
+			if ca, err := c.caCertificate(); err != nil {
+				place = a
+			} else if _, err := c.host.consoleLeaf(ctx, c.clk, place, ca, b.Version); err != nil {
+				place = a
+			}
+		}
+		rule, err = c.planFirewall(ctx, place, plan.ask, plan.firewall || initial != nil && initial.owes(openPort))
+		if err != nil {
+			return err
+		}
 	}
 	if initial != nil && initial.Phase == installed && strings.HasPrefix(initial.DataIdentity, "marker:") {
 		if err := c.checkDataIdentity(a.DataDir, initial); err != nil {
@@ -470,13 +481,31 @@ func (c *command) install(ctx context.Context, i systemInfo, b *Bundle, candidat
 		}
 		return c.alreadyInstalled(ctx, initial, b.Version, rule)
 	}
-	if initial == nil {
-		if plan.ask {
-			if err := c.confirmPlan(b, a, freshSet(named), rule); err != nil {
-				return err
-			}
+	if plan.reviewKept && initial != nil && initial.Phase == removed {
+		c.say("Reinstall VERNIMP %s in %s.\nKeep %s, its key and data in %s.\n", b.Version, optDir, configDir, a.DataDir)
+		c.say("Start VERNIMP on HTTPS %s.\n", a.Listen)
+		if prepareTenant {
+			c.say("Automatic backups and updates stay off.\n")
+		} else {
+			c.say("Enable daily backups and the updater.\n")
 		}
-	} else {
+		if rule != nil {
+			c.say("%s opens port %d %s.\n", rule.Tool, rule.Port, rule.scope())
+		} else {
+			c.say("No new firewall rule.\n")
+		}
+		if switchedRelease(initial, b) {
+			c.say("Replacing %s. Verify your backup and key first.\nGoing back requires restoring the older backup.\n", initial.Version)
+		}
+		yes, err := c.yesNo("Continue with kept data? [y/N]: ", false)
+		if err != nil {
+			return err
+		}
+		if !yes {
+			return errStopped
+		}
+	}
+	if initial != nil {
 		c.say("Continuing the installation of VERNIMP %s.\n", b.Version)
 	}
 	lock, err := c.host.lock()
@@ -588,7 +617,7 @@ func (c *command) install(ctx context.Context, i systemInfo, b *Bundle, candidat
 	if err := c.readdress(ctx, s, a); err != nil {
 		return err
 	}
-	c.detail("Ensuring service account and directories.\n")
+	c.say("Ensuring service account and directories.\n")
 	service, found, err := c.host.account(ctx)
 	if err != nil {
 		return err
@@ -616,7 +645,7 @@ func (c *command) install(ctx context.Context, i systemInfo, b *Bundle, candidat
 	if err := c.installUpdater(b, service); err != nil {
 		return err
 	}
-	c.detail("Installing files that match the archive manifest, configuration and systemd units.\n")
+	c.say("Installing verified files, settings and systemd units.\n")
 	if err := c.copyRelease(b, s.Instance == ""); err != nil {
 		return err
 	}
@@ -668,7 +697,7 @@ func (c *command) install(ctx context.Context, i systemInfo, b *Bundle, candidat
 		if err != nil || !main.stopped() {
 			return errors.New("the server is not confirmed stopped; do not initialize a running installation")
 		}
-		c.detail("Initializing the instance.\n")
+		c.say("Initializing the instance.\n")
 		identity, token, err := c.host.initialize(ctx, cfg, initRun{out: plainWriter{c.out}, details: c.detailWriter(), clk: c.clk, version: b.Version})
 		if err != nil {
 			return err
@@ -1097,7 +1126,12 @@ func (c *command) managedUnits(ctx context.Context) error {
 	return nil
 }
 
-func (c *command) enableStart(ctx context.Context, name string) error {
+func (c *command) enableStart(ctx context.Context, name string) (result error) {
+	defer func() {
+		if result != nil && name == units[0] && ctx.Err() == nil {
+			c.logTail(ctx)
+		}
+	}()
 	u, err := c.host.unit(ctx, name)
 	if err != nil {
 		return err
@@ -1126,11 +1160,18 @@ func (c *command) waitReady(ctx context.Context, a Answers, ca []byte, version s
 }
 
 func (c *command) waitReadyFor(ctx context.Context, limit time.Duration, a Answers, ca []byte, version string) (bool, error) {
-	for deadline := c.clk.Now().Add(limit); ; {
+	start := c.clk.Now()
+	next := start.Add(5 * time.Second)
+	for deadline := start.Add(limit); ; {
 		if bootstrap, err := c.host.health(ctx, c.clk, a, ca, version); err == nil {
 			return bootstrap, nil
 		}
-		if !c.clk.Now().Before(deadline) {
+		now := c.clk.Now()
+		if !now.Before(next) && c.outTerminal() {
+			c.say("Waiting for verified HTTPS on %s (%s).\n", a.Listen, now.Sub(start).Round(time.Second))
+			next = now.Add(5 * time.Second)
+		}
+		if !now.Before(deadline) {
 			c.logTail(ctx)
 			return false, cause.With(errors.New("HTTPS readiness could not be verified against the installed CA and version; see all log lines with: sudo journalctl -u vernimpd.service"), "installer_readiness_unverified", map[string]any{"version": version, "severity": "stop"})
 		}

@@ -193,11 +193,12 @@ const splitSecretOwners = `SELECT s.id,CASE s.purpose WHEN 'certificate-key' THE
 	ELSE '' END,s.object_id,s.purpose,coalesce((SELECT name FROM main.dns_profiles WHERE id=s.object_id),
 	(SELECT name FROM main.connection_profiles WHERE id=s.object_id),(SELECT name FROM main.ca_profiles WHERE id=s.object_id),
 	(SELECT name FROM main.secret_stores WHERE id=s.object_id),
+	(SELECT json_extract(settings,'$.name') FROM main.discovery_ssh_hosts WHERE id=s.object_id),
 	(SELECT name FROM main.notification_channels WHERE id=s.object_id),(SELECT name FROM main.discovery_sources WHERE id=s.object_id),
 	(SELECT hostname FROM main.worker_hosts WHERE id=s.object_id),
 	(SELECT nullif(e.label,'')||' in '||p.name FROM main.acmes_eab e JOIN main.acmes_profiles p ON p.id=e.profile_id WHERE e.id=s.object_id),
 	(SELECT p.name FROM main.scep_credentials c JOIN main.scep_profiles p ON p.id=c.profile_id WHERE c.id=s.object_id),
-	(SELECT h.hostname FROM main.worker_operations o JOIN main.worker_hosts h ON h.id=o.host_id WHERE o.id=s.object_id),'')
+	(SELECT h.hostname FROM main.worker_operations o JOIN main.worker_hosts h ON h.id=o.host_id WHERE o.id=s.object_id),'') AS owner_name
 	FROM main.secrets s ORDER BY s.id COLLATE BINARY`
 
 // unreadableCredential names a stored credential, the page to replace it on and
@@ -228,6 +229,8 @@ func unreadableCredential(purpose, object, name string) httpapi.ConversionObject
 		return entry("Shared challenge of the SCEP profile "+name, "#settings/scep", "Choose Replace challenge… to set a new one.")
 	case "scep-ra-key", "scep-intune-key":
 		return entry("Key of the enrollment profile "+name, "#settings/scep", "Delete the profile and create it again. A profile that has issued certificates can’t be deleted; it needs a backup that still has the key.")
+	case "discovery-ssh-key":
+		return entry("SSH inventory key for "+name, "#discovery", "Replace the key and install the new public key on the host.")
 	case "discovery-cert-spotter-token":
 		return entry("Access token of the certificate log watch "+name, "#discovery/ct-watches", "Edit the watch and enter the token again.")
 	case "heartbeat-url":

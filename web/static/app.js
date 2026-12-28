@@ -239,7 +239,8 @@
       if (b === 'monitored-endpoints' && !d) return c
         ? { name: 'monitored-endpoint', params: { id: c, before: selected.get('before') || '' } }
         : { name: 'monitored-endpoints', params: {} };
-      if (!c && ['managed', 'scan-jobs', 'ct-watches', 'sources'].includes(b)) return { name: `discovery-${b}`, params: {} };
+      if (!c && ['managed', 'ssh-hosts', 'scan-jobs', 'ct-watches', 'sources'].includes(b)) return { name: `discovery-${b}`, params: {} };
+      if (c && !d && b === 'ssh-hosts') return { name: 'discovery-ssh-host', params: { id: c, job: objectId.test(selected.get('job') || '') ? selected.get('job') : '', install: selected.get('install') === '1' } };
       if (c && !d && b === 'ct-watches') return { name: 'discovery-ct-watch', params: { id: c, class: selected.get('class') || '' } };
       if (c && !d && b === 'sightings') return { name: 'discovery-sighting', params: { ...filter, id: c }, takeOver: selected.get('manage') === '1' && V.ui.may('manage') };
       if (c && !d && b === 'scan-runs') return { name: 'discovery-scan-run', params: { id: c } };
@@ -367,6 +368,7 @@
       return entry ? [list.label, `${entry.label}. ${sectionHints[list.name]}`, '#' + list.path] : [$('span', link).textContent, sectionHints[list.name], link.hash];
     }));
     if (sectionVisible(role, 'discovery')) pages.push(['Watched services', 'Discovery. Check TLS without deploying a certificate', '#discovery/monitored-endpoints']);
+    if (sectionVisible(role, 'discovery')) pages.push(['SSH hosts', 'Discovery. Read public certificate files over SFTP', '#discovery/ssh-hosts']);
     if (manages && !api.isSample()) pages.push(['Network ranges', 'Discovery. Review allowed addresses for scans', '#discovery/sources']);
     const settings = sectionVisible(role, 'settings') || V.ui.canManageTenants() ? V.settingPages() : [];
     if (V.serverSettings?.allowed()) settings.push(
@@ -1697,7 +1699,7 @@
     const id = session.activeTenantId;
     node.hidden = !id;
     const name = V.ui.tenantName(id);
-    const label = html`<strong><span>Tenant</span><bdi>${name}</bdi></strong>`;
+    const label = html`<strong><span>Tenant</span><bdi title="${name}">${name}</bdi></strong>`;
     const context = !id ? '' : session.tenantIds?.some((other) => other !== id)
       ? html`<button type="button" data-action="choose-tenant" aria-haspopup="dialog" aria-label="Switch tenant. Current tenant: ${name}">${label}<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg></button>`
       : label;

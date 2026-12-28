@@ -52,7 +52,7 @@ func splitClearAccess(ctx context.Context, tx, source, platform *sql.Tx) bool {
 }
 
 // The platform-only tables have no triggers. None of the seven Move tables
-// accepts incoming FKs. Require the known fourteen non-cascading secret edges,
+// accepts incoming FKs. Require the known fifteen non-cascading secret edges,
 // including platform_updates.token_id, and no other outgoing edge on a write
 // target. Full catalog and migration verification remain caller prerequisites.
 func splitClearSchema(ctx context.Context, tx *sql.Tx) bool {
@@ -78,7 +78,7 @@ expected(child,col,del) AS (SELECT column1,column2,'NO ACTION' FROM (VALUES ('no
 	('platform_updates','token_id'),('worker_operations','password_secret_id'),('issuing_ca_requests','key_secret_id'),
 	('issuing_ca_root_drafts','key_secret_id'),('issuing_ca_generations','key_secret_id'),
 	('issuing_ca_crl_restore_margin','key_secret_id'),('issuing_ca_crl_failures','key_secret_id'),
-	('issuing_ca_versions','key_secret_id'),('discovery_sources','ct_token_secret_id'),('acmes_eab','secret_id'),('scep_credentials','secret_id'),
+	('issuing_ca_versions','key_secret_id'),('discovery_ssh_hosts','key_secret_id'),('discovery_sources','ct_token_secret_id'),('acmes_eab','secret_id'),('scep_credentials','secret_id'),
 	('heartbeat_settings','url_secret_id'),('manual_certificate_requests','key_secret_id'))
 	UNION ALL SELECT 'secret_store_credentials','secret_id','CASCADE'),
 edges AS (

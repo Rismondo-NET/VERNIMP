@@ -27,7 +27,16 @@ Deliveries also follow the console's approval rules. A production host, certific
 | Windows | Windows Server 2019 or later, x64 | Setup uses Windows PowerShell 5.1 and .NET Framework 4.8. Keep script and logging policies enabled. |
 | Linux | systemd hosts, amd64 or arm64 | The agent runs as a hardened systemd service. |
 
-The host must reach the server's worker listener over HTTPS, for example `https://vernimp-worker.example.net:9443`. The worker listener can use a different address, port and certificate from the console.
+Install, update, check and remove the agent **inside the computer that will run it**. Ask your provider for a supported guest if a requirement is missing. Setup needs no access to the virtualization platform or its management network. Keep the provider’s security settings in place.
+
+Before starting, have these ready:
+
+- **Access.** Use a local administrator on Windows or root on Linux. Windows needs an approved policy that permits the supplied PowerShell scripts and Windows APIs. Linux needs a running systemd with systemctl and permission to run the hardened service and watchdog. The recommended Linux line also needs curl and sha256sum.
+- **Name and network.** Know the computer’s full DNS name, for example `web01.example.net`, its direct source address and environment. Use the agent address in **Systems → Agents → Install an agent…**. The computer must resolve that name and reach it over outbound HTTPS, for example `https://vernimp-worker.example.net:9443` on TCP 9443. The console may use a different name, port and certificate. No inbound port or public DNS is required. Keep both clocks within five minutes. The agent gets updates from VERNIMP.
+- **Resources.** Use the CPU architecture above. As a starting estimate for a small lab guest, budget 2 CPUs, 2 GiB of RAM and 1 GiB of free disk beyond the operating system. These are planning estimates, not measured minimums. Allow extra space for certificate copies, updates, logs and backups. Linux setup checks space for three copies of the executable. The Windows wizard checks space for the program on the Program Files drive.
+- **Recovery.** Before changing an existing installation, make a protected guest backup of its configuration and persistent state. Preserve permissions and the Windows machine key store. Exclude temporary enrollment files and the Linux request code file. Restore only on the same computer, with the service stopped. Never run two copies of an identity. Check the latest contact and mode after recovery.
+
+**Tested separately.** The installer walkthrough used Debian 13 and Ubuntu 24.04 on amd64 under systemd-nspawn. These are local systemd fixtures. Windows, ARM64 and other virtualization platforms need their own checks.
 
 ## Install an agent
 
@@ -97,7 +106,7 @@ A local administrator can instead tick **Host adoption and confirmation** under 
 
 ### Install with the wizard
 
-1. Open the downloaded setup and approve elevation. Its name says which server it asks, so keep it. If the address of your server is too long for a file name, the file is called `VERNIMP-Setup-Manual.exe`: the dialog then shows the address and the root SHA-256 to copy. Setup asks for both before it looks at the computer, and so does every setup whose name does not say its server. If Windows warns about an unknown publisher, choose **More info** and **Run anyway** for a file that you downloaded from your console. Setup has no publisher signature. If Windows says **Access is denied**, see [Microsoft Defender blocks the setup or the agent](#microsoft-defender-blocks-the-setup-or-the-agent).
+1. In PowerShell, use `Get-FileHash` on the downloaded setup. Compare all 64 SHA-256 digits with **Other ways → Setup program (.exe)**. Stop on any difference. Open the checked file and approve elevation. Its name says which server it asks, so keep it. If the address of your server is too long for a file name, the file is called `VERNIMP-Setup-Manual.exe`: the dialog then shows the address and the root SHA-256 to copy. Setup asks for both before it looks at the computer, and so does every setup whose name does not say its server. Setup has no publisher signature. Follow your organization’s policy if Windows warns about an unknown publisher. If Windows says **Access is denied**, see [Microsoft Defender blocks the setup or the agent](#microsoft-defender-blocks-the-setup-or-the-agent).
 2. Compare **Address** and **Root certificate SHA-256** with **Systems → Agents → Install an agent…** in your trusted console. Tick **Both values match the ones in VERNIMP** only if they do. The box starts empty, and nothing can be sent before. If setup cannot reach the server, it names the address and offers **Try again**. Nothing has changed on the computer then.
 3. Check the proposed DNS name.
    - Without a code, choose **Ask to join**. Setup sends the request, installs the Windows service and shows **Waiting for approval** with the match code. You can close setup at once. If you leave it open, it goes on by itself after the confirmation. The service finishes in the background after you confirm the computer in **Systems → Agents**. If the wizard says the request **may have been sent**, check **Systems → Agents** and do not send a second request. If the service could not be installed, choose **Install service** to try again; setup never sends a second request.
@@ -246,9 +255,9 @@ In File Explorer, *Properties → Details* of `vernimp-agent.exe` shows the prod
 
 ### Install with one line
 
-Run the line from **Systems → Agents → Install an agent… → Linux**. Root needs no `sudo`; for others the line uses it and asks for the password. It installs the service, sends the request and prints the match code. If the computer does not know its complete DNS name, it asks for it. To set another name, add `--hostname web01.example.net` directly after `vernimp` in the line.
+Run the line from **Systems → Agents → Install an agent… → Linux**. Review the destination and outbound address on that computer. Type `yes` to install or press Enter to cancel before downloading. Root needs no `sudo`; for others the line uses it and asks for the password. It installs the service, sends the request and prints the match code. If the computer does not know its complete DNS name, it asks for it. To set another name, add `--hostname web01.example.net` directly after `vernimp` in the line.
 
-For many computers, **Many computers** shows the same line for a tool that runs as root. The output has the match code of the computer. While the request waits, `sudo vernimp-agent enroll --adopt` shows it again without sending a second request. If every computer needs a code, the line reads it from `/run/vernimp/enrollment`, under the rules for [code files](#silent-installation-on-linux).
+For many computers, **Many computers** shows a command without a confirmation prompt. Review the service and network settings before deploying it as root. The output has the match code of the computer. While the request waits, `sudo vernimp-agent enroll --adopt` shows it again without sending a second request. If every computer needs a code, the line reads it from `/run/vernimp/enrollment`, under the rules for [code files](#silent-installation-on-linux).
 
 On a computer that already has an agent of this server, the line updates it and keeps its key and its name.
 
@@ -261,11 +270,21 @@ The same root at another address is accepted only if the server there proves to 
 Download **Agent with the settings of this server (.zip)** under **Other ways** and extract it into a directory that only root can change. Use the executable for your architecture. Substitute `arm64` for `amd64` on ARM64.
 
 ```sh
+sha256sum ./vernimp-agent-linux-amd64
+```
+
+Compare all 64 digits with **Other ways → SHA-256 of the agent** for that architecture. Stop on any difference. Then run:
+
+```sh
 chmod +x ./vernimp-agent-linux-amd64
 sudo ./vernimp-agent-linux-amd64 install --setup ./vernimp-setup.json
 ```
 
-The installer shows the agent address, host name and root SHA-256. Compare them with **Systems → Agents → Install an agent…** in your trusted console, and type `yes` only if they match. Nothing is written before that. Add `--hostname web01.example.net` if the system reports only a short name or a name that differs from the one you expect in **Systems → Agents**.
+The installer shows the agent address, host name and root SHA-256. Compare them with **Systems → Agents → Install an agent…** in your trusted console, and type `yes` only if they match. Nothing is written before that. If Linux reports only a short name, enter the full name when asked. Type `name` at review to correct a new computer’s name, or press Enter to cancel. You can also supply `--hostname web01.example.net`. A fresh interactive installation checks the pinned agent address before writing. If the check fails, press Enter, correct the setting and repeat the command. If the server is due to come online later, type `offline` to install now and enroll later. Always stop if the fingerprint differs. Correct a clock warning before enrollment.
+
+You can repair an existing installation offline at the same address. A change of address for an enrolled agent requires a connection to verify the server. If setup cannot verify that a service stayed active, run the `systemctl status` command it shows.
+
+If interrupted after writing starts, keep the files and rerun the same verified setup. Check **Systems → Agents** for a pending request first. Use `sudo vernimp-agent enroll` to check a saved receipt. A refused or expired receipt needs review before you use `--new-code`. For support, report the version, failed step and error. Keep enrollment and match codes, tokens, private keys and state files out of the report.
 
 The installer creates the configuration, protected state, the agent service and an update watchdog. `/usr/local/bin/vernimp-agent` points to a root-owned executable in `/usr/local/lib/vernimp-agent`.
 
@@ -393,7 +412,7 @@ The **Tested** column says how each entry was tested. *Stand-in* means automated
 | WinRM HTTPS | WinRM listeners | WinRM listener setting | Read back, previous selection restored |
 | SSTP VPN | Routing and Remote Access settings | Settings and HTTP.sys registration | Read back, previous selection restored |
 | RD Web Access, Connection Broker publishing and redirector | RDS snapshot | Remote Desktop deployment cmdlets | Read back, previous selection restored |
-| Other HTTP.sys applications, such as DNS over HTTPS, Work Folders, Citrix Delivery Controller or a WCF service | HTTP.sys registrations with an application ID of their own | The existing HTTP.sys registration is updated, without a restart. Needs agent 1.1.40 or later and the service role **HTTP.sys application**. Tested with stand-ins only. | Entry, settings and the other entries of the port are read back. The previous certificate is restored on a rollback. |
+| Other HTTP.sys applications, such as DNS over HTTPS, Work Folders, Citrix Delivery Controller or a WCF service | HTTP.sys registrations with an application ID of their own | The existing HTTP.sys registration is updated, without a restart. Needs agent 1.1.40 or later and the service role **HTTP.sys application**. Delivery and one renewal were tested with one application on Windows Server 2025. | Entry, settings and the other entries of the port are read back. The previous certificate is restored on a rollback. |
 | SQL Server | Registry selection of each instance | The selection of the instance is changed. It serves the new certificate after a restart, which the agent does only with the service role **Restart SQL Server**. Needs agent 1.1.41 or later. Tested with stand-ins only. | Selection read back, service checked after a restart. The previous selection is restored. |
 | SQL Server Reporting Services and Power BI Report Server | WMI provider of the report server | All bindings of the report server are removed and created again with the new certificate, without a restart. Needs agent 1.1.41 or later. Tested with stand-ins only. | Its own list and HTTP.sys are read back and must agree. The previous certificate is restored. |
 | IIS Management Service (Web Deploy, port 8172) | Registry selection and port | The HTTP.sys registration and the selection that IIS Manager shows are changed, without a restart. Needs agent 1.1.41 or later. Tested with the service of Windows Server 2025. | Both are read back and must agree. The previous certificate is restored. |

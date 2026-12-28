@@ -146,7 +146,7 @@ func (h *fakeHost) runsFrom(string) bool { return !h.foreignTool }
 func fakeToken(n int) vault.Secret { return vault.SecretString(fmt.Sprintf("%043d", n)) }
 
 func fresh(t *testing.T) *fakeHost {
-	return &fakeHost{t: t, facts: systemInfo{os: "linux", arch: "amd64", root: true, distro: "debian", distroVersion: "13", managerVersion: 257, synchronized: "yes", security: "SELinux not detected; AppArmor enabled."}, free: 4 << 30, files: map[string]fakeEntry{}, states: map[string]unitState{}}
+	return &fakeHost{t: t, facts: systemInfo{os: "linux", arch: "amd64", root: true, distro: "debian", distroVersion: "13", managerVersion: 257, systemdPID1: true, seccomp: true, synchronized: "yes", security: "SELinux not detected; AppArmor enabled."}, free: 4 << 30, files: map[string]fakeEntry{}, states: map[string]unitState{}}
 }
 
 func (h *fakeHost) mutate(name string, f func()) error {
@@ -666,7 +666,7 @@ func fakeClock() steppingClock {
 func runHost(h *fakeHost, in string, args ...string) (string, error) {
 	var buf bytes.Buffer
 	if len(args) > 0 && args[0] == "install" && in == "\n\n\n" {
-		in += "\n" // accept the summary as well
+		in += "y\n" // accept the summary as well
 	}
 	c := command{host: h, in: bufio.NewScanner(strings.NewReader(in)), out: &buf, clk: fakeClock(), verbose: true}
 	if len(args) >= 3 && args[0] == "install" && args[1] == "--release" && !strings.Contains(strings.Join(args, "\x00"), "--archive") {
@@ -790,7 +790,6 @@ func TestPreflightFindingsAndForcedRecord(t *testing.T) {
 	}
 	h := fresh(t)
 	h.facts.distro = "elsewhere"
-	h.facts.managerVersion = 246
 	out, err := runHost(h, "\n\n\n", "install", "--release", d, "--force-unsupported")
 	require(t, err)
 	if !strings.Contains(out, "WARNING") || !bytes.Contains(h.files[statePath].data, []byte(`"forced_unsupported": true`)) {
@@ -937,4 +936,22 @@ func TestUninstallRetainsAndPurgeRefusesRunningWrongIDAndForeignData(t *testing.
 		}
 	}
 	installHost(t, h, d)
+}
+
+func TestGuestRequirementsCannotBeOverridden(t *testing.T) {
+	t.Parallel()
+	d, _ := testRelease(t, "amd64")
+	for want, change := range map[string]func(*systemInfo){
+		"PID 1":            func(i *systemInfo) { i.systemdPID1 = false },
+		"SystemCallFilter": func(i *systemInfo) { i.seccomp = false },
+		"LoadCredential":   func(i *systemInfo) { i.managerVersion = 246 },
+	} {
+		h := fresh(t)
+		change(&h.facts)
+		out, err := runHost(h, "", "install", "--release", d, "--unattended", "--force-unsupported")
+		if err == nil || len(h.writes) != 0 {
+			t.Fatal(want, err, h.writes)
+		}
+		wantAll(t, out, "STOP:", want, "supported guest")
+	}
 }

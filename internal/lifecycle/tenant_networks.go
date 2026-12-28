@@ -36,6 +36,7 @@ const (
 	UseConnection   = "connection"
 	UseLiveCheck    = "live_check"
 	UseMonitor      = "monitor"
+	UseSSHInventory = "ssh_inventory"
 	UseScan         = "scan"
 	UseChannel      = "notification_channel"
 	UseHeartbeat    = "heartbeat"
@@ -49,6 +50,7 @@ const (
 var useNames = []struct{ kind, one, many string }{
 	{UseHost, "host", "hosts"}, {UseCode, "enrollment code", "enrollment codes"}, {UseConnection, "target connection", "target connections"},
 	{UseLiveCheck, "check of a served certificate", "checks of served certificates"}, {UseMonitor, "monitored endpoint", "monitored endpoints"},
+	{UseSSHInventory, "SSH inventory host", "SSH inventory hosts"},
 	{UseScan, "network scan", "network scans"}, {UseChannel, "notification channel", "notification channels"}, {UseHeartbeat, "heartbeat", "heartbeats"},
 	{UseACMEProfile, "ACME server profile", "ACME server profiles"}, {UseCAProfile, "CA profile", "CA profiles"},
 	{UseSecretStore, "secret store", "secret stores"},
@@ -244,6 +246,11 @@ func (s *Service) savedNetworkUses(ctx context.Context, q store.Querier) ([]Netw
 		}),
 		read(`SELECT name,'',host,'' FROM monitored_endpoints WHERE paused=0 ORDER BY name,id`, nil, func(name, _, host, _ string) error {
 			add(UseMonitor, netguard.PurposeDiscovery, name, "", host)
+			return nil
+		}),
+		read(`SELECT json_extract(settings,'$.name'),'',json_extract(settings,'$.host'),'' FROM discovery_ssh_hosts
+ WHERE json_extract(settings,'$.paused')=0 ORDER BY 1,id`, nil, func(name, _, host, _ string) error {
+			add(UseSSHInventory, netguard.PurposeDiscovery, name, "", host)
 			return nil
 		}),
 		read(`SELECT name,settings,'','' FROM discovery_scan_jobs WHERE paused=0 ORDER BY name,id`, nil, func(name, settings, _, _ string) error {

@@ -248,6 +248,10 @@ func TestThirdPartyNoticesAreComplete(t *testing.T) {
 // artwork are the files of the repository that are not text. All were made for
 // VERNIMP except the Lato fonts (SIL Open Font License 1.1, see REUSE.toml). Name a new one here only when its origin and license are known.
 var artwork = []string{
+	// VERNIMP console screenshots generated from fictional demo data.
+	"docs/images/certificate-dark.png", "docs/images/certificate.png",
+	"docs/images/discovery-dark.png", "docs/images/discovery.png",
+	"docs/images/failed-delivery-dark.png", "docs/images/failed-delivery.png",
 	"docs/images/overview-dark.png", "docs/images/overview.png",
 	"internal/mailframe/mark.png", // web/brand/mark-dark-512.png, smaller
 	"web/brand/apple-touch-icon.png", "web/brand/favicon-32.png", "web/brand/icon-192.png", "web/brand/icon-512.png",

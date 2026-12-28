@@ -308,6 +308,7 @@
   });
 
   function publicationPanel(ca) {
+    if (api.isSample()) return html`<p>Sample data has no CA certificate or revocation list to download.</p>`;
     return ca.generations.length > 0 && panel('Addresses', html`<p>Computers need both files over HTTP. ${ca.retiredAt ? 'Keep them reachable until the CA ends.' : html`Before issuing production certificates, check both from the computers that will use them.`}</p>
           <p>If these are addresses of your own, copy the files there yourself, and the revocation list again after every refresh.</p>
           ${ca.crlPublicationParked && html`<p class="notice">CRL publication is parked. Check the publication failure in <a href="#alerts">Alerts</a>, then retry.</p>

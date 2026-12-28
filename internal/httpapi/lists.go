@@ -51,6 +51,7 @@ func since(expr string, at time.Time) []listing.Condition {
 var jobTitles = map[string]string{
 	"discovery_ct_poll":   "Read public logs",
 	"discovery_scan":      "Scan for certificates",
+	"discovery_ssh":       "Read certificate files over SSH",
 	"retire_import":       "Remove a replaced certificate",
 	"issue":               "Order a certificate",
 	"deploy":              "Deliver a certificate",
@@ -79,6 +80,7 @@ var jobSubject = `CASE subject_type
 	WHEN 'binding' THEN (SELECT 'LDAPS on '||COALESCE(k.removed_name,k.name) FROM bindings b JOIN consumers k ON k.id=b.consumer_id WHERE b.id=subject_id)
 	WHEN 'worker_host' THEN (SELECT h.hostname FROM worker_hosts h WHERE h.id=subject_id)
 	WHEN 'discovery_ct_watch' THEN (SELECT w.domain FROM discovery_ct_watches w WHERE w.id=subject_id)
+	WHEN 'discovery_ssh_host' THEN (SELECT json_extract(settings,'$.name') FROM discovery_ssh_hosts WHERE id=subject_id)
 	WHEN 'discovery_scan_job' THEN (SELECT w.name FROM discovery_scan_jobs w WHERE w.id=subject_id)
 	END`
 

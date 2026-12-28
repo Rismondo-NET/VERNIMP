@@ -162,7 +162,7 @@ func TestTheAddressSavedInTheConsoleSurvivesANewInstallation(t *testing.T) {
 		h := office(t)
 		h.hasAdmin = true
 		h.wall = firewallState{firewallRule: firewallRule{Tool: ufw}}
-		_, err := guided(t, h, "\n\n\ny\n\n", d, "install")
+		_, err := guided(t, h, "\n\n\ny\ny\n", d, "install")
 		require(t, err)
 		giveConsoleRecord(t, h, defaultData, app.ConsoleRecord{Listen: listen, StartListen: startListen, AllowedHosts: []string{serverAddress, serverName}},
 			fileState{mode: 0o640, links: 1})
@@ -233,7 +233,7 @@ func TestTheAddressSavedInTheConsoleSurvivesANewInstallation(t *testing.T) {
 		t.Parallel()
 		h := office(t)
 		h.wall = firewallState{firewallRule: firewallRule{Tool: ufw}}
-		_, err := guided(t, h, "\n\n\n\n\n", d, "install")
+		_, err := guided(t, h, "\n\n\n\ny\n", d, "install")
 		require(t, err)
 		giveConsoleRecord(t, h, defaultData, app.ConsoleRecord{Listen: serverAddress + ":5432", StartListen: start, AllowedHosts: []string{serverAddress}}, fileState{mode: 0o640, links: 1})
 		h.leafAt = start

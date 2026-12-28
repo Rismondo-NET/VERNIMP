@@ -30,11 +30,22 @@
         { value: 'ecdsa-p256', label: 'ECDSA P-256' }, { value: 'ecdsa-p384', label: 'ECDSA P-384' }] };
 
     // ---- profiles ---------------------------------------------------------------------------
+    const deviceCA = {
+      id: 'ca_devices', name: 'Device CA', environment: 'staging', kind: 'root', status: 'active', activeGeneration: 1, notAfter: at(3000 * day),
+      policy: { subject: 'Device CA', keyPolicy: 'rsa-3072', pathLength: 0, ekuTemplate: 'tls_client', keyUsages: ['digital_signature'],
+        allowedNamePatterns: [], permittedDNSDomains: [], excludedDNSDomains: [], leafValidityDays: 90, caValidityDays: 3650, crlValidityDays: 7, expiryNoticeDays: 30 },
+      generations: [{ generation: 1, serialNumber: '015ab8', active: true, notAfter: at(3000 * day),
+        certificatePath: '/pki/ca_devices-g1.crt', crlPath: '/pki/ca_devices-g1.crl',
+        issuerUrl: 'http://console.example.test/pki/ca_devices-g1.crt', crlUrl: 'http://console.example.test/pki/ca_devices-g1.crl',
+        crlNumber: 125, crlThisUpdate: at(-day), crlNextUpdate: at(6 * day) }],
+    };
     const caProfiles = [
       { id: 'ca_s1', name: 'Staging CA (sample)', source: 'acme', directoryUrl: 'https://acme.staging.example.test/directory', environment: 'staging', contactEmail: 'pki@example.test', allowLoopback: false, status: 'ok', abandonedOrders: 0, eabConfigured: false, eabRejected: false, accountRegistered: true,
         acmeEdit: { revision: fp('ca-revision'), tlsRootsPem: '', issuerRootsPem: '', directoryLocked: true } },
       { id: 'ca_s2', name: 'Production CA (sample)', source: 'acme', directoryUrl: 'https://acme.example.test/directory', environment: 'production', contactEmail: 'pki@example.test', allowLoopback: false, status: 'ok', abandonedOrders: 0, eabConfigured: false, eabRejected: false, accountRegistered: true,
         acmeEdit: { revision: fp('ca-production-revision'), tlsRootsPem: '', issuerRootsPem: '', directoryLocked: true } },
+      { id: deviceCA.id, name: deviceCA.name, source: 'vernimp', environment: deviceCA.environment, directoryUrl: '', status: 'ok',
+        allowLoopback: false, eabConfigured: false, eabRejected: false, accountRegistered: false },
     ];
     const dnsProfiles = [
       { id: 'dns_s1', name: 'Example DNS (sample)', provider: 'example-dns', environment: 'staging', zones: ['example.test'], allowLoopback: false, status: 'ok' },
@@ -130,8 +141,9 @@
       leafNames: { dnsNames: [`${certificate === 'prod' ? 'shop' : certificate}.example.test`] },
       serial: fp(`serial-${certificate}-${number}`).slice(0, 32),
     });
+    const renewed = -2 * hour - 100e3;
     const versions = {
-      crt_fw: [version('fw', 3, -20 * day, 90), version('fw', 2, -50 * day, 90), version('fw', 1, -80 * day, 90)],
+      crt_fw: [version('fw', 3, renewed, 90), version('fw', 2, renewed - 60 * day, 90), version('fw', 1, renewed - 120 * day, 90)],
       crt_vpn: [version('vpn', 2, -2 * hour - 100e3, 90), version('vpn', 1, -80 * day, 90)],
       crt_new: [],
       crt_prod: [version('prod', 1, -30 * day, 90)],
@@ -142,7 +154,7 @@
       const ca = caProfiles[profile], dns = dnsProfiles[profile];
       const starts = vs.length ? new Date(Date.parse(vs[0].notAfter) - 30 * day).toISOString() : null;
       return {
-        id, name, names, templateId: 'default', createdAt: at(-60 * day), environment: ca.environment, caProfile: ca.name, caProfileId: ca.id, dnsProfile: dns.name, dnsProfiles: [{ id: dns.id, name: dns.name }], keyPolicy: 'ecdsa-p256',
+        id, name, names, templateId: 'default', createdAt: at(id === 'crt_fw' ? -125 * day : id === 'crt_vpn' ? -85 * day : -60 * day), environment: ca.environment, caProfile: ca.name, caProfileId: ca.id, dnsProfile: dns.name, dnsProfiles: [{ id: dns.id, name: dns.name }], keyPolicy: 'ecdsa-p256',
         renewBeforeDays: 0, paused: false, renewalTimingRange: vs.length ? { min: 15, max: 81, automaticOnly: false } : { min: 1, max: 365, automaticOnly: false },
         state: !vs.length ? 'not_issued' : Date.parse(vs[0].notAfter) <= now ? 'expired' : Date.parse(starts) <= now ? 'renewal_due' : 'valid',
         notAfter: vs.length ? vs[0].notAfter : null,
@@ -182,9 +194,11 @@
       };
     };
     const fwPlace = place('bnd_fw_admin', 'system.global/admin-server-cert', 'system.global/admin-server-cert', 'verified', { label: 'Administrative HTTPS listener', previous: ['vernimp-fw-v2'], replaces: 'vernimp-fw-v2' });
-    const fwDelivery = delivery('dep_fw3', 'crt_fw', 'cns_fw', 3, {
-      bindings: [fwPlace], previousBinding: { 'system.global/admin-server-cert': 'vernimp-fw-v2' },
-      endpoints: [endpoint('bnd_fw_admin', 'fw.example.test', versions.crt_fw[0].fingerprint, versions.crt_fw[0].fingerprint)],
+    const fwPortal = place('bnd_fw_auth', 'user.setting/auth-cert', 'user.setting/auth-cert', 'verified', { label: 'Authentication portal', previous: ['vernimp-fw-v2'], replaces: 'vernimp-fw-v2' });
+    const fwDelivery = delivery('dep_fw3', 'crt_fw', 'cns_fw', versions.crt_fw[0].number, {
+      bindings: [fwPlace, fwPortal], previousBinding: { 'user.setting/auth-cert': 'vernimp-fw-v2', 'system.global/admin-server-cert': 'vernimp-fw-v2' },
+      endpoints: [fwPlace, fwPortal].map((p) => endpoint(p.bindingId, 'fw.example.test', versions.crt_fw[0].fingerprint, versions.crt_fw[0].fingerprint,
+        { port: p === fwPlace ? 443 : 10428 })),
     });
     const vpnPlace = place('bnd_vpn_auth', 'user.setting/auth-cert', 'user.setting/auth-cert', 'bound', { label: 'Authentication portal', previous: ['vernimp-vpn-v1'], replaces: 'vernimp-vpn-v1' });
     const vpnEndpoint = endpoint('bnd_vpn_auth', 'vpn.example.test', versions.crt_vpn[0].fingerprint, versions.crt_vpn[1].fingerprint, { port: 10428 });
@@ -200,9 +214,9 @@
     const deployments = [fwDelivery, vpnDelivery];
 
     const bindingView = (id, label, kind, certificate, deliveryView, vs) => ({
-      reviewToken: fp(`binding-${id}`),
+      deliveryWindowReview: fp(`window-${id}`), reviewToken: fp(`binding-${id}`),
       id, label, kind, params: {}, certificateId: certificate, certificateName: certificate === 'crt_fw' ? 'fw.example.test' : 'vpn.example.test',
-      endpoints: deliveryView ? deliveryView.endpoints : [endpoint(id, 'host.example.test', '', null)], verification: 'probe',
+      endpoints: deliveryView ? deliveryView.endpoints.filter((e) => e.bindingId === id) : [endpoint(id, 'host.example.test', '', null)], verification: 'probe',
       delivered: !!deliveryView, deployment: deliveryView || null, forceRenew: { allowed: changes }, rollback: { allowed: changes }, versions: vs,
     });
     const consumerBase = (id, name, connection, extra = {}) => ({
@@ -216,7 +230,7 @@
       const base = item(consumers, id);
       const bindings =
         id === 'cns_fw'
-          ? [bindingView('bnd_fw_admin', 'Certificate of the administrative HTTPS listener (system global, admin-server-cert)', 'system.global/admin-server-cert', 'crt_fw', fwDelivery, validVersions('crt_fw'))]
+          ? fwDelivery.bindings.map((p) => bindingView(p.bindingId, p.label, p.kind, 'crt_fw', fwDelivery, validVersions('crt_fw')))
           : [bindingView('bnd_vpn_auth', 'Certificate of the authentication portal and the IKE SAML port (user setting, auth-cert)', 'user.setting/auth-cert', 'crt_vpn', vpnDelivery, validVersions('crt_vpn'))];
       return {
         ...base, bindings,
@@ -231,22 +245,72 @@
     };
 
     const certificates = [
-      baseCertificate('crt_fw', 'fw.example.test', ['fw.example.test'], { verifiedBindings: 1, totalBindings: 1,
+      baseCertificate('crt_fw', 'fw.example.test', ['fw.example.test'], { verifiedBindings: fwDelivery.bindings.length, totalBindings: fwDelivery.bindings.length,
         seen: 'right', servedNotAfter: versions.crt_fw[0].notAfter, lastCheckedAt: at(-2 * hour + 60e3), systems: [{ id: 'con_s1', name: 'Edge firewall' }], status: { level: 'green', code: 'ok' } }),
       baseCertificate('crt_vpn', 'vpn.example.test', ['vpn.example.test'], { totalBindings: 1, failedBindings: 1,
         servedNotAfter: versions.crt_vpn[1].notAfter, lastCheckedAt: at(-2 * hour + 60e3), systems: [{ id: 'con_vpn', name: 'VPN gateway' }], status: { level: 'red', code: 'failed' }, next: { kind: 'repair', at: null, about: 'delivery' } }),
       baseCertificate('crt_new', 'portal.example.test', ['portal.example.test', '*.portal.example.test']),
       baseCertificate('crt_prod', 'shop.example.test', ['shop.example.test'], { environment: 'production' }),
     ];
-    // The lists also carry the serial number of the current version.
-    const certificateRows = certificates.map((c) => ({ ...c, ...(versions[c.id].length && { serial: versions[c.id][0].serial }) }));
-    // No device asked for one of these, so there is one list and no tabs.
-    const certificateAnswer = { certificates: certificateRows.map((c) => ({ ...c, category: 'services' })), counts: { total: certificateRows.length, services: certificateRows.length, devices: 0, devicesIssued: 0, deviceStates: { in_order: 0, ending: 0, ended: 0, waiting: 0, revoked: 0 } } };
+    // These devices hold their own keys. Issuance is recorded, installation is not.
+    const profiles = ['scep', 'est'].map((protocol, index) => {
+      const id = 'scp_' + protocol, label = index ? 'printer' : 'switch', host = label + '.example.test';
+      const profile = { id, name: index ? 'Office printers' : 'Access switches', protocol, caId: deviceCA.id,
+        issuer: 'vernimp', environment: 'staging', enabled: true, status: 'active',
+        url: 'https://console.example.test' + (index ? ':8446/.well-known/est/' : '/scep/') + id,
+        authorization: 'one_time', names: { dns: [host] }, keyTypes: ['rsa-3072'], keyUsages: ['digital_signature'], extendedKeyUsages: ['client_auth'],
+        validityDays: 90, allowRenewal: true, renewalDays: 30, maxPerHour: 60, pending: 0, challengeSet: false,
+        caFingerprint: fp('device-ca'), caFingerprintOf: 'issuing_ca', ...(!index && { raExpiresAt: at(365 * day) }) };
+      const certificateId = 'crt_' + label;
+      versions[certificateId] = [version(label, 1, -(index + 1) * day, 90)];
+      certificates.push(baseCertificate(certificateId, host, [host], { source: protocol, scepProfileId: id,
+        createdAt: at(-(index + 1) * day - 60e3),
+        enrollmentProtocol: protocol, enrollmentProfile: { id, name: profile.name }, deviceState: 'in_order',
+        caProfileId: deviceCA.id, caProfile: deviceCA.name, dnsProfile: '', dnsProfiles: [], keyDeliveryRestricted: true,
+        renewalSource: '', renewAfter: null, renewalStartsAt: null, keyPolicy: 'rsa-3072', renewal: 'by_client', next: { kind: 'by_client', at: null } }));
+      return profile;
+    });
+    const certificateRows = certificates.map((c) => ({ ...c, category: c.enrollmentProtocol ? 'devices' : 'services',
+      ...(versions[c.id].length && { serial: versions[c.id][0].serial }) }));
+    const services = certificateRows.filter((c) => c.category === 'services');
+    const devices = certificateRows.filter((c) => c.category === 'devices').map(
+      ({ id, name, names, environment, caProfile, serial, enrollmentProfile, enrollmentProtocol, issuedAt, notAfter, deviceState }) =>
+        ({ id, name, names, environment, caProfile, serial, enrollmentProfile, enrollmentProtocol, issuedAt, notAfter, deviceState }));
+    const counts = { total: certificateRows.length, services: services.length, devices: devices.length, devicesIssued: devices.length,
+      deviceStates: { in_order: devices.length, ending: 0, ended: 0, waiting: 0, revoked: 0 },
+      deviceProfiles: devices.map((d) => ({ profile: d.enrollmentProfile, protocol: d.enrollmentProtocol, devices: 1,
+        states: { in_order: 1, ending: 0, ended: 0, waiting: 0, revoked: 0 }, issued: 1, renewed: 0 })) };
+    const sighting = {
+      id: 'sight_archive', sourceId: 'network_scan', place: '192.0.2.18:443', host: '192.0.2.18', port: 443, protocol: 'tls',
+      names: ['archive.example.test'], issuer: 'CN=Office CA', serial: 'ae0418', firstSeen: at(-day), lastSeen: at(-hour),
+      notBefore: at(-320 * day), notAfter: at(45 * day), fingerprint: fp('archive'), spkiFingerprint: fp('archive-key'),
+      keyType: 'RSA', keyBits: 3072, signatureAlgorithm: 'SHA256-RSA', chainResult: 'trusted', presentedCerts: 2,
+      nameMatches: null, selfSigned: false, findings: [], match: { status: 'unmanaged', certificates: [] },
+    };
+    // A copy on disk and a separate network observation of the same archive certificate.
+    const hostFiles = [
+      ['archive', 'Archive server', [['/etc/archive/fullchain.pem', 'observed']]],
+      ['backup', 'Backup server', [['/srv/backup/archive.pem', 'permission_denied'], ['/srv/backup/bundle.pem', 'contains_private_key']]],
+    ];
+    const sightings = [sighting];
+    const sshHosts = hostFiles.map(([key, name, entries], index) => {
+      const id = 'ssh_' + key, host = key + '.example.test', checked = at(-hour / 2);
+      const files = entries.map(([path, outcome]) => {
+        if (outcome === 'contains_private_key') return { path, outcome, checked };
+        const stale = outcome !== 'observed', lastSuccess = stale ? at(-day) : checked, sightingId = 'sight_file_' + key;
+        sightings.push({ ...sighting, id: sightingId, sourceId: 'ssh_files', protocol: 'ssh-file', host, port: 0,
+          place: 'ssh-file://' + id + path, fileState: stale ? 'stale' : 'current', lastSeen: lastSuccess, chainResult: '', presentedCerts: 0 });
+        return { path, outcome, checked, lastSuccess, sightingId, stale };
+      });
+      return { id, name, host, port: 22, username: 'inventory', paths: files.map((f) => f.path), files,
+        hostKey: 'SHA256:' + (index ? 'B' : 'A').repeat(42) + 'A', paused: false, intervalSeconds: 3600, nextRun: at(hour / 2), revision: 1 };
+    });
     const certificateDetail = (id) => {
       const c = item(certificates, id);
       return {
-        ...c, approval: null, versions: versions[id].map((v) => { const live = placesOf(id).filter((p) => p.servedVersion === v.number).length; return { ...v, ownedAcme: true, ...(live && { use: { live } }) }; }), deployments: deployments.filter((d) => d.certificateId === id),
-        actions: { forceRenew: { allowed: changes }, retryOrder: { allowed: changes }, issue: changes ? { allowed: versions[id].length === 0 || !validVersions(id).length, reason: 'Only an administrator can issue, and only while no valid version exists.' } : { allowed: false } },
+        ...c, category: c.enrollmentProtocol ? 'devices' : 'services', ...(c.enrollmentProtocol && { requesterKey: true }),
+        approval: null, versions: versions[id].map((v) => { const live = placesOf(id).filter((p) => p.servedVersion === v.number).length; return { ...v, ownedAcme: !c.enrollmentProtocol, ...(live && { use: { live } }) }; }), deployments: deployments.filter((d) => d.certificateId === id),
+        actions: { forceRenew: { allowed: changes && !c.keyDeliveryRestricted }, retryOrder: { allowed: changes && !c.keyDeliveryRestricted }, issue: changes && !c.keyDeliveryRestricted ? { allowed: versions[id].length === 0 || !validVersions(id).length, reason: 'Only an administrator can issue, and only while no valid version exists.' } : { allowed: false } },
       };
     };
 
@@ -254,7 +318,7 @@
     const jobs = [
       { id: 'job_dep_vpn2', kind: 'deploy', subjectType: 'deployment', subjectId: 'dep_vpn2', state: 'needs_attention', error: vpnDelivery.error, cause: vpnDelivery.failure, createdAt: at(-2 * hour - 60e3), updatedAt: at(-2 * hour + 70e3), nextRunAt: null, approvalId: '' },
       { id: 'job_dep_fw3', kind: 'deploy', subjectType: 'deployment', subjectId: 'dep_fw3', state: 'succeeded', createdAt: at(-2 * hour - 90e3), updatedAt: at(-2 * hour + 60e3), nextRunAt: null, approvalId: '' },
-      { id: 'job_iss_fw3', kind: 'issue', subjectType: 'certificate', subjectId: 'crt_fw', state: 'succeeded', createdAt: at(-20 * day), updatedAt: at(-20 * day + 40e3), nextRunAt: null, approvalId: '' },
+      { id: 'job_iss_fw3', kind: 'issue', subjectType: 'certificate', subjectId: 'crt_fw', state: 'succeeded', createdAt: at(renewed - 40e3), updatedAt: at(renewed), nextRunAt: null, approvalId: '' },
       { id: 'job_iss_prod', kind: 'issue', subjectType: 'certificate', subjectId: 'crt_prod', state: 'succeeded', createdAt: at(-30 * day - 60e3), updatedAt: at(-30 * day), nextRunAt: null, approvalId: 'apr_s2' },
     ].map((job) => ({ ...job, approvalQuestion: null }));
     const steps = (state) => [
@@ -281,15 +345,15 @@
         systems: [], firstEnd: null, since: null, nextAttemptAt: null, alerts: [], jobs: [] },
     ];
     const finishedJobs = jobs.filter((j) => j.id === 'job_dep_fw3').map((j) => ({ ...j,
-      result: { certificate: { id: 'crt_fw', name: 'fw.example.test' }, versionId: fwDelivery.versionId, system: { id: 'con_s1', name: 'Edge firewall' }, seenAt: at(-2 * hour + 60e3) } }));
+      result: { category: 'services', certificate: { id: 'crt_fw', name: 'fw.example.test' }, versionId: fwDelivery.versionId, system: { id: 'con_s1', name: 'Edge firewall' }, seenAt: at(-2 * hour + 60e3) } }));
     const entry = (seq, offset, action, objectType, objectId, objectName, outcome = 'ok', detail = {}) => ({ seq, at: at(offset), actor: 'sample-admin', action, objectType, objectId, objectName, outcome, detail });
     const entries = [
       entry(6, -2 * hour + 70e3, 'deployment.needs_attention', 'deployment', 'dep_vpn2', 'dep_vpn2', 'failed', { reason: 'fingerprint mismatch' }),
       entry(5, -2 * hour - 90e3, 'deployment.requested', 'deployment', 'dep_fw3', 'dep_fw3'),
-      entry(4, -20 * day, 'certificate.issued', 'certificate', 'crt_fw', 'fw.example.test'),
-      entry(3, -85 * day, 'certificate.created', 'certificate', 'crt_fw', 'fw.example.test'),
-      entry(2, -100 * day, 'ca_profile.created', 'ca_profile', 'ca_s1', 'Staging CA (sample)'),
-      entry(1, -110 * day, 'user.created', 'user', 'usr_sample', 'sample-admin'),
+      entry(4, renewed, 'certificate.issued', 'certificate', 'crt_fw', 'fw.example.test'),
+      entry(3, -125 * day, 'certificate.created', 'certificate', 'crt_fw', 'fw.example.test'),
+      entry(2, -130 * day, 'ca_profile.created', 'ca_profile', 'ca_s1', 'Staging CA (sample)'),
+      entry(1, -140 * day, 'user.created', 'user', 'usr_sample', 'sample-admin'),
     ];
 
     const approvals = [
@@ -327,7 +391,10 @@
       dnsProviders: { providers: [{ id: 'example-dns', common: true, displayName: 'Example DNS (sample)', tested: 'Sample provider. Nothing is contacted.', labOnly: false, fields: [{ name: 'api_token', description: 'API token', hint: 'The token needs permission to add and remove TXT records.', secret: true, required: true }] }, { id: 'sample-dns', displayName: 'Sample DNS (sample)', labOnly: false, fields: [{ name: 'api_token', description: 'API token', hint: 'The token needs permission to edit the zone.', secret: true, required: true }] }] },
       caCatalogue: { publicationOrigin: 'http://vernimp.example.test', entries: [{ id: 'example-ca', name: 'Example CA (sample)', directoryUrl: 'https://acme.staging.example.test/directory', eab: 'optional', environment: 'staging', docsUrl: 'https://example.test/acme', eabHelp: 'Your account at the CA shows both.', notes: '' }] },
       caProfiles: { caProfiles, retired: [] }, dnsProfiles: { dnsProfiles, retired: [] }, connectionProfiles: { connectionProfiles }, adapters: { adapters },
-      certificates: certificateAnswer, certificatesOf: certificateAnswer, consumers: { consumers: consumers.map((c) => ({ ...c, lastDeliveryAt: deployments.find((d) => d.consumerId === c.id).updatedAt })) }, deployments: { deployments }, jobs: { jobs }, finishedJobs: { jobs: finishedJobs, total: finishedJobs.length, all: finishedJobs.length, next: '' }, alerts: { alerts }, incidents: { incidents, count: incidents.length },
+      certificates: { certificates: certificateRows, counts }, scepProfiles: { profiles, attempts: [], estAvailable: true, serverAddressSet: true, intuneNames: false },
+      issuingRevocations: { revocations: [] },
+      discoverySSHHosts: { items: sshHosts }, discoverySummary: { total: sightings.length, byFinding: {}, expiredInUse: 0 }, monitorEndpoints: { endpoints: [] }, certificatesElsewhere: { choices: [] },
+      consumers: { consumers: consumers.map((c) => ({ ...c, lastDeliveryAt: deployments.find((d) => d.consumerId === c.id).updatedAt })) }, deployments: { deployments }, jobs: { jobs }, finishedJobs: { jobs: finishedJobs, total: finishedJobs.length, all: finishedJobs.length, next: '' }, alerts: { alerts }, incidents: { incidents, count: incidents.length },
       users: { users: [admin, { id: 'usr_op', name: 'sample-operator', role: 'operator', disabled: false, source: 'local' }] },
       ldapConfig: { directory: { mode: 'ad_upn', transport: 'ldaps', servers: [], groups: [] }, version: 0, active: false, directorySessionMinutes: 60, bindCredentialSet: false, testedAt: null, canActivate: false },
       signInConfig: { protocol: 'oidc', loginLabel: '', roleSources: { appRoles: true, groupMapping: false, groups: [] }, tenantId: '', clientId: '', localSignIn: 'break_glass_only', directorySessionMinutes: 60, active: false, redirectUri: 'https://console.example.test/api/v1/auth/entra/callback', redirectUriIsIpAddress: false, redirectUriHostAllowed: true, certificate: null, prepared: null, testedAt: null, canActivate: false },
@@ -344,7 +411,7 @@
       const uses = consumers.filter((c) => c.connectionProfileId === p.id).map((c) => consumerDetail(c.id));
       const places = uses.flatMap((c) => c.bindings.flatMap((b) => (b.endpoints.length ? b.endpoints : [null]).map((e) => {
         const served = e && b.versions.find((v) => v.fingerprint === e.servedFingerprint);
-        return { bindingId: b.id, label: b.label, ...(e && { endpoint: `${e.host}:${e.port}`, serverName: e.sni }), certificate: { id: b.certificateId, name: b.certificateName }, system: { id: p.id, name: p.name }, consumerId: c.id,
+        return { bindingId: b.id, label: b.label, ...(e && { endpoint: `${e.host}:${e.port}`, serverName: e.sni }), certificate: { id: b.certificateId, name: b.certificateName }, system: { id: p.id, name: c.name }, consumerId: c.id,
           seen: !e?.checkedAt || !e.servedFingerprint ? 'never' : !served ? 'other' : served === b.versions[0] ? 'right' : 'old', currentVersion: b.versions[0]?.number || 0, servedVersion: served?.number || 0,
           servedNotAfter: e?.servedNotAfter || null, checkedAt: e?.checkedAt || null, attemptedAt: e?.checkedAt || null, chainResult: e?.chainResult || '', nameMatch: e?.nameMatch, installed: 'unknown', installedVersion: 0, installedAt: null };
       })));
@@ -381,8 +448,44 @@
     };
 
     const handler = (name, params, query) => {
+      if (name === 'discoverySightings') {
+        const { q = '', match, finding, expiresBy } = query || {};
+        const found = sightings.filter((x) => (!match || ['outside', x.match.status].includes(match)) && !finding && (!expiresBy || x.notAfter <= expiresBy)
+          && q.toLowerCase().split(/\s+/).every((part) => [x.host, x.place, ...x.names, x.issuer, x.serial].some((v) => v.toLowerCase().includes(part))));
+        const sort = query?.sort || '-seen', field = { name: 'names', seen: 'lastSeen', expires: 'notAfter', first: 'firstSeen' }[sort.replace(/^-/, '')] || sort.replace(/^-/, '');
+        found.sort((a, b) => String(a[field]).localeCompare(String(b[field])) * (sort.startsWith('-') ? -1 : 1));
+        return { items: found, more: false, total: found.length, all: sightings.length, next: '' };
+      }
       if (query?.sort) return asked(name, query);
       switch (name) {
+        case 'certificatesOf': return params.category === 'devices' ? { certificates: [], devices, counts } : { certificates: services, counts };
+        case 'discoverySighting': return item(sightings, params.id);
+        case 'issuingCa': return item([deviceCA], params.id);
+        case 'caPolicy': {
+          const ca = item([deviceCA], params.id);
+          const { ekuTemplate, keyUsages, allowedNamePatterns, leafValidityDays, crlValidityDays, expiryNoticeDays } = ca.policy;
+          return { revision: 1, history: [], policy: { ekuTemplate, keyUsages, allowedNamePatterns, leafValidityDays, crlValidityDays, expiryNoticeDays },
+            limits: { serverAuth: { allowed: true }, clientAuth: { allowed: true }, days: 3000, endsAt: ca.notAfter, endsFirst: { name: ca.name, own: true }, names: [] } };
+        }
+        case 'caChangePlan': {
+          const { id, name, environment, kind, generations: [g] } = item([deviceCA], params.id);
+          const generationId = id + '-g1';
+          return { id, name, environment, asOf: at(0), incomplete: false, services: [],
+            generations: [{ id: generationId, profileId: id, name, kind, generation: g.generation, active: true, incomplete: false,
+              crlNextUpdate: g.crlNextUpdate, chain: [{ subject: 'CN=' + name, fingerprint: fp('device-ca'), notBefore: at(-650 * day), notAfter: g.notAfter }] }],
+            certificates: devices.map((c) => ({ id: c.id, name: c.name, profileId: id, paused: false, archived: false,
+              versions: versions[c.id].map(({ id, number, fingerprint, notBefore, notAfter }) => ({ id, number, generationId, fingerprint, notBefore, notAfter, revoked: false })) })) };
+        }
+        case 'scepChallenges': return { challenges: [] };
+        case 'scepProfile': return item(profiles, params.id);
+        case 'scepRequests': {
+          const profile = item(profiles, params.id);
+          const c = certificates.find((row) => row.scepProfileId === profile.id);
+          return { attempts: [], requests: [{ id: 'req_' + c.id, transactionId: fp(c.id), renewal: false, names: c.names,
+            identity: { dnsNames: c.names }, subject: [], keyType: c.keyPolicy, keySha256: fp('key-' + c.id), state: 'issued',
+            certificateId: c.id, versionId: versions[c.id][0].id, revoked: false, notAfter: c.notAfter,
+            createdAt: c.createdAt, updatedAt: c.issuedAt }] };
+        }
         case 'session': return session;
         case 'search': case 'searchMore': {
           const words = params.q.toLowerCase().split(/\s+/).filter(Boolean);
@@ -406,7 +509,7 @@
         }
         case 'reportCertificates': {
           const bindings = consumers.flatMap((c) => consumerDetail(c.id).bindings);
-          return { certificates: certificateRows.map((c) => ({ ...c,
+          return { counts, certificates: certificateRows.map((c) => ({ ...c,
             bindingIds: bindings.filter((b) => b.certificateId === c.id).map((b) => b.id) })) };
         }
         case 'certificate': return { ...certificateDetail(params.id), places: placesOf(params.id) };

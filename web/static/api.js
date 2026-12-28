@@ -272,6 +272,12 @@
     claimMonitorEndpoint: ['POST', '/api/v1/discovery/sightings/{id}/monitor'],
     monitorPolicy: ['GET', '/api/v1/discovery/monitor-policy'],
     saveMonitorPolicy: ['PUT', '/api/v1/discovery/monitor-policy'],
+    discoverySSHHosts: ['GET', '/api/v1/discovery/ssh-hosts'],
+    createSSHHost: ['POST', '/api/v1/discovery/ssh-hosts'],
+    updateSSHHost: ['PUT', '/api/v1/discovery/ssh-hosts/{id}'],
+    deleteSSHHost: ['DELETE', '/api/v1/discovery/ssh-hosts/{id}'],
+    replaceSSHKey: ['POST', '/api/v1/discovery/ssh-hosts/{id}/replace-key'],
+    runSSHHost: ['POST', '/api/v1/discovery/ssh-hosts/{id}/run'],
     discoveryScanJobs: ['GET', '/api/v1/discovery/scan-jobs'],
     createDiscoveryScan: ['POST', '/api/v1/discovery/scan-jobs'],
     updateDiscoveryScan: ['PUT', '/api/v1/discovery/scan-jobs/{id}'],
@@ -793,7 +799,7 @@ ${JSON.stringify(body)}`);
       );
       // Only VERNIMP itself can say that something is not there, not a proxy in front of it.
       if (response.status === 404 && typeof data?.error === 'string') error.missing = true;
-      if (response.status === 409 && data?.code === 'networks_changed') error.code = data.code;
+      if (response.status === 409 && ['networks_changed', 'scep_profile_changed'].includes(data?.code)) error.code = data.code;
       if (response.status === 400 && data?.code === 'confirmation_needed') error.code = data.code;
       if (response.status === 400 && (SERVER_CALLS.has(name) || ['reviewCAPolicy', 'changeCAPolicy'].includes(name)) && typeof data?.field === 'string') error.field = data.field;
       if (name === 'uploadAdcsRevocationList') {

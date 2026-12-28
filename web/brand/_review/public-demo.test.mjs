@@ -1,5 +1,5 @@
 // The contract of the public demo: what it may contain, and that nothing in it can reach a server.
-// The last tests open the built files in Edge. The release workflow runs all of it again on the tag.
+// The last tests open the built files in Edge or Chrome. The release workflow runs all of it again on the tag.
 // How every page looks is public-demo-walk.mjs.
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -30,7 +30,7 @@ test('public demo transport fails closed before fixture setup and refuses every 
   await assert.rejects(api.call('health'), { sample: true });
   await assert.rejects(api.call('signIn', { body: {} }), { sample: true });
   api.useSample(handler);
-  assert.equal((await api.call('certificates')).certificates.length, 4);
+  assert.equal((await api.call('certificates')).certificates.length, 6);
   for (const [name, [method]] of Object.entries(api.ENDPOINTS)) {
     if (method !== 'GET') await assert.rejects(api.call(name), { sample: true }, name);
   }
@@ -91,6 +91,56 @@ test('the VPN investigation and shop approval agree across the shared sample rec
   assert.ok(Date.parse(standing.expiresAt) > Date.parse(shop.renewalStartsAt));
   assert.equal(caProfiles.find((ca) => ca.id === shop.caProfileId).environment, shop.environment);
   assert.equal((await get('job', consumed.usedBy)).subjectId, shop.id);
+});
+
+test('live renewal, unmanaged discovery and device requests agree with the inventory', async () => {
+  const { api, handler } = fixture();
+  api.useSample(handler);
+  const get = (name, id) => api.call(name, { params: { id } });
+  const fw = await get('certificate', 'crt_fw');
+  assert.equal(fw.verifiedBindings, 2);
+  assert.equal(fw.versions[0].use.live, 2);
+  assert.ok(fw.versions[0].number > 1);
+  const delivery = await get('deployment', 'dep_fw3');
+  assert.equal(new Set(fw.places.map((p) => p.bindingId)).size, 2);
+  for (const p of fw.places) {
+    const endpoint = delivery.endpoints.find((e) => e.bindingId === p.bindingId);
+    assert.equal(endpoint.servedFingerprint, fw.versions[0].fingerprint);
+    assert.equal(p.servedVersion, fw.currentVersion);
+    assert.equal(p.seen, 'right');
+    assert.equal(p.chainResult, 'trusted');
+    assert.equal(p.nameMatch, true);
+  }
+  const { items: [found] } = await api.call('discoverySightings', { query: { sort: '-seen', match: 'unmanaged', q: 'archive' } });
+  assert.equal((await get('discoverySighting', found.id)).fingerprint, found.fingerprint);
+  assert.equal(found.match.status, 'unmanaged');
+  assert.equal((await api.call('discoverySightings', { query: { match: 'matched' } })).total, 0);
+  const { certificates, counts } = await get('certificates');
+  assert.ok(certificates.every((c) => !c.names.includes(found.names[0])));
+  const enrollment = await get('scepProfiles');
+  assert.equal(enrollment.estAvailable, true);
+  assert.equal(enrollment.serverAddressSet, true);
+  const { devices, certificates: other } = await api.call('certificatesOf', { params: { category: 'devices' } });
+  assert.equal(other.length, 0);
+  assert.equal(counts.deviceProfiles.length, devices.length);
+  assert.equal(counts.total, counts.services + devices.length);
+  assert.deepEqual(Array.from(devices, (d) => d.enrollmentProtocol), ['scep', 'est']);
+  for (const device of devices) {
+    const profile = await get('scepProfile', device.enrollmentProfile.id);
+    const { requests: [request] } = await get('scepRequests', profile.id);
+    const c = await get('certificate', device.id);
+    assert.equal(c.category, 'devices');
+    assert.equal(counts.deviceProfiles.find((p) => p.profile.id === profile.id).states.in_order, 1);
+    assert.deepEqual(Array.from(profile.extendedKeyUsages), ['client_auth']);
+    assert.equal((await get('issuingCa', profile.caId)).policy.ekuTemplate, 'tls_client');
+    assert.equal(c.source, profile.protocol);
+    assert.equal(c.renewal, 'by_client');
+    assert.equal(request.certificateId, c.id);
+    assert.equal(request.versionId, c.versions[0].id);
+    assert.equal(request.notAfter, device.notAfter);
+    assert.equal(c.caProfileId, profile.caId);
+    assert.equal(request.names[0], device.name);
+  }
 });
 
 test('the built files name nobody real, hold no credential and allow no connection', async () => {
@@ -287,5 +337,23 @@ test('the console of a server keeps every one of these fields', async () => {
     await attempt(page, way);
     assert.equal(await page.eval(`[...document.querySelectorAll('${TAKES}')].some((e) => e.getClientRects().length > 0)`), true, name);
     assert.deepEqual(await closed(page), [], name);
+  }
+});
+
+test('the built examples and console sample show the same evidence without requests or publication links', async () => {
+  for (const start of ['demo/', 'console/?sample']) {
+    const page = await opened(start + '#overview');
+    for (const [route, evidence] of [
+      ['deployments/dep_vpn2', 'vpn.example.test:10428'], ['certificates/crt_fw', 'Authentication portal'],
+      ['discovery', 'archive.example.test'], ['certificates?list=devices', 'printer.example.test'],
+      ['settings/scep', 'Access switches'], ['settings/scep/scp_scep', 'switch.example.test'],
+      ['settings/scep/scp_est', 'printer.example.test'], ['settings/ca/vernimp/ca_devices', 'Device CA'],
+    ]) {
+      await page.eval(`location.hash = '#${route}'`);
+      await page.wait(`Vernimp.current?.hash === '#${route}' && document.querySelector('#main').innerText.includes('${evidence}')`, start + route);
+      assert.equal(await page.exists('#main a[href*="/api/"]'), false, route);
+    }
+    assert.equal(page.requests.some(({ url }) => url.includes('/api/')), false, start);
+    assert.deepEqual(page.problems, []);
   }
 });

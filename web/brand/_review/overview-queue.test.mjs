@@ -595,7 +595,7 @@ test('the links from the overview and the filter of the certificates use the sam
 test('the sample shows its one failure once and adds up', () => {
   const { V } = overviewConsole('admin', { sample: true });
   const { handler } = V.sample(NOW);
-  const page = V.views.overview.render(data({ certificates: handler('certificates').certificates, ...handler('incidents'), jobs: handler('finishedJobs').jobs, notificationChannels: [], backup: handler('backupStatus') })).text;
+  const page = V.views.overview.render(data({ ...handler('certificatesOf', { category: 'services' }), ...handler('incidents'), jobs: handler('finishedJobs').jobs, notificationChannels: [], backup: handler('backupStatus') })).text;
   assert.equal(rows(page).filter((row) => row.includes('vpn.example.test')).length, 1);
   assert.match(text(rows(page)[1]), /^portal\.example\.test is not issued yet Its first certificate is missing\. .*Open certificate$/);
   assert.match(text(rows(page)[0]), /^vpn\.example\.test was not delivered to VPN gateway/);

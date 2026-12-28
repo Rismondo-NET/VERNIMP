@@ -71,18 +71,18 @@ func link(origin string, n int) string {
 	return origin + "/#setup=" + string(fakeToken(n).Reveal())
 }
 
-func TestGuidedInstallationNeedsOnlyEnter(t *testing.T) {
+func TestGuidedInstallationRequiresExplicitConsent(t *testing.T) {
 	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	h := office(t)
-	out, err := guided(t, h, "\n\n\n\n", d, "install")
+	out, err := guided(t, h, "\n\n\ny\n", d, "install")
 	require(t, err)
 	want := Answers{Listen: serverAddress + ":8443", AllowedHosts: []string{serverAddress, serverName}, DataDir: defaultData}
 	if got := recordedState(t, h).Answers; got.Listen != want.Listen || got.DataDir != want.DataDir || !slices.Equal(got.AllowedHosts, want.AllowedHosts) {
 		t.Fatalf("recorded %+v", got)
 	}
 	wantAll(t, out, "1 of 3  Address", "1) "+serverAddress, "2) 10.99.0.5", "3) 172.17.0.1", "2 of 3  Name", "["+serverName+"]", serverName+" points to this server", "3 of 3  Folder",
-		"will be installed like this", "Install now? [Y/n]", link("https://"+serverName+":8443", 0), fakeClock().Now().Add(app.InitTokenLifetime).Local().Format("15:04 MST"), strings.Repeat("0a1b", 16), "0A:1B:0A:1B", installerCommand+" setup-link")
+		"will be installed like this", "Install now? [y/N]", link("https://"+serverName+":8443", 0), fakeClock().Now().Add(app.InitTokenLifetime).Local().Format("15:04 MST"), strings.Repeat("0a1b", 16), "0A:1B:0A:1B", installerCommand+" setup-link")
 	// A person is shown what needs attention, not every check that passed.
 	for _, noise := range []string{"INFO", "WARNING", "192.0.2.7", "Recording", "4 of"} {
 		if strings.Contains(out, noise) {
@@ -162,7 +162,7 @@ func TestAServerThatCannotBeUsedIsRefusedBeforeTheFirstQuestion(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := office(t)
 			tc.alter(h)
-			out, err := guided(t, h, "\n\n\n\n", d, "install")
+			out, err := guided(t, h, "\n\n\ny\n", d, "install")
 			if err == nil || !strings.Contains(err.Error(), "Nothing was changed") || !strings.Contains(out, "STOP: ") || !strings.Contains(out, tc.want) || strings.Contains(out, "1 of 3") || len(h.writes) != 0 {
 				t.Fatalf("%v\n%s\n%v", err, out, h.writes)
 			}
@@ -182,13 +182,13 @@ func TestTheLinkUsesTheNameOnlyWhenDNSLeadsHere(t *testing.T) {
 		"here":           {nameAnswer{dns: []netip.Addr{here}, asked: true}, "points to this server", serverName},
 		"elsewhere":      {nameAnswer{dns: []netip.Addr{elsewhere}, asked: true}, "points to 10.20.0.77 in DNS, not to " + serverAddress, serverAddress},
 		"unknown":        {nameAnswer{asked: true}, "is not in DNS yet. Add a record that points to " + serverAddress, serverAddress},
-		"hosts file":     {nameAnswer{asked: true, hosts: []netip.Addr{netip.MustParseAddr("127.0.1.1")}}, "known only on this server itself", serverAddress},
+		"hosts file":     {nameAnswer{asked: true, hosts: []netip.Addr{netip.MustParseAddr("127.0.1.1")}}, "maps to 127.0.1.1 in /etc/hosts", serverAddress},
 		"no DNS answers": {nameAnswer{}, "No DNS server answered", serverAddress},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := office(t)
 			h.dns = map[string]nameAnswer{serverName: tc.answer}
-			out, err := guided(t, h, "\n\n\n\n", d, "install")
+			out, err := guided(t, h, "\n\n\ny\n", d, "install")
 			require(t, err)
 			wantAll(t, out, tc.note, link("https://"+tc.origin+":8443", 0))
 		})
@@ -201,10 +201,10 @@ func TestWithoutAPrivateAddressTheConsoleStaysLocalAndTheTunnelIsShown(t *testin
 	h := office(t)
 	h.own = []localAddress{{ip: netip.MustParseAddr("192.0.2.7"), link: "ens18", main: true}}
 	h.wall = firewallState{firewallRule: firewallRule{Tool: ufw}}
-	out, err := guided(t, h, "\n\n\n\n", d, "install")
+	out, err := guided(t, h, "\n\n\ny\n", d, "install")
 	require(t, err)
 	wantAll(t, out, "no private address", link("https://127.0.0.1:8443", 0), "ssh -L 8443:127.0.0.1:8443")
-	if strings.Contains(out, "firewall") {
+	if strings.Contains(out, "Open port") {
 		t.Error("a console that listens only locally asked about the firewall:\n" + out)
 	}
 }
@@ -277,7 +277,7 @@ func TestTheFirewallIsOpenedOnlyAfterAYesAndClosedOnRemoval(t *testing.T) {
 		return h
 	}
 	h := walled()
-	out, err := guided(t, h, "\n\n\n\n\n", d, "install")
+	out, err := guided(t, h, "\n\n\n\ny\n", d, "install")
 	require(t, err)
 	if slices.Contains(h.writes, opened) || recordedState(t, h).Firewall != nil {
 		t.Fatal("Enter opened the firewall")
@@ -285,7 +285,7 @@ func TestTheFirewallIsOpenedOnlyAfterAYesAndClosedOnRemoval(t *testing.T) {
 	wantAll(t, out, "[y/N]", "Port 8443 is closed in ufw", "sudo ufw allow proto tcp to 10.20.0.5 port 8443")
 
 	h = walled()
-	out, err = guided(t, h, "\n\n\ny\n\n", d, "install")
+	out, err = guided(t, h, "\n\n\ny\ny\n", d, "install")
 	require(t, err)
 	wantAll(t, out, "ufw opens port 8443 for 10.20.0.5")
 	ready, open := slices.Index(h.writes, "start "+units[0]), slices.Index(h.writes, opened)
@@ -307,7 +307,7 @@ func TestTheFirewallIsOpenedOnlyAfterAYesAndClosedOnRemoval(t *testing.T) {
 
 	h = walled()
 	h.wall.open = true
-	if out, err = guided(t, h, "\n\n\n\n", d, "install"); err != nil || strings.Contains(out, "firewall") {
+	if out, err = guided(t, h, "\n\n\ny\n", d, "install"); err != nil || strings.Contains(out, "Open port") {
 		t.Fatal("asked although the port is open", err, out)
 	}
 }
@@ -317,8 +317,8 @@ func TestYesAndNoAreTakenAtTheirWord(t *testing.T) {
 	d, _ := testRelease(t, "amd64")
 	const opened = "firewall ufw 10.20.0.5 8443 open=true"
 	for answer, want := range map[string]struct{ opens, installs bool }{
-		"\n\n": {false, true}, "n\ny\n": {false, true}, "NO\nYes\n": {false, true}, "y\n\n": {true, true}, "YES\ny\n": {true, true},
-		"ja\n8443\ny\nsure\n\n": {true, true}, "y\nn\n": {}, "\nno\n": {}, "n\nx\nNO\n": {},
+		"\n\n": {}, "n\ny\n": {false, true}, "NO\nYes\n": {false, true}, "y\n\n": {}, "YES\ny\n": {true, true},
+		"ja\n8443\ny\nsure\ny\n": {true, true}, "y\nn\n": {}, "\nno\n": {}, "n\nx\nNO\n": {},
 	} {
 		h := office(t)
 		h.wall = firewallState{firewallRule: firewallRule{Tool: ufw}}
@@ -341,13 +341,13 @@ func TestAFirewallThatRefusesIsReportedAndTriedAgain(t *testing.T) {
 	h := office(t)
 	h.wall = firewallState{firewallRule: firewallRule{Tool: firewalld, Zone: "public"}}
 	h.after, h.fail = false, 0
-	_, err := guided(t, h, "\n\n\ny\n\n", d, "install")
+	_, err := guided(t, h, "\n\n\ny\ny\n", d, "install")
 	require(t, err)
 	n := slices.IndexFunc(h.writes, func(w string) bool { return strings.HasPrefix(w, "firewall ") })
 	h = office(t)
 	h.wall = firewallState{firewallRule: firewallRule{Tool: firewalld, Zone: "public"}}
 	h.fail = n + 1
-	out, err := guided(t, h, "\n\n\ny\n\n", d, "install")
+	out, err := guided(t, h, "\n\n\ny\ny\n", d, "install")
 	if err == nil || strings.Contains(err.Error(), "Nothing was changed") {
 		t.Fatal(err)
 	}
@@ -369,7 +369,7 @@ func TestAFirewallRuleThatCannotBeClosedStaysOnRecord(t *testing.T) {
 	d, _ := testRelease(t, "amd64")
 	h := office(t)
 	h.wall = firewallState{firewallRule: firewallRule{Tool: ufw}}
-	_, err := guided(t, h, "\n\n\ny\n\n", d, "install")
+	_, err := guided(t, h, "\n\n\ny\ny\n", d, "install")
 	require(t, err)
 	h.wallError = errors.New("ufw is locked")
 	const command = "sudo ufw delete allow proto tcp to 10.20.0.5 port 8443"
@@ -393,7 +393,7 @@ func TestARuleThatIsStillOpenIsNotReplacedInTheRecord(t *testing.T) {
 	d, _ := testRelease(t, "amd64")
 	h := office(t)
 	h.wall = firewallState{firewallRule: firewallRule{Tool: ufw}}
-	_, err := guided(t, h, "\n\n\ny\n\n", d, "install")
+	_, err := guided(t, h, "\n\n\ny\ny\n", d, "install")
 	require(t, err)
 	h.portError = errors.New("ufw is locked")
 	_, err = runHost(h, "", "uninstall")
@@ -423,7 +423,7 @@ func TestARemovalStoppedAfterTheAgreedPortCanGoOn(t *testing.T) {
 	d, _ := testRelease(t, "amd64")
 	h := office(t)
 	h.wall, h.portError = firewallState{firewallRule: firewallRule{Tool: ufw}}, errors.New("ufw is locked")
-	if _, err := guided(t, h, "\n\n\ny\n\n", d, "install"); err == nil {
+	if _, err := guided(t, h, "\n\n\ny\ny\n", d, "install"); err == nil {
 		t.Fatal("the refusal was not reported")
 	}
 	h.portError = nil
@@ -449,7 +449,7 @@ func TestAPurgeEndsAlthoughTheFirewallRuleCannotBeRemoved(t *testing.T) {
 	for _, uninstalled := range []bool{false, true} {
 		h := office(t)
 		h.wall = firewallState{firewallRule: firewallRule{Tool: firewalld, Zone: "public"}}
-		_, err := guided(t, h, "\n\n\ny\n\n", d, "install")
+		_, err := guided(t, h, "\n\n\ny\ny\n", d, "install")
 		require(t, err)
 		// firewalld is stopped now: it reports nothing and changes nothing.
 		h.wall, h.portError = firewallState{}, errors.New("FirewallD is not running")
@@ -461,7 +461,7 @@ func TestAPurgeEndsAlthoughTheFirewallRuleCannotBeRemoved(t *testing.T) {
 		require(t, err)
 		nothingLeft(t, h, out)
 		wantAll(t, out, "The rule for port 8443", "sudo firewall-cmd --permanent --zone=public --remove-port=8443/tcp")
-		_, err = guided(t, h, "\n\n\n\n", d, "install")
+		_, err = guided(t, h, "\n\n\ny\n", d, "install")
 		require(t, err)
 	}
 }
@@ -472,7 +472,7 @@ func TestAnAgreedPortIsStruckOffWhenNoFirewallNeedsIt(t *testing.T) {
 	for name, wall := range map[string]firewallState{"stopped": {}, "opened by hand": {firewallRule: firewallRule{Tool: firewalld, Zone: "public"}, open: true}} {
 		h := office(t)
 		h.wall, h.portError = firewallState{firewallRule: firewallRule{Tool: firewalld, Zone: "public"}}, errors.New("refused")
-		if _, err := guided(t, h, "\n\n\ny\n\n", d, "install"); err == nil {
+		if _, err := guided(t, h, "\n\n\ny\ny\n", d, "install"); err == nil {
 			t.Fatal("the refusal was not reported")
 		}
 		h.wall = wall
@@ -490,17 +490,17 @@ func TestOpenFirewallOpensThePortOrSaysWhyNot(t *testing.T) {
 	open := firewallState{firewallRule: firewallRule{Tool: ufw}, open: true}
 	stopAtStart := func(t *testing.T, h *fakeHost) {
 		baseline := office(t)
-		_, err := guided(t, baseline, "\n\n\n\n", d, "install")
+		_, err := guided(t, baseline, "\n\n\ny\n", d, "install")
 		require(t, err)
 		h.fail, h.dies = slices.Index(baseline.writes, "start "+units[0]), true
-		_, err = guided(t, h, "\n\n\n\n\n", d, "install")
+		_, err = guided(t, h, "", d, "install", "--unattended")
 		if !errors.Is(err, errInterrupt) {
 			t.Fatal(err)
 		}
 		h.fail, h.dies = 0, false
 	}
 	finished := func(t *testing.T, h *fakeHost) {
-		_, err := guided(t, h, "\n\n\n\n\n", d, "install")
+		_, err := guided(t, h, "", d, "install", "--unattended")
 		require(t, err)
 	}
 	for name, before := range map[string]func(*testing.T, *fakeHost){"new": func(*testing.T, *fakeHost) {}, "interrupted": stopAtStart, "installed": finished} {
@@ -528,7 +528,7 @@ func TestOpenFirewallOpensThePortOrSaysWhyNot(t *testing.T) {
 	// The removal closed the port, and a new installation keeps the data.
 	h := office(t)
 	h.wall, h.hasAdmin = closed, true
-	_, err := guided(t, h, "\n\n\ny\n\n", d, "install")
+	_, err := guided(t, h, "\n\n\ny\ny\n", d, "install")
 	require(t, err)
 	_, err = guided(t, h, "", d, "uninstall")
 	require(t, err)
@@ -540,7 +540,7 @@ func TestOpenFirewallOpensThePortOrSaysWhyNot(t *testing.T) {
 func TestAnUnfinishedInstallationTakesAnotherAddress(t *testing.T) {
 	t.Parallel()
 	d, _ := testRelease(t, "amd64")
-	const answers = "\n\n\ny\n\n"
+	const answers = "\n\n\ny\ny\n"
 	server := func(t *testing.T) *fakeHost {
 		h := office(t)
 		h.wall = firewallState{firewallRule: firewallRule{Tool: ufw}}
@@ -679,7 +679,7 @@ func TestAnInterruptedPurgeIsNamedWithTheCommandThatFinishesIt(t *testing.T) {
 	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	h := office(t)
-	_, err := guided(t, h, "\n\n\n\n", d, "install")
+	_, err := guided(t, h, "\n\n\ny\n", d, "install")
 	require(t, err)
 	before := len(h.writes)
 	h.dies = true
@@ -692,14 +692,14 @@ func TestAnInterruptedPurgeIsNamedWithTheCommandThatFinishesIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.fail, h.dies = 0, false
-	out, err := guided(t, h, "\n\n\n\n", d, "install")
+	out, err := guided(t, h, "\n\n\ny\n", d, "install")
 	if err == nil || !strings.Contains(out, "sudo "+removalTool+" uninstall --purge") {
 		t.Fatal(err, out)
 	}
 	out, err = runHost(h, "", "uninstall", "--purge")
 	require(t, err)
 	nothingLeft(t, h, out)
-	_, err = guided(t, h, "\n\n\n\n", d, "install")
+	_, err = guided(t, h, "\n\n\ny\n", d, "install")
 	require(t, err)
 }
 
@@ -708,7 +708,7 @@ func TestInstalledIsASuccessOnlyWhenItRunsAndMatches(t *testing.T) {
 	d, _ := testRelease(t, "amd64")
 	prepare := func() *fakeHost {
 		h := office(t)
-		_, err := guided(t, h, "\n\n\n\n", d, "install")
+		_, err := guided(t, h, "\n\n\ny\n", d, "install")
 		require(t, err)
 		h.writes = nil
 		return h
@@ -781,7 +781,7 @@ func TestAForeignFileInThePlaceOfTheRemovalToolIsNeverTouched(t *testing.T) {
 	foreign := fakeEntry{fileState: fileState{mode: 0o755, owner: rootOwner, links: 1}, data: []byte("somebody's own program")}
 	for name, args := range map[string][]string{"uninstall": {"uninstall"}, "purge": {"uninstall", "--purge"}} {
 		h := office(t)
-		_, err := guided(t, h, "\n\n\n\n", d, "install")
+		_, err := guided(t, h, "\n\n\ny\n", d, "install")
 		require(t, err)
 		h.files[removalTool] = foreign
 		before := len(h.writes)
@@ -818,7 +818,7 @@ func TestAnInterruptedInstallationAlwaysEndsWithAWorkingLink(t *testing.T) {
 		h.wall = firewallState{firewallRule: firewallRule{Tool: ufw}}
 		return h
 	}
-	const answers = "\n\n\ny\n\n"
+	const answers = "\n\n\ny\ny\n"
 	baseline := server(t)
 	_, err := guided(t, baseline, answers, d, "install")
 	require(t, err)
@@ -855,7 +855,7 @@ func TestSetupLinkReplacesALostLink(t *testing.T) {
 	d, _ := testRelease(t, "amd64")
 	installedHost := func(t *testing.T) *fakeHost {
 		h := office(t)
-		_, err := guided(t, h, "\n\n\n\n", d, "install")
+		_, err := guided(t, h, "\n\n\ny\n", d, "install")
 		require(t, err)
 		return h
 	}
@@ -942,7 +942,7 @@ func TestTheServerKnowsThatItIsPreparedForTenants(t *testing.T) {
 		t.Fatal("the server is not told")
 	}
 	h = office(t)
-	_, err = guided(t, h, "\n\n\n\n", d, "install")
+	_, err = guided(t, h, "\n\n\ny\n", d, "install")
 	require(t, err)
 	if strings.Contains(string(h.files[configPath].data), "preparing_tenants") {
 		t.Fatal("an ordinary installation is told to prepare for tenants")
@@ -954,13 +954,13 @@ func TestAServiceThatDoesNotBecomeReadyShowsItsLog(t *testing.T) {
 	d, _ := testRelease(t, "amd64")
 	h := office(t)
 	h.probeError = errors.New("not ready")
-	h.log = []string{"listen tcp 10.20.0.5:8443: address already in use", "\x1b[2Jcleared"}
-	out, err := guided(t, h, "\n\n\n\n", d, "install")
+	h.log = []string{"listen tcp 10.20.0.5:8443: address already in use", "\x1b[2Jcleared", "password=PRIVATE #setup=PRIVATE address already in use"}
+	out, err := guided(t, h, "\n\n\ny\n", d, "install")
 	if err == nil || !strings.Contains(err.Error(), "journalctl -u vernimpd.service") || !strings.Contains(err.Error(), "continues where it stopped") {
 		t.Fatal(err)
 	}
 	wantAll(t, out, "address already in use")
-	if strings.Contains(out, "\x1b") {
+	if strings.Contains(out, "\x1b") || strings.Contains(out, "PRIVATE") {
 		t.Fatal("a log line can control the terminal")
 	}
 }
@@ -988,7 +988,7 @@ func TestPurgeRemovesARunningInstallationInOneRun(t *testing.T) {
 	d, _ := testRelease(t, "amd64")
 	prepare := func() *fakeHost {
 		h := office(t)
-		_, err := guided(t, h, "\n\n\n\n", d, "install")
+		_, err := guided(t, h, "\n\n\ny\n", d, "install")
 		require(t, err)
 		return h
 	}
@@ -1029,14 +1029,14 @@ func TestAnUnfinishedInstallationCanBeRemovedCompletely(t *testing.T) {
 	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	baseline := office(t)
-	_, err := guided(t, baseline, "\n\n\n\n", d, "install")
+	_, err := guided(t, baseline, "\n\n\ny\n", d, "install")
 	require(t, err)
 	for idx, action := range baseline.writes {
 		t.Run(fmt.Sprintf("%02d %s", idx+1, action), func(t *testing.T) {
 			t.Parallel()
 			h := office(t)
 			h.fail, h.after, h.dies = idx+1, true, true
-			_, err := guided(t, h, "\n\n\n\n", d, "install")
+			_, err := guided(t, h, "\n\n\ny\n", d, "install")
 			if !errors.Is(err, errInterrupt) {
 				t.Fatal(err)
 			}
@@ -1054,7 +1054,7 @@ func TestAnUnfinishedInstallationCanBeRemovedCompletely(t *testing.T) {
 			out, err := runHost(h, word, "uninstall", "--purge")
 			require(t, err)
 			nothingLeft(t, h, out)
-			_, err = guided(t, h, "\n\n\n\n", d, "install")
+			_, err = guided(t, h, "\n\n\ny\n", d, "install")
 			require(t, err)
 		})
 	}
@@ -1064,7 +1064,7 @@ func TestPurgeThatCannotGoOnSaysHowToStartAgain(t *testing.T) {
 	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	h := office(t)
-	_, err := guided(t, h, "\n\n\n\n", d, "install")
+	_, err := guided(t, h, "\n\n\ny\n", d, "install")
 	require(t, err)
 	h.dbBusy = true
 	_, err = runHost(h, fakeID+"\n", "uninstall", "--purge")
@@ -1077,7 +1077,7 @@ func TestPurgeNamesTheKeysItLeaves(t *testing.T) {
 	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	h := office(t)
-	_, err := guided(t, h, "\n\n\n\n", d, "install")
+	_, err := guided(t, h, "\n\n\ny\n", d, "install")
 	require(t, err)
 	orphan := keyPath + ".orphan-20261209T000000Z"
 	h.files[orphan] = fakeEntry{fileState: fileState{mode: 0o600, owner: rootOwner, links: 1}, data: []byte("public fixture")}
@@ -1087,5 +1087,188 @@ func TestPurgeNamesTheKeysItLeaves(t *testing.T) {
 	wantAll(t, out, orphan, "It is a key")
 	if h.files[orphan].data == nil {
 		t.Fatal("a key of unknown history was deleted")
+	}
+}
+
+func TestReviewEditsPreserveAnswersAndRenewFirewallConsent(t *testing.T) {
+	t.Parallel()
+	d, _ := testRelease(t, "amd64")
+	h := office(t)
+	h.wall = firewallState{firewallRule: firewallRule{Tool: ufw}}
+	// Decline the new port after agreeing to the original one.
+	in := "\n\n\ny\n3\n/srv/chosen\n1\n9443\nn\n2\nchanged.example.test\ny\n"
+	out, err := guided(t, h, in, d, "install")
+	require(t, err)
+	s := recordedState(t, h)
+	if s.Firewall != nil || s.Answers.Listen != serverAddress+":9443" || s.Answers.DataDir != "/srv/chosen" || !slices.Equal(s.Answers.AllowedHosts, []string{serverAddress, "changed.example.test"}) {
+		t.Fatalf("wrong reviewed settings: %+v", s.Answers)
+	}
+	wantAll(t, out, "Passed:", "1 Address", "2 Names", "3 Data", "4 Firewall", "Setup is waiting", "staging issuer", "SOCKS5")
+	if strings.Count(out, "Install now?") != 4 {
+		t.Fatal("missing review")
+	}
+}
+
+func TestRedactedStatusOmitsPrivateValues(t *testing.T) {
+	t.Parallel()
+	d, _ := testRelease(t, "amd64")
+	h := office(t)
+	_, err := guided(t, h, "", d, "install", "--unattended")
+	require(t, err)
+	s := recordedState(t, h)
+	out, err := guided(t, h, "", d, "status", "--redacted")
+	require(t, err)
+	wantAll(t, out, s.Version, "(installed)", "vernimpd.service:", "active=true")
+	for _, value := range []string{s.Instance, serverName, serverAddress, keyPath, defaultData, string(fakeToken(0).Reveal())} {
+		if strings.Contains(out, value) {
+			t.Fatal("private value in redacted status")
+		}
+	}
+}
+
+type retryHost struct {
+	*fakeHost
+	checks, failAt int
+}
+
+func (h *retryHost) space(dir string) (uint64, error) {
+	if dir == optDir {
+		h.checks++
+		if h.checks == h.failAt {
+			return 1, nil
+		}
+	}
+	return h.fakeHost.space(dir)
+}
+
+func TestCheckAgainKeepsAnswers(t *testing.T) {
+	t.Parallel()
+	d, _ := testRelease(t, "amd64")
+	archive, sum := testArchive(t, d, "amd64")
+	h := &retryHost{fakeHost: office(t), failAt: 2}
+	var out bytes.Buffer
+	c := command{host: h, clk: fakeClock(), out: &out, in: bufio.NewScanner(strings.NewReader("9443\nnone\n/srv/chosen\nr\ny\n")), loadTrust: func() (updates.Trust, error) { return updates.Trust{}, nil }}
+	require(t, c.run(context.Background(), []string{"install", "--release", d, "--archive", archive, "--expect-sha256", sum}))
+	wantAll(t, out.String(), "STOP:", "Check again", "1 Address", "9443", "/srv/chosen")
+	a := recordedState(t, h.fakeHost).Answers
+	if a.Listen != serverAddress+":9443" || a.DataDir != "/srv/chosen" || len(a.AllowedHosts) != 1 {
+		t.Fatal(a)
+	}
+}
+
+func TestReviewKeptDataBeforeWriting(t *testing.T) {
+	t.Parallel()
+	d, _ := testRelease(t, "amd64")
+	h := office(t)
+	installHost(t, h, d)
+	_, err := runHost(h, "", "uninstall")
+	require(t, err)
+	b, err := VerifyRelease(d, "amd64")
+	require(t, err)
+	defer b.Close()
+	s := recordedState(t, h)
+	before := len(h.writes)
+	var out bytes.Buffer
+	c := command{host: h, clk: fakeClock(), out: &out, in: bufio.NewScanner(strings.NewReader("\n"))}
+	err = c.install(t.Context(), h.facts, b, s.Answers, settingsAnswers{}, false, false, &s, false, installPlan{reviewKept: true})
+	if !errors.Is(err, errStopped) || len(h.writes) != before {
+		t.Fatal(err, h.writes[before:])
+	}
+	wantAll(t, out.String(), "Continue with kept data?", s.Answers.Listen, s.Answers.DataDir, "No new firewall rule")
+}
+
+func TestFirstCheckAgain(t *testing.T) {
+	t.Parallel()
+	d, _ := testRelease(t, "amd64")
+	archive, sum := testArchive(t, d, "amd64")
+	h := &retryHost{fakeHost: office(t), failAt: 1}
+	var out bytes.Buffer
+	c := command{host: h, clk: fakeClock(), out: &out, in: bufio.NewScanner(strings.NewReader("y\n\n\n\ny\n")), loadTrust: func() (updates.Trust, error) { return updates.Trust{}, nil }}
+	require(t, c.run(t.Context(), []string{"install", "--release", d, "--archive", archive, "--expect-sha256", sum}))
+	wantAll(t, out.String(), "STOP:", "Fix the STOP items. Check again?", "1 of 3", "is running.")
+}
+
+func TestRedactedStatusFailsClosed(t *testing.T) {
+	t.Parallel()
+	d, _ := testRelease(t, "amd64")
+	for name, breakIt := range map[string]func(*fakeHost){
+		"missing record":  func(h *fakeHost) { delete(h.files, statePath) },
+		"bad record":      func(h *fakeHost) { f := h.files[statePath]; f.data = []byte("PRIVATE"); h.files[statePath] = f },
+		"missing current": func(h *fakeHost) { delete(h.files, current) },
+		"broken program":  func(h *fakeHost) { delete(h.files, releases+"/"+testVersion+"/vernimpd") },
+		"service failed":  func(h *fakeHost) { u := h.states[units[0]]; u.active = "failed"; h.states[units[0]] = u },
+		"unknown state":   func(h *fakeHost) { u := h.states[units[0]]; u.active = "PRIVATE /opt/x"; h.states[units[0]] = u },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := office(t)
+			installHost(t, h, d)
+			breakIt(h)
+			out, err := runHost(h, "", "status", "--redacted")
+			if err == nil || strings.Contains(out, "installer state is invalid") || strings.Contains(out, "PRIVATE") || strings.Contains(out, "/opt/") {
+				t.Fatal(out, err)
+			}
+			if name == "service failed" {
+				wantAll(t, out, "state=failed")
+			}
+			if name == "unknown state" {
+				wantAll(t, out, "state=unknown")
+			}
+			if name == "bad record" {
+				wantAll(t, out, "Installation state unavailable.")
+			}
+		})
+	}
+}
+
+func TestGuestStartupDiagnosis(t *testing.T) {
+	t.Parallel()
+	d, _ := testRelease(t, "amd64")
+	for raw, need := range map[string]string{"Failed at step NAMESPACE": "mount namespaces", "Failed to set up mount namespacing": "mount namespaces", "Failed at step CREDENTIALS": "service credentials", "Failed at step SECCOMP": "seccomp"} {
+		h := office(t)
+		h.log = []string{"permission denied", raw + " PRIVATE"}
+		h.refuses = func(op string) bool { return op == "start "+units[0] }
+		out, err := guided(t, h, "", d, "install", "--unattended")
+		if err == nil || strings.Contains(out, "PRIVATE") {
+			t.Fatal(err, out)
+		}
+		wantAll(t, out, need, "Use a supported guest")
+	}
+}
+
+func TestExistingSystemdOverride(t *testing.T) {
+	t.Parallel()
+	d, _ := testRelease(t, "amd64")
+	h := office(t)
+	installHost(t, h, d)
+	h.facts.managerVersion = 246
+	u, err := openUpdateHost(t.Context(), fakeClock(), h)
+	require(t, err)
+	require(t, u.CheckUpdateLayout())
+	require(t, u.Close())
+	for _, op := range []string{"install", "preflight"} {
+		out, err := runHost(h, "", op, "--release", d, "--unattended", "--force-unsupported")
+		require(t, err)
+		wantAll(t, out, "does not support LoadCredential", "WARNING")
+	}
+	_, err = runHost(h, "", "uninstall")
+	require(t, err)
+	newer := releaseVersion(t, "1.2.4", "")
+	_, err = runHost(h, "", "install", "--release", newer, "--unattended", "--force-unsupported")
+	require(t, err)
+	_, err = runHost(h, "", "install", "--release", newer, "--unattended")
+	require(t, err)
+}
+
+func TestFingerprintAndMixedLoopback(t *testing.T) {
+	t.Parallel()
+	h := office(t)
+	h.leafAt = "wrong"
+	var out bytes.Buffer
+	c := command{host: h, out: &out, clk: fakeClock()}
+	c.sayFingerprint(t.Context(), defaults(), nil, testVersion)
+	wantAll(t, out.String(), "fingerprint could not be read now. Stop here.")
+	ip := netip.MustParseAddr(serverAddress)
+	if (nameAnswer{dns: []netip.Addr{ip, netip.MustParseAddr("127.0.1.1")}}).reaches(ip) {
+		t.Fatal("mixed loopback used for setup link")
 	}
 }

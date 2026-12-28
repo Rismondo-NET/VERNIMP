@@ -46,6 +46,8 @@ func TestLifecycleRecoveryOutage(t *testing.T) {
 			w.setRenewalPolicy(2, 120)
 			w.issued()
 			first := renewalVersion(w)
+			// The outage only counts when the CA asks for a new DNS validation.
+			w.ca.ExpireAuthorizations(t, first.Serial)
 			due, _ := renewalAt(w)
 			w.clk.Set(due.Add(-time.Hour))
 			calls := func() int { return w.cf.Calls("") }

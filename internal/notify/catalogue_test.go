@@ -37,6 +37,7 @@ var pageSources = []struct {
 	{"discovery/ct-watches/", []string{"views-discovery.js"}},
 	{"discovery/monitored-endpoints/", []string{"views-monitor.js"}},
 	{"discovery/scan-jobs", []string{"views-discovery.js"}},
+	{"discovery/ssh-hosts/", []string{"views-discovery.js"}},
 	{"discovery/sightings/", []string{"views-discovery.js", "causes/host_certificates.js"}},
 	{"discovery/sources", []string{"views-discovery.js"}},
 	{"reports/", []string{"views-customer-reports.js"}},

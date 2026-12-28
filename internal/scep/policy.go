@@ -35,6 +35,7 @@ const (
 
 // Profile is the policy behind one enrollment URL.
 type Profile struct {
+	Revision    string `json:"revision"`
 	ID          string `json:"id"`
 	Name        string `json:"name"`
 	CAID        string `json:"caId"`

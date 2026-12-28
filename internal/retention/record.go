@@ -238,6 +238,7 @@ func deleteSightings(ctx context.Context, tx *sql.Tx, fingerprint, ctIdentity st
 		AND NOT EXISTS (SELECT 1 FROM discovery_claims WHERE sighting_id=s.id)
 		AND NOT EXISTS (SELECT 1 FROM discovery_imports WHERE sighting_id=s.id)
 		AND NOT EXISTS (SELECT 1 FROM discovery_scan_attempts WHERE sighting_id=s.id)
+        AND NOT EXISTS (SELECT 1 FROM discovery_ssh_files WHERE sighting_id=s.id)
 		AND NOT EXISTS (SELECT 1 FROM monitored_endpoints WHERE sighting_id=s.id)`, fingerprint, ctIdentity)
 	if err != nil || len(sightings) == 0 {
 		return err

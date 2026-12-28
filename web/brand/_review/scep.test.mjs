@@ -359,8 +359,9 @@ test('the certificate page records the revocation of one version at AD CS', asyn
 test('turning an AD CS profile on keeps its template', async () => {
   const sent = [];
   const { V, handlers } = load({ api: { updateSCEPProfile: ({ body }) => { sent.push(body); return adcsProfile; } }, overrides: { toast() {} } });
-  V.current.data = { profile: { ...adcsProfile, enabled: false }, ca: adcsCA };
+  V.current.data = { profile: { ...adcsProfile, enabled: false, revision: 'opened' }, ca: adcsCA };
   await handlers.get('start-scep-profile')();
+  assert.equal(sent[0].revision, 'opened');
   assert.deepEqual([sent[0].template, sent[0].enabled, sent[0].validityDays], ['DeviceAuth', true, 0]);
 });
 
@@ -795,7 +796,7 @@ test('an existing Intune profile shows its fixed name source as plain text and k
   const sent = [];
   let description = '';
   const root = { querySelector: () => null, isConnected: false };
-  const { V, forms, handlers } = load({ overrides: { toast() {}, openEditor: (_t, o) => { description = o.description; return root; }, focusEditor() {}, $: () => ({ querySelector: () => null }) }, api: { updateSCEPProfile: ({ body }) => { sent.push(plain(body)); return managedProfile; } } });
+  const { V, forms, handlers } = load({ overrides: { toast() {}, openEditor: (_t, o) => { description = o.description; return root; }, focusEditor() {}, $: () => ({ querySelector: () => null, addEventListener() {} }) }, api: { updateSCEPProfile: ({ body }) => { sent.push(plain(body)); return managedProfile; } } });
   const open = (profile, ca = caProfiles[0]) => { V.current.data = { profile, ca, caProfiles }; handlers.get('edit-scep-profile')({}); return forms.at(-1); };
   const listedForm = open(intuneProfile);
   const listed = listedForm.fields({});
@@ -891,7 +892,7 @@ test('the approval of a profile says that Intune decides about the names', () =>
 test('an Intune profile can allow any common name without an asterisk to guess', async () => {
   const sent = [];
   const root = { querySelector: () => null, isConnected: false };
-  const { V, forms, handlers } = load({ overrides: { toast() {}, openEditor: () => root, focusEditor() {}, $: () => ({ querySelector: () => null }) },
+  const { V, forms, handlers } = load({ overrides: { toast() {}, openEditor: () => root, focusEditor() {}, $: () => ({ querySelector: () => null, addEventListener() {} }) },
     api: { updateSCEPProfile: ({ body }) => { sent.push(plain(body)); return intuneProfile; }, createSCEPProfile: ({ body }) => { sent.push(plain(body)); return intuneProfile; } } });
   const edit = (profile, ca = caProfiles[0]) => { V.current.data = { profile, ca, caProfiles: [...caProfiles, adcsCA] }; handlers.get('edit-scep-profile')({}); return forms.at(-1); };
   const find = (form, name, values = {}) => form.fields(values).find((f) => f?.name === name);

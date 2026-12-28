@@ -115,7 +115,7 @@ func TestDowngradeRecoveryReinstallsTheSameRelease(t *testing.T) {
 			}
 			return nil
 		}
-		c := command{host: h, in: bufio.NewScanner(strings.NewReader("\n\n\n\n")), out: &out, clk: fakeClock(), verbose: true,
+		c := command{host: h, in: bufio.NewScanner(strings.NewReader("\n\n\ny\n")), out: &out, clk: fakeClock(), verbose: true,
 			loadTrust: func() (updates.Trust, error) {
 				return updates.TrustFromRecords(record(updates.TrustPath), record(updates.RotationPath))
 			}}

@@ -71,7 +71,7 @@ func sightingOrder(x Sighting, by string, names map[string]string) any {
 		}
 		return cmp.Or(x.Host, x.Place)
 	case "place":
-		if x.SourceID != NetworkSource {
+		if x.SourceID != NetworkSource && x.SourceID != SSHSource {
 			return names[x.SourceID]
 		}
 		return x.Place

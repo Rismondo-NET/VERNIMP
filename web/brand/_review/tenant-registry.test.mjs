@@ -68,7 +68,7 @@ on('the list answers in one look and never shows an identifier', 40, async ({ pa
 });
 
 on('every column fits from the narrowest table to the full page', 40, async ({ page }) => {
-  for (const width of [1081, 1100, 1279, 1280, 1400, 1440]) {
+  for (const width of [1081, 1100, 1120, 1121, 1280, 1339, 1340, 1400, 1440, 1479, 1480]) {
     await page.size(width, 900);
     assert.equal(await page.eval(`(() => { const box = document.querySelector('.tenant-registry .table-wrap'); return box.scrollWidth - box.clientWidth; })()`), 0, width + ' px');
   }

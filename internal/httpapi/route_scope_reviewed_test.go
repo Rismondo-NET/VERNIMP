@@ -27,6 +27,7 @@ DELETE /api/v1/discovery/ct-watches/{id}/issuances/{sightingId}/acknowledgement 
 DELETE /api/v1/discovery/monitored-endpoints/{id} tenant session
 DELETE /api/v1/discovery/scan-jobs/{id} tenant session
 DELETE /api/v1/discovery/sightings/{id}/claim/draft tenant session
+DELETE /api/v1/discovery/ssh-hosts/{id} tenant session
 DELETE /api/v1/dns-profiles/{id} tenant session
 DELETE /api/v1/hosts/enrollment-codes/{id} tenant session
 DELETE /api/v1/hosts/enrollment-codes/{id}/record tenant session
@@ -115,6 +116,7 @@ GET /api/v1/discovery/scan-runs/{id} tenant session
 GET /api/v1/discovery/sightings tenant session
 GET /api/v1/discovery/sightings/{id} tenant session
 GET /api/v1/discovery/sources tenant session
+GET /api/v1/discovery/ssh-hosts tenant session
 GET /api/v1/discovery/summary tenant session
 GET /api/v1/dns-profiles tenant session
 GET /api/v1/dns-profiles/{id}/retirement tenant session
@@ -349,6 +351,9 @@ POST /api/v1/discovery/scan-jobs/{id}/run tenant session
 POST /api/v1/discovery/sightings/{id}/claim tenant session
 POST /api/v1/discovery/sightings/{id}/import-key tenant session
 POST /api/v1/discovery/sightings/{id}/monitor tenant session
+POST /api/v1/discovery/ssh-hosts tenant session
+POST /api/v1/discovery/ssh-hosts/{id}/replace-key tenant session
+POST /api/v1/discovery/ssh-hosts/{id}/run tenant session
 POST /api/v1/dns-plan tenant session
 POST /api/v1/dns-profiles tenant session
 POST /api/v1/dns-profiles/{id}/replacement tenant session
@@ -509,6 +514,7 @@ PUT /api/v1/discovery/monitored-endpoints/{id} tenant session
 PUT /api/v1/discovery/networks tenant session
 PUT /api/v1/discovery/policy tenant session
 PUT /api/v1/discovery/scan-jobs/{id} tenant session
+PUT /api/v1/discovery/ssh-hosts/{id} tenant session
 PUT /api/v1/dns-profiles/{id}/credential tenant session
 PUT /api/v1/dns-profiles/{id}/zones tenant session
 PUT /api/v1/hosts/{id}/display-name tenant session

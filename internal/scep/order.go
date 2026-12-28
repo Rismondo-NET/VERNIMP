@@ -230,23 +230,8 @@ func parkedText(why causes.Cause, unresolved bool) string {
 // settle records the outcome of finished orders. It runs before a device is
 // answered and on every sweep, and changes nothing while an order is open.
 func (s *Server) settle(ctx context.Context, profile string) error {
-	rows, err := s.db().QueryContext(ctx, `SELECT q.id FROM scep_requests q JOIN jobs j ON j.id=q.job_id
-		WHERE q.state='issuing' AND (?1='' OR q.profile_id=?1) AND (j.state IN ('succeeded','failed','cancelled') OR (j.state='needs_attention'
-			AND `+orderEnded+`))
-		ORDER BY q.created_ms LIMIT 200`, profile)
+	ids, err := finishedOrders(ctx, s.db(), profile)
 	if err != nil {
-		return err
-	}
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return err
-		}
-		ids = append(ids, id)
-	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
 	for _, id := range ids {
@@ -255,6 +240,29 @@ func (s *Server) settle(ctx context.Context, profile string) error {
 		}
 	}
 	return nil
+}
+
+func finishedOrders(ctx context.Context, q store.Querier, profile string) ([]string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT q.id FROM scep_requests q JOIN jobs j ON j.id=q.job_id
+		WHERE q.state='issuing' AND (?1='' OR q.profile_id=?1) AND (j.state IN ('succeeded','failed','cancelled') OR (j.state='needs_attention'
+			AND `+orderEnded+`))
+		ORDER BY q.created_ms LIMIT 200`, profile)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	return ids, nil
 }
 
 func (s *Server) settleOne(ctx context.Context, tx *sql.Tx, id string) error {

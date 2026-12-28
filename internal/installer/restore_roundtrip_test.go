@@ -158,7 +158,7 @@ func realInstallation(t *testing.T, clk clock.Clock, keyVersion uint32) *realDat
 	d, _ := testRelease(t, "amd64")
 	h := &realDataHost{fakeHost: fresh(t), keyVersion: keyVersion}
 	archive, sum := testArchive(t, d, "amd64")
-	out, err := h.run(clk, "\n\n\n\n", "install", "--release", d, "--archive", archive, "--expect-sha256", sum, "--allow-unsigned-development")
+	out, err := h.run(clk, "\n\n\ny\n", "install", "--release", d, "--archive", archive, "--expect-sha256", sum, "--allow-unsigned-development")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
@@ -302,7 +302,7 @@ func TestReturnToAnEarlierRelease(t *testing.T) {
 	}
 	d, _ := testRelease(t, "amd64")
 	archive, sum := testArchive(t, d, "amd64")
-	run("\n\n\n\n", "install", "--release", d, "--archive", archive, "--expect-sha256", sum, "--allow-unsigned-development")
+	run("\n\n\ny\n", "install", "--release", d, "--archive", archive, "--expect-sha256", sum, "--allow-unsigned-development")
 	const answers = configDir + "." + newer + "/kek\n\n\n"
 	fresh := snapshot(h.fakeHost)
 	if _, err := h.run(clk, answers, "restore", "--archive", after); err == nil || !strings.Contains(err.Error(), "Update this server to "+newer) {

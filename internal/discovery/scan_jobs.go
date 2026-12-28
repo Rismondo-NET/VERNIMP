@@ -325,7 +325,7 @@ func (s *Service) Schedule(ctx context.Context) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	var errs []error
+	errs := []error{s.scheduleSSH(ctx)}
 	for _, id := range ids {
 		if _, err := s.submitScan(ctx, "system", id, "", true); err != nil {
 			errs = append(errs, err)

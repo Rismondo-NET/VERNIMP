@@ -130,17 +130,23 @@ type nameAnswer struct {
 	hosts []netip.Addr
 }
 
-func (n nameAnswer) reaches(ip netip.Addr) bool { return slices.Contains(n.dns, ip) }
+func (n nameAnswer) reaches(ip netip.Addr) bool {
+	return slices.Contains(n.dns, ip) && !slices.ContainsFunc(n.dns, func(a netip.Addr) bool { return a.IsLoopback() })
+}
 
 // about says in one sentence what a person has to know about a console name.
 func (n nameAnswer) about(name string, ip netip.Addr) (note string, ok bool) {
 	switch {
+	case slices.ContainsFunc(n.hosts, func(a netip.Addr) bool { return a.IsLoopback() }) && !n.reaches(ip):
+		return name + " maps to " + addressList(n.hosts) + " in /etc/hosts.\n   Loopback is local to this server. Use " + ip.String() + ".\n   For a name, ask your DNS admin to point it there.", false
+	case slices.ContainsFunc(n.dns, func(a netip.Addr) bool { return a.IsLoopback() }):
+		return name + " resolves here to " + addressList(n.dns) + ".\n   Use " + ip.String() + " until clients resolve the name there.", false
 	case n.reaches(ip):
 		return name + " points to this server.", true
 	case len(n.dns) > 0:
 		return name + " points to " + addressList(n.dns) + " in DNS, not to " + ip.String() + ". Until DNS is changed, open the console with the address.", false
 	case !n.asked:
-		return "No DNS server answered, so " + name + " could not be checked. The console also works with the address " + ip.String() + ".", false
+		return "No DNS server answered for " + name + ".\n   Use the IP address " + ip.String() + ".", false
 	case len(n.hosts) > 0:
 		return name + " is known only on this server itself, not in DNS. Add a DNS record for it that points to " + ip.String() + ". Until then, open the console with the address.", false
 	}

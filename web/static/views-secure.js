@@ -76,8 +76,8 @@
               <span class="secure-tail">${environment(s.environment)}<span class="secure-chevron" aria-hidden="true">›</span></span></a></li>`)}</ul>
             <p class="secure-none" role="status" hidden>No system matches. Clear the filter or add the system.</p>`, { flush: true, count: data.systems.length })}${embedded && data.systems.length > 0 && html`<div class="actions">${add}</div>`}`;
     },
-    bind(root, data, _params, { embedded } = {}) {
-      if (data.first) return views['secure-new'].bind(root, data, {}, { embedded });
+    bind(root, data, params, { embedded } = {}) {
+      if (data.first) return views['secure-new'].bind(root, data, params, { embedded });
       const input = $('#secure-filter', root);
       if (input) input.oninput = () => {
         const wanted = input.value.trim().toLowerCase().split(/\s+/);
@@ -100,7 +100,7 @@
       return { adapters: (await load('adapters')).adapters.filter((a) => !a.capabilities.in_process) };
     },
     render: (data, { embedded } = {}) => embedded ? html`<div id="form-host"></div>` : data.refused ? html`${title('Add a system')}${panel('You can’t add a system', html`<p>Only an administrator can do this. Ask one to add it and to share it with your team.</p>`)}`
-      : html`${data.first ? title(NAME, html`Start with the system that needs a certificate.${!data.certificate && standalone()}`) : title('Add a system')}<div class="panel" id="form-host"></div>`,
+      : html`${data.first ? title(NAME, data.certificate ? html`Choose the system for <strong class="break">${data.certificate.name}</strong>.` : html`Start with the system that needs a certificate.${standalone()}`) : title('Add a system')}<div class="panel" id="form-host"></div>`,
     bind(root, data, { certificate } = {}, { embedded } = {}) {
       const host = $('#form-host', root);
       if (host) V.connections.form(host, {
@@ -453,7 +453,7 @@
         ${noDNS && html`<p class="notice">${may('manage') ? html`Enter another name, or <a href="#settings/dns/new">add a DNS provider</a> for ${draft.names.find((n) => n.on).name} and come back. Your choice stays here.` : `Enter another name, or ask an administrator to give your team the DNS provider for ${draft.names.find((n) => n.on).name}.`}</p>`}
         ${providers.map((s) => html`<label class="secure-ca">DNS provider for ${s.zone}<select data-dns="${s.zone}">${!s.dnsProfileId && html`<option value="">Choose…</option>`}${s.choices.map((c) => html`<option value="${c.id}" ${c.id === s.dnsProfileId && html`selected`}>${c.name}</option>`)}</select></label>`)}
         ${caField}
-        ${ca && ca.environment !== 'production' && html`<p class="hint">${ca.environment === 'staging' ? 'A trial certificate: browsers do not trust it. Use it to see that everything works, then change the authority.' : 'For the lab only. Other computers may not trust it.'}</p>`}
+        ${ca && ca.environment !== 'production' && html`<p class="hint">${ca.environment === 'staging' ? 'A trial certificate. A browser accepts it only if it trusts this authority. Use it to see that everything works, then change the authority.' : 'For the lab only. Other computers may not trust it.'}</p>`}
         ${keyChoice(data, draft)}
       </div>`;
     const hidden = check.keyChoice?.hidden && html`<p class="secure-note break" data-hidden-keys>Some matching certificates are hidden because their keys were made on this computer. ${check.keyChoice.reason}</p>`;
@@ -1189,7 +1189,7 @@
       ['Renewal', renewalWords(data)],
       V.approvals.agentsRow(r.agents),
       ['Production', r.production.length ? html`${V.ui.label('Production', 'warning')} ${list(r.production.map((o) => `${objectWords[o.type] || ''} ${o.name}`.trim()))}`
-        : `No. Nothing here is marked as production.${c.issuerEnvironment === 'staging' ? ' Browsers do not trust a certificate from a staging authority.' : ''}`],
+        : `No. Nothing here is marked as production.${c.issuerEnvironment === 'staging' ? ' A browser accepts a certificate from a staging authority only if it trusts that authority.' : ''}`],
     ].filter(Boolean).map((row) => Array.isArray(row) ? html`<div><dt>${row[0]}</dt><dd>${row[1]}</dd></div>` : row)}</dl>`;
   }
 
@@ -1438,7 +1438,7 @@
       return html`${title(name, text, done && html`${cert && linkButton('Open the certificate', '#certificates/' + encodeURIComponent(cert.id))}${V.setupGuide?.open ? linkButton('Back to the setup guide', '#settings/setup', 'primary') : linkButton('Add another certificate…', '#secure', 'primary')}`)}
         ${data.said && (!review || continues(setup) || setup.review.problems.length > 0) && html`<p class="notice" role="alert">${data.said}</p>`}
         ${review}${setup.state !== 'draft' && panel('Progress', progressMarkup(data))}
-        ${done && setup.review.certificate.issuerEnvironment === 'staging' && html`<p class="notice">This is a trial certificate, so browsers do not trust it. ${cert?.actions && may('manage') ? html`<a href="#certificates/${encodeURIComponent(cert.id)}">Change its authority</a> to a trusted one when you are ready.` : ''}</p>`}
+        ${done && setup.review.certificate.issuerEnvironment === 'staging' && html`<p class="notice">This is a trial certificate. A browser accepts it only if it trusts the authority. ${cert?.actions && may('manage') ? html`<a href="#certificates/${encodeURIComponent(cert.id)}">Change its authority</a> to a trusted one when you are ready.` : ''}</p>`}
         ${setup.state === 'open' && setup.mayManage && html`<p class="secure-end">${button('Stop following this', { action: 'secure-end', data: { id: setup.id }, tone: 'link' })}</p>`}`;
     },
     bind(root, data) {

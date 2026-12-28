@@ -257,7 +257,7 @@ function Show-SetupIdentity($Result, [bool] $Whole = $false) {
     $controls.ServiceStep.Visibility = 'Collapsed'
     Show-SetupFacts $Result $true
 }
-$confirmIn = 'In VERNIMP, **Install an agent** now shows this computer. If it is closed, open **Systems**, **Agents** and choose **Compare and confirm** there. Confirm only if the name, the source IP and the match code are right.'
+$confirmIn = 'In VERNIMP, **Install an agent** now shows this computer. If it is closed, open **Systems**, **Agents** and choose **Compare and confirm** there. Check the name, source IP and all four groups of the match code. Stop if anything differs.'
 $mayClose = ' You can close this window, the installed service keeps waiting.'
 
 # States only what setup observed about the first tray start. The command is the fixed sign-in command:
@@ -461,7 +461,14 @@ function Set-SetupResult($Result) {
             $state.Next = 'Enrol'
             $state.Server = $Result.Server
             $controls.Heading.Text = 'Connect this computer'
-            Set-SetupText $controls.Intro 'In VERNIMP, open **Systems**, **Agents** and choose **Install an agent**. Compare both values. The agent only reads certificates until you allow delivery there.'
+            Set-SetupState 'State' 'Wait' 'Compare the address and root certificate'
+            Set-SetupText $controls.Intro 'Windows and administrator rights checked. In **Systems**, **Agents**, **Install an agent**, compare the address and all 64 root digits. If either differs, cancel and download setup again. No request has been sent.'
+            if ($Result['Destination']) {
+                $version = if ($Result['Version']) { ' ' + $Result.Version } else { '' }
+                $disk = if ($Result['SpaceChecked']) { ' Space checked for the program.' } else { '' }
+                Set-SetupText $controls.Advice ("Agent$version installs a Windows service in $($Result.Destination). Data stays in $($Result.Data).$disk Outbound HTTPS only. New computers start in **Inspect only**.")
+            }
+            if ($Result.Server['ClockWarning']) { Set-SetupStatus 'The reported times differ by more than five minutes. Check both clocks before asking to join.' 'Wait' }
             $controls.Connect.Visibility = 'Visible'
             $controls.ServerName.Text = $Result.Name
             $controls.ConfiguredUrl.Text = Format-SetupAddress $Result.Server.ServerUrl
@@ -476,6 +483,13 @@ function Set-SetupResult($Result) {
             Set-SetupStatus $Result.Message 'Error'
             if ($Result['Field'] -ceq 'Code' -or $controls.CertificateRequests.IsChecked) { $controls.Optional.IsExpanded = $true }
             if ($Result['Field']) { $focus = $Result.Field }
+        }
+        'Space' {
+            $state.Next = 'Check'
+            $controls.Heading.Text = 'Free space for the agent'
+            Set-SetupState 'State' 'Error' 'Not enough space'
+            Set-SetupText $controls.Intro $Result.Message
+            $controls.Action.Content = 'Try again'
         }
         'Unreachable' {
             $state.Next = 'Check'
@@ -616,7 +630,7 @@ function Set-SetupResult($Result) {
             } else {
                 $controls.Heading.Text = 'Confirm this computer in VERNIMP'
                 Set-SetupState 'State' 'Wait' 'Waiting for approval'
-                Set-SetupText $controls.Intro 'In VERNIMP, open **Systems**, **Agents** and choose **Compare and confirm** for this computer. Check its DNS name and source IP, and compare the full fingerprint below before you confirm.'
+                Set-SetupText $controls.Intro 'In VERNIMP, open **Systems**, **Agents** and choose **Compare and confirm** for this computer. Check its DNS name and source IP. Enter the full key fingerprint below in the console. Stop if it differs. After confirmation, return here and choose **Install service**.'
                 $controls.Checked.Visibility = 'Visible'
                 $controls.Checked.IsChecked = $false
                 $controls.ServiceStep.Visibility = 'Visible'
@@ -696,7 +710,7 @@ function Set-SetupResult($Result) {
                 $controls.Heading.Text = 'The agent is installed'
                 Set-SetupState 'State' 'Ok' 'Installed'
                 if ($Result['Known']) {
-                    Set-SetupText $controls.Intro 'The VERNIMP server answered and knows this computer. Its latest contact is shown in VERNIMP under **Systems**, **Agents**. The agent changes a certificate only where delivery is allowed. You can close this window.'
+                    Set-SetupText $controls.Intro 'The VERNIMP server answered and knows this computer. Its latest contact is shown in VERNIMP under **Systems**, **Agents**. After first contact, open the computer and choose **Inspect now**. New computers start in **Inspect only**. Choose **Allow delivery** separately when ready.'
                 } else {
                     Set-SetupText $controls.Intro 'Setup could not confirm the connection yet. In VERNIMP, open **Systems**, **Agents** and check the latest contact of this computer. The agent keeps trying by itself.'
                 }
@@ -720,6 +734,7 @@ function Set-SetupResult($Result) {
                 $controls.Heading.Text = 'Setup needs attention'
                 Set-SetupState 'State' 'Error' 'Not finished'
                 Set-SetupText $controls.Intro $Result.Message
+                Set-SetupText $controls.Advice 'If installation started, check %ProgramData%\VERNIMP-Worker\agent-install.log. For support, share the failed step and message only. Keep codes, keys and tokens private.'
             }
         }
     }
@@ -851,6 +866,12 @@ $timer.Add_Tick({ Complete-SetupStep })
 $watch.Add_Tick({ Test-SetupWatch })
 # After a refused value Enter answers again once something was changed.
 $edited = { $controls.Action.IsDefault = $state.Next -ceq 'Enrol'; Update-SetupAction }
+$controls.RootConfirmed.Add_Checked({
+    if ($state.Next -ceq 'Enrol') { Set-SetupState 'State' 'Ok' 'You confirmed the address and root certificate' }
+})
+$controls.RootConfirmed.Add_Unchecked({
+    if ($state.Next -ceq 'Enrol') { Set-SetupState 'State' 'Wait' 'Compare the address and root certificate' }
+})
 $controls.Code.Add_PasswordChanged($edited)
 foreach ($box in @($controls.RootConfirmed, $controls.CertificateRequests)) { $box.Add_Checked($edited); $box.Add_Unchecked($edited) }
 $controls.ServerName.Add_TextChanged($edited)
