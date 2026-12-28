@@ -78,6 +78,9 @@
   };
   const lower = (label) => (/^[A-Z]{2,}/.test(label) ? label : label[0].toLowerCase() + label.slice(1));
   const managedText = (p) => new Intl.ListFormat('en-GB').format(INTUNE_KINDS.filter(([kind]) => managedKinds(p).includes(kind)).map(([, label]) => lower(label)));
+  // The asterisk alone is the entry of the API for any common name. The form offers it in words, but only with Intune,
+  // where each request has a challenge of its own.
+  const anyCommonName = (names) => names?.commonNames?.length === 1 && names.commonNames[0] === '*';
   const filled = (lines) => (lines || []).some((line) => line.trim());
 
   const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -282,6 +285,9 @@
     ];
   };
 
+  // Not next to names managed by Intune, which are a choice of their own, and not for a public CA, which issues DNS names only.
+  const mayAllowAny = (p, v, { ca, intuneNames }) => authOf(p, v) === 'intune' && !isEST(p || v) && !isPublic(ca) && !managedKinds(p || {}).length && !intuneNames;
+
   function profileFields(p, { caProfiles, dnsProfiles = [], estAvailable, serverAddressSet, intuneNames, registrations = {}, returned, purpose }, values = {}) {
     const printer = purpose === 'printer', windows = purpose === 'intune';
     const ca = caProfiles.find((c) => c.id === (p ? p.caId : values.caId));
@@ -301,7 +307,16 @@
     const kinds = p ? managedKinds(p) : (values.intuneKinds || intuneFields.find((f) => f.name === 'intuneKinds')?.value || []);
     const beside = (key, label, hint) => (!managed ? { label, hint } : { label: `Allowed ${lower(label)}`, hint: kinds.includes(LIST_OF[key]?.[0]) ? LIST_OF[key][1] : hint });
     const number = (name, label, extra) => ({ name, label, type: 'number', min: 1, value: p?.[name], column: 'right', half: true, ...extra });
-    const anyName = (_, all) => NAMES.some(([key]) => all[key]?.length) ? '' : 'Allow at least one kind of name.';
+    const offersAny = mayAllowAny(p, values, { ca, intuneNames });
+    // The box starts selected only for a saved profile that could have it, and never over a list that somebody has
+    // entered since. The form keeps values across a redraw, so a tick from before a change of the method is dropped. A box that
+    // somebody cleared stays cleared.
+    if (!offersAny && values.anyCommonName) delete values.anyCommonName;
+    const savedAny = !!p && mayAllowAny(p, p, { ca, intuneNames }) && anyCommonName(p.names);
+    const startsAny = savedAny && !filled(values.commonNames);
+    const anyName = (_, all) => (offersAny && all.anyCommonName) || NAMES.some(([key]) => all[key]?.length) ? ''
+      : offersAny ? 'Allow at least one kind of name, or select “Allow any common name”.' : 'Allow at least one kind of name.';
+    const namesSection = purpose ? 'Allowed names (at least one required)' : 'Allowed names';
     return [
       { name: 'name', label: 'Profile name', section: 'Profile', required: true, maxLength: 120, value: p?.name },
       !p && !purpose && protocolField({ estAvailable, serverAddressSet }),
@@ -347,9 +362,13 @@
           options: [{ value: 'intune', label: html`Names managed by Intune<small>Intune compares every request with the names in its own certificate profile.</small>` },
             { value: 'list', label: html`Only names on this list<small>A name also has to match what you enter below.</small>` }] }),
       ...intuneFields,
-      ...(publicCA ? NAMES.slice(0, 1) : NAMES).map(([key, label, hint], i) => ({ name: key, ...beside(key, label, (printer || est) && key === 'uriPrefixes' ? 'The start of allowed URIs, for example https://example.test/printers.' : hint), type: 'list', rows: 2, value: p?.names[key] || [],
-        ...(i === 0 ? { ...(!publicCA && !(canManage && authOf(p, values) === 'intune') && { section: 'Allowed names' }), ...(!managed && { validate: anyName, validateEmpty: true, validateWith: NAMES.slice(1).map(([other]) => other) }),
-          ...(purpose && !managed && { section: 'Allowed names (at least one required)', required: publicCA }) } : {}),
+      offersAny && { name: 'anyCommonName', label: 'Allow any common name', section: namesSection, type: 'checkbox', value: startsAny,
+        hint: 'VERNIMP asks Intune about each request, then accepts the common name in it. Alternative names and other subject fields still need an entry below.' },
+      ...(publicCA ? NAMES.slice(0, 1) : NAMES).map(([key, label, hint], i) => ({ name: key, ...beside(key, label, (printer || est) && key === 'uriPrefixes' ? 'The start of allowed URIs, for example https://example.test/printers.' : hint), type: 'list', rows: 2,
+        value: key === 'commonNames' && savedAny ? [] : p?.names[key] || [],
+        ...(offersAny && key === 'commonNames' && { showWhen: (v) => !(v.anyCommonName ?? startsAny) }),
+        ...(i === 0 ? { ...(!publicCA && !offersAny && !(canManage && authOf(p, values) === 'intune') && { section: 'Allowed names' }), ...(!managed && { validate: anyName, validateEmpty: true, validateWith: [...(offersAny ? ['anyCommonName'] : []), ...NAMES.slice(1).map(([other]) => other)] }),
+          ...(purpose && !managed && { ...(!offersAny && { section: namesSection }), required: publicCA }) } : {}),
         // A list with entries still counts when Intune manages names, so it stays in sight.
         ...((managed ? !filled(listed(key)) : i > 1) && { advanced: true }) })),
       adcs && accountNote(p),
@@ -385,6 +404,7 @@
     const est = isEST(p || v);
     const fixedManaged = !!p && managedKinds(p).length > 0;
     const authorization = est ? 'one_time' : fixedManaged ? 'intune' : v.authorization;
+    const any = mayAllowAny(p, { ...v, authorization }, { ca, intuneNames }) && v.anyCommonName;
     const subject = {};
     for (const line of v.subject || []) {
       const [field, ...value] = line.split('=');
@@ -392,7 +412,7 @@
     }
     return {
       name: v.name, protocol: est ? 'est' : 'scep', caId: p ? p.caId : v.caId, authorization,
-      names: { ...Object.fromEntries(NAMES.map(([key]) => [key, !publicCA || key === 'dns' ? v[key] || [] : []])), subject,
+      names: { ...Object.fromEntries(NAMES.map(([key]) => [key, !publicCA || key === 'dns' ? v[key] || [] : []])), ...(any && { commonNames: ['*'] }), subject,
         ...(fixedManaged ? { intune: managedKinds(p) }
           : !p && intuneNames && authorization === 'intune' && !publicCA && v.nameSource === 'intune' && { intune: v.intuneKinds?.length ? v.intuneKinds : ['common_name'] }) },
       ...(publicCA ? { dnsProfileIds: v.dnsProfileIds, keyUsages: [], extendedKeyUsages: ['server_auth'], validityDays: 0 }
@@ -1063,6 +1083,12 @@
       <li>Windows may accept such a certificate as the sign-in of the account with that name, and whoever holds a device can forge names like <code>{{DeviceName}}</code>.</li>`}`;
   }
 
+  function anyNames(p) {
+    const alternative = allowedText({ ...p.names, commonNames: [], subject: {} }), fields = subjectLines(p.names.subject);
+    return html`<li>Under <strong>Subject name format</strong>, use any common name, for example <code>CN={{AAD_Device_ID}}</code>. ${fields.length ? html`Of the other fields, add only: <span class="break">${fields.join(', ')}</span>.` : 'Add no other field.'}</li>
+      <li>${alternative ? html`Under <strong>Subject alternative name</strong>, add only names that match: <span class="break">${alternative}</span>.` : html`Leave <strong>Subject alternative name</strong> empty.`}</li>`;
+  }
+
   // Intune renews when this percentage of the lifetime is left. It must lie inside the renewal window.
   // The format has the mark, so only administrators get it, with the script.
   const markedFormat = (script) => script?.subject ? html`<code class="break">${script.subject}</code>` : 'the value that an administrator sees on this page';
@@ -1074,7 +1100,7 @@
         ${one ? html`<li>Create exactly one <strong>SCEP certificate</strong> profile, for Windows. Do not assign it yet. The mark is lost if a device can have it before VERNIMP has checked the others.</li>`
           : html`<li>Create a <strong>SCEP certificate</strong> profile for each platform and assign it to the same groups as the trusted certificate profiles.</li>`}
         ${isDevice(p) ? html`<li>${one ? 'Set' : 'For Windows devices, set'} <strong>Certificate type</strong> to Device and <strong>Subject name format</strong> to ${markedFormat(script)}. Leave <strong>Subject alternative name</strong> empty, and leave out {{OnPremisesSecurityIdentifier}}.${script?.subject && html`<div class="actions">${copyButton('subject name format', script.subject)}</div>`}</li>`
-          : managedKinds(p).length ? managedNames(p, isADCS(ca)) : html`<li>Choose a subject and alternative names that this profile allows: ${allowedText(p.names)}.</li>`}
+          : managedKinds(p).length ? managedNames(p, isADCS(ca)) : anyCommonName(p.names) ? anyNames(p) : html`<li>Choose a subject and alternative names that this profile allows: ${allowedText(p.names)}.</li>`}
         <li>Set <strong>Key usage</strong> to ${p.keyUsages.includes('key_encipherment') ? 'Digital signature and Key encipherment' : 'Digital signature'}, <strong>Key size</strong> to ${p.keyTypes.map((k) => k.slice(4)).filter((size) => size !== '3072').join(' or ') || '2048 or 4096, after you allow one of them in this profile'} and <strong>Extended key usage</strong> to ${labels(usageChoices, p.extendedKeyUsages)}. Use SHA-2 where you can choose it.${p.keyTypes.includes('rsa-4096') && ' On Windows, 4096 needs the Software KSP.'}</li>
         <li>Under <strong>Root certificate</strong>, choose the trusted certificate profile with the root certificate.</li>
         ${p.allowRenewal && !isOrdered(ca) && renewalShare(p) > 0 && html`<li>Set <strong>Renewal threshold</strong> to at most ${renewalShare(p)} %. This profile renews from ${plural(p.renewalDays, 'day')} before expiry.</li>`}
@@ -1101,7 +1127,7 @@
       ${publicCA && html`<div><dt>DNS providers</dt><dd>${p.dnsProfileIds.map((id) => dnsProfiles.find((d) => d.id === id)?.name || id).join(', ')}</dd></div>`}
       ${managedKinds(p).length > 0 && html`<div><dt>Managed by Intune</dt><dd>${managedText(p).replace(/^./, (c) => c.toUpperCase())}<small>Intune confirms them for every request.</small></dd></div>`}
       ${p.withoutList && html`<div><dt>Allowed devices</dt><dd>Every device that Intune assigns the profile to<small>Without a list of device IDs.</small></dd></div>`}
-      ${allowedList(p.names).map(([label, values]) => html`<div><dt>${isDevice(p) && label === 'Common names' ? 'Allowed device IDs' : label}</dt><dd class="break">${values.join(', ')}${isDevice(p) && may('manage') && html`<div class="actions">${button('Remove the list…', { action: 'unlist-scep-profile' })}</div>`}</dd></div>`)}
+      ${allowedList(p.names).map(([label, values]) => html`<div><dt>${isDevice(p) && label === 'Common names' ? 'Allowed device IDs' : label}</dt><dd class="break">${label === 'Common names' && anyCommonName(p.names) ? 'Any' : values.join(', ')}${isDevice(p) && may('manage') && html`<div class="actions">${button('Remove the list…', { action: 'unlist-scep-profile' })}</div>`}</dd></div>`)}
       <div><dt>Certificate use</dt><dd>${labels(usageChoices, p.extendedKeyUsages)}${p.keyUsages.includes('key_encipherment') && html`<small>With key encipherment</small>`}</dd></div>
       <div><dt>Device keys</dt><dd>${labels(keyChoices, p.keyTypes)}</dd></div>
       <div><dt>Validity</dt><dd>${publicCA ? 'Set by the CA' : isADCS(ca) ? 'Set by the template' : plural(p.validityDays, 'day')}</dd></div>
