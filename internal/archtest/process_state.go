@@ -100,6 +100,7 @@ func reviewedState(path, name string) bool {
 		"internal/dnsprovider/recordapi/providers.go":   "digitalOcean vultr",
 		"internal/dnsprovider/rfc2136/rfc2136.go":       "algorithms",
 		"internal/internalca/internalca.go":             "localRanges",
+		"internal/mailframe/frame.go":                   "source mark frame inline", // embedded files, a template and a pattern
 		"internal/netguard/acme.go":                     "acmeIdentifierOID subjectAltNameOID",
 		"internal/netguard/destination.go":              "privateNetworks destinationSpecialRanges",
 		"internal/netguard/netguard.go":                 "ErrBlockedAddress ErrAddressPin ErrAddressOutside ErrPublicOnly ErrLoopback ErrPrivateOnly metadata cgnat thisNet nat64 siit sixToFour v4Compat localNAT64 teredo",
@@ -109,7 +110,6 @@ func reviewedState(path, name string) bool {
 		"internal/notify/conditions.go":                 "explanations systemObjects objectWords objectQueries",
 		"internal/notify/http_transport.go":             "trustedRoots",
 		"internal/notify/installation.go":               "installationAlerts",
-		"internal/notify/overview_mail.go":              "overviewSource overviewTemplate",
 		"internal/notify/scope.go":                      "sharedObjects",
 		"internal/notify/syslog.go":                     "sdEscape cefHeader cefValue",
 		"internal/pki/import.go":                        "ErrPFXPassword",
@@ -178,7 +178,6 @@ func reviewedState(path, name string) bool {
 		"internal/reports/customer/devices.go":        "deviceStates", // fixed state order
 
 		"internal/reports/customer/logo.go":   "svgElements svgPaint svgGeometry svgKnown",
-		"internal/reports/customer/mail.go":   "mailSource mailPage",
 		"internal/reports/customer/page.go":   "source page",
 		"internal/reports/customer/render.go": "latin",
 		"internal/reports/customer/say_de.go": "germanMonths germanDays",

@@ -249,6 +249,7 @@ func TestThirdPartyNoticesAreComplete(t *testing.T) {
 // VERNIMP except the Lato fonts (SIL Open Font License 1.1, see REUSE.toml). Name a new one here only when its origin and license are known.
 var artwork = []string{
 	"docs/images/overview-dark.png", "docs/images/overview.png",
+	"internal/mailframe/mark.png", // web/brand/mark-dark-512.png, smaller
 	"web/brand/apple-touch-icon.png", "web/brand/favicon-32.png", "web/brand/icon-192.png", "web/brand/icon-512.png",
 	"web/brand/mark-512.png", "web/brand/mark-dark-512.png", "web/brand/sign-in-art.jpg",
 	"web/static/fonts/Lato-Bold.ttf", "web/static/fonts/Lato-Regular.ttf", "web/static/fonts/Lato-Semibold.ttf",

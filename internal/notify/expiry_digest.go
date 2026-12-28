@@ -24,11 +24,8 @@ type ExpiryWindow struct {
 func (d ExpiryWindow) text() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Certificate expiry and renewal attention through %s.\n", date(d.Through))
-	for _, section := range []struct {
-		title string
-		items []DigestItem
-	}{{"Expired", d.Expired}, {"Upcoming expiries", d.UpcomingExpiries}, {"Renewal attention", d.RenewalAttention}} {
-		fmt.Fprintf(&b, "\n%s\n", section.title)
+	for _, section := range d.sections() {
+		fmt.Fprintf(&b, "\n%s\n", section.heading)
 		if len(section.items) == 0 {
 			fmt.Fprintln(&b, "None.")
 		}
@@ -40,6 +37,10 @@ func (d ExpiryWindow) text() string {
 		fmt.Fprintln(&b, "\nAdditional entries are available in the console.")
 	}
 	return b.String()
+}
+
+func (d ExpiryWindow) sections() []digestSection {
+	return []digestSection{{"Expired", d.Expired}, {"Upcoming expiries", d.UpcomingExpiries}, {"Renewal attention", d.RenewalAttention}}
 }
 
 func (s *Service) scheduleExpiryDigest(ctx context.Context, tx *sql.Tx, r Rule, now, next time.Time) error {

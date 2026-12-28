@@ -90,15 +90,16 @@ test('the weekly mail from turning it on to turning it off', async () => {
   assert.deepEqual(weekly.schedule, { frequency: 'weekly', weekday: 1, hour: 7, time_zone: zone });
   assert.match(await page.text('.rp-side'), /Every week.*Monday, 07:00.*it@example\.test.*operations@example\.test.*They get the alerts as well/s);
 
-  // The page shows the mail itself: its own look, no scripts and pictures, links into this console.
+  // The page shows the mail itself: its own look, no scripts and nothing to load, links into this console.
   await page.wait("document.querySelector('#weekly-mail')?.shadowRoot", 'the mail');
   assert.equal(await page.text('.rp-subject b'), (await send('GET', 'overview-mail?rule=' + weekly.id, undefined, 200)).mail.subject);
   assert.match(await mail(page, 'doc.textContent'), /Sent every Monday at 07:00/);
-  assert.equal(await mail(page, "getComputedStyle(doc.querySelector('h1')).fontSize"), '21px');
+  assert.equal(await mail(page, "getComputedStyle(doc.querySelector('h1')).fontSize"), '20px');
   assert.equal(await mail(page, "doc.querySelectorAll('script, img, [onclick], [src]').length"), 0);
+  await page.wait("document.querySelector('#weekly-mail').shadowRoot.querySelector('canvas[role=img][aria-label=Logo]')?.width === 64", 'the drawn logo');
   assert.equal(await mail(page, "[...doc.querySelectorAll('a')].every((a) => a.getAttribute('href')?.startsWith('#'))"), true);
   await page.scheme('dark');
-  assert.equal(await mail(page, "getComputedStyle(doc.querySelector('.page')).backgroundColor"), 'rgb(20, 27, 33)');
+  assert.equal(await mail(page, "getComputedStyle(doc.querySelector('.page')).backgroundColor"), 'rgb(11, 14, 18)');
   await page.scheme('light');
   await shot(page, 'on');
   // It uses the page to its edge, as every other one. The settings keep their width.
@@ -177,6 +178,8 @@ test('the weekly mail from turning it on to turning it off', async () => {
   // What takes a week to happen is answered here.
   const real = await send('GET', 'overview-mail?rule=' + weekly.id, undefined, 200);
   const later = (hours) => new Date(Date.now() + hours * 3600000).toISOString();
+  // This server has no address, so its mail has no links. With one they open the page of this console.
+  real.mail.html = real.mail.html.replace('</h1>', '</h1><p><a class="link" href="https://vernimp.example.test/#certificates/a" style="color:#285691">app.example.test</a></p>');
   const answer = { body: real };
   const sent = { body: { state: 'sent', steps: [] } };
   await page.rules([{ match: (url, method) => method === 'GET' && new URL(url).pathname === '/api/v1/overview-mail', fulfill: answer },
@@ -188,6 +191,7 @@ test('the weekly mail from turning it on to turning it off', async () => {
     assert.ok(await page.eval("document.querySelectorAll('.rp-says .primary').length") <= 1, 'one main button');
   };
   await show({ state: 'sent', sent_at: later(-2) }, '/accepted the last one/');
+  assert.deepEqual(await mail(page, "[...doc.querySelectorAll('a')].map((a) => a.getAttribute('href'))"), ['#certificates/a']);
   await shot(page, 'sent');
   // The next person at this browser is somebody else: no address is kept.
   await dialog(page, 'weekly-send');

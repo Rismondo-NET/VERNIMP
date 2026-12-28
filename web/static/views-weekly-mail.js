@@ -16,18 +16,34 @@
   // ---- the mail -------------------------------------------------------------------------------
   // Only these elements are built again, in a shadow tree. The styles are set one by one, because the console
   // allows no style attributes, and a link opens the page of this console.
-  const known = new Set('h1 h2 p table tbody tr td strong span br a'.split(' '));
+  const known = new Set('h1 h2 p table tbody tr th td strong span br a'.split(' '));
   function rebuild(node, depth = 0) {
     if (node.nodeType !== 1) return document.createTextNode(node.nodeType === 3 ? node.textContent : '');
+    if (node.localName === 'img') return picture(node);
     if (depth > 24 || !known.has(node.localName)) throw new Error('Unexpected mail structure');
     const copy = document.createElement(node.localName), style = node.dataset.style || '';
     if (node.className) copy.className = node.className;
     if (!/url\s*\(/i.test(style)) copy.style.cssText = style;
-    for (const name of ['role', 'width', 'cellpadding', 'cellspacing', 'align']) if (node.hasAttribute(name)) copy.setAttribute(name, node.getAttribute(name));
+    for (const name of ['role', 'width', 'cellpadding', 'cellspacing', 'align', 'valign', 'scope']) if (node.hasAttribute(name)) copy.setAttribute(name, node.getAttribute(name));
     const page = node.localName === 'a' && /#[a-z][\w./?=&%-]*$/i.exec(node.getAttribute('href') || '');
     if (page) copy.setAttribute('href', page[0]);
     copy.append(...[...node.childNodes].map((child) => rebuild(child, depth + 1)));
     return copy;
+  }
+  // The mail carries its logo. The console allows no picture from inside a page, so it is drawn.
+  function picture(node) {
+    const [, data] = /^data:image\/png;base64,([a-z0-9+/=]+)$/i.exec(node.getAttribute('src')) || [];
+    if (!data) throw new Error('Unexpected picture in the mail');
+    const canvas = document.createElement('canvas');
+    canvas.setAttribute('role', 'img');
+    canvas.setAttribute('aria-label', node.alt);
+    canvas.style.cssText = `display:block;width:${Number(node.getAttribute('width'))}px;height:${Number(node.getAttribute('height'))}px`;
+    createImageBitmap(new Blob([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], { type: 'image/png' })).then((image) => {
+      canvas.width = image.width;
+      canvas.height = image.height;
+      canvas.getContext('2d').drawImage(image, 0, 0);
+    }).catch(() => canvas.replaceWith(node.alt));
+    return canvas;
   }
   function showMail(host, source) {
     const parsed = document.createElement('template');
@@ -36,9 +52,7 @@
     const sheet = new CSSStyleSheet();
     sheet.replaceSync(parsed.content.querySelector('style').textContent);
     const page = document.createElement('div');
-    page.className = 'page';
     page.lang = 'en';
-    page.style.background = '#ffffff';
     page.append(rebuild(parsed.content.querySelector('table')));
     const shadow = host.attachShadow({ mode: 'open' });
     shadow.adoptedStyleSheets = [sheet];
