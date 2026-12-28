@@ -1,6 +1,62 @@
 # Unattended setup, the protected code file and adoption requests. No real enrolment, task,
 # registry, service, network or elevated process: every machine step is a local fake.
 BeforeAll { Set-StrictMode -Version 3 }
+Describe 'Windows service script policy' {
+    BeforeAll { . "$PSScriptRoot/../Windows.ps1" }
+
+    It 'uses the service scopes and the measured Windows default even with inherited Process Bypass' {
+        # Machine policy, SYSTEM user policy, SYSTEM current user, local machine, Windows default, expected.
+        $u = 'Undefined'
+        foreach ($case in @(
+            @($u,$u,$u,'Restricted','RemoteSigned','Restricted'),
+            @($u,$u,$u,'AllSigned','RemoteSigned','AllSigned'),
+            @($u,$u,$u,$u,'Restricted','Restricted'),
+            @($u,$u,$u,$u,'RemoteSigned','RemoteSigned'),
+            @($u,$u,$u,$u,'Unrestricted','Unrestricted'),
+            @($u,$u,$u,'RemoteSigned','Restricted','RemoteSigned'),
+            @($u,$u,'AllSigned','Bypass','RemoteSigned','AllSigned'),
+            @($u,'Restricted','Bypass','RemoteSigned','RemoteSigned','Restricted'),
+            @('RemoteSigned','Restricted','AllSigned','Restricted','Restricted','RemoteSigned'),
+            @('AllSigned',$u,$u,'Unrestricted','RemoteSigned','AllSigned')
+        )) {
+            $scopes = @{ MachinePolicy = $case[0]; SystemUserPolicy = $case[1]; SystemCurrentUser = $case[2]; LocalMachine = $case[3]; Default = $case[4]
+                Process = 'Bypass'; CurrentUser = 'AllSigned'; UserPolicy = 'Unrestricted' }
+            Get-WorkerServicePolicy $scopes | Should -BeExactly $case[5]
+        }
+        $scopes.MachinePolicy = 'unexpected'
+        { Get-WorkerServicePolicy $scopes } | Should -Throw '*policy_unavailable*'
+    }
+
+    It 'asks Windows PowerShell for the machine scopes and the default, not for the inherited Bypass' {
+        function Invoke-PolicyChild {
+            param([switch] $NoProfile, [switch] $NonInteractive, [string] $Command)
+            if (!$NoProfile -or !$NonInteractive -or $args.Count) { throw 'unexpected invocation' }
+            if ($Command -notlike 'Remove-Item Env:PSExecutionPolicyPreference *; Get-ExecutionPolicy -Scope MachinePolicy; Get-ExecutionPolicy -Scope LocalMachine; Get-ExecutionPolicy -Scope UserPolicy; Get-ExecutionPolicy -Scope CurrentUser; Get-ExecutionPolicy') { throw 'unexpected policy probe' }
+            return $answer
+        }
+        function Get-WorkerServicePolicy($Scopes) { return $Scopes }
+        $LASTEXITCODE = 0
+        $answer = 'Restricted','RemoteSigned','Undefined','Undefined','Restricted'
+        $scopes = Read-WorkerServicePolicy 'Invoke-PolicyChild'
+        $scopes.MachinePolicy | Should -BeExactly 'Restricted'
+        $scopes.LocalMachine | Should -BeExactly 'RemoteSigned'
+        # The machine policy keeps this away from the registry of the computer that runs the test.
+        foreach ($case in @(@('Undefined','Undefined','RemoteSigned','RemoteSigned'), @('Undefined','Bypass','Bypass','Restricted'), @('Unrestricted','Undefined','Unrestricted','Restricted'))) {
+            $answer = @('AllSigned','Undefined') + $case[0..2]
+            (Read-WorkerServicePolicy 'Invoke-PolicyChild').Default | Should -BeExactly $case[3]
+        }
+        $answer = 'Restricted','RemoteSigned'
+        { Read-WorkerServicePolicy 'Invoke-PolicyChild' } | Should -Throw '*policy_unavailable*'
+    }
+
+    It 'refuses a blocked service before AppLocker and explains the policy' {
+        function Read-WorkerServicePolicy { return $blocked }
+        foreach ($blocked in 'Restricted','AllSigned') {
+            { Assert-WorkerInstallationPolicy } | Should -Throw "*script policy of this computer ($blocked)*Nothing was changed or sent*"
+        }
+    }
+}
+
 Describe 'Unattended Windows setup' {
     BeforeAll {
         $worker = [IO.Path]::GetFullPath("$PSScriptRoot/..")
@@ -218,7 +274,7 @@ exit ([int][IO.File]::ReadAllText((Join-Path $PSScriptRoot 'installer-exit.txt')
             $script:Root = 'c' * 64
             function Assert-WorkerAdmin { if ($script:Fake.NotAdmin) { throw 'admin' } }
             function Assert-WorkerRuntime { }
-            function Assert-WorkerInstallationPolicy { }
+            function Assert-WorkerInstallationPolicy { if ($script:Fake['PolicyBlocked']) { throw 'Restricted' } }
             function Get-WorkerDirectory { return (Join-Path $script:Flow 'state') }
             . "$worker/State.ps1"
             function Open-WorkerRemovalGuard { $script:Fake.Calls.Add('guard'); [IO.MemoryStream]::new() }
@@ -336,6 +392,9 @@ exit ([int][IO.File]::ReadAllText((Join-Path $PSScriptRoot 'installer-exit.txt')
         }
 
         It 'stops before any change with a distinct code for each refusal' {
+            Invoke-Case "/S /ROOTSHA256=$script:Root" @{ PolicyBlocked = $true } | Should -Be 11
+            $script:Fake.Calls.Count | Should -Be 0
+            Get-InstallerCall | Should -BeExactly ''
             Invoke-Case "/ROOTSHA256=$script:Root" | Should -Be 10
             Invoke-Case "/S /ROOTSHA256=$script:Root" @{ BadPackage = $true } | Should -Be 12
             # A damaged file comes before a missing root.

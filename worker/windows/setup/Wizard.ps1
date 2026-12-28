@@ -258,6 +258,7 @@ function Show-SetupIdentity($Result, [bool] $Whole = $false) {
     Show-SetupFacts $Result $true
 }
 $confirmIn = 'In VERNIMP, **Install an agent** now shows this computer. If it is closed, open **Systems**, **Agents** and choose **Compare and confirm** there. Check the name, source IP and all four groups of the match code. Stop if anything differs.'
+$unknownRequest = 'No answer arrived. We don''t know whether the server has the request. Look under **Systems**, **Agents**. If this computer is listed, compare and confirm only a match. If it is missing, check the connection and reopen setup. Choose **Connect again** only if offered.'
 $mayClose = ' You can close this window, the installed service keeps waiting.'
 
 # States only what setup observed about the first tray start. The command is the fixed sign-in command:
@@ -620,11 +621,15 @@ function Set-SetupResult($Result) {
             $state.Next = 'Install'
             Show-SetupIdentity $Result (!$Result['Adoption'])
             if ($Result['Adoption']) {
-                # Reached when the request was sent but the service did not install, or when setup
-                # is reopened for such a request. No second request is sent from here.
-                $controls.Heading.Text = 'Request sent'
-                Set-SetupState 'State' 'Wait' 'Windows service not installed yet'
-                Set-SetupText $controls.Intro 'The request reached the server. Install the Windows service now. It finishes setup in the background once an administrator confirms this computer in VERNIMP under **Systems**, **Agents**.'
+                if ($Result['Sent']) {
+                    $controls.Heading.Text = 'Request sent'
+                    Set-SetupState 'State' 'Wait' 'Windows service not installed yet'
+                    Set-SetupText $controls.Intro 'The request reached the server. Install the Windows service now. It finishes setup in the background once an administrator confirms this computer in VERNIMP under **Systems**, **Agents**.'
+                } else {
+                    $controls.Heading.Text = 'The request may have been sent'
+                    Set-SetupState 'State' 'Wait' 'No answer from the server'
+                    Set-SetupText $controls.Intro ($unknownRequest + ' **Install service** uses the saved request. It does not send another one.')
+                }
                 $controls.Checked.Visibility = 'Collapsed'
                 if ($Result['ServiceFailed']) { Set-SetupStatus $Result.ServiceFailed 'Error' }
             } else {
@@ -638,35 +643,22 @@ function Set-SetupResult($Result) {
             $controls.Action.Content = 'Install service'
             $controls.CloseSetup.Content = 'Finish later'
         }
-        'Submitted' {
-            # Like unattended setup: the service is installed and claims in the background.
+        'Pending' {
+            Set-SetupStatus 'The agent is still waiting for its identity. Check that this computer is confirmed in VERNIMP under Systems, Agents, then choose Install service again in a few seconds. No new code is needed.' 'Wait'
+        }
+        { $_ -cin @('Submitted','Waiting') } {
             $state.ExitCode = 0
             Show-SetupIdentity $Result
             if ($Result['Sent']) {
                 $controls.Heading.Text = 'Confirm this computer in VERNIMP'
                 Set-SetupState 'State' 'Wait' 'Waiting for approval'
-                Set-SetupText $controls.Intro ($confirmIn + $mayClose)
+                $intro = $confirmIn + $mayClose
             } else {
                 $controls.Heading.Text = 'The request may have been sent'
                 Set-SetupState 'State' 'Wait' 'No answer from the server'
-                Set-SetupText $controls.Intro 'The Windows service is installed and keeps trying with the saved request. Look for this computer in VERNIMP under **Systems**, **Agents**. Do not run setup again or send a second request.'
+                $intro = $unknownRequest + ' The installed service checks the saved request. It does not send another one.'
             }
-            Show-SetupTray $Result
-            Show-SetupDcNote $(if ($Result['DomainController']) { $dcLater })
-            Watch-SetupIdentity $Result
-            $controls.Action.Visibility = 'Collapsed'
-            $controls.CloseSetup.Content = 'Close'
-        }
-        'Pending' {
-            Set-SetupStatus 'The agent is still waiting for its identity. Check that this computer is confirmed in VERNIMP under Systems, Agents, then choose Install service again in a few seconds. No new code is needed.' 'Wait'
-        }
-        'Waiting' {
-            # The service is installed, by unattended setup or by this one before. Nothing to do here except compare.
-            $state.ExitCode = 0
-            Show-SetupIdentity $Result
-            $controls.Heading.Text = 'Confirm this computer in VERNIMP'
-            Set-SetupState 'State' 'Wait' 'Waiting for approval'
-            Set-SetupText $controls.Intro ($confirmIn + $mayClose)
+            Set-SetupText $controls.Intro $intro
             if ($state.Tray) { Show-SetupTray $state.Tray }
             Watch-SetupIdentity $Result
             Show-SetupDcNote $(if ($Result['DomainController']) { $dcLater })
@@ -675,7 +667,7 @@ function Set-SetupResult($Result) {
             if ($Result['Update']) {
                 # Optional. Closing keeps the request and the installed version.
                 $installed = if ($Result.Update.From) { 'version ' + $Result.Update.From } else { 'an older version' }
-                Set-SetupText $controls.Intro ($confirmIn + ' This setup has version ' + $Result.Update.To + ' of the agent, and ' + $installed + ' is installed. **Update agent** installs it now. This computer keeps its request either way.' + $mayClose)
+                Set-SetupText $controls.Intro ($intro + ' This setup has version ' + $Result.Update.To + ' of the agent, and ' + $installed + ' is installed. **Update agent** installs it now. This computer keeps its request either way.')
                 $state.Next = 'Update'
                 $controls.Action.Content = 'Update agent'
                 $controls.Action.Visibility = 'Visible'

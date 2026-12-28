@@ -22,14 +22,65 @@ function Assert-WorkerRuntime {
 function Assert-WorkerBuild([int] $Build) {
     if ($Build -lt 17763) { throw 'VERNIMP requires Windows Server 2019 (build 17763) or later.' }
 }
+# Windows PowerShell runs the service as LocalSystem. Neither the installer's
+# user scopes nor its Process scope (also inherited by child processes) apply.
+function Get-WorkerServicePolicy($Scopes) {
+    foreach ($name in 'MachinePolicy','SystemUserPolicy','SystemCurrentUser','LocalMachine','Default') {
+        $value = $Scopes[$name]
+        if ($value -isnot [string]) { throw 'policy_unavailable' }
+        if ($value -eq 'Undefined') { continue }
+        if ($value -notin @('Restricted','AllSigned','RemoteSigned','Unrestricted','Bypass')) { throw 'policy_unavailable' }
+        return $value
+    }
+    throw 'policy_unavailable'
+}
+
+function Read-WorkerServicePolicy([string] $Target) {
+    # Query the edition that runs the scripts, even when setup runs in PowerShell 7.
+    # The last value is the effective policy without an inherited Process scope.
+    $values = @(& $Target -NoProfile -NonInteractive -Command 'Remove-Item Env:PSExecutionPolicyPreference -ErrorAction SilentlyContinue; Get-ExecutionPolicy -Scope MachinePolicy; Get-ExecutionPolicy -Scope LocalMachine; Get-ExecutionPolicy -Scope UserPolicy; Get-ExecutionPolicy -Scope CurrentUser; Get-ExecutionPolicy')
+    if ($LASTEXITCODE -ne 0 -or $values.Count -ne 5) { throw 'policy_unavailable' }
+    # The default of Windows is measured, not assumed: Windows Server 2025 with nothing set gives
+    # Restricted, although the documentation says RemoteSigned. A setting of the person who runs
+    # setup hides the default. Then the strict one counts.
+    $default = if ($values[2] -eq 'Undefined' -and $values[3] -eq 'Undefined') { $values[4] } else { 'Restricted' }
+    $scopes = @{ MachinePolicy = $values[0]; LocalMachine = $values[1]; SystemUserPolicy = 'Undefined'; SystemCurrentUser = 'Undefined'; Default = $default }
+    if ($scopes.MachinePolicy -eq 'Undefined') {
+        # An absent setting is undefined. An unreadable SYSTEM hive is not.
+        $system = [Microsoft.Win32.Registry]::Users.OpenSubKey('S-1-5-18')
+        if (!$system) { throw 'policy_unavailable' }
+        try {
+            $group = $system.OpenSubKey('Software\Policies\Microsoft\Windows\PowerShell')
+            if ($group) {
+                try {
+                    $enabled = $group.GetValue('EnableScripts')
+                    if ($null -ne $enabled) {
+                        $scopes.SystemUserPolicy = switch ([string]$enabled) {
+                            '0' { 'Restricted' }
+                            '1' { $group.GetValue('ExecutionPolicy') }
+                            default { throw 'policy_unavailable' }
+                        }
+                    }
+                } finally { $group.Dispose() }
+            }
+            $shell = $system.OpenSubKey('Software\Microsoft\PowerShell\1\ShellIds\Microsoft.PowerShell')
+            if ($shell) {
+                try { $scopes.SystemCurrentUser = $shell.GetValue('ExecutionPolicy', 'Undefined') }
+                finally { $shell.Dispose() }
+            }
+        } finally { $system.Dispose() }
+    }
+    return Get-WorkerServicePolicy $scopes
+}
+
 function Assert-WorkerInstallationPolicy {
     if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { throw 'VERNIMP cannot install under Constrained Language Mode. Use a policy-approved deployment.' }
-    if ((Get-ExecutionPolicy) -in @('AllSigned','Restricted')) { throw 'VERNIMP cannot install the unsigned worker under AllSigned or Restricted.' }
-    # The fixed task action uses Windows PowerShell even when the installer
-    # was started from PowerShell 7. Query its effective policy separately.
     $target = [IO.Path]::Combine([Environment]::SystemDirectory, 'WindowsPowerShell\v1.0\powershell.exe')
-    $policy = & $target -NoProfile -NonInteractive -Command 'Get-ExecutionPolicy'
-    if ($LASTEXITCODE -ne 0 -or $policy -notin @('RemoteSigned','Unrestricted','Bypass')) { throw 'The Windows PowerShell task cannot run unsigned scripts under its effective execution policy.' }
+    try { $policy = Read-WorkerServicePolicy $target }
+    catch { throw 'Setup could not read the Windows PowerShell script policy of this computer for the agent service. Nothing was changed or sent.' }
+    if ($policy -notin @('RemoteSigned','Unrestricted','Bypass')) {
+        throw "The Windows PowerShell script policy of this computer ($policy) prevents the agent service from running its scripts. Nothing was changed or sent."
+    }
     try {
         $xml = (& $target -NoProfile -NonInteractive -Command 'Get-AppLockerPolicy -Effective -Xml') -join "`n"
         if ($LASTEXITCODE -ne 0) { throw 'policy_unavailable' }
