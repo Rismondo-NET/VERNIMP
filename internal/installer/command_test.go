@@ -50,6 +50,8 @@ type fakeHost struct {
 	after                                                bool
 	initCount                                            int
 	probeCount                                           int
+	noCredential                                         bool
+	keyChecks                                            int
 	hasAdmin                                             bool
 	probeError                                           error
 	initialized                                          app.InitIdentity
@@ -124,6 +126,10 @@ func (h *fakeHost) consoleLeaf(_ context.Context, _ clock.Clock, a Answers, _ []
 		return "", errors.New("nobody answers at " + a.Listen)
 	}
 	return strings.Repeat("0a1b", 16), h.probeError
+}
+func (h *fakeHost) serviceCredential(context.Context) bool {
+	h.keyChecks++
+	return !h.noCredential
 }
 func (h *fakeHost) serviceLog(context.Context) []string { return h.log }
 func (h *fakeHost) setupToken(_ context.Context, cfg app.Config, _ clock.Clock, _ string) (vault.Secret, error) {
@@ -936,6 +942,42 @@ func TestUninstallRetainsAndPurgeRefusesRunningWrongIDAndForeignData(t *testing.
 		}
 	}
 	installHost(t, h, d)
+}
+
+// A server that cannot hand its key to the service is refused before anything
+// is set up, and an installation that runs is never asked.
+func TestServiceKeyIsCheckedFirst(t *testing.T) {
+	t.Parallel()
+	d, _ := testRelease(t, "amd64")
+	for virt, action := range map[string]string{"lxc": "Proxmox VE Debian template, or for a virtual machine", "kvm": "journalctl"} {
+		h := fresh(t)
+		h.facts.virtualization, h.noCredential = virt, true
+		out, err := runHost(h, "", "install", "--release", d, "--unattended", "--force-unsupported")
+		if err == nil || len(h.writes) != 0 || h.keyChecks == 0 {
+			t.Fatal(virt, err, h.writes, h.keyChecks)
+		}
+		wantAll(t, out, "STOP:", "cannot hand the encryption key", action)
+	}
+	h := fresh(t)
+	installHost(t, h, d)
+	h.noCredential, h.keyChecks = true, 0
+	_, err := runHost(h, "", "install", "--release", d, "--unattended")
+	require(t, err)
+	if h.keyChecks != 0 {
+		t.Fatal("a running installation was checked again")
+	}
+
+	const runner = "/usr/bin/systemd-run"
+	args := credentialProbeArgs()
+	_, err = hostCommandEnvironment(runner, args)
+	require(t, err)
+	for i := range args {
+		changed := slices.Clone(args)
+		changed[i] = "changed"
+		if _, err := hostCommandEnvironment(runner, changed); err == nil {
+			t.Fatal("the check accepts other arguments")
+		}
+	}
 }
 
 func TestGuestRequirementsCannotBeOverridden(t *testing.T) {

@@ -15,7 +15,7 @@ Your administrator supplies a dedicated Linux guest. Work inside it for installa
 - **Outbound dependencies.** Online installation needs DNS and HTTPS on TCP 443 to `raw.githubusercontent.com`, `api.github.com`, `github.com`, `release-assets.githubusercontent.com` and `objects.githubusercontent.com`. An offline archive avoids download access. Allow the chosen update source and, when needed, staging issuer and DNS provider endpoints for later operations.
 - **Recovery.** Plan protected storage outside this guest for verified archives, configuration and deletion records. Keep the matching encryption key separately. Verify a restore before relying on backups. Retain the previous release and a fresh backup before upgrades.
 
-**Test evidence.** Local systemd-nspawn fixtures used Debian 13 and Ubuntu 24.04 on amd64 with a two-CPU quota and a 1500 MiB memory limit. They exercise installation with synthetic data. They establish neither production capacity nor current-release qualification in LXC or a separate VM.
+**Test evidence.** Local systemd-nspawn fixtures used Debian 13 and Ubuntu 24.04 on amd64 with a two-CPU quota and a 1500 MiB memory limit. They exercise installation with synthetic data. They do not establish production capacity. Release 0.1.54 was also installed in a local Ubuntu 24.04 virtual machine and in a local Proxmox VE 9 container (unprivileged, no nesting, Debian 13 template).
 
 ## Review before installing
 

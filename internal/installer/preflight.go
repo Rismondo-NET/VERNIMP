@@ -70,6 +70,20 @@ func (a Answers) config() app.Config {
 	return app.Config{Listen: a.Listen, AllowedHosts: a.AllowedHosts, Database: path.Join(a.DataDir, dbName), KEKFile: "/run/credentials/vernimpd.service/kek", KEKSourceFile: keyPath, ServiceUser: account, StaticDir: current + "/web/static", BrandDir: current + "/web/brand"}
 }
 
+// credentialProbeArgs is a service with the account rules and the credential of
+// the server, for a file that everybody may read. The Debian 13 image from
+// linuxcontainers.org removes credentials from every service with a rule of
+// its own, and some containers refuse the mount that systemd needs.
+func credentialProbeArgs() []string {
+	const unit = "vernimp-key-check.service"
+	return []string{
+		"--quiet", "--wait", "--collect", "--unit=" + unit, "--service-type=exec",
+		"--property=User=nobody", "--property=LoadCredential=check:/etc/passwd", "--property=RuntimeMaxSec=20s",
+		"--property=ProtectSystem=strict", "--property=ProtectHome=yes", "--property=PrivateTmp=yes", "--property=NoNewPrivileges=yes",
+		"--", "/usr/bin/test", "-r", "/run/credentials/" + unit + "/check",
+	}
+}
+
 type finding struct{ severity, what, action string }
 
 func distroSupported(i systemInfo) bool {
@@ -223,6 +237,14 @@ func (c *command) examine(ctx context.Context, i systemInfo, b *Bundle, a *Answe
 		} else {
 			add("INFO", fmt.Sprintf("systemd %d supports the shipped service directives.", i.managerVersion), "Service startup also depends on guest policy.")
 		}
+	}
+	// An installation that runs has its key. Ask before the first one only.
+	if i.root && i.systemdPID1 && i.managerVersion >= serviceDirectives["LoadCredential"] && (s == nil || s.Phase != installed) && !c.host.serviceCredential(ctx) {
+		action := "Look for the reason with: sudo journalctl -b -t systemd"
+		if i.virtualization == "lxc" {
+			action = "This LXC container refuses service credentials or removes them. Ask its provider for a container made from the Proxmox VE Debian template, or for a virtual machine."
+		}
+		add("STOP", "systemd cannot hand the encryption key to the service on this server.", action)
 	}
 	places := []string{optDir, configDir}
 	if a != nil {

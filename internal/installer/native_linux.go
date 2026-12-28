@@ -94,6 +94,11 @@ func nativeCommand(ctx context.Context, program string, args ...string) (string,
 	return strings.TrimSpace(string(b)), nil
 }
 
+func (linuxHost) serviceCredential(ctx context.Context) bool {
+	_, err := nativeCommand(ctx, "/usr/bin/systemd-run", credentialProbeArgs()...)
+	return err == nil
+}
+
 func (linuxHost) info(ctx context.Context) systemInfo {
 	i := systemInfo{os: runtime.GOOS, arch: runtime.GOARCH, root: os.Geteuid() == 0}
 	if data, err := os.ReadFile("/etc/os-release"); err == nil {

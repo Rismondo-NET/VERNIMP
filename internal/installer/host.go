@@ -106,6 +106,9 @@ type platformHost interface {
 type Host interface {
 	setupHost
 	info(context.Context) systemInfo
+	// serviceCredential starts a short test service that must read a file the
+	// way the server gets its key. It changes nothing on the server.
+	serviceCredential(context.Context) bool
 	space(string) (uint64, error)
 	port(context.Context, string) error
 	inspect(string) (fileState, error)

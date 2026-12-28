@@ -75,7 +75,7 @@ You provide the Linux system: a virtual machine, a container or a physical serve
 
 The installer accepts the systems in the table. Tested so far are Debian 13 and an installation on Ubuntu 24.04. The Windows agent was tested on Windows Server 2025. Test other versions before production.
 
-Release 0.0.5 was installed in an unprivileged Debian 13 LXC container without nesting. Later releases, up to 0.1.52, have run in an unprivileged Debian 13 container. The current release has not completed the full installation test in such a container or in a virtual machine.
+Release 0.1.54 was installed in a virtual machine with Ubuntu 24.04 and in an unprivileged Proxmox VE 9 container without nesting, made from the Debian 13 template. It does not start in the Debian 13 container image from linuxcontainers.org, because that image takes the encryption key away from the service.
 
 Appliances and cloud services need no agent. The server reaches them through their own management API.
 
