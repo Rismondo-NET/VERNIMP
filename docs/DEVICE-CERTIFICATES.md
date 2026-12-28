@@ -27,7 +27,7 @@ In **Settings → Certificate authorities**, check that the [VERNIMP CA](issuers
 
 ### Connect Windows with the script
 
-1. Expand **What the script needs and changes**. Check for `CN=Device-{{AAD_Device_ID}}`. If the script only creates the app registration, follow **Certificate profiles in Intune** for the remaining work.
+1. Expand **What the script needs and changes**. Check for `CN=Device-{{AAD_Device_ID}}`, or `CN={{AAD_Device_ID}}` with **Allow any common name**. If the script only creates the app registration, follow **Certificate profiles in Intune** for the remaining work.
 2. Choose **Copy script**.
 3. [Run it in PowerShell 7](RUNBOOK.md#devices-managed-by-intune). Verify the tenant before confirming. For the Windows pilot expect an app registration and unassigned profiles, one **Trusted certificate** per CA in the chain and one **SCEP certificate**.
 4. Paste the last line into **Result of the script**.
@@ -41,7 +41,7 @@ For production, choose **Approve enrollment…**. Review the duration (90 days b
 2. In *Intune → Devices → Configuration*, assign all profiles to the same pilot group.
 3. Sync the PC.
 4. Under **Enrollments**, find **Issued** in **Outcome**. Open the link under **Requested names**. If it is missing, [check the request](#where-to-look-when-it-fails).
-5. In `certlm.msc` under *Personal → Certificates*, compare the serial number, issuer, name (`Device-` and the Entra device ID), client authentication and expiry. Check that Windows has the private key.
+5. In `certlm.msc` under *Personal → Certificates*, compare the serial number, issuer, name (`Device-` and the Entra device ID, or the ID alone with **Allow any common name**), client authentication and expiry. Check that Windows has the private key.
 
 ### If a Windows CA signs instead
 

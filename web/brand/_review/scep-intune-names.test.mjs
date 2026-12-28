@@ -21,12 +21,15 @@ test('a new Intune profile leaves the common name to Intune, and a list stays on
     certificateId: 'crt1', versionId: 'ver1', notAfter: '2027-03-01T00:00:00Z', namesConfirmedByIntune: true, createdAt: at, updatedAt: at };
   const listed = { ...stored, id: 'scp2', name: 'Older laptops', names: { ...stored.names, commonNames: ['Device-*'], intune: undefined } };
   const kiosk = { ...stored, id: 'scp3', name: 'Kiosks', status: 'connect_needed', intune: undefined, names: { ...stored.names, commonNames: ['kiosk'] } };
+  // Another method with an asterisk: moving it to Intune must keep the list that somebody enters.
+  const shared = { ...stored, id: 'scp4', name: 'Shared', authorization: 'one_time', intune: undefined, intuneCertificate: undefined, names: { ...stored.names, commonNames: ['*'], intune: undefined } };
   const answers = {
     health: { status: 'ok', bootstrapRequired: false }, session: { user: { id: 'u', name: 'Administrator', role: 'admin', source: 'local' }, version: 'test', serverTime: at },
     'console/names': { names: [] }, 'setup-guide': { finished: true }, updates: { hold: { active: false }, installedVersion: 'test' }, 'team-access': { teams: [] }, alerts: { alerts: [] }, jobs: { jobs: [] },
     'dns-profiles': { dnsProfiles: [] }, 'scep-profiles': { profiles: [], estAvailable: true, serverAddressSet: true, intuneNames: true }, 'ca-profiles': { caProfiles: [{ id: 'own', name: 'Own CA', source: 'vernimp', environment: 'lab' }] },
     [`scep-profiles/${ID}`]: stored, [`scep-profiles/${ID}/requests`]: { requests: [request] }, 'scep-profiles/scp2': listed, 'scep-profiles/scp2/requests': { requests: [] },
     [`scep-profiles/${ID}/intune-script`]: { script: 'x', subject: SUBJECT, certificateProfiles: ['Root'], scepProfile: 'Laptops' },
+    'scep-profiles/scp4': shared, 'scep-profiles/scp4/requests': { requests: [] }, 'scep-profiles/scp4/challenges': { challenges: [] },
     'scep-profiles/scp3': kiosk, 'scep-profiles/scp3/requests': { requests: [] },
     'scep-profiles/scp3/intune-script': { script: 'x', appName: 'VERNIMP Kiosks', certificateProfiles: [], missing: 'Intune manages the common names, but none on the list of this profile fits a whole group of devices. Empty that list, or allow a name with an asterisk, for example Device-*.' },
   };
@@ -36,6 +39,7 @@ test('a new Intune profile leaves the common name to Intune, and a list stays on
     { match: (url, m) => m === 'POST' && path(url) === 'scep-profiles', fulfill: { code: 201, body: stored } },
     { match: (url, m) => m === 'PUT' && path(url) === `scep-profiles/${ID}`, fulfill: { body: stored } },
     { match: (url, m) => m === 'PUT' && path(url) === 'scep-profiles/scp2', fulfill: { body: listed } },
+    { match: (url, m) => m === 'PUT' && path(url) === 'scep-profiles/scp4', fulfill: { body: shared } },
     ...Object.entries(answers).map(([name, body]) => ({ match: (url, m) => m === 'GET' && path(url) === name, fulfill: { body } })),
     { match: (url, m) => m === 'GET' && new URL(url).pathname.startsWith('/api/v1/'), fulfill: { body: {} } },
   ]);
@@ -154,6 +158,19 @@ test('a new Intune profile leaves the common name to Intune, and a list stays on
   await page.click('#scep-profile-edit-cancel');
   await page.click('#modal [data-discard-edits]');
   await page.wait(`!document.querySelector('#modal').open`, 'close list-only editor', 8000);
+
+  await page.eval(`location.hash = 'settings/scep/scp4'`);
+  await page.wait(`document.querySelector('#main h1')?.textContent.includes('Shared') && !!document.querySelector('[data-action=edit-scep-profile]')`, 'the profile with another method', 8000);
+  await page.click('[data-action=edit-scep-profile]');
+  await page.wait(`!!document.querySelector('#scep-profile-edit [data-field=commonNames]')`, 'its editor', 8000);
+  await page.fill('#scep-profile-edit [name=commonNames]', 'Device-*');
+  await page.click('#scep-profile-edit [name=authorization][value=intune]');
+  await page.wait(`!!document.querySelector('#scep-profile-edit [name=anyCommonName]')`, 'the choice', 8000);
+  assert.equal(await page.eval(`document.querySelector('#scep-profile-edit [name=anyCommonName]').checked`), false);
+  assert.equal(await inside('#scep-profile-edit').shown('commonNames'), true);
+  await inside('#scep-profile-edit').submit();
+  await page.wait(`!document.querySelector('#modal').open`, 'the moved profile to be saved', 8000);
+  assert.deepEqual([sent('PUT').authorization, sent('PUT').names.commonNames], ['intune', ['Device-*']]);
 
   // An existing managed-names profile shows authorization, tenant and managed kinds as plain text, while lists and client ID remain editable.
   await page.eval(`location.hash = 'settings/scep/${ID}'`);

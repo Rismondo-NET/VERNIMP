@@ -165,7 +165,7 @@ func causeText(cause string) string {
 	case causeSubjectField:
 		return "The request contains a subject field that VERNIMP does not know. A profile can allow " + strings.Join(subjectFields, ", ") + ". Remove any other field on the device."
 	case causeSAN:
-		return "The request contains an alternative name that is malformed, a wildcard or of an unsupported kind."
+		return "The request contains an alternative name that is malformed, a wildcard or of an unsupported kind, for example a user principal name without an at sign."
 	case causeNoName:
 		return "The request contains no name."
 	case causeName:

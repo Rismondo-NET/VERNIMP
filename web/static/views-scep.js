@@ -308,6 +308,9 @@
     const beside = (key, label, hint) => (!managed ? { label, hint } : { label: `Allowed ${lower(label)}`, hint: kinds.includes(LIST_OF[key]?.[0]) ? LIST_OF[key][1] : hint });
     const number = (name, label, extra) => ({ name, label, type: 'number', min: 1, value: p?.[name], column: 'right', half: true, ...extra });
     const offersAny = mayAllowAny(p, values, { ca, intuneNames });
+    // The box starts selected only for a saved Intune profile, and never over a list that somebody has entered since.
+    const savedAny = p?.authorization === 'intune' && anyCommonName(p.names);
+    const startsAny = savedAny && !filled(values.commonNames);
     const anyName = (_, all) => (offersAny && all.anyCommonName) || NAMES.some(([key]) => all[key]?.length) ? ''
       : offersAny ? 'Allow at least one kind of name, or select “Allow any common name”.' : 'Allow at least one kind of name.';
     const namesSection = purpose ? 'Allowed names (at least one required)' : 'Allowed names';
@@ -356,11 +359,11 @@
           options: [{ value: 'intune', label: html`Names managed by Intune<small>Intune compares every request with the names in its own certificate profile.</small>` },
             { value: 'list', label: html`Only names on this list<small>A name also has to match what you enter below.</small>` }] }),
       ...intuneFields,
-      offersAny && { name: 'anyCommonName', label: 'Allow any common name', section: namesSection, type: 'checkbox', value: anyCommonName(p?.names),
+      offersAny && { name: 'anyCommonName', label: 'Allow any common name', section: namesSection, type: 'checkbox', value: startsAny,
         hint: 'VERNIMP asks Intune about each request, then accepts the common name in it. Alternative names and other subject fields still need an entry below.' },
       ...(publicCA ? NAMES.slice(0, 1) : NAMES).map(([key, label, hint], i) => ({ name: key, ...beside(key, label, (printer || est) && key === 'uriPrefixes' ? 'The start of allowed URIs, for example https://example.test/printers.' : hint), type: 'list', rows: 2,
-        value: offersAny && key === 'commonNames' && anyCommonName(p?.names) ? [] : p?.names[key] || [],
-        ...(offersAny && key === 'commonNames' && { showWhen: (v) => !v.anyCommonName }),
+        value: key === 'commonNames' && savedAny ? [] : p?.names[key] || [],
+        ...(offersAny && key === 'commonNames' && { showWhen: (v) => !(v.anyCommonName ?? startsAny) }),
         ...(i === 0 ? { ...(!publicCA && !offersAny && !(canManage && authOf(p, values) === 'intune') && { section: 'Allowed names' }), ...(!managed && { validate: anyName, validateEmpty: true, validateWith: [...(offersAny ? ['anyCommonName'] : []), ...NAMES.slice(1).map(([other]) => other)] }),
           ...(purpose && !managed && { ...(!offersAny && { section: namesSection }), required: publicCA }) } : {}),
         // A list with entries still counts when Intune manages names, so it stays in sight.

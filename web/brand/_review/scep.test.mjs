@@ -920,6 +920,15 @@ test('an Intune profile can allow any common name without an asterisk to guess',
   const mixed = edit({ ...intuneProfile, names: { ...intuneProfile.names, commonNames: ['*', 'Device-*'] } });
   assert.deepEqual([find(mixed, 'anyCommonName').value, plain(find(mixed, 'commonNames').value)], [false, ['*', 'Device-*']]);
 
+  // Changing the method never selects the box over a list that somebody sees or has just entered.
+  const oneTime = edit({ ...intuneProfile, authorization: 'one_time', intune: undefined, names: { ...intuneProfile.names, dns: [], commonNames: ['*'] } });
+  for (const v of [{ authorization: 'intune', commonNames: ['*'] }, { authorization: 'intune', commonNames: ['Device-*'] }]) {
+    assert.equal(find(oneTime, 'anyCommonName', v).value, false);
+    assert.equal(find(oneTime, 'commonNames', v).showWhen(v), true, 'the list stays in sight');
+  }
+  assert.equal(find(open, 'anyCommonName', { authorization: 'intune', commonNames: ['Device-*'] }).value, false, 'to another method, a list, and back');
+  assert.deepEqual(plain(find(open, 'commonNames', { authorization: 'one_time' }).value), [], 'another method starts without the asterisk');
+  assert.equal(find(open, 'commonNames').showWhen({}), false, 'hidden from the first moment');
   // Only Intune has it. A value left from before the change to another method must not open the profile.
   for (const [profile, v] of [[intuneProfile, { authorization: 'one_time' }], [{ ...intuneProfile, authorization: 'one_time', intune: undefined }, {}], [managedProfile, {}]])
     assert.equal(find(edit(profile), 'anyCommonName', v), undefined);
