@@ -348,7 +348,7 @@ func TestDeleteCertificateDestroysKeysAndKeepsHistory(t *testing.T) {
 	for name, err := range map[string]error{
 		"restore": admin.SetCertificateArchived(ctx, gone, c.Name, false),
 		"rename":  admin.RenameCertificate(ctx, renameTo(gone, c.Name, "Again")),
-		"owner":   admin.SetOwnerTeam(ctx, "certificate", gone, ""),
+		"owner":   admin.SetOwnerTeam(ctx, "certificate", gone, "", nil),
 		"resume":  admin.SetPaused(ctx, "certificate", gone, false),
 		"timing":  admin.SetRenewalTiming(ctx, gone, 0, 10),
 		"delete":  admin.DeleteCertificate(r.confirmedPerson(false), gone, plan.Review),

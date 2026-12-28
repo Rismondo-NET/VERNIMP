@@ -34,6 +34,7 @@ type ScanPort struct {
 }
 
 type ScanInput struct {
+	Revision        *string    `json:"revision,omitempty"`
 	Name            string     `json:"name"`
 	Targets         []string   `json:"targets"`
 	Ports           []ScanPort `json:"ports"`
@@ -44,6 +45,7 @@ type ScanInput struct {
 }
 
 type ScanJob struct {
+	Revision     string     `json:"revision"`
 	ID           string     `json:"id"`
 	NextRun      *time.Time `json:"nextRun"`
 	LastRunID    string     `json:"lastRunId,omitempty"`
@@ -174,6 +176,7 @@ func readScanJob(row interface{ Scan(...any) error }) (ScanJob, error) {
 		return x, err
 	}
 	x.Name, x.Paused = name, paused
+	x.Revision = strconv.Itoa(x.revision)
 	if next.Valid {
 		at := store.T(next.Int64)
 		x.NextRun = &at
@@ -216,6 +219,8 @@ func (s *Service) SaveScanJob(ctx context.Context, actor, id string, in ScanInpu
 	}
 	var out ScanJob
 	err := s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		revision := in.Revision
+		in.Revision = nil // Never persist the precondition as part of the scan settings.
 		next, settings := scanNext(in, s.Clock.Now()), store.JSONString(in)
 		action := "discovery.scan_job.created"
 		if id == "" {
@@ -226,6 +231,15 @@ func (s *Service) SaveScanJob(ctx context.Context, actor, id string, in ScanInpu
 			}
 		} else {
 			action = "discovery.scan_job.updated"
+			if revision != nil {
+				current, err := scanJob(ctx, tx, id)
+				if err != nil {
+					return err
+				}
+				if *revision != current.Revision {
+					return store.ErrSettingsChanged
+				}
+			}
 			res, err := tx.ExecContext(ctx, `UPDATE discovery_scan_jobs SET name=?,settings=?,paused=?,
 				revision=revision+(settings<>?),next_run_ms=CASE WHEN settings<>? THEN ? ELSE next_run_ms END WHERE id=?`,
 				in.Name, settings, in.Paused, settings, settings, next, id)

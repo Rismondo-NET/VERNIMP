@@ -355,6 +355,7 @@
     s.phase = 'input'; s.entering = true; s.saved = false; s.check = ''; s.problem = ''; s.drawn = '';
     $('#modal-title', s.root).textContent = title(s);
     const connection = !dns && !eab;
+    const saveDNS = dns && V.forms.dnsRevision(s.thing);
     const source = V.stores.choice(s.thing?.fromStore), parts = dns ? dnsParts(s.kind) : V.stores.connectionParts(s.kind);
     const check = connection && s.thing.status === 'credential_rejected' && s.kind;
     V.forms.mount(s.host, {
@@ -376,6 +377,7 @@
         }
         const [name, body] = send();
         try {
+          if (dns) return await saveDNS((revision) => call(name, r.id, { ...body, revision }));
           return await call(name, r.id, body);
         } catch (error) {
           if (!error.unreachable) throw error;
@@ -384,7 +386,12 @@
         }
       },
       // The form is done here. It would keep the dialog from closing for as long as it waited.
-      onSuccess: () => { s.saved = true; go(s, picked); },
+      onSuccess: (revision) => {
+        // A provider can reject our own replacement. Retry against exactly what we saved.
+        if (dns && revision) s.thing.credentialRevision = revision;
+        s.saved = true;
+        go(s, picked);
+      },
     });
     refresh(s);
     const field = s.host.querySelector('[data-field] :is(input[type=password], textarea, input)');

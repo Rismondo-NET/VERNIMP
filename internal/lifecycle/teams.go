@@ -15,9 +15,12 @@ import (
 
 // TeamConfig is the team policy and the administrator-managed inputs to it.
 type TeamConfig struct {
-	Team          store.Team
-	MemberSources []store.TeamMemberSource
-	Profiles      store.TeamProfiles
+	// A split tenant may need to copy a local member before checking its grants.
+	ProjectMembers func(*sql.Tx) error
+	Revision       *string
+	Team           store.Team
+	MemberSources  []store.TeamMemberSource
+	Profiles       store.TeamProfiles
 }
 
 // SaveTeam creates or replaces the policy of a team.
@@ -52,6 +55,28 @@ func (a Acting) SaveTeam(ctx context.Context, in TeamConfig) (store.Team, error)
 		team.ID = store.NewID("team")
 	}
 	err = a.s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		if !create && in.Revision != nil {
+			current, err := store.GetTeam(ctx, tx, team.ID)
+			if err != nil {
+				return err
+			}
+			members, err := store.TeamMemberSources(ctx, tx, team.ID)
+			if err != nil {
+				return err
+			}
+			profiles, err := store.TeamProfileAccess(ctx, tx, team.ID)
+			if err != nil {
+				return err
+			}
+			if *in.Revision != store.EditRevision(team.ID, current, members, profiles) {
+				return store.ErrSettingsChanged
+			}
+		}
+		if in.ProjectMembers != nil {
+			if err := in.ProjectMembers(tx); err != nil {
+				return err
+			}
+		}
 		if err := checkTeamInputs(ctx, tx, sources, in.Profiles); err != nil {
 			return err
 		}
@@ -140,7 +165,7 @@ func checkTeamInputs(ctx context.Context, q store.Querier, sources []store.TeamM
 }
 
 // SetOwnerTeam changes the owner of a certificate or consumer.
-func (a Acting) SetOwnerTeam(ctx context.Context, objectType, id, teamID string) error {
+func (a Acting) SetOwnerTeam(ctx context.Context, objectType, id, teamID string, revision *string) error {
 	if err := a.allow(authz.Manage); err != nil {
 		return err
 	}
@@ -170,6 +195,9 @@ func (a Acting) SetOwnerTeam(ctx context.Context, objectType, id, teamID string)
 			previous, set = object.OwnerTeamID, store.SetConsumerOwner
 		default:
 			return invalid("only certificates and consumers have owner teams")
+		}
+		if revision != nil && *revision != store.EditRevision(id, previous) {
+			return store.ErrSettingsChanged
 		}
 		if previous == teamID {
 			return nil

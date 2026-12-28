@@ -514,11 +514,11 @@ func (a Acting) CreateDNSProfile(ctx context.Context, in DNSProfileInput) (store
 }
 
 // SetDNSCredential replaces the credential of a DNS profile.
-func (a Acting) SetDNSCredential(ctx context.Context, id string, credential Credential) error {
+func (a Acting) SetDNSCredential(ctx context.Context, id string, credential Credential, revision *string) (string, error) {
 	if err := a.allow(authz.Manage); err != nil {
-		return err
+		return "", err
 	}
-	return a.s.doSetDNSCredential(ctx, a.who.ID, id, credential)
+	return a.s.doSetDNSCredential(ctx, a.who.ID, id, credential, revision)
 }
 
 // TestDNSProfile writes and removes a test record through a DNS profile.
@@ -641,12 +641,12 @@ func (a Acting) CreateBinding(ctx context.Context, in BindingInput) (store.Bindi
 
 // SetBindingEndpoints replaces where a binding is verified on the wire. It is
 // held, like a probe, while a restore or a platform update holds outbound work.
-func (a Acting) SetBindingEndpoints(ctx context.Context, consumerID, bindingID string, endpoints []store.Endpoint) error {
+func (a Acting) SetBindingEndpoints(ctx context.Context, consumerID, bindingID string, endpoints []store.Endpoint, revision *string) error {
 	ctx, err := a.allowOwnedWork(ctx, authz.Manage, owned("consumer", consumerID), owned("binding", bindingID))
 	if err != nil {
 		return err
 	}
-	return a.s.doSetBindingEndpoints(ctx, a.who.ID, consumerID, bindingID, endpoints)
+	return a.s.doSetBindingEndpoints(ctx, a.who.ID, consumerID, bindingID, endpoints, revision)
 }
 
 // RemoveBinding ends a pairing. It writes nothing to the target.

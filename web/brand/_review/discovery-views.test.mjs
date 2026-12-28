@@ -9,7 +9,7 @@ function discoveryViews(role, call, configure, hash = '', document) {
     pieces: { CHAIN: {} }, causes: { block: (c) => c.code },
   };
   const ctx = vm.createContext({ window: { Vernimp: V }, URLSearchParams, location: { hash }, document });
-  for (const script of ['ui', 'parts', 'tables', 'model', 'discovery-takeover', 'views-discovery', 'views-monitor']) {
+  for (const script of ['ui', 'parts', 'tables', 'model', 'forms', 'discovery-takeover', 'views-discovery', 'views-monitor']) {
     if (script === 'views-discovery') configure?.(V);
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
   }
@@ -32,7 +32,7 @@ test('another page can fill in the address to monitor', () => {
   const actions = {}, forms = [];
   discoveryViews('admin', undefined, (V) => {
     V.actions.register = (name, run) => { actions[name] = run; };
-    V.forms = { mount: (host, spec) => forms.push(Object.fromEntries(spec.fields.map((x) => [x.name, x.value]))) };
+    V.forms.mount = (host, spec) => forms.push(Object.fromEntries(spec.fields.map((x) => [x.name, x.value])));
     const node = { append() {}, focus() {} };
     V.ui.openModal = () => node;
     V.ui.$ = () => node;
@@ -469,4 +469,37 @@ test('a found certificate can be left to somebody else, and the page says who ch
   for (const other of [{ ...choice, hostId: 'h' }, { ...choice, value: 'Other CA' }, { ...choice, covers: 'service' }]) assert.match(page('admin', {}, [other]), offered);
   // Without the list the page cannot know, so it offers nothing.
   assert.doesNotMatch(page('admin', {}, null), offered);
+});
+
+test('scan and monitor edits use the reviewed settings and ignore observations', async () => {
+  const handlers = {}, revisions = [];
+  let form;
+  const job = { ...scan, revision: '1' };
+  const endpoint = { id: 'm', name: 'Old', address: 'service.example.test:443', revision: 'before' };
+  discoveryViews('admin', async (name, { body }) => {
+    if (name === 'discoveryScanJobs') return { items: [{ ...job, ports: [{ port: 444, protocol: 'tls' }], lastRunState: 'running', revision: '2' }] };
+    if (name === 'monitorEndpoint') return { endpoint: { ...endpoint, name: 'New', lastStatus: 'observed', revision: 'after' } };
+    revisions.push(body.revision);
+    if (['1', 'before'].includes(body.revision)) throw Object.assign(new Error(), { code: 'settings_changed' });
+  }, (V) => {
+    V.actions.register = (name, fn) => { handlers[name] = fn; };
+    V.actions.context = () => null;
+    V.forms.mount = (_, spec) => { form = spec; };
+    V.ui.openModal = V.ui.$ = () => ({ append() {}, focus() {} });
+    V.current = { data: { endpoint, items: [job], allowlist: ['127.0.0.1/32'] } };
+  }, '', { createElement: () => ({}) });
+  for (const [action, input, changed] of [
+    ['discovery-edit-scan', { ports: ['445/tls'] }, /443\/tls.*444\/tls/],
+    ['monitor-edit', { name: 'Draft', expiryDays: '' }, /Old.*New/],
+  ]) {
+    handlers[action]({ dataset: { id: job.id } });
+    await assert.rejects(form.onSubmit(input), (error) => {
+      assert.equal(error.review.changes.length, 1);
+      assert.match(error.review.changes[0].text, changed);
+      error.review.accept();
+      return true;
+    });
+    await form.onSubmit(input);
+  }
+  assert.deepEqual(revisions, ['1', '2', 'before', 'after']);
 });

@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"database/sql"
 	"net/http"
 	"slices"
 
@@ -16,6 +17,7 @@ type teamMemberInput struct {
 }
 
 type teamInput struct {
+	Revision             *string           `json:"revision,omitempty"`
 	Name                 string            `json:"name"`
 	AllowedNamePatterns  []string          `json:"allowedNamePatterns"`
 	MemberSources        []teamMemberInput `json:"memberSources"`
@@ -108,29 +110,38 @@ func (s *Server) teamAccess(c *call) (int, any, error) {
 
 func (s *Server) listTeams(c *call) (int, any, error) {
 	ctx := c.r.Context()
-	teams, err := store.ListTeams(ctx, s.db())
+	var out []teamView
+	// The membership and profile grants must describe the same snapshot as the team.
+	err := s.Service.DB.Read(ctx, func(tx *sql.Tx) error {
+		teams, err := store.ListTeams(ctx, tx)
+		if err != nil {
+			return err
+		}
+		out = make([]teamView, 0, len(teams))
+		for _, team := range teams {
+			sources, err := store.TeamMemberSources(ctx, tx, team.ID)
+			if err != nil {
+				return err
+			}
+			profiles, err := store.TeamProfileAccess(ctx, tx, team.ID)
+			if err != nil {
+				return err
+			}
+			members := make([]teamMemberInput, 0, len(sources))
+			for _, source := range sources {
+				members = append(members, teamMemberInput{source.Source, source.Principal, source.Access})
+			}
+			revision := store.EditRevision(team.ID, team, sources, profiles)
+			out = append(out, teamView{ID: team.ID, teamInput: teamInput{Revision: &revision,
+				Name: team.Name, AllowedNamePatterns: append([]string{}, team.AllowedNamePatterns...),
+				MemberSources: members, CAProfileIDs: append([]string{}, profiles.CA...), DNSProfileIDs: append([]string{}, profiles.DNS...),
+				ConnectionProfileIDs: append([]string{}, profiles.Connections...),
+			}})
+		}
+		return nil
+	})
 	if err != nil {
 		return failed(err)
-	}
-	out := make([]teamView, 0, len(teams))
-	for _, team := range teams {
-		sources, err := store.TeamMemberSources(ctx, s.db(), team.ID)
-		if err != nil {
-			return failed(err)
-		}
-		profiles, err := store.TeamProfileAccess(ctx, s.db(), team.ID)
-		if err != nil {
-			return failed(err)
-		}
-		members := make([]teamMemberInput, 0, len(sources))
-		for _, source := range sources {
-			members = append(members, teamMemberInput{source.Source, source.Principal, source.Access})
-		}
-		out = append(out, teamView{ID: team.ID, teamInput: teamInput{
-			Name: team.Name, AllowedNamePatterns: append([]string{}, team.AllowedNamePatterns...),
-			MemberSources: members, CAProfileIDs: append([]string{}, profiles.CA...), DNSProfileIDs: append([]string{}, profiles.DNS...),
-			ConnectionProfileIDs: append([]string{}, profiles.Connections...),
-		}})
 	}
 	return ok(map[string]any{"teams": out})
 }
@@ -144,15 +155,13 @@ func (s *Server) saveTeam(c *call) (int, any, error) {
 	for _, member := range in.MemberSources {
 		sources = append(sources, store.TeamMemberSource{Source: member.Source, Principal: member.Principal, Access: member.Access})
 	}
-	cfg := lifecycle.TeamConfig{
+	cfg := lifecycle.TeamConfig{Revision: in.Revision,
 		Team:          store.Team{ID: c.id(), Name: in.Name, AllowedNamePatterns: in.AllowedNamePatterns},
 		MemberSources: sources,
 		Profiles: store.TeamProfiles{CA: uniqueTeamProfileIDs(in.CAProfileIDs), DNS: uniqueTeamProfileIDs(in.DNSProfileIDs),
 			Connections: uniqueTeamProfileIDs(in.ConnectionProfileIDs)},
 	}
-	if err := s.projectMembers(c, sources); err != nil {
-		return failed(err)
-	}
+	cfg.ProjectMembers = func(tx *sql.Tx) error { return s.projectMembers(c, tx, sources) }
 	team, err := s.as(c).SaveTeam(c.r.Context(), cfg)
 	if err != nil {
 		return failed(err)
@@ -178,7 +187,8 @@ func (s *Server) setConsumerOwnerTeam(c *call) (int, any, error) {
 
 func (s *Server) setOwnerTeam(c *call, objectType string) (int, any, error) {
 	var in struct {
-		TeamID *string `json:"teamId"`
+		TeamID   *string `json:"teamId"`
+		Revision *string `json:"revision,omitempty"`
 	}
 	if err := decode(c, &in); err != nil {
 		return failed(err)
@@ -186,7 +196,7 @@ func (s *Server) setOwnerTeam(c *call, objectType string) (int, any, error) {
 	if in.TeamID == nil {
 		return failed(errBadRequest)
 	}
-	if err := s.as(c).SetOwnerTeam(c.r.Context(), objectType, c.id(), *in.TeamID); err != nil {
+	if err := s.as(c).SetOwnerTeam(c.r.Context(), objectType, c.id(), *in.TeamID, in.Revision); err != nil {
 		return failed(err)
 	}
 	return nothing()

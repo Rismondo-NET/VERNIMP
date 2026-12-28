@@ -493,6 +493,8 @@ paths:
       requestBody:
         $ref: '#/components/requestBodies/TeamPolicy'
       responses:
+        '409':
+          $ref: '#/components/responses/Error'
         '200':
           description: Team saved
           content:
@@ -512,6 +514,8 @@ paths:
       requestBody:
         $ref: '#/components/requestBodies/OwnerTeam'
       responses:
+        '409':
+          $ref: '#/components/responses/Error'
         '204':
           description: Ownership saved
         default:
@@ -527,6 +531,8 @@ paths:
       requestBody:
         $ref: '#/components/requestBodies/OwnerTeam'
       responses:
+        '409':
+          $ref: '#/components/responses/Error'
         '204':
           description: Ownership saved
         default:
@@ -2338,6 +2344,8 @@ paths:
             schema:
               $ref: '#/components/schemas/MonitorEndpointInput'
       responses:
+        '409':
+          $ref: '#/components/responses/Error'
         '200':
           description: Current configuration.
           content:
@@ -4442,7 +4450,7 @@ paths:
         '404':
           $ref: '#/components/responses/Error'
         '409':
-          $ref: '#/components/responses/TenantChanged'
+          $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
     delete:
@@ -7878,6 +7886,7 @@ paths:
               type: object
               additionalProperties: false
               properties:
+                revision: {$ref: '#/components/schemas/EditRevision'}
                 credential:
                   oneOf:
                   - type: string
@@ -7891,6 +7900,10 @@ paths:
       responses:
         '204':
           description: Success
+          headers:
+            Credential-Revision:
+              description: Revision written by this request. Use it for a further replacement.
+              schema: {type: string}
         '400':
           $ref: '#/components/responses/Error'
         '401':
@@ -10831,6 +10844,7 @@ paths:
               type: object
               additionalProperties: false
               properties:
+                revision: {$ref: '#/components/schemas/EditRevision'}
                 endpoints:
                   type: array
                   maxItems: 8
@@ -13607,6 +13621,8 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/NotificationChannelInput'}
       responses:
+        '409':
+          $ref: '#/components/responses/Error'
         '200':
           description: Updated channel
           content:
@@ -16959,6 +16975,7 @@ components:
             additionalProperties: false
             required: [teamId]
             properties:
+              revision: {$ref: '#/components/schemas/EditRevision'}
               teamId:
                 type: string
                 description: A team ID, or an empty string to remove the assignment.
@@ -17059,6 +17076,13 @@ components:
         application/json:
           schema: {$ref: '#/components/schemas/WorkerIdentity'}
   schemas:
+    EditRevision:
+      type: string
+      description: >-
+        Opaque revision returned with the settings. On PUT, send the revision read before editing.
+        A mismatch returns HTTP 409 with code settings_changed and an error message. Nothing is written.
+        Read the settings again and review the changes before retrying. Omitting revision keeps the
+        previous behavior and allows the update without this check.
     TenantCertificates:
       type: object
       additionalProperties: false
@@ -17230,6 +17254,7 @@ components:
       type: object
       required: [name]
       properties:
+        revision: {$ref: '#/components/schemas/EditRevision'}
         name:
           type: string
           minLength: 1
@@ -17972,6 +17997,7 @@ components:
       type: object
       required: [name, targets, ports, concurrency, ratePerSecond]
       properties:
+        revision: {$ref: '#/components/schemas/EditRevision'}
         name: {type: string, minLength: 1, maxLength: 80}
         targets:
           description: CIDR ranges, DNS names for SNI, or literal addresses. The expanded plan can have up to 4096 endpoints.
@@ -19665,6 +19691,7 @@ components:
       additionalProperties: false
       required: [name, kind, settings]
       properties:
+        revision: {$ref: '#/components/schemas/EditRevision'}
         name: {type: string, minLength: 1, maxLength: 64}
         kind: {type: string, enum: [smtp, webhook, teams, slack, syslog, ntfy, gotify], description: Immutable after creation.}
         settings: {$ref: '#/components/schemas/NotificationSettings'}
@@ -19685,6 +19712,8 @@ components:
       additionalProperties: false
       required: [id, name, kind, settings, secret_set]
       properties:
+        secretRevision: {type: string, description: Opaque marker for replacement or removal of stored secrets.}
+        revision: {$ref: '#/components/schemas/EditRevision'}
         id: {type: string}
         name: {type: string}
         kind: {type: string}
@@ -20836,8 +20865,9 @@ components:
       properties:
         code:
           type: string
-          enum: [tenant_changed, tenant_closed, confirmation_needed]
+          enum: [tenant_changed, tenant_closed, confirmation_needed, settings_changed]
           description: >-
+            settings_changed (409): the submitted revision is stale. Read the settings again before retrying.
             tenant_changed (409): a failed tenant assertion requires a reload before continuing. tenant_closed (503): the service did not
             open the database of the active or selected tenant and did nothing. Platform administrators get the reason as the error.
             confirmation_needed (400): nothing was done, because the last confirmation of this session does not cover the action or
@@ -21636,6 +21666,7 @@ components:
       type: object
       additionalProperties: false
       properties:
+        revision: {$ref: '#/components/schemas/EditRevision'}
         name: {type: string, maxLength: 300}
         address:
           type: string
@@ -21656,6 +21687,7 @@ components:
       type: object
       required: [id, name, address, host, port, protocol, intervalSeconds, paused, nextProbeAt]
       properties:
+        revision: {$ref: '#/components/schemas/EditRevision'}
         id: {type: string}
         name: {type: string}
         address: {type: string}
@@ -22533,6 +22565,7 @@ components:
       type: object
       additionalProperties: false
       properties:
+        credentialRevision: {type: string, description: Send as revision when updating the credential.}
         fromStore:
           description: Where the credential is read from. Only for administrators. Absent for a credential that was entered here.
           allOf: [{$ref: '#/components/schemas/StoreChoice'}]
@@ -24515,6 +24548,7 @@ components:
       type: object
       additionalProperties: false
       properties:
+        ownerRevision: {type: string, description: Send as revision when updating the owner team.}
         removableAfter:
           type: string
           format: date-time
@@ -25146,6 +25180,7 @@ components:
         sans:
           type: array
           items: {$ref: '#/components/schemas/CertificateSAN'}
+        ownerRevision: {type: string, description: Send as revision when updating the owner team.}
         ownerTeamId:
           type: string
         reissueDelivery:
@@ -25475,6 +25510,7 @@ components:
       type: object
       additionalProperties: false
       properties:
+        ownerRevision: {type: string, description: Send as revision when updating the owner team.}
         deliveryWindow:
           $ref: '#/components/schemas/DeliveryWindow'
         blackouts: {type: array, description: Blackout periods of this consumer that have not ended. Omitted without one., items: {$ref: '#/components/schemas/BlackoutBrief'}}
@@ -25580,7 +25616,7 @@ components:
         reviewToken:
           type: string
           pattern: '^[a-f0-9]{64}$'
-          description: Identifies this binding, its selection and its configured endpoints for reviewedBindings. Probe observations do not affect it.
+          description: Identifies this binding, its selection and its configured endpoints for reviewedBindings. Send as revision when updating verification endpoints. Probe observations do not affect it.
         label:
           type: string
         kind:
@@ -25749,6 +25785,7 @@ components:
         connectionProfileId:
           type: string
           description: Stable connection reference. Omitted for team-scoped sessions.
+        ownerRevision: {type: string, description: Send as revision when updating the owner team.}
         ownerTeamId:
           type: string
         id:

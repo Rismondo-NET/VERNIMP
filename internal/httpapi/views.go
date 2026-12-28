@@ -182,6 +182,7 @@ type placeView struct {
 }
 
 type certificateView struct {
+	OwnerRevision      string                        `json:"ownerRevision"`
 	RenewalTimingRange *lifecycle.RenewalTimingRange `json:"renewalTimingRange,omitempty"`
 
 	ACMEPreauthorizedOnly bool `json:"acmePreauthorizedOnly,omitempty"`
@@ -293,6 +294,7 @@ type certificateDetail struct {
 }
 
 type consumerView struct {
+	OwnerRevision       string                          `json:"ownerRevision"`
 	DeliveryWindow      *lifecycle.DeliveryWindowStatus `json:"deliveryWindow,omitempty"`
 	Blackouts           []blackoutBrief                 `json:"blackouts,omitempty"`
 	DeliveriesHeld      *deliveryHoldView               `json:"deliveriesHeld,omitempty"`
@@ -617,7 +619,7 @@ func rolledBack(all []endpointView) []endpointView {
 // certificateView needs the certificate in loadCertificateFacts first.
 func (s *Server) certificateView(ctx context.Context, sn *snapshot, c store.Certificate, includeBindingIDs bool) (certificateView, error) {
 	q := s.Service.DB.SQL()
-	v := certificateView{ID: c.ID, OwnerTeamID: c.OwnerTeamID, Name: c.Name, Names: list(c.Names), Environment: c.Environment, KeyPolicy: c.KeyPolicy,
+	v := certificateView{ID: c.ID, OwnerTeamID: c.OwnerTeamID, OwnerRevision: store.EditRevision(c.ID, c.OwnerTeamID), Name: c.Name, Names: list(c.Names), Environment: c.Environment, KeyPolicy: c.KeyPolicy,
 		ACMEPreauthorizedOnly: c.ACMEPreauthorizedOnly,
 		RenewBeforeDays:       c.RenewBeforeDays, Paused: c.Paused, Archived: c.Archived, Deleted: c.Deleted, CreatedAt: stamp(c.Created)}
 	var err error
@@ -747,7 +749,7 @@ func (s *Server) certificateView(ctx context.Context, sn *snapshot, c store.Cert
 }
 
 func (s *Server) consumerView(ctx context.Context, sn *snapshot, c store.Consumer) (consumerView, error) {
-	v := consumerView{DeliveryWindow: lifecycle.ConsumerDeliveryWindow(c, sn.now), ID: c.ID, OwnerTeamID: c.OwnerTeamID, Name: c.Name, AdapterType: c.Adapter, Adapter: c.Adapter, Environment: c.Environment, Paused: c.Paused,
+	v := consumerView{DeliveryWindow: lifecycle.ConsumerDeliveryWindow(c, sn.now), ID: c.ID, OwnerTeamID: c.OwnerTeamID, OwnerRevision: store.EditRevision(c.ID, c.OwnerTeamID), Name: c.Name, AdapterType: c.Adapter, Adapter: c.Adapter, Environment: c.Environment, Paused: c.Paused,
 		Capabilities:     []string{},
 		VerificationNote: "Only the check made by this server sets Verified. It proves which certificate the listener serves, not that a sign-in over it works."}
 	v.Blackouts, v.DeliveriesHeld = deliveryRules(lifecycle.SystemSchedule(c), sn.now)

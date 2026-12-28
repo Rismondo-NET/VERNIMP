@@ -216,12 +216,13 @@
       { name: 'expiryDays', label: 'Expiry warnings', value: e.expiryDays?.join(', '), validate: validateDays, hint: `${thresholdHint} Leave blank to use the defaults.` },
       { name: 'paused', label: 'Pause scheduled probes', type: 'checkbox', value: e.paused, hint: e.id ? 'Pausing closes the open alerts of this endpoint.' : '' },
     ];
+    const save = forms.editRevision(e, async () => (await load('monitorEndpoint', { id: e.id, before: '' })).endpoint, fields);
     const host = modalForm(sighting ? 'Monitor this endpoint' : e.id ? 'Edit watched service' : 'Add watched service', {
       id, fields, submit: 'Save endpoint',
       onSubmit(values) {
-        return api.call(sighting ? 'claimMonitorEndpoint' : e.id ? 'updateMonitorEndpoint' : 'createMonitorEndpoint', {
-          params: { id: sighting?.id || e.id }, body: { ...values, expiryDays: days(values.expiryDays), intervalSeconds: Number(values.intervalSeconds || 0) },
-        }).catch((error) => {
+        return save((revision) => api.call(sighting ? 'claimMonitorEndpoint' : e.id ? 'updateMonitorEndpoint' : 'createMonitorEndpoint', {
+          params: { id: sighting?.id || e.id }, body: { ...values, revision, expiryDays: days(values.expiryDays), intervalSeconds: Number(values.intervalSeconds || 0) },
+        })).catch((error) => {
           const { code, evidence, summary } = error.cause || {};
           if (code === 'monitor_address_refused') {
             error.field = 'address';

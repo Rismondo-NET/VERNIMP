@@ -46,6 +46,7 @@ type Definition struct {
 }
 
 type ChannelInput struct {
+	Revision *string `json:"revision,omitempty"`
 	Name     string
 	Kind     string
 	Settings map[string]json.RawMessage
@@ -54,11 +55,13 @@ type ChannelInput struct {
 
 // Channel is safe to return to every signed-in role. It cannot carry secret values.
 type Channel struct {
-	ID        string                     `json:"id"`
-	Name      string                     `json:"name"`
-	Kind      string                     `json:"kind"`
-	Settings  map[string]json.RawMessage `json:"settings"`
-	SecretSet map[string]bool            `json:"secret_set"`
+	Revision       string                     `json:"revision"`
+	SecretRevision string                     `json:"secretRevision"`
+	ID             string                     `json:"id"`
+	Name           string                     `json:"name"`
+	Kind           string                     `json:"kind"`
+	Settings       map[string]json.RawMessage `json:"settings"`
+	SecretSet      map[string]bool            `json:"secret_set"`
 }
 
 type profile struct {

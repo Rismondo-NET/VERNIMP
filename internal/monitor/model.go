@@ -50,16 +50,18 @@ type Service struct {
 }
 
 type EndpointInput struct {
-	Name            string `json:"name"`
-	Address         string `json:"address"`
-	SNI             string `json:"sni"`
-	Protocol        string `json:"protocol"`
-	IntervalSeconds int    `json:"intervalSeconds"`
-	ExpiryDays      []int  `json:"expiryDays"`
-	Paused          bool   `json:"paused"`
+	Revision        *string `json:"revision,omitempty"`
+	Name            string  `json:"name"`
+	Address         string  `json:"address"`
+	SNI             string  `json:"sni"`
+	Protocol        string  `json:"protocol"`
+	IntervalSeconds int     `json:"intervalSeconds"`
+	ExpiryDays      []int   `json:"expiryDays"`
+	Paused          bool    `json:"paused"`
 }
 
 type Endpoint struct {
+	Revision string `json:"revision"`
 	EndpointInput
 	ID          string     `json:"id"`
 	Host        string     `json:"host"`
@@ -194,6 +196,8 @@ func readEndpointSummary(row scanner, summary bool) (Endpoint, error) {
 		return e, err
 	}
 	e.Address = net.JoinHostPort(e.Host, strconv.Itoa(e.Port))
+	// The probe revision only tracks address changes. Include all editable settings here.
+	e.Revision = store.EditRevision(e.ID, e.EndpointInput)
 	if !e.Paused {
 		next := store.T(e.next)
 		e.NextProbeAt = &next
@@ -358,6 +362,9 @@ func (s *Service) Save(ctx context.Context, actor, id string, in EndpointInput, 
 			old, err := getEndpoint(ctx, tx, id)
 			if err != nil {
 				return err
+			}
+			if in.Revision != nil && *in.Revision != old.Revision {
+				return store.ErrSettingsChanged
 			}
 			changed = old.Address != e.Address || old.SNI != e.SNI || old.Protocol != e.Protocol
 			if old.Host != e.Host {
