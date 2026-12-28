@@ -143,6 +143,11 @@
     const initial = current?.kind || kinds.find((k) => k.id === selected)?.id || kinds[0]?.id;
     if (!initial) return;
     const fieldsFor = (kind) => kinds.find((k) => k.id === kind)?.fields || [];
+    const save = V.forms.editRevision(current, async () => {
+      const list = await api.call(calls === tenantCalls ? 'notificationChannels' : 'installationChannels');
+      return list.channels.find((c) => c.id === current.id);
+    }, [{ name: 'name', label: 'Name' }, ...fieldsFor(initial).filter((f) => !f.secret)
+      .map((f) => ({ label: f.label, show: (channel) => channel.settings[f.id] }))]);
     const canKeepSecret = (f) => f.secret && current?.secret_set[f.id];
     return {
       id, labelledBy, submit: 'Save channel', redrawOn: ['kind'],
@@ -174,7 +179,7 @@
           if (f.secret && (value || v[`clear_${f.id}`])) body.secrets[f.id] = v[`clear_${f.id}`] ? '' : value;
           else if (!f.secret && value !== '' && value !== null && value !== undefined && (!Array.isArray(value) || value.length)) body.settings[f.id] = value;
         }
-        return api.call(current ? calls.update : calls.create, { params: { id: current?.id }, body });
+        return save((revision) => api.call(current ? calls.update : calls.create, { params: { id: current?.id }, body: { ...body, revision } }));
       },
       onSuccess: (result, _values, submitter) => onSaved(result, submitter),
     };

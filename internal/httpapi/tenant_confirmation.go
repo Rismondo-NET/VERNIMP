@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -167,7 +168,7 @@ func (s *Server) projectUser(c *call) error {
 }
 
 // projectMembers makes the local accounts a team names known in the tenant.
-func (s *Server) projectMembers(c *call, sources []store.TeamMemberSource) error {
+func (s *Server) projectMembers(c *call, tx *sql.Tx, sources []store.TeamMemberSource) error {
 	if s.CellID == "" {
 		return nil
 	}
@@ -177,13 +178,13 @@ func (s *Server) projectMembers(c *call, sources []store.TeamMemberSource) error
 			continue
 		}
 		id := strings.TrimSpace(source.Principal)
-		if _, err := store.GetUser(ctx, s.db(), id); !errors.Is(err, store.ErrNotFound) {
+		if _, err := store.GetUser(ctx, tx, id); !errors.Is(err, store.ErrNotFound) {
 			if err != nil {
 				return err
 			}
 			continue
 		}
-		if err := s.Auth.ProjectTenantMember(ctx, c.token, s.CellID, id, s.Service.DB, s.Audit); err != nil {
+		if err := s.Auth.ProjectTenantMemberTx(ctx, c.token, s.CellID, id, s.Service.DB, s.Audit, tx); err != nil {
 			return sessionRefusal(err)
 		}
 	}

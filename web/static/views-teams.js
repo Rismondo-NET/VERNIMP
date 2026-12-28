@@ -168,6 +168,17 @@
     const team = data.teams.find((item) => item.id === el.dataset.id);
     const root = openModal(html`<h2 id="modal-title">${team ? 'Edit team' : 'New team'}</h2><div id="team-form"></div>`);
     const host = $('#team-form', root);
+    const profileNames = (items, ids) => ids.map((id) => items.find((item) => item.id === id)?.name || id);
+    const save = V.forms.editRevision(team, async () => (await api.call('teams')).teams.find((t) => t.id === team.id), [
+      { name: 'name', label: 'Team name' }, { name: 'allowedNamePatterns', label: 'Allowed names' },
+      { label: 'Certificate authorities', show: (t) => profileNames(data.cas, t.caProfileIds) },
+      { label: 'DNS profiles', show: (t) => profileNames(data.dns, t.dnsProfileIds) },
+      { label: 'Target connections', show: (t) => profileNames(data.connections, t.connectionProfileIds) },
+      { label: 'Members', show: (t) => t.memberSources.map((m) => {
+        const who = m.source === 'local' && data.users.find((u) => u.id === m.principal);
+        return `${m.source} · ${who?.name || m.principal} · ${m.access}`;
+      }) },
+    ]);
     V.forms.mount(host, {
       id: 'team-policy',
       labelledBy: 'modal-title',
@@ -192,7 +203,7 @@
           throw new Error('Enter an identifier or select a local user for each member source.');
         }
         const body = { ...values, memberSources: rows.map(readMember) };
-        return api.call(team ? 'saveTeam' : 'createTeam', { body, params: { id: team?.id } });
+        return save((revision) => api.call(team ? 'saveTeam' : 'createTeam', { body: { ...body, revision }, params: { id: team?.id } }));
       },
       onSuccess() {
         closeModal();
@@ -253,6 +264,7 @@
     const team = teams.find((item) => item.id === el.dataset.id);
     if (!team) return;
     const [certificates, consumers] = await Promise.all(['certificates', 'consumers'].map((name) => api.call(name)));
+    const owners = new Map();
     const root = openModal(html`<h2 id="modal-title">Assign ownership</h2><div id="owner-team-form"></div>`);
     V.forms.mount($('#owner-team-form', root), {
       id: 'owner-team',
@@ -268,9 +280,16 @@
       ],
       onSubmit({ certificate, consumer, teamId }) {
         if (!!certificate === !!consumer) throw new Error('Select one certificate or system.');
-        return api.call(certificate ? 'setCertificateOwnerTeam' : 'setConsumerOwnerTeam', {
-          params: { id: certificate || consumer }, body: { teamId },
-        });
+        const id = certificate || consumer;
+        const list = certificate ? 'certificates' : 'consumers';
+        const selected = (data) => data[list].find((item) => item.id === id);
+        const item = selected(certificate ? certificates : consumers);
+        if (!owners.has(id)) owners.set(id, V.forms.editRevision(item, async () => selected(await api.call(list)), [
+          { label: `Owner of ${item.name}`, show: (row) => row.ownerTeamName || row.ownerTeamId || 'No owner team' },
+        ], 'ownerRevision'));
+        return owners.get(id)((revision) => api.call(certificate ? 'setCertificateOwnerTeam' : 'setConsumerOwnerTeam', {
+          params: { id }, body: { teamId, revision },
+        }));
       },
       onSuccess() {
         closeModal();

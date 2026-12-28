@@ -974,13 +974,14 @@
     const provider = providers.find((p) => p.id === profile?.provider);
     if (!profile || !provider?.fields?.length) return toast('Provider settings unavailable. Refresh DNS providers and try again.');
     const source = V.stores.choice(profile.fromStore), parts = dnsParts(provider);
+    const save = V.forms.dnsRevision(profile);
     settingsDialog({
       heading: `Replace the credential of ${profile.name}`,
       intro: `${provider.displayName} · ${profile.zones.join(', ')}. Enter all credential settings again. Saving replaces the stored settings for every certificate using this profile.`,
       fields: source.wrap(dnsFields(provider), parts),
       submit: 'Replace credential',
       done: 'Credential replaced.',
-      request: (v) => api.call('setDnsCredential', { params: { id: profile.id }, body: { credential: dnsCredential(provider, v), fromStore: source.read(v, parts) } }),
+      request: (v) => save((revision) => api.call('setDnsCredential', { params: { id: profile.id }, body: { revision, credential: dnsCredential(provider, v), fromStore: source.read(v, parts) } })),
     });
   });
 

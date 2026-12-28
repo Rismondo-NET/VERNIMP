@@ -51,10 +51,15 @@ func (c *call) key() (string, error) {
 
 func (c *call) id() string { return c.r.PathValue("id") }
 
-func ok(body any) (int, any, error)      { return http.StatusOK, body, nil }
-func made(body any) (int, any, error)    { return http.StatusCreated, body, nil }
-func nothing() (int, any, error)         { return http.StatusNoContent, nil, nil }
-func failed(err error) (int, any, error) { return 0, nil, err }
+func ok(body any) (int, any, error)   { return http.StatusOK, body, nil }
+func made(body any) (int, any, error) { return http.StatusCreated, body, nil }
+func nothing() (int, any, error)      { return http.StatusNoContent, nil, nil }
+func failed(err error) (int, any, error) {
+	if errors.Is(err, store.ErrSettingsChanged) {
+		return http.StatusConflict, map[string]string{"code": "settings_changed", "error": store.ErrSettingsChanged.Error()}, nil
+	}
+	return 0, nil, err
+}
 
 // as is the service as the signed-in user may use it: every change goes through
 // it, see lifecycle.Acting.
@@ -442,16 +447,17 @@ func (s *Server) largestClockOffset(ctx context.Context) (*clockOffsetView, erro
 }
 
 type dnsProfileView struct {
-	TestCleanup   *store.DNSTestCleanup `json:"testCleanup,omitempty"`
-	ID            string                `json:"id"`
-	Name          string                `json:"name"`
-	Provider      string                `json:"provider"`
-	Challenge     string                `json:"challenge,omitempty"`
-	Environment   string                `json:"environment"`
-	Zones         []string              `json:"zones"`
-	AllowLoopback bool                  `json:"allowLoopback"`
-	Status        string                `json:"status"`
-	StatusDetail  string                `json:"statusDetail,omitempty"`
+	CredentialRevision string                `json:"credentialRevision"`
+	TestCleanup        *store.DNSTestCleanup `json:"testCleanup,omitempty"`
+	ID                 string                `json:"id"`
+	Name               string                `json:"name"`
+	Provider           string                `json:"provider"`
+	Challenge          string                `json:"challenge,omitempty"`
+	Environment        string                `json:"environment"`
+	Zones              []string              `json:"zones"`
+	AllowLoopback      bool                  `json:"allowLoopback"`
+	Status             string                `json:"status"`
+	StatusDetail       string                `json:"statusDetail,omitempty"`
 	// HasHistory says that records refer to the profile: it can be retired but
 	// not deleted.
 	HasHistory bool `json:"hasHistory,omitempty"`
@@ -663,7 +669,7 @@ func (s *Server) listDNSProfiles(c *call) (int, any, error) {
 				return failed(err)
 			}
 		}
-		out = append(out, dnsProfileView{ID: p.ID, Name: p.Name, Provider: p.Provider, Challenge: challenges[p.Provider], Environment: p.Environment, Zones: list(p.Zones), TestCleanup: pending,
+		out = append(out, dnsProfileView{CredentialRevision: store.EditRevision(p.ID, p.CredentialSecretID), ID: p.ID, Name: p.Name, Provider: p.Provider, Challenge: challenges[p.Provider], Environment: p.Environment, Zones: list(p.Zones), TestCleanup: pending,
 			AllowLoopback: p.AllowLoopback, Status: p.Status, StatusDetail: p.StatusDetail, HasHistory: past[p.ID], FromStore: viewStoredIn(stored, p.ID)})
 	}
 	return ok(map[string]any{"dnsProfiles": out, "retired": retired})
@@ -711,15 +717,18 @@ func (s *Server) createDNSProfile(c *call) (int, any, error) {
 
 func (s *Server) setDNSCredential(c *call) (int, any, error) {
 	var in struct {
+		Revision   *string                `json:"revision,omitempty"`
 		Credential credentialField        `json:"credential"`
 		FromStore  *lifecycle.StoreChoice `json:"fromStore"`
 	}
 	if err := decode(c, &in); err != nil {
 		return failed(err)
 	}
-	if err := s.as(c).SetDNSCredential(c.r.Context(), c.id(), lifecycle.Credential{Typed: in.Credential.value, From: in.FromStore}); err != nil {
+	next, err := s.as(c).SetDNSCredential(c.r.Context(), c.id(), lifecycle.Credential{Typed: in.Credential.value, From: in.FromStore}, in.Revision)
+	if err != nil {
 		return failed(err)
 	}
+	c.w.Header().Set("Credential-Revision", next)
 	return nothing()
 }
 
@@ -2175,6 +2184,7 @@ func bindingRefused(err error) (int, any, error) {
 
 func (s *Server) setBindingEndpoints(c *call) (int, any, error) {
 	var in struct {
+		Revision *string `json:"revision,omitempty"`
 		// A pointer: a body that does not name the list must not empty it.
 		Endpoints *[]struct {
 			Host string `json:"host"`
@@ -2192,7 +2202,7 @@ func (s *Server) setBindingEndpoints(c *call) (int, any, error) {
 	for _, e := range *in.Endpoints {
 		eps = append(eps, store.Endpoint{Host: e.Host, Port: e.Port, SNI: e.SNI})
 	}
-	if err := s.as(c).SetBindingEndpoints(c.r.Context(), c.id(), c.r.PathValue("bindingId"), eps); err != nil {
+	if err := s.as(c).SetBindingEndpoints(c.r.Context(), c.id(), c.r.PathValue("bindingId"), eps, in.Revision); err != nil {
 		return bindingRefused(err)
 	}
 	return nothing()

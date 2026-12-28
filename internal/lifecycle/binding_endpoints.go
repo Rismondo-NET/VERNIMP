@@ -64,7 +64,7 @@ func consumerBinding(ctx context.Context, q store.Querier, consumerID, bindingID
 // doSetBindingEndpoints replaces the endpoints of a binding. It writes nothing
 // to the target. An address that was not among the checked ones is not verified
 // until a probe has looked there; the scheduler does that next.
-func (s *Service) doSetBindingEndpoints(ctx context.Context, actor, consumerID, bindingID string, endpoints []store.Endpoint) error {
+func (s *Service) doSetBindingEndpoints(ctx context.Context, actor, consumerID, bindingID string, endpoints []store.Endpoint, revision *string) error {
 	consumer, b, kind, err := s.placedBinding(ctx, consumerID, bindingID)
 	if err != nil {
 		return err
@@ -94,6 +94,9 @@ func (s *Service) doSetBindingEndpoints(ctx context.Context, actor, consumerID, 
 		before, err := consumerBinding(ctx, tx, consumer.ID, b.ID)
 		if err != nil {
 			return err
+		}
+		if revision != nil && *revision != deploy.BindingReview(before) {
+			return store.ErrSettingsChanged
 		}
 		// A job that is running may have read the endpoints already.
 		working, err := store.DeliveryAtWork(ctx, tx, consumer.ID, b.CertificateID)

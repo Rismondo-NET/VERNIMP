@@ -704,17 +704,17 @@ test('AD CS only offers confirmed Windows agents able to deliver and keeps the a
 });
 
 test('DNS credential replacement uses the provider schema and sends only the chosen fields', async () => {
-  const V = consoleFor('admin', ['model', 'views-settings', 'views-secret-stores']);
+  const V = consoleFor('admin', ['model', 'forms', 'views-settings', 'views-secret-stores']);
   let form, call;
   V.ui.openEditor = () => ({ querySelector: () => ({ querySelector: () => null }) });
   V.ui.focusEditor = () => {};
-  V.forms = { mount: (_, spec) => { form = spec; } };
+  V.forms.mount = (_, spec) => { form = spec; };
   V.api.call = (name, spec) => { call = { name, ...spec }; };
   const provider = { id: 'example', displayName: 'Example', fields: [
     { name: 'token', secret: true, required: true },
     { name: 'delay', number: { min: 0, max: 60 } },
   ] };
-  const profile = { id: 'p', provider: provider.id, zones: ['example.test'] };
+  const profile = { id: 'p', credentialRevision: 'old', provider: provider.id, zones: ['example.test'] };
   V.current.data = { providers: [provider], dnsProfiles: [profile] };
   const open = () => V.handlers.get('replace-dns')({ dataset: { id: profile.id } });
   open();
@@ -723,7 +723,7 @@ test('DNS credential replacement uses the provider schema and sends only the cho
   assert.equal(form.fields[0].value, undefined);
   assert.equal(form.fields[1].type, 'number');
   await form.onSubmit({ credential_token: 'fixture', credential_delay: 0, credential_other: 'ignored' }, {});
-  assert.deepEqual(JSON.parse(JSON.stringify(call)), { name: 'setDnsCredential', params: { id: 'p' }, body: { credential: { token: 'fixture', delay: 0 } } });
+  assert.deepEqual(JSON.parse(JSON.stringify(call)), { name: 'setDnsCredential', params: { id: 'p' }, body: { revision: 'old', credential: { token: 'fixture', delay: 0 } } });
   profile.provider = provider.id = 'acme-dns';
   provider.fields = [{ name: 'accounts' }];
   open();
@@ -1064,15 +1064,15 @@ test('Postfix explicitly pairs SMTP STARTTLS only for an available service templ
   await assert.rejects(form.onSubmit(v), /unavailable/);
 });
 
-test('editing Postfix endpoints preserves the live check protocol and requires port 25 on every row', () => {
-  const V = consoleFor('admin', ['model', 'pieces', 'views-certs', ...SYSTEM_SCRIPTS]);
+test('editing Postfix endpoints preserves the live check protocol and requires port 25 on every row', async () => {
+  const V = consoleFor('admin', ['model', 'forms', 'pieces', 'views-certs', ...SYSTEM_SCRIPTS]);
   const option = 'option.probe_protocol';
   const kind = { kind: 'generic_unit', options: [{ name: option, label: 'Live check protocol', default: 'tls' }] };
-  const b = { id: 'mail', label: 'Mail', kind: kind.kind, certificateId: 'cert', certificateName: 'Site', versions: [],
+  const b = { id: 'mail', reviewToken: 'reviewed', label: 'Mail', kind: kind.kind, certificateId: 'cert', certificateName: 'Site', versions: [],
     params: { unit: 'postfix.service', [option]: 'smtp_starttls' }, endpoints: [{ host: 'mail.example.test', port: 25 }] };
   const page = () => systemPage(V, { id: 'target', name: 'Lab', bindings: [b], manifest: { capabilities: {}, binding_kinds: [kind] } });
   let form;
-  V.forms = { mount: (_, spec) => { form = spec; } };
+  V.forms.mount = (_, spec) => { form = spec; };
   V.ui.openEditor = () => ({ querySelector: () => ({}) });
   V.ui.focusEditor = () => {};
   const edit = () => V.actions.run('edit-endpoints', { dataset: { consumer: 'target', binding: 'mail' } });
@@ -1083,6 +1083,11 @@ test('editing Postfix endpoints preserves the live check protocol and requires p
   assert.match(field.hint, /SMTP STARTTLS/);
   assert.equal(field.validate(b.endpoints), '');
   assert.match(field.validate([...b.endpoints, { port: 465 }]), /port 25/);
+  V.api.call = (name, { body }) => {
+    assert.equal(name, 'setBindingEndpoints');
+    assert.equal(body.revision, 'reviewed');
+  };
+  await form.onSubmit({ endpoints: b.endpoints }, { keyFor: () => 'key' });
   delete b.params[option];
   edit();
   assert.equal(form.fields[0].validate([{ port: 465 }]), '');

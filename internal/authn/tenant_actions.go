@@ -238,26 +238,32 @@ func (p *TenantProof) admitPlatform(tx *sql.Tx, s *Service, token, tenant, actor
 // read, so an older role never replaces a newer one. changed runs in it after
 // the copy was written.
 func (s *Service) ProjectTenantUser(ctx context.Context, token, tenant string, cell *store.DB, journal *audit.Writer, changed func(context.Context, *sql.Tx) error) error {
-	return s.projectTenantUser(ctx, token, tenant, "", cell, journal, changed)
+	return s.projectTenantUser(ctx, token, tenant, "", cell, journal, nil, changed)
 }
 
 // ProjectTenantMember does the same for another local account with a role in
 // this tenant, so that an administrator of the tenant can name it before it
 // has signed in there. Every other account is not found.
 func (s *Service) ProjectTenantMember(ctx context.Context, token, tenant, user string, cell *store.DB, journal *audit.Writer) error {
+	return s.ProjectTenantMemberTx(ctx, token, tenant, user, cell, journal, nil)
+}
+
+// ProjectTenantMemberTx copies the account in the caller's tenant transaction.
+// With nil it opens its own transaction.
+func (s *Service) ProjectTenantMemberTx(ctx context.Context, token, tenant, user string, cell *store.DB, journal *audit.Writer, tx *sql.Tx) error {
 	if user == "" {
 		return store.ErrNotFound
 	}
-	return s.projectTenantUser(ctx, token, tenant, user, cell, journal, func(context.Context, *sql.Tx) error { return nil })
+	return s.projectTenantUser(ctx, token, tenant, user, cell, journal, tx, func(context.Context, *sql.Tx) error { return nil })
 }
 
-func (s *Service) projectTenantUser(ctx context.Context, token, tenant, member string, cell *store.DB, journal *audit.Writer, changed func(context.Context, *sql.Tx) error) error {
+func (s *Service) projectTenantUser(ctx context.Context, token, tenant, member string, cell *store.DB, journal *audit.Writer, current *sql.Tx, changed func(context.Context, *sql.Tx) error) error {
 	if !s.PlatformOnly() || token == "" || len(token) > 128 || cell == nil {
 		return ErrSession
 	}
 	hash := digest(token)
 	ctx = audit.WithoutActingTeam(ctx)
-	return cell.Tx(ctx, func(ct *sql.Tx) error {
+	project := func(ct *sql.Tx) error {
 		var u store.User
 		var role string
 		if err := s.DB.Read(ctx, func(tx *sql.Tx) error {
@@ -297,7 +303,11 @@ func (s *Service) projectTenantUser(ctx context.Context, token, tenant, member s
 			return err
 		}
 		return changed(ctx, ct)
-	})
+	}
+	if current != nil {
+		return project(current)
+	}
+	return cell.Tx(ctx, project)
 }
 
 // StartTenantConfirmation sends a signed-in directory account to Microsoft to

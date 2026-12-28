@@ -19,9 +19,10 @@ function editor(manage = true, tenant = false) {
       panel: (heading, body) => `${heading}${body}`, empty: (heading) => heading, table: (heads, rows) => rows.flat().join(' '), chip: (tone, text) => text,
       button: (label) => label, roleReason: () => '', fit: (text) => text, when: (at) => at, openModal: () => ({}), closeModal: () => { closed++; }, $: () => ({}) },
     actions: { register: (name, handler) => handlers.set(name, handler), context: () => ({ data }) },
-    forms: { mount: (_, current) => { spec = current; } },
     tables: { time: () => ({}), readPages: async () => ({ messages: [], total: 0, all: 0 }) },
   };
+  vm.runInNewContext(readFileSync(new URL('../../static/forms.js', import.meta.url), 'utf8'), { window: { Vernimp: V } });
+  V.forms.mount = (_, current) => { spec = current; };
   vm.runInNewContext(readFileSync(new URL('../../static/views-notifications.js', import.meta.url), 'utf8'), { window: { Vernimp: V } });
   return { V, calls, data, closed: () => closed, load: V.views['settings-notifications'].load, page: (values, embedded = true) => V.views['settings-notifications'].render(values, { embedded }),
     open(name, id = '') { handlers.get(name)({ dataset: { id } }); return spec; } };

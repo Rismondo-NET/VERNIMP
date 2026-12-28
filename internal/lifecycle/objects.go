@@ -550,20 +550,26 @@ func (s *Service) changed(ctx context.Context, actor, objectType, id, action str
 }
 
 // doSetDNSCredential replaces a DNS credential.
-func (s *Service) doSetDNSCredential(ctx context.Context, actor, id string, given Credential) error {
+func (s *Service) doSetDNSCredential(ctx context.Context, actor, id string, given Credential, revision *string) (string, error) {
 	var credential resolved
 	if profile, err := store.GetDNSProfile(ctx, s.DB.SQL(), id); err != nil {
-		return err
+		return "", err
+	} else if revision != nil && *revision != store.EditRevision(id, profile.CredentialSecretID) {
+		return "", store.ErrSettingsChanged
 	} else if credential, err = s.resolve(ctx, given, s.dnsStoreFields(profile.Provider), false); err != nil {
-		return err
+		return "", err
 	}
-	return s.changed(ctx, actor, "dns_profile", id, "dns_profile.credential_replaced", func(tx *sql.Tx) error {
+	var next string
+	err := s.changed(ctx, actor, "dns_profile", id, "dns_profile.credential_replaced", func(tx *sql.Tx) error {
 		p, err := store.GetDNSProfile(ctx, tx, id)
 		if err != nil {
 			return err
 		}
 		if err := refuseRetired(p.Name, p.Retired); err != nil {
 			return err
+		}
+		if revision != nil && *revision != store.EditRevision(id, p.CredentialSecretID) {
+			return store.ErrSettingsChanged
 		}
 		if err := s.checkDNSCredential(ctx, tx, p, credential.value); err != nil {
 			return err
@@ -575,8 +581,10 @@ func (s *Service) doSetDNSCredential(ctx context.Context, actor, id string, give
 		if err := store.SetDNSCredential(ctx, tx, id, secretID); err != nil {
 			return err
 		}
+		next = store.EditRevision(id, secretID)
 		return s.Keys.DropSuperseded(ctx, tx, id, keystore.PurposeDNSCredential, secretID, p.CredentialSecretID)
 	})
+	return next, err
 }
 
 // doResetCAProfile lets a CA profile be used again after an operator acted.

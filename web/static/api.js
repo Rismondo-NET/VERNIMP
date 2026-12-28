@@ -799,7 +799,7 @@ ${JSON.stringify(body)}`);
       );
       // Only VERNIMP itself can say that something is not there, not a proxy in front of it.
       if (response.status === 404 && typeof data?.error === 'string') error.missing = true;
-      if (response.status === 409 && ['networks_changed', 'scep_profile_changed'].includes(data?.code)) error.code = data.code;
+      if (response.status === 409 && ['networks_changed', 'scep_profile_changed', 'settings_changed'].includes(data?.code)) error.code = data.code;
       if (response.status === 400 && data?.code === 'confirmation_needed') error.code = data.code;
       if (response.status === 400 && (SERVER_CALLS.has(name) || ['reviewCAPolicy', 'changeCAPolicy'].includes(name)) && typeof data?.field === 'string') error.field = data.field;
       if (name === 'uploadAdcsRevocationList') {
@@ -832,6 +832,7 @@ ${JSON.stringify(body)}`);
     // and callers that would say "added" a second time can tell: result.replayed.
     if (data && typeof data === 'object' && response.headers.get('Idempotent-Replay') === 'true')
       Object.defineProperty(data, 'replayed', { value: true });
+    if (name === 'setDnsCredential') return response.headers.get('Credential-Revision');
     return data;
   }
 

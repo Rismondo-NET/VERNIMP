@@ -93,20 +93,28 @@ type rowScanner interface{ Scan(...any) error }
 
 func channelRow(row rowScanner) (Channel, error) {
 	var c Channel
-	var settings, secretSet string
-	if err := row.Scan(&c.ID, &c.Name, &c.Kind, &settings, &secretSet); err != nil {
+	var settings, secretIDs string
+	if err := row.Scan(&c.ID, &c.Name, &c.Kind, &settings, &secretIDs); err != nil {
 		return c, notFound(err)
 	}
 	if err := json.Unmarshal([]byte(settings), &c.Settings); err != nil {
 		return c, err
 	}
 	c.SecretSet = map[string]bool{}
-	err := json.Unmarshal([]byte(secretSet), &c.SecretSet)
-	return c, err
+	var ids map[string]string
+	if err := json.Unmarshal([]byte(secretIDs), &ids); err != nil {
+		return c, err
+	}
+	for field := range ids {
+		c.SecretSet[field] = true
+	}
+	c.SecretRevision = store.EditRevision(c.ID, ids)
+	c.Revision = store.EditRevision(c.ID, c.Name, c.Kind, c.Settings, c.SecretRevision)
+	return c, nil
 }
 
 const selectChannel = `SELECT c.id,c.name,c.kind,c.settings,
- (SELECT json_group_object(field,json('true')) FROM notification_secrets WHERE channel_id=c.id)
+ (SELECT json_group_object(field,secret_id) FROM notification_secrets WHERE channel_id=c.id)
  FROM notification_channels c WHERE c.deleted=0`
 
 func listRows[T any](rows *sql.Rows, scan func(rowScanner) (T, error)) ([]T, error) {
@@ -217,6 +225,9 @@ func (s *Service) SaveChannel(ctx context.Context, actor, id string, in ChannelI
 			old, err := s.loadProfile(ctx, tx, id, in.Secrets)
 			if err != nil {
 				return err
+			}
+			if in.Revision != nil && *in.Revision != old.Revision {
+				return store.ErrSettingsChanged
 			}
 			if old.Kind != in.Kind {
 				return invalid("kind", "cannot be changed on an existing channel")

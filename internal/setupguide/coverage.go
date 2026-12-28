@@ -637,6 +637,12 @@ setting:PUT /api/v1/customer-reports/provider#phone
 setting:PUT /api/v1/customer-reports/provider#website
 setting:PUT /api/v1/customer-reports/provider#logo
 `},
+	{step: "excluded", reason: "The team and ownership editors send the revision they read to detect concurrent edits.", items: `
+setting:POST /api/v1/teams#revision
+setting:PUT /api/v1/teams/{id}#revision
+setting:PUT /api/v1/certificates/{id}/owner-team#revision
+setting:PUT /api/v1/consumers/{id}/owner-team#revision
+`},
 	{step: "excluded", reason: "The sender editor sends the revision it read to detect concurrent edits.", items: `
 setting:PUT /api/v1/customer-reports/provider#revision
 `},

@@ -29,6 +29,7 @@ function consoleFor({ role = 'admin', sample = false, items = three, answer, fil
   };
   function querySelector(key) {
     if (key === '[data-ct-select]:checked') return boxes.find((box) => box.checked);
+    if (key === '[data-edit-review] h3') return null; // no other administrator changed anything
     if (key === 'input,textarea,select') return control('#ct-batch-note');
     if (key.includes('aria-invalid') || key.includes('input[type=radio]')) return null;
     return control(key);

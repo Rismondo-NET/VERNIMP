@@ -2641,6 +2641,13 @@
     const optional = kind.endpoint_optional === true && !kind.affects_control_channel;
     const smtp = b.params?.[probeOption] === 'smtp_starttls';
     const params = { id: consumer.id, bindingId: b.id };
+    const save = V.forms.editRevision(b, async () => {
+      const latest = await api.call('consumer', { params: { id: consumer.id } });
+      return latest.bindings.find((row) => row.id === b.id);
+    }, [
+      { name: 'certificateName', label: 'Certificate' },
+      { label: 'Endpoints', show: (row) => row.endpoints.map((e) => `${e.host}:${e.port}${e.sni ? ' · ' + e.sni : ''}`) },
+    ], 'reviewToken');
     const root = V.ui.openEditor('Edit verification endpoints', {
       description: html`<strong class="break">${consumer.name} · ${b.label}</strong> · ${b.certificateName}. This changes where VERNIMP checks the certificate. The service and its installed certificate stay as they are.`,
       wide: true, owner: null, invoker: el,
@@ -2659,8 +2666,10 @@
       }],
       onCancel: () => V.ui.requestModalClose(),
       onSubmit({ endpoints }, { keyFor }) {
-        const body = { endpoints: endpoints.map(({ host, port, sni }) => ({ host, port: Number(port), ...(sni ? { sni } : {}) })) };
-        return api.call('setBindingEndpoints', { params, body, idempotencyKey: keyFor(body) });
+        return save((revision) => {
+          const body = { revision, endpoints: endpoints.map(({ host, port, sni }) => ({ host, port: Number(port), ...(sni ? { sni } : {}) })) };
+          return api.call('setBindingEndpoints', { params, body, idempotencyKey: keyFor(body) });
+        });
       },
       onSuccess(_, values) {
         if (!root.isConnected) return;

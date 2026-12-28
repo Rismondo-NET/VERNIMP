@@ -202,8 +202,13 @@ func exerciseInstallationAlerts(t *testing.T) *world {
 	in := webhookInput("Operations", h, secret)
 	ch := id(w, do(platform, 201, "POST", channels, in, alpha))
 	delete(in, "secrets")
+	in["revision"] = objects(do(platform, 200, "GET", channels, nil, alpha)["channels"])[0]["revision"]
 	in["name"] = "Operations desk"
 	do(platform, 200, "PUT", channels+"/"+ch, in, alpha)
+	in["name"] = "Old desk"
+	if stale := do(platform, 409, "PUT", channels+"/"+ch, in, alpha); stale["code"] != "settings_changed" {
+		t.Fatal("missing installation channel conflict")
+	}
 	do(platform, 200, "GET", installationURL+"/notification-channel-kinds", nil, alpha)
 	do(platform, 200, "POST", channels+"/"+ch+"/test", nil, alpha)
 	if got := objects(do(platform, 200, "GET", channels, nil, alpha)["channels"]); len(got) != 1 || got[0]["name"] != "Operations desk" {

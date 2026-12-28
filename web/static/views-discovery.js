@@ -903,9 +903,11 @@
       numbers('ratePerSecond', 'Endpoints per second', job?.ratePerSecond ?? 5, 1, 50),
       { name: 'paused', label: 'Paused', type: 'checkbox', value: !!job?.paused },
     ];
+    const checked = V.forms.editRevision(job, async () => (await list('discoveryScanJobs')).items.find((j) => j.id === id),
+      fields.map((f) => f.name === 'ports' ? { ...f, show: (row) => row.ports.map((p) => `${p.port}/${p.protocol}`) } : f));
     const send = save('createDiscoveryScan', 'updateDiscoveryScan', id);
     editor(job ? 'Edit scan' : restriction ? 'Prepare a scan' : 'New scan', job || restriction ? 'Save scan' : 'Create scan', fields,
-      (v) => send({ ...v, ports: paramsOf(v.ports) }), 'Scan saved.', {
+      (v) => checked((revision) => send({ ...v, revision, ports: paramsOf(v.ports) })), 'Scan saved.', {
         reload: context?.reload,
         intro: restriction ? html`${restriction.notice}<p>Saving a job does not approve its targets.
           An unpaused schedule can run automatically when its targets are approved.</p>`

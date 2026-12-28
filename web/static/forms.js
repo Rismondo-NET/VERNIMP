@@ -778,6 +778,8 @@
       form.addEventListener('submit', async (event) => {
         event.preventDefault();
         if (busy || savedButStale) return;
+        const review = form.querySelector('[data-edit-review] h3');
+        if (review) return review.focus();
         const error = $form('.form-error');
         error.textContent = '';
         const { all, first, count } = validateAll();
@@ -789,7 +791,7 @@
         }
         busy = true;
         accountRevision++;
-        // Registration passwords are typed secrets: they leave the page as soon as the request is sent, whatever its outcome.
+        // A refused revision keeps the draft only in its controls. Clear passwords after every other attempt.
         const sentPasswords = [...form.querySelectorAll('[data-account-part="password"]')].some((i) => i.value);
         const clearPasswords = () => form.querySelectorAll('[data-account-part="password"]').forEach((i) => (i.value = ''));
         const attemptedSecrets = spec.clearSecrets ? [...form.querySelectorAll('input[type="password"], textarea.secret-text')].filter((i) => i.value) : [];
@@ -806,10 +808,14 @@
           for (const field of enhanced.values()) {
             if (field?.beforeSubmit && !await field.beforeSubmit()) return;
           }
-          let result;
+          let result, keepDraft = false;
           try {
             result = await spec.onSubmit(all, { keyFor });
           } catch (failure) {
+            if (failure.code === 'settings_changed') {
+              keepDraft = true;
+              if (failure.review) return reviewEdit(form, failure.review, submit);
+            }
             const reported = $form('.form-error');
             // The server refused the person's own password: the error belongs to that (cleared) field, said once there,
             // and the focus goes back into it so the password can be typed again (writing.md › Best practices).
@@ -821,7 +827,7 @@
               control(own)?.focus();
               return;
             }
-            reported.textContent = `${failure instanceof api.ApiError ? explain(failure) : 'The console could not send this request.'}${sentPasswords ? ' The registration passwords were cleared. Type them again.' : attemptedSecrets.length ? ' Re-enter the cleared secret fields.' : ''}`;
+            reported.textContent = `${failure instanceof api.ApiError ? explain(failure) : 'The console could not send this request.'}${!keepDraft && sentPasswords ? ' The registration passwords were cleared. Type them again.' : !keepDraft && attemptedSecrets.length ? ' Re-enter the cleared secret fields.' : ''}`;
             for (const field of enhanced.values()) field?.onFailure?.(failure, all);
             const fold = foldOf(failure.field);
             if (fold) fold.open = true;
@@ -830,9 +836,11 @@
             if (failure instanceof api.ApiError && failure.field) show(failure.field, failure.fieldMessage || plain(failure.message));
             return;
           } finally {
-            clearPasswords();
-            for (const input of attemptedSecrets) input.value = '';
-            clearAttempt();
+            if (!keepDraft) {
+              clearPasswords();
+              for (const input of attemptedSecrets) input.value = '';
+              clearAttempt();
+            }
           }
           if (result === CANCELLED) return;
           try {
@@ -863,7 +871,7 @@
       const f = name && fieldsNow().find((x) => x.name === name);
       return f && f.type === 'secret' && field(name) && !field(name).hidden ? name : '';
     };
-    /** Fields named in spec.clearAfterAttempt (a password typed again) never survive an attempt. */
+    /** Clear fields named in spec.clearAfterAttempt after a completed attempt. */
     const clearAttempt = () => {
       for (const name of spec.clearAfterAttempt || []) {
         const c = control(name);
@@ -927,5 +935,64 @@
     return index < 0 ? '' : `Enter a private IP address or range on line ${index + 1}, without a zone ID.`;
   }
 
-  V.forms = { mount, explain, plain, created, validatePrivateAddresses, CANCELLED };
+  // Keep the draft in its controls. Only an explicit review advances the
+  // precondition, and saving again still checks it inside the transaction.
+  function editRevision(before, read, fields, key = 'revision') {
+    return async (send) => {
+      try {
+        return await send(before?.[key]);
+      } catch (error) {
+        if (error.code !== 'settings_changed') throw error;
+        let latest;
+        try {
+          latest = await read();
+        } catch {
+          // A deleted object or lost access must never enable an unchecked retry.
+        }
+        if (!latest?.[key]) {
+          error.message = 'Someone else changed these settings. Could not read the latest settings. Try again.';
+          throw error;
+        }
+        // Only project explicitly named public settings. Never inspect the submitted body.
+        const changes = fields.flatMap(({ name, label, show = (row) => row[name] }) => {
+          const old = display(show(before)), now = display(show(latest));
+          return old === now ? [] : [html`<li><strong>${label}</strong> · Was ${old}. Now ${now}.</li>`];
+        });
+        if (key === 'credentialRevision' || before.secretRevision !== latest.secretRevision) {
+          changes.push(html`<li>A secret was replaced.</li>`);
+        }
+        error.review = { changes, accept: () => { before = latest; } };
+        throw error;
+      }
+    };
+  }
+
+  function display(value) {
+    if (Array.isArray(value)) return value.map(display).join(', ') || 'None';
+    if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+    return String(value ?? '') || 'None';
+  }
+
+  function dnsRevision(profile) {
+    return editRevision(profile, async () => (await api.call('dnsProfiles')).dnsProfiles.find((p) => p.id === profile.id), [], 'credentialRevision');
+  }
+
+  function reviewEdit(form, review, submit) {
+    const notice = document.createElement('section');
+    notice.className = 'notice break';
+    notice.dataset.editReview = '';
+    put(notice, html`<h3 tabindex="-1">Someone else changed these settings.</h3>
+      ${review.changes.length ? html`<ul>${review.changes}</ul>` : html`<p>The visible settings are the same again.</p>`}
+      <p>Your draft is still here. Check it before saving. Saving again can replace the changes above.</p>
+      <button type="button">Continue with my draft</button>`);
+    form.querySelector('.form-error').before(notice);
+    notice.querySelector('button').onclick = () => {
+      review.accept();
+      notice.remove();
+      submit.focus();
+    };
+    notice.querySelector('h3').focus();
+  }
+
+  V.forms = { mount, editRevision, dnsRevision, explain, plain, created, validatePrivateAddresses, CANCELLED };
 })();
