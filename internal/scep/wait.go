@@ -110,7 +110,7 @@ func (s *Server) orderEnds(ctx context.Context, request string, until time.Time)
 		} else if err != nil {
 			return false, err
 		}
-		if err := s.ca.Clock.Sleep(ctx, waitStep); err != nil {
+		if err := s.ca.Clock.Sleep(ctx, min(waitStep, until.Sub(s.now()))); err != nil {
 			return false, err
 		}
 	}

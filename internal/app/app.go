@@ -887,6 +887,27 @@ func (g *runtimeRequests) seal() bool {
 	return idle
 }
 
+// sealWhenIdle gives the last requests a moment to end. Server.Shutdown does not
+// wait for a plain HTTP request, because its connection never got past the first
+// byte for the server. A reload can take the time that a device waits for its
+// answer; the end of the process cannot.
+func (g *runtimeRequests) sealWhenIdle(process context.Context, reload bool) bool {
+	if g == nil {
+		return true
+	}
+	wait := func(ctx context.Context, limit time.Duration) {
+		ctx, done := clock.WithTimeout(ctx, limit)
+		defer done()
+		for g.count() != 0 && clock.Real().Sleep(ctx, 20*time.Millisecond) == nil {
+		}
+	}
+	if reload {
+		wait(process, 15*time.Second)
+	}
+	wait(context.WithoutCancel(process), 2*time.Second)
+	return g.seal()
+}
+
 func (g *runtimeRequests) protect(srv *http.Server) {
 	if g == nil {
 		return
@@ -978,7 +999,7 @@ func (a *App) RunUntilReload(ctx context.Context, l net.Listener) (bool, error) 
 		requests = &runtimeRequests{}
 	}
 	requests.protect(srv)
-	announceStop(srv)
+	stopping := announceStop(srv)
 	worker, workerDone, err := a.startWorker(requests)
 	if err != nil {
 		return false, fmt.Errorf("worker listener: %w", err)
@@ -1024,7 +1045,7 @@ func (a *App) RunUntilReload(ctx context.Context, l net.Listener) (bool, error) 
 	})
 	served := make(chan error, 1)
 	// The same port answers plain HTTP with a redirect to HTTPS.
-	redirecting := a.redirectListener(l, requests)
+	redirecting := a.redirectListener(l, requests, stopping)
 	go func() { served <- srv.ServeTLS(redirecting, "", "") }()
 	if err := a.recordConsole(); err != nil {
 		a.Log.Error("the console address could not be recorded for the installer", "error", err.Error())
@@ -1067,7 +1088,7 @@ func (a *App) RunUntilReload(ctx context.Context, l net.Listener) (bool, error) 
 	}
 	wg.Wait()
 	stopCell()
-	if !requests.seal() {
+	if !requests.sealWhenIdle(process, reload) {
 		return false, tenancy.ErrUnavailable
 	}
 	err = errors.Join(err, workerErr)
@@ -1100,23 +1121,26 @@ func drainListener(process context.Context, reload bool, srv drainingServer) err
 }
 
 // announceStop lets a request of srv that waits on purpose see the shutdown,
-// which waits for it. Call it before srv serves.
-func announceStop(srv *http.Server) {
-	stopping := make(chan struct{})
+// which waits for it. Call it before srv serves. A request that srv does not
+// parse itself needs the returned function.
+func announceStop(srv *http.Server) (stopping func() bool) {
+	stop := make(chan struct{})
+	stopping = func() bool {
+		select {
+		case <-stop:
+			return true
+		default:
+			return false
+		}
+	}
 	base := srv.BaseContext
 	srv.BaseContext = func(l net.Listener) context.Context {
 		ctx := context.Background()
 		if base != nil {
 			ctx = base(l)
 		}
-		return serverstop.With(ctx, func() bool {
-			select {
-			case <-stopping:
-				return true
-			default:
-				return false
-			}
-		})
+		return serverstop.With(ctx, stopping)
 	}
-	srv.RegisterOnShutdown(sync.OnceFunc(func() { close(stopping) }))
+	srv.RegisterOnShutdown(sync.OnceFunc(func() { close(stop) }))
+	return stopping
 }

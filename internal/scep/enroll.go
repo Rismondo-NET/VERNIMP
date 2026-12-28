@@ -84,7 +84,7 @@ type material struct {
 
 // operate answers one PKI message. An error other than the named ones is an
 // internal failure without an outcome: the client repeats the message.
-func (s *Server) operate(ctx context.Context, p Profile, raw []byte, source string, t *turn) ([]byte, error) {
+func (s *Server) operate(ctx context.Context, p Profile, raw []byte, source string, t *turn, arrived time.Time) ([]byte, error) {
 	credentials, err := s.credentials(ctx, s.db(), p)
 	if err != nil {
 		return nil, err
@@ -93,7 +93,7 @@ func (s *Server) operate(ctx context.Context, p Profile, raw []byte, source stri
 	if m == nil {
 		return nil, errUnreadable
 	}
-	m.turn = t
+	m.turn, m.arrived = t, arrived
 	var r reply
 	var req *request
 	if err == nil {
@@ -127,7 +127,6 @@ func (s *Server) dispatch(ctx context.Context, p Profile, m *message, credential
 	default:
 		return reply{}, nil, refuse(wire.BadRequest, causeOperation)
 	}
-	arrived := s.now()
 	plain, err := m.open(credentials, p.Allow3DES)
 	if err != nil {
 		return reply{}, nil, err
@@ -170,7 +169,7 @@ func (s *Server) dispatch(ctx context.Context, p Profile, m *message, credential
 		r, err = s.withIntune(ctx, p, m, req, r, err, enroll)
 	}
 	if err == nil && r.status == wire.PENDING {
-		r, err = s.awaitOrder(ctx, p, m, r, arrived)
+		r, err = s.awaitOrder(ctx, p, m, r, m.arrived)
 	}
 	return r, req, err
 }

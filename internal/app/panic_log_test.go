@@ -121,7 +121,7 @@ func TestAPanicWithoutTLSIsLoggedAsAnError(t *testing.T) {
 	noError(t, err)
 	inner, err := net.Listen("tcp", "127.0.0.1:0")
 	noError(t, err)
-	l := a.redirectListener(inner, nil).(*httpRedirector)
+	l := a.redirectListener(inner, nil, nil).(*httpRedirector)
 	l.match = func(string) (string, bool) { return "console.lab.test", true }
 	answer := func(r *http.Request) *http.Response {
 		if r.URL.Query().Has("abort") {

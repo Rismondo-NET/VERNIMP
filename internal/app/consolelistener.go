@@ -17,6 +17,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/httpapi"
+	"github.com/Rismondo-NET/VERNIMP/internal/serverstop"
 )
 
 // maxPlainHead bounds the request head read from a client that did not start a
@@ -58,7 +59,10 @@ type httpRedirector struct {
 	// enroll answers a SCEP request of a profile that allows plain HTTP. Only
 	// these requests are parsed beyond maxPlainHead.
 	enroll func(*http.Request) *http.Response
-	log    *slog.Logger
+	// stopping tells an enrollment that waits that the server stops. The request
+	// is parsed here and has nothing from the server.
+	stopping func() bool
+	log      *slog.Logger
 }
 
 // Accept implements net.Listener.
@@ -210,6 +214,9 @@ func (c *sniffConn) enroll(head []byte) bool {
 	if strings.EqualFold(req.Header.Get("Expect"), "100-continue") {
 		req.Body = &continued{ReadCloser: req.Body, conn: c.Conn}
 	}
+	if c.l.stopping != nil {
+		req = req.WithContext(serverstop.With(req.Context(), c.l.stopping))
+	}
 	scoped, finish := withTenantRequest(req)
 	defer finish()
 	response := c.l.enroll(scoped)
@@ -254,9 +261,9 @@ func (c *sniffConn) refuse(headOnly bool) {
 	_, _ = c.Conn.Write(b.Bytes())
 }
 
-// redirectListener wraps the console's listener.
-func (a *App) redirectListener(l net.Listener, requests *runtimeRequests) net.Listener {
-	return &httpRedirector{Listener: l, requests: requests, match: a.API.MatchHost, refusal: httpapi.RefusalPage(a.API.PublicURL), pki: a.plainPKI, enroll: a.plainEnrollment, log: a.Log,
+// redirectListener wraps the console's listener. stopping comes from announceStop.
+func (a *App) redirectListener(l net.Listener, requests *runtimeRequests, stopping func() bool) net.Listener {
+	return &httpRedirector{Listener: l, requests: requests, match: a.API.MatchHost, refusal: httpapi.RefusalPage(a.API.PublicURL), pki: a.plainPKI, enroll: a.plainEnrollment, stopping: stopping, log: a.Log,
 		denied: func(remote, method, path string) {
 			if len(path) > 200 {
 				path = path[:200]

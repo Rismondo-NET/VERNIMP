@@ -1,8 +1,10 @@
 package scep
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
@@ -16,7 +18,7 @@ import (
 )
 
 // openOrder is a request whose order at an AD CS CA runs, and its message.
-func openOrder(t *testing.T) (*world, Profile, *message) {
+func openOrder(t *testing.T) (*world, Profile, *message, []byte) {
 	t.Helper()
 	w := newWorld(t, store.EnvLab, nil)
 	w.s.opts.AnswerWait = AnswerWait
@@ -38,7 +40,7 @@ func openOrder(t *testing.T) (*world, Profile, *message) {
 	w.ok(err)
 	m.turn = w.s.enter()
 	p.Issuer = issuerADCS
-	return w, p, m
+	return w, p, m, raw
 }
 
 // steps lets each wait of the server take its time and runs f before it.
@@ -60,7 +62,7 @@ func (s *steps) Sleep(ctx context.Context, d time.Duration) error {
 func TestTheFirstAnswerWaitsWithinItsBounds(t *testing.T) {
 	t.Parallel()
 	first := reply{status: wire.PENDING, renewal: true}
-	w, p, m := openOrder(t)
+	w, p, m, _ := openOrder(t)
 	c := &steps{Fake: w.clk}
 	w.s.ca.Clock = c
 	arrived := w.clk.Now()
@@ -130,10 +132,46 @@ func TestTheFirstAnswerWaitsWithinItsBounds(t *testing.T) {
 // The device that left gets nothing, and nothing is counted as a failure.
 func TestADeviceThatLeftIsNoError(t *testing.T) {
 	t.Parallel()
-	w, p, _ := openOrder(t)
+	w, p, _, _ := openOrder(t)
 	out := httptest.NewRecorder()
 	w.s.failed(out, httptest.NewRequest("POST", "/scep/"+p.ID, nil), p, errGone)
 	if out.Body.Len() != 0 || len(out.Header()) != 0 {
 		t.Fatalf("answer = %v %s", out.Header(), out.Body)
+	}
+}
+
+// slowBody takes its time and then has the message.
+type slowBody struct {
+	io.Reader
+	late func()
+}
+
+func (b *slowBody) Read(p []byte) (int, error) {
+	if b.late != nil {
+		b.late()
+		b.late = nil
+	}
+	return b.Reader.Read(p)
+}
+
+// The device counts from its first byte, so reading a slow body is part of the
+// time, and the last step ends with it.
+func TestTheWaitCountsFromTheArrival(t *testing.T) {
+	t.Parallel()
+	w, p, m, raw := openOrder(t)
+	m.turn.leave()
+	c := &steps{Fake: w.clk}
+	w.s.ca.Clock = c
+	const reading = 4*time.Second + 100*time.Millisecond
+	arrived := w.clk.Now()
+	body := &slowBody{bytes.NewReader(raw), func() {
+		w.clk.Advance(reading)
+		_, err := w.s.db().Exec(`UPDATE scep_requests SET created_ms=?`, store.Ms(w.clk.Now()))
+		w.ok(err)
+	}}
+	out := httptest.NewRecorder()
+	w.s.pkiOperation(out, httptest.NewRequest("POST", "/scep/"+p.ID+"?operation=PKIOperation", body), p, "", "192.0.2.1", arrived)
+	if out.Code != 200 || c.slept != 32 || w.clk.Now().Sub(arrived) != AnswerWait {
+		t.Fatalf("answer %d after %v and %d steps", out.Code, w.clk.Now().Sub(arrived), c.slept)
 	}
 }

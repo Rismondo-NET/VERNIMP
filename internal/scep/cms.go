@@ -49,6 +49,7 @@ type message struct {
 	envelope    []byte
 	ra          *raCredential // what opened the envelope, and so what the client knows
 	turn        *turn
+	arrived     time.Time // before its body was read
 }
 
 // refusal is a definite answer for the client. info goes on the wire, cause is

@@ -124,7 +124,7 @@ func TestSplitPlainDrain(t *testing.T) {
 			t.Fatal("plain response did not hold the runtime")
 		}
 	}}
-	redirect := a.redirectListener(nil, g).(*httpRedirector)
+	redirect := a.redirectListener(nil, g, nil).(*httpRedirector)
 	redirect.match = func(host string) (string, bool) { return host, true }
 	c := sniffConn{Conn: conn, l: redirect}
 	for range 2 {
