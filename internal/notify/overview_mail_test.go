@@ -116,8 +116,8 @@ func TestOverviewMailSaysTheAnswerFirst(t *testing.T) {
 			}
 			// Nothing is loaded from anywhere, and it has a dark form.
 			// Its only picture is inside.
-			html, logo := mailframe.Parts(got.HTML)
-			html = strings.Replace(html, `<img src="cid:`+mailframe.ContentID+`"`, "", 1)
+			html, logo := mailframe.Parts(got.HTML, "logo.nmsg_1@vernimp.invalid")
+			html = strings.Replace(html, `<img src="cid:logo.nmsg_1@vernimp.invalid"`, "", 1)
 			if logo == nil {
 				t.Error("no logo")
 			}

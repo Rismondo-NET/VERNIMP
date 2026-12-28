@@ -80,6 +80,9 @@ func writtenMail(t *testing.T, m Message) (*mail.Message, mailPart, []byte) {
 	return msg, readPart(t, msg.Header.Get, msg.Body), raw
 }
 
+var contentID = regexp.MustCompile(`^logo\.nmsg_\w+@vernimp\.invalid$`)
+var contentReference = regexp.MustCompile(`cid:logo\.nmsg_\w+@vernimp\.invalid`)
+
 // forms checks the structure of a mail without files and returns its two forms.
 func forms(t *testing.T, p mailPart) (text, html string) {
 	t.Helper()
@@ -90,7 +93,8 @@ func forms(t *testing.T, p mailPart) (text, html string) {
 	if both[0].kind != "text/plain" || both[1].kind != "text/html" {
 		t.Fatalf("forms %s and %s", both[0].kind, both[1].kind)
 	}
-	if picture.kind != "image/png" || picture.id != "<"+mailframe.ContentID+">" || !strings.HasPrefix(picture.disposition, "inline") || !bytes.HasPrefix(picture.body, []byte("\x89PNG")) {
+	id := strings.Trim(picture.id, "<>")
+	if picture.kind != "image/png" || !contentID.MatchString(id) || strings.Count(string(both[1].body), `src="cid:`+id+`"`) != 1 || !strings.HasPrefix(picture.disposition, "inline") || !bytes.HasPrefix(picture.body, []byte("\x89PNG")) {
 		t.Fatalf("picture %s %s %s", picture.kind, picture.id, picture.disposition)
 	}
 	return string(both[0].body), string(both[1].body)
@@ -104,7 +108,7 @@ func closed(t *testing.T, html string) {
 	pictures := 0
 	for _, m := range reference.FindAllStringSubmatch(html, -1) {
 		switch {
-		case m[1] == "cid:"+mailframe.ContentID:
+		case contentID.MatchString(strings.TrimPrefix(m[1], "cid:")):
 			pictures++
 		case !strings.HasPrefix(m[0], "href=") || !strings.HasPrefix(m[1], testConsole+"/#"):
 			t.Errorf("the mail refers to %s", m[0])
@@ -214,7 +218,7 @@ func sampleMessages(t *testing.T) map[string]Message {
 // keepSamples keeps the mails for a person to look at: go test -artifacts.
 func keepSamples(t *testing.T, name, html string, picture []byte) {
 	t.Helper()
-	html = strings.ReplaceAll(html, "cid:"+mailframe.ContentID, "data:image/png;base64,"+base64.StdEncoding.EncodeToString(picture))
+	html = contentReference.ReplaceAllLiteralString(html, "data:image/png;base64,"+base64.StdEncoding.EncodeToString(picture))
 	checkRouting(t, os.WriteFile(filepath.Join(t.ArtifactDir(), name+".html"), []byte(html), 0o644))
 }
 
@@ -266,12 +270,12 @@ func TestEveryMailHasTheFrame(t *testing.T) {
 				}
 			}
 			for _, hidden := range []string{"cns_vpn</", "nmsg_1", "nevent_1", "served_other_certificate", "host_silent"} {
-				if strings.Contains(html, hidden) {
+				if strings.Contains(contentReference.ReplaceAllLiteralString(html, ""), hidden) {
 					t.Errorf("the HTML has %s, the text does not", hidden)
 				}
 			}
 			t.Logf("%d bytes", len(html))
-			if len(html) > mailSize {
+			if len(html) > mailframe.Size {
 				t.Errorf("%d bytes", len(html))
 			}
 		})
@@ -311,23 +315,30 @@ func TestLargestMailsAreNotCut(t *testing.T) {
 	weekly := Message{ID: "nmsg_1", Overview: o}
 	checkRouting(t, (&Service{publicURL: testConsole}).addOverview(&profile{}, &weekly))
 	for kind, m := range map[string]Message{
-		"summary": {ID: "nmsg_1", Subject: "VERNIMP summary: All", URL: sampleURL("alerts"), Summary: &Digest{Renewals: full, Deliveries: full, OpenAlerts: alerts, UpcomingApprovals: full, UpcomingExpiries: full, CollectedEvents: alerts}},
-		"expiry":  {ID: "nmsg_1", Subject: "VERNIMP expiry digest: All", URL: sampleURL("reports"), ExpiryWindow: &ExpiryWindow{Expired: full, UpcomingExpiries: full, RenewalAttention: full}},
-		"weekly":  weekly,
+		"summary":     {ID: "nmsg_1", Subject: "VERNIMP summary: All", URL: sampleURL("alerts"), Summary: &Digest{Renewals: full, Deliveries: full, OpenAlerts: alerts, UpcomingApprovals: full, UpcomingExpiries: full, CollectedEvents: alerts}},
+		"expiry":      {ID: "nmsg_1", Subject: "VERNIMP expiry digest: All", URL: sampleURL("reports"), ExpiryWindow: &ExpiryWindow{Expired: full, UpcomingExpiries: full, RenewalAttention: full}},
+		"summary cut": {ID: "nmsg_1", Subject: "VERNIMP summary: All", URL: sampleURL("alerts"), Summary: &Digest{Truncated: true, Renewals: full, Deliveries: full, OpenAlerts: alerts, UpcomingApprovals: full, UpcomingExpiries: full, CollectedEvents: alerts}},
+		"expiry cut":  {ID: "nmsg_1", Subject: "VERNIMP expiry digest: All", URL: sampleURL("reports"), ExpiryWindow: &ExpiryWindow{Truncated: true, Expired: full, UpcomingExpiries: full, RenewalAttention: full}},
+		"weekly":      weekly,
 	} {
 		_, p, _ := writtenMail(t, m)
 		text, html := forms(t, p)
 		t.Logf("%s: %d bytes of HTML, %d of text", kind, len(html), len(text))
-		if len(html) > mailSize {
+		if len(html) > mailframe.Size {
 			t.Errorf("%s has %d bytes", kind, len(html))
 		}
 		if kind == "weekly" {
 			continue
 		}
 		// Every section shows some, and says how many it leaves out.
-		sections := map[string]int{"summary": 6, "expiry": 3}[kind]
+		// One that was cut before does not know the number.
+		kind, _, cut := strings.Cut(kind, " ")
+		sections, more := map[string]int{"summary": 6, "expiry": 3}[kind], "And %d more; see the console for the full list."
+		if cut {
+			more = "And at least %d more; see the console for the full list."
+		}
 		rows := strings.Count(html, `<td class="line ink" style="padding:11px 0`)
-		if rows%sections != 0 || rows < 5*sections || strings.Count(html, fmt.Sprintf("And %d more; see the console for the full list.", sectionLimit-rows/sections)) != sections || strings.Count(text, name+": ") != sectionLimit*sections {
+		if rows%sections != 0 || rows < 5*sections || strings.Count(html, fmt.Sprintf(more, sectionLimit-rows/sections)) != sections || strings.Count(text, name+": ") != sectionLimit*sections {
 			t.Errorf("%s: %d rows in %d sections, %d in the text", kind, rows, sections, strings.Count(text, name+": "))
 		}
 	}

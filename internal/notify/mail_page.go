@@ -8,17 +8,8 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/mailframe"
 )
 
-// Gmail cuts a mail at 102 KB, and the reader would lose the end of it.
-const mailSize = 60 << 10
-
 // html shows as many rows of a list as fit. The text has all of them.
-func (m Message) html() (string, error) {
-	for rows := sectionLimit; ; rows /= 2 {
-		if html, err := m.page(rows).HTML(); err != nil || len(html) <= mailSize || rows <= 5 {
-			return html, err
-		}
-	}
-}
+func (m Message) html() (string, error) { return mailframe.Fit(sectionLimit, m.page) }
 
 // page is the message in the look of the console. It says what plainText says,
 // and why the reader gets it. Everything comes from the stored message, so one
@@ -43,7 +34,10 @@ func (m Message) page(rows int) mailframe.Page {
 	say(m.NextAction)
 	if g := m.Group; g != nil {
 		// The subject counts them: "Failure: 60 computers do not contact VERNIMP".
-		_, p.About, _ = strings.Cut(m.Subject, ": ")
+		// About silent computers the title says the same.
+		if _, p.About, _ = strings.Cut(m.Subject, ": "); p.About == m.heading() {
+			p.About = ""
+		}
 		var s mailframe.Section
 		shown := g.Alerts[:min(rows, len(g.Alerts))]
 		for _, i := range shown {
@@ -63,7 +57,7 @@ func (m Message) page(rows int) mailframe.Page {
 	}
 	if d := m.Summary; d != nil {
 		say(fmt.Sprintf("Activity since %s through %s. Next summary: %s.", date(d.From), date(d.Through), date(d.Next)))
-		p.Sections = append(p.Sections, digestSections(d.sections(), rows)...)
+		p.Sections = append(p.Sections, digestSections(d.sections(), rows, d.Truncated)...)
 		if d.Truncated {
 			p.Closing = append(p.Closing, "Some entries were omitted; see the console for the full list.")
 		}
@@ -71,7 +65,7 @@ func (m Message) page(rows int) mailframe.Page {
 	}
 	if d := m.ExpiryWindow; d != nil {
 		say(fmt.Sprintf("Certificate expiry and renewal attention through %s.", date(d.Through)))
-		p.Sections = append(p.Sections, digestSections(d.sections(), rows)...)
+		p.Sections = append(p.Sections, digestSections(d.sections(), rows, d.Truncated)...)
 		if d.Truncated {
 			p.Closing = append(p.Closing, "Additional entries are available in the console.")
 		}
@@ -79,14 +73,20 @@ func (m Message) page(rows int) mailframe.Page {
 	return p
 }
 
-func digestSections(all []digestSection, rows int) (out []mailframe.Section) {
+// digestSections counts what it leaves out. The lists of a truncated digest are
+// already cut, and nobody has counted the rest.
+func digestSections(all []digestSection, rows int, truncated bool) (out []mailframe.Section) {
 	for _, d := range all {
 		s := mailframe.Section{Title: d.heading}
 		if len(d.items) == 0 {
 			s.Note = "None."
 		}
 		if n := len(d.items) - rows; n > 0 {
-			s.Note = fmt.Sprintf("And %d more; see the console for the full list.", n)
+			least := ""
+			if truncated {
+				least = "at least "
+			}
+			s.Note = fmt.Sprintf("And %s%d more; see the console for the full list.", least, n)
 			d.items = d.items[:rows]
 		}
 		for _, i := range d.items {

@@ -115,10 +115,10 @@ func (s *Service) RecallReport(ctx context.Context, tx *sql.Tx, send string) (bo
 	return n > 0, err
 }
 
-// ReportFits says whether common mail servers accept the files.
-func ReportFits(files []customer.File) bool {
-	size := 0
-	for _, f := range files {
+// ReportFits says whether common mail servers accept the mail with its files.
+func ReportFits(c customer.Copy) bool {
+	size := len(c.Text) + len(c.HTML) // the logo is in the HTML
+	for _, f := range c.Files {
 		if f.Kind != customer.Page {
 			size += len(f.Data)
 		}

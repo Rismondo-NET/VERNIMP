@@ -187,12 +187,12 @@ func TestPartsTakesOnlyThePictureOfTheFrame(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, picture := Parts(html)
-	if !bytes.Equal(picture, mark) || strings.Count(got, "<img") != 1 || !strings.Contains(got, `<img src="cid:`+ContentID+`" width="32" height="32" alt="Logo"`) || strings.Contains(got, base64.StdEncoding.EncodeToString(mark)) {
+	got, picture := Parts(html, "logo.1@example.test")
+	if !bytes.Equal(picture, mark) || strings.Count(got, "<img") != 1 || !strings.Contains(got, `<img src="cid:logo.1@example.test" width="32" height="32" alt="Logo"`) || strings.Contains(got, base64.StdEncoding.EncodeToString(mark)) {
 		t.Fatal(got)
 	}
 	for _, old := range []string{"", "<p>A mail of an older version</p>", `<img src="data:image/png;base64,A"`} {
-		if got, picture := Parts(old); got != old || picture != nil {
+		if got, picture := Parts(old, "x"); got != old || picture != nil {
 			t.Errorf("%q became %q", old, got)
 		}
 	}
@@ -204,7 +204,7 @@ func TestSenderReplacesTheBrand(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, picture := Parts(html)
+		_, picture := Parts(html, "x")
 		if strings.Contains(html, "VERN") || !strings.Contains(html, "Example Services") || (picture != nil) != (sender.Logo != nil) {
 			t.Errorf("%s:\n%s", name, html)
 		}

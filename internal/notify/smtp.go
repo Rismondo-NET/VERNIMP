@@ -141,7 +141,7 @@ func copyBytes(m Message, from *mail.Address, to []*mail.Address, now time.Time)
 		fmt.Fprintf(&b, "\r\nReply-To: %s", reply)
 	}
 	fmt.Fprintf(&b, "\r\nSubject: %s\r\nMIME-Version: 1.0\r\n", mime.BEncoding.Encode("UTF-8", m.mail.Subject))
-	kind, body, err := mailBody(m.mail.Mail)
+	kind, body, err := mailBody(m.mail.Mail, "logo."+m.ID+"@vernimp.invalid")
 	if err != nil {
 		return nil, err
 	}
@@ -178,9 +178,10 @@ func copyBytes(m Message, from *mail.Address, to []*mail.Address, now time.Time)
 }
 
 // mailBody is the text and the same as HTML: a mail program shows the last form
-// it knows. The picture belongs to them and is not an attachment.
-func mailBody(m customer.Mail) (kind string, body []byte, err error) {
-	html, picture := mailframe.Parts(m.HTML)
+// it knows. The picture belongs to them and is not an attachment. Its Content-ID
+// is that of this mail alone, because a mail program can keep pictures by it.
+func mailBody(m customer.Mail, contentID string) (kind string, body []byte, err error) {
+	html, picture := mailframe.Parts(m.HTML, contentID)
 	var both bytes.Buffer
 	forms := multipart.NewWriter(&both)
 	for _, form := range [][2]string{{"text/plain", m.Text}, {"text/html", html}} {
@@ -213,7 +214,7 @@ func mailBody(m customer.Mail) (kind string, body []byte, err error) {
 		return "", nil, err
 	}
 	image, err := parts.CreatePart(textproto.MIMEHeader{"Content-Type": {"image/png"}, "Content-Transfer-Encoding": {"base64"},
-		"Content-ID": {"<" + mailframe.ContentID + ">"}, "Content-Disposition": {`inline; filename="logo.png"`}})
+		"Content-ID": {"<" + contentID + ">"}, "Content-Disposition": {`inline; filename="logo.png"`}})
 	if err != nil {
 		return "", nil, err
 	}

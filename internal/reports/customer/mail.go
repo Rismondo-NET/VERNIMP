@@ -58,7 +58,7 @@ func (r *Report) Mail(test bool) (Mail, error) {
 	for _, a := range r.Asks {
 		v.Asks = append(v.Asks, [2]string{up(say.by(a.By)) + ": " + a.What, a.Why})
 	}
-	html, err := r.mailPage(v).HTML()
+	html, err := mailframe.Fit(len(v.Asks), func(rows int) mailframe.Page { return r.mailPage(v, rows) })
 	if err != nil {
 		return Mail{}, err
 	}
@@ -90,11 +90,15 @@ func (r *Report) Mail(test bool) (Mail, error) {
 }
 
 // mailPage is the mail in the frame that every mail has, with the name and the
-// logo of the provider in place of those of VERNIMP.
-func (r *Report) mailPage(v mailView) mailframe.Page {
+// logo of the provider in place of those of VERNIMP. The text and the report have every ask.
+func (r *Report) mailPage(v mailView, rows int) mailframe.Page {
 	p := mailframe.Page{Language: v.Language, Subject: v.Subject, Sender: r.mailSender(), Notice: v.Test, Title: v.Head, Lead: slices.Concat(v.Lead, v.Message), Said: v.Said, Foot: []mailframe.Foot{{Text: v.Sender}}}
 	if len(v.Asks) > 0 {
 		s := mailframe.Section{Title: v.AsksTitle}
+		if n := len(v.Asks) - rows; n > 0 {
+			s.Note = r.T("mail.more", n)
+			v.Asks = v.Asks[:rows]
+		}
 		for _, a := range v.Asks {
 			s.Rows = append(s.Rows, mailframe.Row{Title: a[0], Text: a[1]})
 		}

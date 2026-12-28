@@ -124,6 +124,20 @@ type pageView struct {
 	Mark   template.URL
 }
 
+// Size is what the HTML of a mail may have. Gmail cuts one at 102 KB, and the
+// reader would lose the end of it.
+const Size = 60 << 10
+
+// Fit writes the mail with as many rows of its lists as Size allows. The page
+// function gets the most rows that a list may show, and says what it left out.
+func Fit(rows int, page func(rows int) Page) (string, error) {
+	for ; ; rows /= 2 {
+		if html, err := page(rows).HTML(); err != nil || len(html) <= Size || rows <= 5 {
+			return html, err
+		}
+	}
+}
+
 // HTML writes the mail. It is complete in itself, so a stored copy stays what
 // it was. Parts takes the picture out again for the message.
 func (p Page) HTML() (string, error) {
@@ -139,16 +153,13 @@ func (p Page) HTML() (string, error) {
 	return b.String(), err
 }
 
-// ContentID names the picture inside a message.
-const ContentID = "logo@mail.invalid"
-
 // In a text the quotation mark is escaped, so only the frame can write this.
 var inline = regexp.MustCompile(`<img src="data:image/png;base64,((?:[A-Za-z0-9+/=]|&#43;)+)"`)
 
-// Parts returns the HTML that refers to its picture by Content-ID, and the
+// Parts returns the HTML that refers to its picture by the Content-ID, and the
 // picture. Mail programs do not show one that is written into the HTML. A mail
 // of an older version has none and stays as it is.
-func Parts(html string) (string, []byte) {
+func Parts(html, contentID string) (string, []byte) {
 	at := inline.FindStringSubmatchIndex(html)
 	if at == nil {
 		return html, nil
@@ -157,5 +168,5 @@ func Parts(html string) (string, []byte) {
 	if err != nil {
 		return html, nil
 	}
-	return html[:at[0]] + `<img src="cid:` + ContentID + `"` + html[at[1]:], png
+	return html[:at[0]] + `<img src="cid:` + contentID + `"` + html[at[1]:], png
 }

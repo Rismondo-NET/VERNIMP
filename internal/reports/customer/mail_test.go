@@ -3,6 +3,7 @@ package customer
 import (
 	"bytes"
 	"encoding/base64"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -57,7 +58,7 @@ func TestMailIsTheOneOfTheProvider(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(t.ArtifactDir(), name+".html"), []byte(m.HTML), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		html, logo := mailframe.Parts(m.HTML)
+		html, logo := mailframe.Parts(m.HTML, "logo@example.test")
 		if (logo != nil) != tc.shown || strings.Contains(html, `width="150" height="30"`) != tc.shown {
 			t.Errorf("%s: a logo of %d bytes", name, len(logo))
 		}
@@ -73,6 +74,30 @@ func TestMailIsTheOneOfTheProvider(t *testing.T) {
 			if strings.Contains(html, never) {
 				t.Errorf("%s has %s", name, never)
 			}
+		}
+	}
+}
+
+// Gmail cuts a long mail. The text keeps every ask, as the attached report does.
+func TestMailWithManyAsksIsNotCut(t *testing.T) {
+	t.Parallel()
+	for language, more := range map[string]string{"en": "And %d more. The attached report has all of them.", "de": "Und %d weitere. Im beigefügten Bericht stehen alle."} {
+		r := sample(t, language, "a4", 3)
+		r.Provider.LogoType, r.Provider.Logo = "image/png", wideLogo(t)
+		r.Asks = nil
+		for i := range 280 {
+			r.Asks = append(r.Asks, Ask{What: fmt.Sprintf("Renew the certificate of service-%03d.example.test", i), Why: strings.Repeat("The certificate is yours. ", 4), Name: "x"})
+		}
+		m, err := r.Mail(false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		shown := strings.Count(m.HTML, "Renew the certificate of service-")
+		if len(m.HTML) > mailframe.Size || shown < 5 || !strings.Contains(m.HTML, fmt.Sprintf(more, 280-shown)) || !strings.Contains(m.HTML, r.T("mail.attached")) {
+			t.Errorf("%s: %d bytes with %d asks", language, len(m.HTML), shown)
+		}
+		if n := strings.Count(m.Text, "Renew the certificate of service-"); n != 280 {
+			t.Errorf("%s: the text has %d asks", language, n)
 		}
 	}
 }
