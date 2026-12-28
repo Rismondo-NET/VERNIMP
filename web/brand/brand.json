@@ -1,7 +1,7 @@
 {
   "_comment": "The one place the VERNIMP identity is defined. See docs/BRAND.md for the build that generates the SVGs, PNGs, sign-in artwork, console brand.css and inline brand markup in index.html.",
   "name": "VERNIMP",
-  "tagline": "Certificates In. Trust Out.",
+  "tagline": "Trust expires. Renew it.",
   "colours": {
     "accent": "#b9474f",
     "accentName": "Hagebuttenrot (rosehip red)",

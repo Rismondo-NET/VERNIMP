@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="web/brand/readme-banner.svg" width="100%" alt="VERNIMP. Certificates In. Trust Out.">
+  <img src="docs/images/readme-header.png" width="100%" alt="VERNIMP. Trust expires. Renew it. An expiry date in March is struck out and replaced by one in June.">
 </p>
 
 <p align="center">

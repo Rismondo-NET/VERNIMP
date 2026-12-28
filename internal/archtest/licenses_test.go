@@ -252,7 +252,7 @@ var artwork = []string{
 	"docs/images/certificate-dark.png", "docs/images/certificate.png",
 	"docs/images/discovery-dark.png", "docs/images/discovery.png",
 	"docs/images/failed-delivery-dark.png", "docs/images/failed-delivery.png",
-	"docs/images/overview-dark.png", "docs/images/overview.png",
+	"docs/images/overview-dark.png", "docs/images/overview.png", "docs/images/readme-header.png",
 	"internal/mailframe/mark.png", // web/brand/mark-dark-512.png, smaller
 	"web/brand/apple-touch-icon.png", "web/brand/favicon-32.png", "web/brand/icon-192.png", "web/brand/icon-512.png",
 	"web/brand/mark-512.png", "web/brand/mark-dark-512.png", "web/brand/sign-in-art.jpg",
