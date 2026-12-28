@@ -192,6 +192,19 @@ test('a new Intune profile leaves the common name to Intune, and a list stays on
   await inside('#scep-profile-edit').submit();
   await page.wait(`!document.querySelector('#modal').open`, 'the list to be saved', 8000);
   assert.deepEqual([sent('PUT').authorization, sent('PUT').names.commonNames], ['intune', ['Device-*']]);
+  // The same way with the box cleared first: it stays cleared, and only the DNS names are saved.
+  await page.click('[data-action=edit-scep-profile]');
+  await page.wait(`!!document.querySelector('#scep-profile-edit [name=anyCommonName]')`, 'the editor again', 8000);
+  await page.click('#scep-profile-edit [name=anyCommonName]');
+  await page.fill('#scep-profile-edit [name=dns]', '*.example.test');
+  await page.click('#scep-profile-edit [name=authorization][value=one_time]');
+  await page.wait(`!document.querySelector('#scep-profile-edit [name=anyCommonName]')`, 'another method', 8000);
+  await page.click('#scep-profile-edit [name=authorization][value=intune]');
+  await page.wait(`!!document.querySelector('#scep-profile-edit [name=anyCommonName]')`, 'the cleared choice', 8000);
+  assert.deepEqual([await box(), await inside('#scep-profile-edit').shown('commonNames')], [false, true]);
+  await inside('#scep-profile-edit').submit();
+  await page.wait(`!document.querySelector('#modal').open`, 'the DNS names to be saved', 8000);
+  assert.deepEqual([sent('PUT').names.commonNames, sent('PUT').names.dns], [[], ['*.example.test']]);
 
   // An existing managed-names profile shows authorization, tenant and managed kinds as plain text, while lists and client ID remain editable.
   await page.eval(`location.hash = 'settings/scep/${ID}'`);

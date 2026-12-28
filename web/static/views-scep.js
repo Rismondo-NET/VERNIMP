@@ -309,8 +309,9 @@
     const number = (name, label, extra) => ({ name, label, type: 'number', min: 1, value: p?.[name], column: 'right', half: true, ...extra });
     const offersAny = mayAllowAny(p, values, { ca, intuneNames });
     // The box starts selected only for a saved profile that could have it, and never over a list that somebody has
-    // entered since. The form keeps values across a redraw, so a tick from before a change of the method is dropped.
-    if (!offersAny) delete values.anyCommonName;
+    // entered since. The form keeps values across a redraw, so a tick from before a change of the method is dropped. A box that
+    // somebody cleared stays cleared.
+    if (!offersAny && values.anyCommonName) delete values.anyCommonName;
     const savedAny = !!p && mayAllowAny(p, p, { ca, intuneNames }) && anyCommonName(p.names);
     const startsAny = savedAny && !filled(values.commonNames);
     const anyName = (_, all) => (offersAny && all.anyCommonName) || NAMES.some(([key]) => all[key]?.length) ? ''

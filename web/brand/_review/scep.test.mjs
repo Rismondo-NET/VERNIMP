@@ -932,6 +932,9 @@ test('an Intune profile can allow any common name without an asterisk to guess',
   const kept = { authorization: 'one_time', anyCommonName: true };
   open.fields(kept);
   assert.equal('anyCommonName' in kept, false, 'a tick from before the change is forgotten');
+  const cleared = { authorization: 'one_time', anyCommonName: false, commonNames: [], dns: ['*.example.test'] };
+  open.fields(cleared);
+  assert.equal(cleared.anyCommonName, false, 'a cleared box stays cleared');
   // Names managed by Intune can have an asterisk on their list. An unrelated edit must not empty it.
   const managed = edit({ ...managedProfile, names: { ...managedProfile.names, commonNames: ['*'] } });
   assert.deepEqual(plain(find(managed, 'commonNames').value), ['*']);
