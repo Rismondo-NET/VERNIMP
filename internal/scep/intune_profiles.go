@@ -71,6 +71,9 @@ type IntuneProfile struct {
 	Class  intune.Class `json:"class"`
 	Reason string       `json:"reason"`
 	Remedy string       `json:"remedy,omitempty"`
+	// Names is missing for a profile that sends its devices to another server.
+	// With it and without Here, Graph sent no address.
+	Names *ProposedNames `json:"names,omitempty"`
 }
 
 // ReadIntuneProfiles reads the SCEP certificate profiles from Microsoft Graph
@@ -131,7 +134,13 @@ func (s *Server) readIntuneProfiles(ctx context.Context, p Profile) (IntuneProfi
 		}
 	}
 	for _, f := range found {
-		out.Items = append(out.Items, intuneProfile(p, f))
+		item := intuneProfile(now, f)
+		if item.Here || len(f.URLs) == 0 {
+			if item.Names, err = s.proposeNames(ctx, now, f); err != nil {
+				return IntuneProfiles{}, err
+			}
+		}
+		out.Items = append(out.Items, item)
 	}
 	// What concerns this profile comes first, then what needs a look.
 	settled := func(i IntuneProfile) int {

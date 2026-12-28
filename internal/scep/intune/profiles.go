@@ -54,6 +54,56 @@ type CertificateProfile struct {
 	Version, Modified string
 	// NoNames says that the profile adds no alternative name.
 	NoNames bool
+	// Alternatives are the alternative names that the profile adds.
+	Alternatives []AlternativeName
+}
+
+// The kinds of alternative names in Graph.
+const (
+	SANEmail = "emailAddress"
+	SANUPN   = "userPrincipalName"
+	SANDNS   = "domainNameService"
+	SANURI   = "universalResourceIdentifier"
+)
+
+// AlternativeName is a text with variables. Kind is empty for one that cannot be
+// read.
+type AlternativeName struct{ Kind, Text string }
+
+// alternativeNames reads the list that the Intune admin center writes. Without
+// entries in it an older profile can name a kind alone, whose value is the one
+// of the user.
+func alternativeNames(kind string, custom any) (out []AlternativeName) {
+	list, ok := custom.([]any)
+	if !ok && custom != nil || kind == "" && len(list) == 0 {
+		return []AlternativeName{{}}
+	}
+	for _, v := range list {
+		entry, _ := v.(map[string]any)
+		a := AlternativeName{}
+		a.Kind, _ = entry["sanType"].(string)
+		a.Text, _ = entry["name"].(string)
+		if !slices.Contains([]string{SANEmail, SANUPN, SANDNS, SANURI}, a.Kind) || strings.TrimSpace(a.Text) == "" || strayBraces(a.Text) || strings.ContainsFunc(a.Text, hidden) {
+			a = AlternativeName{}
+		}
+		a.Text = strings.Trim(a.Text, " ")
+		out = append(out, a)
+	}
+	if len(list) != 0 {
+		return out
+	}
+	for k := range strings.SplitSeq(kind, ",") {
+		switch k = strings.TrimSpace(k); k {
+		case "none":
+		case SANEmail:
+			out = append(out, AlternativeName{k, "{{EmailAddress}}"})
+		case SANUPN:
+			out = append(out, AlternativeName{k, "{{UserPrincipalName}}"})
+		default:
+			out = append(out, AlternativeName{})
+		}
+	}
+	return out
 }
 
 // CommonNameAlone says whether every device certificate of this Windows profile
@@ -263,6 +313,7 @@ func certificateProfile(raw json.RawMessage) (CertificateProfile, bool) {
 	p.Modified = text("lastModifiedDateTime")
 	names, _ := entry["customSubjectAlternativeNames"].([]any)
 	p.NoNames = text("subjectAlternativeNameType") == "none" && len(names) == 0 && (names != nil || entry["customSubjectAlternativeNames"] == nil)
+	p.Alternatives = alternativeNames(text("subjectAlternativeNameType"), entry["customSubjectAlternativeNames"])
 	list, _ := entry["scepServerUrls"].([]any)
 	for _, v := range list {
 		if s, ok := v.(string); ok {

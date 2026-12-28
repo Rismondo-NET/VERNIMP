@@ -1,0 +1,467 @@
+package scep
+
+import (
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	wire "github.com/smallstep/scep"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/scep/intune"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/intunedouble"
+)
+
+const testSID = "S-1-5-21-1-2-3-1104"
+
+// resolved is what a device can get for each variable that Intune documents.
+var resolved = map[string]string{
+	"AAD_Device_ID": "0f0e0d0c-1b1a-4998-8776-554433221100", "AzureADDeviceId": "0f0e0d0c-1b1a-4998-8776-554433221100", "DeviceId": "1f0e0d0c-1b1a-4998-8776-554433221100",
+	"Device_Serial": "SN1234", "SerialNumber": "SN1234", "SERIALNUMBER": "SN1234", "Device_IMEI": "350000000000001", "IMEINumber": "350000000000001", "IMEI": "350000000000001", "MEID": "A0000000000001",
+	"WiFiMacAddress": "02005E100001", "DeviceName": "PC01", "FullyQualifiedDomainName": "PC01.ad.example.test",
+	"UserName": "alex.example", "UserPrincipalName": "alex.example@example.test", "EmailAddress": "alex.example@example.test", "OnPremisesUserPrincipalName": "alex.example@example.test",
+	"OnPremisesSamAccountName": "aexample", "OnPremisesSecurityIdentifier": testSID, "GivenName": "Alex", "SurName": "Example", "Department": "Sales",
+}
+
+func resolve(text string) string {
+	for name, value := range resolved {
+		text = strings.ReplaceAll(text, "{{"+name+"}}", value)
+	}
+	return text
+}
+
+// graphProfile is a profile as Graph sends it. An alternative name is written
+// like dns|text.
+func graphProfile(name, format string, urls []string, sans ...string) map[string]any {
+	kinds := map[string]string{"dns": "domainNameService", "email": "emailAddress", "upn": "userPrincipalName", "uri": "universalResourceIdentifier"}
+	list := []any{}
+	for _, s := range sans {
+		kind, text, _ := strings.Cut(s, "|")
+		if known := kinds[kind]; known != "" {
+			kind = known
+		}
+		list = append(list, map[string]any{"sanType": kind, "name": text})
+	}
+	c := configuration(name, format, urls...)
+	if urls == nil {
+		delete(c, "scepServerUrls")
+	}
+	c["subjectAlternativeNameType"], c["customSubjectAlternativeNames"], c["certificateStore"] = "none", list, "user"
+	return c
+}
+
+func (n ProposedNames) text() string {
+	var out []string
+	for _, e := range n.Missing {
+		out = append(out, e.List+" "+e.Value)
+	}
+	for _, o := range n.Open {
+		out = append(out, "open "+o.List)
+	}
+	return strings.Join(out, "; ")
+}
+
+// asIntune is the request that a device makes for such a profile.
+func asIntune(t *testing.T, format string, sans []string) x509.CertificateRequest {
+	t.Helper()
+	oids := map[string]asn1.ObjectIdentifier{"CN": {2, 5, 4, 3}, "O": {2, 5, 4, 10}, "OU": {2, 5, 4, 11}, "C": {2, 5, 4, 6}, "ST": {2, 5, 4, 8}, "S": {2, 5, 4, 8}, "L": {2, 5, 4, 7},
+		"SERIALNUMBER": {2, 5, 4, 5}, "E": {1, 2, 840, 113549, 1, 9, 1}, "DC": {0, 9, 2342, 19200300, 100, 1, 25}}
+	var out x509.CertificateRequest
+	for part := range strings.SplitSeq(resolve(format), ",") {
+		key, value, _ := strings.Cut(part, "=")
+		out.Subject.ExtraNames = append(out.Subject.ExtraNames, pkix.AttributeTypeAndValue{Type: oids[strings.TrimSpace(key)], Value: value})
+	}
+	entries := []asn1.RawValue{}
+	for _, s := range sans {
+		kind, value, _ := strings.Cut(resolve(s), "|")
+		if kind == "upn" {
+			der, err := encodeUPN(value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			entries = append(entries, asn1.RawValue{FullBytes: der})
+			continue
+		}
+		entries = append(entries, asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: map[string]int{"email": 1, "dns": 2, "uri": 6}[kind], Bytes: []byte(value)})
+	}
+	if len(entries) != 0 {
+		out.ExtraExtensions = []pkix.Extension{{Id: oidSAN, Value: marshal(t, entries)}}
+	}
+	return out
+}
+
+func proposedBy(t *testing.T, w *world, d *intunedouble.Double, p Profile, profiles ...any) IntuneProfiles {
+	t.Helper()
+	d.Configurations("", profiles)
+	out, err := w.s.ReadIntuneProfiles(w.ctx, "admin", p.ID)
+	w.ok(err)
+	if out.State != profilesRead || len(out.Items) != len(profiles) {
+		t.Fatalf("reading = %+v", out)
+	}
+	return out
+}
+
+// nothingAllowed is a profile whose only entry fits none of the names below.
+func nothingAllowed(t *testing.T, w *world) Profile {
+	t.Helper()
+	p, _ := w.profile("Names", AuthIntune, func(in *ProfileInput) {
+		in.Intune = &Intune{TenantID: intunedouble.Tenant, ClientID: intunedouble.Client}
+		in.Names = Names{DNS: []string{"unrelated.example.org"}}
+	})
+	p, err := w.s.Profile(w.ctx, p.ID)
+	w.ok(err)
+	return p
+}
+
+func (w *world) take(p Profile, names Names) (Profile, error) {
+	in := ProfileInput{Name: p.Name, CAID: p.CAID, Settings: p.Settings}
+	in.Names = names
+	_, _, err := w.s.UpdateProfile(w.ctx, "admin", p.ID, in)
+	if err != nil {
+		return p, err
+	}
+	return w.s.Profile(w.ctx, p.ID)
+}
+
+// Every entry can be saved, a device of that Intune profile is then allowed and
+// was not before, and a second comparison finds nothing.
+func TestProposedNamesAreSavedAndAllowTheDevice(t *testing.T) {
+	t.Parallel()
+	w, d, _ := managed(t, 0)
+	p := nothingAllowed(t, w)
+	d.Register(p.IntuneCertificate.PEM)
+	type names struct {
+		format string
+		sans   []string
+		want   string
+	}
+	sid := "uri|" + sidURI + "{{OnPremisesSecurityIdentifier}}"
+	cases := []names{
+		{"CN={{DeviceName}}", []string{"dns|{{DeviceName}}.ad.example.test"}, "dns *.ad.example.test; commonNames *"},
+		{"CN={{DeviceName}}.AD.example.test", []string{"dns|{{DeviceName}}.ad.example.test"}, "dns *.ad.example.test"},
+		{"CN={{DeviceName}}.ad.example.test", nil, "dns *.ad.example.test"},
+		{"CN=PC-{{SerialNumber}}-{{DeviceName}}x", []string{sid}, "uriPrefixes " + sidURI + "; commonNames PC-*-*x"},
+		{"CN={{UserName}}{{DeviceId}}", []string{"dns|vpn.example.test", "dns|a-{{DeviceName}}-{{IMEI}}.example.test", "dns|b{{DeviceId}}.example.test"}, "dns vpn.example.test; dns *.example.test; commonNames *"},
+		{"CN={{UserName}},O=Example,OU=Mobile {{Department}},ST=Vienna,L=Vienna,C=AT,DC=example,SERIALNUMBER={{SerialNumber}}", []string{"upn|{{UserName}}@Example.test", "email|{{UserName}}@mail.example.test"},
+			"emailDomains mail.example.test; upnSuffixes example.test; commonNames *; subject O=Example; subject OU=Mobile *; subject ST=Vienna; subject L=Vienna; subject C=AT; subject DC=example; subject SERIALNUMBER=*"},
+		{"CN=kiosk,E={{UserName}}@example.test,S=Vienna", nil, "commonNames kiosk; subject EMAILADDRESS=*@example.test; subject ST=Vienna"},
+		{"CN=kiosk,E=desk@example.test", nil, "commonNames kiosk; subject EMAILADDRESS=desk@example.test"},
+		{"CN=x", []string{"uri|IntuneDeviceId://{{DeviceId}}", "uri|https://example.test/devices/{{DeviceId}}/a", "uri|https://example.test/fixed", "uri|urn:uuid:{{DeviceId}}", "uri|https://example.org/pc-{{DeviceName}}"},
+			"uriPrefixes IntuneDeviceId://; uriPrefixes https://example.test/devices/; uriPrefixes https://example.test/fixed; uriPrefixes urn:uuid:; uriPrefixes https://example.org/; commonNames x"},
+	}
+	for name := range resolved {
+		if name != "OnPremisesSecurityIdentifier" { // documented for a URI only
+			cases = append(cases, names{"CN=Device {{" + name + "}}", nil, "commonNames Device *"})
+		}
+		if slices.Contains(labelVariables, name) {
+			cases = append(cases, names{"CN=x", []string{"dns|{{" + name + "}}.example.test"}, "dns *.example.test; commonNames x"})
+		}
+	}
+	for i, c := range cases {
+		out := proposedBy(t, w, d, p, graphProfile("one", c.format, []string{p.URL}, c.sans...))
+		got := out.Items[0].Names
+		if want := strings.Split(c.want, "; "); got == nil || !sameSet(strings.Split(got.text(), "; "), want) {
+			t.Errorf("%s %v\n got %+v\nwant %s", c.format, c.sans, got, c.want)
+			continue
+		}
+		// Not allowed before, allowed afterwards, all the way to the certificate.
+		challenge := fmt.Sprint("challenge ", i)
+		expect := intunedouble.Names{}
+		request := asIntune(t, c.format, c.sans)
+		for part := range strings.SplitSeq(resolve(c.format), ",") {
+			expect.Subject = append(expect.Subject, strings.Replace(part, "S=", "ST=", map[bool]int{true: 1}[strings.HasPrefix(part, "S=")]))
+		}
+		for _, s := range c.sans {
+			kind, value, _ := strings.Cut(resolve(s), "|")
+			expect.SANs = append(expect.SANs, strings.ToUpper(kind)+":"+value)
+		}
+		d.Expect(challenge, expect)
+		ask := func(id string) answer {
+			device := w.device(p, 1, challenge, id)
+			device.template, device.id = request, id
+			return device.enroll()
+		}
+		if a := ask(fmt.Sprint("before ", i)); a.status != wire.FAILURE {
+			t.Errorf("%s %v was allowed without the entries: %v", c.format, c.sans, a)
+		}
+		names := p.Names
+		for _, e := range got.Missing {
+			names = names.with(e)
+		}
+		allowed, err := w.take(p, names)
+		if err != nil {
+			t.Errorf("%s: saving is refused: %v", c.format, err)
+			continue
+		}
+		if a := ask(fmt.Sprint("after ", i)); a.status != wire.SUCCESS {
+			t.Errorf("%s %v is refused with the entries: %v", c.format, c.sans, a)
+		}
+		if again := proposedBy(t, w, d, allowed, graphProfile("one", c.format, []string{p.URL}, c.sans...)).Items[0].Names; len(again.Missing)+len(again.Open) != 0 {
+			t.Errorf("%s: still missing %+v", c.format, again)
+		}
+		if _, err := w.take(p, p.Names); err != nil {
+			t.Fatal(err)
+		}
+		w.clk.Advance(2 * time.Minute)
+	}
+}
+
+func sameSet(a, b []string) bool {
+	return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
+}
+
+// What the text does not show is said and never becomes an entry.
+func TestProposedNamesGuessNothing(t *testing.T) {
+	t.Parallel()
+	w, d, _ := managed(t, 0)
+	p := nothingAllowed(t, w)
+	d.Register(p.IntuneCertificate.PEM)
+	sid := "uri|" + sidURI
+	for _, c := range []struct {
+		san, want, says string
+	}{
+		{"upn|{{UserPrincipalName}}", "open upnSuffixes", "does not show the domain"},
+		{"upn|{{EmailAddress}}", "open upnSuffixes", "does not show the domain"},
+		{"email|{{EmailAddress}}", "open emailDomains", "does not show the domain"},
+		{"email|{{OnPremisesUserPrincipalName}}", "open emailDomains", "does not show the domain"},
+		{"upn|{{UserName}}@{{DeviceName}}.example.test", "open upnSuffixes", "has a variable"},
+		{"upn|{{Something_New}}", "open upnSuffixes", "does not know the values"},
+		{"upn|{{DeviceName}}", "open ", "no at sign"},
+		{"upn|{{UserPrincipalName}}@example.test", "open ", "more than one at sign"},
+		{"upn|a@b@example.test", "open ", "more than one at sign"},
+		{"email|@example.test", "open ", "as an address"},
+		{"email|a b@example.test", "open ", "as an address"},
+		{"email|{{UserName}}@example", "open ", "as an address"},
+		{"dns|{{FullyQualifiedDomainName}}", "open dns", "does not show the domain"},
+		{"dns|{{DeviceName}}", "open ", "has no domain"},
+		{"dns|{{DeviceName}}.{{Something_New}}.test", "open dns", "has a variable"},
+		{"dns|{{UserName}}.example.test", "open dns", "can contain a dot"},
+		{"dns|{{FullyQualifiedDomainName}}.example.test", "open dns", "can contain a dot"},
+		{"dns|{{DeviceName}}.local", "open dns", "domain with a dot"},
+		{"dns|*.example.test", "open ", "wildcard"},
+		{"dns|{{DeviceName}}*.example.test", "open ", "wildcard"},
+		{"dns|{{DeviceName}}..example.test", "open ", "as a DNS name"},
+		{"dns|{{DeviceName}} x.example.test", "open ", "as a DNS name"},
+		{"uri|{{DeviceId}}", "open uriPrefixes", "does not show"},
+		{"uri|https://{{DeviceName}}.example.test/x", "open uriPrefixes", "does not show"},
+		{"uri|https://example.test{{DeviceName}}/", "open uriPrefixes", "does not show"},
+		{"uri|tag:{{OnPremisesSecurityIdentifier}}", "open uriPrefixes", "does not show"},
+		{"uri|tag://{{DeviceId}}", "open uriPrefixes", "does not show"},
+		{"uri|https://user@example.test/{{DeviceId}}", "open ", "as a URI"},
+		{"uri|https://example.test/../{{DeviceId}}", "open ", "as a URI"},
+		{"uri|no scheme/{{DeviceId}}", "open ", "as a URI"},
+		// None of these may open every account.
+		{sid, "open uriPrefixes", "every Windows account"},
+		{sid + "S-1-5-21-1-2-3-{{DeviceId}}", "open uriPrefixes", "every Windows account"},
+		{"uri|tag:microsoft.com,2022-09-14:s{{DeviceId}}", "open uriPrefixes", "every Windows account"},
+		{"uri|TAG:microsoft.com,2022-09-14", "open uriPrefixes", "every Windows account"},
+		{"uri|https://example.test/{DeviceId}", "open ", "cannot read"},
+		{"dns|{{DeviceName}}.example\u202e.test", "open ", "cannot read"},
+		{"dns|", "open ", "cannot read"},
+		{"customAzureADAttribute|x", "open ", "cannot read"},
+	} {
+		got := proposedBy(t, w, d, p, graphProfile("one", "CN=x", []string{p.URL}, c.san)).Items[0].Names
+		if got == nil || got.text() != "commonNames x; "+c.want || !strings.Contains(got.Open[0].Reason, c.says) {
+			t.Errorf("%s = %+v, want %q", c.san, got, c.want)
+		}
+	}
+	for _, c := range []struct{ format, want, says string }{
+		{`CN="{{OnPrem_Distinguished_Name}}"`, "open commonNames", "special characters"},
+		{"CN={{OnPrem_Distinguished_Name}}", "commonNames *; open subject", "several fields"},
+		{"CN=x,E={{EmailAddress}}", "commonNames x; open subject", "EMAILADDRESS=*@example.test"},
+		{"CN=x,G={{GivenName}}", "commonNames x; open ", "subject field G"},
+		{"CN=x,OU=", "commonNames x; open ", "empty field"},
+		{"CN=x,CN=y", "commonNames x; open ", "more than one common name"},
+		{"CN=Print*", "open commonNames", "asterisk"},
+		{"CN=x,OU=*", "commonNames x; open subject", "asterisk"},
+		{"CN=" + strings.Repeat("a", 65), "open ", "longer"},
+		{"CN=x\nOU=y", "open commonNames", "special characters"},
+		{"CN=x+OU=y", "open commonNames", "special characters"},
+		{"XX=y,CN=x", "open commonNames", "cannot read"},
+		{"", "open commonNames", "sent no text"},
+	} {
+		got := proposedBy(t, w, d, p, graphProfile("one", c.format, []string{p.URL})).Items[0].Names
+		if got == nil || got.text() != c.want || !strings.Contains(got.Open[0].Reason, c.says) {
+			t.Errorf("%q = %+v, want %q", c.format, got, c.want)
+		}
+	}
+	// Ready-made formats and an older profile that only names a kind.
+	preset := graphProfile("one", "", []string{p.URL})
+	preset["subjectNameFormat"], preset["subjectAlternativeNameType"], preset["customSubjectAlternativeNames"] = "commonNameIncludingEmail", "userPrincipalName", nil
+	if got := proposedBy(t, w, d, p, preset).Items[0].Names; got.text() != "commonNames *; open upnSuffixes; open subject" {
+		t.Errorf("preset = %+v", got)
+	}
+	preset["subjectNameFormat"] = "commonNameAsSomethingNew"
+	if got := proposedBy(t, w, d, p, preset).Items[0].Names; got.text() != "open upnSuffixes; open commonNames" {
+		t.Errorf("unknown format = %+v", got)
+	}
+	many := make([]string, maxNames+1)
+	for i := range many {
+		many[i] = fmt.Sprintf("dns|h%d.example.test", i)
+	}
+	if got := proposedBy(t, w, d, p, graphProfile("one", "CN=x", []string{p.URL}, many...)).Items[0].Names; got.text() != "open " {
+		t.Errorf("too many names = %+v", got)
+	}
+}
+
+// Only what the profile does not allow yet is proposed, and only from the Intune
+// profiles that send their devices here or do not say where.
+func TestProposedNamesBelongToTheProfile(t *testing.T) {
+	t.Parallel()
+	w, d, p := managed(t, 0) // allows *.example.test, "Printer *" and O=Example
+	other := w.s.opts.Origin + "/scep/scp_000000000000000000000000"
+	out := proposedBy(t, w, d, p,
+		graphProfile("1 here", "CN=Printer {{DeviceName}},O=Example", []string{other, p.URL}, "dns|{{DeviceName}}.example.test", "upn|{{UserPrincipalName}}"),
+		graphProfile("2 elsewhere", "CN={{DeviceName}}", []string{"https://elsewhere.example.test/scep"}, "dns|{{DeviceName}}.elsewhere.example.test"),
+		graphProfile("3 neighbour", "CN={{DeviceName}}", []string{other}),
+		graphProfile("4 without", "CN=Kiosk", nil),
+		graphProfile("5 empty", "CN=Kiosk", []string{}))
+	got := map[string]string{}
+	for _, i := range out.Items {
+		got[i.Name[:1]] = fmt.Sprint(i.Here)
+		if i.Names != nil {
+			got[i.Name[:1]] += " " + i.Names.text()
+		}
+	}
+	if want := (map[string]string{"1": "true open upnSuffixes", "2": "false", "3": "false", "4": "false commonNames Kiosk", "5": "false commonNames Kiosk"}); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("proposals = %v\nwant %v", got, want)
+	}
+	// After the administrator has entered a domain, only a look at it is left.
+	names := p.Names.with(NameEntry{listUPN, "example.test"})
+	p, err := w.take(p, names)
+	w.ok(err)
+	again := proposedBy(t, w, d, p, graphProfile("1 here", "CN=Printer 1", []string{p.URL}, "upn|{{UserPrincipalName}}")).Items[0].Names
+	if len(again.Missing) != 0 || len(again.Open) != 1 || !again.Open[0].Listed {
+		t.Errorf("with a domain = %+v", again)
+	}
+	raw, err := json.Marshal(again)
+	w.ok(err)
+	if want := `{"missing":[],"open":[{"list":"upnSuffixes","listed":true,"reason":"{{UserPrincipalName}} does not show the domain after the at sign."}]}`; string(raw) != want {
+		t.Errorf("answer = %s", raw)
+	}
+}
+
+// An entry covers another one only if it allows everything the other allows.
+func TestCoveredNames(t *testing.T) {
+	t.Parallel()
+	n := Names{CommonNames: []string{"PC-*"}, DNS: []string{"*.example.test"}, URIPrefixes: []string{"https://example.test/a"}, UPNSuffixes: []string{"example.test"}, Subject: map[string][]string{"OU": {"A*Z"}}}
+	for e, want := range map[NameEntry]bool{
+		{listCommonNames, "PC-1*"}: true, {listCommonNames, "PC-*"}: true, {listCommonNames, "PC*"}: false, {listCommonNames, "*"}: false,
+		{listDNS, "*.example.test"}: true, {listDNS, "a.example.test"}: true, {listDNS, "*.a.example.test"}: false,
+		{listURI, "https://example.test/a/"}: true, {listURI, "https://example.test/"}: false, {listURI, "https://example.test/ab"}: false,
+		{listUPN, "example.test"}: true, {listUPN, "a.example.test"}: false, {listEmail, "example.test"}: false,
+		{listSubject, "OU=A*Z"}: true, {listSubject, "OU=A*"}: false, {listSubject, "O=AZ"}: false,
+	} {
+		if n.covers(e) != want {
+			t.Errorf("covers %v = %t", e, !want)
+		}
+	}
+}
+
+// With AD CS the request goes to the CA unchanged, so a DNS common name needs an
+// entry of its own. A public CA takes no other kind of name.
+func TestProposedNamesDependOnTheCA(t *testing.T) {
+	t.Parallel()
+	of := func(issuer, format string, sans ...string) string {
+		f := intune.CertificateProfile{Format: "custom", Custom: format}
+		for _, s := range sans {
+			f.Alternatives = append(f.Alternatives, intune.AlternativeName{Kind: intune.SANUPN, Text: s})
+		}
+		return Profile{Issuer: issuer, Settings: Settings{Authorization: AuthIntune}}.compareNames(f).text()
+	}
+	const pc = "CN={{DeviceName}}.example.test"
+	for got, want := range map[string]string{
+		of(issuerADCS, pc):                              "commonNames *.example.test",
+		of(issuerVernimp, pc):                           "dns *.example.test",
+		of(issuerACME, pc):                              "dns *.example.test",
+		of(issuerACME, pc+",O=Any"):                     "dns *.example.test; subject O=Any",
+		of(issuerACME, pc, "{{UserName}}@example.test"): "open ",
+	} {
+		if got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+	managed := Profile{ID: "scp_x", Issuer: issuerVernimp, Settings: Settings{Authorization: AuthIntune, Names: Names{Intune: managedKinds}}}
+	f := intune.CertificateProfile{Format: "custom", Custom: "CN={{AAD_Device_ID}},OU=scp_x,O=Any"}
+	if got := managed.compareNames(f).text(); got != "" {
+		t.Errorf("an entry would narrow what Intune manages: %s", got)
+	}
+	device := managed
+	device.Kind = KindDeviceIdentity
+	if got, err := (&Server{}).proposeNames(t.Context(), device, f); got != nil || err != nil {
+		t.Errorf("a device identity profile gets a proposal: %v, %v", got, err)
+	}
+}
+
+// The CA can refuse what the rules of the profile accept. It is not proposed.
+func TestProposedNamesRespectTheCA(t *testing.T) {
+	t.Parallel()
+	w, d, p := managed(t, 0)
+	full := p.Names
+	for i := range 199 {
+		full = full.with(NameEntry{listDNS, fmt.Sprintf("h%d.example.org", i)})
+	}
+	p, err := w.take(p, full)
+	w.ok(err)
+	got := proposedBy(t, w, d, p, graphProfile("one", "CN=Kiosk", []string{p.URL}, "dns|a.b.example.test")).Items[0].Names
+	if got.text() != "commonNames Kiosk; open " || !strings.Contains(got.Open[0].Reason, "up to 200") {
+		t.Errorf("with a full list = %+v", got)
+	}
+}
+
+// Reading and proposing store nothing but the two audit entries, and a device
+// gets the same answer with and without it.
+func TestProposingChangesNothing(t *testing.T) {
+	t.Parallel()
+	w, d, p := managed(t, 0)
+	stored := func() string {
+		var out strings.Builder
+		rows, err := w.s.db().QueryContext(w.ctx, "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'audit%' AND name NOT LIKE 'sqlite%' ORDER BY name")
+		w.ok(err)
+		var tables []string
+		for rows.Next() {
+			var name string
+			w.ok(rows.Scan(&name))
+			tables = append(tables, name)
+		}
+		w.ok(rows.Close())
+		for _, name := range tables {
+			rows, err := w.s.db().QueryContext(w.ctx, "SELECT * FROM "+name)
+			w.ok(err)
+			columns, err := rows.Columns()
+			w.ok(err)
+			for rows.Next() {
+				values, into := make([]any, len(columns)), make([]any, len(columns))
+				for i := range values {
+					into[i] = &values[i]
+				}
+				w.ok(rows.Scan(into...))
+				fmt.Fprintln(&out, name, values)
+			}
+			w.ok(rows.Close())
+		}
+		return out.String()
+	}
+	before := stored()
+	got := proposedBy(t, w, d, p, graphProfile("one", "CN=Kiosk", []string{p.URL}, "dns|{{DeviceName}}.other.example.org")).Items[0].Names
+	if len(got.Missing) != 2 {
+		t.Fatalf("proposal = %+v", got)
+	}
+	if after := stored(); after != before {
+		t.Errorf("reading changed the database:\n%s\n---\n%s", before, after)
+	}
+	d.Issue("no", "pc.other.example.org")
+	if a := w.device(p, 1, "no", "pc.other.example.org").enroll(); a.status != wire.FAILURE {
+		t.Errorf("a proposed name is allowed without the edit: %v", a)
+	}
+	d.Fail("deviceConfigurations", 503)
+	d.Issue("yes", "pc.example.test")
+	if a := w.device(p, 2, "yes", "pc.example.test").enroll(); a.status != wire.SUCCESS {
+		t.Errorf("a device needs the reading: %v", a)
+	}
+}

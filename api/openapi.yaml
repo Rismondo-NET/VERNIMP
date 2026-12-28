@@ -1382,7 +1382,8 @@ paths:
       operationId: readSCEPIntuneProfiles
       description: >-
         Reads the SCEP certificate profiles that Microsoft Graph returns for the app registration in the list
-        deviceConfigurations and judges whether the common name can be the device ID of Entra ID. Certificate requests in
+        deviceConfigurations, judges whether the common name can be the device ID of Entra ID and compares the names with
+        those that this SCEP profile allows. Certificate requests in
         custom profiles and in other lists of Intune are not part of any result, so neither an empty list nor one with
         only settled profiles shows that a tenant has no others.
         This answer is information. It is not stored, and nothing that decides about a certificate uses it. A device
@@ -1426,6 +1427,34 @@ paths:
                             open: it could be the ID of another device. unknown: VERNIMP cannot judge the profile.
                         reason: {type: string}
                         remedy: {type: string, description: What would settle an open or unknown profile.}
+                        names:
+                          type: object
+                          description: >-
+                            What this SCEP profile has to allow for the devices of the Intune profile. It is a proposal
+                            for updateSCEPProfile and changes nothing. It is missing for an Intune profile that sends
+                            its devices to another server, and for a device identity profile. If it is there and here
+                            is false, Microsoft Graph sent no server address.
+                          required: [missing, open]
+                          properties:
+                            missing:
+                              type: array
+                              description: Entries that the profile does not cover yet. Saving accepted each of them in a check without effect, unless the profile cannot be saved as it is.
+                              items:
+                                type: object
+                                required: [list, value]
+                                properties:
+                                  list: {type: string, enum: [commonNames, dns, emailDomains, upnSuffixes, uriPrefixes, subject], description: The list in names of the profile.}
+                                  value: {type: string, description: 'The entry. One for subject has the form O=Example.'}
+                            open:
+                              type: array
+                              description: Names for which the text in Intune shows no entry. Nothing is guessed.
+                              items:
+                                type: object
+                                required: [reason]
+                                properties:
+                                  list: {type: string, enum: [commonNames, dns, emailDomains, upnSuffixes, uriPrefixes, subject], description: Where the entry belongs. Without it no entry helps and the reason says what does.}
+                                  listed: {type: boolean, description: 'The list has entries, which can cover the name already.'}
+                                  reason: {type: string}
         default: {$ref: '#/components/responses/Error'}
   /api/v1/scep-profiles/{id}/intune-connection:
     parameters:
