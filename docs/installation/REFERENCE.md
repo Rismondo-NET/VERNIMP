@@ -94,8 +94,8 @@ sudo sh get-vernimp.sh --archive ./vernimp-X.Y.Z.tar.gz --sha256 THE_64_CHARACTE
 
 This is the same installation without the script. You check the digest, and the signature if there is one, yourself. Work in one root Bash terminal.
 
-1. Download `vernimp-X.Y.Z.tar.gz` from the [Releases page](https://github.com/Rismondo-NET/VERNIMP/releases). Ignore the source code archives. Write down the SHA-256 shown there, apart from the file, and copy the archive to `/root` on the server.
-2. Compare the digest. **Stop unless it prints `OK`.** This proves that the file is the one the Releases page describes, not who published it.
+1. Download `vernimp-X.Y.Z.tar.gz` from the [Releases page](https://github.com/Rismondo-NET/VERNIMP/releases). Ignore the source code archives. From 0.1.55 on, the release notes repeat the SHA-256 that GitHub shows beside the archive. A digest from the same page can detect a damaged download but cannot prove who published it. Copy the digest and move the archive to `/root` on the server.
+2. Compare the digest. **Stop unless it prints `OK`.**
 
    ```bash
    archive=/root/vernimp-X.Y.Z.tar.gz

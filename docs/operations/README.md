@@ -34,6 +34,11 @@ Keep production outside the test ranges. An operation involving a production obj
 6. On the certificate, open **More → Edit automatic renewal…** and check **Renewal starts**. Review [approval coverage](#approvals-and-recurring-work) before that date.
 7. After the scheduled renewal, check the new version and each endpoint again. Keep the previous certificate until recovery has been tested.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/certificate-dark.png">
+  <img src="../images/certificate.png" width="100%" alt="Certificate timeline with version 3 in service on both firewall listeners and the renewal date for version 4">
+</picture>
+
 ## Approvals and recurring work
 
 Use a single-use approval for a particular production action. A standing renewal approval covers one certificate and the selected actions and bindings. Review every destination receiving the private key, especially when several published applications share a connection. Confirm the application identity as well as the displayed address.
@@ -60,6 +65,11 @@ For a new computer, [compare its identity before confirming it](../agents/README
 | Service restored from backup | Restore quarantine, snapshot time and current device state | Follow the [recovery runbook](../RUNBOOK.md) before resuming work. |
 
 Automatic retries are bounded. After a job stops for attention, resolve the cause and choose the retry action. Retry and redeploy keep the existing version. Force renewal creates a separate order.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/failed-delivery-dark.png">
+  <img src="../images/failed-delivery.png" width="100%" alt="The VPN gateway accepted version 2 but the live check shows different expected and served fingerprints">
+</picture>
 
 In **Activity → Alerts**, set **Show** to **Open** to see current problems. **Hide for me** on **Overview** hides a warning there for your account. The warning returns if the alert changes or reopens. The alert stays open in **Activity → Alerts**, monitoring and notifications until its cause is gone.
 

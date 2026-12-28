@@ -249,10 +249,17 @@ func TestThirdPartyNoticesAreComplete(t *testing.T) {
 // VERNIMP except the Lato fonts (SIL Open Font License 1.1, see REUSE.toml). Name a new one here only when its origin and license are known.
 var artwork = []string{
 	// VERNIMP console screenshots generated from fictional demo data.
+	"docs/images/administrator-dark.png", "docs/images/administrator.png",
 	"docs/images/certificate-dark.png", "docs/images/certificate.png",
+	"docs/images/certificate-source-dark.png", "docs/images/certificate-source.png",
+	"docs/images/confirm-computer-dark.png", "docs/images/confirm-computer.png",
 	"docs/images/discovery-dark.png", "docs/images/discovery.png",
 	"docs/images/failed-delivery-dark.png", "docs/images/failed-delivery.png",
-	"docs/images/overview-dark.png", "docs/images/overview.png",
+	"docs/images/install-agent-dark.png", "docs/images/install-agent.png",
+	"docs/images/overview-dark.png", "docs/images/overview.png", "docs/images/readme-header.png",
+	"docs/images/setup-guide-dark.png", "docs/images/setup-guide.png",
+	"docs/images/test-certificate-dark.png", "docs/images/test-certificate.png",
+	"docs/images/verified-delivery-dark.png", "docs/images/verified-delivery.png",
 	"internal/mailframe/mark.png", // web/brand/mark-dark-512.png, smaller
 	"web/brand/apple-touch-icon.png", "web/brand/favicon-32.png", "web/brand/icon-192.png", "web/brand/icon-512.png",
 	"web/brand/mark-512.png", "web/brand/mark-dark-512.png", "web/brand/sign-in-art.jpg",

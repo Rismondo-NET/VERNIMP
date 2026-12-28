@@ -45,16 +45,16 @@ The release owner dispatches this workflow after each stable release is publishe
 
 ## Capture the documentation images
 
-Use the repository root on Linux with Node.js 24, Google Chrome, Liberation Sans and Liberation Mono. Keep the same Chrome and font versions for pixel comparisons. No live server, account or external assets are needed.
+Use the repository root on Linux with the Go toolchain from `go.mod`, Node.js 24, Google Chrome, Liberation Sans and Liberation Mono. Keep the same Chrome and font versions for pixel comparisons. The tool starts a disposable development server on loopback. It needs no existing server or account.
 
 ```sh
 node tools/public-demo-screenshots.mjs
 node tools/public-demo-screenshots.mjs --check
 ```
 
-The first command serves the assembled local build on loopback. It captures Overview, the firewall certificate, the failed delivery and Discovery in both themes at 1280 × 1080 in `docs/images/`. Full-page review copies with a 390 × 844 viewport go to `dist/public-demo-review/` only. Override the two directories with `--out DIR --review DIR`. The clock is fixed at 12:00 UTC on 15 December 2026, the locale is en-US and the scale is 1. Each line prints the source revision, SHA-256 and path. A modified checkout is labelled. Check mode captures into a temporary directory, compares each PNG byte for byte and exits nonzero for missing or changed files. It leaves both sets of originals alone. Make the review copies first on a fresh checkout.
+The first command serves the assembled local build on loopback. It captures Overview, the firewall certificate, successful and failed deliveries and Discovery. The administrator, setup guide and agent steps use the console on the development server with synthetic API data. The tool crops forms, dialogs and the successful live check to the relevant panel. Both themes at 1280 pixels wide go to `docs/images/`, and review copies at 390 pixels wide go to `dist/public-demo-review/` only. Override the two directories with `--out DIR --review DIR`. The clock is fixed at 12:00 UTC on 15 December 2026, the locale is en-US and the scale is 1. Each line prints the source revision, SHA-256 and path. A modified checkout is labelled. Check mode captures into a temporary directory, compares each PNG byte for byte and exits nonzero for missing or changed files. It leaves both sets of originals alone. Make the review copies first on a fresh checkout.
 
-For each new image, verify its origin and licence before adding its repository-relative path to `artwork` in [the origin check](../internal/archtest/licenses_test.go). The eight images of this script are already listed as VERNIMP console screenshots with fictional data. Keep review copies out of Git. Use alt text that explains what the screenshot demonstrates, for example “The firewall serves version 3 on both the administrative listener and the authentication portal.”
+For each new image, verify its origin and licence before adding its repository-relative path to `artwork` in [the origin check](../internal/archtest/licenses_test.go). The images are VERNIMP console screenshots with fictional data. Keep review copies out of Git. Use alt text that explains what the screenshot demonstrates, for example “The firewall serves version 3 on both the administrative listener and the authentication portal.”
 
 ## For each stable release
 

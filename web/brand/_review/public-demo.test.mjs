@@ -344,6 +344,7 @@ test('the built examples and console sample show the same evidence without reque
   for (const start of ['demo/', 'console/?sample']) {
     const page = await opened(start + '#overview');
     for (const [route, evidence] of [
+      ['deployments/dep_fw3', 'fw.example.test:443'],
       ['deployments/dep_vpn2', 'vpn.example.test:10428'], ['certificates/crt_fw', 'Authentication portal'],
       ['discovery', 'archive.example.test'], ['certificates?list=devices', 'printer.example.test'],
       ['settings/scep', 'Access switches'], ['settings/scep/scp_scep', 'switch.example.test'],
@@ -351,9 +352,35 @@ test('the built examples and console sample show the same evidence without reque
     ]) {
       await page.eval(`location.hash = '#${route}'`);
       await page.wait(`Vernimp.current?.hash === '#${route}' && document.querySelector('#main').innerText.includes('${evidence}')`, start + route);
+      if (route === 'deployments/dep_fw3') {
+        const panel = await page.text('.panel:has(#place-bnd_fw_admin)');
+        assert.match(panel, /Intended.*Served on the wire.*Serves version 3.*Trusted.*Covers the name/);
+      }
       assert.equal(await page.exists('#main a[href*="/api/"]'), false, route);
     }
     assert.equal(page.requests.some(({ url }) => url.includes('/api/')), false, start);
     assert.deepEqual(page.problems, []);
+  }
+});
+
+test('documentation pairs each console capture with a distinct dark image of the same size', () => {
+  const docs = new URL('../../../docs/', import.meta.url);
+  for (const [file, names] of [
+    ['installation/README.md', ['administrator', 'setup-guide', 'certificate-source', 'test-certificate', 'verified-delivery']],
+    ['agents/README.md', ['install-agent', 'confirm-computer']],
+    ['operations/README.md', ['certificate', 'failed-delivery']],
+    ['RUNBOOK.md', ['discovery']],
+  ]) {
+    const guide = readFileSync(new URL(file, docs), 'utf8');
+    for (const name of names) {
+      const pair = guide.split('<picture>').slice(1).map((part) => part.split('</picture>')[0])
+        .find((part) => part.includes(`images/${name}.png"`));
+      assert.ok(pair?.includes(`(prefers-color-scheme: dark)" srcset="${file.includes('/') ? '../' : ''}images/${name}-dark.png"`), name);
+      assert.match(pair, /alt="[^"]+"/);
+      const [light, dark] = ['', '-dark'].map((suffix) => readFileSync(new URL(`images/${name}${suffix}.png`, docs)));
+      assert.equal(light.toString('ascii', 1, 4), 'PNG');
+      assert.deepEqual(light.subarray(0, 24), dark.subarray(0, 24), name);
+      assert.ok(!light.equals(dark), name);
+    }
   }
 });
