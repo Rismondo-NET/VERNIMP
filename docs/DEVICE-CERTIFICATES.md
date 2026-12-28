@@ -19,7 +19,7 @@ In **Settings → Certificate authorities**, check that the [VERNIMP CA](issuers
 5. Under **Authorization of new devices**, choose **Microsoft Intune**.
 6. Under **App registration in Entra ID**, leave **Create with a script** selected. You can also [connect by hand](#connect-by-hand) after creating the profile.
 7. For AD CS on Windows, select the dedicated **Registration certificate**. Check the CA fingerprint.
-8. Allow `Device-*` under **Common names**.
+8. Allow `Device-*` under **Common names**. To leave the common name to Intune, select **Allow any common name** instead.
 9. Under **Certificate use**, select **Client authentication**.
 10. For AD CS, check **Key usage** against the template.
 11. Under **Device keys**, allow **RSA 2048**.

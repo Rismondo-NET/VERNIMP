@@ -781,7 +781,7 @@ test('a new Intune profile asks for a list while the server does not leave names
     const all = form.fields({ caId, authorization: 'intune' });
     const field = (name) => all.find((f) => f.name === name);
     for (const name of ['nameSource', 'nameSourceInfo', 'intuneChecks', 'intuneSubject', 'intuneMark', 'intuneKinds']) assert.equal(field(name), undefined, `${caId} ${name}`);
-    assert.deepEqual([field('dns').section, field('dns').advanced, field('dns').label], ['Allowed names', undefined, 'DNS names']);
+    assert.deepEqual([field('anyCommonName').section, field('dns').advanced, field('dns').label], ['Allowed names', undefined, 'DNS names']);
     assert.match(field('dns').validate([], { dns: [] }), /at least one/);
     assert.equal(all.filter((f) => f?.section === 'Allowed names').length, 1, 'one heading for the names');
   }
@@ -886,4 +886,66 @@ test('the approval of a profile says that Intune decides about the names', () =>
     forms.at(-1).onSubmit({ grantDays: 30 });
     assert.equal(/Intune decides about these names.*common names/s.test(spec.body.text), says);
   }
+});
+
+test('an Intune profile can allow any common name without an asterisk to guess', async () => {
+  const sent = [];
+  const root = { querySelector: () => null, isConnected: false };
+  const { V, forms, handlers } = load({ overrides: { toast() {}, openEditor: () => root, focusEditor() {}, $: () => ({ querySelector: () => null }) },
+    api: { updateSCEPProfile: ({ body }) => { sent.push(plain(body)); return intuneProfile; }, createSCEPProfile: ({ body }) => { sent.push(plain(body)); return intuneProfile; } } });
+  const edit = (profile, ca = caProfiles[0]) => { V.current.data = { profile, ca, caProfiles: [...caProfiles, adcsCA] }; handlers.get('edit-scep-profile')({}); return forms.at(-1); };
+  const find = (form, name, values = {}) => form.fields(values).find((f) => f?.name === name);
+  const values = { name: 'Clients', caId: 'ca_1', authorization: 'intune', tenantId: '00000000-0000-4000-8000-000000000001', clientId: '00000000-0000-4000-8000-000000000002',
+    keyTypes: ['rsa-2048'], keyUsage: 'digital_signature', extendedKeyUsages: ['client_auth'], validityDays: 90, allowRenewal: true, renewalDays: 18, maxPerHour: 60 };
+
+  // A profile with a list: emptying it names the way out, and the choice is one.
+  const listed = edit(intuneProfile);
+  assert.equal(find(listed, 'anyCommonName').value, false, 'nothing is widened by opening the form');
+  assert.match(find(listed, 'dns').validate([], { dns: [] }), /at least one kind of name, or select “Allow any common name”/);
+  assert.equal(find(listed, 'dns').validate([], { dns: [], anyCommonName: true }), '');
+  assert.ok(find(listed, 'dns').validateWith.includes('anyCommonName'), 'the choice clears the message');
+  assert.deepEqual([find(listed, 'commonNames').showWhen({}), find(listed, 'commonNames').showWhen({ anyCommonName: true })], [true, false]);
+  assert.equal(listed.fields({}).filter((f) => /^Allowed names/.test(f?.section)).length, 1, 'one heading for the names');
+  await listed.onSubmit({ ...values, anyCommonName: true, dns: [], commonNames: ['Old-*'], subject: ['O=Example'] });
+  assert.deepEqual([sent[0].names.commonNames, sent[0].names.dns, sent[0].names.subject], [['*'], [], { O: ['Example'] }]);
+
+  // It comes back as the same choice, and taking it back needs a list again.
+  const open = edit({ ...intuneProfile, names: { ...intuneProfile.names, dns: [], commonNames: ['*'] } });
+  assert.equal(find(open, 'anyCommonName').value, true);
+  assert.deepEqual(plain(find(open, 'commonNames').value), [], 'no asterisk to explain');
+  assert.match(find(open, 'dns').validate([], { dns: [], anyCommonName: false }), /at least one/);
+  await open.onSubmit({ ...values, anyCommonName: false, commonNames: ['Device-*'] });
+  assert.deepEqual(sent[1].names.commonNames, ['Device-*']);
+  // An asterisk next to other entries stays the list that somebody wrote.
+  const mixed = edit({ ...intuneProfile, names: { ...intuneProfile.names, commonNames: ['*', 'Device-*'] } });
+  assert.deepEqual([find(mixed, 'anyCommonName').value, plain(find(mixed, 'commonNames').value)], [false, ['*', 'Device-*']]);
+
+  // Only Intune has it. A value left from before the change to another method must not open the profile.
+  for (const [profile, v] of [[intuneProfile, { authorization: 'one_time' }], [{ ...intuneProfile, authorization: 'one_time', intune: undefined }, {}], [managedProfile, {}]])
+    assert.equal(find(edit(profile), 'anyCommonName', v), undefined);
+  await edit(intuneProfile).onSubmit({ ...values, authorization: 'one_time', anyCommonName: true, dns: ['*.example.test'] });
+  assert.deepEqual(sent[2].names.commonNames, []);
+
+  // A new profile, also with AD CS, but not with a public CA or for the other purposes.
+  for (const [purpose, caId, offered] of [['intune', 'ca_1', true], ['intune', 'ca_3', true], [undefined, 'ca_2', false], ['printer', 'ca_1', false], ['est', 'ca_1', false]]) {
+    V.views['settings-scep-new'].bind({ addEventListener() {} }, { purpose, caProfiles: [...caProfiles, adcsCA], dnsProfiles, registrations: {} }, {}, { host: {}, onSaved: async () => {}, onCancel() {} });
+    const field = find(forms.at(-1), 'anyCommonName', { caId, authorization: 'intune' });
+    assert.equal(!!field, offered, `${purpose} with ${caId}`);
+    if (offered) assert.equal(field.value, false, 'an administrator chooses it');
+  }
+  await V.views['settings-scep-new'].bind({ addEventListener() {} }, { purpose: 'intune', caProfiles, dnsProfiles, registrations: {} }, {}, { host: {}, onSaved: async () => {}, onCancel() {} });
+  await forms.at(-1).onSubmit({ ...values, appRegistration: 'script', anyCommonName: true }, { keyFor: () => 'k' });
+  assert.deepEqual([sent[3].names.commonNames, sent[3].names.intune], [['*'], undefined]);
+});
+
+test('the page of a profile with any common name says so, and what Intune may add', () => {
+  const { V } = load();
+  const any = { ...intuneProfile, names: { ...intuneProfile.names, dns: [], commonNames: ['*'], subject: {} } };
+  const out = page(V, { profile: any });
+  assert.match(out, /<dt>Common names<\/dt><dd class="break">Any</);
+  assert.match(out, /use any common name.*Add no other field/s);
+  assert.match(out, /Leave <strong>Subject alternative name<\/strong> empty/);
+  const more = page(V, { profile: { ...any, names: { ...any.names, dns: ['*.example.test'], subject: { O: ['Example'] } } } });
+  assert.match(more, /add only: <span class="break">O=Example/);
+  assert.match(more, /add only names that match: <span class="break">\*\.example\.test/);
 });

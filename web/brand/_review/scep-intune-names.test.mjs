@@ -35,6 +35,7 @@ test('a new Intune profile leaves the common name to Intune, and a list stays on
   await page.rules([
     { match: (url, m) => m === 'POST' && path(url) === 'scep-profiles', fulfill: { code: 201, body: stored } },
     { match: (url, m) => m === 'PUT' && path(url) === `scep-profiles/${ID}`, fulfill: { body: stored } },
+    { match: (url, m) => m === 'PUT' && path(url) === 'scep-profiles/scp2', fulfill: { body: listed } },
     ...Object.entries(answers).map(([name, body]) => ({ match: (url, m) => m === 'GET' && path(url) === name, fulfill: { body } })),
     { match: (url, m) => m === 'GET' && new URL(url).pathname.startsWith('/api/v1/'), fulfill: { body: {} } },
   ]);
@@ -126,7 +127,21 @@ test('a new Intune profile leaves the common name to Intune, and a list stays on
   await page.wait(`!!document.querySelector('#scep-profile-edit [data-field=commonNames]')`, 'the list-only editor', 8000);
   assert.equal(await page.eval(`!!document.querySelector('#scep-profile-edit [name=nameSource]')`), false, 'no radio on edit');
   for (const [name, shown] of [['nameSourceInfo', false], ['intuneChecks', false], ['commonNames', true]]) assert.equal(await inside('#scep-profile-edit').shown(name), shown, name);
-  await looks('edit-listed', '#scep-profile-edit [data-field=commonNames]');
+  await looks('edit-listed', '#scep-profile-edit [data-field=anyCommonName]');
+  // Without any name the form says what to do, and the choice it names clears the message and the list from sight.
+  await page.fill('#scep-profile-edit [name=commonNames]', '');
+  await inside('#scep-profile-edit').submit();
+  assert.match(await inside('#scep-profile-edit').text('dns'), /select “Allow any common name”/);
+  await looks('edit-no-name', '#scep-profile-edit [data-field=anyCommonName]');
+  await page.click('#scep-profile-edit [name=anyCommonName]');
+  assert.doesNotMatch(await inside('#scep-profile-edit').text('dns'), /at least one kind/);
+  assert.equal(await inside('#scep-profile-edit').shown('commonNames'), false);
+  await looks('edit-any', '#scep-profile-edit [data-field=anyCommonName]');
+  await inside('#scep-profile-edit').submit();
+  await page.wait(`!document.querySelector('#modal').open`, 'the profile with any common name to be saved', 8000);
+  assert.deepEqual([sent('PUT').names.commonNames, sent('PUT').names.intune, sent('PUT').intune.tenantId], [['*'], undefined, stored.intune.tenantId]);
+  await page.click('[data-action=edit-scep-profile]');
+  await page.wait(`!!document.querySelector('#scep-profile-edit [data-field=commonNames]')`, 'the list-only editor again', 8000);
   // Leaving Intune says what is lost before it is saved, and choosing Intune again takes it back.
   assert.equal(await inside('#scep-profile-edit').shown('leavesIntune'), false);
   await page.click('#scep-profile-edit [name=authorization][value=one_time]');
