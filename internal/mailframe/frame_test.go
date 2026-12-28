@@ -222,3 +222,22 @@ func TestLinksNeedTheAddressOfTheServer(t *testing.T) {
 		}
 	}
 }
+
+// A detailed logo takes no rows away, because it is not in the HTML that is sent.
+func TestFitCountsWhatIsSent(t *testing.T) {
+	for name, tc := range map[string]struct{ logo, text, rows int }{"large logo": {2 * Size, 10, 20}, "long rows": {10, Size / 12, 10}} {
+		html, err := Fit(20, func(rows int) Page {
+			s := Section{}
+			for range rows {
+				s.Rows = append(s.Rows, Row{Title: "row", Text: strings.Repeat("a", tc.text)})
+			}
+			return Page{Sender: &Sender{Name: "Example", Logo: make([]byte, tc.logo), Width: 10, Height: 10}, Sections: []Section{s}}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := strings.Count(html, "<strong>row</strong>"); n != tc.rows {
+			t.Errorf("%s: %d rows", name, n)
+		}
+	}
+}

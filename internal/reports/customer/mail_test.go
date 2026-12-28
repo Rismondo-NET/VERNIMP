@@ -93,7 +93,7 @@ func TestMailWithManyAsksIsNotCut(t *testing.T) {
 			t.Fatal(err)
 		}
 		shown := strings.Count(m.HTML, "Renew the certificate of service-")
-		if len(m.HTML) > mailframe.Size || shown < 5 || !strings.Contains(m.HTML, fmt.Sprintf(more, 280-shown)) || !strings.Contains(m.HTML, r.T("mail.attached")) {
+		if sent, _ := mailframe.Parts(m.HTML, "x"); len(sent) > mailframe.Size || shown < 5 || !strings.Contains(m.HTML, fmt.Sprintf(more, 280-shown)) || !strings.Contains(m.HTML, r.T("mail.attached")) {
 			t.Errorf("%s: %d bytes with %d asks", language, len(m.HTML), shown)
 		}
 		if n := strings.Count(m.Text, "Renew the certificate of service-"); n != 280 {

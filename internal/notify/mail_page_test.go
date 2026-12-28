@@ -440,3 +440,16 @@ func TestMailSaysWhereItIsChanged(t *testing.T) {
 		}
 	}
 }
+
+// A mail program can keep pictures by their Content-ID, and two providers have
+// two logos.
+func TestEveryMailNamesItsOwnLogo(t *testing.T) {
+	m := sampleMessages(t)["test"]
+	for _, id := range []string{"nmsg_1", "nmsg_2"} {
+		m.ID = id
+		_, p, _ := writtenMail(t, m)
+		if _, html := forms(t, p); p.parts[1].id != "<logo."+id+"@vernimp.invalid>" || !strings.Contains(html, `src="cid:logo.`+id+`@vernimp.invalid"`) {
+			t.Errorf("%s has the logo %s", id, p.parts[1].id)
+		}
+	}
+}

@@ -124,15 +124,16 @@ type pageView struct {
 	Mark   template.URL
 }
 
-// Size is what the HTML of a mail may have. Gmail cuts one at 102 KB, and the
-// reader would lose the end of it.
+// Size is what the HTML of a mail may have without its picture, which travels as
+// a part of its own. Gmail cuts one at 102 KB, and the reader would lose the end.
 const Size = 60 << 10
 
 // Fit writes the mail with as many rows of its lists as Size allows. The page
 // function gets the most rows that a list may show, and says what it left out.
 func Fit(rows int, page func(rows int) Page) (string, error) {
 	for ; ; rows /= 2 {
-		if html, err := page(rows).HTML(); err != nil || len(html) <= Size || rows <= 5 {
+		html, err := page(rows).HTML()
+		if sent, _ := Parts(html, ""); err != nil || len(sent) <= Size || rows <= 5 {
 			return html, err
 		}
 	}
