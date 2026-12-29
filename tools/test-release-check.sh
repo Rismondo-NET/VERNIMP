@@ -191,12 +191,15 @@ cp passed runs
 jq '.workflow_runs[0].id=8' runs >next
 reject 'changed during the check' commit "$commit"
 mv passed runs
+# Every job must be there with its own result. The other fields have one rule
+# for all jobs, so one job shows that each of them counts.
 for i in $(seq 0 $(($(wc -l <names) - 1))); do
-    for change in "del(.jobs[$i]) | .total_count-=1" "del(.jobs[$i])" ".jobs[$i].conclusion=\"failure\"" \
-        ".jobs[$i].conclusion=null" ".jobs[$i].status=\"in_progress\"" ".jobs[$i].head_sha=(\"f\"*40)" \
-        ".jobs[$i].run_id=8" "del(.jobs[$i].run_attempt)" ".jobs[$i].name=\"Other\"" ".jobs[$i].conclusion |= (if . == \"success\" then \"skipped\" else \"success\" end)"; do
-        bad_run jobs "$change" 'not a complete full run'
-    done
+    bad_run jobs "del(.jobs[$i]) | .total_count-=1" 'not a complete full run'
+    bad_run jobs ".jobs[$i].conclusion |= (if . == \"success\" then \"skipped\" else \"success\" end)" 'not a complete full run'
+done
+for change in 'del(.jobs[3])' '.jobs[3].conclusion="failure"' '.jobs[3].conclusion=null' '.jobs[3].status="in_progress"' \
+    '.jobs[3].head_sha=("f"*40)' '.jobs[3].run_id=8' 'del(.jobs[3].run_attempt)' '.jobs[3].name="Other"'; do
+    bad_run jobs "$change" 'not a complete full run'
 done
 bad_run jobs '.jobs+=[.jobs[0]] | .total_count+=1' 'not a complete full run'
 bad_run jobs '.jobs |= (to_entries | map({key: (.key | tostring), value}) | from_entries)' 'not a complete full run'
