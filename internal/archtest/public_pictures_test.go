@@ -76,6 +76,9 @@ func checkPicture(data []byte) error {
 func TestPublicDocsPictures(t *testing.T) {
 	const file = "docs/images/one.png"
 	data, err := fs.ReadFile(os.DirFS("../.."), "docs/images/overview.png")
+	if err == nil {
+		err = checkPicture(data)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,6 +93,7 @@ func TestPublicDocsPictures(t *testing.T) {
 	}{
 		{"valid", data, true, ""},
 		{"orphan", data, false, "unused picture"},
+		{"not a PNG", []byte("GIF89a, not a PNG"), true, "not a PNG file"},
 		{"limit", make([]byte, 1<<20+1), true, "at most 1 MiB"},
 		{"metadata", metadata, true, "unexpected PNG chunk"},
 		{"checksum", corrupt, true, "invalid checksum"},

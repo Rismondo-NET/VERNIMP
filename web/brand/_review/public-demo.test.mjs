@@ -365,17 +365,18 @@ test('the built examples and console sample show the same evidence without reque
 
 test('documentation pairs each console capture with a distinct dark image of the same size', () => {
   const docs = new URL('../../../docs/', import.meta.url);
-  for (const [file, names] of [
+  for (const [file, names, folder = file.includes('/') ? '../' : ''] of [
     ['installation/README.md', ['administrator', 'setup-guide', 'certificate-source', 'test-certificate', 'verified-delivery']],
     ['agents/README.md', ['install-agent', 'confirm-computer']],
     ['operations/README.md', ['certificate', 'failed-delivery']],
     ['RUNBOOK.md', ['discovery']],
+    ['../README.md', ['overview'], 'docs/'],
   ]) {
     const guide = readFileSync(new URL(file, docs), 'utf8');
     for (const name of names) {
       const pair = guide.split('<picture>').slice(1).map((part) => part.split('</picture>')[0])
         .find((part) => part.includes(`images/${name}.png"`));
-      assert.ok(pair?.includes(`(prefers-color-scheme: dark)" srcset="${file.includes('/') ? '../' : ''}images/${name}-dark.png"`), name);
+      assert.ok(pair?.includes(`(prefers-color-scheme: dark)" srcset="${folder}images/${name}-dark.png"`), name);
       assert.match(pair, /alt="[^"]+"/);
       const [light, dark] = ['', '-dark'].map((suffix) => readFileSync(new URL(`images/${name}${suffix}.png`, docs)));
       assert.equal(light.toString('ascii', 1, 4), 'PNG');
