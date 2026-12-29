@@ -807,9 +807,25 @@ function Get-WorkerCertificates {
             $bad = [Vernimp.Windows.TlsValidation]::new($root, (& $ctx.Clock.Utc))
             $bad.Callback.Invoke($null, $leaf, $chain, [Net.Security.SslPolicyErrors]::None) | Should -BeFalse
             $bad.Refusal | Should -BeExactly 'tls_certificate_root'
+            # Given up before the check: a late check refuses the server. After the check it is too late to say so.
+            $good.Abandon() | Should -BeFalse
+            $late = [Vernimp.Windows.TlsValidation]::new($other, (& $ctx.Clock.Utc))
+            $late.Abandon() | Should -BeTrue
+            $late.Callback.Invoke($null, $leaf, $chain, [Net.Security.SslPolicyErrors]::None) | Should -BeFalse
             $badContext = New-WorkerContext $TestDrive (ConvertTo-WorkerOrigin $setup.wrongroot) $root $ctx.Clock
             { Invoke-WorkerRequest $badContext 'claim' @{receipt=(New-WorkerSecret)} } | Should -Throw -ExpectedMessage 'tls_certificate_root'
         } finally { $chain.Dispose(); $leaf.Dispose(); $other.Dispose() }
+    }
+    It 'knows that nothing was sent when the time is over before the server is checked' {
+        $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+        $listener.Start()
+        try {
+            $silent = New-WorkerContext $TestDrive (ConvertTo-WorkerOrigin "https://127.0.0.1:$($listener.LocalEndpoint.Port)/") $root $ctx.Clock
+            { Invoke-WorkerRequest $silent 'claim' @{receipt=(New-WorkerSecret)} -BudgetMs 700 } | Should -Throw -ExpectedMessage 'transport_timeout'
+            $silent.NotSent | Should -BeTrue
+        } finally { $listener.Stop() }
+        [void](Invoke-WorkerRequest $ctx 'claim' @{receipt=(New-WorkerSecret)})
+        $ctx.NotSent | Should -BeFalse
     }
     It 'honors the shared-binding, failure-reason and service-exchange features only on the poll that advertises them' {
         (Invoke-WorkerRequest $ctx 'poll' @{agent_version='1.0.0'}).SharedBinding | Should -BeFalse
