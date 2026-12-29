@@ -485,7 +485,7 @@ main:focus,
   display: block;
   min-width: 8.5rem;
 }
-@media (min-width: 1081px) and (max-width: 1479px) {
+@media (min-width: 1081px) and (max-width: 1499px) {
   .tenant-registry .inventory-rows :is(th, td):not(:first-child) {
     padding-inline: 6px;
   }
@@ -519,9 +519,14 @@ main:focus,
   }
 }
 /* Fonts other than Segoe UI can need more room than the narrowest table has. */
-@media (min-width: 1081px) and (max-width: 1120px) {
+@media (min-width: 1081px) and (max-width: 1139px) {
   .tenant-registry .inventory-rows :is(th, td):not(:first-child) {
     padding-inline: 4px;
+  }
+}
+@media (min-width: 1081px) and (max-width: 1099px) {
+  .tenant-registry .inventory-rows :is(th, td):not(:first-child) {
+    padding-inline: 3px;
   }
 }
 .tenant-registry .tenant-bad {
