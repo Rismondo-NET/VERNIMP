@@ -35,11 +35,38 @@ const (
 	adcsAgentRelease = "1.1.22"
 )
 
+// The JSON decoder revisits the buffered value on each read. Under -race
+// that costs a scan of up to 44 MiB for each 16 KiB TLS record. Combine
+// records in the test transport only. The real handler still limits, reads
+// and decodes every byte, including the first byte over its limit.
+type listUploadBody struct{ io.ReadCloser }
+
+func (b listUploadBody) Read(p []byte) (int, error) {
+	n := 0
+	for n < len(p) && n < 1<<20 {
+		m, err := b.ReadCloser.Read(p[n:])
+		n += m
+		if err != nil || m == 0 {
+			return n, err
+		}
+	}
+	return n, nil
+}
+
+func combineListRecords(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ContentLength > 16<<20 && strings.HasSuffix(r.URL.Path, "/adcs/revocation-list/file") {
+			r.Body = listUploadBody{r.Body}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func newADCSWorld(t *testing.T) (*world, testCA, testCA, workerchan.Peer, map[string]any, *workerdouble.Double) {
 	t.Helper()
 	root, intermediate := newTestCAChainAt(t, clock.Real().Now().Add(time.Hour), 2)
 	w := newWorldWith(t, worldOptions{
-		workers: true, noCA: true, noDev: true,
+		workers: true, noCA: true, noDev: true, wrapConsole: combineListRecords,
 		configure: func(cfg *app.Config) {
 			cfg.IssuingCAAnchors.Lab = []string{pki.SPKIFingerprint(root.cert)}
 		},
