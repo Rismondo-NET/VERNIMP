@@ -38,7 +38,7 @@ function consoleFor({ role = 'admin', sample = false, items = three, answer, fil
   const location = { hash: '#discovery/ct-watches/w1' + (filter && '?class=' + filter) };
   const ctx = vm.createContext({ window: { Vernimp: V }, document: root, location, URLSearchParams, TextEncoder, structuredClone,
     CustomEvent, CSS: { escape: (s) => s } });
-  for (const script of ['ui', 'tables', 'model', 'picker', 'forms', 'views-discovery'])
+  for (const script of ['ui', 'parts', 'tables', 'model', 'picker', 'forms', 'views-discovery'])
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
   const view = V.views['discovery-ct-watch'];
   const data = { watch, items };

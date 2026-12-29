@@ -39,7 +39,21 @@
   const endpointVerb = (e) => html`${chip(...probeState(e))}${!e.paused && NOT_CHECKED[e.latest?.cause || e.lastCause] && html`<small>${NOT_CHECKED[e.latest?.cause || e.lastCause]}</small>`}`;
   const protocolWords = (e) => protocols[e.protocol] || e.protocol;
 
+  function endpointActions(e) {
+    const quiet = (e.latest?.status || e.lastStatus) === 'not_checked' || (!e.certificateId && (e.latest?.facts || e.lastServed?.facts || e.lastExpiry));
+    return html`${may('manage') && action('Edit endpoint…', 'monitor-edit')}
+        ${may('manage') && !api.isSample() && action('Remove endpoint…', 'monitor-remove')}
+        ${may('deploy') && !e.paused && action('Probe now', 'monitor-probe', { id: e.id }, quiet ? '' : 'primary')}`;
+  }
+
   V.views['monitored-endpoints'] = {
+    detail: {
+      title: 'Watched service', href: endpointHref, pageActions: true,
+      describe: e => ({ name: e.name, sub: protocolWords(e), state: endpointVerb(e),
+        facts: [['Address', e.address], ['TLS name', e.sni], ['Last observed expiry', e.lastExpiry && date(e.lastExpiry)],
+          ['Last check', e.lastCheckedAt && when(e.lastCheckedAt)], ['Next probe', e.nextProbeAt && when(e.nextProbeAt)], ['Issuer', e.lastTrust?.issuer]],
+        actions: endpointActions(e) }),
+    },
     section: 'discovery',
     title: 'Watched services',
     load: () => api.isSample() ? { endpoints: [] } : load('monitorEndpoints'),
@@ -49,14 +63,14 @@
         ${!may('manage') && html`<p>${may('deploy') ? 'You can run a check from any active endpoint. An administrator can add endpoints or change schedules.'
           : 'You can review checks and alerts. Operators can run checks and administrators can configure endpoints.'}</p>`}
         ${panel('Endpoints', endpoints.length ? V.tables.list('endpoint', endpoints, {
-          caption: 'Watched services', noun: 'endpoints', placeholder: 'Search name, address or TLS name', sort: 'name',
+          inventory: true, caption: 'Watched services', noun: 'endpoints', placeholder: 'Search name, address or TLS name', sort: 'name',
           search: (e) => [e.name, e.address, e.sni, protocolWords(e), probeState(e)[1], e.lastTrust?.issuer],
           filters: [
             { id: 'state', label: 'Filter by probe status', all: 'All statuses', value: (e) => probeState(e)[1] },
             { id: 'protocol', label: 'Filter by protocol', all: 'All protocols', value: (e) => e.protocol, words: (p) => protocols[p] || p },
           ],
           columns: [
-            { id: 'name', label: 'Endpoint', locked: true, value: (e) => e.name, cell: (e) => html`<a class="break" href="${endpointHref(e.id)}"><strong>${e.name}</strong></a>
+            { id: 'name', label: 'Endpoint', locked: true, value: (e) => e.name, cell: (e) => html`<a class="break" href="${endpointHref(e.id)}" data-entry="${e.id}" aria-haspopup="dialog"><strong>${e.name}</strong></a>${V.parts.copyButton(e.name, 'name', e.id)}
               ${e.name !== e.address && html`<small class="break">${e.address}</small>`}
               ${e.sni && html`<small class="break">TLS name ${e.sni}</small>`}` },
             { id: 'protocol', label: 'Protocol', value: protocolWords, cell: protocolWords },
@@ -126,9 +140,7 @@
       const historyHref = history.length === 50 ? `${endpointHref(e.id)}?before=${history.at(-1).id}` : '';
       const showIssuer = V.ui.issuers(history.map((h) => h.facts.issuer));
       const refused = o?.status === 'not_checked';
-      const actions = html`${may('manage') && action('Edit endpoint…', 'monitor-edit')}
-        ${may('manage') && !api.isSample() && action('Remove endpoint…', 'monitor-remove')}
-        ${may('deploy') && !e.paused && action('Probe now', 'monitor-probe', { id: e.id }, refused || (f && !e.certificateId) ? '' : 'primary')}`;
+      const actions = endpointActions(e);
       return html`${title(e.name, `${e.address} · ${protocols[e.protocol] || e.protocol}`, actions)}
         ${facts([
           ['Latest probe', endpointVerb(e), o ? when(o.checkedAt) : ''],

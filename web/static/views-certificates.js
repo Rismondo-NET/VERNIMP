@@ -176,7 +176,7 @@
       ],
       columns: [
         { id: 'name', label: 'Certificate', locked: true, value: (c) => c.name,
-          cell: (c) => html`<a href="${hrefOf(c)}" data-entry="${c.id}" aria-haspopup="dialog"><strong>${wrapped(c.name)}</strong></a>${parts.copyButton(c.name, 'certificate name', c.id)}${others(c) > 0 && html` <span class="muted" title="${c.names.join(', ')}">+${others(c)}</span>`}
+          cell: (c) => html`<a href="${hrefOf(c)}" data-entry="${c.id}" aria-haspopup="dialog"><strong>${parts.wrapped(c.name)}</strong></a>${parts.copyButton(c.name, 'certificate name', c.id)}${others(c) > 0 && html` <span class="muted" title="${c.names.join(', ')}">+${others(c)}</span>`}
             ${parts.tag(c.environment)}${!readOnly() && V.consoleTLS?.inventoryLink(c, consoleNames)}${keptWords(c) && html`<small class="break">${profileOf(c)}: ${keptWords(c)}</small>`}` },
         ...(all ? [{ id: 'list', label: 'List', value: (c) => LISTS[c.category], cell: (c) => LISTS[c.category].replace(' and ', '\u00a0and ') }] : []),
         { id: 'system', label: 'System', value: (c) => c.systems?.[0]?.name, cell: (c) => html`${(c.systems?.length
@@ -216,7 +216,7 @@
       ],
       period: { label: 'Filter by issue date', value: (c) => c.issuedAt },
       columns: [
-        { id: 'name', label: 'Certificate', locked: true, value: (c) => c.name, cell: (c) => html`<a href="${hrefOf(c)}" data-entry="${c.id}" aria-haspopup="dialog"><strong>${wrapped(c.name)}</strong></a>${parts.copyButton(c.name, 'certificate name', c.id)} ${parts.tag(c.environment)}` },
+        { id: 'name', label: 'Certificate', locked: true, value: (c) => c.name, cell: (c) => html`<a href="${hrefOf(c)}" data-entry="${c.id}" aria-haspopup="dialog"><strong>${parts.wrapped(c.name)}</strong></a>${parts.copyButton(c.name, 'certificate name', c.id)} ${parts.tag(c.environment)}` },
         ...(names.has('') ? [] : [{ id: 'profile', label: 'Profile', value: (c) => c.enrollmentProfile.name, cell: (c) => html`<span class="break">${c.enrollmentProfile.name}</span>` }]),
         { id: 'protocol', label: 'Protocol', fit: true, value: (c) => c.enrollmentProtocol, cell: (c) => c.enrollmentProtocol.toUpperCase() },
         { id: 'issued', label: 'Issued', type: 'date', value: (c) => c.issuedAt, cell: (c) => (c.issuedAt ? day(c.issuedAt) : parts.none) },
@@ -231,8 +231,6 @@
       ],
     });
   }
-  /** A long name may break after a dot or a hyphen, not inside a word. */
-  const wrapped = (name) => String(name).split(/(?<=[.-])/).map((part, i) => html`${i > 0 && html`<wbr>`}${part}`);
 
   Object.assign(views.certificates, {
     bind(main, { counts, list }) {
@@ -907,7 +905,7 @@
     const also = extra.length > 0 && `, also for ${extra.slice(0, 2).join(', ')}${extra.length > 2 ? ` and ${extra.length - 2} more` : ''}`;
     const sub = html`${c.currentVersion ? 'Issued by' : 'From'} ${issuer || c.caProfile}, ${(V.ui.ENVIRONMENTS[c.environment] || c.environment).toLowerCase()}${also}${issuer && `, the next version comes from ${c.caProfile}`}`;
     const leaked = !readOnly() && V.leakedKey?.panel(c, route.leaked);
-    return html`${title(wrapped(c.name), sub, controls)}
+    return html`${title(parts.wrapped(c.name), sub, controls)}
       ${returnTo(c, route)}${remarks(c, step)}
       ${parts.answer({ level: c.archived ? 'grey' : c.status?.level || 'grey', ...answer, falls: fallsOf(c), body: lifeOf(c), next })}
       ${leaked}

@@ -130,13 +130,33 @@ test('each list sorts by heading, searches, keeps a column and returns to its vi
       // Every list lies on the surface of a panel, never on the background of the page.
       const [below, surface] = await page.eval(`(() => {
         const colour = (e) => getComputedStyle(e).backgroundColor, probe = document.body.appendChild(Object.assign(document.createElement('i'), { className: 'panel' }));
-        let e = document.querySelector('[data-table="${key}"]');
+        let e = document.getElementById('${key}-rows');
         while (colour(e) === 'rgba(0, 0, 0, 0)') e = e.parentElement;
         const seen = [colour(e), colour(probe)];
         probe.remove();
         return seen;
       })()`);
       assert.equal(below, surface, 'the list lies in a panel');
+      const inventory = ['managed', 'scan-job', 'ct-watch', 'ct-issuance', 'endpoint', 'discovery', 'removed-host'].includes(key);
+      if (key === 'ct-issuance') {
+        await page.click('[data-ct-select]');
+        assert.equal(await page.exists('#modal[open]'), false);
+        assert.match(await page.text('#ct-selection'), /1 selected/);
+      }
+      if (inventory) {
+        const entry = `#${key}-rows [data-entry]`;
+        assert.equal(await page.eval(`document.querySelector('#${key}-rows [data-action=copy-value]').dataset.value`), await page.text(entry));
+        if (key === 'removed-host') assert.equal(await page.exists(entry + '[href]'), false);
+        await page.click(entry);
+        await page.wait("document.querySelector('.entry-drawer .facts')", 'details for ' + key, 2500);
+        assert.equal(await page.visible('.entry-drawer .column-actions a'), !['scan-job', 'removed-host'].includes(key));
+        await page.key('Escape', 27);
+        await page.wait("document.activeElement.matches('[data-entry]')", 'back to the row', 2500);
+      }
+      if (key === 'ct-issuance') {
+        assert.ok(await page.exists('[data-ct-select]:checked'));
+        await page.click('#ct-clear');
+      }
       const up = items((i) => i), down = up.toReversed();
 
       if (key === 'alert') {
@@ -188,19 +208,30 @@ test('each list sorts by heading, searches, keeps a column and returns to its vi
         const heads = `[...document.querySelectorAll('#${key}-rows th')].map((th) => th.textContent).join('|')`;
         assert.ok(!(await page.eval(heads)).includes(heading));
         await page.click(`#${key}-columns`);
-        await page.click(`#${key}-column-${optional}`);
+        if (inventory) {
+          await page.fill('[aria-label="Add column"]', optional);
+          await page.click('.column-editor .primary');
+        } else await page.click(`#${key}-column-${optional}`);
         assert.ok((await page.eval(heads)).includes(heading));
         await page.key('Escape', 27);
         await go(route);
         assert.ok((await page.eval(heads)).includes(heading), 'the column is still there');
         await page.click(`#${key}-columns`);
-        await page.click(`#${key}-columns-menu [data-table-columns-reset]`);
+        if (inventory) {
+          await page.click('[data-table-columns-reset]');
+          await page.click('.column-editor .primary');
+        } else await page.click(`#${key}-columns-menu [data-table-columns-reset]`);
         assert.ok(!(await page.eval(heads)).includes(heading));
         await page.key('Escape', 27);
       }
-      for (const width of [1280, 390]) {
+      for (const width of inventory ? [1280, 390, 320] : [1280, 390]) {
         await page.size(width, 900);
         assert.ok(await page.eval('document.documentElement.scrollWidth <= innerWidth'), `${key} fits at ${width}`);
+        if (inventory) {
+          await page.idle();
+          assert.ok(await page.eval(`[...document.querySelectorAll('#${key}-rows tbody td')].every(cell =>
+            !cell.clientWidth || cell.scrollWidth <= cell.clientWidth + 2)`), `${key} cells fit at ${width}`);
+        }
       }
       await page.size(1280, 900);
     });

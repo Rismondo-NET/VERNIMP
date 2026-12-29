@@ -12,6 +12,8 @@
   /** A state that the console words as [tone, words]: a delivery (`model.deliveryLabel`), a job, a result. */
   const toned = ([tone, words]) => chip(tone, words);
 
+  /** A long name may break after a dot or a hyphen, not inside a word. */
+  const wrapped = (name) => String(name).split(/(?<=[.-])/).map((part, i) => html`${i > 0 && html`<wbr>`}${part}`);
   /** A value to take along. `shown` is a shorter form of it. The button is the one of every other copied value. */
   const copyButton = (value, what, id) => html`<button type="button" class="icon-button" data-action="copy-value"${id && html` data-id="${id}"`} data-value="${value}" aria-label="Copy ${what}" title="Copy ${what}">${shape('copy')}</button>`;
   const copy = (value, what, shown = value) => html`<span class="copied-value"><code class="break">${shown}</code> ${copyButton(value, what)}</span>`;
@@ -180,5 +182,5 @@
     return html`<li class="is-${level}" ${now === 'now' && html`aria-current="step"`}>${shape(level)}<span><span class="visually-hidden">${words}: </span>${text}</span>${at && when(at)}</li>`;
   })}</ol>`;
 
-  V.parts = { shape, state, toned, tag, copy, copyButton, moment, rowMore, rowActions, fold, answer, workRow, NEEDS_YOU, STATES, needsYou, planned, matter, none, next, verdict, checks, REFUSED, undelivered, placeName, places, steps };
+  V.parts = { wrapped, shape, state, toned, tag, copy, copyButton, moment, rowMore, rowActions, fold, answer, workRow, NEEDS_YOU, STATES, needsYou, planned, matter, none, next, verdict, checks, REFUSED, undelivered, placeName, places, steps };
 })();

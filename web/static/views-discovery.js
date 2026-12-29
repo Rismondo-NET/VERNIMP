@@ -112,19 +112,25 @@
   };
 
   views['discovery-managed'] = {
+    detail: {
+      title: 'Certificate details', href: certPath,
+      describe: x => ({ name: x.name, sub: x.issuer, state: x.keyType, end: html`<span>Until ${date(x.notAfter)}</span>`,
+        facts: [['Names', x.names?.join(', ')], ['Serial number', x.serial],
+          ['SHA-256 fingerprint', fingerprint(x.fingerprint)], ['Findings', x.findings?.map(f => findingName(f.code)).join(', ') || 'None']] }),
+    },
     section: 'discovery',
     title: 'Managed certificates',
     load: () => list('discoveryManaged', {}),
     render({ items }) {
       const { plain } = V.tables;
       return html`${heading('managed', 'Problems in the newest version of each certificate. Open the system to see which version it uses.')}
-        ${items.length ? V.tables.list('managed', items, {
-          caption: 'Latest managed certificate versions', noun: 'certificates', placeholder: 'Search name, issuer or serial number', sort: '-findings',
+        ${items.length ? V.tables.list('managed', items.map(x => ({ ...x, id: x.certificateId })), {
+          inventory: true, caption: 'Latest managed certificate versions', noun: 'certificates', placeholder: 'Search name, issuer or serial number', sort: '-findings',
           search: (x) => [x.name, x.names, x.issuer, x.serial, (x.findings || []).map((f) => findingName(f.code))], ids: (x) => [x.fingerprint],
           filters: [{ id: 'finding', label: 'Filter by finding', all: 'All findings', match: (x, code) => !!x.findings?.some((f) => f.code === code),
             options: (all) => Object.entries(FINDINGS).filter(([code]) => all.some((x) => x.findings?.some((f) => f.code === code))) }],
           columns: [
-            { id: 'name', label: 'Certificate', locked: true, value: (x) => x.name, cell: (x) => html`<a class="break" href="${certPath(x.certificateId)}"><strong>${x.name}</strong></a>
+            { id: 'name', label: 'Certificate', locked: true, value: (x) => x.name, cell: (x) => html`<a class="break" href="${certPath(x.certificateId)}" data-entry="${x.certificateId}" aria-haspopup="dialog"><strong>${V.parts.wrapped(x.name)}</strong></a>${V.parts.copyButton(x.name, 'name', x.id)}
               ${x.names?.length > 0 && x.names.join() !== x.name && html`<small class="break">${x.names.join(', ')}</small>`}` },
             V.tables.issuerColumn(items, (x) => x.issuer),
             { id: 'expires', label: 'Expires', fit: true, type: 'date', first: 'asc', value: (x) => x.notAfter, cell: (x) => date(x.notAfter) },
@@ -140,26 +146,27 @@
   };
 
   // Findings and matches are worked out for every sighting on the server, which also searches and sorts.
-  function sightingSpec({ items = [], names = {}, total = items.length, all = items.length } = {}) {
-    const path = (x) => {
-      const { sort, ...asked } = V.tables.params('discovery', sightingSpec());
-      return sightingPath(x.id, { ...asked, sort: sort === '-seen' ? '' : sort });
-    };
+  function foundHref(id) {
+    const { sort, ...asked } = V.tables.params('discovery', sightingSpec());
+    return sightingPath(id, { ...asked, sort: sort === '-seen' ? '' : sort });
+  }
+  function sightingSpec(data = {}) {
+    const { items = [], names = {}, total = items.length, all = items.length } = data;
     const issuer = V.ui.issuers(items.map((x) => x.issuer));
     return {
-      caption: 'Found certificates', noun: 'certificates', placeholder: 'Name, place, issuer or serial number', sort: '-seen',
+      inventory: true, caption: 'Found certificates', noun: 'certificates', placeholder: 'Name, place, issuer or serial number', sort: '-seen',
       filters: [
         { id: 'match', label: 'Show', all: 'All', options: Object.entries(MATCH), scope: true },
         { id: 'finding', label: 'Filter by problem', all: 'All problems', options: Object.entries(FINDINGS) },
         { id: 'expiry', label: 'Filter by end', all: 'All end dates', options: EXPIRY },
       ],
       columns: [
-        { id: 'name', label: 'Certificate', sort: true, locked: true, cell: (x) => html`<div class="two-lines found-name"><div><a class="break" href="${path(x)}"><strong>${itemName(x)}</strong></a></div><div class="muted">${sshFile(x) ? fileState(x) : network(x) ? 'Seen on the network' : 'Public log'}</div></div>` },
+        { id: 'name', label: 'Certificate', sort: true, locked: true, cell: (x) => html`<div class="two-lines"><div><a class="break" href="${foundHref(x.id)}" data-entry="${x.id}" aria-haspopup="dialog"><strong>${V.parts.wrapped(itemName(x))}</strong></a>${V.parts.copyButton(itemName(x), 'name', x.id)}</div><div class="muted">${sshFile(x) ? fileState(x) : network(x) ? 'Seen on the network' : 'Public log'}</div></div>` },
         { id: 'place', label: 'Where', sort: true, fit: !items.some(sshFile), cell: (x) => html`<span class="break">${observedAt(x, names)}</span>` },
         { id: 'seen', label: 'Last seen', sort: true, fit: true, type: 'date', cell: (x) => V.parts.moment(x.lastSeen) },
         { id: 'expires', label: 'Until', sort: true, fit: true, type: 'date', first: 'asc', cell: (x) => date(x.notAfter) },
         { id: 'match', label: 'State', sort: true, type: 'severity', words: ['managed first', 'not managed first'], cell: (x) => html`<div class="two-lines">${matchState(x.match.status)}${x.findings.length > 0 && html`<div class="muted">${sightingFinding(x)}${x.findings.length > 1 && ` and ${x.findings.length - 1} more`}</div>`}</div>` },
-        { id: 'next', label: 'Next', cell: (x) => V.parts.next(sshFile(x) ? { words: 'Watched services', href: '#discovery/monitored-endpoints' } : V.takeover.canManage(x) && may('manage') ? { words: 'Let VERNIMP manage it…', href: path(x) } : {}) },
+        { id: 'next', label: 'Next', cell: (x) => V.parts.next(sshFile(x) ? { words: 'Watched services', href: '#discovery/monitored-endpoints' } : V.takeover.canManage(x) && may('manage') ? { words: 'Let VERNIMP manage it…', href: foundHref(x.id) } : {}) },
         { id: 'findings', label: 'Problems', sort: true, optional: true, type: 'number', words: ['fewest first', 'most first'], first: 'desc', cell: (x) => (x.findings.length ? html`<ul class="plain">${x.findings.map((f) => html`<li>${findingName(f.code)}</li>`)}</ul>` : V.parts.none) },
         { id: 'issuer', label: 'Issuer', sort: true, optional: true, cell: (x) => issuer(x.issuer) },
         { id: 'key', label: 'Key', sort: true, optional: true, cell: (x) => `${x.keyType || 'Unknown'}${x.keyBits ? ` · ${x.keyBits} bits` : ''}${x.curve ? ` · ${x.curve}` : ''}` },
@@ -167,27 +174,62 @@
         { id: 'sans', label: 'Names', optional: true, cell: (x) => html`<span class="break">${x.names?.join(', ') || 'None recorded'}</span>` },
         { id: 'first', label: 'First seen', sort: true, optional: true, fit: true, type: 'date', cell: (x) => when(x.firstSeen) },
       ],
-      remote: { total, all, load: readSightings, spec: (next) => [next.items, sightingSpec(next)] },
+      remote: { total, all, unstable: data.unstable, load: readSightings, more: () => readSightings(data.unstable ? undefined : data), spec: (next) => [next.items, sightingSpec(next)] },
     };
   }
-  async function readSightings() {
-    const page = await V.tables.readPages('discovery', sightingSpec(), ({ expiry, ...query }) => {
+  async function readSightings(previous) {
+    let expiresBy = previous?.expiresBy;
+    const asked = V.tables.asked(), token = V.current?.token;
+    const read = prior => V.tables.readPages('discovery', sightingSpec(), ({ expiry, ...query }) => {
       // An address can name an expiry the list does not offer.
-      if (EXPIRY.some(([value]) => value && value === expiry)) query.expiresBy = new Date(clock.now() + Number(expiry) * day).toISOString();
+      if (EXPIRY.some(([value]) => value && value === expiry)) {
+        expiresBy ??= new Date(clock.now() + Number(expiry) * day).toISOString();
+        query.expiresBy = expiresBy;
+      }
       if (!Object.hasOwn(MATCH, query.match)) delete query.match;
       return api.call('discoverySightings', { query });
-    }, 'items');
-    return { ...page, names: page.items.some((x) => !network(x)) ? await sourceNames() : {} };
+    }, 'items', undefined, prior);
+    // A rescan can move a sighting across the cursor. Rebuild the prefix once.
+    let page = await read(previous);
+    for (let attempt = 0; ; attempt++) {
+      const unique = new Map(page.items.map(row => [row.id, row]));
+      const complete = page.total == null || (page.next ? unique.size < page.total : unique.size === page.total);
+      if (unique.size === page.items.length && complete) break;
+      if (attempt || token !== V.current?.token || asked !== V.tables.asked()) {
+        page = { ...page, items: [...unique.values()], unstable: true };
+        break;
+      }
+      page = await read();
+    }
+    const names = page.items.some(x => !network(x) && !previous?.names[x.sourceId]) ? await sourceNames() : previous?.names || {};
+    return { ...page, names, expiresBy };
   }
 
   views.discovery = {
+    detail: {
+      title: 'Certificate details', href: foundHref, pageActions: true, local: () => true,
+      load: (id, read) => read('discoverySighting', { params: { id } }),
+      describe(x) {
+        const matches = x.match.certificates || [];
+        return { name: itemName(x), sub: observedAt(x, V.current.data.names || {}),
+          state: inArchive(x) ? V.parts.state('grey', 'In the archive') : matchState(x.match.status),
+          end: x.notAfter && html`<span>Until ${date(x.notAfter)}</span>`,
+          next: x.findings.length === 1 && html`<p>${sightingFinding(x)}</p>`,
+          facts: [['Last seen', when(x.lastSeen)],
+            ['File', sshFile(x) ? fileState(x) : ''], ['Issuer', x.issuer], ['Names', x.names?.join(', ')],
+            ['Serial number', x.serial], ['SHA-256 fingerprint', x.fingerprint && fingerprint(x.fingerprint)],
+            ['Findings', x.findings.length > 1 ? x.findings.map(f => findingName(f.code)).join(', ') : '']],
+          actions: html`${sshFile(x) ? liveService() : may('manage') && V.takeover.canManage(x) && V.takeover.button(x)}
+            ${matches.map(c => linkButton(c.name, certPath(c.certificateId)))}` };
+      },
+    },
     section: 'discovery',
     title: 'Found certificates',
     load: () => readSightings(),
     render(data) {
       const { items, all = items.length } = data;
       const asked = V.tables.params('discovery', sightingSpec());
-      const firstVisit = !all && !asked.q && !asked.match && !asked.finding && !asked.expiry;
+      const firstVisit = !all && !data.unstable && !asked.q && !asked.match && !asked.finding && !asked.expiry;
       const scan = linkButton(may('manage') ? 'Scan your networks…' : 'Open scans', '#discovery/scan-jobs', 'primary'), limits = access() && html`<p class="muted">${access()}</p>`;
       if (firstVisit) return html`${heading('')}
         <section class="panel" aria-label="Start">${empty('Find certificates that VERNIMP does not manage yet', 'A scan connects to the addresses you allow and lists every certificate it sees there. It changes nothing.', scan)}${limits}</section>
@@ -442,7 +484,21 @@
     return null;
   }
 
+  const menuActions = ([visible, ...more]) => [visible, more];
+  const scanActions = (job, run, manage) => [
+    run && action('Run now', 'discovery-run-scan', { id: job.id, level: 'deploy', reason: runReason(job) }),
+    manage && action('Edit…', 'discovery-edit-scan', { id: job.id }), deleteSchedule(job),
+  ];
   views['discovery-scan-jobs'] = {
+    detail: {
+      title: 'Scan details',
+      describe(job) {
+        const restriction = scanRestriction(V.current.data.allowlist);
+        return { name: job.name, sub: 'Network scan', state: restriction && !job.paused ? restriction.label : schedule(job),
+          facts: [['Targets', job.targets.join(', ')], ['Ports', portList(job).join(', ')], ['Last run', lastRun(job, runPath)]],
+          actions: scanActions(job, may('deploy') && !restriction, may('manage')) };
+      },
+    },
     section: 'discovery', title: 'Scans',
     async load() {
       const [{ items }, sources] = await Promise.all([list('discoveryScanJobs'), sourceList().catch(() => null)]);
@@ -460,16 +516,15 @@
         ${!manage && !restriction && html`<p>${access()}</p>`}
         ${restriction?.notice || html`<p><a href="#discovery/sources">Review allowed ranges</a></p>`}
         ${panel('Saved jobs', items.length ? V.tables.list('scan-job', items, {
-          caption: 'Network scans', noun: 'scans', placeholder: 'Search job, target or port', sort: 'name', quiet: true,
+          inventory: true, caption: 'Network scans', noun: 'scans', placeholder: 'Search job, target or port', sort: 'name', quiet: true,
           search: (job) => [job.name, job.targets, portList(job), statusText(job.lastRunState)],
           columns: [
-            { id: 'name', label: 'Job', locked: true, value: (job) => job.name, cell: (job) => html`<strong class="break">${job.name}</strong>` },
+            { id: 'name', label: 'Job', locked: true, value: (job) => job.name, cell: (job) => html`<button type="button" class="link break" data-entry="${job.id}" aria-haspopup="dialog">${job.name}</button>${V.parts.copyButton(job.name, 'name', job.id)}` },
             { id: 'targets', label: 'Targets and ports', type: 'ip', value: (job) => job.targets[0], cell: (job) => html`${shortList(job.targets)}<small>${shortList(portList(job))}</small>` },
             { id: 'next', label: restriction ? 'Schedule' : 'Next run', fit: true, type: 'date', first: 'asc', value: (job) => job.paused || !job.intervalSeconds ? '' : job.nextRun,
               cell: (job) => restriction && !job.paused ? html`${chip('warning', restriction.label)}<small>${job.intervalSeconds ? 'Scheduled' : 'Manual only'}</small>` : schedule(job) },
             { id: 'last', label: 'Last run', fit: true, value: (job) => job.lastRunId && statusText(job.lastRunState), cell: (job) => lastRun(job, runPath) },
-            ...(manage || run ? [{ id: 'actions', label: '', locked: true, fit: true, cell: (job) => V.ui.rowActions(`scan-actions-${job.id}`, job.name || 'this scan', run && action('Run now', 'discovery-run-scan', { id: job.id, level: 'deploy', reason: runReason(job) }),
-              [manage && action('Edit…', 'discovery-edit-scan', { id: job.id }), deleteSchedule(job)]) }] : []),
+            ...(manage || run ? [{ id: 'actions', label: '', locked: true, fit: true, cell: (job) => V.ui.rowActions(`scan-actions-${job.id}`, job.name || 'this scan', ...menuActions(scanActions(job, run, manage))) }] : []),
           ],
         })
           : empty('No scans', restriction ? 'Administrators can save job settings for later.'
@@ -637,7 +692,20 @@
     ? may('manage') ? 'Add TLS roots under Networks and logs.' : 'Ask an administrator to add TLS roots.'
     : '');
 
+  const watchActions = (watch, source) => [
+    may('deploy') && action('Poll now', 'discovery-poll-ct', { id: watch.id, level: 'deploy', reason: pollReason(watch, source) }),
+    may('manage') && action('Edit…', 'discovery-edit-watch', { id: watch.id }), deleteSchedule(watch, true),
+  ];
   views['discovery-ct-watches'] = {
+    detail: {
+      title: 'Domain watch', href: id => ctWatchHref(id),
+      describe(watch) {
+        const { sources } = V.current.data, source = sources.find(s => s.id === watch.sourceId);
+        return { name: watch.domain, sub: ctSourceName(sources, watch.sourceId), state: schedule(watch),
+          facts: [['Source', watchSources(watch, source, sources)], ['Last poll', lastRun(watch, jobPath, 'No poll yet')],
+            ['Results', watch.lastPollPartial ? 'Partial results' : '']], actions: watchActions(watch, source) };
+      },
+    },
     section: 'discovery', title: 'Public logs',
     async load() {
       const [{ items }, { items: sources }] = await Promise.all([list('discoveryCTWatches'), sourceList()]);
@@ -656,17 +724,16 @@
             <div class="actions">${action('New log source…', 'discovery-edit-source')}${linkButton('Networks and logs', '#discovery/sources')}</div>`}
           <p class="hint">Private certificates may be absent and logs can lag. For the certificate a service actually presents, use
             <a href="#discovery/monitored-endpoints">Watched services</a>.</p>${items.length ? V.tables.list('ct-watch', items, {
-            caption: 'Certificate Transparency watches', noun: 'watches', placeholder: 'Search domain or source', sort: 'domain', quiet: true,
+            inventory: true, caption: 'Certificate Transparency watches', noun: 'watches', placeholder: 'Search domain or source', sort: 'domain', quiet: true,
             search: (watch) => [watch.domain, ctSourceName(sources, watch.sourceId), statusText(watch.lastRunState)],
             columns: [
               { id: 'domain', label: 'Domain', locked: true, value: (watch) => watch.domain,
-                cell: (watch) => html`<strong class="break">${watch.domain}</strong><small><a href="${ctWatchHref(watch.id)}">View issuances</a></small>` },
+                cell: (watch) => html`<button type="button" class="link break" data-entry="${watch.id}" aria-haspopup="dialog">${watch.domain}</button>${V.parts.copyButton(watch.domain, 'name', watch.id)}<small><a href="${ctWatchHref(watch.id)}">View issuances</a></small>` },
               { id: 'source', label: 'Source', value: (watch) => ctSourceName(sources, watch.sourceId), cell: (watch) => watchSources(watch, sourceOf(watch), sources) },
               { id: 'next', label: 'Next poll', fit: true, type: 'date', first: 'asc', value: (watch) => watch.paused || !watch.intervalSeconds ? '' : watch.nextRun, cell: schedule },
               { id: 'last', label: 'Last poll', value: (watch) => watch.lastRunId && statusText(watch.lastRunState), cell: (watch) => html`${lastRun(watch, jobPath, 'No poll yet')}${ctPollSource(watch, sources)}
                 ${watch.lastPollPartial && html`<small>${chip('warning', 'Partial results')}</small>`}` },
-              { id: 'actions', label: '', locked: true, fit: true, cell: (watch) => V.ui.rowActions(`watch-actions-${watch.id}`, watch.domain, may('deploy') && action('Poll now', 'discovery-poll-ct', { id: watch.id, level: 'deploy', reason: pollReason(watch, sourceOf(watch)) }),
-                [may('manage') && action('Edit…', 'discovery-edit-watch', { id: watch.id }), deleteSchedule(watch, true)]) },
+              { id: 'actions', label: '', locked: true, fit: true, cell: (watch) => V.ui.rowActions(`watch-actions-${watch.id}`, watch.domain, ...menuActions(watchActions(watch, sourceOf(watch)))) },
             ],
           }) : empty('No domain watches', !may('manage')
             ? 'Ask an administrator to add the domain and choose a public log source.'
@@ -719,7 +786,18 @@
   const selectableCT = (row) => row.class === 'unknown' && !row.problem && !row.acknowledgement &&
     !!row.sighting && !!row.fingerprint && row.names?.length > 0;
 
+  const issuanceAction = row => row.class !== 'ours' && may('manage') && (row.class === 'acknowledged'
+    ? action('Undo', 'discovery-undo-ct', { id: row.sighting })
+    : action('Acknowledge…', 'discovery-ack-ct', { id: row.sighting }));
   views['discovery-ct-watch'] = {
+    detail: {
+      title: 'Issuance details', href: (id, row) => row && !row.problem && sightingPath(id),
+      describe: row => ({ name: row.problem ? ctProblems[row.problem] : row.names.join(', '), sub: row.issuer,
+        state: chip(ctClasses[row.class][0], ctOrigins[row.origin] || ctClasses[row.class][1]),
+        facts: [['Issuance', row.issuanceId], ['Not before', row.notBefore && date(row.notBefore)], ['Not after', row.notAfter && date(row.notAfter)],
+          ['SHA-256 fingerprint', row.fingerprint && fingerprint(row.fingerprint)], ['Reason', row.acknowledgement]],
+        actions: issuanceAction(row) }),
+    },
     section: 'discovery', parent: ['discovery/ct-watches', 'Domain watches'],
     title: ({ watch }) => watch.domain,
     async load({ id }) {
@@ -751,14 +829,14 @@
         ${items.some((row) => row.class === 'unknown') && html`<p>Check unknown issuances with the domain owner.
           An administrator can acknowledge an expected entry without importing it or changing trust.
           ${batch && 'Select only certificates you’ve checked and expect. Use Review selected to give them one reason.'}</p>`}
-        ${panel('Found issuances', items.length ? V.tables.list('ct-issuance', items, {
-          caption: 'Certificates found by this watch', noun: 'issuances', placeholder: 'Search name or issuer', sort: '-class',
+        ${panel('Found issuances', items.length ? V.tables.list('ct-issuance', items.map(row => ({ ...row, id: row.sighting })), {
+          inventory: true, caption: 'Certificates found by this watch', noun: 'issuances', placeholder: 'Search name or issuer', sort: '-class',
           search: (row) => [row.names, row.issuer, row.acknowledgement, ctClasses[row.class][1]], ids: (row) => [row.fingerprint, row.issuanceId],
           filters: [{ id: 'class', label: 'Filter by class', all: 'All classes', value: (row) => row.class, options: Object.entries(ctClasses).map(([key, [, label]]) => [key, label]) }],
           columns: [
-            { id: 'names', label: 'Names', locked: true, value: (row) => row.names?.[0], cell: (row) => row.problem ? html`<span>${ctProblems[row.problem]}</span><small class="break">Issuance ${row.issuanceId}</small>
+            { id: 'names', label: 'Names', locked: true, value: (row) => row.names?.[0], cell: (row) => row.problem ? html`<button type="button" class="link break" data-entry="${row.sighting}" aria-haspopup="dialog">${ctProblems[row.problem]}</button><small class="break">Issuance ${row.issuanceId}</small>
               ${row.fingerprint && html`<small><code class="break">${row.fingerprint}</code></small>`}`
-              : html`<a class="break" href="${discovery}/sightings/${encodeURIComponent(row.sighting)}">${row.names.join(', ')}</a>` },
+              : html`<a class="break" href="${discovery}/sightings/${encodeURIComponent(row.sighting)}" data-entry="${row.sighting}" aria-haspopup="dialog">${row.names.join(', ')}</a>${V.parts.copyButton(row.names.join(', '), 'name', row.id)}` },
             V.tables.issuerColumn(items, (row) => row.issuer, { cell: (row) => html`${showIssuer(row.issuer, '—')}
               ${row.sourceId && html`<small class="break">Reported by ${(row.sourceIds || [row.sourceId]).map((id) => ctSourceName(sources, id)).join(', ')}</small>`}` }),
             { id: 'before', label: 'Not before', fit: true, type: 'date', value: (row) => row.problem ? '' : row.notBefore, cell: (row) => row.problem ? '—' : V.ui.date(row.notBefore) },
@@ -766,13 +844,11 @@
             { id: 'class', label: 'Class', fit: true, type: 'severity', words: ['known first', 'unknown first'], value: (row) => ['ours', 'acknowledged', 'unknown'].indexOf(row.class),
               cell: (row) => html`${chip(ctClasses[row.class][0], ctOrigins[row.origin] || ctClasses[row.class][1])}
               ${row.acknowledgement && html`<small class="break">${row.acknowledgement}</small>`}` },
-            { id: 'actions', label: 'Actions', locked: true, cell: (row) => row.class === 'ours' || !may('manage') ? '' : row.class === 'acknowledged'
-              ? action('Undo', 'discovery-undo-ct', { id: row.sighting })
-              : html`${batch && selectableCT(row) && html`<label class="check">
+            { id: 'actions', label: 'Actions', locked: true, cell: (row) => html`${batch && selectableCT(row) && html`<label class="check">
                   <input type="checkbox" data-ct-select value="${row.sighting}" autocomplete="off" ${chosen.has(row.sighting) && html`checked`}
                     aria-label="Select ${row.names.join(', ')} · SHA-256 ${row.fingerprint}">
                   <span class="break">Select <code>${row.fingerprint.slice(0, 8)}…</code></span></label>`}
-                ${action('Acknowledge…', 'discovery-ack-ct', { id: row.sighting })}` },
+                ${issuanceAction(row)}` },
           ],
         }) : noIssuances(watch), { actions, count: items.length })}`;
     },
@@ -1137,18 +1213,24 @@
   const sshAddress = (h) => html`<span class="break">${h.username}@${scanAddress(h)}</span>`;
   const sshPath = (f) => html`<code class="break">${f.path}</code>`;
   views['discovery-ssh-hosts'] = {
+    detail: {
+      title: 'Certificate file', href: (_, row) => row && sshHref(row.h.id),
+      describe: ({ h, f }) => ({ name: h.name, sub: sshAddress(h), state: fileResult(f), next: html`<p>${fileReason(h, f)}</p>`,
+        facts: [['File', sshPath(f)], ['Last check', f.checked && when(f.checked)], ['Last success', f.lastSuccess && when(f.lastSuccess)],
+          ['Next check', sshSchedule(h)]] }),
+    },
     section: 'discovery', title: 'SSH hosts',
     load: () => load('discoverySSHHosts'),
     render({ items }) {
-      const rows = items.flatMap((h) => h.files.map((f) => ({ h, f })));
+      const rows = items.flatMap((h) => h.files.map((f, index) => ({ id: `${h.id}_${h.revision}_${index}`, h, f })));
       return html`${heading('ssh-hosts', html`Read public certificate files over SFTP. ${liveService()}`,
         sshAdmin() && action('Add SSH host…', 'ssh-edit', { tone: 'primary' }))}
         ${!api.isSample() && !sshAdmin() && html`<p class="muted">${access()}</p>`}
         ${panel('SSH hosts', rows.length ? V.tables.list('ssh-files', rows, {
-          caption: 'SSH certificate files', noun: 'files', placeholder: 'Search host or file', sort: 'host',
+          inventory: true, caption: 'SSH certificate files', noun: 'files', placeholder: 'Search host or file', sort: 'host',
           search: ({ h, f }) => [h.name, h.host, h.username, f.path, fileStatus(f)[1], fileHelp[f.outcome]],
           columns: [
-            { id: 'host', label: 'Host', locked: true, value: ({ h }) => h.name, cell: ({ h }) => html`<a class="break" href="${sshHref(h.id)}"><strong>${h.name}</strong></a><small>${sshAddress(h)}</small>` },
+            { id: 'host', label: 'Host', locked: true, value: ({ h }) => h.name, cell: ({ id, h }) => html`<a class="break" href="${sshHref(h.id)}" data-entry="${id}" aria-haspopup="dialog"><strong>${h.name}</strong></a>${V.parts.copyButton(h.name, 'name', id)}<small>${sshAddress(h)}</small>` },
             { id: 'path', label: 'File', value: ({ f }) => f.path, cell: ({ f }) => sshPath(f) },
             { id: 'result', label: 'Result', value: ({ f }) => fileStatus(f)[1], cell: ({ f }) => fileResult(f) },
             { id: 'reason', label: 'What to do', cell: ({ h, f }) => fileReason(h, f) },

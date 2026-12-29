@@ -34,7 +34,7 @@ const inventoryRules = [
   ...[['', rows], ['unmanaged', [observed]], ['outside', [observed, candidate]], ['candidate', [candidate]], ['matched', [matched]]]
     .map(([match, items]) => ({
       match: (url, method) => samePath(prefix + '/sightings')(url, method) && (new URL(url).searchParams.get('match') || '') === match,
-      fulfill: { body: { items, more: false } },
+      fulfill: { body: { items, more: false, total: items.length, all: rows.length, next: '' } },
     })),
   reply(prefix + '/sightings/' + observed.id, observed),
   reply(prefix + '/sightings/' + candidate.id, candidate),
@@ -110,7 +110,8 @@ export async function discoveryWalk({ page, check, hash, dialogGone, approve, OV
   await page.click('#discovery-edit-submit');
   await dialogGone(page);
   await page.wait(`document.querySelector('[data-action=discovery-delete-watch]')`, 'paused watch');
-  await page.click('#main tbody a[href^="#discovery/ct-watches/"]');
+  await page.click('#ct-watch-rows [data-entry]');
+  await page.click('.entry-drawer .column-actions a');
   await page.wait(`document.querySelector('[data-action=discovery-delete-watch]') && !document.querySelector('#main tbody')`, 'paused watch detail');
   await page.click('[data-action=discovery-delete-watch]');
   check('discovery: deleting the watch explains the new review', /paused.example.test.*beginning/s.test(await page.text('#modal')));
@@ -179,7 +180,10 @@ export async function discoveryWalk({ page, check, hash, dialogGone, approve, OV
   check('discovery: acknowledgement checks UTF-8 bytes before sending', /at most 500 bytes/.test(await page.text('#modal')));
   await page.click('#discovery-edit-cancel');
   await page.size(1280, 900);
-  await page.fill('#ct-issuance-class', 'acknowledged');
+  await page.click('#ct-issuance-add');
+  await page.fill('#ct-issuance-field', 'class');
+  await page.fill('#ct-issuance-value', 'acknowledged');
+  await page.click('#ct-issuance-apply');
   await page.wait(`document.querySelector('#main .empty')`, 'filtered CT results');
   check('discovery: a class with no results still reports partial coverage and can clear its filter',
     /Partial results.*Nothing matches/s.test(await body()) && await page.visible('#ct-issuance-reset'));
@@ -190,7 +194,7 @@ export async function discoveryWalk({ page, check, hash, dialogGone, approve, OV
   ]);
   await hash(page, 'discovery/ct-watches');
   await page.click('[data-action=discovery-poll-ct]');
-  await page.wait(`document.querySelector('#ct-issuance-class')`, 'issuances after the fixture poll');
+  await page.wait(`document.querySelector('#ct-issuance-add')`, 'issuances after the fixture poll');
   check('discovery: Poll now returns to the watched domain with a link to the job',
     await page.eval(`location.hash === '#discovery/ct-watches/watch-fixture'`) && await page.visible('#main a[href="#jobs/job-ct-fixture"]'));
   const retrying = { id: watch.lastRunId, createdAt: observed.firstSeen, updatedAt: observed.lastSeen, kind: 'discovery_ct_poll', state: 'queued', subjectType: 'discovery_ct_watch',
@@ -288,15 +292,15 @@ export async function discoveryWalk({ page, check, hash, dialogGone, approve, OV
   await page.shot('discovery-inventory-1280');
   await page.click('#main details[data-detail=discovery-tasks] summary');
   check('discovery: populated inventory keeps source guidance available without hiding results',
-    await page.visible('#main details a[href="#agents"]') && await page.visible('#main #discovery-finding'));
+    await page.visible('#main details a[href="#agents"]') && await page.visible('#main #discovery-add'));
   await page.click('#main details[data-detail=discovery-tasks] summary');
   check('discovery: the table shows all three match states', ['In VERNIMP', 'Possible match', 'Not managed'].every((state) => inventory.includes(state)));
   const fit = await page.eval(`(() => {
     const table = document.querySelector('#main table');
     return !!table && Math.abs(table.offsetWidth - table.parentElement.clientWidth) <= 1 &&
-      [...table.querySelectorAll('th')].some((column) => column.className.includes('fit'));
+      table.querySelector('thead').offsetHeight === 48;
   })()`);
-  check('discovery: the inventory table fills its panel and uses compact columns', fit);
+  check('discovery: the inventory table fills its panel and has the inventory heading', fit);
   for (const [width, height] of [[1280, 900], [390, 844]]) {
     await page.size(width, height);
     check(`discovery inventory at ${width} px: no sideways scroll`, (await page.eval(OVERFLOW)).scroll <= 0);
@@ -314,6 +318,7 @@ export async function discoveryWalk({ page, check, hash, dialogGone, approve, OV
   await page.click('#discovery-scope-unmanaged');
   await page.wait(`document.querySelectorAll('#main tbody tr').length === 1`, 'filtered inventory');
   await page.click('#main tbody a');
+  await page.click('.entry-drawer .column-actions a');
   await page.wait(`document.querySelector('#main h1')?.textContent === 'inventory.example.test'`, 'sighting detail');
   const detail = await body();
   check('discovery: a network sighting separates monitoring and managed renewal',

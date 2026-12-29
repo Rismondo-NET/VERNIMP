@@ -1,6 +1,4 @@
 /* The list and the page of a system (views-systems.js). Colours come from theme.css, the parts from parts.css. */
-.systems .two-lines { min-width: 9rem; }
-.systems td[data-label="Next"] { min-width: 10rem; }
 .system-time { display: inline-block; }
 .system-time::first-letter { text-transform: uppercase; }
 .system-repair {

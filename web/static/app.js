@@ -234,7 +234,7 @@
     if (a === 'consumers' && b && c === 'bind') return { name: 'binding-new', params: { ...pairing(), id: b, certificate, name: selected.get('name') || '', sighting: selected.get('sighting') || '', ...found,
       guided: !['request', 'requested', 'sighting', 'name'].some((key) => selected.get(key)) } };
     if (a === 'discovery') {
-      const filter = Object.fromEntries(['match', 'finding', 'expiry', 'offset'].map((key) => [key, selected.get(key) || '']));
+      const filter = Object.fromEntries(['match', 'finding', 'expiry', 'offset', 'q', 'sort'].map((key) => [key, selected.get(key) || '']));
       if (!b) return { name: 'discovery', params: filter };
       if (b === 'monitored-endpoints' && !d) return c
         ? { name: 'monitored-endpoint', params: { id: c, before: selected.get('before') || '' } }

@@ -65,7 +65,7 @@
   // ---- the list -------------------------------------------------------------------------------
   /** Whether this person can add a certificate to the system in the guided way. */
   const securable = (s) => manages() && s.connectionId && s.via !== 'this_server' && s.agent?.state !== 'pending';
-  function rowActions(s, data) {
+  function rowActions(s, data, drawer = false) {
     const c = s.consumers.length === 1 && data.consumers.find((x) => x.id === s.consumers[0].id);
     const host = data.hosts.find((h) => h.id === s.hostId);
     const look = inspect(host);
@@ -74,12 +74,13 @@
     const secure = securable(s);
     if (data.selected) return (secure || (c && manages() && !c.systemManaged)) && linkButton(html`Use here<span class="visually-hidden">: ${s.name}</span>`, useHref(s, data));
     if (!secure && !pause && !look) return '';
-    return parts.rowMore(`system-actions-${s.id}`, s.name, html`
+    const actions = html`
       ${secure && linkButton('Add a certificate here…', V.secure.href(s.connectionId))}
       ${look}
       ${pause && button(c.paused ? 'Resume deliveries' : 'Pause deliveries', { action: 'pause-consumer', data: { id: c.id, paused: String(!c.paused) } })}
       ${own && manages() && button('Rename…', { action: host ? 'rename-host' : 'rename-consumer', data: { id: host ? host.id : c.id } })}
-      `);
+      `;
+    return drawer ? actions : parts.rowMore(`system-actions-${s.id}`, s.name, actions);
   }
   // A certificate that was taken over brings the address where it was found to the form of the place.
   const taken = ({ selected, at, sni }) => ({ certificate: selected.id, ...(at ? { at } : {}), ...(at && sni ? { sni } : {}) });
@@ -109,7 +110,7 @@
       href: href(s.id) + (s.place ? '?place=' + encodeURIComponent(s.place.bindingId) : '') };
   }
   const listSpec = (data) => ({
-    caption: 'Systems', noun: 'systems', placeholder: 'Name, address, type or certificate', sort: 'state',
+    inventory: true, caption: 'Systems', noun: 'systems', placeholder: 'Name, address, type or certificate', sort: 'state',
     search: (s) => [s.name, typeOf(s), s.address, s.held.map((c) => c.name), s.consumers.map((c) => c.name), stateOf(s), ui.ENVIRONMENTS[s.environment], s.host?.hostname, s.host?.display_name, s.consumer?.ownerTeamName],
     ids: (s) => [s.id, s.hostId, ...s.consumers.map((c) => c.id)],
     filters: [
@@ -120,7 +121,7 @@
     ],
     columns: [
       { id: 'name', label: 'System', locked: true, value: (s) => s.name,
-        cell: (s) => html`<div class="two-lines"><div><a href="${href(s.id)}"><strong>${s.name}</strong></a>${tag(s.environment)}</div><div class="muted">${[typeOf(s), s.address].filter(Boolean).join(', ')}</div></div>` },
+        cell: (s) => html`<div class="two-lines"><div><a href="${href(s.id)}" data-entry="${s.id}" aria-haspopup="dialog"><strong>${s.name}</strong></a>${V.parts.copyButton(s.name, 'name', s.id)}${tag(s.environment)}</div><div class="muted">${[typeOf(s), s.address].filter(Boolean).join(', ')}</div></div>` },
       { id: 'certificate', label: 'Certificate', value: (s) => s.held[0]?.name,
         cell: (s) => s.held.length ? html`<div><span class="break">${s.held[0].name}</span>${s.certificates > 1 && html` <span class="muted">+${s.certificates - 1}</span>`}</div>` : s.certificates ? count(s.certificates, 'certificate', 'certificates') : none },
       { id: 'state', label: 'State', fit: true, type: 'number', words: ['most urgent first', 'most urgent last'], value: rank, cell: (s) => parts.state(s.status.level, stateOf(s)) },
@@ -140,6 +141,18 @@
   });
 
   views.systems = {
+    detail: {
+      title: 'System details', href,
+      describe(s) {
+        const compare = s.host?.state === 'pending' && manages() && agentWords(s.host);
+        return { name: s.name, sub: typeOf(s), state: parts.state(s.status.level, stateOf(s)), end: tag(s.environment),
+          next: compare ? confirmButton(s.host, 'primary') : s.next?.words && parts.next(s.next),
+          facts: [['Address', s.address], ['Certificates', s.held.map(c => c.name).join(', ') || s.certificates],
+            ['Until', until(s) ? date(until(s)) : ''], ['Owner team', s.consumer?.ownerTeamName],
+            ['Agent version', s.agent?.version], ['Last contact', s.agent?.lastSeenAt && at(s.agent.lastSeenAt)]],
+          actions: rowActions(s, V.current.data, true) };
+      },
+    },
     section: 'consumers', title: 'Systems', holdRefresh: ui.rowMenuOpen,
     async load({ certificate, at = '', sni = '' } = {}) {
       const { teams } = await V.teamAccess();
@@ -1012,8 +1025,11 @@
   };
   views.agents = {
     detail: {
-      title: 'Agent details', href, load: (id, readEntry) => views.host.load({ id, readEntry }),
+      title: 'Agent details', href: (id, h) => h?.state !== 'revoked' && href(id), local: h => h.state === 'revoked', load: (id, readEntry) => views.host.load({ id, readEntry }),
       describe(record, loaded) {
+        if (record.state === 'revoked') return { name: record.hostname, sub: 'Removed computer',
+          state: parts.state('grey', 'Access ended'), facts: [['Last address', record.address], ['Last contact', record.last_seen && at(record.last_seen)]],
+          actions: manages() && button('Delete permanently…', { action: 'delete-host', data: { id: record.id } }), context: { hosts: [record] } };
         const h = loaded ? record.host : record, state = agentState(h);
         const step = loaded && agentStep({ host: h, parts: { agent: record } });
         const menu = loaded && h.state !== 'pending' ? agentMenu(h) : [];
@@ -1045,9 +1061,9 @@
           ${updates && html`<li><div><strong>Updates in lab and staging</strong><p>${updates.automatic_updates ? 'On' : 'Off'}. ${updates.available_version ? `This server ships version ${updates.available_version}.` : 'This server ships no agent.'} Agents in production are updated one by one.</p></div>${(updates.available_version || updates.automatic_updates) && button(updates.automatic_updates ? 'Turn off…' : 'Turn on…', { action: 'automatic-agent-updates' })}</li>`}</ul>`}
         ${removed.length > 0 && html`<section class="panel panel-flush">${parts.fold('agents-removed', 'Removed computers', removed.length, html`<p>Their access has ended. To use one again, run the setup of this server on it: on Windows choose Connect again, on Linux type yes when it asks to start again with a new key. It joins as a new computer.</p>
           ${V.tables.list('removed-host', removed, {
-            caption: 'Removed computers', noun: 'computers', placeholder: 'Name or address', sort: '-seen', prefix: 'removed', quiet: true, search: (h) => [h.hostname, h.address],
+            inventory: true, caption: 'Removed computers', noun: 'computers', placeholder: 'Name or address', sort: '-seen', prefix: 'removed', quiet: true, search: (h) => [h.hostname, h.address],
             columns: [
-              { id: 'host', label: 'Computer', locked: true, value: (h) => h.hostname, cell: (h) => html`<a href="${href(h.id)}">${h.hostname}</a>` },
+              { id: 'host', label: 'Computer', locked: true, value: (h) => h.hostname, cell: (h) => html`<button type="button" class="link break" data-entry="${h.id}" aria-haspopup="dialog">${h.hostname}</button>${V.parts.copyButton(h.hostname, 'name', h.id)}` },
               { id: 'address', label: 'Last address', type: 'ip', value: (h) => h.address, cell: (h) => h.address },
               { id: 'seen', label: 'Last contact', type: 'date', value: (h) => h.last_seen, cell: (h) => h.last_seen ? parts.moment(h.last_seen) : 'Never' },
               { id: 'actions', label: '', locked: true, fit: true, cell: (h) => manages() && html`<div class="row-actions">${parts.rowMore(`removed-${h.id}`, h.hostname, button('Delete permanently…', { action: 'delete-host', data: { id: h.id } }))}</div>` },

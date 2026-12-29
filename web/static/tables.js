@@ -478,7 +478,7 @@
     const by = spec.columns.find((c) => c.id === state.sort.by);
     const filtered = !!(state.q.trim() || state.period || Object.values(state.filters).some(Boolean));
     const some = shown.length < matching;
-    const count = filtered
+    const count = spec.remote?.unstable ? `${shown.length} shown. Results changed.` : filtered
       ? `${some ? `${shown.length} of ` : ''}${matching} matching${all === undefined ? '' : `, ${all} in total`}`
       : some ? `${shown.length} of ${matching}` : `${matching} in total`;
     const caption = spec.caption + (by ? `, sorted by ${by.label.toLowerCase()}, ${directionWords(by, state.sort.direction)}` : '');
@@ -498,6 +498,7 @@
     return {
       count, filtered, remaining: matching - shown.length,
       body: start ? V.ui.tableRows(heads, cells) : shown.length && spec.layout ? spec.layout(shown, filtered) : shown.length ? V.ui.table(heads, cells, caption, spec.inventory)
+        : spec.remote?.unstable ? html`<div class="empty table-empty">Refresh to see the latest results.</div>`
         : html`<div class="empty table-empty"><strong>Nothing matches</strong>None of the ${all === undefined ? '' : all + ' '}${spec.noun || 'entries'} match the search and filters.</div>`,
       elsewhere: spec.elsewhere && state.q.trim() ? spec.elsewhere(state.q.trim()) : '',
     };
@@ -537,7 +538,7 @@
     history[push ? 'pushState' : 'replaceState'](push ? { entryFromList: true } : id ? history.state : null, '', hash);
     V.current.hash = location.hash;
   }
-  const entryLink = (id) => document.querySelector(`#main .inventory a[data-entry="${CSS.escape(id)}"]`);
+  const entryLink = (id) => document.querySelector(`#main .inventory [data-entry="${CSS.escape(id)}"]`);
   function closeDetail(restore = true) {
     const d = detail;
     if (!d) return;
@@ -554,8 +555,11 @@
     if (!restore || V.app.expired || d.owner !== store()) return;
     const position = Math.min(d.lastIndex, d.matches.length - 1);
     if (position >= 0 && !entryLink(d.id)) inventories.get(document.getElementById(d.key + '-columns'))?.reveal(position);
-    const target = entryLink(d.id) || document.querySelectorAll('#main .inventory a[data-entry]')[position]
+    const list = document.getElementById(d.key + '-rows');
+    const target = entryLink(d.id) || list?.querySelectorAll('[data-entry]')[position]
       || document.querySelector('#main .inventory input[type=search]') || document.getElementById('main');
+    const fold = target.closest('details');
+    if (fold) fold.open = true;
     const show = () => {
       const rect = target.getBoundingClientRect();
       if (rect.bottom < 48 || rect.top >= innerHeight) target.scrollIntoView({ block: 'center' });
@@ -569,7 +573,7 @@
   }
   function entryClick(event) {
     if (event.defaultPrevented || event.button || event.ctrlKey || event.shiftKey || event.metaKey || event.altKey || !window.getSelection().isCollapsed) return;
-    const link = event.target.closest('tbody tr')?.querySelector('a[data-entry]');
+    const link = event.target.closest('tbody tr')?.querySelector('[data-entry]');
     const control = event.target.closest('a,button,input,select,textarea,label,summary,[popover],[data-action],[contenteditable]');
     if (!link || (control && link !== control)) return;
     event.preventDefault();
@@ -597,13 +601,17 @@
   function syncDetail() {
     const view = V.views[V.current.name]?.detail, id = entryId(location.hash);
     if (!view || !id || !/^[a-zA-Z0-9_-]{1,200}$/.test(id) || V.app.expired) return closeDetail(false);
-    const key = document.querySelector('#main .inventory [data-table]')?.dataset.table;
+    // Agents and removed computers have separate filters and orders on the same page.
+    const keys = [...document.querySelectorAll('#main .inventory [data-table]')].map(node => node.dataset.table);
+    const key = keys.find(k => drawn.get(k).items.some(row => row.id === id)) || keys[0];
+    const table = drawn.get(key);
     const matches = key ? matching(key) : [];
-    const index = matches.findIndex((item) => item.id === id);
-    const item = key && drawn.get(key).items.find((row) => row.id === id);
+    const index = matches.findIndex(row => row.id === id);
+    const item = table?.items.find(row => row.id === id);
+    const total = table?.spec.remote?.unstable ? matches.length : table?.spec.remote?.total ?? matches.length;
     if (detail && (detail.owner !== store() || detail.role !== V.ui.role())) return closeDetail(false);
     if (detail?.id === id && detail.root.isConnected) {
-      detail.matches = matches;
+      Object.assign(detail, { key, matches, item, total });
       detail.index = index;
       if (index >= 0) detail.lastIndex = index;
       return detail.read();
@@ -615,29 +623,47 @@
       return;
     }
     detail?.detach();
+    const href = view.href?.(id, item);
     const gutter = document.documentElement.clientWidth < innerWidth;
     const body = V.ui.openModal(html`<section class="inventory-drawer entry-drawer" ${gutter && html`data-gutter`}>
       <h2 id="modal-title"><span></span></h2>
       <div class="column-scroll"><div class="entry-content"></div>
-        <div class="entry-nav"><span></span>
+        <div class="entry-nav"><span aria-live="polite"></span>
           <button type="button" aria-label="Previous entry">${V.ui.shape('previous')}</button>
           <button type="button" aria-label="Next entry">${V.ui.shape('next')}</button>
         </div>
       </div>
-      <div class="column-actions"><button type="button">Close</button>${V.ui.linkButton('Open full page', view.href(id), 'primary')}</div>
+      <div class="column-actions"><button type="button">Close</button>${href && V.ui.linkButton('Open full page', href, 'primary')}</div>
     </section>`);
     const root = body.firstElementChild, content = root.querySelector('.entry-content'), scroll = content.parentElement;
     const heading = root.querySelector('h2 span'), nav = root.querySelector('.entry-nav'), [prev, next] = nav.querySelectorAll('button');
-    const d = detail = { id, key, root, matches, index, lastIndex: index, token: V.current.token, role: V.ui.role(), owner: store(), read, closed: () => { if (!modal.open) closeDetail(); } };
+    const d = detail = { id, key, root, matches, item, total, index, lastIndex: index, token: V.current.token, role: V.ui.role(), owner: store(), read, closed: () => { if (!modal.open) closeDetail(); } };
     d.detach = () => {
       modal.removeEventListener('close', d.closed);
       modal.removeEventListener('keydown', onArrow);
     };
     modal.addEventListener('close', d.closed);
     root.querySelector('.column-actions button').onclick = () => closeDetail();
-    function step(by) {
-      const row = d.matches[d.index + by];
-      if (!row || d.index < 0) return;
+    async function step(by) {
+      if (d.index < 0 || d.loading) return;
+      let at = d.index + by;
+      if (at === d.matches.length && at < d.total) {
+        d.loading = true;
+        next.setAttribute('aria-busy', 'true');
+        await inventories.get(document.getElementById(d.key + '-columns'))?.loadNext();
+        if (detail !== d) return;
+        d.loading = false;
+        next.removeAttribute('aria-busy');
+        // Reading can reorder the list or take the open entry out of it.
+        if (d.index < 0) return;
+        at = d.index + by;
+        if (!d.matches[at] && at < d.total) {
+          nav.firstElementChild.textContent = 'Could not load the next entry. Try again.';
+          return;
+        }
+      }
+      const row = d.matches[at];
+      if (!row) return;
       setEntry(row.id);
       syncDetail();
       const button = detail.root.querySelectorAll('.entry-nav button')[by < 0 ? 0 : 1];
@@ -657,7 +683,7 @@
       if (!button || button.disabled || button.dataset.action === 'copy-value') return;
       event.stopPropagation();
       event.preventDefault();
-      if (view.pageActions) return V.app.entryAction(view.href(id), button);
+      if (view.pageActions) return V.app.entryAction(href, button);
       closeDetail();
       V.actions.run(button.dataset.action, button);
     });
@@ -673,13 +699,17 @@
         <div class="entry-state">${info.state}${info.end}</div>${info.next}
         <h3>${view.title}</h3>${V.ui.facts(info.facts.filter(([, value]) => value !== undefined && value !== null && value !== ''))}
         <div class="actions">${info.actions}</div>`}${note}`);
-      root.querySelector('.column-actions a').classList.toggle('primary', !content.querySelector('.primary'));
+      const full = root.querySelector('.column-actions a');
+      if (full) {
+        full.hidden = (!record && !view.load) || !view.href(id, d.item);
+        full.classList.toggle('primary', !content.querySelector('.primary'));
+      }
       if (info?.context) V.actions.scope(content, info.context);
       const position = d.index;
       nav.hidden = position < 0;
-      nav.firstElementChild.textContent = `${position + 1} of ${d.matches.length}`;
+      nav.firstElementChild.textContent = `${position + 1} of ${d.total}`;
       prev.disabled = position <= 0;
-      next.disabled = position >= d.matches.length - 1;
+      next.disabled = position >= d.total - 1;
       if (menu) content.querySelector(`[popovertarget="${CSS.escape(menu)}"]`)?.click();
       if (restore) {
         const same = [...root.querySelectorAll('button,a')].find((el) => el.isEqualNode(focused));
@@ -690,6 +720,12 @@
     let request = 0, ready = false;
     async function read() {
       const serial = ++request;
+      // Most inventories already have the complete record. Remote entries outside
+      // the loaded page can be read by ID without changing the table's query.
+      if (!view.load || (d.item && view.local?.(d.item))) {
+        paint(d.item, true, !d.item && html`<p role="alert">This entry is no longer available.</p>`);
+        return;
+      }
       const live = () => detail === d && serial === request && root.isConnected && d.token === V.current.token && !V.app.expired && entryId(location.hash) === id;
       try {
         const record = await view.load(id, readEntry);
@@ -707,7 +743,7 @@
         if (retry) retry.onclick = () => { retry.disabled = true; read(); };
       }
     }
-    paint(item, false, html`<p role="status">Loading details…</p>`);
+    if (view.load && (!item || !view.local?.(item))) paint(item, false, html`<p role="status">Loading details…</p>`);
     document.getElementById('close-modal').focus();
     read();
   }
@@ -897,7 +933,7 @@
    *   elsewhere(q): a line below the rows of a search, for what this list leaves out,
    *   quiet: a list that is usually short gets search and filters only from `FEW` rows on,
    *   layout(items, filtered): draws the rows as something other than a table,
-   *   remote: { total, all, load(): Promise<data>, spec(data): [items, spec] }.
+   *   remote: { total, all, load(): Promise<data>, more?(): Promise<data>, spec(data): [items, spec] }.
    */
   function list(key, items, spec) {
     const state = query(key, spec);
@@ -1025,10 +1061,16 @@
         rows.querySelector('tbody').append(...batch.children);
       } else {
         leaveRows();
-        const focused = rows.contains(document.activeElement) ? document.activeElement.id : '';
+        const focused = rows.contains(document.activeElement) && document.activeElement;
+        const id = focused && focused.closest('tr')?.querySelector('[data-entry]')?.dataset.entry;
         put(rows, body);
         gauged = drawWidths(key, spec, rows);
-        if (focused) main.querySelector('#' + CSS.escape(focused))?.focus({ preventScroll: true });
+        if (focused) {
+          const link = id && entryLink(id);
+          const target = focused.id ? document.getElementById(focused.id) : focused.dataset.action === 'copy-value'
+            ? link?.closest('tr').querySelector('[data-action=copy-value]') : link;
+          target?.focus({ preventScroll: true });
+        }
       }
       if (get('filter-count').textContent !== count) get('filter-count').textContent = count;
       if (spec.inventory) watchEnd(remaining);
@@ -1064,10 +1106,10 @@
       rows.setAttribute('aria-busy', 'true');
       if (!append) get('filter-count').textContent = 'Searching…';
       try {
-        const data = await spec.remote.load();
+        const data = await (append && spec.remote.more ? spec.remote.more() : spec.remote.load());
         if (!current()) return;
         const [nextItems, nextSpec] = spec.remote.spec(data);
-        if (append && nextItems.length <= items.length && nextItems.length < nextSpec.remote.total)
+        if (append && !nextSpec.remote.unstable && nextItems.length <= items.length && nextItems.length < nextSpec.remote.total)
           throw new Error('No more rows arrived.');
         // A server refresh can change the prefix between requests. Never append it to stale rows.
         if (append && items.some((item, i) => JSON.stringify(item) !== JSON.stringify(nextItems[i]))) append = false;
@@ -1077,16 +1119,16 @@
         // The next automatic refresh compares with what the page shows now.
         Object.assign(V.current, { data, json: JSON.stringify(data) });
         error.hidden = true;
+        state.pageFailed = false;
         update(append);
+        if (detail && spec.inventory) syncDetail();
         after?.();
       } catch (failure) {
         if (!current() || failure.status === 401) return;
         if (append) {
-          state.limit -= spec.pageSize || PAGE;
-          const message = '. More rows could not be loaded.';
-          if (!end.textContent.endsWith(message)) end.textContent += message;
-          more.hidden = false;
-          more.textContent = 'Try again';
+          if (!spec.remote.unstable) state.limit -= spec.pageSize || PAGE;
+          state.pageFailed = true;
+          watchEnd(spec.remote.total - items.length);
           return;
         }
         // The rows on the page answer an older question. They must not pass for this one's result.
@@ -1104,6 +1146,7 @@
     function change({ typing = false } = {}) {
       if (spec.inventory) {
         state.skipped = false;
+        state.pageFailed = false;
         watching = false;
         endObserver?.disconnect();
         more.hidden = true;
@@ -1127,6 +1170,7 @@
       const add = get('add'), dialog = get('filters'), field = get('field'), value = get('value');
       let available;
       add.disabled = !fields(spec, items).some((f) => f.options.length);
+      add.hidden = !spec.filters?.some(f => !f.scope) && !spec.period;
       const values = () => {
         const f = available.find((f) => f.id === field.value);
         put(value, f.options.map(([id, label]) => html`<option value="${id}">${label}</option>`));
@@ -1306,17 +1350,19 @@
     }, { rootMargin: '0px 0px 400px' }) : null;
     function watchEnd(remaining) {
       endObserver?.disconnect();
-      watching = remaining > 0;
-      get('skip').hidden = remaining <= 0;
-      more.hidden = remaining <= 0 || !!endObserver;
-      more.textContent = 'Show more';
-      if (remaining > 0) endObserver?.observe(end);
+      const message = '. More rows could not be loaded.';
+      if (state.pageFailed && !end.textContent.endsWith(message)) end.textContent += message;
+      watching = remaining > 0 && !state.pageFailed && !spec.remote?.unstable;
+      get('skip').hidden = remaining <= 0 || !!spec.remote?.unstable;
+      more.hidden = !state.pageFailed && !spec.remote?.unstable && (remaining <= 0 || !!endObserver);
+      more.textContent = state.pageFailed ? 'Try again' : spec.remote?.unstable ? 'Refresh' : 'Show more';
+      if (watching) endObserver?.observe(end);
     }
     function loadNext() {
       if (rows.hasAttribute('aria-busy')) return;
       watching = false;
       endObserver?.disconnect();
-      state.limit += spec.pageSize || PAGE;
+      if (!spec.remote?.unstable) state.limit += spec.pageSize || PAGE;
       if (spec.remote) {
         questions++;
         return ask(null, true);
@@ -1358,7 +1404,7 @@
         editColumns(key, spec, gauged);
       });
       inventories.set(button, {
-        update, hasRows: () => !!gauged,
+        update, loadNext, hasRows: () => !!gauged,
         reveal(index) {
           if (spec.remote || index < state.limit) return;
           const size = spec.pageSize || PAGE;
@@ -1444,17 +1490,18 @@
   }
   const MOST = 200; // rows of one server page
   /** Reads as many rows as the page shows, following the server's cursor. Returns { rows, total, ...first page }. */
-  async function readPages(key, spec, read, field, names) {
+  async function readPages(key, spec, read, field, names, previous) {
     const wanted = query(key, spec).limit;
     const base = params(key, spec, names);
     let first = null;
-    const rows = [];
-    for (let after = ''; ;) {
+    const rows = previous?.next ? [...previous[field]] : [];
+    for (let after = previous?.next || ''; ;) {
       const page = await read({ ...base, limit: String(Math.min(MOST, wanted - rows.length)), ...(after && { after }) });
       first ??= page;
       rows.push(...page[field]);
       after = page.next;
-      if (!after || rows.length >= wanted || !page[field].length) return { ...first, [field]: rows };
+      if (!after || rows.length >= wanted || !page[field].length)
+        return { ...(spec.inventory ? page : first), next: after, [field]: rows };
     }
   }
 

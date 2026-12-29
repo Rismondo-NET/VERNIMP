@@ -293,8 +293,10 @@ export async function settingsWalk(page, url, capture) {
   assert.ok(!latest('POST', 'hosts/active/revoke'));
   await page.goto(url + '/?fixture=agent-setup#systems?show=agents');
   await wait('[data-action=agent-downloads]');
-  assert.ok(await page.exists('details:not([open]) a[href="#systems/old"]'));
-  assert.equal(await page.eval(`document.querySelectorAll('a[href="#systems/old"]').length`), 1);
+  // A removed computer has no page of its own, so its name opens the details.
+  assert.ok(await page.exists('details:not([open]) button[data-entry="old"]'));
+  assert.equal(await page.eval(`document.querySelectorAll('[data-entry="old"]').length`), 1);
+  assert.equal(await page.exists('a[href="#systems/old"]'), false);
   await page.click('[data-action=agent-downloads]');
   await wait('a[href*="windows-amd64?format=setup"]');
   assert.match(await page.text('#modal-body'), /VERNIMP-Setup_/);
