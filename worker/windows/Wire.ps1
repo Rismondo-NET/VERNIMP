@@ -446,6 +446,7 @@ function Invoke-WorkerFirstRequest($Context, [string] $Route, $Body) {
 }
 function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $ReportBody, [int] $BudgetMs = 10000,
         [switch] $BinaryAgent, [string] $UpdateId, [switch] $RolledBack, [switch] $Committed, [switch] $RollbackRefused, [string] $RequestTags, $Proposal, [string] $AgentRoot) {
+    $Context.NotSent = $false
     if ($null -ne $Proposal -and $Route -cne 'certificate-requests') { throw 'protocol_field' }
     $limit = 16384
     $success = switch -CaseSensitive ($Route) {
@@ -468,7 +469,6 @@ function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $Report
     # A request body with secrets is encoded in C#, straight to bytes. The report carries no secret.
     $bytes = if ($Route -cin @('agent','agent_proof')) { ,([byte[]]::new(0)) } elseif ($Route -eq 'report') { $script:WorkerUtf8.GetBytes($ReportBody) } else { [Vernimp.Windows.WireJson]::Encode($Body) }
     $handler = $null; $client = $null; $request = $null; $response = $null; $buffer = $null; $status = 0
-    $Context.NotSent = $false
     try {
         $requestLimit = switch ($Route) { 'enrol' { 16384 }; 'report' { 131072 }; default { 1024 } }
         if ($bytes.Length -gt $requestLimit) { throw 'protocol_request_size' }
@@ -544,7 +544,8 @@ function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $Report
         $watch = [Diagnostics.Stopwatch]::StartNew() # I/O timeout, not the operation lease clock
         try { $response = Wait-WorkerHttp ($client.SendAsync($request, [Net.Http.HttpCompletionOption]::ResponseHeadersRead)) $watch $BudgetMs }
         catch {
-            $Context.NotSent = $pin.Abandon()
+            # A session that loaded the code of an earlier version lacks Abandon. Then it is not known.
+            $Context.NotSent = $null -ne $pin.PSObject.Methods['Abandon'] -and $pin.Abandon()
             if ($pin.Refusal) {
                 if ($pin.Refusal -ceq 'tls_certificate_validity') { $Context.ClockOff = [long]$pin.ClockOff.TotalSeconds }
                 throw $pin.Refusal

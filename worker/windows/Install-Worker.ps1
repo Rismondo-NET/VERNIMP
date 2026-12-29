@@ -326,7 +326,7 @@ try {
                 'tls_certificate_usage' { 'The server TLS certificate is not suitable for server authentication.' }
                 'tls_certificate_missing' { 'The server did not present a TLS certificate.' }
                 'transport_not_connected' { 'Could not connect to the worker listener.' }
-                default { if ($context['NotSent']) { 'The connection to the worker listener was not established in time.' } else { '' } }
+                default { if ($context['NotSent']) { 'No connection to the worker listener was established.' } else { '' } }
             }
             if ($enrolmentFailure -ne '') {
                 $SetupProgress.Outcome = if (!$_.Exception.Message.StartsWith('tls_certificate_', [StringComparison]::Ordinal)) { 'connection' } elseif ($clock) { 'clock' } else { 'tls' }

@@ -827,6 +827,36 @@ function Get-WorkerCertificates {
         [void](Invoke-WorkerRequest $ctx 'claim' @{receipt=(New-WorkerSecret)})
         $ctx.NotSent | Should -BeFalse
     }
+    It 'never asks again when the server has the request but does not answer' {
+        # The connection before makes sure that this one gets as far as the request.
+        [void](Invoke-WorkerRequest $ctx 'claim' @{receipt=(New-WorkerSecret)})
+        try {
+            Set-Fixture 'unanswered'
+            $ctx.NotSent = $true
+            { Invoke-WorkerFirstRequest $ctx 'claim' @{receipt=(New-WorkerSecret)} } | Should -Throw -ExpectedMessage 'transport_timeout'
+            $ctx.NotSent | Should -BeFalse
+            Set-Fixture 'unanswered-once'
+        } finally { Set-Fixture 'normal' }
+    }
+    It 'keeps a refusal in a session that loaded the code of an earlier version' {
+        $old = [IO.File]::ReadAllText("$base/TlsValidation.cs")
+        $start = $old.IndexOf('        public bool Abandon()')
+        $start | Should -BeGreaterThan 0
+        $folder = [IO.Directory]::CreateDirectory((Join-Path $TestDrive 'earlier')).FullName
+        [IO.File]::WriteAllText("$folder/TlsValidation.cs", $old.Remove($start, $old.IndexOf("`n", $start) - $start))
+        Get-ChildItem -LiteralPath $base -File | Where-Object { $_.Extension -in @('.ps1','.cs') -and $_.Name -cne 'TlsValidation.cs' } | Copy-Item -Destination $folder
+        [IO.File]::WriteAllText("$folder/ask.ps1", @'
+param($Url, $RootFile, $Sha256)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 3
+foreach ($name in 'Clock','Wire','State','Windows','Agent') { . "$PSScriptRoot/$name.ps1" }
+Initialize-WorkerTls
+$context = New-WorkerContext $PSScriptRoot (ConvertTo-WorkerOrigin $Url) (Read-WorkerRoot $RootFile $Sha256) (New-WorkerClock)
+try { [void](Invoke-WorkerFirstRequest $context 'claim' @{receipt=(New-WorkerSecret)}); 'answered' } catch { "$($_.Exception.Message) $($context.NotSent)" }
+'@)
+        $shell = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+        & $shell -NoProfile -ExecutionPolicy Bypass -File "$folder/ask.ps1" $setup.wrongroot $rootFile (Get-WorkerSha256 $raw) | Should -BeExactly 'tls_certificate_root False'
+    }
     It 'honors the shared-binding, failure-reason and service-exchange features only on the poll that advertises them' {
         (Invoke-WorkerRequest $ctx 'poll' @{agent_version='1.0.0'}).SharedBinding | Should -BeFalse
         (Invoke-WorkerRequest $ctx 'poll' @{agent_version='1.0.0'}).FailureReason | Should -BeFalse

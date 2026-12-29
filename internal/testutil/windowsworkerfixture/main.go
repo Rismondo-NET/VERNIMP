@@ -338,11 +338,20 @@ func main() {
 	defer a.Close()
 	other := newApp(ctx, filepath.Join(os.Args[1], "alternate"), "state.db", clk, probePort)
 	defer other.Close()
-	var fault atomic.Int32
+	var fault, unanswered atomic.Int32
 	enc := json.NewEncoder(os.Stdout)
 	handler := a.API.WorkerHandler()
 	guarded := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mode := fault.Load()
+		if mode == 15 {
+			// The whole request arrives, but no answer leaves.
+			_, err := io.Copy(io.Discard, r.Body)
+			if err == nil {
+				unanswered.Add(1)
+			}
+			<-r.Context().Done()
+			return
+		}
 		if mode == 5 || mode == 6 {
 			// The real server answers, but advertises two versions, or one the agent does not speak.
 			list := "2, 1"
@@ -681,6 +690,14 @@ func main() {
 			fault.Store(3)
 		case "shared":
 			fault.Store(4)
+		case "unanswered":
+			unanswered.Store(0)
+			fault.Store(15)
+		case "unanswered-once":
+			if n := unanswered.Load(); n != 1 {
+				fmt.Fprintf(os.Stdout, "%d requests arrived\n", n)
+				continue
+			}
 		case "versions":
 			fault.Store(5)
 		case "versions_bad":

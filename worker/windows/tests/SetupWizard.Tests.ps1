@@ -354,6 +354,7 @@ function Invoke-WorkerRequest($Context, $Route, $Body) {
             @{ until = 3; unsent = '$true'; asked = 3; outcome = 'refused'; cleaned = $true }
             @{ until = 9; unsent = '$true'; asked = 3; outcome = 'connection'; cleaned = $true }
             @{ until = 9; unsent = '$false'; asked = 1; outcome = 'unknown'; cleaned = $false }
+            @{ until = 9; unsent = '[IO.File]::ReadAllText("$PSScriptRoot/asked").Length -lt 2'; asked = 2; outcome = 'unknown'; cleaned = $false }
         )) {
             [IO.File]::WriteAllText("$fixture/asked", '')
             [IO.File]::WriteAllText("$fixture/Agent.ps1", $agent.Replace("return @{ Status = 403; Value = 'untrusted-response' }",
