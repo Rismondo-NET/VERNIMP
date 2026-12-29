@@ -88,8 +88,14 @@ func (a *podAPI) ask(ctx context.Context, action string, params map[string]any, 
 		switch out.Error.Code {
 		case "FailedOperation.LoginFailed", "FailedOperation.LoginAreaNotAllowed":
 			return out, a.rejected()
-		case "OperationDenied.NoPermissionToOperateDomain", "OperationDenied.AccessDenied", "OperationDenied.DomainOwnerAllowedOnly", "OperationDenied.NotAdmin", "OperationDenied.NotAgent", "OperationDenied.NotManagedUser":
+		case "OperationDenied.NoPermissionToOperateDomain", "OperationDenied.AccessDenied", "OperationDenied.DomainOwnerAllowedOnly", "OperationDenied.NotAdmin", "OperationDenied.NotAgent", "OperationDenied.NotManagedUser", "FailedOperation.NotDomainOwner":
 			return out, a.fail(remote.Unauthorized, cause.DNSProviderAuth, "the account lacks permission for this operation")
+		case "InvalidParameter.OperateFailed":
+			// Documented as "try again later" in spite of its name.
+			if reads {
+				return out, a.fail(remote.Retryable, cause.DNSProviderUnavailable, "the API reported a temporary failure")
+			}
+			return out, a.unconfirmed()
 		}
 		code, _, _ := strings.Cut(out.Error.Code, ".")
 		switch code {
@@ -182,10 +188,15 @@ func (a *podAPI) list(ctx context.Context, o owner) ([]entry, error) {
 }
 
 func (a *podAPI) add(ctx context.Context, o owner, value string, _ []entry) error {
-	_, err := a.ask(ctx, "CreateRecord", map[string]any{
+	out, err := a.ask(ctx, "CreateRecord", map[string]any{
 		"Domain": o.zone.name, "SubDomain": o.name, "RecordType": "TXT",
 		"RecordLine": "Default", "RecordLineId": "0", "Value": value,
 	}, false)
+	// The existing record might be our earlier write. Let Present wait for
+	// the exact value to appear before deciding.
+	if out.Error != nil && out.Error.Code == "InvalidParameter.DomainRecordExist" {
+		return a.unconfirmed()
+	}
 	return err
 }
 
@@ -194,6 +205,9 @@ func (a *podAPI) remove(ctx context.Context, o owner, e entry, _ []entry) error 
 	if err != nil || id == 0 {
 		return a.invalid()
 	}
-	_, err = a.ask(ctx, "DeleteRecord", map[string]any{"Domain": o.zone.name, "RecordId": id}, false)
+	out, err := a.ask(ctx, "DeleteRecord", map[string]any{"Domain": o.zone.name, "RecordId": id}, false)
+	if out.Error != nil && out.Error.Code == "InvalidParameter.RecordIdInvalid" {
+		return errGone
+	}
 	return err
 }

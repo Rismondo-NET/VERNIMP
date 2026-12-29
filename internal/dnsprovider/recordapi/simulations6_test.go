@@ -471,7 +471,7 @@ func TestProviderRecordScope(t *testing.T) {
 }
 
 func TestPodPermissionErrors(t *testing.T) {
-	for _, code := range []string{"OperationDenied.NoPermissionToOperateDomain", "FailedOperation.LoginFailed"} {
+	for _, code := range []string{"OperationDenied.NoPermissionToOperateDomain", "FailedOperation.LoginFailed", "FailedOperation.NotDomainOwner"} {
 		for _, at := range []int{1, 3} {
 			t.Run(fmt.Sprintf("%s/%d", code, at), func(t *testing.T) {
 				w := newWorld(t)
@@ -486,6 +486,87 @@ func TestPodPermissionErrors(t *testing.T) {
 			})
 		}
 	}
+}
+
+func podFault(code string) string {
+	return fmt.Sprintf(`{"Response":{"RequestId":"x","Error":{"Code":"%s","Message":"upstream-detail"}}}`, code)
+}
+
+// podAction tells the requests apart by their documented parameters.
+func podAction(e *exchange) string {
+	switch {
+	case strings.Contains(e.text, `"RecordType"`):
+		return "CreateRecord"
+	case strings.Contains(e.text, `"RecordId"`):
+		return "DeleteRecord"
+	case strings.Contains(e.text, `"Domain"`):
+		return "DescribeRecordList"
+	}
+	return "DescribeDomainList"
+}
+
+func TestPodTemporaryFailure(t *testing.T) {
+	for action, want := range map[string]remote.Kind{"DescribeDomainList": remote.Retryable, "DescribeRecordList": remote.Retryable, "CreateRecord": remote.Unknown} {
+		t.Run(action, func(t *testing.T) {
+			w := newWorld(t)
+			p := simDNSPod().start(t, w, simEnv("example.test"))
+			w.trouble = func(e *exchange) {
+				if podAction(e) == action {
+					e.undo()
+					e.reply(200, podFault("InvalidParameter.OperateFailed"), nil)
+				}
+			}
+			code := cause.DNSProviderUnavailable
+			if want == remote.Unknown {
+				code = cause.DNSWriteUnknown
+			}
+			checkError(t, p().Present(t.Context(), simFQDN, first), want, code)
+		})
+	}
+}
+
+// The API says that the record exists while the listing is still old.
+func TestPodRecordExists(t *testing.T) {
+	w := newWorld(t)
+	base := w.texts()
+	p := simDNSPod().start(t, w, simEnv("example.test"))
+	created, reads, old := false, 0, ""
+	w.trouble = func(e *exchange) {
+		switch action := podAction(e); {
+		case action == "CreateRecord":
+			created = true
+			e.reply(200, podFault("InvalidParameter.DomainRecordExist"), nil)
+		case action == "DescribeRecordList" && !created:
+			old = e.answer.Body.String()
+		case action == "DescribeRecordList":
+			if reads++; reads == 1 {
+				e.reply(200, old, nil)
+			}
+		}
+	}
+	must(t, p().Present(t.Context(), simFQDN, first))
+	expectWorld(t, w, with(base, simOwn+first))
+}
+
+// One of two equal records is gone already. The other one still goes.
+func TestPodDeletedRecord(t *testing.T) {
+	w := newWorld(t)
+	base := w.texts()
+	z := w.zone("example.test")
+	for range 2 {
+		w.insert(z, simRecord{name: "_acme-challenge.shop", typ: "TXT", value: first})
+	}
+	p := simDNSPod().start(t, w, simEnv("example.test"))
+	deletes := 0
+	w.trouble = func(e *exchange) {
+		if podAction(e) == "DeleteRecord" {
+			if deletes++; deletes == 1 {
+				e.reply(200, podFault("InvalidParameter.RecordIdInvalid"), nil) // deleted, but answered as unknown
+			}
+		}
+	}
+	must(t, p().CleanUp(t.Context(), simFQDN, first))
+	expectWorld(t, w, base)
 }
 
 func TestPodPunycodeZone(t *testing.T) {
