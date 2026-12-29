@@ -150,21 +150,25 @@ $testGroups = [ordered]@{
     # job of the other packages.
     backup = @()
     updater = @()
+    customer = @()
+    lifecycle = @()
+    notify = @()
     vernimpd = @('^TestServe', '^Test(Supervisor|Daemon|Settings)')
 }
-$packagePaths = @{ vernimpd = 'cmd/vernimpd' } # all others are in internal
+$packagePaths = @{ vernimpd = 'cmd/vernimpd'; customer = 'internal/reports/customer' } # all others are in internal
 
 # Seconds of each group in a Linux race run, the mean of green CI runs. They
 # decide the order and the split over the CI jobs, never which tests run. Every
 # group prints its time and its slowest tests. CONTRIBUTING.md says how to renew
 # the numbers. Two lanes take the next group whenever one finishes.
 $groupSeconds = [ordered]@{
-    'app/1' = 169; 'app/2' = 352; 'app/3' = 219; 'app/4' = 232; 'app/5' = 433; 'app/6' = 688; 'app/7' = 302; 'app/8' = 190; 'app/9' = 491; 'app/10' = 341; 'app/11' = 323; 'app/12' = 370; 'app/13' = 527
-    'splitrecovery/1' = 23; 'splitrecovery/2' = 46
-    'authn/1' = 213; 'authn/2' = 254; 'authn/3' = 216; 'authn/4' = 194
-    'store/1' = 152; 'store/2' = 99; 'store/3' = 233; 'store/4' = 368
-    'backup/1' = 653; 'updater/1' = 394
-    'vernimpd/1' = 250; 'vernimpd/2' = 160; 'vernimpd/3' = 170
+    'app/1' = 194; 'app/2' = 424; 'app/3' = 284; 'app/4' = 275; 'app/5' = 400; 'app/6' = 786; 'app/7' = 338; 'app/8' = 486; 'app/9' = 421; 'app/10' = 450; 'app/11' = 473; 'app/12' = 376; 'app/13' = 617
+    'splitrecovery/1' = 24; 'splitrecovery/2' = 61
+    'authn/1' = 271; 'authn/2' = 265; 'authn/3' = 182; 'authn/4' = 209
+    'store/1' = 221; 'store/2' = 99; 'store/3' = 311; 'store/4' = 476
+    'backup/1' = 632; 'updater/1' = 434
+    'customer/1' = 403; 'lifecycle/1' = 369; 'notify/1' = 360
+    'vernimpd/1' = 172; 'vernimpd/2' = 134; 'vernimpd/3' = 91
 }
 $groupQueue = [string[]]@($groupSeconds.Keys | Sort-Object -Stable -Descending { $groupSeconds[$_] })
 
@@ -651,7 +655,7 @@ function Invoke-GroupCoverageCase([string] $Fault, [string] $Target = 'app') {
             $patterns[1] -cne '^(TestSplitSAMLGuestSample|TestSplitSAMLGuestViewerSample|TestOrdinary|ExampleServer|FuzzReader)$') {
             throw 'Incorrect group selection.'
         }
-    } elseif ($Target -in 'backup', 'updater') {
+    } elseif ($Target -in 'backup', 'updater', 'customer', 'lifecycle', 'notify') {
         if ($patterns.Count -ne 1 -or
             $patterns[0] -cne '^(TestSplitFlipWorker|TestSplitFlipWorkerExtra|TestSplitSAMLGuestSample|TestSplitSAMLGuestViewerSample|TestOrdinary|ExampleServer|FuzzReader)$') {
             throw 'Incorrect group selection.'
