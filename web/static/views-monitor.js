@@ -70,7 +70,7 @@
             { id: 'protocol', label: 'Filter by protocol', all: 'All protocols', value: (e) => e.protocol, words: (p) => protocols[p] || p },
           ],
           columns: [
-            { id: 'name', label: 'Endpoint', locked: true, value: (e) => e.name, cell: (e) => html`<a class="break" href="${endpointHref(e.id)}" data-entry="${e.id}" aria-haspopup="dialog"><strong>${e.name}</strong></a>
+            { id: 'name', label: 'Endpoint', locked: true, value: (e) => e.name, cell: (e) => html`<a class="break" href="${endpointHref(e.id)}" data-entry="${e.id}" aria-haspopup="dialog"><strong>${e.name}</strong></a>${V.parts.copyButton(e.name, 'name', e.id)}
               ${e.name !== e.address && html`<small class="break">${e.address}</small>`}
               ${e.sni && html`<small class="break">TLS name ${e.sni}</small>`}` },
             { id: 'protocol', label: 'Protocol', value: protocolWords, cell: protocolWords },

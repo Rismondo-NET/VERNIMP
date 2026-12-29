@@ -121,7 +121,7 @@
     ],
     columns: [
       { id: 'name', label: 'System', locked: true, value: (s) => s.name,
-        cell: (s) => html`<div class="two-lines"><div><a href="${href(s.id)}" data-entry="${s.id}" aria-haspopup="dialog"><strong>${s.name}</strong></a>${tag(s.environment)}</div><div class="muted">${[typeOf(s), s.address].filter(Boolean).join(', ')}</div></div>` },
+        cell: (s) => html`<div class="two-lines"><div><a href="${href(s.id)}" data-entry="${s.id}" aria-haspopup="dialog"><strong>${s.name}</strong></a>${V.parts.copyButton(s.name, 'name', s.id)}${tag(s.environment)}</div><div class="muted">${[typeOf(s), s.address].filter(Boolean).join(', ')}</div></div>` },
       { id: 'certificate', label: 'Certificate', value: (s) => s.held[0]?.name,
         cell: (s) => s.held.length ? html`<div><span class="break">${s.held[0].name}</span>${s.certificates > 1 && html` <span class="muted">+${s.certificates - 1}</span>`}</div>` : s.certificates ? count(s.certificates, 'certificate', 'certificates') : none },
       { id: 'state', label: 'State', fit: true, type: 'number', words: ['most urgent first', 'most urgent last'], value: rank, cell: (s) => parts.state(s.status.level, stateOf(s)) },
@@ -1025,7 +1025,7 @@
   };
   views.agents = {
     detail: {
-      title: 'Agent details', href, local: h => h.state === 'revoked', load: (id, readEntry) => views.host.load({ id, readEntry }),
+      title: 'Agent details', href: (id, h) => h?.state !== 'revoked' && href(id), local: h => h.state === 'revoked', load: (id, readEntry) => views.host.load({ id, readEntry }),
       describe(record, loaded) {
         if (record.state === 'revoked') return { name: record.hostname, sub: 'Removed computer',
           state: parts.state('grey', 'Access ended'), facts: [['Last address', record.address], ['Last contact', record.last_seen && at(record.last_seen)]],
@@ -1063,7 +1063,7 @@
           ${V.tables.list('removed-host', removed, {
             inventory: true, caption: 'Removed computers', noun: 'computers', placeholder: 'Name or address', sort: '-seen', prefix: 'removed', quiet: true, search: (h) => [h.hostname, h.address],
             columns: [
-              { id: 'host', label: 'Computer', locked: true, value: (h) => h.hostname, cell: (h) => html`<a href="${href(h.id)}" data-entry="${h.id}" aria-haspopup="dialog">${h.hostname}</a>` },
+              { id: 'host', label: 'Computer', locked: true, value: (h) => h.hostname, cell: (h) => html`<button type="button" class="link break" data-entry="${h.id}" aria-haspopup="dialog">${h.hostname}</button>${V.parts.copyButton(h.hostname, 'name', h.id)}` },
               { id: 'address', label: 'Last address', type: 'ip', value: (h) => h.address, cell: (h) => h.address },
               { id: 'seen', label: 'Last contact', type: 'date', value: (h) => h.last_seen, cell: (h) => h.last_seen ? parts.moment(h.last_seen) : 'Never' },
               { id: 'actions', label: '', locked: true, fit: true, cell: (h) => manages() && html`<div class="row-actions">${parts.rowMore(`removed-${h.id}`, h.hostname, button('Delete permanently…', { action: 'delete-host', data: { id: h.id } }))}</div>` },

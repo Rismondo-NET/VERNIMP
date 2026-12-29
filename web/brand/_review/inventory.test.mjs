@@ -178,6 +178,7 @@ test('inventory search, role limits, local filters, progressive rows and keyboar
       assert.match(await page.text('#system-rows'), /Needle <img>/);
       assert.equal(await page.exists('#system-rows img'), false);
       assert.ok(await page.exists('#system-rows [popover] [data-action=pause-consumer]'));
+      assert.equal(await page.eval("document.querySelector('#system-rows [data-action=copy-value]').dataset.value"), 'Needle <img>');
       await page.click('#system-rows [data-entry]');
       assert.match(await page.text('#modal-title'), /Needle <img>/);
       assert.ok(await page.exists('.entry-drawer [data-action=pause-consumer]'));
@@ -714,13 +715,23 @@ test('Discovery asks the server once per change or page and opens unloaded sight
   await page.eval("document.querySelector('#discovery-filter-count').scrollIntoView()");
   await page.wait("document.querySelector('#discovery-more').textContent === 'Try again'", 'failed page', 4000);
   assert.match(await page.text('#discovery-filter-count'), /More rows could not be loaded/);
+  await page.click('#discovery-columns');
+  await page.click('.column-editor .primary');
+  assert.match(await page.text('#discovery-filter-count'), /More rows could not be loaded/);
+  await page.eval("document.querySelector('#discovery-filter-count').scrollIntoView()");
+  await page.eval("Vernimp.app.mode = 'live'; Vernimp.app.reload()");
+  await page.eval("Vernimp.app.mode = 'sample'");
+  await page.idle();
+  assert.match(await page.text('#discovery-filter-count'), /More rows could not be loaded/);
+  assert.equal(await page.text('#discovery-more'), 'Try again');
+  assert.equal(await page.eval('queries.length'), 8);
   await page.click('#discovery-more');
-  await ready(8);
+  await ready(9);
   assert.equal(await page.eval("document.querySelectorAll('#discovery-rows tbody tr').length"), 80);
   const initial = { sort: '-seen', limit: '50' }, current = { ...initial, q: 'current' };
   const scope = { ...current, match: 'unmanaged' }, filtered = { ...scope, finding: 'discovery_expired' };
   const ordered = { ...filtered, sort: 'name' }, more = { ...ordered, after: 'cursor' };
-  assert.deepEqual(await page.eval('queries'), [initial, { ...initial, q: 'old' }, current, scope, filtered, ordered, more, more]);
+  assert.deepEqual(await page.eval('queries'), [initial, { ...initial, q: 'old' }, current, scope, filtered, ordered, more, ordered, more]);
   const list = await page.eval('location.hash');
   await page.eval("document.querySelector('[data-entry=s0]').focus()");
   await page.key('Enter', 13, '\r');
@@ -732,7 +743,7 @@ test('Discovery asks the server once per change or page and opens unloaded sight
   await page.eval("Vernimp.app.mode = 'sample'");
   assert.match(await page.text('#modal-title'), /server1/);
   assert.match(await page.text('.entry-drawer .facts'), /New issuer/);
-  assert.deepEqual(await page.eval('queries.slice(8)'), [{ ...ordered, limit: '100' }]);
+  assert.deepEqual(await page.eval('queries.slice(9)'), [{ ...ordered, limit: '100' }]);
   assert.deepEqual(await page.eval('lookups'), []);
   await page.eval('history.back()');
   await page.wait(`location.hash === ${JSON.stringify(list)} && !document.querySelector('#modal[open]')`, 'list restored', 3000);
@@ -751,5 +762,54 @@ test('Discovery asks the server once per change or page and opens unloaded sight
   await page.fill('#discovery-filter', 'absent');
   await page.wait("document.querySelector('#discovery-rows .empty')", 'empty results', 3000);
   assert.equal(await page.text('#discovery-filter-count'), '0 matching, 150 in total');
+  assert.deepEqual(page.problems, []);
+});
+
+test('Discovery rereads a moving result once and offers refresh if the count still disagrees', async t => {
+  const page = await detailPage(t);
+  await page.eval(`(() => {
+    const V = Vernimp, demo = V.api.call;
+    window.pages = [];
+    V.api.call = async (method, opts) => {
+      if (method !== 'discoverySightings') return demo(method, opts);
+      const { limit, after, q } = opts.query;
+      pages.push(after || limit);
+      const first = limit === '50' && !after;
+      const ids = Array.from({length:80}, (_,i) => i);
+      if (q === 'moving') ids.push(ids.shift());
+      else if (q === 'changing' && !window.stable) ids.pop();
+      const part = first ? Array.from({length:50}, (_,i) => i) : after ? ids.slice(q === 'moving' ? 49 : 50) : ids;
+      return { next:first ? 'cursor' : '', total:80, all:80, items:part.map(i=>({
+        id:'s'+i, host:'host'+i, sourceId:'network_scan', names:['host'+i], findings:[],
+        lastSeen:'2026-01-01T00:00:00Z', match:{status:'unmanaged'}
+      })) };
+    };
+    location.hash = '#discovery?q=moving';
+  })()`);
+  const ids = "[...document.querySelectorAll('#discovery-rows [data-entry]')].map(e=>e.dataset.entry)";
+  for (const q of ['moving', 'changing']) {
+    if (q === 'changing') await page.eval("scrollTo(0,0); pages=[]; location.hash='#discovery?q=changing'");
+    await page.wait(ids + '.length === 50', 'first page', 5000);
+    const top = await page.eval("document.querySelector('[data-entry=s47]').focus(); document.querySelector('#discovery-filter-count').scrollIntoView(); scrollY");
+    await page.wait("pages.length >= 3 && !document.querySelector('#discovery-rows[aria-busy]')", 'reread', 5000);
+    await page.idle();
+    assert.deepEqual(await page.eval('pages'), ['50', 'cursor', '100']);
+    assert.equal(await page.eval('document.activeElement.dataset.entry'), 's47');
+    assert.equal(await page.eval('scrollY'), top);
+    const shown = await page.eval(ids);
+    assert.equal(new Set(shown).size, shown.length);
+    if (q === 'moving') {
+      assert.equal(shown.length, 80);
+      assert.equal(shown.at(-1), 's0');
+    } else {
+      assert.equal(shown.length, 79);
+      assert.match(await page.text('#discovery-filter-count'), /79 shown/);
+      assert.equal(await page.text('#discovery-more'), 'Refresh');
+      await page.eval('window.stable=true');
+      await page.click('#discovery-more');
+      await page.wait(ids + '.length === 80', 'stable results', 3000);
+      assert.deepEqual(await page.eval('pages'), ['50', 'cursor', '100', '100']);
+    }
+  }
   assert.deepEqual(page.problems, []);
 });

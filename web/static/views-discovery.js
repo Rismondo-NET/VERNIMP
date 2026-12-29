@@ -130,7 +130,7 @@
           filters: [{ id: 'finding', label: 'Filter by finding', all: 'All findings', match: (x, code) => !!x.findings?.some((f) => f.code === code),
             options: (all) => Object.entries(FINDINGS).filter(([code]) => all.some((x) => x.findings?.some((f) => f.code === code))) }],
           columns: [
-            { id: 'name', label: 'Certificate', locked: true, value: (x) => x.name, cell: (x) => html`<a class="break" href="${certPath(x.certificateId)}" data-entry="${x.certificateId}" aria-haspopup="dialog"><strong>${x.name}</strong></a>
+            { id: 'name', label: 'Certificate', locked: true, value: (x) => x.name, cell: (x) => html`<a class="break" href="${certPath(x.certificateId)}" data-entry="${x.certificateId}" aria-haspopup="dialog"><strong>${x.name}</strong></a>${V.parts.copyButton(x.name, 'name', x.id)}
               ${x.names?.length > 0 && x.names.join() !== x.name && html`<small class="break">${x.names.join(', ')}</small>`}` },
             V.tables.issuerColumn(items, (x) => x.issuer),
             { id: 'expires', label: 'Expires', fit: true, type: 'date', first: 'asc', value: (x) => x.notAfter, cell: (x) => date(x.notAfter) },
@@ -161,7 +161,7 @@
         { id: 'expiry', label: 'Filter by end', all: 'All end dates', options: EXPIRY },
       ],
       columns: [
-        { id: 'name', label: 'Certificate', sort: true, locked: true, cell: (x) => html`<div class="two-lines"><div><a class="break" href="${foundHref(x.id)}" data-entry="${x.id}" aria-haspopup="dialog"><strong>${itemName(x)}</strong></a></div><div class="muted">${sshFile(x) ? fileState(x) : network(x) ? 'Seen on the network' : 'Public log'}</div></div>` },
+        { id: 'name', label: 'Certificate', sort: true, locked: true, cell: (x) => html`<div class="two-lines"><div><a class="break" href="${foundHref(x.id)}" data-entry="${x.id}" aria-haspopup="dialog"><strong>${itemName(x)}</strong></a>${V.parts.copyButton(itemName(x), 'name', x.id)}</div><div class="muted">${sshFile(x) ? fileState(x) : network(x) ? 'Seen on the network' : 'Public log'}</div></div>` },
         { id: 'place', label: 'Where', sort: true, fit: !items.some(sshFile), cell: (x) => html`<span class="break">${observedAt(x, names)}</span>` },
         { id: 'seen', label: 'Last seen', sort: true, fit: true, type: 'date', cell: (x) => V.parts.moment(x.lastSeen) },
         { id: 'expires', label: 'Until', sort: true, fit: true, type: 'date', first: 'asc', cell: (x) => date(x.notAfter) },
@@ -174,12 +174,13 @@
         { id: 'sans', label: 'Names', optional: true, cell: (x) => html`<span class="break">${x.names?.join(', ') || 'None recorded'}</span>` },
         { id: 'first', label: 'First seen', sort: true, optional: true, fit: true, type: 'date', cell: (x) => when(x.firstSeen) },
       ],
-      remote: { total, all, load: readSightings, more: () => readSightings(data), spec: (next) => [next.items, sightingSpec(next)] },
+      remote: { total, all, unstable: data.unstable, load: readSightings, more: () => readSightings(data.unstable ? undefined : data), spec: (next) => [next.items, sightingSpec(next)] },
     };
   }
   async function readSightings(previous) {
     let expiresBy = previous?.expiresBy;
-    const page = await V.tables.readPages('discovery', sightingSpec(), ({ expiry, ...query }) => {
+    const asked = V.tables.asked(), token = V.current?.token;
+    const read = prior => V.tables.readPages('discovery', sightingSpec(), ({ expiry, ...query }) => {
       // An address can name an expiry the list does not offer.
       if (EXPIRY.some(([value]) => value && value === expiry)) {
         expiresBy ??= new Date(clock.now() + Number(expiry) * day).toISOString();
@@ -187,7 +188,19 @@
       }
       if (!Object.hasOwn(MATCH, query.match)) delete query.match;
       return api.call('discoverySightings', { query });
-    }, 'items', undefined, previous);
+    }, 'items', undefined, prior);
+    // A rescan can move a sighting across the cursor. Rebuild the prefix once.
+    let page = await read(previous);
+    for (let attempt = 0; ; attempt++) {
+      const unique = new Map(page.items.map(row => [row.id, row]));
+      const complete = page.total == null || (page.next ? unique.size < page.total : unique.size === page.total);
+      if (unique.size === page.items.length && complete) break;
+      if (attempt || token !== V.current?.token || asked !== V.tables.asked()) {
+        page = { ...page, items: [...unique.values()], unstable: true };
+        break;
+      }
+      page = await read();
+    }
     const names = page.items.some(x => !network(x) && !previous?.names[x.sourceId]) ? await sourceNames() : previous?.names || {};
     return { ...page, names, expiresBy };
   }
@@ -216,7 +229,7 @@
     render(data) {
       const { items, all = items.length } = data;
       const asked = V.tables.params('discovery', sightingSpec());
-      const firstVisit = !all && !asked.q && !asked.match && !asked.finding && !asked.expiry;
+      const firstVisit = !all && !data.unstable && !asked.q && !asked.match && !asked.finding && !asked.expiry;
       const scan = linkButton(may('manage') ? 'Scan your networks…' : 'Open scans', '#discovery/scan-jobs', 'primary'), limits = access() && html`<p class="muted">${access()}</p>`;
       if (firstVisit) return html`${heading('')}
         <section class="panel" aria-label="Start">${empty('Find certificates that VERNIMP does not manage yet', 'A scan connects to the addresses you allow and lists every certificate it sees there. It changes nothing.', scan)}${limits}</section>
@@ -506,7 +519,7 @@
           inventory: true, caption: 'Network scans', noun: 'scans', placeholder: 'Search job, target or port', sort: 'name', quiet: true,
           search: (job) => [job.name, job.targets, portList(job), statusText(job.lastRunState)],
           columns: [
-            { id: 'name', label: 'Job', locked: true, value: (job) => job.name, cell: (job) => html`<button type="button" class="link break" data-entry="${job.id}" aria-haspopup="dialog">${job.name}</button>` },
+            { id: 'name', label: 'Job', locked: true, value: (job) => job.name, cell: (job) => html`<button type="button" class="link break" data-entry="${job.id}" aria-haspopup="dialog">${job.name}</button>${V.parts.copyButton(job.name, 'name', job.id)}` },
             { id: 'targets', label: 'Targets and ports', type: 'ip', value: (job) => job.targets[0], cell: (job) => html`${shortList(job.targets)}<small>${shortList(portList(job))}</small>` },
             { id: 'next', label: restriction ? 'Schedule' : 'Next run', fit: true, type: 'date', first: 'asc', value: (job) => job.paused || !job.intervalSeconds ? '' : job.nextRun,
               cell: (job) => restriction && !job.paused ? html`${chip('warning', restriction.label)}<small>${job.intervalSeconds ? 'Scheduled' : 'Manual only'}</small>` : schedule(job) },
@@ -715,7 +728,7 @@
             search: (watch) => [watch.domain, ctSourceName(sources, watch.sourceId), statusText(watch.lastRunState)],
             columns: [
               { id: 'domain', label: 'Domain', locked: true, value: (watch) => watch.domain,
-                cell: (watch) => html`<button type="button" class="link break" data-entry="${watch.id}" aria-haspopup="dialog">${watch.domain}</button><small><a href="${ctWatchHref(watch.id)}">View issuances</a></small>` },
+                cell: (watch) => html`<button type="button" class="link break" data-entry="${watch.id}" aria-haspopup="dialog">${watch.domain}</button>${V.parts.copyButton(watch.domain, 'name', watch.id)}<small><a href="${ctWatchHref(watch.id)}">View issuances</a></small>` },
               { id: 'source', label: 'Source', value: (watch) => ctSourceName(sources, watch.sourceId), cell: (watch) => watchSources(watch, sourceOf(watch), sources) },
               { id: 'next', label: 'Next poll', fit: true, type: 'date', first: 'asc', value: (watch) => watch.paused || !watch.intervalSeconds ? '' : watch.nextRun, cell: schedule },
               { id: 'last', label: 'Last poll', value: (watch) => watch.lastRunId && statusText(watch.lastRunState), cell: (watch) => html`${lastRun(watch, jobPath, 'No poll yet')}${ctPollSource(watch, sources)}
@@ -823,7 +836,7 @@
           columns: [
             { id: 'names', label: 'Names', locked: true, value: (row) => row.names?.[0], cell: (row) => row.problem ? html`<button type="button" class="link break" data-entry="${row.sighting}" aria-haspopup="dialog">${ctProblems[row.problem]}</button><small class="break">Issuance ${row.issuanceId}</small>
               ${row.fingerprint && html`<small><code class="break">${row.fingerprint}</code></small>`}`
-              : html`<a class="break" href="${discovery}/sightings/${encodeURIComponent(row.sighting)}" data-entry="${row.sighting}" aria-haspopup="dialog">${row.names.join(', ')}</a>` },
+              : html`<a class="break" href="${discovery}/sightings/${encodeURIComponent(row.sighting)}" data-entry="${row.sighting}" aria-haspopup="dialog">${row.names.join(', ')}</a>${V.parts.copyButton(row.names.join(', '), 'name', row.id)}` },
             V.tables.issuerColumn(items, (row) => row.issuer, { cell: (row) => html`${showIssuer(row.issuer, '—')}
               ${row.sourceId && html`<small class="break">Reported by ${(row.sourceIds || [row.sourceId]).map((id) => ctSourceName(sources, id)).join(', ')}</small>`}` }),
             { id: 'before', label: 'Not before', fit: true, type: 'date', value: (row) => row.problem ? '' : row.notBefore, cell: (row) => row.problem ? '—' : V.ui.date(row.notBefore) },
@@ -1217,7 +1230,7 @@
           inventory: true, caption: 'SSH certificate files', noun: 'files', placeholder: 'Search host or file', sort: 'host',
           search: ({ h, f }) => [h.name, h.host, h.username, f.path, fileStatus(f)[1], fileHelp[f.outcome]],
           columns: [
-            { id: 'host', label: 'Host', locked: true, value: ({ h }) => h.name, cell: ({ id, h }) => html`<a class="break" href="${sshHref(h.id)}" data-entry="${id}" aria-haspopup="dialog"><strong>${h.name}</strong></a><small>${sshAddress(h)}</small>` },
+            { id: 'host', label: 'Host', locked: true, value: ({ h }) => h.name, cell: ({ id, h }) => html`<a class="break" href="${sshHref(h.id)}" data-entry="${id}" aria-haspopup="dialog"><strong>${h.name}</strong></a>${V.parts.copyButton(h.name, 'name', id)}<small>${sshAddress(h)}</small>` },
             { id: 'path', label: 'File', value: ({ f }) => f.path, cell: ({ f }) => sshPath(f) },
             { id: 'result', label: 'Result', value: ({ f }) => fileStatus(f)[1], cell: ({ f }) => fileResult(f) },
             { id: 'reason', label: 'What to do', cell: ({ h, f }) => fileReason(h, f) },

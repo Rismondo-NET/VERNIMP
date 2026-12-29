@@ -478,7 +478,7 @@
     const by = spec.columns.find((c) => c.id === state.sort.by);
     const filtered = !!(state.q.trim() || state.period || Object.values(state.filters).some(Boolean));
     const some = shown.length < matching;
-    const count = filtered
+    const count = spec.remote?.unstable ? `${shown.length} shown. Results changed.` : filtered
       ? `${some ? `${shown.length} of ` : ''}${matching} matching${all === undefined ? '' : `, ${all} in total`}`
       : some ? `${shown.length} of ${matching}` : `${matching} in total`;
     const caption = spec.caption + (by ? `, sorted by ${by.label.toLowerCase()}, ${directionWords(by, state.sort.direction)}` : '');
@@ -498,6 +498,7 @@
     return {
       count, filtered, remaining: matching - shown.length,
       body: start ? V.ui.tableRows(heads, cells) : shown.length && spec.layout ? spec.layout(shown, filtered) : shown.length ? V.ui.table(heads, cells, caption, spec.inventory)
+        : spec.remote?.unstable ? html`<div class="empty table-empty">Refresh to see the latest results.</div>`
         : html`<div class="empty table-empty"><strong>Nothing matches</strong>None of the ${all === undefined ? '' : all + ' '}${spec.noun || 'entries'} match the search and filters.</div>`,
       elsewhere: spec.elsewhere && state.q.trim() ? spec.elsewhere(state.q.trim()) : '',
     };
@@ -607,7 +608,7 @@
     const matches = key ? matching(key) : [];
     const index = matches.findIndex(row => row.id === id);
     const item = table?.items.find(row => row.id === id);
-    const total = table?.spec.remote?.total ?? matches.length;
+    const total = table?.spec.remote?.unstable ? matches.length : table?.spec.remote?.total ?? matches.length;
     if (detail && (detail.owner !== store() || detail.role !== V.ui.role())) return closeDetail(false);
     if (detail?.id === id && detail.root.isConnected) {
       Object.assign(detail, { key, matches, item, total });
@@ -697,7 +698,7 @@
         <div class="actions">${info.actions}</div>`}${note}`);
       const full = root.querySelector('.column-actions a');
       if (full) {
-        full.hidden = !record && !view.load;
+        full.hidden = (!record && !view.load) || !view.href(id, d.item);
         full.classList.toggle('primary', !content.querySelector('.primary'));
       }
       if (info?.context) V.actions.scope(content, info.context);
@@ -1057,10 +1058,16 @@
         rows.querySelector('tbody').append(...batch.children);
       } else {
         leaveRows();
-        const focused = rows.contains(document.activeElement) ? document.activeElement.id : '';
+        const focused = rows.contains(document.activeElement) && document.activeElement;
+        const id = focused && focused.closest('tr')?.querySelector('[data-entry]')?.dataset.entry;
         put(rows, body);
         gauged = drawWidths(key, spec, rows);
-        if (focused) main.querySelector('#' + CSS.escape(focused))?.focus({ preventScroll: true });
+        if (focused) {
+          const link = id && entryLink(id);
+          const target = focused.id ? document.getElementById(focused.id) : focused.dataset.action === 'copy-value'
+            ? link?.closest('tr').querySelector('[data-action=copy-value]') : link;
+          target?.focus({ preventScroll: true });
+        }
       }
       if (get('filter-count').textContent !== count) get('filter-count').textContent = count;
       if (spec.inventory) watchEnd(remaining);
@@ -1099,7 +1106,7 @@
         const data = await (append && spec.remote.more ? spec.remote.more() : spec.remote.load());
         if (!current()) return;
         const [nextItems, nextSpec] = spec.remote.spec(data);
-        if (append && nextItems.length <= items.length && nextItems.length < nextSpec.remote.total)
+        if (append && !nextSpec.remote.unstable && nextItems.length <= items.length && nextItems.length < nextSpec.remote.total)
           throw new Error('No more rows arrived.');
         // A server refresh can change the prefix between requests. Never append it to stale rows.
         if (append && items.some((item, i) => JSON.stringify(item) !== JSON.stringify(nextItems[i]))) append = false;
@@ -1109,17 +1116,16 @@
         // The next automatic refresh compares with what the page shows now.
         Object.assign(V.current, { data, json: JSON.stringify(data) });
         error.hidden = true;
+        state.pageFailed = false;
         update(append);
         if (detail && spec.inventory) syncDetail();
         after?.();
       } catch (failure) {
         if (!current() || failure.status === 401) return;
         if (append) {
-          state.limit -= spec.pageSize || PAGE;
-          const message = '. More rows could not be loaded.';
-          if (!end.textContent.endsWith(message)) end.textContent += message;
-          more.hidden = false;
-          more.textContent = 'Try again';
+          if (!spec.remote.unstable) state.limit -= spec.pageSize || PAGE;
+          state.pageFailed = true;
+          watchEnd(spec.remote.total - items.length);
           return;
         }
         // The rows on the page answer an older question. They must not pass for this one's result.
@@ -1137,6 +1143,7 @@
     function change({ typing = false } = {}) {
       if (spec.inventory) {
         state.skipped = false;
+        state.pageFailed = false;
         watching = false;
         endObserver?.disconnect();
         more.hidden = true;
@@ -1340,17 +1347,19 @@
     }, { rootMargin: '0px 0px 400px' }) : null;
     function watchEnd(remaining) {
       endObserver?.disconnect();
-      watching = remaining > 0;
-      get('skip').hidden = remaining <= 0;
-      more.hidden = remaining <= 0 || !!endObserver;
-      more.textContent = 'Show more';
-      if (remaining > 0) endObserver?.observe(end);
+      const message = '. More rows could not be loaded.';
+      if (state.pageFailed && !end.textContent.endsWith(message)) end.textContent += message;
+      watching = remaining > 0 && !state.pageFailed && !spec.remote?.unstable;
+      get('skip').hidden = remaining <= 0 || !!spec.remote?.unstable;
+      more.hidden = !state.pageFailed && !spec.remote?.unstable && (remaining <= 0 || !!endObserver);
+      more.textContent = state.pageFailed ? 'Try again' : spec.remote?.unstable ? 'Refresh' : 'Show more';
+      if (watching) endObserver?.observe(end);
     }
     function loadNext() {
       if (rows.hasAttribute('aria-busy')) return;
       watching = false;
       endObserver?.disconnect();
-      state.limit += spec.pageSize || PAGE;
+      if (!spec.remote?.unstable) state.limit += spec.pageSize || PAGE;
       if (spec.remote) {
         questions++;
         return ask(null, true);
@@ -1488,7 +1497,8 @@
       first ??= page;
       rows.push(...page[field]);
       after = page.next;
-      if (!after || rows.length >= wanted || !page[field].length) return { ...first, next: after, [field]: rows };
+      if (!after || rows.length >= wanted || !page[field].length)
+        return { ...(spec.inventory ? page : first), next: after, [field]: rows };
     }
   }
 

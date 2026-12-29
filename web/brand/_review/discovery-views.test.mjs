@@ -170,7 +170,7 @@ test('the inventory asks the server for its search, filters and order, and a sig
   const calls = [];
   const views = discoveryViews('viewer', async (name, { query }) => {
     calls.push([name, { ...query }]);
-    return { items: [sighting], total: 700, all: 900, next: 'more' };
+    return { items: Array.from({ length: 50 }, (_, i) => ({ ...sighting, id: 's' + (i + 1) })), total: 700, all: 900, next: 'more' };
   }, (V) => { V.ui.clock.now = () => Date.parse('2026-12-01T00:00:00Z'); }, '#discovery?match=unmanaged&expiry=30&q=service&sort=-findings');
   const page = views.discovery.render({ ...await views.discovery.load({}) }).text;
   assert.deepEqual(calls[0], ['discoverySightings', { q: 'service', sort: '-findings', match: 'unmanaged', expiresBy: '2026-12-31T00:00:00.000Z', limit: '50' }]);

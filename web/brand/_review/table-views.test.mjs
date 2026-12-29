@@ -144,9 +144,12 @@ test('each list sorts by heading, searches, keeps a column and returns to its vi
         assert.match(await page.text('#ct-selection'), /1 selected/);
       }
       if (inventory) {
-        await page.click(`#${key}-rows [data-entry]`);
+        const entry = `#${key}-rows [data-entry]`;
+        assert.equal(await page.eval(`document.querySelector('#${key}-rows [data-action=copy-value]').dataset.value`), await page.text(entry));
+        if (key === 'removed-host') assert.equal(await page.exists(entry + '[href]'), false);
+        await page.click(entry);
         await page.wait("document.querySelector('.entry-drawer .facts')", 'details for ' + key, 2500);
-        assert.equal(await page.visible('.entry-drawer .column-actions a'), key !== 'scan-job');
+        assert.equal(await page.visible('.entry-drawer .column-actions a'), !['scan-job', 'removed-host'].includes(key));
         await page.key('Escape', 27);
         await page.wait("document.activeElement.matches('[data-entry]')", 'back to the row', 2500);
       }

@@ -338,6 +338,7 @@ test('SSH inventory shows public files, enforces roles and preserves a conflicti
 test('SSH sample files are read-only and legible at phone, rail and desktop widths', () => runConsoleWalk('ssh-sample', async ({ page, dev }) => {
   await page.goto(dev.info.url + '/?sample' + list);
   await page.wait("document.querySelector('#main').textContent.includes('Backup server')", 'SSH files');
+  assert.equal(await page.eval("document.querySelector('#ssh-files-rows [data-action=copy-value]').dataset.value"), await page.text('#ssh-files-rows [data-entry]'));
   const main = await page.text('#main');
   for (const word of ['Observed', 'Stale', 'Refused', 'private key', 'Permission denied', 'Watched services']) assert.ok(main.includes(word), word);
 
