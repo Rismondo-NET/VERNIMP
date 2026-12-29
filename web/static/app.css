@@ -1,5 +1,4 @@
-/* VERNIMP console. Values are the ones FLYTIMP's console ends up with after its stylesheets
-   cascade; colours, spacing, radii and type come from theme.css. */
+/* Console roles are mapped in theme.css. */
 .destination {
   margin-block: 0.6rem;
   border-block-start: 1px solid var(--line);
@@ -719,13 +718,19 @@ nav[aria-label='Main navigation'] a.active::before {
     margin-bottom: 12px;
   }
 }
+.nav-toggle[aria-expanded='true'] svg:first-of-type,
+.nav-toggle[aria-expanded='false'] svg:last-of-type {
+  display: none;
+}
+.appearance-icon svg,
+.dialog-close svg,
 .nav-icon {
   width: var(--icon-size);
   height: var(--icon-size);
   flex: none;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.5;
+  stroke-width: var(--icon-stroke);
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -996,7 +1001,8 @@ dialog:has(.task-finder) .dialog-close {
 }
 .task-search .nav-icon {
   position: absolute;
-  top: 19px;
+  top: 50%;
+  transform: translateY(-50%);
   left: 18px;
   color: var(--muted);
   pointer-events: none;
@@ -1213,10 +1219,6 @@ main {
     text-align: center;
     overflow-wrap: anywhere;
   }
-  [data-nav='rail'] :is(#main-navigation, #nav-collapse) .nav-icon {
-    width: 20px;
-    height: 20px;
-  }
   [data-nav='rail'] .nav-direction {
     transform: translateX(30px) scaleX(-1);
   }
@@ -1291,18 +1293,8 @@ fieldset.appearance-control {
   width: 36px;
   height: 32px;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: var(--radius);
   color: var(--muted);
-}
-.appearance-icon svg,
-.dialog-close svg {
-  width: var(--icon-size);
-  height: var(--icon-size);
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.5;
-  stroke-linecap: round;
-  stroke-linejoin: round;
 }
 .appearance-option:hover .appearance-icon {
   color: var(--ink);
@@ -3433,10 +3425,10 @@ dialog:has(#root-trust) {
     width: 100%;
   }
 }
-@media (pointer: coarse) {
+@media (pointer: coarse), (max-width: 700px) {
   .appearance-icon {
-    width: 44px;
-    height: 40px;
+    width: var(--touch-height);
+    height: var(--touch-height);
   }
 }
 @media (forced-colors: active) {
