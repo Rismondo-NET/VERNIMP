@@ -3855,7 +3855,9 @@ Press **Tab** to reach **Skip to content** and **Enter** to move to the page. In
 
 Type in the search field to narrow a list. Every word has to occur. You can combine the search with filters. **Reset** clears the search and filters and restores the standard order.
 
-In **Certificates** and **Agents**, choose a category to see its rows. Its count takes the search and other filters into account. Choose **Add filter**, pick a field and a value, then choose **Apply**. Remove a filter with **×** or choose **Clear all** to remove all filter labels. The copy button beside a name copies the name. The name itself opens the full page.
+In **Certificates** and **Agents**, choose a category to see its rows. Its count takes the search and other filters into account. Choose **Add filter**, pick a field and a value, then choose **Apply**. Remove a filter with **×** or choose **Clear all** to remove all filter labels. The copy button beside a name copies the name. Click the row or press **Enter** on the name to see details and available actions. Use the up and down arrow keys or **Previous entry** and **Next entry** to move through the results in their current order. **Close** or **Esc** returns to the list. Choose **Open full page** for the complete record, or open the name in a new tab.
+
+The address includes the open entry, search, filters and sort order. A link can open an entry even when the filters hide its row. The same access rules apply as on the full page.
 
 These lists show 50 rows at first and show another 50 as you scroll down. The count at the end tells you how many you can see. If the browser cannot load more automatically, choose **Show more**. The headings stay in view. Fields that do not fit appear under the name with their labels. **Columns** counts these fields too.
 

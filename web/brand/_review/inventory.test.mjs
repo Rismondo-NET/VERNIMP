@@ -252,3 +252,134 @@ test('inventory search, role limits, local filters, progressive rows and keyboar
   assert.deepEqual(page.problems, []);
   assert.ok(page.requests.every((request) => readsFile(request, origin)));
 });
+
+async function detailPage(t, hash = '#certificates') {
+  const browser = await launch({ spki: '', shots: tmpdir() });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ width: 1440, height: 900 });
+  await page.goto(origin + '/?sample' + hash);
+  await page.wait("document.querySelector('#certificate-filter')", 'inventory', 5000);
+  return page;
+}
+
+test('entry links keep list state through history, reload and a filtered-out deep link', async t => {
+  const page = await detailPage(t, '#certificates?q=example&sort=name');
+  const links = await page.eval("[...document.querySelectorAll('#certificate-rows a[data-entry]')].map(a=>a.dataset.entry)");
+  assert.ok(links.length >= 2);
+  const original = await page.eval('location.hash');
+  await page.click('#certificate-rows td:nth-child(2)');
+  assert.equal(await page.eval('location.hash'), original + '&entry=' + links[0]);
+  await page.click('[aria-label="Next entry"]');
+  const hash = original + '&entry=' + links[1];
+  assert.equal(await page.eval('location.hash'), hash);
+  await page.key('ArrowUp', 38);
+  assert.equal(await page.eval('location.hash'), original + '&entry=' + links[0]);
+  await page.key('ArrowDown', 40);
+  await page.eval('history.back()');
+  await page.wait("!document.querySelector('#modal').open", 'back to list', 3000);
+  assert.equal(await page.eval('document.activeElement.dataset.entry'), links[1]);
+  await page.eval('history.forward()');
+  await page.wait("document.querySelector('#modal[open] .entry-drawer')", 'forward to drawer', 3000);
+  assert.equal(await page.eval('location.hash'), hash);
+  await page.cdp('Page.reload');
+  await page.wait("document.querySelector('#modal[open] .entry-drawer')", 'reload drawer', 5000);
+  await page.key('Escape', 27);
+  assert.equal(await page.eval('location.hash'), original);
+  await page.eval("location.hash='#certificates?q=nothing-matches&entry=crt_vpn'");
+  await page.wait("document.querySelector('#modal[open] .entry-drawer .facts')", 'direct entry', 5000);
+  assert.match(await page.text('#modal-title'), /vpn.example.test/);
+  assert.match(await page.text('#certificate-rows'), /Nothing matches/);
+  assert.equal(await page.visible('.entry-nav'), false);
+  await page.click('.entry-drawer .column-actions a');
+  await page.wait("document.querySelector('#main .certificate-next')", 'full page', 5000);
+  assert.equal(await page.eval('location.hash'), '#certificates/crt_vpn');
+  assert.deepEqual(page.problems, []);
+});
+
+test('detail requests ignore late answers, handle errors, preserve refresh state and clear revoked access', async t => {
+  const page = await detailPage(t);
+  await page.eval(`(() => {
+    const view = Vernimp.views.certificate, load = view.load;
+    window.mode = 'wait';
+    view.load = async p => {
+      if (mode === 'wait') await new Promise(resolve => window.finish = resolve);
+      if (typeof mode === 'number') throw {status: mode};
+      return load(p);
+    };
+  })()`);
+  await page.click('#certificate-rows td');
+  assert.match(await page.text('#modal-body'), /Loading details/);
+  await page.eval('mode=500');
+  await page.click('.entry-nav button:last-child');
+  assert.ok(await page.visible('[data-retry]'));
+  await page.eval("mode='ok';finish()");
+  await page.click('[data-retry]');
+  await page.wait("document.querySelector('.entry-drawer [popovertarget]')", 'details loaded', 3000);
+  assert.doesNotMatch(await page.text('#modal-title'), /vpn.example.test/);
+  await page.size(390, 520);
+  await page.click('.entry-drawer [popovertarget]');
+  await page.eval(`document.querySelector('.entry-drawer :popover-open :is(button:enabled,a)').focus();
+    window.before = document.activeElement.textContent;
+    window.topBefore = document.querySelector('.entry-drawer .column-scroll').scrollTop;
+    Vernimp.app.mode='live'; Vernimp.app.reload()`);
+  await page.idle();
+  assert.ok(await page.visible('.entry-drawer :popover-open'));
+  assert.ok(await page.eval("before === document.activeElement.textContent && topBefore === document.querySelector('.entry-drawer .column-scroll').scrollTop"));
+  await page.eval("mode=403; Vernimp.app.reload()");
+  await page.wait("!document.querySelector('.entry-drawer')", 'access withdrawn', 3000);
+  assert.ok(await page.eval('!!document.activeElement.dataset.entry'));
+  for (const [status, message] of [[404, /no longer exists/], [403, /permission/]]) {
+    await page.eval(`mode=${status}`);
+    await page.click('#certificate-rows td');
+    assert.match(await page.text('#modal-body'), message);
+    assert.equal(await page.exists('.entry-drawer .facts'), false);
+    await page.click('#close-modal');
+  }
+  assert.deepEqual(page.problems, []);
+});
+
+test('agent drawer retains the original link and uses the existing comparison dialog', async t => {
+  const page = await detailPage(t);
+  await page.eval(`(() => {
+    const api = Vernimp.api, demo = api.call;
+    const host = {id:'h', hostname:'new.example.test', state:'pending', environment:'lab', address:'192.0.2.1', fingerprint:'a'.repeat(64), created:new Date().toISOString()};
+    api.call = (m,o) => m === 'hosts' ? {hosts:[host]} : m === 'host' ? host : demo(m,o);
+    location.hash = '#systems?show=agents';
+  })()`);
+  await page.wait("document.querySelector('#agent-rows td')", 'agent', 3000);
+  assert.ok(await page.exists('#agent-rows a[href="#systems/h"]'));
+  await page.eval("document.querySelector('#agent-rows td').dispatchEvent(new MouseEvent('click',{bubbles:true,ctrlKey:true}))");
+  assert.equal(await page.visible('#modal'), false);
+  await page.eval("document.querySelector('#agent-rows a').focus()");
+  await page.key('Enter', 13, '\r');
+  await page.wait("document.querySelector('.entry-drawer [data-action=review-host]')", 'compare', 3000);
+  await page.cdp('Emulation.setEmulatedMedia', { features: [{name:'forced-colors',value:'active'}, {name:'prefers-reduced-motion',value:'reduce'}] });
+  for (const width of [1440, 900, 390, 320]) {
+    await page.size(width, 600);
+    assert.ok(await page.eval(`(() => {
+      const area = document.querySelector('.entry-drawer .column-scroll');
+      return area.scrollWidth <= area.clientWidth && document.documentElement.scrollWidth <= innerWidth &&
+        (innerWidth > 390 || [...document.querySelectorAll('#modal :is(a,button)')].filter(e => e.offsetWidth).every(e=>e.offsetWidth>=44 && e.offsetHeight>=44));
+    })()`), String(width));
+  }
+  await page.click('.entry-drawer [data-action=review-host]');
+  assert.ok(await page.visible('#host-review'));
+  assert.match(await page.text('#modal-title'), /Compare and confirm new.example.test/);
+  assert.equal(await page.eval('location.hash'), '#systems?show=agents');
+  assert.deepEqual(page.problems, []);
+});
+
+test('selecting text leaves the row alone and certificate actions open the existing editor', async t => {
+  const page = await detailPage(t);
+  await page.eval("getSelection().selectAllChildren(document.querySelector('#certificate-rows strong'))");
+  await page.click('#certificate-rows td');
+  assert.equal(await page.visible('#modal'), false);
+  await page.eval('getSelection().removeAllRanges()');
+  await page.click('#certificate-rows td');
+  await page.wait("document.querySelector('.entry-drawer [popovertarget]')", 'certificate menu', 3000);
+  await page.click('.entry-drawer [popovertarget]');
+  await page.click('.entry-drawer :popover-open [data-action=show-renewal]');
+  await page.wait("document.querySelector('#modal[open] h2')?.textContent.includes('Edit automatic renewal')", 'renewal editor', 3000);
+  assert.equal(await page.eval('location.hash'), '#certificates/crt_vpn');
+  assert.deepEqual(page.problems, []);
+});

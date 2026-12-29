@@ -904,7 +904,7 @@
   const renameButton = (h) => may('manage') && !api.isSample() && ['active', 'suspended'].includes(h.state)
     && adminButton(html`Rename…<span class="visually-hidden"> ${h.hostname}</span>`, 'rename-host', h.id);
   V.actions.register('rename-host', (el) => {
-    const h = getHost(el.dataset.id);
+    const h = hostOf(el);
     if (!h || !renameButton(h)) return;
     const currentName = h.display_name || '';
     const root = openModal(html`<h2 class="break" id="modal-title">Rename ${h.hostname}</h2>
@@ -1299,7 +1299,7 @@
       try { data = setupData(await api.call('hosts')); } catch (error) { return moved() || toast(error.message); }
       if (moved()) return;
     }
-    const host = el?.dataset?.id && getHost(el.dataset.id);
+    const host = el?.dataset?.id && hostOf(el);
     openSetup({ data, platform: host?.linux ? 'linux' : 'windows', ...(host && { host, requests: el.dataset.purpose === 'requests' && host.adcs_permission === 'off', expects: { id: host.id, hostname: host.hostname, since: Date.parse(host.last_seen || 0) || 0 } }) });
   });
 
@@ -2652,15 +2652,15 @@
     $('#adopt-matched', root).focus();
   }
   V.actions.register('review-host', (el) => {
-    const h = getHost(el.dataset.id);
+    const h = hostOf(el);
     if (h && h.state === 'pending' && !adoption(h)) reviewDialog(h, 'confirm');
   });
   V.actions.register('adopt-host', (el) => {
-    const h = getHost(el.dataset.id);
+    const h = hostOf(el);
     if (h && adoption(h) && !adoptionBlocked(h) && may('manage')) adoptDialog(h);
   });
   V.actions.register('reinstate-host', (el) => {
-    const h = getHost(el.dataset.id);
+    const h = hostOf(el);
     if (h && reinstatable(h)) reviewDialog(h, 'reinstate');
   });
 
@@ -2721,7 +2721,7 @@
 
   /** Only a computer whose identity is already revoked is offered for deletion. */
   V.actions.register('delete-host', (el) => {
-    const h = getHost(el.dataset.id);
+    const h = hostOf(el);
     if (!h || h.state !== 'revoked' || !may('manage') || api.isSample()) return;
     V.approvals.perform({
       heading: `Delete ${h.hostname} permanently?`, confirm: 'Delete permanently', tone: 'danger', hasKey: false, noDefault: true,
@@ -2771,7 +2771,7 @@
   V.hostApprovalNeed = workerHostNeed;
   V.actions.register('inspect-host', async (el) => {
     const id = el.dataset.id;
-    const h = getHost(id) || { id, hostname: el.dataset.hostname || 'the computer' };
+    const h = hostOf(el) || { id, hostname: el.dataset.hostname || 'the computer' };
     const fromRow = el.dataset.report === 'host';
     if (!may('deploy') || el.disabled || (fromRow && (h.state !== 'active' || api.isSample()))) return;
     const token = V.current.token;
@@ -2839,7 +2839,7 @@
   });
 
   V.actions.register('host-mode', (el) => {
-    const h = getHost(el.dataset.id);
+    const h = hostOf(el);
     const mode = el.dataset.mode;
     if (!h || !['inspect', 'deliver'].includes(mode)) return;
     const named = { type: 'worker_host', id: h.id };
@@ -2861,7 +2861,7 @@
     });
   });
   V.actions.register('update-host-agent', (el) => {
-    const h = getHost(el.dataset.id);
+    const h = hostOf(el);
     const version = h?.agent_updates?.available_version;
     const sha256 = h?.agent_updates?.available_sha256;
     if (!version || !sha256) return;
@@ -2877,7 +2877,7 @@
   });
 
   V.actions.register('host-agent-update-policy', (el) => {
-    const h = getHost(el.dataset.id);
+    const h = hostOf(el);
     if (!h) return;
     const production = h.environment === 'production';
     const serverDefault = UPDATE_POLICY[h.agent_updates?.production_default];

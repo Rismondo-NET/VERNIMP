@@ -4975,11 +4975,11 @@ tr:has(.attempt-sources[open]) > td {
 }
 
 /* Only the fields scroll. Keep the title and actions in reach on a phone. */
-html:has(dialog[open] .column-editor) { overflow: hidden; }
+html:has(dialog[open] .inventory-drawer) { overflow: hidden; }
 @media (min-width: 481px) {
-  html:has(dialog[open] .column-editor[data-gutter]) { scrollbar-gutter: stable; }
+  html:has(dialog[open] .inventory-drawer[data-gutter]) { scrollbar-gutter: stable; }
 }
-dialog:has(.column-editor) {
+dialog:has(.inventory-drawer) {
   --column-pad: 22px;
   inset: 0;
   margin: 0 0 0 auto;
@@ -4992,10 +4992,10 @@ dialog:has(.column-editor) {
   border-inline-start: 1px solid var(--line);
   border-radius: 0;
 }
-dialog:has(.column-editor) .dialog-close { min-height: 36px; width: 36px; right: var(--column-pad); outline-offset: -2px; }
-#modal-body:has(.column-editor), .column-editor { height: 100%; }
-.column-editor { display: flex; flex-direction: column; font-variant-numeric: tabular-nums; }
-.column-editor h2 { margin: 0; padding: 21px 64px 21px var(--column-pad); border-bottom: 1px solid var(--line); }
+dialog:has(.inventory-drawer) .dialog-close { min-height: 36px; width: 36px; right: var(--column-pad); outline-offset: -2px; }
+#modal-body:has(.inventory-drawer), .inventory-drawer { height: 100%; }
+.inventory-drawer { display: flex; flex-direction: column; font-variant-numeric: tabular-nums; }
+.inventory-drawer h2 { margin: 0; padding: 21px 64px 21px var(--column-pad); border-bottom: 1px solid var(--line); }
 .column-scroll { flex: 1; overflow: auto; overscroll-behavior: contain; padding: var(--column-pad); }
 .column-scroll p { color: var(--muted); font-size: var(--type-supporting); margin-block: var(--space-4); }
 .column-scroll > select { margin-top: var(--space-4); }
@@ -5008,7 +5008,7 @@ dialog:has(.column-editor) .dialog-close { min-height: 36px; width: 36px; right:
 .column-field span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .column-field small { font-size: var(--type-supporting); color: var(--muted); width: 112px; text-align: end; }
 .column-field input { width: 70px; padding: var(--space-1); margin: 0; }
-.column-editor button:not(.primary) { font-weight: var(--weight-regular); }
+.inventory-drawer button:not(.primary) { font-weight: var(--weight-regular); }
 .column-field :is(button, input) { min-height: 32px; flex: none; }
 .column-field button { min-width: 32px; padding: var(--space-1); }
 .column-field .nav-icon { width: 17px; height: 17px; flex: none; }
@@ -5017,17 +5017,47 @@ dialog:has(.column-editor) .dialog-close { min-height: 36px; width: 36px; right:
 .column-actions button { min-height: 38px; padding: var(--space-2) 10px; }
 .column-actions button:first-child { margin-right: auto; }
 @media (max-width: 480px) {
-  dialog:has(.column-editor) { --column-pad: 14px; }
+  dialog:has(.inventory-drawer) { --column-pad: 14px; }
 }
 .column-field input:invalid { outline: 2px solid var(--red); }
 @media (max-width: 800px), (pointer: coarse) {
-  dialog:has(.column-editor) .dialog-close, .column-editor :is(button, input, select) {
+  dialog:has(.inventory-drawer) .dialog-close, .inventory-drawer :is(button, input, select) {
     min-width: 44px;
     min-height: 44px;
   }
-  dialog:has(.column-editor) .dialog-close { top: var(--space-3); }
+  dialog:has(.inventory-drawer) .dialog-close { top: var(--space-3); }
   .column-field { flex-wrap: wrap; justify-content: flex-end; gap: var(--space-1); padding-block: var(--space-2); }
   .column-field span { flex-basis: calc(100% - 20px); }
   .column-field small { width: 140px; }
   .column-actions { gap: var(--space-1); }
+}
+
+.inventory-table tbody tr:has([data-entry]) { cursor: pointer; }
+.inventory-table tbody tr:has([data-entry]):hover td { background: var(--hover); }
+.entry-drawer { overflow-wrap: anywhere; }
+.entry-drawer h2 { max-height: 25%; overflow: auto; padding-block: 14px; min-height: 69px; }
+.entry-drawer .column-scroll { min-width: 0; }
+.entry-drawer .column-actions > a { margin-left: auto; }
+.entry-drawer .icon-button { min-width: 36px; min-height: 36px; vertical-align: middle; }
+.entry-summary, .entry-state, .entry-nav { display: flex; align-items: center; gap: var(--space-3); }
+.entry-summary img { flex: none; }
+.entry-summary small { display: block; color: var(--muted); font-size: var(--type-supporting); }
+.entry-state { margin: var(--space-5) 0; justify-content: space-between; flex-wrap: wrap; }
+.entry-drawer h3 { margin: var(--space-6) 0 var(--space-2); font-size: var(--type-body); }
+.entry-drawer .facts { display: block; margin: 0; padding: 0; border: 0; }
+.entry-drawer .facts > div { max-width: none; display: grid; grid-template-columns: 38% minmax(0, 1fr); align-items: center; gap: var(--space-2); border-bottom: 1px solid var(--line); padding-block: var(--space-3); }
+.entry-drawer .facts :is(dt,dd) { margin: 0; font-size: var(--type-body); font-weight: var(--weight-regular); }
+.entry-drawer dd { text-align: end; }
+.entry-drawer .actions { margin-top: var(--space-3); }
+.entry-drawer .actions:empty { display: none; }
+.entry-proof { flex-basis: 100%; color: var(--muted); font-size: var(--type-supporting); }
+.entry-drawer .column-scroll p { font-size: var(--type-body); color: var(--ink); }
+.entry-drawer .certificate-next { display: block; }
+.entry-nav { margin-top: var(--space-6); color: var(--muted); font-size: var(--type-supporting); gap: var(--space-2); }
+.entry-nav span { margin-right: auto; }
+.entry-nav button { padding: var(--space-2); min-height: 36px; }
+.entry-drawer :is(.button, button, .copied-value) { max-width: 100%; white-space: normal; }
+@media (max-width: 800px), (pointer: coarse) {
+  .entry-drawer a { display: inline-flex; align-items: center; }
+  .entry-drawer :is(a, button, .icon-button) { min-width: 44px; min-height: 44px; }
 }

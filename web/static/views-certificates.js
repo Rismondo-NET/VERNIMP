@@ -175,7 +175,7 @@
       ],
       columns: [
         { id: 'name', label: 'Certificate', locked: true, value: (c) => c.name,
-          cell: (c) => html`<a href="${hrefOf(c)}"><strong>${wrapped(c.name)}</strong></a>${parts.copyButton(c.name, 'certificate name', c.id)}${others(c) > 0 && html` <span class="muted" title="${c.names.join(', ')}">+${others(c)}</span>`}
+          cell: (c) => html`<a href="${hrefOf(c)}" data-entry="${c.id}" aria-haspopup="dialog"><strong>${wrapped(c.name)}</strong></a>${parts.copyButton(c.name, 'certificate name', c.id)}${others(c) > 0 && html` <span class="muted" title="${c.names.join(', ')}">+${others(c)}</span>`}
             ${parts.tag(c.environment)}${!readOnly() && V.consoleTLS?.inventoryLink(c, consoleNames)}${keptWords(c) && html`<small class="break">${profileOf(c)}: ${keptWords(c)}</small>`}` },
         ...(all ? [{ id: 'list', label: 'List', value: (c) => LISTS[c.category], cell: (c) => LISTS[c.category].replace(' and ', '\u00a0and ') }] : []),
         { id: 'system', label: 'System', value: (c) => c.systems?.[0]?.name, cell: (c) => html`${(c.systems?.length
@@ -215,7 +215,7 @@
       ],
       period: { label: 'Filter by issue date', value: (c) => c.issuedAt },
       columns: [
-        { id: 'name', label: 'Certificate', locked: true, value: (c) => c.name, cell: (c) => html`<a href="${hrefOf(c)}"><strong>${wrapped(c.name)}</strong></a>${parts.copyButton(c.name, 'certificate name', c.id)} ${parts.tag(c.environment)}` },
+        { id: 'name', label: 'Certificate', locked: true, value: (c) => c.name, cell: (c) => html`<a href="${hrefOf(c)}" data-entry="${c.id}" aria-haspopup="dialog"><strong>${wrapped(c.name)}</strong></a>${parts.copyButton(c.name, 'certificate name', c.id)} ${parts.tag(c.environment)}` },
         ...(names.has('') ? [] : [{ id: 'profile', label: 'Profile', value: (c) => c.enrollmentProfile.name, cell: (c) => html`<span class="break">${c.enrollmentProfile.name}</span>` }]),
         { id: 'protocol', label: 'Protocol', fit: true, value: (c) => c.enrollmentProtocol, cell: (c) => c.enrollmentProtocol.toUpperCase() },
         { id: 'issued', label: 'Issued', type: 'date', value: (c) => c.issuedAt, cell: (c) => (c.issuedAt ? day(c.issuedAt) : parts.none) },
@@ -829,11 +829,11 @@
     return route.consumer && html`<p class="next-step">${c.manual.pending ? 'Return the signed certificate to continue setting up your service. ' : ''}${linkButton('Return to place review', views['certificate-new'].destination(c, route))}</p>`;
   }
 
-  function moreOf(c, row, primary, visible) {
+  function moreOf(c, row, primary, visible, drawer) {
     if (readOnly() || c.deleted) return visible;
     const items = c.archived ? [old.certificateRenameAction(c), actions.deleteAction(c)] : [
       old.manualSigning(c) && manualStep(c).more,
-      ...(row ? placeActions(c, row, primary) : []), ...(row || !c.places?.length ? [addButton(c)] : []),
+      ...(row ? placeActions(c, row, primary) : []), ...(drawer || row || !c.places?.length ? [addButton(c)] : []),
       old.managesCertificate(c) && button(old.manualSigning(c) ? 'Edit CSR preparation…' : 'Edit automatic renewal…', { action: 'show-renewal', data: { id: c.id } }),
       !c.source && old.mayChange(c) && !old.versionPlan(c) && c.versions.length > 1 && button('Change version…', { action: 'plan-version-change', data: { id: c.id } }),
       V.replacements?.changeAction(c), old.certificateRenameAction(c),
@@ -841,8 +841,36 @@
       actions.archiveAction(c, true),
     ];
     const kept = filled(items);
-    return kept.length > 0 ? rowMenu('certificate-more', c.name, visible, kept) : visible;
+    return kept.length > 0 ? rowMenu(drawer ? 'entry-more' : 'certificate-more', c.name, visible, kept) : visible;
   }
+
+  function summary(c, drawer = false) {
+    const step = nextStep(c);
+    const primary = step?.primary;
+    const next = todoOf(c, step);
+    const main = textOf(next).includes('primary"');
+    const quiet = step && !main && !primary.row && !step.recovery && !step.leaked?.leads && renewButton(c);
+    const only = !readOnly() && !c.archived && single(c, primary);
+    const answer = answerOf(c);
+    if (checkable(c).length && !next.text?.includes('check-certificate')) answer.proof = html`<span>${answer.proof}</span> ${checkAll()}`;
+    return { step, primary, next, answer, controls: moreOf(c, only, primary, c.archived && !c.deleted ? actions.archiveAction(c, true) : quiet, drawer) };
+  }
+  views.certificates.detail = {
+    title: 'Certificate details', href: (id) => hrefOf({ id }), pageActions: true,
+    load: (id) => views.certificate.load({ id }),
+    describe(c, loaded) {
+      const info = loaded && summary({ status: { level: 'grey', code: '' }, next: { kind: 'none', at: null }, ...c }, true);
+      const version = c.versions?.find((v) => v.number === c.currentVersion);
+      const serial = version?.serial || c.serial;
+      return { name: c.name, sub: c.caProfile, state: c.deviceState ? deviceState(c) : stateOf(c),
+        end: lastDay(c) && html`<span>Until ${day(lastDay(c))}</span>`,
+        next: info && html`<p>${info.answer.says}</p>${info.next}`,
+        facts: [['Environment', c.environment && V.ui.environment(c.environment)], ['Owner team', c.ownerTeamName],
+          ['Names', c.names?.join(', ')], ['Version', c.currentVersion || ''], ['Serial number', serial && parts.copy(serial, 'serial number')],
+          ['Key type', c.keyPolicy && V.ui.keyName(c.keyPolicy)], ['Places', c.totalBindings]],
+        actions: info && html`${info.answer.proof && html`<div class="entry-proof">${info.answer.proof}</div>`}${info.controls}` };
+    },
+  };
 
   const renderBefore = views.certificate.render;
   views.certificate.holdRefresh = V.ui.rowMenuOpen;
@@ -850,20 +878,13 @@
     const c = { status: { level: 'grey', code: '' }, next: { kind: 'none', at: null }, ...given };
     // Removing from inventory with its bindings is a page of its own.
     if (!readOnly() && !c.archived && route.remove && !old.keptUntilEnd(c) && actions.managesInventory()) return renderBefore(c, route);
-    const step = nextStep(c);
-    const primary = step?.primary;
-    const next = todoOf(c, step);
-    const main = textOf(next).includes('primary"');
+    const { step, primary, next, answer, controls } = summary(c);
     const extra = c.names.filter((n) => n !== c.name && !c.name.startsWith(`${n} (`));
     const issuer = c.versions?.find((v) => v.number === c.currentVersion)?.caProfile;
     const also = extra.length > 0 && `, also for ${extra.slice(0, 2).join(', ')}${extra.length > 2 ? ` and ${extra.length - 2} more` : ''}`;
     const sub = html`${c.currentVersion ? 'Issued by' : 'From'} ${issuer || c.caProfile}, ${(V.ui.ENVIRONMENTS[c.environment] || c.environment).toLowerCase()}${also}${issuer && `, the next version comes from ${c.caProfile}`}`;
-    const quiet = step && !main && !primary.row && !step.recovery && !step.leaked?.leads && renewButton(c);
-    const only = !readOnly() && !c.archived && single(c, primary);
-    const answer = answerOf(c);
-    if (checkable(c).length && !next.text?.includes('check-certificate')) answer.proof = html`<span>${answer.proof}</span> ${checkAll()}`;
     const leaked = !readOnly() && V.leakedKey?.panel(c, route.leaked);
-    return html`${title(wrapped(c.name), sub, moreOf(c, only, primary, c.archived && !c.deleted ? actions.archiveAction(c, true) : quiet))}
+    return html`${title(wrapped(c.name), sub, controls)}
       ${returnTo(c, route)}${remarks(c, step)}
       ${parts.answer({ level: c.archived ? 'grey' : c.status?.level || 'grey', ...answer, falls: fallsOf(c), body: lifeOf(c), next })}
       ${leaked}

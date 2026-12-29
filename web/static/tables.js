@@ -523,6 +523,167 @@
     return html`${active}${active.length > 1 && html`<button type="button" id="${key}-clear" data-remove-filter="">Clear all</button>`}`;
   }
 
+  // Entry links keep the list address intact. Only a deliberate opening adds a history entry.
+  let detail;
+  function entryAddress(hash, id) {
+    const [path, query] = hash.split('?'), params = new URLSearchParams(query);
+    if (id) params.set('entry', id);
+    else params.delete('entry');
+    return path + (params.size ? '?' + params : '');
+  }
+  const entryId = (hash) => new URLSearchParams(hash.split('?')[1]).get('entry');
+  function setEntry(id, push = false) {
+    const hash = entryAddress(location.hash, id);
+    history[push ? 'pushState' : 'replaceState'](null, '', hash);
+    V.current.hash = location.hash;
+  }
+  const entryLink = (id) => document.querySelector(`#main .inventory a[data-entry="${CSS.escape(id)}"]`);
+  function closeDetail(restore = true) {
+    const d = detail;
+    if (!d) return;
+    detail = null;
+    d.detach();
+    if (d.root.isConnected) V.ui.closeModal();
+    if (V.current.token !== d.token) return;
+    setEntry('');
+    if (!restore || V.app.expired || d.owner !== store()) return;
+    if (d.index >= 0 && !entryLink(d.id)) inventories.get(document.getElementById(d.key + '-columns'))?.reveal(d.index);
+    const target = entryLink(d.id) || document.querySelectorAll('#main .inventory a[data-entry]')[Math.max(0, d.index - 1)]
+      || document.querySelector('#main .inventory input[type=search]') || document.getElementById('main');
+    target.focus({ preventScroll: true });
+    const rect = target.getBoundingClientRect();
+    if (rect.bottom < 48 || rect.top >= innerHeight) target.scrollIntoView({ block: 'center' });
+  }
+  function entryClick(event) {
+    if (event.defaultPrevented || event.button || event.ctrlKey || event.shiftKey || event.metaKey || event.altKey || !window.getSelection().isCollapsed) return;
+    const link = event.target.closest('tbody tr')?.querySelector('a[data-entry]');
+    const control = event.target.closest('a,button,input,select,textarea,label,summary,[popover],[data-action],[contenteditable]');
+    if (!link || (control && link !== control)) return;
+    event.preventDefault();
+    link.focus({ preventScroll: true });
+    setEntry(link.dataset.entry, true);
+    syncDetail();
+  }
+  function entryHistory() {
+    if (!V.current.data || !V.views[V.current.name]?.detail || entryAddress(location.hash) !== entryAddress(V.current.hash) ||
+        entryId(location.hash) === entryId(V.current.hash)) return false;
+    V.current.hash = location.hash;
+    if (entryId(location.hash)) syncDetail();
+    else closeDetail();
+    return true;
+  }
+  function syncDetail() {
+    const view = V.views[V.current.name]?.detail, id = entryId(location.hash);
+    if (!view || !id || !/^[a-zA-Z0-9_-]{1,200}$/.test(id) || V.app.expired) return closeDetail(false);
+    const key = document.querySelector('#main .inventory [data-table]')?.dataset.table;
+    const matches = key ? matching(key) : [];
+    const index = matches.findIndex((item) => item.id === id);
+    const item = key && drawn.get(key).items.find((row) => row.id === id);
+    if (detail && (detail.owner !== store() || detail.role !== V.ui.role())) return closeDetail(false);
+    if (detail?.id === id && detail.root.isConnected) {
+      detail.matches = matches;
+      detail.index = index;
+      return detail.read();
+    }
+    const modal = document.getElementById('modal');
+    if (!detail && modal.open) return;
+    detail?.detach();
+    const gutter = document.documentElement.clientWidth < innerWidth;
+    const body = V.ui.openModal(html`<section class="inventory-drawer entry-drawer" ${gutter && html`data-gutter`}>
+      <h2 id="modal-title"><span></span></h2>
+      <div class="column-scroll"><div class="entry-content"></div>
+        <div class="entry-nav"><span></span>
+          <button type="button" aria-label="Previous entry">${V.ui.shape('previous')}</button>
+          <button type="button" aria-label="Next entry">${V.ui.shape('next')}</button>
+        </div>
+      </div>
+      <div class="column-actions"><button type="button">Close</button>${V.ui.linkButton('Open full page', view.href(id), 'primary')}</div>
+    </section>`);
+    const root = body.firstElementChild, content = root.querySelector('.entry-content'), scroll = content.parentElement;
+    const heading = root.querySelector('h2 span'), nav = root.querySelector('.entry-nav'), [prev, next] = nav.querySelectorAll('button');
+    const d = detail = { id, key, root, modal, matches, index, token: V.current.token, role: V.ui.role(), owner: store(), read, closed: () => { if (!modal.open) closeDetail(); } };
+    d.detach = () => {
+      modal.removeEventListener('close', d.closed);
+      modal.removeEventListener('keydown', onArrow);
+    };
+    modal.addEventListener('close', d.closed);
+    root.querySelector('.column-actions button').onclick = () => closeDetail();
+    function step(by) {
+      const row = d.matches[d.index + by];
+      if (!row || d.index < 0) return;
+      setEntry(row.id);
+      syncDetail();
+      const button = detail.root.querySelectorAll('.entry-nav button')[by < 0 ? 0 : 1];
+      if (!button.disabled) button.focus();
+    }
+    modal.addEventListener('keydown', onArrow);
+    function onArrow(event) {
+      if (!['ArrowUp', 'ArrowDown'].includes(event.key) || event.ctrlKey || event.shiftKey || event.altKey || event.metaKey ||
+          content.querySelector(':popover-open') || event.target.closest('input,textarea,select')) return;
+      event.preventDefault();
+      step(event.key === 'ArrowUp' ? -1 : 1);
+    }
+    prev.onclick = () => step(-1);
+    next.onclick = () => step(1);
+    root.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-action]');
+      if (!button || button.disabled || button.dataset.action === 'copy-value') return;
+      event.stopPropagation();
+      event.preventDefault();
+      closeDetail();
+      if (view.pageActions) V.app.entryAction(view.href(id), button);
+      else V.actions.run(button.dataset.action, button);
+    });
+    function paint(record, loaded, note) {
+      const info = record && V.ui.drawFor(record, () => view.describe(record, loaded));
+      const top = scroll.scrollTop;
+      const focused = document.activeElement;
+      const restore = content.contains(focused) || heading.contains(focused);
+      const menu = content.querySelector(':popover-open')?.id;
+      put(heading, info ? html`${info.name} ${V.parts.copyButton(info.name, 'name')}` : view.title);
+      put(content, html`${info && html`<div class="entry-summary"><img src="../brand/favicon.svg" alt="" width="38" height="38">
+        <div><strong>VERNIMP</strong><small>${info.sub}</small></div></div>
+        <div class="entry-state">${info.state}${info.end}</div>${info.next}
+        <h3>${view.title}</h3>${V.ui.facts(info.facts.filter(([, value]) => value !== undefined && value !== null && value !== ''))}
+        <div class="actions">${info.actions}</div>`}${note}`);
+      if (info?.context) V.actions.scope(content, info.context);
+      const position = d.index;
+      nav.hidden = position < 0;
+      nav.firstElementChild.textContent = `${position + 1} of ${d.matches.length}`;
+      prev.disabled = position <= 0;
+      next.disabled = position >= d.matches.length - 1;
+      if (menu) content.querySelector(`[popovertarget="${CSS.escape(menu)}"]`)?.click();
+      if (restore) {
+        const same = [...root.querySelectorAll('button,a')].find((el) => el.isEqualNode(focused));
+        (same || document.getElementById('close-modal')).focus({ preventScroll: true });
+      }
+      scroll.scrollTop = top;
+    }
+    let request = 0, ready = false;
+    async function read() {
+      const serial = ++request;
+      const live = () => detail === d && serial === request && root.isConnected && d.token === V.current.token && !V.app.expired && entryId(location.hash) === id;
+      try {
+        const record = await view.load(id);
+        if (!live()) return;
+        if (d.owner !== store() || d.role !== V.ui.role()) return closeDetail(false);
+        paint(record, true);
+        ready = true;
+      } catch (error) {
+        if (!live()) return;
+        if (error.status === 403 && ready) return closeDetail();
+        const gone = error.gone || error.status === 404;
+        const message = gone ? 'This entry no longer exists.' : error.status === 403 ? 'You do not have permission to see this entry.' : 'Could not load details.';
+        paint(null, false, html`<p role="alert">${message}</p>${!gone && error.status !== 403 && html`<button type="button" data-retry>Try again</button>`}`);
+        const retry = content.querySelector('[data-retry]');
+        if (retry) retry.onclick = () => { retry.disabled = true; read(); };
+      }
+    }
+    paint(item, false, html`<p role="status">Loading details…</p>`);
+    document.getElementById('close-modal').focus();
+    read();
+  }
+
   // The dialog outlives the table on a live redraw. Always apply to the current button's table.
   const inventories = new WeakMap();
   window.addEventListener?.('storage', (event) => {
@@ -544,7 +705,7 @@
     let draft = labelled(key, spec), reset = false, dragging;
     const sizes = new Map(), original = new Map(draft.map((c, i) => [c.id, Math.round(gauge?.now[i]) || '']));
     const gutter = document.documentElement.clientWidth < window.innerWidth;
-    const body = V.ui.openModal(html`<form class="column-editor" ${gutter && html`data-gutter`}>
+    const body = V.ui.openModal(html`<form class="inventory-drawer column-editor" ${gutter && html`data-gutter`}>
       <h2 id="modal-title">Edit columns</h2>
       <div class="column-scroll">
         <p>Drag to reorder or use the arrows. Widths are in pixels.</p>
@@ -804,6 +965,7 @@
     const get = (name) => main.querySelector(`#${key}-${name}`);
     const input = get('filter');
     const rows = get('rows');
+    if (spec.inventory) rows.addEventListener('click', entryClick);
     const more = get('more');
     const error = get('error');
     const state = query(key, spec);
@@ -1169,6 +1331,12 @@
       });
       inventories.set(button, {
         update, hasRows: () => !!gauged,
+        reveal(index) {
+          if (spec.remote || index < state.limit) return;
+          const size = spec.pageSize || PAGE;
+          state.limit = (Math.floor(index / size) + 1) * size;
+          update(true);
+        },
         fit(id) {
           const column = spec.columns.find((c) => c.id === id);
           if (!column || !gauged) return;
@@ -1262,5 +1430,5 @@
     }
   }
 
-  V.tables = { list, matching, searched, bind, query, params, readPages, menuOpen, asked: () => questions, sorted, spread, moveEdge, addressKey, urgency, environmentColumn, environmentFilter, plain, issuerColumn, time, PERIODS };
+  V.tables = { syncDetail, closeDetail, entryHistory, list, matching, searched, bind, query, params, readPages, menuOpen, asked: () => questions, sorted, spread, moveEdge, addressKey, urgency, environmentColumn, environmentFilter, plain, issuerColumn, time, PERIODS };
 })();
