@@ -28,6 +28,7 @@ func simulations(t *testing.T) []simulation {
 		simPowerDNS(), simTechnitium(), simInfoblox(), simWebhook(),
 		simNetcup(), simINWX(), simPorkbun(), simNameCom(), simTransIP(t), simDomeneshop(), simHostinger(), simSimply(), simBunny(),
 		simAkamai(), simNS1(), simOracle(t), simClouDNS(), simAlibaba(),
+		simDNSPod(), simMadeEasy(), simEasyDNS(),
 	}
 }
 

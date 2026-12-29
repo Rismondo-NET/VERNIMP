@@ -275,7 +275,7 @@ The last column says how far each kind has been exercised against the real produ
 | Citrix NetScaler ADC | SSL certkey (with all its virtual servers and services) | Endpoints you name | Re-selects the previous certificate | Simulated only |
 | VMware vCenter | Machine SSL certificate | From the connection | No automatic rollback when VERNIMP does not hold the current certificate and key | Simulated only |
 | Redfish BMC | BMC management HTTPS | From the connection | No automatic rollback when VERNIMP does not hold the current certificate and key. Some controllers activate only after a manual BMC reset. Lenovo XCC3 is refused, because it accepts only a certificate signed from a CSR it generated itself. | Simulated only |
-| Azure Key Vault | Vault certificate | Optional, public DNS | Imports the retained version again as the latest version. A first import has nothing to restore. | Simulated only |
+| Azure Key Vault, also for [Application Gateway and App Service](#azure-application-gateway-and-app-service-through-azure-key-vault) | Vault certificate | Optional, public DNS | Imports the retained version again as the latest version. A first import has nothing to restore. | Simulated only |
 | AWS Certificate Manager | Existing imported certificate ARN, or a name for a first import | Optional, public DNS | A first import cannot be undone | Simulated only |
 | VERNIMP console | A host name of this console | The console itself | Restores the previous console certificate | Simulated only. Managed from **Settings → Console address**. |
 
@@ -454,6 +454,30 @@ The agent guide covers installation, the local allowlists, PKCS#12 passwords, ro
 ### MikroTik RouterOS 7
 
 The router needs RouterOS 7.19 or later, the service `www-ssl` with a certificate, and a user in a group with the policies `read,write,ftp,api,rest-api`. The credential is `username:password`. [MikroTik RouterOS 7](../adapters/routeros.md) has the commands, the places, what to do after each refusal and what cleanup of former certificates checks.
+
+### Azure Application Gateway and App Service through Azure Key Vault
+
+VERNIMP delivers to a vault. Application Gateway and App Service take each new version from there by themselves, without another delivery and without access for VERNIMP to the gateway or the app. This recipe follows Microsoft's documentation. It has not been tried with VERNIMP on real Azure resources.
+
+1. Connect the vault: **Systems → Add a system**, kind **Azure Key Vault**. VERNIMP signs in with its own app registration in Microsoft Entra ID, which needs the role **Key Vault Certificates Officer** in this vault. This recipe assumes a vault with Azure roles (RBAC), not with access policies.
+2. Add the certificate with a **certificate name** in the vault and deliver it. As the endpoint, enter the public name and port that the gateway or the app serves. Without an endpoint, VERNIMP can only confirm that the vault holds the certificate. VERNIMP starts to check the endpoint after this first delivery, so go on with step 3 at once.
+3. Connect the service to the vault once. It reads the vault with an identity of its own, not with the one of VERNIMP:
+
+| | Application Gateway | App Service |
+| --- | --- | --- |
+| Needs | SKU v2 and a user-assigned managed identity | Plan Basic or higher |
+| Read access to the vault | **Key Vault Secrets User** for the managed identity | **Key Vault Certificate User** for the App Service resource provider |
+| Connect | Assign the identity to the gateway. Add the certificate as a reference to the secret identifier **without a version**, for example `https://myvault.vault.azure.net/secrets/site/`, with PowerShell, the CLI or a template. The portal cannot do this for a vault with Azure roles. Then select the certificate on the HTTPS listener. With a version in the identifier, the gateway stays on the old certificate | *Certificates → Bring your own certificates (.pfx) → Add certificate → Import from Key Vault*, then bind it to the custom domain. An uploaded file never renews by itself |
+| Takes a new version | It looks every 4 hours, and after any change to the gateway | Within 24 hours. **Sync** beside the certificate starts it earlier |
+| Microsoft's guide | [Key Vault certificates](https://learn.microsoft.com/en-us/azure/application-gateway/key-vault-certs) | [Certificates in App Service](https://learn.microsoft.com/en-us/azure/app-service/configure-ssl-certificate) |
+
+4. After the next delivery, the place stays on **bound** until the endpoint serves the new certificate. VERNIMP waits up to 24 hours before it reports a problem. If App Service needs the whole day, that can be just too short: choose **Sync**, then check again.
+
+- **Do not remove the read access.** If the gateway can no longer read the certificate, it switches the listener off.
+- **A vault with a firewall:** VERNIMP must reach it over the network as well. For the gateway, allow its subnet in the vault with the service endpoint **Microsoft.KeyVault** and allow trusted Microsoft services. Or give the vault a private endpoint and link the private DNS zone `privatelink.vaultcore.azure.net` to the network of the gateway. For App Service, allow trusted Microsoft services.
+- **The key must be exportable in the vault.** That is what Key Vault does with an imported certificate, unless somebody gave this vault certificate a policy that forbids it.
+- **The endpoint keeps the old certificate:** check that the vault has the new version, then the role, the firewall and the binding of the service. For App Service choose **Sync**. Then check the place again in VERNIMP.
+- **One vault certificate can serve several gateways and apps.** Enter an endpoint for each, so that each one is checked.
 
 ### Other kinds
 
