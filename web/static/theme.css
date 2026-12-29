@@ -80,6 +80,9 @@
   --overlay-inset: var(--space-6);
   --dialog-form-width: 780px;
   --dialog-wide-width: 1180px;
+  --sidebar-width: 232px;
+  --sidebar-compact: 224px;
+  --sidebar-rail: 88px;
   --control-height: 40px;
   --touch-height: 44px;
   --icon-size: 20px;
