@@ -10,7 +10,7 @@ $suites = @(
     './tools/check.ps1 -PackageSuite other'
     './tools/check.ps1 -PackageSuite grouped -PackageJob ${{ matrix.part }} -PackageJobs ${{ strategy.job-total }}'
     './tools/e2e-shards.ps1 -ShardIndex ${{ matrix.shard }} -ShardCount ${{ strategy.job-total }} -WorkersPerShard 3'
-    './tools/check-console.ps1'
+    './tools/check-console.ps1 -Part ${{ matrix.part }} -Parts ${{ strategy.job-total }}'
     'go test ./internal/agent ./cmd/vernimp-agent -count=1'
     './worker/windows/Test-Worker.ps1 -Part ''${{ matrix.part }}/${{ strategy.job-total }}'''
 )
@@ -106,7 +106,13 @@ function Get-GateFault([string] $Text) {
     foreach ($suite in $suites) {
         if ([regex]::Matches($Text, $start + [regex]::Escape($suite) + '$').Count -ne 1) { return "not exactly one start of $suite" }
     }
-    if ([regex]::Matches($Text, '(?m)^ +(- )?if:').Count -ne (3 + $conditional.Count)) { return 'a job or step can be left out' }
+    $console = ($Text -csplit '(?m)^  console:$')[1] -csplit '(?m)^  [\w-]+:$' | Select-Object -First 1
+    if (!$console.Contains("`n      matrix:`n        part: [1, 2]`n    steps:`n") -or
+        !$console.Contains('          if (${{ matrix.part }} -ne (1 + ${{ strategy.job-index }})) { throw ''Unexpected console part'' }' + "`n          " + $suites[4] + "`n") -or
+        !$console.Contains("      - name: Test the agent`n        if: matrix.part == 1`n        run: " + $suites[5] + "`n")) {
+        return 'wrong console split'
+    }
+    if ([regex]::Matches($Text, '(?m)^ +(- )?if:').Count -ne (4 + $conditional.Count)) { return 'a job or step can be left out' }
     # Run the actual command with bash -e, as GitHub does. Windows has Git Bash.
     $bash = $IsWindows ? (Join-Path (git --exec-path) '../../../bin/bash.exe') : 'bash'
     foreach ($mode in 'full', 'short', 'unknown', '') {
@@ -148,8 +154,9 @@ $controls = [ordered]@{
     'does not always run' = $workflow.Replace("    if: always()`n", '')
     'not exactly one start of go test*' = $workflow.Replace("        run: go test ./internal/agent ./cmd/vernimp-agent -count=1`n", "        run: go version`n")
     'not exactly one start of ./tools/check.ps1 -PackageSuite other' = $workflow.Replace("-PackageSuite other`n", "-PackageSuite other -E2EInMatrix`n")
-    'not exactly one start of ./tools/check-console.ps1' = $workflow.Replace("      - run: ./tools/check-console.ps1`n", "      - name: |`n          ./tools/check-console.ps1`n        run: go version`n")
-    'a job or step can be left out' = $workflow.Replace("      - name: Test the agent`n", "      - name: Test the agent`n        if: github.actor == 'example'`n")
+    'not exactly one start of ./tools/check-console.ps1*' = $workflow.Replace($suites[4], 'go version')
+    'wrong console split' = $workflow.Replace('if: matrix.part == 1', 'if: matrix.part == 3')
+    'a job or step can be left out' = $workflow.Replace("      - name: Verify the split and test the console`n", "      - name: Verify the split and test the console`n        if: github.actor == 'example'`n")
     'missing history scan' = $workflow.Replace('fetch-depth: 0', 'fetch-depth: 1')
     'missing required check' = $workflow.Replace('node tools/public-demo-screenshots.mjs', 'node --version')
     'wrong condition' = $workflow.Replace("if: needs.classify.outputs.mode == 'full'", "if: always()")
@@ -169,4 +176,12 @@ foreach ($control in $controls.GetEnumerator()) {
     if ($control.Value -ceq $workflow) { throw 'A control changed nothing.' }
     $fault = Get-GateFault $control.Value
     if ($fault -cnotlike $control.Key) { throw "The gate control found '$fault' instead of '$($control.Key)'." }
+}
+
+$console = Join-Path $PSScriptRoot 'check-console.ps1'
+$all = @(Get-ChildItem "$PSScriptRoot/../web/brand/_review/*.test.mjs" -File -Name)
+$first = @(& $console -Plan -Part 1 -Parts 2)
+$second = @(& $console -Plan -Part 2 -Parts 2)
+if (!$first -or !$second -or (Compare-Object -CaseSensitive $all ($first + $second))) {
+    throw 'Console parts must cover each test file exactly once.'
 }
