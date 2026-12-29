@@ -646,7 +646,7 @@
     root.querySelector('.column-actions button').onclick = () => closeDetail();
     async function step(by) {
       if (d.index < 0 || d.loading) return;
-      const at = d.index + by;
+      let at = d.index + by;
       if (at === d.matches.length && at < d.total) {
         d.loading = true;
         next.setAttribute('aria-busy', 'true');
@@ -654,7 +654,10 @@
         if (detail !== d) return;
         d.loading = false;
         next.removeAttribute('aria-busy');
-        if (!d.matches[at]) {
+        // Reading can reorder the list or take the open entry out of it.
+        if (d.index < 0) return;
+        at = d.index + by;
+        if (!d.matches[at] && at < d.total) {
           nav.firstElementChild.textContent = 'Could not load the next entry. Try again.';
           return;
         }

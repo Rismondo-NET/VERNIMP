@@ -771,6 +771,9 @@ test('Discovery rereads a moving result once and offers refresh if the count sti
     const V = Vernimp, demo = V.api.call;
     window.pages = [];
     V.api.call = async (method, opts) => {
+      const row = i => ({ id:'s'+i, host:'host'+i, sourceId:'network_scan', names:['host'+i], findings:[],
+        lastSeen:'2026-01-01T00:00:00Z', match:{status:'unmanaged'} });
+      if (method === 'discoverySighting') return row(opts.params.id.slice(1));
       if (method !== 'discoverySightings') return demo(method, opts);
       const { limit, after, q } = opts.query;
       pages.push(after || limit);
@@ -779,10 +782,7 @@ test('Discovery rereads a moving result once and offers refresh if the count sti
       if (q === 'moving') ids.push(ids.shift());
       else if (q === 'changing' && !window.stable) ids.pop();
       const part = first ? Array.from({length:50}, (_,i) => i) : after ? ids.slice(q === 'moving' ? 49 : 50) : ids;
-      return { next:first ? 'cursor' : '', total:80, all:80, items:part.map(i=>({
-        id:'s'+i, host:'host'+i, sourceId:'network_scan', names:['host'+i], findings:[],
-        lastSeen:'2026-01-01T00:00:00Z', match:{status:'unmanaged'}
-      })) };
+      return { next:first ? 'cursor' : '', total:80, all:80, items:part.map(row) };
     };
     location.hash = '#discovery?q=moving';
   })()`);
@@ -811,5 +811,13 @@ test('Discovery rereads a moving result once and offers refresh if the count sti
       assert.deepEqual(await page.eval('pages'), ['50', 'cursor', '100', '100']);
     }
   }
+  // Next follows the order after the reread, not the place the open entry had before.
+  await page.eval("scrollTo(0,0); pages=[]; location.hash='#discovery?q=moving&entry=s49'");
+  await page.wait("document.querySelector('.entry-drawer .facts') && document.querySelector('.entry-nav')?.innerText.includes('50 of 80')", 'last loaded entry', 5000);
+  assert.deepEqual(await page.eval('pages'), ['50']);
+  await page.key('ArrowDown', 40);
+  await page.wait("!location.hash.includes('entry=s49')", 'next entry', 5000);
+  assert.match(await page.eval('location.hash'), /entry=s50$/);
+  assert.deepEqual(await page.eval('pages'), ['50', 'cursor', '100']);
   assert.deepEqual(page.problems, []);
 });
