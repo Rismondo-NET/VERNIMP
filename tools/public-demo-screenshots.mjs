@@ -184,6 +184,8 @@ try {
       await prepare(page, scheme);
       for (const [name, path, evidence, selector] of pages) {
         const hash = '#' + path;
+        // End the failed delivery after the next step, before the panel that follows it.
+        if (width === 1280) await page.size(width, name === 'failed-delivery' ? 1045 : 1080);
         await page.cdp('Page.navigate', { url: url + hash });
         await page.wait(`window.Vernimp?.current?.hash === '${hash}' && document.querySelector('#main')?.innerText.includes('${evidence}')`, name);
         assert.equal(await page.text('#demo-source'), 'Local working tree build');
