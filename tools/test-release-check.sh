@@ -170,7 +170,7 @@ echo null | tee workflow >workflow-main
 reject 'another CI workflow' commit "$commit"
 echo "$commit" | tee workflow >workflow-main
 for change in '.workflow_runs=[]' 'del(.workflow_runs)' '.workflow_runs[0].path=".github/workflows/other.yml"' \
-    '.workflow_runs[0].event="pull_request"' '.workflow_runs[0].head_sha=("f"*40)' \
+    '.workflow_runs[0].event="schedule"' '.workflow_runs[0].event="pull_request"' '.workflow_runs[0].head_sha=("f"*40)' \
     '.workflow_runs[0].status="in_progress"' '.workflow_runs[0].conclusion="failure"' \
     '.workflow_runs[0].conclusion="cancelled"' '.workflow_runs[0].conclusion=null' \
     '.workflow_runs[0].repository.full_name="example/VERNIMP"' \

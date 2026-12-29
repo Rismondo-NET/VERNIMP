@@ -14,8 +14,8 @@ work=$(mktemp -d) || fail 'cannot create temporary directory'
 trap 'rm -rf -- "$work"' EXIT
 repo=Rismondo-NET/VERNIMP
 api() { gh api "repos/$repo/$1" "${@:2}" 2>/dev/null || fail "cannot read $1 from GitHub"; }
-# A pull request run tests a merge that differs from the released commit. Only a
-# manual run of the workflow tests the commit itself, always completely.
+# A pull request run tests a merge that differs from the released commit. A
+# release needs a manual run on exactly this commit, which is always complete.
 # tools/test-release-check.sh compares the names with .github/workflows/ci.yml.
 newest_run() {
     api "actions/workflows/ci.yml/runs?head_sha=$1&event=workflow_dispatch&per_page=100" > "$work/runs"
@@ -44,15 +44,7 @@ full_run() {
     [[ $found =~ ^[1-9][0-9]*\ [1-9][0-9]*$ ]] || fail 'invalid CI run'
     read -r run attempt <<< "$found"
     api "actions/runs/$run/jobs?filter=latest&per_page=100" > "$work/jobs"
-    jq -e --arg commit "$commit" --argjson run "$run" --argjson attempt "$attempt" '
-        ([("Classify changes", "Pictures and history", "Go / other", "Checks, history and Windows setup",
-            "Verify all checks"), "Go / \(range(1; 8))", "E2E / \(range(1; 8))",
-            "Console and Edge / \(range(1; 3))", "Windows agent and worker / \(range(1; 3))"] | sort) as $names |
-        (.jobs | type == "array") and .total_count == ($names | length) and ([.jobs[].name] | sort) == $names and
-        all(.jobs[]; .run_id == $run and .run_attempt == $attempt and .head_sha == $commit and
-            .status == "completed" and
-            .conclusion == (if .name == "Pictures and history" then "skipped" else "success" end))
-    ' "$work/jobs" >/dev/null 2>&1 || fail "CI run $run is not a complete full run"
+    jq -e --arg commit "$commit" --argjson run "$run" --argjson attempt "$attempt" -f "$(dirname "$0")/ci-full.jq" "$work/jobs" >/dev/null 2>&1 || fail "CI run $run is not a complete full run"
     # A new run or attempt may have started between the two answers.
     again=$(newest_run "$commit") || exit 1
     [[ $again == "$found" ]] || fail 'the newest CI run changed during the check'

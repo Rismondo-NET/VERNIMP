@@ -3,13 +3,15 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+  schedule:
+    - cron: '17 2 * * *'
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   VERNIMP_LOCAL_QA_FAST: '1'
@@ -19,6 +21,9 @@ jobs:
   # No job keeps or reads a cache: this is a public repository, and what one pull
   # request compiled must never run in another one, on main or in a release.
   classify:
+    permissions:
+      contents: read
+      actions: read
     name: Classify changes
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -34,14 +39,21 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        # A proposed classifier must not decide which tests its own change gets.
-        # The base may not have the script yet on the first run.
+          GH_TOKEN: ${{ github.token }}
+        # Execute only the base revision. Missing files during rollout mean full CI.
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$BASE" =~ ^[0-9a-f]{40}$ ]] && git show "$BASE:tools/ci-changes.mjs" > "$RUNNER_TEMP/ci-changes.mjs"; then
-            node "$RUNNER_TEMP/ci-changes.mjs"
-          else
+          if [[ "$GITHUB_EVENT_NAME" != pull_request || ! "$BASE" =~ ^[0-9a-f]{40}$ || "$GITHUB_REPOSITORY" != Rismondo-NET/VERNIMP ]]; then
             echo 'mode=full' >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          for file in ci-changes.mjs ci-health.mjs ci-full.jq; do
+            if ! git show "$BASE:tools/$file" > "$RUNNER_TEMP/$file"; then
+              echo 'mode=full' >> "$GITHUB_OUTPUT"
+              echo 'Cannot load the base classifier. Running full CI.' >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          done
+          node "$RUNNER_TEMP/ci-changes.mjs"
 
   other:
     needs: classify
@@ -283,6 +295,6 @@ jobs:
         run: |
           case "$MODE" in
             full) test "$REQUIRED" = 'success skipped' && test "$SUITES" = 'success success success success success success' ;;
-            short) test "$REQUIRED" = 'success success' && test "$SUITES" = 'skipped skipped skipped skipped skipped skipped' ;;
+            short) test "$GITHUB_EVENT_NAME" = pull_request && test "$REQUIRED" = 'success success' && test "$SUITES" = 'skipped skipped skipped skipped skipped skipped' ;;
             *) exit 1 ;;
           esac

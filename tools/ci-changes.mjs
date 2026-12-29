@@ -2,6 +2,7 @@
 // deletion even for a rename it could not recognise. Never shorten a deletion.
 import { execFileSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
+import { fault } from './ci-health.mjs';
 import { pathToFileURL } from 'node:url';
 
 const generator = 'tools/public-demo-screenshots.mjs';
@@ -56,6 +57,11 @@ function changes(git, from, to) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const { mode, capture } = classify(process.env.GITHUB_EVENT_NAME, process.env.BASE, process.env.HEAD_SHA);
-  appendFileSync(process.env.GITHUB_OUTPUT, `mode=${mode}\ncapture=${capture}\n`);
+  const { GITHUB_EVENT_NAME, BASE, HEAD_SHA, GITHUB_OUTPUT, GITHUB_STEP_SUMMARY } = process.env;
+  let result = classify(GITHUB_EVENT_NAME, BASE, HEAD_SHA);
+  let reason = result.mode === 'short' ? 'Only pictures or their generator changed' : 'The changed files need full CI';
+  const problem = result.mode === 'short' && fault({ base: BASE });
+  if (problem) [result, reason] = [full, problem];
+  appendFileSync(GITHUB_STEP_SUMMARY, `CI mode **${result.mode}**. ${reason}.\n`);
+  appendFileSync(GITHUB_OUTPUT, `mode=${result.mode}\ncapture=${result.capture}\n`);
 }
