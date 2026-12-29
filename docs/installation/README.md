@@ -16,7 +16,7 @@ Start inside an existing Linux VM, container or server. Run every installation c
 - **Ports and DNS.** Choose a private address your browser can reach and a free TCP port for the console, normally 8443. A console DNS name is optional. If you plan to use agents, include the name their computers resolve and plan a [separate agent listener](REFERENCE.md#set-the-address-device-ranges-and-agent-listener). Allow outbound access from the guest to the test service’s management and TLS ports.
 - **Downloads.** The command needs DNS and outbound HTTPS to `raw.githubusercontent.com` for the script, `api.github.com` for the release details and [GitHub’s download hosts](REFERENCE.md#options-of-the-command) for the archive. Otherwise [use an offline archive](REFERENCE.md#without-an-internet-connection).
 
-**Tested configurations.** Release 0.1.54 was installed in a virtual machine with Ubuntu 24.04 and in an unprivileged Proxmox VE 9 container without nesting, made from the Debian 13 template. It does not start in the Debian 13 container image from linuxcontainers.org, because that image takes the encryption key away from the service. If your guest lacks a prerequisite, ask your provider for a guest that meets it.
+**Tested configurations.** Release 0.1.54 was installed in a virtual machine with Ubuntu 24.04 and in an unprivileged Proxmox VE 9 container without nesting, made from the Debian 13 template. It did not start in the tested Debian 13 container image from linuxcontainers.org, because that image takes the encryption key away from the service. If your guest lacks a prerequisite, ask your provider for a guest that meets it.
 
 ## 1. Run one command
 

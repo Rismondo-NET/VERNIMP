@@ -74,14 +74,28 @@ func (a Answers) config() app.Config {
 // the server, for a file that everybody may read. The Debian 13 image from
 // linuxcontainers.org removes credentials from every service with a rule of
 // its own, and some containers refuse the mount that systemd needs.
+// The script has its own exit code, so that a manager that could not start it
+// is not taken for a refusal. systemd names the unit, because two checks may
+// run at the same time.
 func credentialProbeArgs() []string {
-	const unit = "vernimp-key-check.service"
 	return []string{
-		"--quiet", "--wait", "--collect", "--unit=" + unit, "--service-type=exec",
+		"--quiet", "--wait", "--collect", "--service-type=exec",
 		"--property=User=nobody", "--property=LoadCredential=check:/etc/passwd", "--property=RuntimeMaxSec=20s",
 		"--property=ProtectSystem=strict", "--property=ProtectHome=yes", "--property=PrivateTmp=yes", "--property=NoNewPrivileges=yes",
-		"--", "/usr/bin/test", "-r", "/run/credentials/" + unit + "/check",
+		"--", "/bin/sh", "-c", `[ -r "$CREDENTIALS_DIRECTORY/check" ] || exit 42`,
 	}
+}
+
+var errNoCredential = errors.New("the service got no credential")
+
+// credentialAnswer reads the exit code of the test service: 42 from its
+// script, 243 from systemd when it cannot set up credentials.
+func credentialAnswer(err error) error {
+	var exit interface{ ExitCode() int }
+	if errors.As(err, &exit) && (exit.ExitCode() == 42 || exit.ExitCode() == 243) {
+		return errNoCredential
+	}
+	return err
 }
 
 type finding struct{ severity, what, action string }
@@ -239,12 +253,15 @@ func (c *command) examine(ctx context.Context, i systemInfo, b *Bundle, a *Answe
 		}
 	}
 	// An installation that runs has its key. Ask before the first one only.
-	if i.root && i.systemdPID1 && i.managerVersion >= serviceDirectives["LoadCredential"] && (s == nil || s.Phase != installed) && !c.host.serviceCredential(ctx) {
-		action := "Look for the reason with: sudo journalctl -b -t systemd"
-		if i.virtualization == "lxc" {
-			action = "This LXC container refuses service credentials or removes them. Ask its provider for a container made from the Proxmox VE Debian template, or for a virtual machine."
+	if i.root && i.systemdPID1 && i.managerVersion >= serviceDirectives["LoadCredential"] && (s == nil || s.Phase != installed) {
+		switch err := c.host.serviceCredential(ctx); {
+		case errors.Is(err, errNoCredential) && i.virtualization == "lxc":
+			add("STOP", "systemd cannot hand the encryption key to the service on this server.", "This LXC container refuses service credentials or removes them. Ask its provider for a container made from the Proxmox VE Debian template, or for a virtual machine.")
+		case errors.Is(err, errNoCredential):
+			add("STOP", "systemd cannot hand the encryption key to the service on this server.", "Look for the reason with: sudo journalctl -b -t systemd")
+		case err != nil:
+			add("WARNING", "The test whether systemd can hand the encryption key to the service did not finish.", "Check again. If the service does not start later, look for the reason with: sudo journalctl -b -t systemd")
 		}
-		add("STOP", "systemd cannot hand the encryption key to the service on this server.", action)
 	}
 	places := []string{optDir, configDir}
 	if a != nil {

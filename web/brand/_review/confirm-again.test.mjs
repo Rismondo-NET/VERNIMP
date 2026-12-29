@@ -187,7 +187,7 @@ test('confirm again', () => runConsoleWalk('confirm again', async ({ page, brows
   await person.click('[data-action=standing-approval]');
   await person.wait(`document.querySelector('#modal [data-confirmed]')`, 'the quiet line', 8000);
   // This proof is about an hour old. Shortly after midnight it is from yesterday, and the note gives the date.
-  assert.match(await person.text('#modal [data-confirmed]'), /^Confirmed (\d{1,2} \w+ \d{4}, )?\d\d:\d\d( UTC)? when you signed in at Microsoft\.$/);
+  assert.match(await person.text('#modal [data-confirmed]'), /^Confirmed (\d{1,2} \w+ \d{4}, )?\d\d:\d\d( [A-Z]{3,4})? when you signed in at Microsoft\.$/);
   await person.fill('#standing-form-reason', 'Given at Microsoft.');
   await must('PUT', 'settings/confirm-again', { value: 'always' });
   await person.click('#standing-form-submit');

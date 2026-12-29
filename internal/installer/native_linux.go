@@ -94,9 +94,14 @@ func nativeCommand(ctx context.Context, program string, args ...string) (string,
 	return strings.TrimSpace(string(b)), nil
 }
 
-func (linuxHost) serviceCredential(ctx context.Context) bool {
-	_, err := nativeCommand(ctx, "/usr/bin/systemd-run", credentialProbeArgs()...)
-	return err == nil
+func (linuxHost) serviceCredential(ctx context.Context) error {
+	ctx, cancel := clock.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	cmd, err := hostCommand(ctx, "/usr/bin/systemd-run", credentialProbeArgs()...)
+	if err != nil {
+		return err
+	}
+	return credentialAnswer(cmd.Run())
 }
 
 func (linuxHost) info(ctx context.Context) systemInfo {

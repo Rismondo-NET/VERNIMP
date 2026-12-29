@@ -50,7 +50,7 @@ type fakeHost struct {
 	after                                                bool
 	initCount                                            int
 	probeCount                                           int
-	noCredential                                         bool
+	credential                                           error
 	keyChecks                                            int
 	hasAdmin                                             bool
 	probeError                                           error
@@ -127,9 +127,9 @@ func (h *fakeHost) consoleLeaf(_ context.Context, _ clock.Clock, a Answers, _ []
 	}
 	return strings.Repeat("0a1b", 16), h.probeError
 }
-func (h *fakeHost) serviceCredential(context.Context) bool {
+func (h *fakeHost) serviceCredential(context.Context) error {
 	h.keyChecks++
-	return !h.noCredential
+	return h.credential
 }
 func (h *fakeHost) serviceLog(context.Context) []string { return h.log }
 func (h *fakeHost) setupToken(_ context.Context, cfg app.Config, _ clock.Clock, _ string) (vault.Secret, error) {
@@ -944,6 +944,11 @@ func TestUninstallRetainsAndPurgeRefusesRunningWrongIDAndForeignData(t *testing.
 	installHost(t, h, d)
 }
 
+type exitCode int
+
+func (e exitCode) Error() string { return "exit" }
+func (e exitCode) ExitCode() int { return int(e) }
+
 // A server that cannot hand its key to the service is refused before anything
 // is set up, and an installation that runs is never asked.
 func TestServiceKeyIsCheckedFirst(t *testing.T) {
@@ -951,20 +956,32 @@ func TestServiceKeyIsCheckedFirst(t *testing.T) {
 	d, _ := testRelease(t, "amd64")
 	for virt, action := range map[string]string{"lxc": "Proxmox VE Debian template, or for a virtual machine", "kvm": "journalctl"} {
 		h := fresh(t)
-		h.facts.virtualization, h.noCredential = virt, true
+		h.facts.virtualization, h.credential = virt, errNoCredential
 		out, err := runHost(h, "", "install", "--release", d, "--unattended", "--force-unsupported")
 		if err == nil || len(h.writes) != 0 || h.keyChecks == 0 {
 			t.Fatal(virt, err, h.writes, h.keyChecks)
 		}
 		wantAll(t, out, "STOP:", "cannot hand the encryption key", action)
 	}
+	// A test that did not run says nothing about the server.
 	h := fresh(t)
+	h.credential = context.DeadlineExceeded
+	out, err := runHost(h, "", "preflight", "--release", d, "--unattended")
+	require(t, err)
+	wantAll(t, out, "WARNING:", "did not finish")
+	h.credential = nil
 	installHost(t, h, d)
-	h.noCredential, h.keyChecks = true, 0
-	_, err := runHost(h, "", "install", "--release", d, "--unattended")
+	h.credential, h.keyChecks = errNoCredential, 0
+	_, err = runHost(h, "", "install", "--release", d, "--unattended")
 	require(t, err)
 	if h.keyChecks != 0 {
 		t.Fatal("a running installation was checked again")
+	}
+
+	for code, refused := range map[int]bool{1: false, 42: true, 203: false, 243: true} {
+		if got := credentialAnswer(fmt.Errorf("command: %w", exitCode(code))); errors.Is(got, errNoCredential) != refused || got == nil {
+			t.Fatal(code, got)
+		}
 	}
 
 	const runner = "/usr/bin/systemd-run"
