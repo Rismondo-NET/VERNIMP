@@ -207,9 +207,13 @@ jobs:
   console:
     needs: classify
     if: needs.classify.outputs.mode == 'full'
-    name: Console and Edge
+    name: Console and Edge / ${{ matrix.part }}
     runs-on: windows-2025
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -222,9 +226,12 @@ jobs:
         with:
           node-version: '24.14.0'
           package-manager-cache: false
-      - run: ./tools/check-console.ps1
-      # Here, because the worker tests alone fill the other Windows jobs.
+      - name: Verify the split and test the console
+        run: |
+          if (${{ matrix.part }} -ne (1 + ${{ strategy.job-index }})) { throw 'Unexpected console part' }
+          ./tools/check-console.ps1 -Part ${{ matrix.part }} -Parts ${{ strategy.job-total }}
       - name: Test the agent
+        if: matrix.part == 1
         run: go test ./internal/agent ./cmd/vernimp-agent -count=1
 
   worker:
