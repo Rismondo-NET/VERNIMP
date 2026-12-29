@@ -15,7 +15,56 @@ $suites = @(
     './worker/windows/Test-Worker.ps1 -Part ''${{ matrix.part }}/${{ strategy.job-total }}'''
 )
 
+# These two jobs decide. Any change to them needs the same change here.
+$classify = @'
+    name: Classify changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.changes.outputs.mode }}
+      capture: ${{ steps.changes.outputs.capture }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: changes
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        # A proposed classifier must not decide which tests its own change gets.
+        # The base may not have the script yet on the first run.
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$BASE" =~ ^[0-9a-f]{40}$ ]] && git show "$BASE:tools/ci-changes.mjs" > "$RUNNER_TEMP/ci-changes.mjs"; then
+            node "$RUNNER_TEMP/ci-changes.mjs"
+          else
+            echo 'mode=full' >> "$GITHUB_OUTPUT"
+          fi
+'@ -creplace "`r"
+$verify = @'
+    name: Verify all checks
+    # Accept only the exact results for the selected run.
+    if: always()
+    needs: [classify, pictures, checks, other, packages, e2e, console, worker]
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - env:
+          MODE: ${{ needs.classify.outputs.mode }}
+          REQUIRED: ${{ needs.classify.result }} ${{ needs.pictures.result }}
+          SUITES: ${{ needs.checks.result }} ${{ needs.other.result }} ${{ needs.packages.result }} ${{ needs.e2e.result }} ${{ needs.console.result }} ${{ needs.worker.result }}
+        run: |
+          case "$MODE" in
+            full) test "$REQUIRED" = 'success skipped' && test "$SUITES" = 'success success success success success success' ;;
+            short) test "$REQUIRED" = 'success success' && test "$SUITES" = 'skipped skipped skipped skipped skipped skipped' ;;
+            *) exit 1 ;;
+          esac
+'@ -creplace "`r"
+
 function Get-GateFault([string] $Text) {
+    # A job header with a comment or quotes would escape the list below.
+    if (($Text -csplit '(?m)^jobs:$')[1] -cmatch '(?m)^ {0,3}(?! |#|\n|\z|[\w-]+:$)') { return 'unknown syntax' }
     $jobs = @([regex]::Matches(($Text -csplit '(?m)^jobs:$')[1], '(?m)^  ([\w-]+):$') | ForEach-Object { $_.Groups[1].Value })
     $gate = ($Text -csplit '(?m)^  verify:$')[1]
     if ($jobs.Count -lt 2 -or $jobs[-1] -cne 'verify' -or !$gate) { return 'no gate' }
@@ -30,20 +79,6 @@ function Get-GateFault([string] $Text) {
     foreach ($job in $conditional) {
         if (!$Text.Contains("  ${job}:`n    needs: classify`n    if: needs.classify.outputs.mode == 'full'`n")) { return 'wrong condition' }
     }
-    foreach ($line in @(
-        '      mode: ${{ steps.changes.outputs.mode }}'
-        '      capture: ${{ steps.changes.outputs.capture }}'
-        '          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] && git show "$BASE:tools/ci-changes.mjs" > "$RUNNER_TEMP/ci-changes.mjs"; then'
-        '            node "$RUNNER_TEMP/ci-changes.mjs"'
-        '            echo ''mode=full'' >> "$GITHUB_OUTPUT"'
-        '          BASE: ${{ github.event.pull_request.base.sha }}'
-        '          HEAD_SHA: ${{ github.event.pull_request.head.sha }}'
-        '          MODE: ${{ needs.classify.outputs.mode }}'
-        ('          REQUIRED: ' + (($required | ForEach-Object { '${{ needs.' + $_ + '.result }}' }) -join ' '))
-        ('          SUITES: ' + (($conditional | ForEach-Object { '${{ needs.' + $_ + '.result }}' }) -join ' '))
-    )) {
-        if (!$Text.Contains("`n$line`n")) { return 'wrong result wiring' }
-    }
     $checks = ($Text -csplit '(?m)^  checks:$')[1] -csplit '(?m)^  [\w-]+:$' | Select-Object -First 1
     $pictures = ($Text -csplit '(?m)^  pictures:$')[1] -csplit '(?m)^  [\w-]+:$' | Select-Object -First 1
     foreach ($line in @('          fetch-depth: 0', '          "$dir/gitleaks" git --no-banner --redact .')) {
@@ -57,12 +92,14 @@ function Get-GateFault([string] $Text) {
         "        run: node --test --test-name-pattern='^documentation pairs' web/brand/_review/public-demo.test.mjs"
         "      - name: Capture the public demo and setup on loopback`n        if: needs.classify.outputs.capture != 'false'"
         '          node tools/public-demo-screenshots.mjs --out "$dir/wide" --review "$dir/narrow"'
+        '          test "$(find "$dir/wide" -name ''*.png'' -type f | wc -l)" -eq 22'
+        '          test "$(find "$dir/narrow" -name ''*.png'' -type f | wc -l)" -eq 22'
     )) {
         if (!$pictures.Contains("`n$line`n")) { return 'missing required check' }
     }
     if ($gate -cnotmatch '(?s)\n        run: \|\n(.+)$') { return 'no command' }
     $command = 'MODE=$1 REQUIRED=$2 SUITES=$3' + "`n" + ($Matches[1] -creplace '(?m)^          ', '')
-    if ($Text -cmatch '(?m)^\s*continue-on-error:') { return 'a failure is ignored' }
+    if ($Text -cmatch 'continue-on-error') { return 'a failure is ignored' }
     # A suite that moves to another job must not get lost on the way. The jobs of
     # a matrix check their own number first.
     $start = "(?m)^ +(- )?run: (\|\n +if \(.+\) \{ throw '.+' \}\n +)?"
@@ -97,6 +134,8 @@ function Get-GateFault([string] $Text) {
             if (($LASTEXITCODE -eq 0) -ne $accept) { return "wrong answer for '$mode $($results -join ' ')'" }
         }
     }
+    $first = (($Text -csplit '(?m)^  classify:\n')[1] -csplit '(?m)^  [\w-]+:$' | Select-Object -First 1).TrimEnd()
+    if ($first -cne $classify -or ($Text -csplit '(?m)^  verify:\n')[1].TrimEnd() -cne $verify) { return 'wrong result wiring' }
 }
 
 $fault = Get-GateFault $workflow
@@ -115,6 +154,13 @@ $controls = [ordered]@{
     'missing required check' = $workflow.Replace('node tools/public-demo-screenshots.mjs', 'node --version')
     'wrong condition' = $workflow.Replace("if: needs.classify.outputs.mode == 'full'", "if: always()")
     'wrong result wiring' = $workflow.Replace('needs.classify.result', 'needs.checks.result')
+    'wrong result wiring*' = $workflow.Replace("            echo 'mode=full' >> `"`$GITHUB_OUTPUT`"`n          fi`n", "            echo 'mode=full' >> `"`$GITHUB_OUTPUT`"`n          fi`n          echo mode=short >> `"`$GITHUB_OUTPUT`"`n")
+    'wrong result wirin*' = $workflow.Replace("      - id: changes`n", "      - id: other`n")
+    'wrong result wiri*' = $workflow.Replace('github.event.pull_request.base.sha', 'github.event.pull_request.head.sha')
+    'wrong result wir*' = $workflow.Replace('REQUIRED: ${{ needs.classify.result }} ${{ needs.pictures.result }}', 'REQUIRED: success skipped # ${{ needs.classify.result }}')
+    'unknown syntax' = $workflow.Replace("`n  verify:`n", "`n  unlisted: # more`n    runs-on: ubuntu-24.04`n  verify:`n")
+    'a failure is ignored*' = $workflow.Replace("      - name: Test the agent`n", "      - continue-on-error: true`n        name: Test the agent`n")
+    'missing required check*' = $workflow.Replace('-eq 22', '-ge 0')
     "wrong answer for 'full failure *" = $workflow.Replace('test "$REQUIRED" = ''success skipped''', 'true')
     "wrong answer for 'short success success failure *" = $workflow.Replace('test "$SUITES" = ''skipped skipped skipped skipped skipped skipped''', 'true')
     "wrong answer for 'unknown *" = $workflow.Replace('*) exit 1', '*) true')

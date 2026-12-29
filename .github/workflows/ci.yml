@@ -37,7 +37,7 @@ jobs:
         # A proposed classifier must not decide which tests its own change gets.
         # The base may not have the script yet on the first run.
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] && git show "$BASE:tools/ci-changes.mjs" > "$RUNNER_TEMP/ci-changes.mjs"; then
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$BASE" =~ ^[0-9a-f]{40}$ ]] && git show "$BASE:tools/ci-changes.mjs" > "$RUNNER_TEMP/ci-changes.mjs"; then
             node "$RUNNER_TEMP/ci-changes.mjs"
           else
             echo 'mode=full' >> "$GITHUB_OUTPUT"

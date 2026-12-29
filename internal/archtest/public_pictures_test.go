@@ -2,9 +2,14 @@ package archtest
 
 import (
 	"bytes"
+	"compress/zlib"
 	"encoding/binary"
 	"fmt"
+	"hash/crc32"
+	"image"
+	"image/color"
 	"image/png"
+	"io"
 	"io/fs"
 	"os"
 	"slices"
@@ -50,6 +55,7 @@ func checkPicture(data []byte) error {
 	if cfg.Width > 4096 || cfg.Height > 4096 {
 		return fmt.Errorf("picture exceeds 4096 pixels per side")
 	}
+	var pixels []byte
 	for rest := data[8:]; len(rest) > 0; {
 		if len(rest) < 12 {
 			return fmt.Errorf("truncated PNG chunk")
@@ -59,7 +65,9 @@ func checkPicture(data []byte) error {
 			return fmt.Errorf("invalid PNG chunk length")
 		}
 		switch string(rest[4:8]) {
-		case "IHDR", "IDAT":
+		case "IHDR":
+		case "IDAT":
+			pixels = append(pixels, rest[8:size-4]...)
 		case "IEND":
 			if size != uint64(len(rest)) {
 				return fmt.Errorf("data after IEND")
@@ -69,8 +77,40 @@ func checkPicture(data []byte) error {
 		}
 		rest = rest[size:]
 	}
-	_, err = png.Decode(bytes.NewReader(data))
-	return err
+	if _, err = png.Decode(bytes.NewReader(data)); err != nil {
+		return err
+	}
+	// The decoder stops at the last pixel and ignores what follows in IDAT.
+	compressed := bytes.NewReader(pixels)
+	z, err := zlib.NewReader(compressed)
+	if err != nil {
+		return err
+	}
+	size, err := io.Copy(io.Discard, io.LimitReader(z, 1<<28))
+	if err != nil {
+		return err
+	}
+	if compressed.Len() != 0 || size != int64(cfg.Height)*(1+int64(cfg.Width)*channels(cfg)) {
+		return fmt.Errorf("data after the last pixel")
+	}
+	return nil
+}
+
+// channels returns the bytes per pixel. Another depth or palette fails above.
+func channels(cfg image.Config) int64 {
+	switch cfg.ColorModel {
+	case color.RGBAModel:
+		return 3
+	case color.NRGBAModel:
+		return 4
+	}
+	return 0
+}
+
+func pngChunk(kind string, data []byte) []byte {
+	out := binary.BigEndian.AppendUint32(nil, uint32(len(data)))
+	out = append(append(out, kind...), data...)
+	return binary.BigEndian.AppendUint32(out, crc32.ChecksumIEEE(out[4:]))
 }
 
 func TestPublicDocsPictures(t *testing.T) {
@@ -85,6 +125,16 @@ func TestPublicDocsPictures(t *testing.T) {
 	corrupt := bytes.Clone(data)
 	corrupt[len(data)-1] ^= 1
 	metadata := slices.Concat(data[:33], []byte("\x00\x00\x00\x00tEXt\x96B\xc5\x85"), data[33:])
+	end := len(data) - 12 // IEND
+	hidden := slices.Concat(data[:end], pngChunk("IDAT", []byte("hidden")), data[end:])
+	// More rows than the header says, inside a correct zlib stream.
+	var long bytes.Buffer
+	z := zlib.NewWriter(&long)
+	if _, err := z.Write(make([]byte, 5)); err != nil || z.Close() != nil {
+		t.Fatal(err)
+	}
+	one := append(binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(nil, 1), 1), 8, 2, 0, 0, 0)
+	rows := slices.Concat(data[:8], pngChunk("IHDR", one), pngChunk("IDAT", long.Bytes()), data[end:])
 	for _, tc := range []struct {
 		name string
 		data []byte
@@ -97,6 +147,8 @@ func TestPublicDocsPictures(t *testing.T) {
 		{"limit", make([]byte, 1<<20+1), true, "at most 1 MiB"},
 		{"metadata", metadata, true, "unexpected PNG chunk"},
 		{"checksum", corrupt, true, "invalid checksum"},
+		{"hidden chunk", hidden, true, "data after the last pixel"},
+		{"hidden rows", rows, true, "too much pixel data"},
 		{"trailing", append(bytes.Clone(data), 0), true, "data after IEND"},
 	} {
 		root := fstest.MapFS{file: {Data: tc.data}}
