@@ -180,8 +180,21 @@ foreach ($control in $controls.GetEnumerator()) {
 
 $console = Join-Path $PSScriptRoot 'check-console.ps1'
 $all = @(Get-ChildItem "$PSScriptRoot/../web/brand/_review/*.test.mjs" -File -Name)
-$first = @(& $console -Plan -Part 1 -Parts 2)
-$second = @(& $console -Plan -Part 2 -Parts 2)
-if (!$first -or !$second -or (Compare-Object -CaseSensitive $all ($first + $second))) {
+# Each job runs on its own computer. Plan every part under several cultures.
+$culture = [cultureinfo]::CurrentCulture
+$plans = @{ 1 = @(); 2 = @() }
+try {
+    foreach ($name in 'en-US', 'th-TH', 'sv-SE', 'tr-TR') {
+        [cultureinfo]::CurrentCulture = $name
+        foreach ($part in 1, 2) { $plans[$part] += (& $console -Plan -Part $part -Parts 2) -join '/' }
+    }
+} finally { [cultureinfo]::CurrentCulture = $culture }
+foreach ($part in 1, 2) {
+    if ($plans[$part].Count -ne 4 -or @($plans[$part] | Select-Object -Unique).Count -ne 1) {
+        throw 'The console split depends on the culture of the computer.'
+    }
+}
+$both = @($plans[1][0] -csplit '/') + @($plans[2][0] -csplit '/')
+if (!$plans[1][0] -or !$plans[2][0] -or $both.Count -ne $all.Count -or (Compare-Object -CaseSensitive $all $both)) {
     throw 'Console parts must cover each test file exactly once.'
 }

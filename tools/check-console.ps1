@@ -19,7 +19,10 @@ function Invoke-ConsolePhase([string] $Name, [scriptblock] $Action) {
 $discovery = [Diagnostics.Stopwatch]::StartNew()
 $root = Split-Path -Parent $PSScriptRoot
 $review = Join-Path $root 'web/brand/_review'
-$files = @(Get-ChildItem -LiteralPath $review -File -Filter '*.test.mjs' | Sort-Object Name)
+# Sort by code point. Sort-Object follows the culture of the computer, and two
+# jobs with another order would leave out one file and run another one twice.
+$files = [IO.FileInfo[]]@(Get-ChildItem -LiteralPath $review -File -Filter '*.test.mjs')
+[Array]::Sort([string[]]$files.Name, $files, [StringComparer]::Ordinal)
 foreach ($required in 'console-ux.test.mjs', 'console-ldaps.test.mjs', 'first-delivery.test.mjs', 'reporting.test.mjs') {
     if ($required -notin $files.Name) { throw "Missing console tests in $required" }
 }
@@ -104,7 +107,7 @@ if ($Parts -eq 2) {
     $load = @(242, 0)
     $bins = @([Collections.Generic.List[object]]::new(), [Collections.Generic.List[object]]::new())
     $weight = { $seconds[$_.Name -creplace '\.test\.mjs$'] ?? 1 }
-    foreach ($file in ($files | Sort-Object @{ Expression = $weight; Descending = $true }, Name)) {
+    foreach ($file in ($files | Sort-Object -Stable -Descending $weight)) {
         $i = $load[0] -le $load[1] ? 0 : 1
         $bins[$i].Add($file)
         $load[$i] += $seconds[$file.Name -creplace '\.test\.mjs$'] ?? 1

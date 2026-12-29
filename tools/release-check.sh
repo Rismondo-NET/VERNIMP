@@ -45,8 +45,8 @@ full_run() {
     api "actions/runs/$run/jobs?filter=latest&per_page=100" > "$work/jobs"
     jq -e --arg commit "$commit" --argjson run "$run" --argjson attempt "$attempt" '
         ([("Classify changes", "Pictures and history", "Go / other", "Checks, history and Windows setup",
-            "Console and Edge", "Verify all checks"), "Go / \(range(1; 8))", "E2E / \(range(1; 8))",
-            "Windows agent and worker / \(range(1; 3))"] | sort) as $names |
+            "Verify all checks"), "Go / \(range(1; 8))", "E2E / \(range(1; 8))",
+            "Console and Edge / \(range(1; 3))", "Windows agent and worker / \(range(1; 3))"] | sort) as $names |
         (.jobs | type == "array") and .total_count == ($names | length) and ([.jobs[].name] | sort) == $names and
         all(.jobs[]; .run_id == $run and .run_attempt == $attempt and .head_sha == $commit and
             .status == "completed" and
