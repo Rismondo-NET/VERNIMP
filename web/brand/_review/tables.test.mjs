@@ -176,17 +176,18 @@ test('headings, columns, address and keyboard in the browser', async (t) => {
   assert.equal(await page.eval('location.hash'), '#certificates');
   assert.equal(await order(), 'web2,web1,web10');
 
-  // Columns: shown at once, kept for the next visit, and one step back to the standard set.
+  // Columns: shown on Apply, kept for the next visit, and one step back to the standard set.
   const standard = await labels();
   await page.eval("document.querySelector('#certificate-columns').focus()");
   await page.key('Enter', 13, '\r');
-  assert.ok(await page.visible('#certificate-columns-menu:popover-open'));
-  await page.click('#certificate-column-serial');
-  await page.click('#certificate-column-renewal');
+  assert.ok(await page.visible('#modal[open] .column-editor'));
+  await page.fill('[aria-label="Add column"]', 'serial');
+  await page.click('[data-field=renewal] [data-edit=trash]');
+  assert.equal(await labels(), standard);
+  await page.click('.column-editor .primary');
   assert.match(await page.text('#certificate-rows'), /0a02/);
   assert.equal((await labels()).includes('Renewal'), false);
-  assert.equal(await page.eval('Vernimp.tables.menuOpen()'), true, 'an automatic refresh waits for the menu');
-  await page.key('Escape', 27);
+
   assert.equal(await page.eval('document.activeElement.id'), 'certificate-columns');
   await page.eval('Vernimp.app.redraw()');
   assert.match(await labels(), /Serial number/);
@@ -194,10 +195,10 @@ test('headings, columns, address and keyboard in the browser', async (t) => {
   assert.match(kept, /serial/);
   assert.doesNotMatch(kept, /web|alpha|nowhere/i, 'no search text or data is stored');
   await page.click('#certificate-columns');
-  await page.click('#certificate-columns-menu [data-table-columns-reset]');
+  await page.click('[data-table-columns-reset]');
+  await page.click('.column-editor .primary');
   assert.equal(await labels(), standard);
   assert.equal(await page.eval("Object.keys(localStorage).some((k) => k.startsWith('vernimp-table:'))"), false);
-  await page.key('Escape', 27);
 
   // The headings still work. A folded column also has an entry in Sort by.
   for (const width of [900, 360]) {
@@ -411,12 +412,14 @@ test('the edge of a heading: mouse, keys, double-click, reload and reset', async
 
   // A column more: the others give way, and the table still fills its box.
   await page.click('#certificate-columns');
-  await page.click('#certificate-column-serial');
+  await page.fill('[aria-label="Add column"]', 'serial');
+  await page.click('.column-editor .primary');
   assert.equal((await widths()).length, kept.length + 1);
   assert.equal(await over(), 0);
-  await page.click('#certificate-column-serial');
+  await page.click('#certificate-columns');
+  await page.click('[data-field=serial] [data-edit=trash]');
+  await page.click('.column-editor .primary');
   near(await widths(), kept, 'without it as before');
-  await page.key('Escape', 27);
 
   // To the least width: nothing lies over the next column. A double-click then fits the content on one line.
   await page.eval("document.querySelector('#certificate-width-name').focus()");
@@ -435,7 +438,8 @@ test('the edge of a heading: mouse, keys, double-click, reload and reset', async
 
   // One button brings back the standard, columns and widths.
   await page.click('#certificate-columns');
-  await page.click('#certificate-columns-menu [data-table-columns-reset]');
+  await page.click('[data-table-columns-reset]');
+  await page.click('.column-editor .primary');
   near(await widths(), start, 'the standard widths');
   assert.equal(await page.eval("Object.keys(localStorage).some((k) => k.startsWith('vernimp-table:'))"), false);
   assert.deepEqual(page.problems, []);
@@ -468,7 +472,13 @@ async function edges(t) {
     over: () => page.eval("(() => { const w = document.querySelector('#certificate-rows .table-wrap'); return w.scrollWidth - w.clientWidth; })()"),
     limits: () => page.eval("(() => { const e = document.querySelector('#certificate-width-name'); return [e.ariaValueMin, e.ariaValueNow, e.ariaValueMax].map(Number); })()"),
     press: (key, times = 1, held = false) => page.eval(`for (let i = 0; i < ${times}; i++) document.getElementById('certificate-width-name').dispatchEvent(new KeyboardEvent('keydown', { key: '${key}', repeat: ${held} && i > 0, bubbles: true, cancelable: true }))`),
-    async column(id) { await page.click('#certificate-columns'); await page.click('#certificate-column-' + id); await page.key('Escape', 27); },
+    async column(id) {
+      await page.click('#certificate-columns');
+      const remove = `[data-field="${id}"] [data-edit=trash]`;
+      if (await page.exists(remove)) await page.click(remove);
+      else await page.fill('[aria-label="Add column"]', id);
+      await page.click('.column-editor .primary');
+    },
     mouse: (type, p) => page.cdp('Input.dispatchMouseEvent', { type, x: p.x, y: p.y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1 }),
     async drag(by) {
       const p = await at(), to = { x: p.x + by, y: p.y };
@@ -560,7 +570,9 @@ test('stored widths that make no sense count as not stored', async (t) => {
   for (const kept of damaged) {
     await f.open(kept);
     assert.deepEqual(await f.widths(), start, kept);
-    assert.equal(await f.page.eval("document.querySelector('#certificate-columns-menu [data-table-columns-reset]').getAttribute('aria-disabled')"), 'true', kept);
+    await f.page.click('#certificate-columns');
+    assert.equal(await f.page.eval("document.querySelector('[data-field=name] input').valueAsNumber"), start[0], kept);
+    await f.page.key('Escape', 27);
   }
   await f.open('{"widths":{"name":0.2,"system":0.6}}');
   assert.ok((await f.widths())[0] < start[0] - 50, 'sound ones are used');
@@ -658,8 +670,8 @@ test('inventory geometry, active filters, copy and folded columns in both themes
   await page.click('[data-remove-filter=""]');
   assert.equal(await page.exists('[data-remove-filter]'), false);
   await page.click('#certificate-columns');
-  await page.click('#certificate-column-serial');
-  await page.key('Escape', 27);
+  await page.fill('[aria-label="Add column"]', 'serial');
+  await page.click('.column-editor .primary');
   assert.match(await page.text('#certificate-columns'), /6\/13/);
   await page.eval("Object.defineProperty(navigator, 'clipboard', {value: {writeText: async text => window.copied = text}})");
   await page.click('#certificate-rows [data-action=copy-value]');
@@ -711,6 +723,10 @@ test('agent headings, values and copy buttons stay aligned after resizing', asyn
   for (const width of [900, 1440, 390, 900]) {
     await page.size(width, 900);
     if (width === 1440) {
+      await page.click('#agent-columns');
+      await page.fill('.column-editor [name=height]', '48');
+      await page.click('.column-editor .primary');
+      assert.deepEqual(await page.eval("[...document.querySelectorAll('#agent-rows tbody tr')].map(row => row.offsetHeight)"), [48, 48]);
       await page.eval("document.querySelector('#agent-width-name').focus()");
       await page.key('ArrowRight', 39);
     }
@@ -782,5 +798,106 @@ test('inventory keeps its rows on a failed remote batch and has a manual fallbac
   await page.wait(count + ' === 160', 'final batch', 3000);
   assert.equal(await page.visible('#remote-more'), false);
   assert.deepEqual(await page.eval("[...document.querySelectorAll('#remote-rows td')].map(e => e.textContent)"), Array.from({length: 160}, (_, i) => 'Item ' + i));
+  assert.deepEqual(page.problems, []);
+});
+
+test('inventory draft, keyboard and drag order, numeric widths, heights and older preferences', async (t) => {
+  const f = await edges(t), { page } = f;
+  const open = () => page.click('#certificate-columns');
+  const apply = () => page.click('.column-editor .primary');
+  const order = () => page.eval("[...document.querySelectorAll('.column-field')].map(e => e.dataset.field)");
+  const height = () => page.eval("getComputedStyle(document.querySelector('#certificate-rows td')).getPropertyValue('--inventory-row')");
+  const start = await f.widths();
+  for (const close of ['Escape', '#close-modal', '[data-cancel]']) {
+    await open();
+    assert.equal(await page.eval('document.activeElement.id'), 'close-modal');
+    await page.key('Tab', 9);
+    assert.ok(await page.eval("document.activeElement.matches('[data-field=name] input')"));
+    assert.equal(await page.exists('[data-field=name] button[data-edit=trash]'), false);
+    await page.fill('[name=height]', '48');
+    await page.fill('[data-field=name] input', '350');
+    await page.click('[data-field=system] [data-edit=trash]');
+    assert.deepEqual(await f.widths(), start);
+    if (close === 'Escape') await page.key('Escape', 27);
+    else await page.click(close);
+    assert.equal(await page.eval('document.activeElement.id'), 'certificate-columns');
+    assert.equal(await f.kept(), null);
+  }
+  await open();
+  const original = await order();
+  await page.eval("document.querySelector('[data-field=system] [data-edit=down]').focus()");
+  await page.key('Enter', 13, '\r');
+  assert.match(await page.text('.column-editor [role=status]'), /System, position 3 of 5/);
+  const point = (id) => page.eval(`(() => { const r = document.querySelector('[data-field=${id}] span').getBoundingClientRect(); return {x:r.x+6,y:r.y+10} })()`);
+  const from = await point('system'), to = await point(original[3]);
+  await f.mouse('mouseMoved', from);
+  await f.mouse('mousePressed', from);
+  await f.mouse('mouseMoved', { ...from, y: from.y + 12 });
+  await f.mouse('mouseMoved', to);
+  await f.mouse('mouseMoved', to);
+  await f.mouse('mouseReleased', to);
+  assert.equal((await order())[3], 'system');
+  await page.fill('[data-field=name] input', '350');
+  await page.fill('[name=height]', '64');
+  await apply();
+  assert.equal((await f.widths())[0], 350);
+  assert.equal(await height(), '64px');
+  await f.redraw();
+  assert.equal((await f.widths())[0], 350);
+  assert.equal(await height(), '64px');
+  assert.equal(await page.eval("document.querySelector('#certificate-rows td:nth-child(4)').dataset.label"), 'System');
+  await open();
+  await page.click('[data-table-columns-reset]');
+  assert.deepEqual(await order(), original);
+  assert.equal(await height(), '64px');
+  await page.click('[data-cancel]');
+  assert.equal((await f.widths())[0], 350);
+  await open();
+  await page.click('[data-table-columns-reset]');
+  await apply();
+  assert.equal(await height(), '56px');
+  assert.equal(await f.kept(), null);
+  await f.open('{"columns":{"name":false,"serial":true},"order":["gone","serial","serial","name"],"height":97}');
+  await open();
+  assert.deepEqual(await order(), ['name', 'serial', ...original.slice(1)]);
+  await page.click('[data-cancel]');
+  await f.open('{"version":42,"order":{},"height":48,"columns":{"serial":true}}');
+  await open();
+  assert.deepEqual(await order(), original);
+  assert.equal(await height(), '56px');
+  assert.deepEqual(page.problems, []);
+});
+
+test('inventory drawer fits small viewports and keeps every chosen field reachable', async (t) => {
+  const f = await edges(t), { page } = f;
+  await page.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'forced-colors', value: 'active' }, { name: 'prefers-reduced-motion', value: 'reduce' }] });
+  await page.click('#certificate-columns');
+  const add = '[aria-label="Add column"]';
+  const choices = await page.eval(`[...document.querySelector('${add}').options].slice(1).map(o=>o.value)`);
+  assert.deepEqual(choices, ['ca', 'bindings', 'team', 'key', 'serial', 'sans', 'template', 'dns']);
+  for (const id of choices) await page.fill(add, id);
+  await page.click('[data-field=serial] [data-edit=fit]');
+  assert.ok(await page.eval("document.querySelector('[data-field=serial] input').valueAsNumber > 0"));
+  for (const width of [1440, 900, 390, 320]) {
+    await page.size(width, 550);
+    assert.ok(await page.eval(`(() => {
+      const area = document.querySelector('.column-scroll'), footer = document.querySelector('.column-actions');
+      return area.scrollWidth <= area.clientWidth && footer.getBoundingClientRect().bottom <= innerHeight &&
+        document.documentElement.scrollWidth <= innerWidth && document.querySelector('#modal').offsetWidth === Math.min(innerWidth,444);
+    })()`), String(width));
+  }
+  await page.fill('[name=height]', '48');
+  await page.click('.column-editor .primary');
+  assert.match(await page.text('#certificate-columns'), /13\/13/);
+  for (const width of [320, 390, 900, 1440]) {
+    await page.size(width, 800);
+    assert.equal(await page.eval(`(() => {
+      const row = document.querySelector('#certificate-rows tbody tr');
+      const labels = [...row.querySelectorAll('td:not([hidden]), .inventory-field > span:first-child')].filter(e => e.offsetWidth).map(e => e.dataset.label ?? e.textContent);
+      return new Set(labels.filter(Boolean)).size;
+    })()`), 13);
+    assert.equal(await f.over(), 0);
+  }
+  assert.equal((await f.kept()).height, 48);
   assert.deepEqual(page.problems, []);
 });

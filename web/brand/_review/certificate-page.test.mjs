@@ -393,7 +393,8 @@ test('the list still leads to everything', () => {
   const { text } = listOf([certificate(), { ...listed(certificate(SPARE)), id: 'c9' }], {}, V, { archived });
   for (const target of ['#secure', '#certificates/new', V.monitor.manualHref(), '#certificates/sign-csr', '#secure?certificate=c1', '#certificates/c1?remove=1']) assert.ok(text.includes(`href="${target}"`), target);
   for (const action of ['replace-certificates', 'archive-certificate', 'delete-certificate']) assert.ok(text.includes(`data-action="${action}"`), action);
-  for (const column of ['bindings', 'team', 'key', 'serial', 'sans', 'template', 'dns']) assert.ok(text.includes(`data-table-column="${column}"`), column);
+  assert.match(text, /id="certificate-columns" aria-haspopup="dialog"/);
+  assert.doesNotMatch(text, /id="certificate-columns-menu"/); // The browser test checks the choices after opening.
 });
 
 // ---- who may do what --------------------------------------------------------------------------

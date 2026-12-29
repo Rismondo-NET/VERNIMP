@@ -4914,8 +4914,8 @@ tr:has(.attempt-sources[open]) > td {
 .inventory .inventory-table :is(th, td):first-child { padding-inline-start: var(--panel-pad); }
 .inventory .inventory-table :is(th, td):last-child { padding-inline-end: var(--panel-pad); }
 .inventory-table th { position: relative; height: var(--inventory-header); white-space: nowrap; border-top: 0; }
-.inventory-table td { height: var(--inventory-row); }
-.inventory-table td[data-label=""] { min-width: calc(44px + 12px + var(--panel-pad)); vertical-align: top; padding-top: 9px; }
+.inventory-table td { height: var(--inventory-row); padding-block: min(4px, calc((var(--inventory-row) - 42px) / 2)); }
+.inventory-table td[data-label=""] { min-width: calc(44px + 12px + var(--panel-pad)); vertical-align: top; padding-top: calc((var(--inventory-row) - 38px) / 2); }
 .inventory-table:has(.inventory-field) td { vertical-align: top; padding-block: 9px; }
 .inventory-table .state { max-width: 100%; overflow-wrap: anywhere; }
 .inventory-table .state .nav-icon { flex: none; }
@@ -4950,7 +4950,7 @@ tr:has(.attempt-sources[open]) > td {
 .inventory-field .tag { margin: 0; }
 @media (max-width: 800px), (pointer: coarse) {
   .inventory { --inventory-copy: 44px; }
-  .inventory :is(button, .table-columns .check, select, input[type=search]), .inventory .inventory-table .table-sort, .inventory .table-scope button {
+  .inventory :is(button, select, input[type=search]), .inventory .inventory-table .table-sort, .inventory .table-scope button {
     min-height: 44px;
     min-width: 44px;
   }
@@ -4972,4 +4972,56 @@ tr:has(.attempt-sources[open]) > td {
   padding: 0;
   overflow: hidden;
   clip-path: inset(50%);
+}
+
+/* Only the fields scroll. Keep the title and actions in reach on a phone. */
+html:has(dialog[open] .column-editor) { overflow: hidden; }
+@media (min-width: 481px) {
+  html:has(dialog[open] .column-editor[data-gutter]) { scrollbar-gutter: stable; }
+}
+dialog:has(.column-editor) {
+  --column-pad: 22px;
+  inset: 0;
+  margin: 0 0 0 auto;
+  width: min(444px, 100%);
+  max-width: 100%;
+  height: 100%;
+  max-height: 100%;
+  padding: 0;
+  border: 0;
+  border-inline-start: 1px solid var(--line);
+  border-radius: 0;
+}
+dialog:has(.column-editor) .dialog-close { min-height: 36px; width: 36px; right: var(--column-pad); outline-offset: -2px; }
+#modal-body:has(.column-editor), .column-editor { height: 100%; }
+.column-editor { display: flex; flex-direction: column; font-variant-numeric: tabular-nums; }
+.column-editor h2 { margin: 0; padding: 21px 64px 21px var(--column-pad); border-bottom: 1px solid var(--line); }
+.column-scroll { flex: 1; overflow: auto; overscroll-behavior: contain; padding: var(--column-pad); }
+.column-scroll p { color: var(--muted); font-size: var(--type-supporting); margin-block: var(--space-4); }
+.column-scroll > select { margin-top: var(--space-4); }
+.column-scroll label, .column-actions, .column-field { display: flex; align-items: center; gap: var(--space-2); }
+.column-scroll label { justify-content: space-between; font-size: var(--type-body); }
+.column-scroll label select { margin: 0; width: auto; }
+.column-field { min-height: 54px; border-bottom: 1px solid var(--line); padding-block: var(--space-1); }
+.column-field[draggable=true] { cursor: grab; }
+.column-field.drop { border-top: 2px solid var(--focus); }
+.column-field span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.column-field small { font-size: var(--type-supporting); color: var(--muted); width: 112px; text-align: end; }
+.column-field input { width: 70px; padding: var(--space-1); margin: 0; }
+.column-editor button:not(.primary) { font-weight: var(--weight-regular); }
+.column-field :is(button, input) { min-height: 32px; flex: none; }
+.column-field button { min-width: 32px; padding: var(--space-1); }
+.column-field .nav-icon { width: 17px; height: 17px; flex: none; }
+.column-field > .nav-icon { width: 12px; }
+.column-actions { border-top: 1px solid var(--line); padding: var(--space-4) var(--column-pad); flex-wrap: wrap; }
+.column-actions button { min-height: 38px; padding: var(--space-2) 10px; }
+.column-actions button:first-child { margin-right: auto; }
+@media (max-width: 480px) {
+  dialog:has(.column-editor) { --column-pad: 14px; }
+  .column-field { gap: var(--space-1); }
+  .column-field small { width: 104px; }
+}
+@media (max-width: 370px) {
+  .column-field { flex-wrap: wrap; justify-content: flex-end; padding-block: var(--space-2); }
+  .column-field span { flex-basis: calc(100% - 20px); }
 }

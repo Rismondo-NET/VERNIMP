@@ -92,7 +92,7 @@
   function remembered(key) {
     try {
       const saved = JSON.parse(localStorage.getItem(store() + key));
-      return saved && typeof saved === 'object' ? saved : {};
+      return saved && typeof saved === 'object' && !Array.isArray(saved) && !(saved.version > 1) ? saved : {};
     } catch {
       return {}; // No storage, or not ours: the standard view.
     }
@@ -108,7 +108,7 @@
       else localStorage.removeItem(store() + key);
       unsaved.delete(store() + key);
     } catch {
-      unsaved.set(store() + key, { columns: undefined, sort: undefined, widths: undefined, over: undefined, ...next });
+      unsaved.set(store() + key, { columns: undefined, order: undefined, height: undefined, sort: undefined, widths: undefined, over: undefined, ...next });
     }
   }
 
@@ -377,7 +377,10 @@
   function drawWidths(key, spec, rows) {
     const table = rows.querySelector('table');
     if (!table) return null;
-    if (spec.inventory) return inventoryWidths(key, spec, rows, table);
+    if (spec.inventory) {
+      rows.style.setProperty('--inventory-row', rowHeight(key) + 'px');
+      return inventoryWidths(key, spec, rows, table);
+    }
     const { widths } = keptWidths(key), sized = labelled(key, spec).some((c) => widths[c.id]);
     if (!sized) {
       table.classList.remove('is-sized');
@@ -412,8 +415,11 @@
     return [...new Set(items.map(filter.value).filter(Boolean))].sort(collator.compare).map((v) => [v, filter.words?.(v) || v]);
   };
   const shownColumns = (key, spec) => {
-    const saved = preference(key).columns || {};
-    return spec.columns.filter((c) => c.locked || (typeof saved[c.id] === 'boolean' ? saved[c.id] : !c.optional));
+    const { columns: saved, order } = preference(key);
+    const shown = spec.columns.filter((c) => c.locked || (typeof saved?.[c.id] === 'boolean' ? saved[c.id] : !c.optional));
+    if (!spec.inventory || !Array.isArray(order)) return shown;
+    const rank = (c) => c.locked ? (c.label ? -1 : Infinity) : order.includes(c.id) ? order.indexOf(c.id) : order.length;
+    return shown.sort((a, b) => rank(a) - rank(b));
   };
   const choosable = (spec) => spec.columns.filter((c) => !c.locked);
   const directionWords = (column, direction) => (column.words || TYPES[column.type || 'text'].words)[direction === 'desc' ? 1 : 0];
@@ -504,13 +510,134 @@
     return html`${active}${active.length > 1 && html`<button type="button" id="${key}-clear" data-remove-filter="">Clear all</button>`}`;
   }
 
+  // The dialog outlives the table on a live redraw. Always apply to the current button's table.
+  const inventories = new WeakMap();
+  const heights = [48, 56, 64];
+  const rowHeight = (key) => heights.find((h) => h === preference(key).height) || 56;
+
+  function editColumns(key, spec, gauge) {
+    const owner = store(), all = spec.columns.filter((c) => c.label);
+    const current = () => owner === store() ? document.getElementById(key + '-columns') : null;
+    const table = () => inventories.get(current());
+    let draft = labelled(key, spec), reset = false, dragging;
+    const sizes = new Map(), original = new Map(draft.map((c, i) => [c.id, Math.round(gauge?.now[i]) || '']));
+    const gutter = document.documentElement.clientWidth < window.innerWidth;
+    const body = V.ui.openModal(html`<form class="column-editor" ${gutter && html`data-gutter`}>
+      <h2 id="modal-title">Edit columns</h2>
+      <div class="column-scroll">
+        <p>Drag to reorder or use the arrows. Widths are in pixels.</p>
+        <div class="column-fields"></div>
+        <select aria-label="Add column"></select>
+        <p>Extra fields appear under the name when space is short.</p>
+        <label>Row height<select name="height">${heights.map((h) => html`<option value="${h}">${h} px</option>`)}</select></label>
+        <span class="visually-hidden" role="status"></span>
+      </div>
+      <div class="column-actions"><button type="button" data-table-columns-reset>Reset</button>
+        <button type="button" data-cancel>Cancel</button><button class="primary" type="submit">Apply</button></div>
+    </form>`);
+    const form = body.querySelector('form'), fields = form.querySelector('.column-fields');
+    const add = form.querySelector('select'), height = form.elements.height, status = form.querySelector('[role=status]');
+    height.value = rowHeight(key);
+    const action = (name, icon, label, disabled = false) => html`<button type="button" data-edit="${icon}" aria-label="${name} ${label}" title="${name}" ${disabled && html`disabled`}>${V.ui.shape(icon)}</button>`;
+    function paint() {
+      const available = all.filter((c) => !draft.includes(c));
+      put(add, html`<option value="">${available.length ? '＋ Add column' : 'All columns shown'}</option>${available.map((c) => html`<option value="${c.id}">${c.label}</option>`)}`);
+      add.disabled = !available.length;
+      put(fields, draft.map((c, i) => html`<div class="column-field" data-field="${c.id}" draggable="${!!i}" tabindex="-1">
+        ${i > 0 && V.ui.shape('grip')}<span>${c.label}</span>
+        <input type="number" min="1" max="9999" aria-label="Width of ${c.label} in pixels" placeholder="Auto"
+          value="${sizes.get(c.id) ?? (reset ? '' : original.get(c.id) ?? '')}">
+        <button type="button" data-edit="fit" aria-label="Fit ${c.label}" ${!table()?.hasRows() && html`disabled`}>Fit</button>
+        ${i ? html`${action('Move up', 'up', c.label, i === 1)}${action('Move down', 'down', c.label, i === draft.length - 1)}${action('Remove', 'trash', c.label)}`
+          : html`<small>Pinned</small>`}
+      </div>`));
+    }
+    function move(from, to, direction) {
+      if (from < 1 || to < 1 || to >= draft.length || from === to) return;
+      const [column] = draft.splice(from, 1);
+      draft.splice(to, 0, column);
+      paint();
+      const row = fields.children[to];
+      (row.querySelector(`[data-edit="${direction}"]:enabled`) || row).focus();
+      status.textContent = `${column.label}, position ${to + 1} of ${draft.length}.`;
+    }
+    const index = (e) => Array.prototype.indexOf.call(fields.children, e.target.closest('.column-field'));
+    fields.addEventListener('input', (e) => sizes.set(draft[index(e)].id, e.target.value));
+    fields.addEventListener('click', (e) => {
+      const op = e.target.closest('button')?.dataset.edit, i = index(e);
+      if (op === 'fit') {
+        const width = table()?.fit(draft[i].id);
+        if (width) {
+          sizes.set(draft[i].id, width);
+          fields.children[i].querySelector('input').value = width;
+          status.textContent = `${draft[i].label}, ${width} pixels.`;
+        }
+      } else if (op === 'trash') {
+        status.textContent = `${draft.splice(i, 1)[0].label} removed.`;
+        paint();
+        add.focus();
+      } else if (op === 'up' || op === 'down') move(i, i + (op === 'up' ? -1 : 1), op);
+    });
+    fields.addEventListener('dragstart', (e) => {
+      if (e.target.matches('input')) return e.preventDefault();
+      dragging = index(e);
+      e.dataTransfer.setData('text/plain', draft[dragging].label);
+    });
+    const clear = () => fields.querySelector('.drop')?.classList.remove('drop');
+    fields.addEventListener('dragover', (e) => {
+      clear();
+      const i = index(e);
+      if (dragging > 0 && i > 0 && i !== dragging) {
+        e.preventDefault();
+        fields.children[i].classList.add('drop');
+      }
+    });
+    fields.addEventListener('dragend', () => { dragging = null; clear(); });
+    fields.addEventListener('drop', (e) => {
+      e.preventDefault();
+      if (dragging > 0) move(dragging, index(e));
+      dragging = null;
+      clear();
+    });
+    add.addEventListener('change', () => {
+      const column = all.find((c) => c.id === add.value);
+      if (!column) return;
+      draft.push(column);
+      paint();
+      fields.lastElementChild.focus();
+      status.textContent = `${column.label} added.`;
+    });
+    form.querySelector('[data-table-columns-reset]').addEventListener('click', () => {
+      draft = all.filter((c) => c.locked || !c.optional);
+      sizes.clear();
+      height.value = 56;
+      reset = true;
+      paint();
+      status.textContent = 'Default columns, widths and row height. Choose Apply to keep them.';
+    });
+    form.querySelector('[data-cancel]').addEventListener('click', () => V.ui.closeModal());
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      table()?.apply(draft.map((c) => c.id), +height.value, reset, sizes);
+      V.ui.closeModal();
+    });
+    paint();
+    document.getElementById('close-modal').focus();
+    body.closest('dialog').addEventListener('close', () => {
+      if (body.closest('dialog').open) return;
+      if (form.isConnected) V.ui.closeModal();
+      current()?.focus({ preventScroll: true });
+    }, { once: true });
+  }
+
   const isDefault = (key) => { return !Object.keys({ ...preference(key).columns, ...keptWidths(key).widths }).length; };
   const columnCount = (key, spec) => `${labelled(key, spec).length}/${spec.columns.filter((c) => c.label).length}`;
   const columnsMenu = (key, spec) => {
+    if (spec.inventory) return html`<button type="button" id="${key}-columns" aria-haspopup="dialog">${V.ui.shape('columns')}Columns <span class="muted">${columnCount(key, spec)}</span></button>`;
     const shown = new Set(shownColumns(key, spec).map((c) => c.id));
     // A list whose columns are all fixed has only widths to reset, so the button appears with the first of them.
     const some = choosable(spec).length > 0;
-    return !spec.layout && html`<button type="button" id="${key}-columns" ${!some && isDefault(key) && html`hidden`} popovertarget="${key}-columns-menu" aria-haspopup="dialog">${spec.inventory ? html`${V.ui.shape('columns')}Columns <span class="muted">${columnCount(key, spec)}</span>` : 'Columns'}</button>
+    return !spec.layout && html`<button type="button" id="${key}-columns" ${!some && isDefault(key) && html`hidden`} popovertarget="${key}-columns-menu" aria-haspopup="dialog">Columns</button>
       <div id="${key}-columns-menu" class="connection-more table-columns" popover role="dialog" aria-label="Columns of ${spec.caption}">
         ${some && html`<fieldset><legend>Show columns</legend>${choosable(spec).map((c) => html`<label class="check"><input type="checkbox" id="${key}-column-${c.id}" data-table-column="${c.id}"
           ${shown.has(c.id) && html`checked`} /> <span>${c.label}</span></label>`)}</fieldset>`}
@@ -850,7 +977,7 @@
       // Now there is something to reset, so the way to it is shown.
       root.hidden = false;
       get('columns').hidden = false;
-      menu.querySelector('[data-table-columns-reset]').setAttribute('aria-disabled', 'false');
+      menu?.querySelector('[data-table-columns-reset]').setAttribute('aria-disabled', 'false');
     };
     const fitColumn = (edge) => {
       const g = begin(edge);
@@ -982,6 +1109,55 @@
     });
 
     const menu = get('columns-menu');
+    if (spec.inventory) {
+      const button = get('columns');
+      button.addEventListener('click', () => editColumns(key, spec, gauged));
+      inventories.set(button, {
+        hasRows: () => !!gauged,
+        fit(id) {
+          const column = spec.columns.find((c) => c.id === id);
+          if (!column || !gauged) return;
+          const at = labelled(key, spec).indexOf(column);
+          if (at >= 0 && at < gauged.now.length) return fitWidth({ ...gauged, at });
+          // A newly added or folded field has no visible cells to measure.
+          const probe = document.createElement('div');
+          probe.className = 'inventory-probe';
+          const visible = select(items, spec, state).slice(0, gauged.table.tBodies[0].rows.length);
+          put(probe, V.ui.table(['', column, ''], visible.map((item) => ['', column.cell(item), '']), '', true));
+          rows.append(probe);
+          const width = gauge(probe).wide[0];
+          probe.remove();
+          return width;
+        },
+        apply(ids, height, reset, sizes) {
+          const all = spec.columns.filter((c) => c.label);
+          const columns = Object.fromEntries(all.filter((c) => !c.locked && ids.includes(c.id) === !!c.optional).map((c) => [c.id, !!c.optional]));
+          const order = ids.filter((id) => all.some((c) => c.id === id));
+          const natural = all.filter((c) => order.includes(c.id));
+          const widths = reset ? {} : { ...keptWidths(key).widths };
+          const box = gauged?.box || rows.clientWidth || 1;
+          for (const [id, width] of sizes) {
+            if (+width) widths[id] = Math.min(WIDEST, Math.max(0.001, width / box));
+            else delete widths[id];
+          }
+          remember(key, { columns: Object.keys(columns).length ? columns : undefined,
+            order: natural.some((c, i) => c.id !== order[i]) ? order : undefined, height: height === 56 ? undefined : height,
+            widths: Object.keys(widths).length ? widths : undefined, over: undefined });
+          update();
+          if (!gauged || !sizes.size) return;
+          // Honour numeric requests first. Other columns share the remainder down to their minimums.
+          const g = gauged, shown = labelled(key, spec).slice(0, g.now.length);
+          const wanted = shown.map((c) => +sizes.get(c.id) || 0);
+          if (!wanted.some(Boolean)) return;
+          const least = g.least.map((w, i) => Math.max(w, wanted[i]));
+          const fits = sum(least) <= g.box && wanted.includes(0);
+          const weights = g.now.map((w, i) => fits ? (wanted[i] ? 0 : w) : wanted[i] || g.least[i]);
+          g.over = 0;
+          keepWidths(g, spread(weights, fits ? least : g.least, g.box));
+        },
+      });
+      return;
+    }
     menu?.addEventListener('change', (event) => {
       const id = event.target.dataset.tableColumn;
       const column = spec.columns.find((c) => c.id === id);
