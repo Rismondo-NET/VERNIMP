@@ -89,28 +89,35 @@
     const session = V.app?.session;
     return session?.user?.id ? `vernimp-table:${session.activeTenantId || ''}:${session.user.id}:` : '';
   };
-  function remembered(key) {
+  // A newer client owns its record. As with unavailable storage, keep our edits in this window only.
+  const unsaved = new Map();
+  function preference(key, change) {
+    const id = store() + key;
+    let saved = {}, writable = false;
     try {
-      const saved = JSON.parse(localStorage.getItem(store() + key));
-      return saved && typeof saved === 'object' && !Array.isArray(saved) && !(saved.version > 1) ? saved : {};
-    } catch {
-      return {}; // No storage, or not ours: the standard view.
-    }
-  }
-  const unsaved = new Map(); // Holds the choice for this page when the browser keeps nothing.
-  const preference = (key) => ({ ...remembered(key), ...unsaved.get(store() + key) });
-  function remember(key, change) {
-    if (!store()) return;
-    const next = { ...preference(key), ...change };
+      const text = localStorage.getItem(id);
+      writable = true;
+      const record = JSON.parse(text);
+      if (record && typeof record === 'object' && !Array.isArray(record)) {
+        if (record.version > 1) writable = false;
+        else saved = record;
+      }
+    } catch { /* Missing or malformed preferences use defaults. */ }
+    const current = unsaved.get(id) || saved;
+    if (!change) return current;
+    const next = { ...current, ...change };
     for (const name of Object.keys(next)) if (next[name] === undefined) delete next[name];
-    try {
-      if (Object.keys(next).length) localStorage.setItem(store() + key, JSON.stringify(next));
-      else localStorage.removeItem(store() + key);
-      unsaved.delete(store() + key);
-    } catch {
-      unsaved.set(store() + key, { columns: undefined, order: undefined, height: undefined, sort: undefined, widths: undefined, over: undefined, ...next });
+    if (writable) {
+      try {
+        if (Object.keys(next).length) localStorage.setItem(id, JSON.stringify(next));
+        else localStorage.removeItem(id);
+        unsaved.delete(id);
+        return;
+      } catch { /* No storage. */ }
     }
+    unsaved.set(id, next);
   }
+  const remember = (key, change) => { if (store()) preference(key, change); };
 
   const address = () => (typeof location === 'undefined' ? '' : location.hash || '');
   const named = (spec, name) => (spec.prefix ? `${spec.prefix}.${name}` : name);
@@ -267,10 +274,11 @@
     say(g, widths);
   }
   const labelled = (key, spec) => shownColumns(key, spec).filter((c) => c.label);
+  const measuredIds = (key, spec, g) => (g.ids || labelled(key, spec).map((c) => c.id)).slice(0, g.named.length);
   /** The remembered widths in the box of `g`. The columns that are shown share it out; it gets wider only for `over` or their least widths. */
   function arranged(key, spec, g) {
-    const kept = keptWidths(key), columns = labelled(key, spec).slice(0, g.named.length);
-    const shares = columns.map((c) => kept.widths[c.id] || 0);
+    const kept = keptWidths(key), columns = measuredIds(key, spec, g);
+    const shares = columns.map((id) => kept.widths[id] || 0);
     const over = g.inventory ? 0 : Math.min(kept.over, Math.max(0, sum(shares) - 1)); // Less when a column of the wide table is hidden.
     const wanted = shares.map((s, i) => s * g.box || Math.min(g.wide[i], g.inventory ? g.box * (i ? 0.3 : 0.5) : g.box / columns.length));
     return { over, widths: spread(wanted, g.least, Math.max(g.box, sum(g.least)) + over * g.box) };
@@ -326,7 +334,8 @@
   function inventoryWidths(key, spec, rows, table) {
     const wrap = table.parentElement;
     if (!wrap.clientWidth) return null;
-    const heads = [...table.tHead.rows[0].cells], total = labelled(key, spec).length;
+    const heads = [...table.tHead.rows[0].cells], ids = heads.map((head) => head.dataset.inventoryColumn).filter(Boolean);
+    const total = ids.length;
     let sample = samples.get(table);
     if (sample?.font !== rootFont()) {
       const probe = document.createElement('div'), copy = table.cloneNode(false);
@@ -361,9 +370,10 @@
       if (table.contains(focused) && document.activeElement !== focused) focused.focus({ preventScroll: true });
       sample.keep = keep;
     }
-    query(key, spec).folded = keep < total;
-    rows.parentElement.querySelector('.inventory-active select').hidden = keep === total;
-    const g = { inventory: true, table, heads, box, total, font: sample.font, natural: sample.natural, end: sample.end,
+    const state = query(key, spec);
+    state.showOrder = keep < total || (!!state.sort.by && !ids.includes(state.sort.by));
+    rows.parentElement.querySelector('.inventory-active select').hidden = !state.showOrder;
+    const g = { inventory: true, table, heads, box, total, ids, font: sample.font, natural: sample.natural, end: sample.end,
       named: sample.named.slice(0, keep), least: sample.least.slice(0, keep), wide: sample.wide.slice(0, keep) };
     g.least[0] = Math.min(box, g.least[0]);
     setWidths(g, g.now = arranged(key, spec, g).widths);
@@ -376,7 +386,10 @@
    */
   function drawWidths(key, spec, rows) {
     const table = rows.querySelector('table');
-    if (!table) return null;
+    if (!table) {
+      if (spec.inventory) rows.parentElement.querySelector('.inventory-active select').hidden = !query(key, spec).sort.by;
+      return null;
+    }
     if (spec.inventory) {
       rows.style.setProperty('--inventory-row', rowHeight(key) + 'px');
       return inventoryWidths(key, spec, rows, table);
@@ -475,9 +488,9 @@
       if (!c.label) return fit('');
       const edge = c !== last && html`<span class="table-edge" id="${key}-width-${c.id}" data-table-width="${c.id}" role="separator" tabindex="0" aria-orientation="vertical"
         aria-label="Width of ${c.label}" title="Drag or use the arrow keys. Double-click or Enter fits the content."></span>`;
-      if (!c.value && !c.sort) return { label: c.label, fit: c.fit, head: c.label, edge };
+      if (!c.value && !c.sort) return { id: c.id, label: c.label, fit: c.fit, head: c.label, edge };
       const on = c.id === state.sort.by;
-      return { label: c.label, fit: c.fit, edge, sort: on ? (state.sort.direction === 'desc' ? 'descending' : 'ascending') : 'none',
+      return { id: c.id, label: c.label, fit: c.fit, edge, sort: on ? (state.sort.direction === 'desc' ? 'descending' : 'ascending') : 'none',
         head: html`<button type="button" class="table-sort" id="${key}-sort-${c.id}" data-table-sort="${c.id}"
           >${c.label}<span class="table-sort-mark" aria-hidden="true">${on ? (state.sort.direction === 'desc' ? '↓' : '↑') : '↕'}</span></button>` };
     });
@@ -512,8 +525,17 @@
 
   // The dialog outlives the table on a live redraw. Always apply to the current button's table.
   const inventories = new WeakMap();
+  window.addEventListener?.('storage', (event) => {
+    for (const root of document.querySelectorAll('.inventory [data-table]')) {
+      const key = root.dataset.table;
+      if (event.key === null || event.key === store() + key) inventories.get(document.getElementById(key + '-columns'))?.update();
+    }
+  });
   const heights = [48, 56, 64];
-  const rowHeight = (key) => heights.find((h) => h === preference(key).height) || 56;
+  const rowHeight = (key) => {
+    const { height } = preference(key);
+    return heights.includes(height) ? height : 56;
+  };
 
   function editColumns(key, spec, gauge) {
     const owner = store(), all = spec.columns.filter((c) => c.label);
@@ -540,17 +562,23 @@
     height.value = rowHeight(key);
     const action = (name, icon, label, disabled = false) => html`<button type="button" data-edit="${icon}" aria-label="${name} ${label}" title="${name}" ${disabled && html`disabled`}>${V.ui.shape(icon)}</button>`;
     function paint() {
+      // A partial number (for example a lone minus) has an empty .value. Keep the actual input.
+      const inputs = new Map([...fields.children].map((row) => [row.dataset.field, row.querySelector('input')]));
       const available = all.filter((c) => !draft.includes(c));
       put(add, html`<option value="">${available.length ? '＋ Add column' : 'All columns shown'}</option>${available.map((c) => html`<option value="${c.id}">${c.label}</option>`)}`);
       add.disabled = !available.length;
       put(fields, draft.map((c, i) => html`<div class="column-field" data-field="${c.id}" draggable="${!!i}" tabindex="-1">
         ${i > 0 && V.ui.shape('grip')}<span>${c.label}</span>
         <input type="number" min="1" max="9999" aria-label="Width of ${c.label} in pixels" placeholder="Auto"
-          value="${sizes.get(c.id) ?? (reset ? '' : original.get(c.id) ?? '')}">
+          value="${reset ? '' : original.get(c.id) ?? ''}">
         <button type="button" data-edit="fit" aria-label="Fit ${c.label}" ${!table()?.hasRows() && html`disabled`}>Fit</button>
         ${i ? html`${action('Move up', 'up', c.label, i === 1)}${action('Move down', 'down', c.label, i === draft.length - 1)}${action('Remove', 'trash', c.label)}`
           : html`<small>Pinned</small>`}
       </div>`));
+      for (const row of fields.children) {
+        const input = inputs.get(row.dataset.field);
+        if (input) row.querySelector('input').replaceWith(input);
+      }
     }
     function move(from, to, direction) {
       if (from < 1 || to < 1 || to >= draft.length || from === to) return;
@@ -562,7 +590,10 @@
       status.textContent = `${column.label}, position ${to + 1} of ${draft.length}.`;
     }
     const index = (e) => Array.prototype.indexOf.call(fields.children, e.target.closest('.column-field'));
-    fields.addEventListener('input', (e) => sizes.set(draft[index(e)].id, e.target.value));
+    fields.addEventListener('input', (e) => {
+      const input = e.target;
+      sizes.set(draft[index(e)].id, input.validity.badInput ? NaN : input.value);
+    });
     fields.addEventListener('click', (e) => {
       const op = e.target.closest('button')?.dataset.edit, i = index(e);
       if (op === 'fit') {
@@ -573,6 +604,7 @@
           status.textContent = `${draft[i].label}, ${width} pixels.`;
         }
       } else if (op === 'trash') {
+        sizes.delete(draft[i].id);
         status.textContent = `${draft.splice(i, 1)[0].label} removed.`;
         paint();
         add.focus();
@@ -610,6 +642,7 @@
     form.querySelector('[data-table-columns-reset]').addEventListener('click', () => {
       draft = all.filter((c) => c.locked || !c.optional);
       sizes.clear();
+      fields.replaceChildren();
       height.value = 56;
       reset = true;
       paint();
@@ -618,16 +651,28 @@
     form.querySelector('[data-cancel]').addEventListener('click', () => V.ui.closeModal());
     form.addEventListener('submit', (e) => {
       e.preventDefault();
-      table()?.apply(draft.map((c) => c.id), +height.value, reset, sizes);
+      const ids = draft.map((c) => c.id);
+      if (!heights.includes(+height.value)) return;
+      for (const width of sizes.values()) {
+        if (width !== '' && (!Number.isInteger(+width) || +width < 1 || +width > 9999)) return;
+      }
+      table()?.apply(ids, +height.value, reset, sizes);
       V.ui.closeModal();
     });
     paint();
     document.getElementById('close-modal').focus();
-    body.closest('dialog').addEventListener('close', () => {
-      if (body.closest('dialog').open) return;
+    const modal = body.closest('dialog');
+    function closed() {
+      // Expiry temporarily closes the dialog. The same form resumes after sign-in.
+      if (form.isConnected && (V.app.expired || modal.open) && owner === store()) {
+        modal.addEventListener('close', closed, { once: true });
+        return;
+      }
+      if (modal.open) return;
       if (form.isConnected) V.ui.closeModal();
       current()?.focus({ preventScroll: true });
-    }, { once: true });
+    }
+    modal.addEventListener('close', closed, { once: true });
   }
 
   const isDefault = (key) => { return !Object.keys({ ...preference(key).columns, ...keptWidths(key).widths }).length; };
@@ -667,7 +712,7 @@
    */
   function list(key, items, spec) {
     const state = query(key, spec);
-    const choice = (id, label, options, value) => html`<select id="${key}-${id}" aria-label="${label}" aria-controls="${key}-rows"${spec.inventory && !state.folded && html` hidden`}>
+    const choice = (id, label, options, value) => html`<select id="${key}-${id}" aria-label="${label}" aria-controls="${key}-rows"${spec.inventory && !state.showOrder && html` hidden`}>
       ${options.map(([v, text]) => html`<option value="${v}" ${v === value && html`selected`}>${text}</option>`)}</select>`;
     const orders = sortable(spec).flatMap((c) => (TYPES[c.type || 'text'].first === 'desc' ? ['desc', 'asc'] : ['asc', 'desc'])
       .map((direction) => [sortText({ by: c.id, direction }), `${c.label}, ${directionWords(c, direction)}`]));
@@ -774,8 +819,14 @@
       gauged = null;
       if (dragging()?.rows === rows) endDrag();
     }
+    // A resize or batch can arrive before the other window's storage event.
+    function staleLayout() {
+      if (!spec.inventory || !gauged) return false;
+      const columns = labelled(key, spec);
+      return columns.length !== gauged.ids.length || columns.some((c, i) => c.id !== gauged.ids[i]);
+    }
     function update(append = false) {
-      const start = append ? rows.querySelector('tbody')?.rows.length : 0;
+      const start = append && !staleLayout() ? rows.querySelector('tbody')?.rows.length : 0;
       const { count, body, remaining, elsewhere } = result(key, items, spec, start);
       if (start) {
         const batch = document.createElement('tbody');
@@ -968,7 +1019,7 @@
     const keepWidths = (g, widths) => {
       const round = (n) => Math.round(n * 1e5) / 1e5;
       const over = Math.min(Math.max(round(g.over + (sum(widths) - sum(g.now)) / g.box), 0), WIDEST - 1);
-      const shares = labelled(key, spec).slice(0, widths.length).map((c, i) => [c.id, Math.min(round(widths[i] / g.box), WIDEST)]);
+      const shares = measuredIds(key, spec, g).map((id, i) => [id, Math.min(round(widths[i] / g.box), WIDEST)]);
       remember(key, { widths: { ...keptWidths(key).widths, ...Object.fromEntries(shares) }, over: over || undefined });
       // The same widths as after the next redraw. The next step of a held key goes on from them.
       const next = arranged(key, spec, g);
@@ -1038,6 +1089,7 @@
     new ResizeObserver(([{ contentRect }]) => {
       if (contentRect.width === width) return;
       width = contentRect.width;
+      if (staleLayout()) return update();
       if (dragging()?.rows === rows) drag.resized = true;
       else gauged = drawWidths(key, spec, rows);
     }).observe(rows);
@@ -1111,13 +1163,16 @@
     const menu = get('columns-menu');
     if (spec.inventory) {
       const button = get('columns');
-      button.addEventListener('click', () => editColumns(key, spec, gauged));
+      button.addEventListener('click', () => {
+        if (staleLayout()) update();
+        editColumns(key, spec, gauged);
+      });
       inventories.set(button, {
-        hasRows: () => !!gauged,
+        update, hasRows: () => !!gauged,
         fit(id) {
           const column = spec.columns.find((c) => c.id === id);
           if (!column || !gauged) return;
-          const at = labelled(key, spec).indexOf(column);
+          const at = gauged.ids.indexOf(id);
           if (at >= 0 && at < gauged.now.length) return fitWidth({ ...gauged, at });
           // A newly added or folded field has no visible cells to measure.
           const probe = document.createElement('div');
@@ -1137,6 +1192,7 @@
           const widths = reset ? {} : { ...keptWidths(key).widths };
           const box = gauged?.box || rows.clientWidth || 1;
           for (const [id, width] of sizes) {
+            if (!order.includes(id)) continue;
             if (+width) widths[id] = Math.min(WIDEST, Math.max(0.001, width / box));
             else delete widths[id];
           }
@@ -1146,8 +1202,8 @@
           update();
           if (!gauged || !sizes.size) return;
           // Honour numeric requests first. Other columns share the remainder down to their minimums.
-          const g = gauged, shown = labelled(key, spec).slice(0, g.now.length);
-          const wanted = shown.map((c) => +sizes.get(c.id) || 0);
+          const g = gauged;
+          const wanted = measuredIds(key, spec, g).map((id) => +sizes.get(id) || 0);
           if (!wanted.some(Boolean)) return;
           const least = g.least.map((w, i) => Math.max(w, wanted[i]));
           const fits = sum(least) <= g.box && wanted.includes(0);

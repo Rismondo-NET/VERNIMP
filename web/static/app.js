@@ -1877,6 +1877,7 @@
       return location.reload();
     }
     if (app.expired && (!before || before.id !== session.user.id || before.role !== session.user.role)) {
+      closeModal();
       V.ui.clearEditorDraft();
       return location.reload();
     }
@@ -1935,6 +1936,7 @@
       return location.reload();
     }
     api.forgetSession();
+    closeModal();
     V.ui.clearEditorDraft();
     app.session = null;
     put($('#main'), '');

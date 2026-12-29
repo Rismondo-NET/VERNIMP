@@ -5018,10 +5018,16 @@ dialog:has(.column-editor) .dialog-close { min-height: 36px; width: 36px; right:
 .column-actions button:first-child { margin-right: auto; }
 @media (max-width: 480px) {
   dialog:has(.column-editor) { --column-pad: 14px; }
-  .column-field { gap: var(--space-1); }
-  .column-field small { width: 104px; }
 }
-@media (max-width: 370px) {
-  .column-field { flex-wrap: wrap; justify-content: flex-end; padding-block: var(--space-2); }
+.column-field input:invalid { outline: 2px solid var(--red); }
+@media (max-width: 800px), (pointer: coarse) {
+  dialog:has(.column-editor) .dialog-close, .column-editor :is(button, input, select) {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  dialog:has(.column-editor) .dialog-close { top: var(--space-3); }
+  .column-field { flex-wrap: wrap; justify-content: flex-end; gap: var(--space-1); padding-block: var(--space-2); }
   .column-field span { flex-basis: calc(100% - 20px); }
+  .column-field small { width: 140px; }
+  .column-actions { gap: var(--space-1); }
 }

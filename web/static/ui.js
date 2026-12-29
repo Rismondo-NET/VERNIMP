@@ -283,7 +283,7 @@
         </caption>
         <thead role="rowgroup">
           <tr role="row">
-            ${cols.map((c) => html`<th scope="col" role="columnheader" class="${c.fit ? 'fit' : ''}" ${c.edge && html`aria-label="${c.label}"`} ${c.sort && html`aria-sort="${c.sort}"`}>${c.head || c.label}${c.edge}</th>`)}
+            ${cols.map((c) => html`<th scope="col" role="columnheader"${inventory && c.id && html` data-inventory-column="${c.id}"`} class="${c.fit ? 'fit' : ''}" ${c.edge && html`aria-label="${c.label}"`} ${c.sort && html`aria-sort="${c.sort}"`}>${c.head || c.label}${c.edge}</th>`)}
           </tr>
         </thead>
         <tbody role="rowgroup">

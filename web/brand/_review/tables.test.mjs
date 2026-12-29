@@ -901,3 +901,103 @@ test('inventory drawer fits small viewports and keeps every chosen field reachab
   assert.equal((await f.kept()).height, 48);
   assert.deepEqual(page.problems, []);
 });
+
+test('another window can change the columns while this drawer holds a draft', async (t) => {
+  const f = await edges(t), { page } = f;
+  await page.click('#certificate-columns');
+  await page.fill('.column-editor [name=height]', '64');
+  // Change storage before resize, without delivering a storage event yet.
+  await page.eval(`window.tableKey = 'vernimp-table:' + (Vernimp.app.session.activeTenantId || '') + ':' + Vernimp.app.session.user.id + ':certificate';
+    localStorage.setItem(tableKey, JSON.stringify({columns:{serial:true},order:['serial','system']}))`);
+  await page.size(390, 844);
+  assert.match(await page.text('#certificate-columns'), /6\/13/);
+  assert.ok(await page.visible('#certificate-rows td[data-label="Serial number"], #certificate-rows td .inventory-field'));
+  assert.equal(await page.eval("document.querySelector('#certificate-rows td:nth-child(2)').dataset.label"), 'Serial number');
+  await page.click('[data-field=system] [data-edit=fit]');
+  assert.ok(await page.eval("document.querySelector('[data-field=system] input').valueAsNumber > 0"));
+  await page.eval("localStorage.removeItem(tableKey); dispatchEvent(new StorageEvent('storage', {key:tableKey}))");
+  assert.match(await page.text('#certificate-columns'), /5\/13/);
+  assert.equal(await page.eval("document.querySelector('.column-editor [name=height]').value"), '64');
+  await page.click('.column-editor .primary');
+  assert.equal((await f.kept()).height, 64);
+  assert.deepEqual(page.problems, []);
+});
+
+test('a newer table record survives Apply, Reset, sort and resize while this window keeps edits', async (t) => {
+  const f = await edges(t), { page } = f;
+  const future = { version: 42, future: 'preserve' };
+  await f.open(JSON.stringify(future));
+  await page.click('#certificate-columns');
+  await page.fill('.column-editor [name=height]', '64');
+  await page.click('.column-editor .primary');
+  assert.deepEqual(await f.kept(), future);
+  await f.redraw();
+  assert.equal(await page.eval("document.querySelector('#certificate-rows tbody tr').offsetHeight"), 64);
+  await page.click('#certificate-columns');
+  await page.click('[data-table-columns-reset]');
+  await page.click('.column-editor .primary');
+  assert.deepEqual(await f.kept(), future);
+  await page.click('#certificate-sort-system');
+  assert.deepEqual(await f.kept(), future);
+  const widths = await f.widths();
+  await f.press('ArrowLeft');
+  assert.notDeepEqual(await f.widths(), widths);
+  assert.deepEqual(await f.kept(), future);
+});
+
+test('the column draft survives reauthentication and is discarded on sign-out', async (t) => {
+  const { page } = await edges(t);
+  await page.click('#certificate-columns');
+  await page.fill('.column-editor [name=height]', '64');
+  await page.eval("Vernimp.app.expired = true; document.querySelector('#modal').close()");
+  await page.idle();
+  assert.equal(await page.eval("document.querySelector('.column-editor [name=height]')?.value"), '64');
+  await page.eval("Vernimp.app.expired = false; document.querySelector('#modal').showModal()");
+  await page.key('Escape', 27);
+  assert.equal(await page.eval('document.activeElement.id'), 'certificate-columns');
+  await page.click('#certificate-columns');
+  await page.eval("Vernimp.app.passwordChanged('sample')");
+  assert.equal(await page.exists('.column-editor'), false);
+});
+
+test('phone drawer controls have 44 pixel targets', async (t) => {
+  const { page } = await edges(t);
+  await page.cdp('Emulation.setTouchEmulationEnabled', { enabled: true });
+  await page.click('#certificate-columns');
+  for (const width of [390, 320]) {
+    await page.size(width, 700);
+    assert.deepEqual(await page.eval(`[...document.querySelectorAll('#modal :is(button,input,select)')]
+      .filter(e=>e.offsetWidth<44 || e.offsetHeight<44).map(e=>e.outerHTML)`), []);
+    assert.ok(await page.eval("document.querySelector('.column-scroll').scrollWidth <= document.querySelector('.column-scroll').clientWidth"));
+  }
+});
+
+test('reordering preserves partial widths and removing a field drops its invalid size', async (t) => {
+  const f = await edges(t), { page } = f;
+  await page.click('#certificate-columns');
+  await page.fill('[data-field=system] input', '-200');
+  await page.click('[data-field=system] [data-edit=trash]');
+  await page.click('.column-editor .primary');
+  assert.equal((await f.kept()).widths, undefined);
+  await page.click('#certificate-columns');
+  await page.fill('[data-field=name] input', '');
+  await page.cdp('Input.insertText', { text: '-' });
+  assert.ok(await page.exists('[data-field=name] input:invalid'));
+  await page.click('[data-field=state] [data-edit=down]');
+  assert.ok(await page.exists('[data-field=name] input:invalid'));
+  await page.click('.column-editor .primary');
+  assert.ok(await page.visible('#modal[open]'));
+  await page.fill('[data-field=name] input', '350');
+  await page.click('.column-editor .primary');
+  assert.equal((await f.widths())[0], 350);
+});
+
+test('Sort by remains available after hiding the sorted heading', async (t) => {
+  const f = await edges(t), { page } = f;
+  await page.click('#certificate-sort-system');
+  await f.column('system');
+  assert.ok(await page.visible('#certificate-order'));
+  assert.equal(await page.eval("document.querySelector('#certificate-order').value"), 'system');
+  await f.column('system');
+  assert.equal(await page.visible('#certificate-order'), false);
+});
