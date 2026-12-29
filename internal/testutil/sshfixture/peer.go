@@ -204,6 +204,12 @@ func (p *Peer) respond(ch ssh.Channel) {
 				body = field(p.Data[off:])
 			}
 		case 4:
+			if p.Scenario == "rekey" {
+				// The last answer asked for a new key exchange. Another one
+				// could overtake it, so nothing but the exchange goes on.
+				io.Copy(io.Discard, ch)
+				return
+			}
 			status(0)
 		default:
 			p.T.Errorf("unexpected SFTP request %d", b[0])
