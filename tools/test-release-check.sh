@@ -2,6 +2,7 @@
 # Synthetic packages and a local stand-in for the public GitHub API.
 set -euo pipefail
 check=$(realpath "$(dirname "$0")/release-check.sh")
+workflow=$(realpath "$(dirname "$0")/../.github/workflows/ci.yml")
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
@@ -20,6 +21,9 @@ set -eu
 case ${2#repos/Rismondo-NET/VERNIMP/} in
     "releases/tags/$(cat tag)") cat release ;;
     "commits/refs/tags/$(cat tag)") cat commit ;;
+    "compare/$(cat commit)...main") cat main ;;
+    "actions/workflows/ci.yml/runs?head_sha=$(cat commit)&event=workflow_dispatch&per_page=100") cat runs ;;
+    'actions/runs/7/jobs?filter=latest&per_page=100') cat jobs ;;
     releases/latest) cat latest ;;
     'releases?per_page=100') [[ $3 == --paginate ]] && cat pages ;;
     releases/assets/42) [[ $4 == 'Accept: application/octet-stream' ]] && cat "vernimp-$(cut -c2- tag).tar.gz" ;;
@@ -63,7 +67,7 @@ pack() {
 reject() {
     local why=$1
     shift
-    if "$check" "$@" >log 2>&1 || ! grep -Fq "$why" log || [[ $(wc -l <log) != 1 ]]; then
+    if "$check" "$@" >log 2>&1 || ! grep -Fq "$why" log || [[ $(grep -vc '^Full CI run 7 passed on ' log) != 1 ]]; then
         echo "Expected one failure mentioning $why" >&2
         cat log >&2
         exit 1
@@ -75,11 +79,73 @@ bad_release() {
     reject "$2" "$tag"
     mv original release
 }
+# The jobs come from the workflow, so a new, renamed or removed job fails here.
+awk '
+    function out(  i, n, part, text) {
+        if (job == "") return
+        if (!count) { print name; return }
+        n = split(list, part, /, */)
+        for (i = 1; i <= n; i++) { text = name; sub(/\$\{\{ matrix\.[a-z]+ \}\}/, part[i], text); print text }
+    }
+    /^jobs:$/ { on = 1; next }
+    !on { next }
+    /^  [a-z0-9_-]+:$/ { out(); job = $1; name = ""; count = 0 }
+    /^    name: / { name = substr($0, 11) }
+    /^        [a-z]+: \[.*\]$/ { list = $0; gsub(/^[^[]*\[|\]$/, "", list); count++ }
+    END { out() }
+' "$workflow" >names
+jq -Rn --arg commit "$commit" '[inputs | {name: ., head_sha: $commit, status: "completed",
+    conclusion: (if . == "Pictures and history" then "skipped" else "success" end)}] |
+    {total_count: length, jobs: .}' names >jobs
+jq -n --arg commit "$commit" '"Rismondo-NET/VERNIMP" as $repo | {workflow_runs: [{id: 7, path: ".github/workflows/ci.yml",
+    event: "workflow_dispatch", head_sha: $commit, status: "completed", conclusion: "success",
+    repository: {full_name: $repo}, head_repository: {full_name: $repo}}]}' >runs
+echo identical >main
+bad_run() {
+    cp "$1" original
+    jq "$2" original >"$1"
+    cmp -s original "$1" && { echo "The control changed nothing: $2" >&2; exit 1; }
+    reject "$3" "$commit"
+    mv original "$1"
+}
+"$check" "$commit"
+echo ahead >main
+"$check" "$commit"
+for state in behind diverged ''; do
+    echo "$state" >main
+    reject 'not on main' "$commit"
+done
+echo identical >main
+reject 'cannot read compare' "${commit/0/f}"
+for change in '.workflow_runs=[]' 'del(.workflow_runs)' '.workflow_runs[0].path=".github/workflows/other.yml"' \
+    '.workflow_runs[0].event="pull_request"' '.workflow_runs[0].head_sha=("f"*40)' \
+    '.workflow_runs[0].status="in_progress"' '.workflow_runs[0].conclusion="failure"' \
+    '.workflow_runs[0].conclusion="cancelled"' '.workflow_runs[0].conclusion=null' \
+    '.workflow_runs[0].repository.full_name="example/VERNIMP"' \
+    '.workflow_runs[0].head_repository.full_name="example/VERNIMP"' \
+    '.workflow_runs+=[.workflow_runs[0]+{id:8,conclusion:"failure"}]' \
+    '.workflow_runs=[.workflow_runs[0]+{id:8,status:"queued",conclusion:null}]+.workflow_runs'; do
+    bad_run runs "$change" 'no successful full CI run'
+done
+bad_run runs '.workflow_runs[0].id="7/x"' 'invalid CI run'
+for i in $(seq 0 $(($(wc -l <names) - 1))); do
+    for change in "del(.jobs[$i]) | .total_count-=1" "del(.jobs[$i])" ".jobs[$i].conclusion=\"failure\"" \
+        ".jobs[$i].conclusion=null" ".jobs[$i].status=\"in_progress\"" ".jobs[$i].head_sha=(\"f\"*40)" \
+        ".jobs[$i].name=\"Other\"" ".jobs[$i].conclusion |= (if . == \"success\" then \"skipped\" else \"success\" end)"; do
+        bad_run jobs "$change" 'not a complete full run'
+    done
+done
+bad_run jobs '.jobs+=[.jobs[0]] | .total_count+=1' 'not a complete full run'
+bad_run jobs '.jobs=[] | .total_count=0' 'not a complete full run'
 package 0.1.54
 "$check" "$tag"
 package 0.1.55
 "$check" "$tag" "$archive" notes
+cp runs passed
+echo '{"workflow_runs":[]}' >runs
+reject 'no successful full CI run' "$tag" "$archive" notes
 "$check" "$tag"
+mv passed runs
 reject usage "$tag" "$archive"
 for bad in 0.1.55 v0.01.55 v0.1.55-rc v0.1.1234567890 '--help'; do reject 'stable tag' "$bad"; done
 reject 'readable' "$tag" notes notes
