@@ -188,13 +188,34 @@ $workers = @(1..$workerCount | ForEach-Object {
         Names = [Collections.Generic.List[string]]::new()
     }
 })
+# newWalkSite builds eight installations once per process. Keep related
+# walks in one process so they reuse those closed source files. Each walk
+# still populates and opens its own two tenants. Only group discovered tests,
+# and leave enough independent assignments for even a very large matrix.
+$walks = @(
+    ,@('TestTenantWalkAdministratorInFirst', 'TestTenantWalkBothInFirst', 'TestTenantWalkReachesEveryRoute')
+    ,@('TestTenantWalkAdministratorInSecond', 'TestTenantWalkBothInSecond', 'TestTenantWalkTools')
+    ,@('TestTenantWalkMembersInFirst', 'TestTenantWalkMembersInSecond')
+)
+$batches = [hashtable]::new([StringComparer]::Ordinal)
+$remaining = $tests.Count
+foreach ($group in $walks) {
+    $present = @($ordered | Where-Object { $_ -cin $group })
+    if ($present.Count -lt 2 -or $remaining - $present.Count + 1 -lt $workerCount) { continue }
+    $remaining -= $present.Count - 1
+    # Assign all members when the heaviest one comes up.
+    foreach ($name in $present) { $batches[$name] = @() }
+    $batches[$present[0]] = $present
+}
 foreach ($test in $ordered) {
     $next = $workers[0]
     foreach ($worker in $workers) {
         if ($worker.Cost -lt $next.Cost) { $next = $worker }
     }
-    $next.Names.Add($test)
-    $next.Cost += $weights[$test] ?? 1L
+    foreach ($name in ($batches[$test] ?? @($test))) {
+        $next.Names.Add($name)
+        $next.Cost += $weights[$name] ?? 1L
+    }
 }
 # Check the assignments against the original listing before making the Go
 # filters. This also catches repeats within one shard and extraneous tests.

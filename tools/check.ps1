@@ -118,6 +118,9 @@ Invoke-Step 'CI gate checks every job result' {
     & (Join-Path $PSScriptRoot 'test-ci-gate.ps1')
     $global:LASTEXITCODE = 0
 }
+if ($IsLinux) {
+    Invoke-Step 'release check refuses a commit without a full run' { bash tools/test-release-check.sh }
+}
 Invoke-Step 'check restores Go flags' {
     & (Join-Path $PSScriptRoot 'test-check-goflags.ps1')
     $global:LASTEXITCODE = 0

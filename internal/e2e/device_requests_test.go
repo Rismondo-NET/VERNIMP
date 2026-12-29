@@ -197,7 +197,12 @@ func guestRefused(t *testing.T, w *world, what string, body map[string]any, head
 // checks the shape of each item.
 func pendingDeviceRequests(t *testing.T, w *world, codes ...string) []map[string]any {
 	t.Helper()
-	status, out := w.admin().do("GET", deviceRequestsPath, nil, nil)
+	return w.admin().pendingDeviceRequests(t, codes...)
+}
+
+func (c *client) pendingDeviceRequests(t *testing.T, codes ...string) []map[string]any {
+	t.Helper()
+	status, out := c.do("GET", deviceRequestsPath, nil, nil)
 	if status != http.StatusOK {
 		t.Fatalf("GET %s: status %d, want 200", deviceRequestsPath, status)
 	}
@@ -234,7 +239,12 @@ func pendingDeviceRequests(t *testing.T, w *world, codes ...string) []map[string
 // destination and was made now, and returns its id.
 func onlyPending(t *testing.T, w *world, d *workerdouble.Double, destination string, codes ...string) string {
 	t.Helper()
-	items := pendingDeviceRequests(t, w, codes...)
+	return w.admin().onlyPending(t, d, destination, codes...)
+}
+
+func (c *client) onlyPending(t *testing.T, d *workerdouble.Double, destination string, codes ...string) string {
+	t.Helper()
+	items := c.pendingDeviceRequests(t, codes...)
 	if len(items) != 1 {
 		t.Fatalf("%d pending device requests, want 1: %v", len(items), items)
 	}
@@ -246,7 +256,7 @@ func onlyPending(t *testing.T, w *world, d *workerdouble.Double, destination str
 		}
 	}
 	created, _ := time.Parse(time.RFC3339, str(item["createdAt"]))
-	if diff := created.Sub(w.clk.Now()); math.Abs(float64(diff)) > float64(time.Second) {
+	if diff := created.Sub(c.w.clk.Now()); math.Abs(float64(diff)) > float64(time.Second) {
 		t.Fatalf("pending device request createdAt is %s from the console's clock", diff)
 	}
 	return str(item["id"])
@@ -254,7 +264,12 @@ func onlyPending(t *testing.T, w *world, d *workerdouble.Double, destination str
 
 func wantNoPending(t *testing.T, w *world, codes ...string) {
 	t.Helper()
-	if items := pendingDeviceRequests(t, w, codes...); len(items) != 0 {
+	w.admin().wantNoPending(t, codes...)
+}
+
+func (c *client) wantNoPending(t *testing.T, codes ...string) {
+	t.Helper()
+	if items := c.pendingDeviceRequests(t, codes...); len(items) != 0 {
 		t.Fatalf("%d pending device requests, want none: %v", len(items), items)
 	}
 }
