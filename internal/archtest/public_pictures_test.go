@@ -6,8 +6,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"hash/crc32"
-	"image"
-	"image/color"
 	"image/png"
 	"io"
 	"io/fs"
@@ -52,6 +50,12 @@ func checkPicture(data []byte) error {
 	if err != nil {
 		return err
 	}
+	// DecodeConfig proved that the file starts with a complete IHDR chunk.
+	depth, colour, interlace := data[24], data[25], data[28]
+	channels, known := map[byte]int64{2: 3, 6: 4}[colour]
+	if depth != 8 || !known || interlace != 0 {
+		return fmt.Errorf("expected 8 bit truecolour without interlacing")
+	}
 	if cfg.Width > 4096 || cfg.Height > 4096 {
 		return fmt.Errorf("picture exceeds 4096 pixels per side")
 	}
@@ -90,21 +94,10 @@ func checkPicture(data []byte) error {
 	if err != nil {
 		return err
 	}
-	if compressed.Len() != 0 || size != int64(cfg.Height)*(1+int64(cfg.Width)*channels(cfg)) {
+	if compressed.Len() != 0 || size != int64(cfg.Height)*(1+int64(cfg.Width)*channels) {
 		return fmt.Errorf("data after the last pixel")
 	}
 	return nil
-}
-
-// channels returns the bytes per pixel. Another depth or palette fails above.
-func channels(cfg image.Config) int64 {
-	switch cfg.ColorModel {
-	case color.RGBAModel:
-		return 3
-	case color.NRGBAModel:
-		return 4
-	}
-	return 0
 }
 
 func pngChunk(kind string, data []byte) []byte {
@@ -127,14 +120,17 @@ func TestPublicDocsPictures(t *testing.T) {
 	metadata := slices.Concat(data[:33], []byte("\x00\x00\x00\x00tEXt\x96B\xc5\x85"), data[33:])
 	end := len(data) - 12 // IEND
 	hidden := slices.Concat(data[:end], pngChunk("IDAT", []byte("hidden")), data[end:])
-	// More rows than the header says, inside a correct zlib stream.
-	var long bytes.Buffer
-	z := zlib.NewWriter(&long)
-	if _, err := z.Write(make([]byte, 5)); err != nil || z.Close() != nil {
-		t.Fatal(err)
+	// One pixel, so that an interlaced picture has the same size as a plain one.
+	pixel := func(depth, colour, interlace byte, raw int, more ...byte) []byte {
+		var packed bytes.Buffer
+		z := zlib.NewWriter(&packed)
+		if _, err := z.Write(make([]byte, raw)); err != nil || z.Close() != nil {
+			t.Fatal(err)
+		}
+		return slices.Concat(data[:8], pngChunk("IHDR", []byte{0, 0, 0, 1, 0, 0, 0, 1, depth, colour, 0, 0, interlace}),
+			pngChunk("IDAT", append(packed.Bytes(), more...)), data[end:])
 	}
-	one := append(binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(nil, 1), 1), 8, 2, 0, 0, 0)
-	rows := slices.Concat(data[:8], pngChunk("IHDR", one), pngChunk("IDAT", long.Bytes()), data[end:])
+	const format = "expected 8 bit truecolour"
 	for _, tc := range []struct {
 		name string
 		data []byte
@@ -148,7 +144,14 @@ func TestPublicDocsPictures(t *testing.T) {
 		{"metadata", metadata, true, "unexpected PNG chunk"},
 		{"checksum", corrupt, true, "invalid checksum"},
 		{"hidden chunk", hidden, true, "data after the last pixel"},
-		{"hidden rows", rows, true, "too much pixel data"},
+		{"hidden in the last chunk", pixel(8, 2, 0, 4, 1), true, "data after the last pixel"},
+		{"hidden rows", pixel(8, 2, 0, 5), true, "too much pixel data"},
+		{"one pixel", pixel(8, 2, 0, 4), true, ""},
+		{"one pixel with alpha", pixel(8, 6, 0, 5), true, ""},
+		{"interlaced", pixel(8, 2, 1, 4), true, format},
+		{"interlaced with alpha", pixel(8, 6, 1, 5), true, format},
+		{"grey", pixel(8, 0, 0, 2), true, format},
+		{"16 bit", pixel(16, 2, 0, 7), true, format},
 		{"trailing", append(bytes.Clone(data), 0), true, "data after IEND"},
 	} {
 		root := fstest.MapFS{file: {Data: tc.data}}
