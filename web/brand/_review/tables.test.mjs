@@ -5,6 +5,9 @@ import { tmpdir } from 'node:os';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import { launch } from './browser.mjs';
+import { serveConsole } from './static-console.mjs';
+
+const origin = await serveConsole();
 
 const NOW = Date.parse('2026-03-01T12:00:00Z');
 const read = (name) => readFileSync(new URL(`../../static/${name}.js`, import.meta.url), 'utf8');
@@ -121,7 +124,7 @@ test('headings, columns, address and keyboard in the browser', async (t) => {
   const browser = await launch({ spki: '', shots: tmpdir() });
   t.after(() => browser.close());
   const page = await browser.newPage();
-  await page.goto(new URL('../../static/index.html?sample#certificates', import.meta.url).href);
+  await page.goto(origin + '/?sample#certificates');
   await page.wait("document.querySelector('#certificate-filter')", 'certificates', 5000);
   await page.eval(`(async () => {
     const V = window.Vernimp, demo = V.api.call, base = (await demo('certificates')).certificates[0];
@@ -212,7 +215,7 @@ test('a slow or failed server list shows neither old rows nor an old answer', as
   const browser = await launch({ spki: '', shots: tmpdir() });
   t.after(() => browser.close());
   const page = await browser.newPage();
-  await page.goto(new URL('../../static/index.html?sample#certificates', import.meta.url).href);
+  await page.goto(origin + '/?sample#certificates');
   await page.wait("document.querySelector('#certificate-filter')", 'certificates', 5000);
   await page.eval(`(() => {
     const V = window.Vernimp;
@@ -332,7 +335,7 @@ test('the edge of a heading: mouse, keys, double-click, reload and reset', async
   t.after(() => browser.close());
   const page = await browser.newPage({ width: 1600 });
   const open = async () => {
-    await page.goto(new URL('../../static/index.html?sample#certificates', import.meta.url).href);
+    await page.goto(origin + '/?sample#certificates');
     await page.wait("document.querySelector('#certificate-width-name[aria-valuenow]')", 'certificates', 8000);
   };
   await open();
@@ -437,7 +440,7 @@ async function edges(t) {
   const browser = await launch({ spki: '', shots: tmpdir() });
   t.after(() => browser.close());
   const page = await browser.newPage({ width: 1600 });
-  const address = new URL('../../static/index.html?sample#certificates', import.meta.url).href;
+  const address = origin + '/?sample#certificates';
   const key = "('vernimp-table:' + (Vernimp.app.session.activeTenantId || '') + ':' + Vernimp.app.session.user.id + ':certificate')";
   const at = async () => JSON.parse(await page.eval("(() => { const r = document.querySelector('#certificate-width-name').getBoundingClientRect(); return JSON.stringify({ x: r.x + r.width / 2, y: r.y + r.height / 2 }); })()"));
   const f = {
@@ -606,7 +609,7 @@ test('a menu is as wide as its longest entry, a check box has a line to press, a
   const browser = await launch({ spki: '', shots: tmpdir() });
   t.after(() => browser.close());
   const page = await browser.newPage({ width: 1280, height: 900 });
-  const sample = new URL('../../static/index.html', import.meta.url).href + '?sample';
+  const sample = origin + '/?sample';
   await page.goto(sample + '#settings/ca');
   await page.wait(`document.querySelector('[popovertarget="ca-more"]')`, 'the certificate authorities', 5000);
   await page.eval(`document.querySelector('[popovertarget="ca-more"]').click()`);
@@ -616,8 +619,6 @@ test('a menu is as wide as its longest entry, a check box has a line to press, a
   })()`);
   assert.ok(entry > 0 && menu >= entry && menu <= entry + 60, `the menu has ${menu} px, its longest entry ${entry} px`);
 
-  // The server sends the files under causes/ as cause-labels.js. From the disk, the one that this page needs is loaded here.
-  await page.eval(`new Promise((ready, failed) => document.head.append(Object.assign(document.createElement('script'), { src: 'causes/host_certificates.js', onload: () => ready(true), onerror: failed })))`);
   await page.eval(`location.hash = '#settings/policy'`);
   await page.wait(`document.querySelector('#policy-form label.check')`, 'the policy', 5000);
   for (const [width, least] of [[1280, 28], [390, 44]]) {

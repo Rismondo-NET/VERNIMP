@@ -1,12 +1,8 @@
 // A stand-in for the server of an installation with tenants: it serves the real console and keeps invented tenants in
 // memory, with suspensions, deletions and answers that get lost. 127.0.0.1 only.
 import { createServer } from 'node:http';
-import { existsSync, readFileSync } from 'node:fs';
-import { extname, join, normalize } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { consoleFile } from './static-console.mjs';
 
-const root = fileURLToPath(new URL('../../static/', import.meta.url));
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.json': 'application/json' };
 const DAY = 24 * 3600e3, MB = 1024 ** 2;
 const NAMES = ['Aldermoor Logistics', 'Birchwood Clinic', 'Calder & Finch', 'Dunmore Foods', 'Eastvale Schools', 'Fenwick Print', 'Glenhaven Hotels', 'Harrowgate Bank', 'Ivybridge Water', 'Juniper Labs',
   'Kestrel Aviation', 'Larkspur Media', 'Marlowe Insurance', 'Northgate Rail', 'Oakhurst Dental', 'Pinecrest Energy', 'Quarrystone Works', 'Ravenscar Ports', 'Silverdale Care', 'Thornbury Council',
@@ -123,10 +119,9 @@ export function tenantServer(count, { now = Date.now } = {}) {
       if (state.lose === name) { state.lose = ''; response.writeHead(code, { 'Content-Type': 'application/json' }); response.write('{'); return setTimeout(() => request.socket.destroy(), 20); }
       return reply(code, body);
     }
-    const file = join(root, normalize(path === '/' ? 'index.html' : path));
-    if (!file.startsWith(join(root)) || !existsSync(file)) { response.writeHead(path === '/cause-labels.js' ? 200 : 404, { 'Content-Type': TYPES['.js'] }); return response.end(''); }
-    response.writeHead(200, { 'Content-Type': TYPES[extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store' });
-    response.end(readFileSync(file));
+    const file = consoleFile(path);
+    if (!file) return response.writeHead(404).end();
+    response.writeHead(200, { 'Content-Type': file.type, 'Cache-Control': 'no-store' }).end(file.body);
   });
   return new Promise((done) => server.listen(0, '127.0.0.1', () => done({ url: `http://127.0.0.1:${server.address().port}`, state, stop: () => { server.closeAllConnections(); server.close(); } })));
 }

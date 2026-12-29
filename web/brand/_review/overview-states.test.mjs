@@ -2,14 +2,14 @@
 // like the lists behind it, that nothing is wider than the window, and that the keyboard and a screen reader get it all.
 // VERNIMP_CHECK_SHOTS=<directory> also takes the pictures, of all states in all widths.
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { dirname, extname, join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { launch } from './browser.mjs';
 import { CONTRAST, OVERFLOW } from './layout-audit.mjs';
+import { consoleFile } from './static-console.mjs';
 
 const NOW = Date.parse('2026-12-24T09:00:00Z'), HOUR = 36e5, DAY = 24 * HOUR;
 const at = (days) => new Date(NOW + days * DAY).toISOString();
@@ -84,8 +84,6 @@ const answersOf = (s) => ({
   'discovery/sources': { items: [], scanAllowlist: [] }, 'discovery/sightings': { items: Array.from({ length: s.summary.total }, (_, i) => ({ id: 's' + i, sourceId: 'network_scan', names: [`found-${i}.example.test`], place: `found-${i}.example.test:443`, lastSeen: at(-1), notAfter: at(9), match: { status: 'unmanaged' }, findings: [] })), total: s.summary.total, all: s.summary.total, next: '' },
 });
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'static');
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.woff2': 'font/woff2' };
 // The rule that the server sends with every page. A style in the markup would be refused and reported.
 const CSP = readFileSync(new URL('../../../internal/httpapi/middleware.go', import.meta.url), 'utf8').match(/"Content-Security-Policy", "([^"]+)"/)[1];
 let state, answers, asked;
@@ -102,9 +100,9 @@ const server = createServer((request, response) => {
     const name = path.slice(8) + (request.url.includes('finished=') ? '?finished' : ''), code = state.refused?.includes(name) ? 403 : state.broken?.includes(name) ? 503 : answers[name] ? 200 : 404;
     return send(code, 'application/json', JSON.stringify(code === 200 ? answers[name] : { error: 'Not in this example' }));
   }
-  const file = join(root, path.endsWith('/') ? path + 'index.html' : path);
-  if (!file.startsWith(root) || !existsSync(file)) return send(404, 'text/plain', '');
-  send(200, TYPES[extname(file)] || 'text/plain', readFileSync(file));
+  const file = consoleFile(path);
+  if (!file) return send(404, 'text/plain', '');
+  send(200, file.type, file.body);
 });
 await new Promise((ready) => server.listen(0, '127.0.0.1', ready));
 const origin = `http://127.0.0.1:${server.address().port}`, shots = process.env.VERNIMP_CHECK_SHOTS;

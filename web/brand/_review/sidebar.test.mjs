@@ -4,8 +4,11 @@ import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { test } from 'node:test';
 import { launch } from './browser.mjs';
+import { serveConsole } from './static-console.mjs';
 
-const url = new URL('../../static/index.html?sample#overview', import.meta.url).href;
+const origin = await serveConsole();
+
+const url = origin + '/?sample#overview';
 const ready = "document.querySelector('#main h1') && !document.querySelector('#alert-count').hidden";
 const rail = "document.documentElement.dataset.nav === 'rail'";
 const toggle = '#nav-collapse';

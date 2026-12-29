@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { tmpdir } from 'node:os';
 import { test } from 'node:test';
 import { launch } from './browser.mjs';
+import { readsFile, serveConsole } from './static-console.mjs';
+
+const origin = await serveConsole();
 
 test('inventory search, role limits, local filters, progressive rows and keyboard menus', async t => {
   const browser = await launch({ spki: '', shots: tmpdir() });
@@ -18,7 +21,7 @@ test('inventory search, role limits, local filters, progressive rows and keyboar
     await page.wait("document.activeElement?.id === 'task-query'", 'finder focus', 3000);
   };
   const rows = () => page.eval("document.querySelectorAll('.inventory-rows tbody tr').length");
-  await page.goto(new URL('../../static/index.html?sample#certificates', import.meta.url).href);
+  await page.goto(origin + '/?sample#certificates');
   await page.wait("document.querySelector('#certificate-filter')", 'initial inventory', 5000);
   assert.equal(await page.exists('[data-action=archive-certificate]'), false);
   await page.eval(`(async () => {
@@ -183,5 +186,5 @@ test('inventory search, role limits, local filters, progressive rows and keyboar
   await go('consumers', '#system-filter');
   assert.equal(await page.eval("document.querySelector('#system-scope [aria-pressed=true]').dataset.tableScope"), '', 'new session gets no prior filters');
   assert.deepEqual(page.problems, []);
-  assert.ok(page.requests.every(req => req.method === 'GET' && req.url.startsWith('file:')));
+  assert.ok(page.requests.every((request) => readsFile(request, origin)));
 });

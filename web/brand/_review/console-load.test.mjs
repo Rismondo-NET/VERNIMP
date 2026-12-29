@@ -34,6 +34,16 @@ test('retry keeps the setup link when a view fails to load', () => runConsoleWal
   assert.ok(await page.eval("location.search === '?retry' && !location.hash"));
 }));
 
+test('without the cause labels nothing opens, because they say what may be retried', () => runConsoleWalk('cause labels', async ({ page, dev }) => {
+  const failures = { missing: missing('cause-labels.js'), broken: { match: (url) => new URL(url).pathname === '/cause-labels.js', fulfill: { text: 'throw new Error("broken");' } } };
+  for (const [name, rule] of Object.entries(failures)) {
+    await page.rules([rule], { scripts: true });
+    await page.goto(dev.info.url + '/?labels=' + name);
+    await page.wait("document.querySelector('#load-error button')?.checkVisibility()", 'Try again, ' + name, 3000);
+    page.problems.length = 0;
+  }
+}));
+
 test('either end of the script list can fail and the wait names the file', () => runConsoleWalk('console diagnostics', async ({ page, dev }) => {
   await page.cdp('Network.setCacheDisabled', { cacheDisabled: true });
   for (const file of ['app.js', 'theme.js']) {

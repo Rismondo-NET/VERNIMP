@@ -5,17 +5,13 @@
 //   node web/brand/_review/design-walk.mjs [part of a page address]
 //
 // It needs no server and takes about a minute. Every miss is one line, and the exit code is 1.
-import { createServer } from 'node:http';
-import { existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, extname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { launch, sleep } from './browser.mjs';
 import { CONTRAST, OVERFLOW } from './layout-audit.mjs';
+import { serveConsole } from './static-console.mjs';
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'static');
 const only = process.argv[2] || '';
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.woff2': 'font/woff2' };
 const PAGES = ['overview', 'certificates', 'systems', 'systems?show=agents', 'systems?show=hosts', 'systems?show=connections', 'discovery',
   'activity', 'activity?show=jobs', 'activity?show=history', 'activity?show=alerts', 'approvals', 'requests', 'reports', 'settings'];
 const DETAILS = [['certificates', '#certificates/'], ['systems', '#systems/']];
@@ -43,14 +39,7 @@ const MEASURE = `(() => {
     head: buttons.map(words), main: main1.map(words), mainLast: !main1.length || last === main1.at(-1), targets, cut };
 })()`;
 
-const server = createServer((request, response) => {
-  const path = decodeURIComponent(request.url.split('?')[0]);
-  const file = join(root, path.endsWith('/') ? path + 'index.html' : path);
-  if (!file.startsWith(root) || !existsSync(file)) return response.writeHead(404).end();
-  response.writeHead(200, { 'Content-Type': TYPES[extname(file)] || 'text/plain', 'Cache-Control': 'no-store' }).end(readFileSync(file));
-});
-await new Promise((done) => server.listen(0, '127.0.0.1', done));
-const origin = `http://127.0.0.1:${server.address().port}`;
+const origin = await serveConsole();
 const browser = await launch({ spki: 'AAAA', shots: process.env.VERNIMP_CHECK_SHOTS || join(tmpdir(), 'vernimp-design') });
 
 const misses = new Map();
@@ -101,7 +90,6 @@ try {
   }
 } finally {
   await browser.close();
-  server.close();
 }
 for (const [what, where] of misses) console.log(`FAIL ${what} (${where.length})\n${where.map((w) => '       ' + w).join('\n')}`);
 console.log(`${measured} pages measured, ${[...misses.values()].flat().length} misses`);
