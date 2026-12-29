@@ -129,7 +129,7 @@ async function setup() {
       agent_windows_setup_file: { [address]: `VERNIMP-Setup_${address}_9443_${root.slice(0, 16)}.exe` },
       agent_linux_setup_sha256: { [address]: fingerprint('sample script') },
       agent_packages: ['windows-amd64', 'linux-amd64', 'linux-arm64'].map((platform) => ({
-        platform, version: '0.1.55', binary_sha256: fingerprint(platform),
+        platform, version: '0.1.56', binary_sha256: fingerprint(platform),
         ...(platform === 'windows-amd64' && { setup_sha256: fingerprint('sample setup') }),
       })),
       hosts: answer.hosts.map((host) => ({ ...host, address: '192.0.2.10', environment: 'staging',
@@ -184,6 +184,8 @@ try {
       await prepare(page, scheme);
       for (const [name, path, evidence, selector] of pages) {
         const hash = '#' + path;
+        // End the failed delivery after the next step, before the panel that follows it.
+        if (width === 1280) await page.size(width, name === 'failed-delivery' ? 1045 : 1080);
         await page.cdp('Page.navigate', { url: url + hash });
         await page.wait(`window.Vernimp?.current?.hash === '${hash}' && document.querySelector('#main')?.innerText.includes('${evidence}')`, name);
         assert.equal(await page.text('#demo-source'), 'Local working tree build');
