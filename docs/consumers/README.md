@@ -459,24 +459,24 @@ The router needs RouterOS 7.19 or later, the service `www-ssl` with a certificat
 
 VERNIMP delivers to a vault. Application Gateway and App Service take each new version from there by themselves, without another delivery and without access for VERNIMP to the gateway or the app. This recipe follows Microsoft's documentation. It has not been tried with VERNIMP on real Azure resources.
 
-1. Connect the vault: **Systems → Add a system**, kind **Azure Key Vault**. The application needs the role **Key Vault Certificates Officer** in this vault.
-2. Add the certificate with a **certificate name** in the vault and deliver it. As the endpoint, enter the public name and port that the gateway or the app serves. Without an endpoint, VERNIMP can only confirm that the vault holds the certificate.
-3. Connect the service to the vault once:
+1. Connect the vault: **Systems → Add a system**, kind **Azure Key Vault**. VERNIMP signs in with its own app registration in Microsoft Entra ID, which needs the role **Key Vault Certificates Officer** in this vault. This recipe assumes a vault with Azure roles (RBAC), not with access policies.
+2. Add the certificate with a **certificate name** in the vault and deliver it. As the endpoint, enter the public name and port that the gateway or the app serves. Without an endpoint, VERNIMP can only confirm that the vault holds the certificate. VERNIMP starts to check the endpoint after this first delivery, so go on with step 3 at once.
+3. Connect the service to the vault once. It reads the vault with an identity of its own, not with the one of VERNIMP:
 
 | | Application Gateway | App Service |
 | --- | --- | --- |
 | Needs | SKU v2 and a user-assigned managed identity | Plan Basic or higher |
 | Read access to the vault | **Key Vault Secrets User** for the managed identity | **Key Vault Certificate User** for the App Service resource provider |
-| Connect | Refer to the secret identifier **without a version**, or the gateway stays on the old certificate. With a vault that uses Azure roles, add the reference with PowerShell, the CLI or a template, the portal cannot do it | **Certificates → Bring your own certificates → Import from Key Vault**, then bind it to the custom domain. An uploaded file never renews by itself |
-| Takes a new version | Within 4 hours. Any change to the gateway makes it look at once | Within 24 hours, or at once with **Sync** beside the certificate |
+| Connect | Give the HTTPS listener the secret identifier **without a version**, for example `https://myvault.vault.azure.net/secrets/site/`. With a version, the gateway stays on the old certificate. With a vault that uses Azure roles, add the reference with PowerShell, the CLI or a template, the portal cannot do it | **Certificates → Bring your own certificates → Import from Key Vault**, then bind it to the custom domain. An uploaded file never renews by itself |
+| Takes a new version | It looks every 4 hours, and after any change to the gateway | Within 24 hours. **Sync** beside the certificate starts it earlier |
 | Microsoft's guide | [Key Vault certificates](https://learn.microsoft.com/en-us/azure/application-gateway/key-vault-certs) | [Certificates in App Service](https://learn.microsoft.com/en-us/azure/app-service/configure-ssl-certificate) |
 
 4. After the next delivery, the place stays on **bound** until the endpoint serves the new certificate. VERNIMP waits up to 24 hours before it reports a problem. If App Service needs the whole day, that can be just too short: choose **Sync**, then check again.
 
 - **Do not remove the read access.** If the gateway can no longer read the certificate, it switches the listener off.
-- **A vault with a firewall** has to allow trusted Microsoft services, or the gateway needs a private endpoint.
+- **A vault with a firewall:** VERNIMP must reach it over the network as well. For the gateway, allow its subnet in the vault with the service endpoint **Microsoft.KeyVault** and allow trusted Microsoft services. Or give the vault a private endpoint and link the private DNS zone `privatelink.vaultcore.azure.net` to the network of the gateway. For App Service, allow trusted Microsoft services.
 - **The key must be exportable in the vault.** That is what Key Vault does with an imported certificate, unless somebody gave this vault certificate a policy that forbids it.
-- **App Service refuses the certificate:** set **PFX encryption** of the place to **3DES, for older software** and deliver again. Microsoft names this encryption for uploaded files. Whether a file from the vault needs it is not documented.
+- **The endpoint keeps the old certificate:** check that the vault has the new version, then the role, the firewall and the binding of the service. For App Service choose **Sync**. Then check the place again in VERNIMP.
 - **One vault certificate can serve several gateways and apps.** Enter an endpoint for each, so that each one is checked.
 
 ### Other kinds
