@@ -358,6 +358,10 @@ test('the built examples and console sample show the same evidence without reque
       }
       assert.equal(await page.exists('#main a[href*="/api/"]'), false, route);
     }
+    await page.eval("location.hash = '#certificates?entry=crt_vpn'");
+    await page.wait("document.querySelector('.entry-drawer .facts')", start + 'details');
+    // The demo keeps the pictures in another folder than a server.
+    assert.equal(await page.eval("document.querySelector('.entry-summary img').decode().then(() => true, () => false)"), true, start);
     assert.equal(page.requests.some(({ url }) => url.includes('/api/')), false, start);
     assert.deepEqual(page.problems, []);
   }

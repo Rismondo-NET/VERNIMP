@@ -22,6 +22,7 @@ const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8'
 const revision = git('rev-parse', 'HEAD') + (git('status', '--porcelain', '--', 'web', 'tools') ? ' (modified)' : '');
 const pages = [
   ['overview', 'overview', 'VPN gateway'],
+  ['certificates', 'certificates?entry=crt_vpn', 'vpn.example.test'],
   ['certificate', 'certificates/crt_fw', 'Authentication portal'],
   ['verified-delivery', 'deployments/dep_fw3', 'fw.example.test:443', '.panel:has(#place-bnd_fw_admin)'],
   ['failed-delivery', 'deployments/dep_vpn2', 'vpn.example.test:10428'],
@@ -129,7 +130,7 @@ async function setup() {
       agent_windows_setup_file: { [address]: `VERNIMP-Setup_${address}_9443_${root.slice(0, 16)}.exe` },
       agent_linux_setup_sha256: { [address]: fingerprint('sample script') },
       agent_packages: ['windows-amd64', 'linux-amd64', 'linux-arm64'].map((platform) => ({
-        platform, version: '0.1.56', binary_sha256: fingerprint(platform),
+        platform, version: '0.1.57', binary_sha256: fingerprint(platform),
         ...(platform === 'windows-amd64' && { setup_sha256: fingerprint('sample setup') }),
       })),
       hosts: answer.hosts.map((host) => ({ ...host, address: '192.0.2.10', environment: 'staging',
@@ -188,6 +189,7 @@ try {
         if (width === 1280) await page.size(width, name === 'failed-delivery' ? 1045 : 1080);
         await page.cdp('Page.navigate', { url: url + hash });
         await page.wait(`window.Vernimp?.current?.hash === '${hash}' && document.querySelector('#main')?.innerText.includes('${evidence}')`, name);
+        if (path.includes('entry=')) await page.wait("document.querySelector('.entry-drawer .facts') && !document.querySelector('.entry-drawer').innerText.includes('Loading details')", 'details');
         assert.equal(await page.text('#demo-source'), 'Local working tree build');
         await capture(page, name, width, scheme, selector);
         assert.ok(page.requests.every((r) => r.url.startsWith('data:') || (r.method === 'GET' && r.url.startsWith(url))));

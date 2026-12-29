@@ -668,7 +668,7 @@
       const restore = content.contains(focused) || heading.contains(focused);
       const menu = content.querySelector(':popover-open')?.id;
       put(heading, info ? html`${info.name} ${V.parts.copyButton(info.name, 'name')}` : view.title);
-      put(content, html`${info && html`<div class="entry-summary"><img src="../brand/favicon.svg" alt="" width="38" height="38">
+      put(content, html`${info && html`<div class="entry-summary"><img src="${document.querySelector('link[rel=icon]').href}" alt="" width="38" height="38">
         <div><strong>VERNIMP</strong><small>${info.sub}</small></div></div>
         <div class="entry-state">${info.state}${info.end}</div>${info.next}
         <h3>${view.title}</h3>${V.ui.facts(info.facts.filter(([, value]) => value !== undefined && value !== null && value !== ''))}

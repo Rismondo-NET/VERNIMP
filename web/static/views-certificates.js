@@ -239,7 +239,7 @@
       const menu = main.querySelector('#certificate-export');
       if (!menu) return;
       const trigger = main.querySelector('[popovertarget=certificate-export]');
-      const category = list !== 'all' && counts?.devices > 0;
+      const category = list === 'devices' || (list !== 'all' && counts?.devices > 0);
       menu.addEventListener('click', event => {
         if (event.target.closest('a[download]')) {
           menu.hidePopover();

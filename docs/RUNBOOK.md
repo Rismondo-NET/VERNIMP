@@ -3859,6 +3859,11 @@ In **Certificates** and **Agents**, choose a category to see its rows. Its count
 
 In **Certificates**, choose **Export** and then **All certificates, CSV** or **All certificates, JSON**. The file includes all certificates you can see in the current customer, across both lists. Search and filters do not limit it. These are the same downloads as in **Reports**.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/certificates-dark.png">
+  <img src="images/certificates.png" width="100%" alt="The certificate list with the details of vpn.example.test open beside it: the failed delivery, the next step and the actions for it">
+</picture>
+
 The address includes the open entry, search, filters and sort order. A link can open an entry even when the filters hide its row. The same access rules apply as on the full page.
 
 These lists show 50 rows at first and show another 50 as you scroll down. The count at the end tells you how many you can see. If the browser cannot load more automatically, choose **Show more**. The headings stay in view. Fields that do not fit appear under the name with their labels. **Columns** counts these fields too.
