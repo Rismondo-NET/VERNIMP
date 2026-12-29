@@ -2034,14 +2034,6 @@
       panel.querySelector('button').addEventListener('click', () => location.reload());
       return;
     }
-    takeSetupLink(); // first: nothing may see or send the token
-    if (location.protocol !== 'file:' && !publicDemo) {
-      // A manifest cannot be fetched from disk, so it is only linked when served.
-      const link = document.createElement('link');
-      link.rel = 'manifest';
-      link.href = '../brand/site.webmanifest';
-      document.head.append(link);
-    }
     $('.skip').addEventListener('click', (event) => {
       event.preventDefault(); // "#main" must not be read as a page address
       $('#main').focus();
@@ -2093,7 +2085,16 @@
       else if (!app.session && ($('#device-form') || requestHost()) && !app.bootstrapRequired) start();
     });
     setInterval(poll, 2000);
+    // Keep the link intact if binding the controls fails. Consume it before the first request.
+    takeSetupLink();
     start();
     app.started = true;
+    if (location.protocol !== 'file:' && !publicDemo) {
+      // A manifest cannot be fetched from disk, so it is only linked when served.
+      const link = document.createElement('link');
+      link.rel = 'manifest';
+      link.href = '../brand/site.webmanifest';
+      document.head.append(link);
+    }
   });
 })();
