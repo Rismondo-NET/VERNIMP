@@ -57,14 +57,24 @@ body:has(#gate.login-page:not([hidden])) > .skip {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  object-position: 50% 70%;
+  /* The live certificate stands at the right edge. */
+  object-position: 100% 33%;
 }
-/* Keep both the old and renewed lifetimes visible on tall or wide panels. */
-@container (aspect-ratio < 4/5) or (aspect-ratio > 3/2) {
+/* Tall and wide panels show the whole picture, so that both screens stay readable. */
+@container (aspect-ratio < 7/8) {
   .login-art img {
-    object-fit: contain;
-    object-position: center;
-    mask-image: radial-gradient(ellipse closest-side, black 86%, transparent 150%);
+    inset-block: 0;
+    height: auto;
+    margin-block: auto;
+    mask-image: linear-gradient(transparent, black 12%, black 88%, transparent);
+  }
+}
+@container (aspect-ratio > 7/5) {
+  .login-art img {
+    inset-inline: 0;
+    width: auto;
+    margin-inline: auto;
+    mask-image: linear-gradient(to right, transparent, black 8%, black 97%, transparent);
   }
 }
 fieldset.login-theme {

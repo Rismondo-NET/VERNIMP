@@ -228,6 +228,22 @@ async function signInDesign({ browser, server, check }) {
       }
     }
 
+    // Both actions of the artwork stay in view: the laptop with its Enter key and the live certificate.
+    for (const [width, height] of [[1024, 768], [1280, 654], [1280, 1024], [1366, 768], [1440, 900], [1920, 1080], [2560, 1080], [3840, 1080]]) {
+      await page.size(width, height);
+      const seen = await page.eval(`(() => {
+        const img = document.querySelector('.login-art img');
+        const box = img.getBoundingClientRect(), panel = img.parentElement.getBoundingClientRect();
+        const scale = Math.max(box.width, box.height) / img.naturalWidth;
+        const [x, y] = getComputedStyle(img).objectPosition.split(' ').map((v) => parseFloat(v) / 100);
+        const left = box.x + (box.width - img.naturalWidth * scale) * x, top = box.y + (box.height - img.naturalHeight * scale) * y;
+        return [[320, 385, 835, 1010], [1050, 270, 1236, 505]].every(([x1, y1, x2, y2]) =>
+          left + x1 * scale >= panel.x && top + y1 * scale >= panel.y && left + x2 * scale <= panel.right && top + y2 * scale <= panel.bottom);
+      })()`);
+      check(`sign-in: the artwork shows both actions at ${width}x${height}`, seen);
+      await page.shot(`sign-in-art-${width}x${height}`);
+    }
+
     await page.size(1440, 736);
     await page.cdp('Emulation.setEmulatedMedia', {
       features: [{ name: 'prefers-color-scheme', value: 'light' }, { name: 'prefers-reduced-motion', value: 'reduce' }],
