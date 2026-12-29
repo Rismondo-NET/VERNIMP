@@ -120,7 +120,7 @@ test('a healthy certificate says what is served and has no loud button', () => {
 // The same attempt again helps only against a cause that can pass by itself. This list is read by a person: a new cause
 // is not in it, and its page then leads to what has to change first.
 // What names a connection or a DNS provider has the repair dialog instead.
-const CAN_PASS = `parked acm_unavailable adcs_lease_not_used adcs_rpc_not_dispatched application_graph_unavailable application_read_unavailable application_token_unavailable
+const CAN_PASS = `parked acm_unavailable aws_secrets_unavailable adcs_lease_not_used adcs_rpc_not_dispatched application_graph_unavailable application_read_unavailable application_token_unavailable
   binding_chain_unconfirmed binding_upload_read_back_pending delivery_outcome_unknown device_rate_limited dns_provider_throttled dns_provider_write_unknown
   dns_record_set_changed flytimp_busy flytimp_deployment_running flytimp_installing keyvault_unavailable lease_expired panos_commit_busy styrimp_busy styrimp_deployment_running styrimp_installing transport_not_connected transport_timeout verification_propagation_pending`.split(/\s+/);
 for (const [what, retry, more, page] of [

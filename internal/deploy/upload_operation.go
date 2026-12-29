@@ -39,8 +39,10 @@ func uploadOperation(ctx context.Context, q store.Querier, jobID, bindingID stri
 	return id.String, nil
 }
 
+const deliveredPrefix = "delivered_version."
+
 // beginUpload records the intent to write place and returns the upload's ID.
-func (d *Deployer) beginUpload(ctx context.Context, job engine.Job, place store.DeploymentBinding, state string) (string, error) {
+func (d *Deployer) beginUpload(ctx context.Context, job engine.Job, place store.DeploymentBinding, state string, adapter adapters.Adapter) (string, error) {
 	var id string
 	err := d.DB.Tx(ctx, func(tx *sql.Tx) error {
 		var err error
@@ -52,6 +54,14 @@ func (d *Deployer) beginUpload(ctx context.Context, job engine.Job, place store.
 				return err
 			}
 			if _, err := tx.ExecContext(ctx, `UPDATE jobs SET params=json_set(params,?,?) WHERE id=?`, uploadOperationPath(place.BindingID), id, job.ID); err != nil {
+				return err
+			}
+		}
+		// Keep the version with the forward job even after endUpload clears
+		// its operation. A crash after the remote move cannot lose the ID.
+		if a, ok := adapter.(adapters.VersionedUploadAdapter); ok && state == store.BindWriting {
+			version := a.UploadVersion(selection(place), id)
+			if _, err := tx.ExecContext(ctx, `UPDATE jobs SET params=json_set(params,?,?) WHERE id=?`, `$."`+deliveredPrefix+place.BindingID+`"`, version, job.ID); err != nil {
 				return err
 			}
 		}
@@ -103,7 +113,7 @@ func (s subject) forward(p store.DeploymentBinding) adapters.Change {
 }
 
 func (s subject) back(p store.DeploymentBinding) adapters.Change {
-	return adapters.Change{From: s.dep.ObjectName, To: rollbackSelection(p), Restoring: true}
+	return adapters.Change{From: s.dep.ObjectName, To: rollbackSelection(p), Restoring: true, DeliveredVersion: s.delivered[p.Key]}
 }
 
 // uploadOutcomes asks for the outcome of every recorded upload, before the
@@ -126,6 +136,7 @@ func (d *Deployer) uploadOutcomes(ctx context.Context, s subject, t adapters.Tar
 		}
 		c := change(p)
 		c.OperationID = id
+		c.Planned = p.Previous
 		if out[p.Key], err = a.UploadOutcome(ctx, t, selection(p), c); err != nil {
 			if remote.KindOf(err) == remote.Conflict {
 				// The ID stands for something else on the target. It proves
@@ -155,6 +166,10 @@ func (d *Deployer) settleUpload(ctx context.Context, s subject, job engine.Job, 
 			return err
 		}
 		return o.Failure
+	case !selected && o.Ended && s.delivered != nil:
+		// checkVersions has excluded every selection except the exact state
+		// before the write. Keep the ID for the engine's bounded reconciliation.
+		return unobservedUpload()
 	case selected:
 		return d.endUpload(ctx, job, p, "")
 	}
@@ -215,4 +230,24 @@ func issuerRoots(ca store.CAProfile) []*x509.Certificate {
 		return nil
 	}
 	return roots
+}
+
+// checkVersions runs before the ordinary fingerprint checks. Only the exact
+// planned and delivered selections may be interpreted as either side of a move.
+func (s subject) checkVersions(st adapters.State, places []store.DeploymentBinding, restoring bool) error {
+	if s.delivered == nil {
+		return nil
+	}
+	for _, p := range places {
+		id := s.delivered[p.Key]
+		got := st.Bindings[p.Key]
+		if id != "" && slices.Equal(got, []string{s.dep.ObjectName, id}) {
+			continue
+		}
+		if (!restoring || id != "") && slices.Equal(got, p.Previous) {
+			continue
+		}
+		return cause.With(remote.Errorf(remote.Conflict, "the selected version differs from the recorded delivery and its previous version"), cause.UploadReplacedAfterwards, nil)
+	}
+	return nil
 }

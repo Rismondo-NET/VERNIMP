@@ -27,7 +27,7 @@ func validSignature(r *http.Request, payload []byte, service string, now time.Ti
 	if c.session != "" {
 		names = append(names, "x-amz-security-token")
 	}
-	if service == "acm" {
+	if service == "acm" || service == "secretsmanager" {
 		names = append(names, "x-amz-target")
 	}
 	var headers strings.Builder

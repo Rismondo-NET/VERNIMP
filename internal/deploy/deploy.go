@@ -163,8 +163,9 @@ type subject struct {
 	consumer store.Consumer
 	conn     store.ConnectionProfile
 	// places are the places this deployment changes, as recorded by its plan.
-	places  []store.DeploymentBinding
-	adapter adapters.Adapter
+	places    []store.DeploymentBinding
+	adapter   adapters.Adapter
+	delivered map[string]string // immutable version IDs by binding key
 }
 
 // keyUse says that the key goes to the places of this delivery.
@@ -222,6 +223,16 @@ func (d *Deployer) load(ctx context.Context, job engine.Job) (subject, error) {
 	}
 	if s.adapter, err = d.Adapters.Get(s.consumer.Adapter); err != nil {
 		return s, remote.New(remote.Terminal, "adapter", err)
+	}
+	if _, ok := s.adapter.(adapters.VersionedUploadAdapter); ok && len(s.places) > 0 {
+		forward, err := engine.JobIn(ctx, q, s.dep.JobID)
+		if err != nil {
+			return fail("forward upload versions", err)
+		}
+		s.delivered = make(map[string]string)
+		for _, p := range s.places {
+			s.delivered[p.Key] = forward.Params[deliveredPrefix+p.BindingID]
+		}
 	}
 	ApplyProbePolicy(d.Adapters, s.consumer.Adapter, s.places)
 	return s, nil

@@ -22973,7 +22973,7 @@ components:
       type: object
       additionalProperties:
         type: string
-      description: Non-secret fields from the selected manifest. The Azure Key Vault and AWS ACM profiles are azure-key-vault and aws-acm. Credentials belong in the write-only token field.
+      description: Non-secret fields from the selected manifest. The azure-key-vault, aws-acm and aws-secrets-manager profiles use fixed hosts. For AWS Secrets Manager supply region and account_id and pair a certificate with the full secret_arn. Credentials belong in the write-only token field.
     FixedConnectionDeclaration:
       type: object
       additionalProperties: false
