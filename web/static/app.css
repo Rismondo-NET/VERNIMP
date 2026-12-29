@@ -1,5 +1,4 @@
-/* VERNIMP console. Values are the ones FLYTIMP's console ends up with after its stylesheets
-   cascade; colours, spacing, radii and type come from theme.css. */
+/* Console roles are mapped in theme.css. */
 .destination {
   margin-block: 0.6rem;
   border-block-start: 1px solid var(--line);
@@ -368,7 +367,7 @@ main:focus,
    the two element by element). */
 .shell {
   display: grid;
-  grid-template-columns: 232px minmax(0, 1fr);
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
   min-height: 100vh;
 }
 .shell > aside {
@@ -486,7 +485,7 @@ main:focus,
   display: block;
   min-width: 8.5rem;
 }
-@media (min-width: 1081px) and (max-width: 1479px) {
+@media (min-width: 1081px) and (max-width: 1499px) {
   .tenant-registry .inventory-rows :is(th, td):not(:first-child) {
     padding-inline: 6px;
   }
@@ -520,9 +519,14 @@ main:focus,
   }
 }
 /* Fonts other than Segoe UI can need more room than the narrowest table has. */
-@media (min-width: 1081px) and (max-width: 1120px) {
+@media (min-width: 1081px) and (max-width: 1139px) {
   .tenant-registry .inventory-rows :is(th, td):not(:first-child) {
     padding-inline: 4px;
+  }
+}
+@media (min-width: 1081px) and (max-width: 1099px) {
+  .tenant-registry .inventory-rows :is(th, td):not(:first-child) {
+    padding-inline: 3px;
   }
 }
 .tenant-registry .tenant-bad {
@@ -684,8 +688,8 @@ nav[aria-label='Main navigation'] a {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  min-height: 40px;
-  padding: 8px 12px;
+  min-height: var(--control-height);
+  padding: var(--space-2) var(--space-3);
   border-radius: var(--radius);
   color: var(--muted);
   line-height: var(--leading-control);
@@ -695,12 +699,12 @@ nav[aria-label='Main navigation'] a:hover {
   color: var(--ink);
   text-decoration: none;
 }
-nav[aria-label='Main navigation'] a.active {
+nav[aria-label='Main navigation'] a[aria-current='page'] {
   background: var(--nav-selected);
   color: var(--nav-selected-ink);
 }
 /* The current place is marked on the sidebar's edge. */
-nav[aria-label='Main navigation'] a.active::before {
+nav[aria-label='Main navigation'] a[aria-current='page']::before {
   content: '';
   position: absolute;
   inset-block: 7px;
@@ -710,22 +714,24 @@ nav[aria-label='Main navigation'] a.active::before {
   background: var(--brand-accent);
 }
 @media (min-width: 701px) and (max-height: 870px) {
-  nav[aria-label='Main navigation'] a {
-    min-height: 34px;
-    padding-block: 5px;
-  }
   .nav-heading { padding-block: 8px 2px; }
   .shell > aside .brand {
     margin-bottom: 12px;
   }
 }
+.nav-toggle[aria-expanded='true'] svg:first-of-type,
+.nav-toggle[aria-expanded='false'] svg:last-of-type {
+  display: none;
+}
+.appearance-icon svg,
+.dialog-close svg,
 .nav-icon {
   width: var(--icon-size);
   height: var(--icon-size);
   flex: none;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.5;
+  stroke-width: var(--icon-stroke);
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -893,7 +899,7 @@ button[data-action='hide-ct-warning'][aria-busy='true'] {
   align-items: center;
   gap: var(--space-4);
   min-height: 60px;
-  padding: 0 32px;
+  padding: 0 var(--space-8);
   background: var(--header);
   border-bottom: 1px solid var(--line);
   color: var(--muted);
@@ -996,7 +1002,8 @@ dialog:has(.task-finder) .dialog-close {
 }
 .task-search .nav-icon {
   position: absolute;
-  top: 19px;
+  top: 50%;
+  transform: translateY(-50%);
   left: 18px;
   color: var(--muted);
   pointer-events: none;
@@ -1143,7 +1150,7 @@ main {
 }
 @media (min-width: 701px) and (max-width: 1000px) {
   .shell {
-    grid-template-columns: 224px minmax(0, 1fr);
+    grid-template-columns: var(--sidebar-compact) minmax(0, 1fr);
   }
   main {
     padding: 24px;
@@ -1160,7 +1167,7 @@ main {
 #nav-collapse {
   display: none;
 }
-@media (min-width: 701px) {
+@media (min-width: 901px) {
   #nav-collapse {
     display: flex;
     justify-content: flex-start;
@@ -1181,8 +1188,10 @@ main {
     margin-top: 0;
     padding-top: var(--space-2);
   }
+}
+@media (min-width: 701px) {
   :root[data-nav='rail'] .shell {
-    grid-template-columns: 88px minmax(0, 1fr);
+    grid-template-columns: var(--sidebar-rail) minmax(0, 1fr);
   }
   [data-nav='rail'] .shell > aside {
     --sidebar-inline-inset: 6px;
@@ -1212,10 +1221,6 @@ main {
     line-height: 1.2;
     text-align: center;
     overflow-wrap: anywhere;
-  }
-  [data-nav='rail'] :is(#main-navigation, #nav-collapse) .nav-icon {
-    width: 20px;
-    height: 20px;
   }
   [data-nav='rail'] .nav-direction {
     transform: translateX(30px) scaleX(-1);
@@ -1291,18 +1296,8 @@ fieldset.appearance-control {
   width: 36px;
   height: 32px;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: var(--radius);
   color: var(--muted);
-}
-.appearance-icon svg,
-.dialog-close svg {
-  width: var(--icon-size);
-  height: var(--icon-size);
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.5;
-  stroke-linecap: round;
-  stroke-linejoin: round;
 }
 .appearance-option:hover .appearance-icon {
   color: var(--ink);
@@ -1803,7 +1798,7 @@ td .installed-fingerprint {
 }
 /* A copy button that moves below a long value keeps its distance. */
 .facts dd > code + [data-action='copy-scep-value'] {
-  margin-block: var(--space-1);
+  margin-block: var(--space-2) var(--space-1);
 }
 .facts dd small {
   display: block;
@@ -3280,7 +3275,7 @@ dialog:has(#root-trust) {
   .shell {
     display: block;
   }
-  nav[aria-label='Main navigation'] a.active::before {
+  nav[aria-label='Main navigation'] a[aria-current='page']::before {
     inset-inline-start: 0;
   }
   /* One short bar: brand, Find a task, Alerts, Menu. It scrolls with the page: the setup rail and
@@ -3366,7 +3361,7 @@ dialog:has(#root-trust) {
   .nav-group { display: contents; }
   .nav-heading { display: none; }
   nav[aria-label='Main navigation'] a {
-    min-height: 44px;
+    min-height: var(--touch-height);
     padding: var(--space-2) var(--space-3);
   }
   .workspace > header {
@@ -3434,9 +3429,23 @@ dialog:has(#root-trust) {
   }
 }
 @media (pointer: coarse) {
+  .header-actions > :is(#open-alerts, #account) {
+    min-width: var(--touch-height);
+    min-height: var(--touch-height);
+  }
+  #find-task,
+  nav[aria-label='Main navigation'] a {
+    min-height: var(--touch-height);
+  }
+}
+@media (pointer: coarse), (max-width: 700px) {
+  .sidebar-legal {
+    min-width: var(--touch-height);
+    min-height: var(--touch-height);
+  }
   .appearance-icon {
-    width: 44px;
-    height: 40px;
+    width: var(--touch-height);
+    height: var(--touch-height);
   }
 }
 @media (forced-colors: active) {

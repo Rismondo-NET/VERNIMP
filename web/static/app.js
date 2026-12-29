@@ -386,7 +386,7 @@
     const tasks = taskRoutes();
     const root = openModal(html`<section class="task-finder">
       <h2 id="modal-title" class="visually-hidden">Search</h2>
-      <div class="task-search"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg>
+      <div class="task-search"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-search"></use></svg>
         <input id="task-query" type="search" aria-label="Search" autocomplete="off" spellcheck="false" maxlength="256"
           placeholder="Name, address, fingerprint or serial number" aria-controls="task-results" aria-describedby="task-scope" /></div>
       <div id="task-results"><div id="task-pages"></div><div id="task-objects"></div></div>

@@ -1,9 +1,5 @@
-/* VERNIMP foundations. Tokens copied from the released FLYTIMP console (v0.54.2, public/theme.css)
-   so both products stay one family. What differs is the identity colour: FLYTIMP's is lime,
-   VERNIMP's comes from
-   brand.css, which is generated from web/brand/brand.json (docs/BRAND.md). It marks the brand, the primary action and the current place.
-   Success, warning, error and information keep their own colours, and focus is blue so that a
-   focused field is never read as a failed one. */
+/* Console reference 0.1.0 (tools/console-reference.json). Brand colours come from
+   brand.css. Keep focus and status colours independent of customer branding. */
 :root {
   color-scheme: dark;
   --brand-violet: #7c3aed;
@@ -55,7 +51,7 @@
   --focus: #93c0ff;
   --logo-ink: var(--brand-white);
   --logo-accent: var(--brand-accent);
-  --font-ui: 'Segoe UI Variable', 'Segoe UI', Arial, sans-serif;
+  --font-ui: 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif;
   --font-mono: Consolas, monospace;
   --type-body: 1rem;
   --type-supporting: 0.928571rem;
@@ -84,8 +80,13 @@
   --overlay-inset: var(--space-6);
   --dialog-form-width: 780px;
   --dialog-wide-width: 1180px;
+  --sidebar-width: 232px;
+  --sidebar-compact: 224px;
+  --sidebar-rail: 88px;
   --control-height: 40px;
-  --icon-size: 18px;
+  --touch-height: 44px;
+  --icon-size: 20px;
+  --icon-stroke: 2;
   --overlay-shadow: 0 24px 80px #0007;
   --jobs-shadow: 0 24px 60px #000a;
   --jobs-panel-surface: var(--grouped-panel);

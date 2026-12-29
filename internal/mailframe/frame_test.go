@@ -91,8 +91,9 @@ func TestMailHasTheColoursOfTheConsole(t *testing.T) {
 			t.Errorf("the mail has no %s", name)
 		}
 	}
-	// The console names the variable font of Windows 11 first; Word needs the other one.
-	family := strings.TrimPrefix(light("--font-ui"), "'Segoe UI Variable', ")
+	// The console names the variable font of Windows 11 first and falls back to the font of the system.
+	// Word shows the mails of Outlook and needs font names it knows.
+	family := strings.Replace(strings.TrimPrefix(light("--font-ui"), "'Segoe UI Variable', "), "system-ui", "Arial", 1)
 	for name := range fonts {
 		if !strings.Contains(have[name], "font-family:"+strings.ReplaceAll(family, ", ", ",")+";") {
 			t.Errorf("%s has another font than %s", name, family)

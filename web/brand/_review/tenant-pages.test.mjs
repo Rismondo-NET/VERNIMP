@@ -117,7 +117,7 @@ async function tenantConsole({ tenant = 'north', role = 'admin', platformAdmin =
   return { V, calls, bodies, location, node };
 }
 
-const hrefs = (text) => [...text.matchAll(/href="(#[^"]*)"/g)].map((m) => m[1].replaceAll('&amp;', '&'));
+const hrefs = (text) => [...text.matchAll(/<a(?:\s+[^\s=>"]+(?:="[^"]*")?)*?\s+href="(#[^"]*)"/g)].map((m) => m[1].replaceAll('&amp;', '&'));
 const offered = (text) => [...text.matchAll(/data-action="([\w-]+)"/g)].map((m) => m[1]);
 // The code of each action: up to the next statement of its file.
 const actionCode = new Map(scripts.flatMap((name) => source(name).split(/(?=V\.actions\.register\(')/).slice(1)
@@ -125,9 +125,9 @@ const actionCode = new Map(scripts.flatMap((name) => source(name).split(/(?=V\.a
 const usesRefused = (code) => [...code.matchAll(/'(\w+)'/g)].map((m) => m[1]).filter((name) => refused.has(name));
 
 /** Follows every link from the start pages. Returns the pages shown, the links that lead nowhere and what the pages offer. */
-async function walk(f) {
+async function walk(f, shell = source('index.html')) {
   const { V, location } = f;
-  const start = [...source('index.html').matchAll(/href="(#[\w/-]*)"/g)].map((m) => m[1]).filter((href) => href !== '#main');
+  const start = hrefs(shell).filter((href) => href !== '#main');
   // The shell draws the lists of an entry as tabs, so no page links to them by itself.
   const lists = Object.values(V.model.ENTRIES).flatMap((entry) => entry.lists).filter(({ name }) => name !== 'retention' || V.ui.may('manage')).map(({ path }) => '#' + path);
   const queue = [...new Set(['#overview', '#settings', ...lists, ...start])];
@@ -154,14 +154,19 @@ async function walk(f) {
     found.shown.add(route.name);
     found.text.set(hash, text);
     for (const m of text.matchAll(/data-action="([\w-]+)"/g)) found.actions.add(m[1]);
-    for (const m of text.matchAll(/href="(#[^"]*)"/g)) {
-      const href = m[1].replaceAll('&amp;', '&');
+    for (const href of hrefs(text)) {
       if (!seen.has(href)) queue.push(href);
       seen.add(href);
     }
   }
   return found;
 }
+
+test('the tenant walk rejects a server link and ignores SVG references', async () => {
+  const shell = '<svg><use href="#symbol"></use></svg><a hidden title="A > B" href="#settings/address">Address</a>';
+  const { dead } = await walk(await tenantConsole(), shell);
+  assert.deepEqual(dead, ['#settings/address']);
+});
 
 for (const [who, options] of [['a tenant administrator', {}], ['a platform administrator', { platformAdmin: true }], ['a viewer', { role: 'viewer' }]])
   test(`${who} reaches no page, link or action that tenant mode refuses`, async () => {
@@ -206,7 +211,7 @@ test('each step of the setup guide of a tenant opens without the platform settin
       const text = view.render(await view.load({})).text;
       assert.match(text, new RegExp(`data-setup-step="${step}"`));
       if (step === 'policies') assert.match(text, /Assign local users permission[^<]*LDAP groups cannot give team access in a tenant\./);
-      for (const m of text.matchAll(/href="(#[^"]*)"/g)) assert.match(f.V.parseRoute(m[1]).redirect || '#systems', /^#systems/, `${step}: ${m[1]}`);
+      for (const href of hrefs(text)) assert.match(f.V.parseRoute(href).redirect || '#systems', /^#systems/, `${step}: ${href}`);
       assert.doesNotMatch(text, /Could not load the sign-in settings|Backup status unavailable|Sign-in address unavailable/);
     }
   } finally {

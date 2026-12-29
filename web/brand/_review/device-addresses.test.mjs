@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { runConsoleWalk } from './console-walk.mjs';
 import { SPACING } from './geometry-walk.mjs';
+import { escapeTo } from './sidebar.mjs';
 
 test('device addresses', () => runConsoleWalk('device addresses', async ({ page, dev, capture, phase }) => {
   const admin = { username: 'admin', password: randomUUID() };
@@ -202,9 +203,7 @@ test('device addresses', () => runConsoleWalk('device addresses', async ({ page,
   assert.equal(await page.eval(`document.querySelector('${form}-environment').value`), 'lab');
   assert.equal(await page.eval(`document.activeElement.getAttribute('role')`), 'alert');
   assert.equal(await page.eval(`document.querySelector('${form}-submit').disabled`), false);
-  await page.key('Escape', 27);
-  await closed();
-  assert.ok(await page.eval(`document.activeElement.matches('[data-add-devices]')`), 'focus returns to the button');
+  await escapeTo(page, '[data-add-devices]');
 
   // ---- an entry in use says so, does not move, and is reserved after its removal ----
   await act('move', '10.30.0.0/16', 'production');

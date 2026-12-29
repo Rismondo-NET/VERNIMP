@@ -4,30 +4,12 @@ import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { test } from 'node:test';
 import { launch } from './browser.mjs';
+import { escapeTo, observe, press, ready, reload } from './sidebar.mjs';
 import { serveConsole } from './static-console.mjs';
 
-const origin = await serveConsole();
-
-const url = origin + '/?sample#overview';
-const ready = "document.querySelector('#main h1') && !document.querySelector('#alert-count').hidden";
+const url = await serveConsole() + '/?sample#overview';
 const rail = "document.documentElement.dataset.nav === 'rail'";
 const toggle = '#nav-collapse';
-
-async function reload(page) {
-  await page.eval('window.beforeReload = true');
-  await page.cdp('Page.reload');
-  await page.wait('!window.beforeReload && ' + ready, 'fresh sample document');
-}
-
-async function press(page, selector) {
-  await page.eval(`document.querySelector('${selector}').focus()`);
-  await page.key('Enter', 13, '\r');
-}
-
-async function escapeTo(page, selector) {
-  await page.key('Escape', 27);
-  await page.wait(`document.activeElement.matches('${selector}')`, 'focus returns to ' + selector, 2500);
-}
 
 async function geometry(page, expected) {
   const result = await page.eval(`(() => {
@@ -49,7 +31,7 @@ async function geometry(page, expected) {
   const phone = expected === 390 || expected === 700;
   assert.deepEqual(result, {
     width: expected, overflow: false, menu: phone,
-    toggle: !phone && [String(expected !== 88), expected === 88 ? 'Expand menu' : 'Collapse menu', 'main-navigation'],
+    toggle: await page.eval("innerWidth >= 901") && [String(expected !== 88), expected === 88 ? 'Expand menu' : 'Collapse menu', 'main-navigation'],
     current: !phone && ['Overview', '3px'], count: true, labels: phone ? 0 : 8,
   });
 }
@@ -58,15 +40,6 @@ test('labelled sidebar, automatic widths and remembered desktop choice', async (
   const browser = await launch({ spki: '', shots: tmpdir() });
   t.after(() => browser.close());
   const page = await browser.newPage();
-  // Observe the state as soon as the parser reaches the body, before the shell or deferred scripts.
-  const observe = tab => tab.cdp('Page.addScriptToEvaluateOnNewDocument', { source: `
-    const observer = new MutationObserver(() => {
-      if (!document.body) return;
-      window.initialNav = document.documentElement.dataset.nav;
-      observer.disconnect();
-    });
-    observer.observe(document, { childList: true, subtree: true });
-  ` });
   await observe(page);
   await page.goto(url);
   await page.wait(ready, 'sample overview');
@@ -89,7 +62,7 @@ test('labelled sidebar, automatic widths and remembered desktop choice', async (
   await geometry(page, 88);
   const other = await browser.newPage();
   await observe(other);
-  await other.size(701, 768);
+  await other.size(901, 768);
   await other.goto(url);
   await other.wait(ready, 'second tab');
   await press(other, toggle);
@@ -120,7 +93,7 @@ test('labelled sidebar, automatic widths and remembered desktop choice', async (
   await other.cdp('Emulation.setDeviceMetricsOverride', { width: 720, height: 384, deviceScaleFactor: 2, mobile: false });
   await geometry(other, 88);
   await other.eval("document.querySelector('aside .brand').focus()");
-  for (let i = 0; i < 10; i++) {
+  for (let i = 0; i < 9; i++) {
     await other.key('Tab', 9);
     assert.ok(await other.eval(`(() => {
       const el = document.activeElement, r = el.getBoundingClientRect();
@@ -128,6 +101,7 @@ test('labelled sidebar, automatic widths and remembered desktop choice', async (
     })()`), 'reachable item ' + i);
   }
   assert.ok(await other.eval("document.activeElement.matches('.sidebar-legal')"));
+  await other.size(901, 384);
   await press(other, toggle);
   await geometry(other, 224);
   assert.equal(await other.eval('document.activeElement.id'), 'nav-collapse');

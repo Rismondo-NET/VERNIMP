@@ -70,7 +70,7 @@
   });
 })();
 
-// An explicit choice wins over the narrow desktop default. The phone has its own menu.
+// Keep the desktop choice while the viewport requires the rail or phone menu.
 (() => {
   const key = 'vernimp-nav';
   const compact = window.matchMedia('(max-width: 900px)');
@@ -81,7 +81,7 @@
     /* Use the viewport default. */
   }
   function apply() {
-    const rail = choice === 'rail' || (choice !== 'expanded' && compact.matches);
+    const rail = compact.matches || choice === 'rail';
     document.documentElement.dataset.nav = rail ? 'rail' : 'expanded';
     const button = document.getElementById('nav-collapse');
     if (!button) return;
@@ -94,6 +94,7 @@
   document.addEventListener('DOMContentLoaded', () => {
     apply();
     document.getElementById('nav-collapse')?.addEventListener('click', () => {
+      if (compact.matches) return;
       choice = document.documentElement.dataset.nav === 'rail' ? 'expanded' : 'rail';
       apply();
       try {

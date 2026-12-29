@@ -23,7 +23,7 @@ $review = Join-Path $root 'web/brand/_review'
 # jobs with another order would leave out one file and run another one twice.
 $files = [IO.FileInfo[]]@(Get-ChildItem -LiteralPath $review -File -Filter '*.test.mjs')
 [Array]::Sort([string[]]$files.Name, $files, [StringComparer]::Ordinal)
-foreach ($required in 'console-ux.test.mjs', 'console-ldaps.test.mjs', 'first-delivery.test.mjs', 'reporting.test.mjs') {
+foreach ($required in 'console-reference.test.mjs', 'console-ux.test.mjs', 'console-ldaps.test.mjs', 'first-delivery.test.mjs', 'reporting.test.mjs') {
     if ($required -notin $files.Name) { throw "Missing console tests in $required" }
 }
 if ($Part -gt $Parts) { throw "Unexpected console part $Part of $Parts" }
