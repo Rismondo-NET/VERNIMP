@@ -130,7 +130,7 @@
           filters: [{ id: 'finding', label: 'Filter by finding', all: 'All findings', match: (x, code) => !!x.findings?.some((f) => f.code === code),
             options: (all) => Object.entries(FINDINGS).filter(([code]) => all.some((x) => x.findings?.some((f) => f.code === code))) }],
           columns: [
-            { id: 'name', label: 'Certificate', locked: true, value: (x) => x.name, cell: (x) => html`<a class="break" href="${certPath(x.certificateId)}" data-entry="${x.certificateId}" aria-haspopup="dialog"><strong>${x.name}</strong></a>${V.parts.copyButton(x.name, 'name', x.id)}
+            { id: 'name', label: 'Certificate', locked: true, value: (x) => x.name, cell: (x) => html`<a class="break" href="${certPath(x.certificateId)}" data-entry="${x.certificateId}" aria-haspopup="dialog"><strong>${V.parts.wrapped(x.name)}</strong></a>${V.parts.copyButton(x.name, 'name', x.id)}
               ${x.names?.length > 0 && x.names.join() !== x.name && html`<small class="break">${x.names.join(', ')}</small>`}` },
             V.tables.issuerColumn(items, (x) => x.issuer),
             { id: 'expires', label: 'Expires', fit: true, type: 'date', first: 'asc', value: (x) => x.notAfter, cell: (x) => date(x.notAfter) },
@@ -161,7 +161,7 @@
         { id: 'expiry', label: 'Filter by end', all: 'All end dates', options: EXPIRY },
       ],
       columns: [
-        { id: 'name', label: 'Certificate', sort: true, locked: true, cell: (x) => html`<div class="two-lines"><div><a class="break" href="${foundHref(x.id)}" data-entry="${x.id}" aria-haspopup="dialog"><strong>${itemName(x)}</strong></a>${V.parts.copyButton(itemName(x), 'name', x.id)}</div><div class="muted">${sshFile(x) ? fileState(x) : network(x) ? 'Seen on the network' : 'Public log'}</div></div>` },
+        { id: 'name', label: 'Certificate', sort: true, locked: true, cell: (x) => html`<div class="two-lines"><div><a class="break" href="${foundHref(x.id)}" data-entry="${x.id}" aria-haspopup="dialog"><strong>${V.parts.wrapped(itemName(x))}</strong></a>${V.parts.copyButton(itemName(x), 'name', x.id)}</div><div class="muted">${sshFile(x) ? fileState(x) : network(x) ? 'Seen on the network' : 'Public log'}</div></div>` },
         { id: 'place', label: 'Where', sort: true, fit: !items.some(sshFile), cell: (x) => html`<span class="break">${observedAt(x, names)}</span>` },
         { id: 'seen', label: 'Last seen', sort: true, fit: true, type: 'date', cell: (x) => V.parts.moment(x.lastSeen) },
         { id: 'expires', label: 'Until', sort: true, fit: true, type: 'date', first: 'asc', cell: (x) => date(x.notAfter) },
