@@ -1,0 +1,117 @@
+{
+  "version": "0.1.0",
+  "identity": {
+    "FLYTIMP": {
+      "accent": "#b7f000",
+      "onAccent": "#080f14",
+      "section": "Software"
+    },
+    "VERNIMP": {
+      "accent": "#b9474f",
+      "onAccent": "#ffffff",
+      "section": "Inventory"
+    },
+    "STYRIMP": {
+      "accent": "#0078d4",
+      "onAccent": "#ffffff",
+      "section": "Services",
+      "accentName": "Azure blue"
+    }
+  },
+  "light": {
+    "canvas": "#e7ecf0",
+    "surface": "#ffffff",
+    "text": "#293540",
+    "secondaryText": "#596875"
+  },
+  "dark": {
+    "canvas": "#0b0e12",
+    "surface": "#12161b",
+    "text": "#eceff2",
+    "secondaryText": "#98a2ad"
+  },
+  "appearance": {
+    "order": [
+      "light",
+      "dark",
+      "system"
+    ],
+    "default": "system",
+    "applyBeforePaint": true,
+    "followSystemOnlyWhenSelected": true,
+    "syncSameProductTabs": true,
+    "tolerateBlockedStorage": true
+  },
+  "type": {
+    "stack": [
+      "Segoe UI Variable",
+      "Segoe UI",
+      "system-ui",
+      "sans-serif"
+    ],
+    "referencePx": {
+      "metadata": 12,
+      "supporting": 13,
+      "body": 14,
+      "section": 16,
+      "dialog": 20,
+      "page": 26
+    },
+    "weights": [
+      400,
+      500,
+      600
+    ],
+    "bodyLineHeight": 1.5
+  },
+  "spacingPx": [
+    4,
+    8,
+    12,
+    16,
+    20,
+    24,
+    32
+  ],
+  "controlRadiusPx": 6,
+  "navigation": {
+    "order": [
+      "Overview",
+      "{section}",
+      "Operations",
+      "Administration"
+    ],
+    "desktopPx": 232,
+    "compactPx": 224,
+    "railPx": 88,
+    "drawerMaxPx": 700,
+    "railMaxPx": 900,
+    "compactMaxPx": 1000,
+    "rowMinPx": 40,
+    "touchMinPx": 44,
+    "manualCollapse": true,
+    "rememberDesktopChoice": true,
+    "railLabelled": true,
+    "desktopChoiceMinPx": 901,
+    "activeAttribute": "aria-current",
+    "escapeClosesDrawer": true,
+    "restoreFocusOnClose": true
+  },
+  "icons": {
+    "sizePx": 20,
+    "viewBox": 24,
+    "stroke": 2,
+    "map": {
+      "overview": "layout-dashboard",
+      "search": "search",
+      "settings": "settings",
+      "activity": "history",
+      "notifications": "bell",
+      "light": "sun",
+      "dark": "moon",
+      "system": "monitor",
+      "menu": "menu",
+      "close": "x"
+    }
+  }
+}
