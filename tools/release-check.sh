@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Before tagging:    tools/release-check.sh COMMIT (40 digits, after a full CI run on it)
+# Before tagging:    tools/release-check.sh commit SHA (all 40 digits)
 # Before publishing: tools/release-check.sh vX.Y.Z path/vernimp-X.Y.Z.tar.gz notes.md
-# After publishing:  tools/release-check.sh vX.Y.Z
+# After publishing:  tools/release-check.sh vX.Y.Z (package and notes only, not the CI run)
 # Run only for trusted builds. This runs the installer from the archive.
 set -euo pipefail
 export LC_ALL=C
@@ -10,7 +10,6 @@ umask 077
 fail() { printf 'release-check: %s\n' "$1" >&2; exit 1; }
 part='(0|[1-9][0-9]{0,8})'
 tag_pattern="^v${part}[.]${part}[.]$part$"
-[[ $# == 1 || $# == 3 ]] || fail 'usage: release-check.sh COMMIT | vX.Y.Z [vernimp-X.Y.Z.tar.gz notes.md]'
 work=$(mktemp -d) || fail 'cannot create temporary directory'
 trap 'rm -rf -- "$work"' EXIT
 repo=Rismondo-NET/VERNIMP
@@ -18,30 +17,47 @@ api() { gh api "repos/$repo/$1" "${@:2}" 2>/dev/null || fail "cannot read $1 fro
 # A pull request run tests a merge that differs from the released commit. Only a
 # manual run of the workflow tests the commit itself, always completely.
 # tools/test-release-check.sh compares the names with .github/workflows/ci.yml.
-full_run() {
-    local commit=$1 run
-    api "compare/$commit...main" --jq .status > "$work/main"
-    grep -Eqx 'ahead|identical' "$work/main" || fail "commit $commit is not on main"
-    api "actions/workflows/ci.yml/runs?head_sha=$commit&event=workflow_dispatch&per_page=100" > "$work/runs"
+newest_run() {
+    api "actions/workflows/ci.yml/runs?head_sha=$1&event=workflow_dispatch&per_page=100" > "$work/runs"
     # The newest run decides, so a later failure is not hidden by an older success.
-    run=$(jq -er --arg repo "$repo" --arg commit "$commit" '.workflow_runs | max_by(.id) |
+    jq -er --arg repo "$repo" --arg commit "$1" '
+        select((.workflow_runs | type == "array") and .total_count == (.workflow_runs | length)) |
+        .workflow_runs | max_by(.id) |
         select(.path == ".github/workflows/ci.yml" and .event == "workflow_dispatch" and .head_sha == $commit and
             .repository.full_name == $repo and .head_repository.full_name == $repo and
-            .status == "completed" and .conclusion == "success") | .id' "$work/runs" 2>/dev/null) ||
-        fail "no successful full CI run on $commit: gh workflow run ci.yml --ref main"
-    [[ $run =~ ^[1-9][0-9]*$ ]] || fail 'invalid CI run'
+            .status == "completed" and .conclusion == "success") | "\(.id) \(.run_attempt)"' "$work/runs" 2>/dev/null ||
+        fail "no successful full CI run on $1: gh workflow run ci.yml --ref main"
+}
+full_run() {
+    local commit=$1 found again run attempt
+    [[ $commit =~ ^[0-9a-f]{40}$ ]] || fail 'expected a full commit ID'
+    api "compare/$commit...main" --jq .status > "$work/main"
+    grep -Eqx 'ahead|identical' "$work/main" || fail "commit $commit is not on main"
+    # The commit brings its own workflow. An older one may test less.
+    api "contents/.github/workflows/ci.yml?ref=$commit" --jq .sha > "$work/workflow"
+    api 'contents/.github/workflows/ci.yml?ref=main' --jq .sha > "$work/workflow-main"
+    grep -Eqx '[0-9a-f]{40}' "$work/workflow" && cmp -s "$work/workflow" "$work/workflow-main" ||
+        fail "commit $commit has another CI workflow than main"
+    found=$(newest_run "$commit") || exit 1
+    [[ $found =~ ^[1-9][0-9]*\ [1-9][0-9]*$ ]] || fail 'invalid CI run'
+    read -r run attempt <<< "$found"
     api "actions/runs/$run/jobs?filter=latest&per_page=100" > "$work/jobs"
-    jq -e --arg commit "$commit" '
+    jq -e --arg commit "$commit" --argjson run "$run" --argjson attempt "$attempt" '
         ([("Classify changes", "Pictures and history", "Go / other", "Checks, history and Windows setup",
             "Console and Edge", "Verify all checks"), "Go / \(range(1; 8))", "E2E / \(range(1; 8))",
             "Windows agent and worker / \(range(1; 3))"] | sort) as $names |
-        .total_count == ($names | length) and ([.jobs[].name] | sort) == $names and
-        all(.jobs[]; .head_sha == $commit and .status == "completed" and
+        (.jobs | type == "array") and .total_count == ($names | length) and ([.jobs[].name] | sort) == $names and
+        all(.jobs[]; .run_id == $run and .run_attempt == $attempt and .head_sha == $commit and
+            .status == "completed" and
             .conclusion == (if .name == "Pictures and history" then "skipped" else "success" end))
     ' "$work/jobs" >/dev/null 2>&1 || fail "CI run $run is not a complete full run"
+    # A new run or attempt may have started between the two answers.
+    again=$(newest_run "$commit") || exit 1
+    [[ $again == "$found" ]] || fail 'the newest CI run changed during the check'
     printf 'Full CI run %s passed on %s\n' "$run" "$commit"
 }
-if [[ $# == 1 && $1 =~ ^[0-9a-f]{40}$ ]]; then full_run "$1"; exit; fi
+if [[ $# == 2 && $1 == commit ]]; then full_run "$2"; exit; fi
+[[ $# == 1 || $# == 3 ]] || fail 'usage: release-check.sh commit SHA | vX.Y.Z [vernimp-X.Y.Z.tar.gz notes.md]'
 tag=$1
 [[ $tag =~ $tag_pattern ]] || fail 'expected a stable tag vMAJOR.MINOR.PATCH'
 version=${tag#v}

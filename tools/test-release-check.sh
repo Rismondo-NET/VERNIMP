@@ -22,7 +22,9 @@ case ${2#repos/Rismondo-NET/VERNIMP/} in
     "releases/tags/$(cat tag)") cat release ;;
     "commits/refs/tags/$(cat tag)") cat commit ;;
     "compare/$(cat commit)...main") cat main ;;
-    "actions/workflows/ci.yml/runs?head_sha=$(cat commit)&event=workflow_dispatch&per_page=100") cat runs ;;
+    "contents/.github/workflows/ci.yml?ref=$(cat commit)") cat workflow ;;
+    'contents/.github/workflows/ci.yml?ref=main') cat workflow-main ;;
+    "actions/workflows/ci.yml/runs?head_sha=$(cat commit)&event=workflow_dispatch&per_page=100") cat runs; if [[ -f next ]]; then mv next runs; fi ;;
     'actions/runs/7/jobs?filter=latest&per_page=100') cat jobs ;;
     releases/latest) cat latest ;;
     'releases?per_page=100') [[ $3 == --paginate ]] && cat pages ;;
@@ -80,62 +82,107 @@ bad_release() {
     mv original release
 }
 # The jobs come from the workflow, so a new, renamed or removed job fails here.
-awk '
-    function out(  i, n, part, text) {
-        if (job == "") return
-        if (!count) { print name; return }
-        n = split(list, part, /, */)
-        for (i = 1; i <= n; i++) { text = name; sub(/\$\{\{ matrix\.[a-z]+ \}\}/, part[i], text); print text }
-    }
-    /^jobs:$/ { on = 1; next }
-    !on { next }
-    /^  [a-z0-9_-]+:$/ { out(); job = $1; name = ""; count = 0 }
-    /^    name: / { name = substr($0, 11) }
-    /^        [a-z]+: \[.*\]$/ { list = $0; gsub(/^[^[]*\[|\]$/, "", list); count++ }
-    END { out() }
-' "$workflow" >names
-jq -Rn --arg commit "$commit" '[inputs | {name: ., head_sha: $commit, status: "completed",
+# Anything that this small reader does not know is an error, not a missing job.
+job_names() {
+    awk '
+        function bad(why) { print "Unknown workflow syntax: " why > "/dev/stderr"; failed = 1; exit 1 }
+        function out(  i, n, part, text) {
+            if (job == "") return
+            if (name == "") bad(job " has no name")
+            if (!count && name !~ /\$\{\{/) { print name; return }
+            if (count != 1 || gsub(/\$\{\{ matrix\.[a-z]+ \}\}/, "@", name) != 1 || name ~ /\$\{\{/) bad(job)
+            n = split(list, part, /, */)
+            for (i = 1; i <= n; i++) { text = name; sub(/@/, part[i], text); print text }
+        }
+        /^jobs:/ { if ($0 != "jobs:") bad($0); on = 1; next }
+        !on || /^ *(#.*)?$/ { next }
+        /^[^ ]/ { bad($0) }
+        /^ ? ?[^ ]/ {
+            if ($0 !~ /^  [a-z0-9_-]+:$/) bad($0)
+            out(); job = $1; name = ""; count = matrix = 0; next
+        }
+        /^    name:/ { name = substr($0, 11); if (name !~ /^[A-Z]/ || name ~ /#/) bad($0) }
+        /^ +matrix:/ { if ($0 != "      matrix:") bad($0); matrix = 1; next }
+        /^ ? ? ? ? ? ?[^ ]/ { matrix = 0 }
+        matrix {
+            if ($0 !~ /^        [a-z]+: \[[0-9]+(, [0-9]+)*\]$/) bad($0)
+            list = $0; gsub(/^[^[]*\[|\]$/, "", list); count++
+        }
+        END { if (!failed) out(); if (failed) exit 1 }
+    ' "$1"
+}
+job_names "$workflow" >names
+unknown() {
+    awk -v line="$1" '/^  verify:$/ { print line "\n    name: New\n    runs-on: ubuntu-24.04" } { print }' "$workflow" >changed
+    if job_names changed >changed-names 2>/dev/null && cmp -s names changed-names; then
+        echo "The reader missed a job: $1" >&2
+        exit 1
+    fi
+}
+for line in '  newjob:' '  newjob: # more checks' '  NewJob:' '  "newjob":' '  newjob: {}'; do unknown "$line"; done
+sed 's/^        part: \[/        os: [1, 2]\n&/' "$workflow" >changed
+if job_names changed >/dev/null 2>&1; then echo 'The reader missed a second matrix list.' >&2; exit 1; fi
+jq -Rn --arg commit "$commit" '[inputs | {name: ., run_id: 7, run_attempt: 2, head_sha: $commit, status: "completed",
     conclusion: (if . == "Pictures and history" then "skipped" else "success" end)}] |
     {total_count: length, jobs: .}' names >jobs
-jq -n --arg commit "$commit" '"Rismondo-NET/VERNIMP" as $repo | {workflow_runs: [{id: 7, path: ".github/workflows/ci.yml",
+jq -n --arg commit "$commit" '"Rismondo-NET/VERNIMP" as $repo | {total_count: 1, workflow_runs: [{id: 7, run_attempt: 2, path: ".github/workflows/ci.yml",
     event: "workflow_dispatch", head_sha: $commit, status: "completed", conclusion: "success",
     repository: {full_name: $repo}, head_repository: {full_name: $repo}}]}' >runs
 echo identical >main
+echo "$commit" >workflow
+cp workflow workflow-main
 bad_run() {
     cp "$1" original
     jq "$2" original >"$1"
     cmp -s original "$1" && { echo "The control changed nothing: $2" >&2; exit 1; }
-    reject "$3" "$commit"
+    reject "$3" commit "$commit"
     mv original "$1"
 }
-"$check" "$commit"
+"$check" commit "$commit"
 echo ahead >main
-"$check" "$commit"
+"$check" commit "$commit"
 for state in behind diverged ''; do
     echo "$state" >main
-    reject 'not on main' "$commit"
+    reject 'not on main' commit "$commit"
 done
 echo identical >main
-reject 'cannot read compare' "${commit/0/f}"
+reject 'cannot read compare' commit "${commit/0/f}"
+for bad in '' main "${commit%?}" "${commit}0" "v0.1.55"; do reject 'full commit ID' commit "$bad"; done
+echo "${commit/0/f}" >workflow-main
+reject 'another CI workflow' commit "$commit"
+echo null | tee workflow >workflow-main
+reject 'another CI workflow' commit "$commit"
+echo "$commit" | tee workflow >workflow-main
 for change in '.workflow_runs=[]' 'del(.workflow_runs)' '.workflow_runs[0].path=".github/workflows/other.yml"' \
     '.workflow_runs[0].event="pull_request"' '.workflow_runs[0].head_sha=("f"*40)' \
     '.workflow_runs[0].status="in_progress"' '.workflow_runs[0].conclusion="failure"' \
     '.workflow_runs[0].conclusion="cancelled"' '.workflow_runs[0].conclusion=null' \
     '.workflow_runs[0].repository.full_name="example/VERNIMP"' \
     '.workflow_runs[0].head_repository.full_name="example/VERNIMP"' \
-    '.workflow_runs+=[.workflow_runs[0]+{id:8,conclusion:"failure"}]' \
-    '.workflow_runs=[.workflow_runs[0]+{id:8,status:"queued",conclusion:null}]+.workflow_runs'; do
+    '.total_count=2 | .workflow_runs+=[.workflow_runs[0]+{id:8,conclusion:"failure"}]' \
+    '.total_count=101' 'del(.total_count)' '.workflow_runs={"0":.workflow_runs[0]}' \
+    '.total_count=2 | .workflow_runs=[.workflow_runs[0]+{id:8,status:"queued",conclusion:null}]+.workflow_runs'; do
     bad_run runs "$change" 'no successful full CI run'
 done
 bad_run runs '.workflow_runs[0].id="7/x"' 'invalid CI run'
+bad_run runs 'del(.workflow_runs[0].run_attempt)' 'invalid CI run'
+bad_run runs '.workflow_runs[0].run_attempt=3' 'not a complete full run'
+cp runs passed
+jq '.workflow_runs[0] |= (.run_attempt=3 | .status="in_progress" | .conclusion=null)' runs >next
+reject 'no successful full CI run' commit "$commit"
+cp passed runs
+jq '.workflow_runs[0].id=8' runs >next
+reject 'changed during the check' commit "$commit"
+mv passed runs
 for i in $(seq 0 $(($(wc -l <names) - 1))); do
     for change in "del(.jobs[$i]) | .total_count-=1" "del(.jobs[$i])" ".jobs[$i].conclusion=\"failure\"" \
         ".jobs[$i].conclusion=null" ".jobs[$i].status=\"in_progress\"" ".jobs[$i].head_sha=(\"f\"*40)" \
-        ".jobs[$i].name=\"Other\"" ".jobs[$i].conclusion |= (if . == \"success\" then \"skipped\" else \"success\" end)"; do
+        ".jobs[$i].run_id=8" "del(.jobs[$i].run_attempt)" ".jobs[$i].name=\"Other\"" ".jobs[$i].conclusion |= (if . == \"success\" then \"skipped\" else \"success\" end)"; do
         bad_run jobs "$change" 'not a complete full run'
     done
 done
 bad_run jobs '.jobs+=[.jobs[0]] | .total_count+=1' 'not a complete full run'
+bad_run jobs '.jobs |= (to_entries | map({key: (.key | tostring), value}) | from_entries)' 'not a complete full run'
 bad_run jobs '.jobs=[] | .total_count=0' 'not a complete full run'
 package 0.1.54
 "$check" "$tag"
@@ -147,7 +194,7 @@ reject 'no successful full CI run' "$tag" "$archive" notes
 "$check" "$tag"
 mv passed runs
 reject usage "$tag" "$archive"
-for bad in 0.1.55 v0.01.55 v0.1.55-rc v0.1.1234567890 '--help'; do reject 'stable tag' "$bad"; done
+for bad in "$commit" 0.1.55 v0.01.55 v0.1.55-rc v0.1.1234567890 '--help'; do reject 'stable tag' "$bad"; done
 reject 'readable' "$tag" notes notes
 reject 'notes file' "$tag" "$archive" absent
 reject 'local tag' v0.1.54 vernimp-0.1.54.tar.gz notes

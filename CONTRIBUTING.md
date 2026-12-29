@@ -76,7 +76,13 @@ This uses the same file and timeout as the console suite. Run the full checks be
 
 A pull request that changes only PNG files directly in `docs/images/` or the screenshot generator can take the short run. [The classifier](tools/ci-changes.mjs) lists the exact paths. Deleting a picture can break a guide, so deletions, moves and copies get the full run. Markdown changes also get the full run. The short run scans the full history, tests the classifier and gate, and checks picture links, origins and PNG contents. It captures the demo when the generator changes. Preflight and the Windows installer build run only in full CI. Local preflight needs Node.js as well as Go, Git and PowerShell.
 
-A release needs a successful full CI run on exactly the release commit. The run of a pull request does not count, because it tests a merge that is not the released commit. Start CI by hand with `gh workflow run ci.yml --ref main`. Before you create the tag, run `tools/release-check.sh` with the full commit ID. It refuses a commit that is not on `main` and a run that is missing, unfinished, incomplete or failed. The check before publication repeats this.
+A release needs a successful full CI run on exactly the release commit. The run of a pull request does not count, because it tests a temporary merge.
+
+1. While the release commit is the newest commit on `main`, run `gh workflow run ci.yml --ref main` and wait for the result. The newest manual run on the commit decides.
+2. Before you create the tag, run `tools/release-check.sh commit SHA` with the full commit ID.
+3. Before you publish, run `tools/release-check.sh TAG ARCHIVE NOTES`. It repeats the check of the CI run and verifies the package.
+
+The automatic check after publication verifies the package and the notes, not the CI run.
 
 ### Balancing the CI jobs
 
