@@ -300,6 +300,27 @@
     }
   }
 
+  // Explicit Fit includes later batches. Only copy the requested column, preserving its edge padding.
+  function fitWidth(g) {
+    const probe = document.createElement('div'), copy = g.table.cloneNode(false);
+    probe.className = 'inventory-probe';
+    copy.classList.remove('is-sized');
+    copy.style.width = 'max-content';
+    const body = copy.createTBody();
+    for (const row of g.table.tBodies[0].rows) {
+      const cell = row.cells[g.at].cloneNode(true), line = body.insertRow();
+      if (g.at) line.insertCell();
+      else for (const field of cell.querySelectorAll('.inventory-field')) field.remove();
+      line.append(cell);
+      line.insertCell();
+    }
+    probe.append(copy);
+    g.table.parentElement.after(probe);
+    const width = body.rows[0].cells[g.at ? 1 : 0].getBoundingClientRect().width;
+    probe.remove();
+    return Math.max(g.wide[g.at], Math.ceil(width));
+  }
+
   // Measure only the first few rows, once per drawing and font size. The real table stays in place.
   const samples = new WeakMap();
   function inventoryWidths(key, spec, rows, table) {
@@ -489,7 +510,7 @@
     const shown = new Set(shownColumns(key, spec).map((c) => c.id));
     // A list whose columns are all fixed has only widths to reset, so the button appears with the first of them.
     const some = choosable(spec).length > 0;
-    return !spec.layout && html`<button type="button" id="${key}-columns" ${!some && isDefault(key) && html`hidden`} popovertarget="${key}-columns-menu" aria-haspopup="dialog">${spec.inventory && V.ui.shape('columns')}Columns${spec.inventory && html` <span class="muted">${columnCount(key, spec)}</span>`}</button>
+    return !spec.layout && html`<button type="button" id="${key}-columns" ${!some && isDefault(key) && html`hidden`} popovertarget="${key}-columns-menu" aria-haspopup="dialog">${spec.inventory ? html`${V.ui.shape('columns')}Columns <span class="muted">${columnCount(key, spec)}</span>` : 'Columns'}</button>
       <div id="${key}-columns-menu" class="connection-more table-columns" popover role="dialog" aria-label="Columns of ${spec.caption}">
         ${some && html`<fieldset><legend>Show columns</legend>${choosable(spec).map((c) => html`<label class="check"><input type="checkbox" id="${key}-column-${c.id}" data-table-column="${c.id}"
           ${shown.has(c.id) && html`checked`} /> <span>${c.label}</span></label>`)}</fieldset>`}
@@ -539,7 +560,7 @@
     const search = html`<input id="${key}-filter" type="search" aria-label="Search ${spec.caption.toLowerCase()}" placeholder="${spec.inventory ? 'Search' : spec.placeholder}"${spec.inventory && html` title="${spec.placeholder}"`}
         aria-controls="${key}-rows" autocomplete="off" spellcheck="false" maxlength="256" value="${state.q}" />`;
     const reset = html`<button type="button" id="${key}-reset" ${!changed(state, spec) && html`hidden`}>Reset</button>`;
-    const status = html`<span class="muted" role="status" aria-atomic="true" id="${key}-filter-count">${count}</span>`;
+    const status = html`<span class="muted" role="status" aria-atomic="true"${spec.inventory && html` tabindex="-1"`} id="${key}-filter-count">${count}</span>`;
     const more = html`<button type="button" id="${key}-more" ${(spec.inventory || remaining <= 0) && html`hidden`}>Show more</button>`;
     return html`<div class="table-list${spec.inventory ? ' inventory' : ''}"><div class="inventory-controls" ${spec.quiet && items.length <= FEW && !filtered && isDefault(key) && html`hidden`} role="group" aria-label="${spec.caption}: search, filters and columns" data-table="${key}">
       ${scope && html`<div class="table-scope"><div class="segmented" id="${key}-scope" role="group" aria-label="${scope.label}">${[['', scope.all], ...choices(scope)].map(([value, words]) => {
@@ -714,6 +735,7 @@
     }
     function change({ typing = false } = {}) {
       if (spec.inventory) {
+        state.skipped = false;
         watching = false;
         endObserver?.disconnect();
         more.hidden = true;
@@ -832,7 +854,9 @@
     };
     const fitColumn = (edge) => {
       const g = begin(edge);
-      if (g) keepWidths(g, move(g, g.wide[g.at] - g.now[g.at]));
+      if (!g) return;
+      const width = g.inventory ? fitWidth(g) : g.wide[g.at];
+      keepWidths(g, move(g, width - g.now[g.at]));
     };
     const drop = (keep) => {
       const { g, widths, resized } = drag;
@@ -906,7 +930,10 @@
     const end = get('filter-count');
     let watching = false;
     const endObserver = spec.inventory && window.IntersectionObserver ? new IntersectionObserver((entries) => {
-      if (watching && entries.at(-1).isIntersecting && root.isConnected && !rows.hasAttribute('aria-busy')) loadNext();
+      if (!watching || !root.isConnected) return;
+      // Skipping must not insert another batch above the keyboard destination. Rearm on leaving the end.
+      if (!entries.at(-1).isIntersecting) state.skipped = false;
+      else if (!state.skipped && !rows.hasAttribute('aria-busy')) loadNext();
     }, { rootMargin: '0px 0px 400px' }) : null;
     function watchEnd(remaining) {
       endObserver?.disconnect();
@@ -929,9 +956,10 @@
     }
     if (spec.inventory) {
       get('skip').onclick = () => {
-        end.tabIndex = -1;
+        state.skipped = true;
         end.focus();
       };
+      if (state.skipped && document.activeElement === end) end.scrollIntoView({ block: 'nearest' });
       watchEnd(given.remaining);
       if (endObserver) observers.set(root, endObserver);
     }

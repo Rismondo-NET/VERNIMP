@@ -768,11 +768,10 @@ test('inventory keeps its rows on a failed remote batch and has a manual fallbac
     drawList();
   })()`);
   const count = 'document.querySelectorAll("#remote-rows tbody tr").length';
-  await page.eval("document.querySelector('#remote-skip').focus()");
-  await page.key('Enter', 13, '\r');
+  await page.eval("document.querySelector('#remote-filter-count').scrollIntoView()");
   await page.wait("!document.querySelector('#remote-more').hidden", 'retry', 3000);
   assert.equal(await page.eval(count), 50);
-  assert.equal(await page.eval('document.activeElement.id'), 'remote-filter-count');
+  assert.match(await page.text('#remote-filter-count'), /More rows could not be loaded/);
   await page.click('#remote-more');
   await page.wait(count + ' === 100', 'second batch', 3000);
   await page.eval('window.IntersectionObserver = undefined; drawList()');

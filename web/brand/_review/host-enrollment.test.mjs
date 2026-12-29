@@ -310,6 +310,17 @@ test('a build without a setup program for Windows still leads to an agent', asyn
 });
 
 
+// The Add filter popover builds its options when opened. Inspect the same list the view supplies.
+function stateOptions(hosts) {
+  const V = hostsConsole();
+  let options;
+  V.tables.list = (key, items, spec) => {
+    if (key === 'agent') options = spec.filters.find((f) => f.id === 'state').options(items);
+  };
+  listOf(V, hosts);
+  return options;
+}
+
 test('only an agent that works is green: list, filter and page say what is wrong and what to do', () => {
   const V = hostsConsole('admin');
   const active = pendingHost({ state: 'active', mode: 'deliver', agent_version: '1.1.43', not_after: '2026-11-01T08:00:00Z', last_seen: '2026-10-20T08:00:00Z' });
@@ -318,7 +329,7 @@ test('only an agent that works is green: list, filter and page say what is wrong
   const mains = (markup) => [...markup.matchAll(/<button[^>]*class="[^"]*primary[^>]*>/g)].map(([b]) => /data-action="([^"]*)"/.exec(b)[1]);
   const answer = (page) => page.slice(page.indexOf('class="answer'), page.indexOf('system-folds'));
   assert.doesNotMatch(pageOf(V, active) + list(active), /reinstate-host/);
-  assert.doesNotMatch(list(active), /id="agent-state"/, 'one state is no choice');
+  assert.deepEqual([...stateOptions([active])], ['Connected']);
   assert.doesNotMatch(list(active), /is-(?:red|amber)/);
   const cases = [
     [{ trouble: 'returns', identity_ended: true }, 'red', 'Cannot connect', /gets a new identity by itself/, []],
@@ -337,7 +348,7 @@ test('only an agent that works is green: list, filter and page say what is wrong
     const host = { ...active, ...fields };
     const [rows, detail] = [list(host), pageOf(V, host)];
     for (const page of [rows, detail]) assert.match(page, new RegExp(`is-${level}\\b[^]*?${words}`), words);
-    assert.match(listOf(V, [host, { ...active, id: 'h9' }]), new RegExp(`<option[^>]*>${words}`), 'the filter knows it');
+    assert.ok(stateOptions([host, { ...active, id: 'h9' }]).includes(words), 'the filter knows ' + words);
     assert.doesNotMatch(rows + detail, />Connected</);
     if (!next) continue;
     // The first thing on the page is what is wrong, once, with the one main button.
@@ -363,12 +374,11 @@ test('only an agent that works is green: list, filter and page say what is wrong
 });
 
 test('the state filter finds the agents that still trust the old root', () => {
-  const V = hostsConsole('admin');
   const host = (fields) => pendingHost({ state: 'active', agent_version: '1.1.43', ...fields });
-  const option = /<option[^>]*>Not on the root of this tenant yet/;
-  assert.match(listOf(V, [host({ agent_root_left: 'version' }), host({ id: 'h2' })]), option);
-  assert.match(listOf(V, [host({}), host({ id: 'h2', agent_root_left: 'unknown', agent_version: '' })]), option, 'the line of the tenant counts it too');
-  assert.doesNotMatch(listOf(V, [host({}), host({ id: 'h2' })]), option);
+  const option = 'Not on the root of this tenant yet';
+  assert.ok(stateOptions([host({ agent_root_left: 'version' }), host({ id: 'h2' })]).includes(option));
+  assert.ok(stateOptions([host({}), host({ id: 'h2', agent_root_left: 'unknown', agent_version: '' })]).includes(option), 'the line of the tenant counts it too');
+  assert.ok(!stateOptions([host({}), host({ id: 'h2' })]).includes(option));
 });
 
 test('the page says who starts the update that changes the root', () => {

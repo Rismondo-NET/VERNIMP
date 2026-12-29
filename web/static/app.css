@@ -4863,7 +4863,7 @@ tr:has(.attempt-sources[open]) > td {
 @media (forced-colors: active) {
   .inventory .table-scope button[aria-pressed=true] { border-color: Highlight; }
 }
-.inventory .table-scope button { min-height: 30px; padding: 4px 8px; border: 1px solid transparent; }
+.inventory .table-scope button { color: var(--ink); min-height: 30px; padding: 4px 8px; border: 1px solid transparent; }
 .inventory .table-scope button:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .inventory-buttons > button, .inventory-active button { background: var(--surface); }
 .inventory :is(.inventory-tools, .inventory-buttons, .inventory-active) {

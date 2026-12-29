@@ -13,7 +13,7 @@
   const toned = ([tone, words]) => chip(tone, words);
 
   /** A value to take along. `shown` is a shorter form of it. The button is the one of every other copied value. */
-  const copyButton = (value, what, id) => html`<button type="button" class="icon-button" data-action="copy-value" ${id && html`data-id="${id}"`} data-value="${value}" aria-label="Copy ${what}" title="Copy ${what}">${shape('copy')}</button>`;
+  const copyButton = (value, what, id) => html`<button type="button" class="icon-button" data-action="copy-value"${id && html` data-id="${id}"`} data-value="${value}" aria-label="Copy ${what}" title="Copy ${what}">${shape('copy')}</button>`;
   const copy = (value, what, shown = value) => html`<span class="copied-value"><code class="break">${shown}</code> ${copyButton(value, what)}</span>`;
 
   // ---- times ----------------------------------------------------------------------------------

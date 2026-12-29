@@ -32,7 +32,9 @@ test('inventory search, role limits, local filters, progressive rows and keyboar
       id: 'item' + i, environment: i === 104 ? 'lab' : 'staging', names: [i === 104 ? 'needle.example.test' : 'device' + i + '.example.test'],
       totalBindings:0, state: i === 104 ? 'expired' : 'valid', trouble: null,
       status: i === 104 ? {level: 'grey', code: 'ended'} : {level: 'green', code: 'ok'}, next: {kind: 'none', at: null}}));
-    certificates[0].name='X'.repeat(90);
+    certificates[25].name = 'A'.repeat(25);
+    certificates[75].name = 'A'.repeat(29);
+    certificates[150].name = 'X'.repeat(90);
     const hosts = [{id:'h', hostname:'needle-host.example.test', display_name:'Needle host', state:'active', address:'192.0.2.1', agent_version:'1', mode:'deliver', environment:'lab'},
       {id:'z',hostname:'other.example.test', state:'suspended', environment:'staging'}];
     const consumers = (await demo('consumers')).consumers;
@@ -61,7 +63,30 @@ test('inventory search, role limits, local filters, progressive rows and keyboar
   })()`);
   assert.equal(await rows(), 50);
   assert.equal(await page.visible('#certificate-more'), false);
+  await page.size(1440, 900);
+  const fit = async (id) => {
+    await page.eval("document.querySelector('#certificate-width-name').focus()");
+    await page.key('Enter', 13, '\r');
+    assert.equal(await page.eval(`document.querySelector('#certificate-rows [data-id="item${id}"][data-action=copy-value]').closest('td').querySelector('a').getClientRects().length`), 1);
+  };
+  const refresh = async () => {
+    await page.eval("Vernimp.app.mode = 'live'; Vernimp.app.reload()");
+    await page.eval("Vernimp.app.mode = 'sample'");
+  };
+  await fit(25);
+  await page.eval("document.querySelector('#certificate-skip').focus()");
+  await page.key('Enter', 13, '\r');
+  for (const reload of [false, true]) {
+    if (reload) await refresh();
+    await page.idle();
+    assert.equal(await rows(), 50);
+    assert.ok(await page.eval(`(() => {
+      const end = document.activeElement, box = end.getBoundingClientRect();
+      return end.id === 'certificate-filter-count' && box.top >= 0 && box.bottom <= innerHeight;
+    })()`), 'skip destination stays focused and visible');
+  }
   await page.eval("document.querySelector('#certificate-filter').focus()");
+  await page.idle();
   for (const n of [100, 150, 165]) {
     const y = await page.eval("scrollTo(0, document.documentElement.scrollHeight); scrollY");
     await page.wait(`document.querySelectorAll('#certificate-rows tbody tr').length === ${n}`, 'next batch', 3000);
@@ -71,11 +96,14 @@ test('inventory search, role limits, local filters, progressive rows and keyboar
     assert.deepEqual(await page.eval("[...document.querySelectorAll('#certificate-rows tbody tr')].map(r => r.querySelector('[popovertarget]').getAttribute('popovertarget'))"),
       await page.eval(`Vernimp.tables.matching('certificate').slice(0, ${n}).map(c => 'certificate-actions-' + c.id)`));
     if (n === 100) {
-      await page.eval("Vernimp.app.mode = 'live'; Vernimp.app.reload()");
-      await page.eval("Vernimp.app.mode = 'sample'");
+      await refresh();
       assert.equal(await rows(), n);
       assert.equal(await page.eval('scrollY'), y);
       assert.equal(await page.eval('document.activeElement.id'), 'certificate-filter');
+    }
+    if (n === 150) {
+      await fit(75);
+      await page.eval("document.querySelector('#certificate-filter').focus()");
     }
   }
   assert.equal(await page.text('#certificate-filter-count'), '165 in total');
