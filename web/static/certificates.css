@@ -6,6 +6,10 @@
   .certificate-list td[data-label='System'] { min-width: 11rem; }
   .certificate-list td[data-label='Next'] { min-width: 11.5rem; }
 }
+/* Leave the outer edges aligned with the filters as the cards become a table. */
+@media (min-width: 1081px) and (max-width: 1090px) {
+  .certificate-list :is(th, td):not(:first-child, :last-child) { padding-inline: var(--space-3); }
+}
 .certificate-list .state, .certificate-list td[data-label='Until']:not(:has(.newest)) { white-space: nowrap; }
 /* On a phone the state has half the width of a row. */
 @media (max-width: 800px) {

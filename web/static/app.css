@@ -894,7 +894,7 @@ button[data-action='hide-ct-warning'][aria-busy='true'] {
   align-items: center;
   gap: var(--space-4);
   min-height: 60px;
-  padding: 0 32px;
+  padding: 0 var(--space-8);
   background: var(--header);
   border-bottom: 1px solid var(--line);
   color: var(--muted);
@@ -1793,7 +1793,7 @@ td .installed-fingerprint {
 }
 /* A copy button that moves below a long value keeps its distance. */
 .facts dd > code + [data-action='copy-scep-value'] {
-  margin-block: var(--space-1);
+  margin-block: var(--space-2) var(--space-1);
 }
 .facts dd small {
   display: block;
@@ -3424,11 +3424,20 @@ dialog:has(#root-trust) {
   }
 }
 @media (pointer: coarse) {
+  .header-actions > :is(#open-alerts, #account) {
+    min-width: var(--touch-height);
+    min-height: var(--touch-height);
+  }
+  #find-task,
   nav[aria-label='Main navigation'] a {
     min-height: var(--touch-height);
   }
 }
 @media (pointer: coarse), (max-width: 700px) {
+  .sidebar-legal {
+    min-width: var(--touch-height);
+    min-height: var(--touch-height);
+  }
   .appearance-icon {
     width: var(--touch-height);
     height: var(--touch-height);
