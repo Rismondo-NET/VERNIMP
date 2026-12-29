@@ -1,5 +1,5 @@
 // Two reads of one page can overlap: a slow poll and the reload after an action. Only the newest may answer, and none
-// may change the page below an open dialog. This runs the real refresh() of app.js with invented parts around it.
+// may change the page below a dialog that depends on it. This runs the real refresh() of app.js with invented parts around it.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -13,7 +13,7 @@ function page() {
   const current = { name: 'certificate', params: {}, token: 1, data: { n: 0 }, json: '{"n":0}', pendingRead: null };
   const view = { load: () => new Promise((resolve, reject) => reads.push({ resolve: (n) => resolve({ n }), reject })) };
   const context = vm.createContext({ current, views: { certificate: view }, app: { mode: 'live' }, api: {}, clock: { now: () => 0 }, chrome() {}, typing: () => false, waitingForSignIn: () => false,
-    heldDrawer: () => false, updateBanner() {}, alertCount: async () => {}, updateRequest: 0, showUpdateStatus: () => false, expire() {}, $: () => modal,
+    heldDrawer: () => false, updateBanner() {}, alertCount: async () => {}, updateRequest: 0, showUpdateStatus: () => false, expire() {}, $: (selector) => selector === '#modal' ? modal : null,
     setStale: (stale) => marks.push(stale), draw: () => drawn.push(current.data.n), V: { ui: { activeEditor: () => null, rowMenuOpen: () => false, inTenant: () => false }, tables: { asked: () => 0, menuOpen: () => false } } });
   vm.runInContext(`${code}; globalThis.refresh = refresh;`, context);
   return { refresh: context.refresh, reads, drawn, marks, modal, current, close: () => { modal.open = false; closing.splice(0).forEach((call) => call()); } };

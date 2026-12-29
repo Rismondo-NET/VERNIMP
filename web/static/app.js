@@ -726,7 +726,9 @@
       if (heldDrawer()) await updateBanner();
       return;
     }
-    if ($('#modal').open && !behind) {
+    // The column draft is independent of the rows and applies to the latest drawing.
+    const blocksRefresh = () => $('#modal').open && !behind && !$('#modal .column-editor');
+    if (blocksRefresh()) {
       // Check the session on a requested refresh without redrawing an editor and losing the draft.
       if (force && V.ui.activeEditor()) {
         try {
@@ -760,7 +762,7 @@
       const json = JSON.stringify(data);
       // The reading pause, editing or a sign-in may have begun during the request, or a new search of a table.
       // A dialog that was opened meanwhile is about the page as it was, so the page is read again after it.
-      if ($('#modal').open && !behind) $('#modal').addEventListener('close', () => refresh(), { once: true });
+      if (blocksRefresh()) $('#modal').addEventListener('close', () => refresh(), { once: true });
       else if ((json !== current.json || force || outdated()) && !holding() && asked === V.tables.asked()) {
         Object.assign(current, { data, json });
         // A rename changes the page's own name: the window title follows at once.
@@ -1875,6 +1877,7 @@
       return location.reload();
     }
     if (app.expired && (!before || before.id !== session.user.id || before.role !== session.user.role)) {
+      closeModal();
       V.ui.clearEditorDraft();
       return location.reload();
     }
@@ -1933,6 +1936,7 @@
       return location.reload();
     }
     api.forgetSession();
+    closeModal();
     V.ui.clearEditorDraft();
     app.session = null;
     put($('#main'), '');

@@ -3863,9 +3863,13 @@ Other lists, including archived certificates and removed agents, use **Show more
 
 Choose a column heading to sort by it, and choose it again to reverse the order. The arrow marks the sorted column. With the keyboard, press **Tab** to the heading and **Enter** or **Space**. When a heading is out of view, use the **Sort by** list. Rows without a value come last in both directions. IP addresses sort by number, and names such as `web2` come before `web10`.
 
-**Columns** shows or hides columns, for example the issuer, the key type or the agent version. **Reset columns** restores the standard set. This browser remembers the columns, their widths and the last order for each list, person and tenant. If it keeps no storage, the choice lasts until the page is reloaded.
+In **Certificates** and **Agents**, open **Columns** to add or remove fields. Drag a field or use the arrow buttons to move it. The name stays first. Enter a width in pixels or choose **Fit** to measure the rows on screen. The table shares the available space between the columns. Choose a row height of 48, 56 or 64 pixels. Rows grow when text wraps.
 
-To change the width of a column, drag the line at the right edge of its heading, or press **Tab** to the line and use **Left** and **Right**. Double-click the line, or press **Enter** on it, to fit the column to its content. **Columns → Reset columns** also restores the widths. The last visible data column takes the remaining space and has no line. On other lists, a narrow window shows labelled cards without widths.
+Choose **Apply** to keep the changes. **Cancel**, **Esc** and the close button discard them. **Reset** followed by **Apply** restores the original columns, order, widths and 56-pixel rows.
+
+On other lists, **Columns** shows or hides columns immediately and **Reset columns** restores the standard set and widths. This browser remembers the layout and last sort for each list, person and tenant. If it keeps no storage, the choice lasts until the page is reloaded.
+
+To change the width of a column, drag the line at the right edge of its heading, or press **Tab** to the line and use **Left** and **Right**. Double-click the line, or press **Enter** on it, to fit the column to its content. The last visible data column takes the remaining space and has no line. On other lists, a narrow window shows labelled cards without widths.
 
 The address holds search, filters and order. Copy it to send someone the same view, or use Back to return to it. An address without any of them opens the list in the order that the other person used last. The link gives no access: the other person sees only what their own rights allow. Search text therefore also appears in the browser history.
 

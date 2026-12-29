@@ -110,6 +110,10 @@
     copy: '<rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5v-3a1 1 0 0 0-1-1h-9a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h3"/>',
     filter: '<path d="M3 6h18M6 12h12m-9 6h6"/>',
     columns: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M9 5v14m6-14v14"/>',
+    grip: '<path d="M9 5h.01M9 12h.01M9 19h.01M15 5h.01M15 12h.01M15 19h.01" stroke-width="3"/>',
+    up: '<path d="m5 12 7-7 7 7M12 19V5"/>',
+    down: '<path d="M12 5v14m7-7-7 7-7-7"/>',
+    trash: '<path d="M3 6h18M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M5 6l1 14a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1l1-14M10 10v7m4-7v7"/>',
     dots: '<path d="M5.5 12h.01M12 12h.01M18.5 12h.01"/>',
   };
   const shape = (name) => html`<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">${new Markup(SHAPES[name] || SHAPES.grey)}</svg>`;
@@ -279,7 +283,7 @@
         </caption>
         <thead role="rowgroup">
           <tr role="row">
-            ${cols.map((c) => html`<th scope="col" role="columnheader" class="${c.fit ? 'fit' : ''}" ${c.edge && html`aria-label="${c.label}"`} ${c.sort && html`aria-sort="${c.sort}"`}>${c.head || c.label}${c.edge}</th>`)}
+            ${cols.map((c) => html`<th scope="col" role="columnheader"${inventory && c.id && html` data-inventory-column="${c.id}"`} class="${c.fit ? 'fit' : ''}" ${c.edge && html`aria-label="${c.label}"`} ${c.sort && html`aria-sort="${c.sort}"`}>${c.head || c.label}${c.edge}</th>`)}
           </tr>
         </thead>
         <tbody role="rowgroup">
