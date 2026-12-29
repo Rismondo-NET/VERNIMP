@@ -1,7 +1,6 @@
 #Requires -Version 7.0
 # The last job of the workflow decides over the whole run. Prove that it waits
-# for every other job and accepts nothing but success from each of them, and
-# that the other jobs still start every suite.
+# for every other job and accepts skips only from the named suites in short runs.
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $workflow = (Get-Content -Raw -LiteralPath "$PSScriptRoot/../.github/workflows/ci.yml") -creplace "`r"
@@ -16,7 +15,56 @@ $suites = @(
     './worker/windows/Test-Worker.ps1 -Part ''${{ matrix.part }}/${{ strategy.job-total }}'''
 )
 
+# These two jobs decide. Any change to them needs the same change here.
+$classify = @'
+    name: Classify changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.changes.outputs.mode }}
+      capture: ${{ steps.changes.outputs.capture }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: changes
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        # A proposed classifier must not decide which tests its own change gets.
+        # The base may not have the script yet on the first run.
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$BASE" =~ ^[0-9a-f]{40}$ ]] && git show "$BASE:tools/ci-changes.mjs" > "$RUNNER_TEMP/ci-changes.mjs"; then
+            node "$RUNNER_TEMP/ci-changes.mjs"
+          else
+            echo 'mode=full' >> "$GITHUB_OUTPUT"
+          fi
+'@ -creplace "`r"
+$verify = @'
+    name: Verify all checks
+    # Accept only the exact results for the selected run.
+    if: always()
+    needs: [classify, pictures, checks, other, packages, e2e, console, worker]
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - env:
+          MODE: ${{ needs.classify.outputs.mode }}
+          REQUIRED: ${{ needs.classify.result }} ${{ needs.pictures.result }}
+          SUITES: ${{ needs.checks.result }} ${{ needs.other.result }} ${{ needs.packages.result }} ${{ needs.e2e.result }} ${{ needs.console.result }} ${{ needs.worker.result }}
+        run: |
+          case "$MODE" in
+            full) test "$REQUIRED" = 'success skipped' && test "$SUITES" = 'success success success success success success' ;;
+            short) test "$REQUIRED" = 'success success' && test "$SUITES" = 'skipped skipped skipped skipped skipped skipped' ;;
+            *) exit 1 ;;
+          esac
+'@ -creplace "`r"
+
 function Get-GateFault([string] $Text) {
+    # A job header with a comment or quotes would escape the list below.
+    if (($Text -csplit '(?m)^jobs:$')[1] -cmatch '(?m)^ {0,3}(?! |#|\n|\z|[\w-]+:$)') { return 'unknown syntax' }
     $jobs = @([regex]::Matches(($Text -csplit '(?m)^jobs:$')[1], '(?m)^  ([\w-]+):$') | ForEach-Object { $_.Groups[1].Value })
     $gate = ($Text -csplit '(?m)^  verify:$')[1]
     if ($jobs.Count -lt 2 -or $jobs[-1] -cne 'verify' -or !$gate) { return 'no gate' }
@@ -24,34 +72,70 @@ function Get-GateFault([string] $Text) {
     if ($gate -cnotmatch '(?m)^    needs: \[([\w, -]+)\]$') { return 'no list of jobs' }
     $needs = @($Matches[1] -csplit ', ')
     if (Compare-Object -CaseSensitive $needs @($jobs | Select-Object -SkipLast 1)) { return 'a job is missing from the list' }
-    if ($gate -cnotmatch "RESULTS: \$\{\{ join\(needs\.\*\.result, ' '\) \}\}\n\s+run: (.+)\n?") { return 'no command' }
-    $command = $Matches[1]
-    if ($Text -cmatch '(?m)^\s*continue-on-error:') { return 'a failure is ignored' }
+    $required = @('classify', 'pictures')
+    $conditional = @('checks', 'other', 'packages', 'e2e', 'console', 'worker')
+    if (Compare-Object -CaseSensitive $needs ($required + $conditional)) { return 'unknown job' }
+    if (!$Text.Contains("  pictures:`n    needs: classify`n    if: needs.classify.outputs.mode == 'short'`n")) { return 'wrong condition' }
+    foreach ($job in $conditional) {
+        if (!$Text.Contains("  ${job}:`n    needs: classify`n    if: needs.classify.outputs.mode == 'full'`n")) { return 'wrong condition' }
+    }
+    $checks = ($Text -csplit '(?m)^  checks:$')[1] -csplit '(?m)^  [\w-]+:$' | Select-Object -First 1
+    $pictures = ($Text -csplit '(?m)^  pictures:$')[1] -csplit '(?m)^  [\w-]+:$' | Select-Object -First 1
+    foreach ($line in @('          fetch-depth: 0', '          "$dir/gitleaks" git --no-banner --redact .')) {
+        if (!$checks.Contains("`n$line`n") -or !$pictures.Contains("`n$line`n")) { return 'missing history scan' }
+    }
+    if (!$checks.Contains("`n        run: ./tools/check.ps1 -Preflight`n")) { return 'missing preflight' }
+    foreach ($line in @(
+        '          node tools/test-ci-changes.mjs'
+        '          pwsh -NoProfile -File tools/test-ci-gate.ps1'
+        "        run: go test -vet=off -trimpath -count=1 public_docs_test.go public_pictures_test.go licenses_test.go -run 'TestPublicDocs|TestRepositoryHoldsNoForeignFiles'"
+        "        run: node --test --test-name-pattern='^documentation pairs' web/brand/_review/public-demo.test.mjs"
+        "      - name: Capture the public demo and setup on loopback`n        if: needs.classify.outputs.capture != 'false'"
+        '          node tools/public-demo-screenshots.mjs --out "$dir/wide" --review "$dir/narrow"'
+        '          test "$(find "$dir/wide" -name ''*.png'' -type f | wc -l)" -eq 22'
+        '          test "$(find "$dir/narrow" -name ''*.png'' -type f | wc -l)" -eq 22'
+    )) {
+        if (!$pictures.Contains("`n$line`n")) { return 'missing required check' }
+    }
+    if ($gate -cnotmatch '(?s)\n        run: \|\n(.+)$') { return 'no command' }
+    $command = 'MODE=$1 REQUIRED=$2 SUITES=$3' + "`n" + ($Matches[1] -creplace '(?m)^          ', '')
+    if ($Text -cmatch 'continue-on-error') { return 'a failure is ignored' }
     # A suite that moves to another job must not get lost on the way. The jobs of
     # a matrix check their own number first.
     $start = "(?m)^ +(- )?run: (\|\n +if \(.+\) \{ throw '.+' \}\n +)?"
     foreach ($suite in $suites) {
         if ([regex]::Matches($Text, $start + [regex]::Escape($suite) + '$').Count -ne 1) { return "not exactly one start of $suite" }
     }
-    if ([regex]::Matches($Text, '(?m)^ +(- )?if:').Count -ne 1) { return 'a job or step can be left out' }
-    # GitHub runs the command with bash. Windows has the one that comes with Git.
+    if ([regex]::Matches($Text, '(?m)^ +(- )?if:').Count -ne (3 + $conditional.Count)) { return 'a job or step can be left out' }
+    # Run the actual command with bash -e, as GitHub does. Windows has Git Bash.
     $bash = $IsWindows ? (Join-Path (git --exec-path) '../../../bin/bash.exe') : 'bash'
-    $good = @($needs | ForEach-Object { 'success' })
-    $cases = @(, $good)
-    foreach ($i in 0..($good.Count - 1)) {
-        foreach ($result in 'failure', 'cancelled', 'skipped', '') {
-            $bad = $good.Clone(); $bad[$i] = $result
-            $cases += , $bad
+    foreach ($mode in 'full', 'short', 'unknown', '') {
+        $expected = if ($mode -ceq 'short') { 'skipped' } else { 'success' }
+        $picture = if ($mode -ceq 'short') { 'success' } else { 'skipped' }
+        $good = @('success', $picture) + @($expected) * $conditional.Count
+        $cases = @(, $good)
+        if ($mode -cin 'full', 'short') {
+            foreach ($i in 0..($good.Count - 1)) {
+                foreach ($result in 'failure', 'cancelled', 'skipped', 'success', '') {
+                    if ($result -ceq $good[$i]) { continue }
+                    $bad = $good.Clone(); $bad[$i] = $result
+                    $cases += , $bad
+                }
+            }
+            $cases += , @($good | Select-Object -SkipLast 1)
+            $cases += , @($good + 'success')
+        }
+        for ($i = 0; $i -lt $cases.Count; $i++) {
+            $results = $cases[$i]
+            $must = $results[0..1] -join ' '
+            $rest = $results[2..($results.Count - 1)] -join ' '
+            $null = & $bash -e -c $command gate $mode $must $rest 2>&1
+            $accept = $i -eq 0 -and $mode -cin 'full', 'short'
+            if (($LASTEXITCODE -eq 0) -ne $accept) { return "wrong answer for '$mode $($results -join ' ')'" }
         }
     }
-    $cases += , @($good | Select-Object -Skip 1)
-    $cases += , @($good + 'success')
-    $cases += , @('')
-    for ($i = 0; $i -lt $cases.Count; $i++) {
-        $env:RESULTS = $cases[$i] -join ' '
-        try { $null = & $bash -e -c $command 2>&1 } finally { $env:RESULTS = $null }
-        if (($LASTEXITCODE -eq 0) -ne ($i -eq 0)) { return "wrong answer for '$($cases[$i] -join ' ')'" }
-    }
+    $first = (($Text -csplit '(?m)^  classify:\n')[1] -csplit '(?m)^  [\w-]+:$' | Select-Object -First 1).TrimEnd()
+    if ($first -cne $classify -or ($Text -csplit '(?m)^  verify:\n')[1].TrimEnd() -cne $verify) { return 'wrong result wiring' }
 }
 
 $fault = Get-GateFault $workflow
@@ -66,7 +150,20 @@ $controls = [ordered]@{
     'not exactly one start of ./tools/check.ps1 -PackageSuite other' = $workflow.Replace("-PackageSuite other`n", "-PackageSuite other -E2EInMatrix`n")
     'not exactly one start of ./tools/check-console.ps1' = $workflow.Replace("      - run: ./tools/check-console.ps1`n", "      - name: |`n          ./tools/check-console.ps1`n        run: go version`n")
     'a job or step can be left out' = $workflow.Replace("      - name: Test the agent`n", "      - name: Test the agent`n        if: github.actor == 'example'`n")
-    "wrong answer for 'failure *" = $workflow -creplace 'run: test "\$RESULTS" = .+', "run: test -n `"`$RESULTS`""
+    'missing history scan' = $workflow.Replace('fetch-depth: 0', 'fetch-depth: 1')
+    'missing required check' = $workflow.Replace('node tools/public-demo-screenshots.mjs', 'node --version')
+    'wrong condition' = $workflow.Replace("if: needs.classify.outputs.mode == 'full'", "if: always()")
+    'wrong result wiring' = $workflow.Replace('needs.classify.result', 'needs.checks.result')
+    'wrong result wiring*' = $workflow.Replace("            echo 'mode=full' >> `"`$GITHUB_OUTPUT`"`n          fi`n", "            echo 'mode=full' >> `"`$GITHUB_OUTPUT`"`n          fi`n          echo mode=short >> `"`$GITHUB_OUTPUT`"`n")
+    'wrong result wirin*' = $workflow.Replace("      - id: changes`n", "      - id: other`n")
+    'wrong result wiri*' = $workflow.Replace('github.event.pull_request.base.sha', 'github.event.pull_request.head.sha')
+    'wrong result wir*' = $workflow.Replace('REQUIRED: ${{ needs.classify.result }} ${{ needs.pictures.result }}', 'REQUIRED: success skipped # ${{ needs.classify.result }}')
+    'unknown syntax' = $workflow.Replace("`n  verify:`n", "`n  unlisted: # more`n    runs-on: ubuntu-24.04`n  verify:`n")
+    'a failure is ignored*' = $workflow.Replace("      - name: Test the agent`n", "      - continue-on-error: true`n        name: Test the agent`n")
+    'missing required check*' = $workflow.Replace('-eq 22', '-ge 0')
+    "wrong answer for 'full failure *" = $workflow.Replace('test "$REQUIRED" = ''success skipped''', 'true')
+    "wrong answer for 'short success success failure *" = $workflow.Replace('test "$SUITES" = ''skipped skipped skipped skipped skipped skipped''', 'true')
+    "wrong answer for 'unknown *" = $workflow.Replace('*) exit 1', '*) true')
 }
 foreach ($control in $controls.GetEnumerator()) {
     if ($control.Value -ceq $workflow) { throw 'A control changed nothing.' }

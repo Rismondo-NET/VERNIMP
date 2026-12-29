@@ -35,7 +35,12 @@ func TestPublicDocs(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	for _, problem := range docProblems(root, files) {
+	used := map[string]bool{}
+	for _, problem := range docProblems(root, files, used) {
+		t.Error(problem)
+	}
+
+	for _, problem := range pictureProblems(root, used) {
 		t.Error(problem)
 	}
 
@@ -80,7 +85,7 @@ func TestPublicDocs(t *testing.T) {
 	}
 }
 
-func docProblems(root fs.FS, files []string) []string {
+func docProblems(root fs.FS, files []string, used map[string]bool) []string {
 	var problems []string
 	anchors := map[string]bool{}
 	var links []struct{ where, target string }
@@ -156,6 +161,9 @@ func docProblems(root fs.FS, files []string) []string {
 				if err != nil || image && (info.IsDir() || u.Path == "") {
 					problems = append(problems, where+": missing target "+raw)
 					return
+				}
+				if image {
+					used[target] = true
 				}
 				if u.Fragment != "" {
 					links = append(links, struct{ where, target string }{where, target + "#" + u.Fragment})
@@ -318,7 +326,7 @@ func checkIssueForm(data []byte) (string, error) {
 func TestPublicDocsRejectBadExamples(t *testing.T) {
 	for _, example := range []string{"[bad](missing.md)", "[bad](#missing)", "![](example.png)", "[bad](https://github.com/Rismondo-NET/VERNIMP/issues/new?template=bugs.yml)", "[bad](https://github.com/Rismondo-NET/VERNIMP/issues/new)", "[bad](https://github.com/Rismondo-NET/VERNIMP/blob/main/missing.md#license)", `<img src="example.png">`} {
 		root := fstest.MapFS{"guide.md": {Data: []byte(example)}, "example.png": {}}
-		if problems := docProblems(root, []string{"guide.md"}); len(problems) == 0 {
+		if problems := docProblems(root, []string{"guide.md"}, map[string]bool{}); len(problems) == 0 {
 			t.Errorf("accepted %s", example)
 		} else {
 			t.Log(problems[0])
