@@ -545,8 +545,10 @@
     d.detach();
     if (d.root.isConnected) V.ui.closeModal();
     if (V.current.token !== d.token) return;
+    let back = false;
     if (entryId(location.hash)) {
-      if (restore && history.state?.entryFromList) history.back();
+      back = restore && !!history.state?.entryFromList;
+      if (back) history.back();
       else setEntry('');
     }
     if (!restore || V.app.expired || d.owner !== store()) return;
@@ -554,9 +556,16 @@
     if (position >= 0 && !entryLink(d.id)) inventories.get(document.getElementById(d.key + '-columns'))?.reveal(position);
     const target = entryLink(d.id) || document.querySelectorAll('#main .inventory a[data-entry]')[position]
       || document.querySelector('#main .inventory input[type=search]') || document.getElementById('main');
+    const show = () => {
+      const rect = target.getBoundingClientRect();
+      if (rect.bottom < 48 || rect.top >= innerHeight) target.scrollIntoView({ block: 'center' });
+    };
     target.focus({ preventScroll: true });
-    const rect = target.getBoundingClientRect();
-    if (rect.bottom < 48 || rect.top >= innerHeight) target.scrollIntoView({ block: 'center' });
+    show();
+    // Going back restores the scroll position the list had when the first entry was opened.
+    if (back) window.addEventListener('hashchange', () => requestAnimationFrame(() => {
+      if (document.activeElement === target) show();
+    }), { once: true });
   }
   function entryClick(event) {
     if (event.defaultPrevented || event.button || event.ctrlKey || event.shiftKey || event.metaKey || event.altKey || !window.getSelection().isCollapsed) return;
@@ -580,7 +589,8 @@
   async function readEntry(name, options) {
     try { return await V.api.call(name, options); }
     catch (error) {
-      if (error.status === 404) error.entryGone = true;
+      // Any other 404 may come from a proxy or from something beside the server.
+      if (error.missing || (error.sample && error.status === 404)) error.entryGone = true;
       throw error;
     }
   }

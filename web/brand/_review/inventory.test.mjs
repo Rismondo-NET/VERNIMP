@@ -422,14 +422,18 @@ test('only the entry request can report deletion, a missing dependency is retrya
     const api = Vernimp.api, demo = api.call;
     window.missing = 'adapters';
     api.call = async (m,o) => {
-      if (m === missing) throw {status:404, missing:true};
+      if (m === missing) throw {status:404, missing:!window.proxy};
       if (m === 'host') return {id:'h', hostname:'new.example.test', state:'pending', environment:'lab'};
       return demo(m,o);
     };
   })()`);
   await page.click('#certificate-rows td');
   assert.ok(await page.exists('.entry-drawer [data-retry]'));
-  await page.eval("missing = 'certificateWithDestinations'");
+  await page.eval("missing = 'certificateWithDestinations'; proxy = true");
+  await page.click('[data-retry]');
+  await page.wait("document.querySelector('.entry-drawer [data-retry]:not(:disabled)')", 'bare 404 from a proxy', 3000);
+  assert.doesNotMatch(await page.text('.entry-drawer'), /no longer exists/);
+  await page.eval('proxy = false');
   await page.click('[data-retry]');
   assert.match(await page.text('.entry-drawer'), /no longer exists/);
   assert.equal(await page.exists('[data-retry]'), false);
@@ -455,8 +459,7 @@ test('Forward waits for the Columns draft to close before restoring details', as
   assert.match(await page.text('#modal-title'), /vpn.example.test/);
 });
 
-test('removing a row during refresh keeps focus and scroll at its neighbour', async t => {
-  const page = await detailPage(t);
+async function longList(page) {
   await page.eval(`(async () => {
     const {api,app} = Vernimp, demo = api.call;
     const sample = (await demo('certificates')).certificates[0];
@@ -472,6 +475,11 @@ test('removing a row during refresh keeps focus and scroll at its neighbour', as
     await app.reload();
   })()`);
   await page.wait("document.querySelector('[data-entry=item39]')", 'large list', 3000);
+}
+
+test('removing a row during refresh keeps focus and scroll at its neighbour', async t => {
+  const page = await detailPage(t);
+  await longList(page);
   await page.eval("document.querySelector('[data-entry=item39]').scrollIntoView({block:'center'}); window.before = scrollY");
   await page.click('[data-entry=item39]');
   await page.eval("items = items.filter(c=>c.id!=='item39'); Vernimp.app.reload()");
@@ -479,6 +487,21 @@ test('removing a row during refresh keeps focus and scroll at its neighbour', as
   await page.key('Escape', 27);
   assert.match(await page.eval('document.activeElement.dataset.entry'), /^item(38|40)$/);
   assert.ok(await page.eval('before > 1000 && Math.abs(scrollY-before)<100'));
+});
+
+test('closing after stepping through entries shows the last one in the list', async t => {
+  const page = await detailPage(t);
+  await longList(page);
+  for (const [steps, last] of [[10, 'item29'], [34, 'item5']]) {
+    await page.eval("document.querySelector('[data-entry=item39]').scrollIntoView({block:'center'})");
+    await page.click('[data-entry=item39]');
+    for (let i = 0; i < steps; i++) await page.key('ArrowUp', 38);
+    await page.click('.entry-drawer .column-actions button');
+    await page.wait("location.hash==='#certificates'", 'closed list', 3000);
+    await page.eval('new Promise(done => setTimeout(done, 300))');
+    assert.equal(await page.eval('document.activeElement.dataset.entry'), last);
+    assert.ok(await page.eval("(({top,bottom}) => top >= 0 && bottom <= innerHeight)(document.activeElement.getBoundingClientRect())"), last);
+  }
 });
 
 test('closing repeated visits leaves one list step and direct links close in place', async t => {
