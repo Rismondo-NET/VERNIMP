@@ -11,8 +11,15 @@ export async function press(page, selector) {
   await page.key('Enter', 13, '\r');
 }
 
+// The page may set the focus in the close handler of a dialog, after the browser has already moved it.
 export async function escapeTo(page, selector) {
+  await page.eval(`(() => {
+    const dialog = [...document.querySelectorAll('dialog[open]')].at(-1);
+    window.dialogClosed = !dialog;
+    dialog?.addEventListener('close', () => { window.dialogClosed = !dialog.open; }, { once: true });
+  })()`);
   await page.key('Escape', 27);
+  await page.wait('window.dialogClosed', 'the dialog closes', 2500);
   await page.wait(`document.activeElement.matches('${selector}')`, 'focus returns to ' + selector, 2500);
 }
 

@@ -123,7 +123,7 @@ async function checkSpacing(page) {
     const control = document.querySelector('#account-menu .appearance-control');
     const icon = rect('#main-navigation a svg');
     return [
-      rect('#account-menu .appearance-option').left - control.getBoundingClientRect().left - control.clientLeft,
+      rect('#account-menu .appearance-option').left - control.getBoundingClientRect().left - parseFloat(getComputedStyle(control).borderLeftWidth),
       rect('#main-navigation a span').left - icon.right,
       icon.left - rect('#main-navigation a').left,
       rect('#account').left - rect('#mode-chip').right,
@@ -132,7 +132,13 @@ async function checkSpacing(page) {
       rect('#find-task').left - rect('.workspace > header').left,
     ];
   })()`);
-  assert.deepEqual(distances, ref.spacingPx, 'rendered spacing in CSS pixels');
+  near(distances, ref.spacingPx, 'rendered spacing in CSS pixels');
+}
+
+// With a fractional display scale the browser returns distances like 3.99993.
+function near(actual, expected, message) {
+  assert.equal(actual.length, expected.length, message);
+  assert.ok(actual.every((n, i) => Math.abs(n - expected[i]) <= 0.01), `${message}: ${actual} instead of ${expected}`);
 }
 
 async function pointer(page, coarse) {
@@ -188,12 +194,12 @@ async function checkLayout(page, width, height, coarse = false) {
   const [small, medium, inset] = ref.spacingPx;
   for (const row of rows) {
     assert.ok(row.fits, 'navigation rows ' + label);
-    assert.equal(row.gap, rail ? small : medium, 'icon to label ' + label);
-    if (!rail) assert.equal(row.inset, inset, 'navigation inset ' + label);
+    near([row.gap], [rail ? small : medium], 'icon to label ' + label);
+    if (!rail) near([row.inset], [inset], 'navigation inset ' + label);
   }
   // The drawer has two columns. Desktop groups keep their local two-pixel separation.
   const gaps = rows.filter(row => row.previous !== null).map(row => row.previous);
-  assert.deepEqual(gaps, Array(phone ? 6 : 4).fill(phone ? small : 2), 'between rows ' + label);
+  near(gaps, Array(phone ? 6 : 4).fill(phone ? small : 2), 'between rows ' + label);
   assert.equal((await page.eval(OVERFLOW)).scroll, 0, 'page width ' + label);
   if (phone) {
     await escapeTo(page, '#nav-toggle');
@@ -251,7 +257,7 @@ test('console reference ' + ref.version, () => runConsoleWalk('console reference
   assert.deepEqual(await page.eval(current), ['certificates']);
   for (const coarse of [true, false]) {
     await pointer(page, coarse);
-    for (let w = 1081; w <= 1090; w++) {
+    for (let w = 1081; w <= 1091; w++) {
       // No header relocation in this range. Reading the wrapper forces layout.
       await page.cdp('Emulation.setDeviceMetricsOverride', { width: w, height: 768, deviceScaleFactor: 1, mobile: false });
       assert.deepEqual(await page.eval(`[...document.querySelectorAll('.certificate-list .table-wrap')]

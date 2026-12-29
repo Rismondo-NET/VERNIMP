@@ -117,7 +117,7 @@ async function tenantConsole({ tenant = 'north', role = 'admin', platformAdmin =
   return { V, calls, bodies, location, node };
 }
 
-const hrefs = (text) => [...text.matchAll(/<a\b[^>]*?\shref="(#[^"]*)"/g)].map((m) => m[1].replaceAll('&amp;', '&'));
+const hrefs = (text) => [...text.matchAll(/<a(?:\s+[^\s=>"]+(?:="[^"]*")?)*?\s+href="(#[^"]*)"/g)].map((m) => m[1].replaceAll('&amp;', '&'));
 const offered = (text) => [...text.matchAll(/data-action="([\w-]+)"/g)].map((m) => m[1]);
 // The code of each action: up to the next statement of its file.
 const actionCode = new Map(scripts.flatMap((name) => source(name).split(/(?=V\.actions\.register\(')/).slice(1)
@@ -163,7 +163,7 @@ async function walk(f, shell = source('index.html')) {
 }
 
 test('the tenant walk rejects a server link and ignores SVG references', async () => {
-  const shell = '<svg><use href="#symbol"></use></svg><a class="next" href="#settings/address">Address</a>';
+  const shell = '<svg><use href="#symbol"></use></svg><a hidden title="A > B" href="#settings/address">Address</a>';
   const { dead } = await walk(await tenantConsole(), shell);
   assert.deepEqual(dead, ['#settings/address']);
 });
