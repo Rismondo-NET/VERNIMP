@@ -14,9 +14,14 @@ export async function press(page, selector) {
 // The page may set the focus in the close handler of a dialog, after the browser has already moved it.
 export async function escapeTo(page, selector) {
   await page.eval(`(() => {
-    const dialog = [...document.querySelectorAll('dialog[open]')].at(-1);
+    const dialog = document.activeElement.closest('dialog[open]');
     window.dialogClosed = !dialog;
-    dialog?.addEventListener('close', () => { window.dialogClosed = !dialog.open; }, { once: true });
+    // The event of an earlier close may still arrive while the dialog is open again.
+    dialog?.addEventListener('close', function closed() {
+      if (dialog.open) return;
+      dialog.removeEventListener('close', closed);
+      window.dialogClosed = true;
+    });
   })()`);
   await page.key('Escape', 27);
   await page.wait('window.dialogClosed', 'the dialog closes', 2500);
