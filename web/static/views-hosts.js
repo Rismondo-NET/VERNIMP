@@ -2307,9 +2307,9 @@
     bind: (main, data) => bindInventoryFilter(main, data?.host?.id || ''),
     busy: () => inspecting(),
     holdRefresh: () => !!$('#host-request-policy[open]') || !!$('#host-service-roles[open]'),
-    async load({ id }) {
+    async load({ id, readEntry = api.call }) {
       await followInspections();
-      const [host, { alerts }, { connectionProfiles }, { consumers }] = await Promise.all([api.call('host', { params: { id } }), api.call('alerts'), api.call('connectionProfiles'), api.call('consumers')]);
+      const [host, { alerts }, { connectionProfiles }, { consumers }] = await Promise.all([readEntry('host', { params: { id } }), api.call('alerts'), api.call('connectionProfiles'), api.call('consumers')]);
       const connection = connectionProfiles.find((p) => p.id === host.connection_profile_id);
       const services = await Promise.all(consumers.filter((c) => onHost(c, connection))
         .map((c) => api.call('consumer', { params: { id: c.id } })));
@@ -2615,6 +2615,7 @@
         <div class="${cancel ? 'dialog-footer' : 'actions'}">${cancel}${adminButton('Reject…', 'reject-host', h.id, 'danger')}<button class="primary" type="submit" id="adopt-confirm" disabled>Confirm computer</button></div>
       </form>`;
   function bindAdopt(root, h, after = () => V.app.reload()) {
+    V.actions.scope($('#host-adopt', root), { hosts: [h] });
     const observed = h.fingerprint;
     const picked = () => h.unassigned ? ($('#adopt-environment', root)?.value || '') : h.environment;
     const update = () => { $('#adopt-confirm', root).disabled = !$('#adopt-matched', root).checked || !picked(); };

@@ -534,7 +534,7 @@
   const entryId = (hash) => new URLSearchParams(hash.split('?')[1]).get('entry');
   function setEntry(id, push = false) {
     const hash = entryAddress(location.hash, id);
-    history[push ? 'pushState' : 'replaceState'](null, '', hash);
+    history[push ? 'pushState' : 'replaceState'](push ? { entryFromList: true } : id ? history.state : null, '', hash);
     V.current.hash = location.hash;
   }
   const entryLink = (id) => document.querySelector(`#main .inventory a[data-entry="${CSS.escape(id)}"]`);
@@ -545,10 +545,14 @@
     d.detach();
     if (d.root.isConnected) V.ui.closeModal();
     if (V.current.token !== d.token) return;
-    setEntry('');
+    if (entryId(location.hash)) {
+      if (restore && history.state?.entryFromList) history.back();
+      else setEntry('');
+    }
     if (!restore || V.app.expired || d.owner !== store()) return;
-    if (d.index >= 0 && !entryLink(d.id)) inventories.get(document.getElementById(d.key + '-columns'))?.reveal(d.index);
-    const target = entryLink(d.id) || document.querySelectorAll('#main .inventory a[data-entry]')[Math.max(0, d.index - 1)]
+    const position = Math.min(d.lastIndex, d.matches.length - 1);
+    if (position >= 0 && !entryLink(d.id)) inventories.get(document.getElementById(d.key + '-columns'))?.reveal(position);
+    const target = entryLink(d.id) || document.querySelectorAll('#main .inventory a[data-entry]')[position]
       || document.querySelector('#main .inventory input[type=search]') || document.getElementById('main');
     target.focus({ preventScroll: true });
     const rect = target.getBoundingClientRect();
@@ -572,6 +576,14 @@
     else closeDetail();
     return true;
   }
+  // A related record can disappear while the entry itself is still available.
+  async function readEntry(name, options) {
+    try { return await V.api.call(name, options); }
+    catch (error) {
+      if (error.status === 404) error.entryGone = true;
+      throw error;
+    }
+  }
   function syncDetail() {
     const view = V.views[V.current.name]?.detail, id = entryId(location.hash);
     if (!view || !id || !/^[a-zA-Z0-9_-]{1,200}$/.test(id) || V.app.expired) return closeDetail(false);
@@ -583,10 +595,15 @@
     if (detail?.id === id && detail.root.isConnected) {
       detail.matches = matches;
       detail.index = index;
+      if (index >= 0) detail.lastIndex = index;
       return detail.read();
     }
     const modal = document.getElementById('modal');
-    if (!detail && modal.open) return;
+    if (!detail && modal.open) {
+      // Forward can land here while a column draft still owns the dialog.
+      modal.addEventListener('close', syncDetail, { once: true });
+      return;
+    }
     detail?.detach();
     const gutter = document.documentElement.clientWidth < innerWidth;
     const body = V.ui.openModal(html`<section class="inventory-drawer entry-drawer" ${gutter && html`data-gutter`}>
@@ -601,7 +618,7 @@
     </section>`);
     const root = body.firstElementChild, content = root.querySelector('.entry-content'), scroll = content.parentElement;
     const heading = root.querySelector('h2 span'), nav = root.querySelector('.entry-nav'), [prev, next] = nav.querySelectorAll('button');
-    const d = detail = { id, key, root, modal, matches, index, token: V.current.token, role: V.ui.role(), owner: store(), read, closed: () => { if (!modal.open) closeDetail(); } };
+    const d = detail = { id, key, root, matches, index, lastIndex: index, token: V.current.token, role: V.ui.role(), owner: store(), read, closed: () => { if (!modal.open) closeDetail(); } };
     d.detach = () => {
       modal.removeEventListener('close', d.closed);
       modal.removeEventListener('keydown', onArrow);
@@ -630,9 +647,9 @@
       if (!button || button.disabled || button.dataset.action === 'copy-value') return;
       event.stopPropagation();
       event.preventDefault();
+      if (view.pageActions) return V.app.entryAction(view.href(id), button);
       closeDetail();
-      if (view.pageActions) V.app.entryAction(view.href(id), button);
-      else V.actions.run(button.dataset.action, button);
+      V.actions.run(button.dataset.action, button);
     });
     function paint(record, loaded, note) {
       const info = record && V.ui.drawFor(record, () => view.describe(record, loaded));
@@ -646,6 +663,7 @@
         <div class="entry-state">${info.state}${info.end}</div>${info.next}
         <h3>${view.title}</h3>${V.ui.facts(info.facts.filter(([, value]) => value !== undefined && value !== null && value !== ''))}
         <div class="actions">${info.actions}</div>`}${note}`);
+      root.querySelector('.column-actions a').classList.toggle('primary', !content.querySelector('.primary'));
       if (info?.context) V.actions.scope(content, info.context);
       const position = d.index;
       nav.hidden = position < 0;
@@ -664,7 +682,7 @@
       const serial = ++request;
       const live = () => detail === d && serial === request && root.isConnected && d.token === V.current.token && !V.app.expired && entryId(location.hash) === id;
       try {
-        const record = await view.load(id);
+        const record = await view.load(id, readEntry);
         if (!live()) return;
         if (d.owner !== store() || d.role !== V.ui.role()) return closeDetail(false);
         paint(record, true);
@@ -672,7 +690,7 @@
       } catch (error) {
         if (!live()) return;
         if (error.status === 403 && ready) return closeDetail();
-        const gone = error.gone || error.status === 404;
+        const gone = error.entryGone;
         const message = gone ? 'This entry no longer exists.' : error.status === 403 ? 'You do not have permission to see this entry.' : 'Could not load details.';
         paint(null, false, html`<p role="alert">${message}</p>${!gone && error.status !== 403 && html`<button type="button" data-retry>Try again</button>`}`);
         const retry = content.querySelector('[data-retry]');

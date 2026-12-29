@@ -328,13 +328,10 @@ test('detail requests ignore late answers, handle errors, preserve refresh state
   await page.eval("mode=403; Vernimp.app.reload()");
   await page.wait("!document.querySelector('.entry-drawer')", 'access withdrawn', 3000);
   assert.ok(await page.eval('!!document.activeElement.dataset.entry'));
-  for (const [status, message] of [[404, /no longer exists/], [403, /permission/]]) {
-    await page.eval(`mode=${status}`);
-    await page.click('#certificate-rows td');
-    assert.match(await page.text('#modal-body'), message);
-    assert.equal(await page.exists('.entry-drawer .facts'), false);
-    await page.click('#close-modal');
-  }
+  await page.click('#certificate-rows td');
+  assert.match(await page.text('#modal-body'), /permission/);
+  assert.equal(await page.exists('.entry-drawer .facts'), false);
+  await page.click('#close-modal');
   assert.deepEqual(page.problems, []);
 });
 
@@ -362,6 +359,7 @@ test('agent drawer retains the original link and uses the existing comparison di
         (innerWidth > 390 || [...document.querySelectorAll('#modal :is(a,button)')].filter(e => e.offsetWidth).every(e=>e.offsetWidth>=44 && e.offsetHeight>=44));
     })()`), String(width));
   }
+  assert.equal(await page.exists('.entry-drawer .column-actions .primary'), false);
   await page.click('.entry-drawer [data-action=review-host]');
   assert.ok(await page.visible('#host-review'));
   assert.match(await page.text('#modal-title'), /Compare and confirm new.example.test/);
@@ -382,4 +380,130 @@ test('selecting text leaves the row alone and certificate actions open the exist
   await page.wait("document.querySelector('#modal[open] h2')?.textContent.includes('Edit automatic renewal')", 'renewal editor', 3000);
   assert.equal(await page.eval('location.hash'), '#certificates/crt_vpn');
   assert.deepEqual(page.problems, []);
+});
+
+test('adoption keeps the compared agent through rejection and confirmation', async t => {
+  const page = await detailPage(t);
+  await page.eval(`(() => {
+    const {api, approvals} = Vernimp, demo = api.call;
+    const host = {id:'h', hostname:'new.example.test', state:'pending', environment:'lab', address:'192.0.2.1',
+      enrollmentMethod:'adoption', fingerprint:'a'.repeat(64), created:new Date().toISOString()};
+    api.call = (m,o) => m === 'hosts' ? {hosts:[{...host, hostname:'old.example.test', fingerprint:'b'.repeat(64)}]} : m === 'host' ? host : demo(m,o);
+    approvals.perform = spec => { window.approval = [spec.heading, spec.request()]; };
+    location.hash = '#systems?show=agents&entry=h';
+  })()`);
+  await page.wait("document.querySelector('.entry-drawer [data-action=adopt-host]')", 'adoption', 3000);
+  await page.click('.entry-drawer [data-action=adopt-host]');
+  assert.match(await page.text('#modal-title'), /new.example.test/);
+  await page.click('#host-adopt [data-action=reject-host]');
+  assert.deepEqual(await page.eval('approval'), ['Reject new.example.test', ['rejectHost', {params:{id:'h'}}]]);
+  await page.click('#adopt-matched');
+  await page.click('#adopt-confirm');
+  assert.deepEqual(await page.eval('approval'), ['Confirm new.example.test', ['confirmHost', {params:{id:'h'},body:{environment:'lab',fingerprint:'a'.repeat(64)}}]]);
+});
+
+test('the drawer distinguishes the newest expiry from a lifetime seen in service', async t => {
+  const page = await detailPage(t);
+  await page.eval(`(() => {
+    const view = Vernimp.views.certificate, load = view.load;
+    view.load = async p => {
+      const c = await load(p);
+      return {...c, servedNotAfter:null, places:c.places.map(place=>({...place,seen:'never',servedNotAfter:null}))};
+    };
+  })()`);
+  await page.click('#certificate-rows td');
+  await page.wait("document.querySelector('.entry-drawer .facts') && !document.querySelector('.entry-drawer [role=status]')", 'expiry', 3000);
+  assert.match(await page.text('.entry-state'), /Newest ends/);
+});
+
+test('only the entry request can report deletion, a missing dependency is retryable', async t => {
+  const page = await detailPage(t);
+  await page.eval(`(() => {
+    const api = Vernimp.api, demo = api.call;
+    window.missing = 'adapters';
+    api.call = async (m,o) => {
+      if (m === missing) throw {status:404, missing:true};
+      if (m === 'host') return {id:'h', hostname:'new.example.test', state:'pending', environment:'lab'};
+      return demo(m,o);
+    };
+  })()`);
+  await page.click('#certificate-rows td');
+  assert.ok(await page.exists('.entry-drawer [data-retry]'));
+  await page.eval("missing = 'certificateWithDestinations'");
+  await page.click('[data-retry]');
+  assert.match(await page.text('.entry-drawer'), /no longer exists/);
+  assert.equal(await page.exists('[data-retry]'), false);
+  assert.ok(await page.exists('.entry-drawer .column-actions a.primary'));
+  await page.eval(`missing='consumers'; location.hash='#systems?show=agents&entry=h'`);
+  await page.wait("document.querySelector('.entry-drawer [data-retry]')", 'agent dependency', 3000);
+  await page.eval("missing='host'");
+  await page.click('[data-retry]');
+  assert.match(await page.text('.entry-drawer'), /no longer exists/);
+});
+
+test('Forward waits for the Columns draft to close before restoring details', async t => {
+  const page = await detailPage(t);
+  await page.click('#certificate-rows td');
+  await page.eval('history.back()');
+  await page.wait("!document.querySelector('#modal').open", 'list', 3000);
+  await page.click('#certificate-columns');
+  await page.eval('history.forward()');
+  await page.wait("Vernimp.current.hash.includes('entry=')", 'entry address', 3000);
+  assert.ok(await page.visible('.column-editor'));
+  await page.key('Escape', 27);
+  await page.wait("document.querySelector('#modal[open] .entry-drawer')", 'deferred entry', 3000);
+  assert.match(await page.text('#modal-title'), /vpn.example.test/);
+});
+
+test('removing a row during refresh keeps focus and scroll at its neighbour', async t => {
+  const page = await detailPage(t);
+  await page.eval(`(async () => {
+    const {api,app} = Vernimp, demo = api.call;
+    const sample = (await demo('certificates')).certificates[0];
+    window.items = Array.from({length:48}, (_,i)=>({...sample, id:'item'+i, name:'item'+i}));
+    api.call = async (m,o) => {
+      if (/^certificate(sOf|InventoryOf|s)$/.test(m)) return {certificates:items};
+      if (m !== 'certificateWithDestinations') return demo(m,o);
+      const item = items.find(c=>c.id===o.params.id);
+      if (!item) throw {status:404, missing:true};
+      return {...await demo(m,{params:{id:'crt_vpn'}}), ...item};
+    };
+    app.mode='live';
+    await app.reload();
+  })()`);
+  await page.wait("document.querySelector('[data-entry=item39]')", 'large list', 3000);
+  await page.eval("document.querySelector('[data-entry=item39]').scrollIntoView({block:'center'}); window.before = scrollY");
+  await page.click('[data-entry=item39]');
+  await page.eval("items = items.filter(c=>c.id!=='item39'); Vernimp.app.reload()");
+  await page.wait("!document.querySelector('[data-entry=item39]')", 'removed row', 3000);
+  await page.key('Escape', 27);
+  assert.match(await page.eval('document.activeElement.dataset.entry'), /^item(38|40)$/);
+  assert.ok(await page.eval('before > 1000 && Math.abs(scrollY-before)<100'));
+});
+
+test('closing repeated visits leaves one list step and direct links close in place', async t => {
+  const page = await detailPage(t);
+  await page.eval("location.hash='#certificates?q=vpn'");
+  await page.wait("document.querySelector('#certificate-filter').value==='vpn'", 'filtered list', 3000);
+  for (const selector of ['.entry-drawer .column-actions button', '#close-modal']) {
+    await page.click('#certificate-rows td');
+    await page.click(selector);
+    await page.wait("location.hash==='#certificates?q=vpn'", 'closed list', 3000);
+  }
+  await page.eval('history.back()');
+  await page.wait("location.hash==='#certificates'", 'previous list', 3000);
+  await page.eval("location.hash='#certificates?q=vpn&entry=crt_vpn'");
+  await page.wait("document.querySelector('.entry-drawer')", 'direct link', 3000);
+  await page.key('Escape', 27);
+  assert.equal(await page.eval('location.hash'), '#certificates?q=vpn');
+});
+
+test('only one drawer action is primary', async t => {
+  const page = await detailPage(t);
+  await page.click('#certificate-rows td');
+  await page.wait("document.querySelector('.entry-content .primary')", 'review delivery', 3000);
+  assert.equal(await page.eval("document.querySelectorAll('.entry-drawer .primary').length"), 1);
+  await page.click('[aria-label="Next entry"]');
+  await page.wait("document.querySelector('.entry-drawer [popovertarget]')", 'next record', 3000);
+  assert.equal(await page.eval("document.querySelectorAll('.entry-drawer .primary').length"), 1);
 });

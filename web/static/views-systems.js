@@ -1012,7 +1012,7 @@
   };
   views.agents = {
     detail: {
-      title: 'Agent details', href, load: (id) => views.host.load({ id }),
+      title: 'Agent details', href, load: (id, readEntry) => views.host.load({ id, readEntry }),
       describe(record, loaded) {
         const h = loaded ? record.host : record, state = agentState(h);
         const step = loaded && agentStep({ host: h, parts: { agent: record } });

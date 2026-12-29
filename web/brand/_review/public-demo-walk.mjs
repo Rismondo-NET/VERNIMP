@@ -131,6 +131,8 @@ try {
   await desktop.fill('#main input[type=search]', 'vpn');
   await desktop.wait(`!document.querySelector('#main a[href="#certificates/crt_fw"]')?.getClientRects().length`, 'the certificate search to narrow the results');
   await desktop.click('#main a[href="#certificates/crt_vpn"]');
+  await has(desktop, '.entry-drawer .column-actions a');
+  await desktop.click('.entry-drawer .column-actions a');
   await heading(desktop, 'vpn.example.test');
   assert.match(await desktop.text('#operator-identity'), /sample-viewer.*Viewer/s);
   await desktop.eval(`location.hash = '#certificates/crt_new'`);

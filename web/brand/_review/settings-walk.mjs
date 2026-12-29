@@ -370,9 +370,9 @@ export async function settingsWalk(page, url, capture) {
   await page.click('#task-results a[href="#certificates"]');
   await wait('#main a[href="#certificates/cert"]');
   await page.click('#main a[href="#certificates/cert"]');
-  await wait('[popovertarget=certificate-more]');
-  await page.click('[popovertarget=certificate-more]');
-  await page.click('#certificate-more:popover-open [data-action=archive-certificate]');
+  await wait('.entry-drawer [popovertarget=entry-more]');
+  await page.click('.entry-drawer [popovertarget=entry-more]');
+  await page.click('#entry-more:popover-open [data-action=archive-certificate]');
   await wait('#archive-confirmName');
   await page.key('Escape', 27);
   await close();

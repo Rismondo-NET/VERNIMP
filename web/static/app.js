@@ -492,7 +492,7 @@
   // Page actions depend on freshly loaded permission, version and binding data. Only a
   // deliberate click can request one, and it must still be offered on the destination page.
   app.entryAction = (href, button) => {
-    history.pushState(null, '', href);
+    history[history.state?.entryFromList ? 'replaceState' : 'pushState'](null, '', href);
     return navigate({ focus: true, requested: button });
   };
   let pendingAction = '';

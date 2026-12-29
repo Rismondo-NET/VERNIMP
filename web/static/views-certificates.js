@@ -16,6 +16,7 @@
   // What a system serves counts. Where nobody saw it, the end of the newest version is something else and is named so.
   const unknownEnd = (c) => !c.servedNotAfter && c.systems?.length > 0;
   const lastDay = (c) => c.servedNotAfter || c.notAfter;
+  const newestEnd = (c) => html`<span class="muted newest">Newest ends ${day(c.notAfter)}</span>`;
   const { moment, rowMore, fold, placeName } = parts;
 
   /** The text of a piece of markup, to see whether there is anything in it. */
@@ -183,7 +184,7 @@
             ${enrolls(c) && profilesOf(c).map((line) => html`<small class="break">${line}</small>`)}` },
         { id: 'state', label: 'State', type: 'severity', value: (c) => (device(c) ? Math.min(4, DEVICE[c.deviceState]?.[2] ?? 0) : rank(c)), cell: (c) => (device(c) ? deviceState(c) : stateOf(c)) },
         { id: 'expires', label: 'Until', type: 'date', first: 'asc', value: (c) => (unknownEnd(c) ? null : lastDay(c)),
-          cell: (c) => (!lastDay(c) ? parts.none : unknownEnd(c) ? html`<span class="muted newest">Newest ends ${day(c.notAfter)}</span>` : date(lastDay(c))) },
+          cell: (c) => (!lastDay(c) ? parts.none : unknownEnd(c) ? newestEnd(c) : date(lastDay(c))) },
         { id: 'renewal', label: 'Next', type: 'date', first: 'asc', value: (c) => c.next?.at, cell: (c) => (!device(c) ? nextCell(c) : ['in_order', 'ending'].includes(c.deviceState) ? parts.next({ words: 'Its device renews it' }) : parts.none) },
         plain('ca', 'CA', (c) => c.caProfile),
         { id: 'bindings', label: 'Places', type: 'number', first: 'desc', optional: true, value: (c) => c.totalBindings, cell: (c) => c.totalBindings },
@@ -857,13 +858,13 @@
   }
   views.certificates.detail = {
     title: 'Certificate details', href: (id) => hrefOf({ id }), pageActions: true,
-    load: (id) => views.certificate.load({ id }),
+    load: (id, readEntry) => views.certificate.load({ id, readEntry }),
     describe(c, loaded) {
       const info = loaded && summary({ status: { level: 'grey', code: '' }, next: { kind: 'none', at: null }, ...c }, true);
       const version = c.versions?.find((v) => v.number === c.currentVersion);
       const serial = version?.serial || c.serial;
       return { name: c.name, sub: c.caProfile, state: c.deviceState ? deviceState(c) : stateOf(c),
-        end: lastDay(c) && html`<span>Until ${day(lastDay(c))}</span>`,
+        end: lastDay(c) && (unknownEnd(c) ? newestEnd(c) : html`<span>Until ${day(lastDay(c))}</span>`),
         next: info && html`<p>${info.answer.says}</p>${info.next}`,
         facts: [['Environment', c.environment && V.ui.environment(c.environment)], ['Owner team', c.ownerTeamName],
           ['Names', c.names?.join(', ')], ['Version', c.currentVersion || ''], ['Serial number', serial && parts.copy(serial, 'serial number')],

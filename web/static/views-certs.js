@@ -1274,10 +1274,11 @@
     section: 'certificates',
     parent: ['certificates', 'Certificates'],
     title: (c) => c.name,
-    async load({ id }) {
-      if (V.ui.tenantDirectoryReadOnly?.()) return load('certificate', { id });
+    async load({ id, readEntry = api.call }) {
+      const entry = (name) => readEntry(name, { params: { id } });
+      if (V.ui.tenantDirectoryReadOnly?.()) return entry('certificate');
       const [c, approvals, { teams }] = await Promise.all([
-        load('certificateWithDestinations', { id }), load('approvals'),
+        entry('certificateWithDestinations'), load('approvals'),
         V.teamAccess(),
         may('manage') ? V.approvals.loadPeople() : null,
       ]);
