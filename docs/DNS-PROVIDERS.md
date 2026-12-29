@@ -61,7 +61,10 @@ Run **Test…** with your own account before you depend on a provider marked **S
 | deSEC | Token without management permissions, with token policies for TXT at the `_acme-challenge` names. | The whole value list is replaced. A value that another tool writes in the same moment can be lost. The zone's lowest TTL applies, often 3600 seconds. | Simulated |
 | DigitalOcean DNS | Custom token with `domain:read` and `domain:update`. | | Simulated |
 | DNSimple | Account ID and a token with zone access limited to the validation zones. | | Simulated |
+| DNS Made Easy | [API key and secret key](https://api-docs.dnsmadeeasy.com/) of a separate account with only the validation domains. | 150 requests per key in five minutes. Keep the clock within 30 seconds of UTC. Only domain records in the default location are changed. | Simulated |
+| DNSPod (Tencent Cloud) | SecretId and SecretKey of a [CAM user](https://www.tencentcloud.com/document/product/598/57108) with `DescribeDomainList` and, on the validation domains, `DescribeRecordList`, `CreateRecord` and `DeleteRecord`. | International endpoint, default line only. Keep the clock within five minutes of UTC. The domain plan sets the record limit. | Simulated |
 | Domeneshop | API token and secret. | The credential covers every domain of the account. | Simulated |
+| easyDNS | User name, [user token and API key](https://kb.easydns.com/knowledge/lets-encrypt-dns-01-easydns/) of a separate user with only the validation domains. Request live API access. | Minimum TTL 300 seconds. If the service returns only part of the zone, VERNIMP stops before writing. | Simulated |
 | Gandi LiveDNS | Personal access token, limited to the validation domains, with the right to manage their technical configuration. | Older API keys do not work. Lowest TTL 300 seconds. With its last value the record set is deleted. A value that another tool adds in the same moment can be lost. | Simulated |
 | Hostinger | API token of a separate user that manages the validation domains only. | The token has all rights of its user. | Simulated |
 | HTTPS webhook (your own endpoint) | A signing secret of at least 32 characters. | See [servers you run yourself](#servers-you-run-yourself). | Simulated |
@@ -93,6 +96,6 @@ RFC 2136, acme-dns, Infoblox NIOS, PowerDNS, Technitium and the webhook connect 
 | Strato, world4you, easyname | No public DNS API was found. | CNAME to a supported zone |
 | BlueCat, EfficientIP | The API documentation is not public. | RFC 2136 or webhook |
 | ANEXIA | The API documentation needs a sign-in. | CNAME or webhook |
-| DNS Made Easy | The official API documentation could not be read. | CNAME or webhook |
 | AutoDNS (InterNetX) | The documentation does not state the form of record names in listings. | CNAME or webhook |
-| all-inkl, DNSPod (Tencent Cloud), Njalla, easyDNS | Not implemented. | CNAME or webhook |
+| all-inkl | The [KAS listing reference](https://kasapi.kasserver.com/documentation/reference/get_dns_settings) does not show the returned record fields or how it spells the owner name. | CNAME or webhook |
+| Njalla | Not implemented. | CNAME or webhook |

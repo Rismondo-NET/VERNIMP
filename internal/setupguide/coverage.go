@@ -383,7 +383,10 @@ dns:desec
 dns:digitalocean
 dns:dns-webhook
 dns:dnsimple
+dns:dnsmadeeasy
+dns:dnspod
 dns:domeneshop
+dns:easydns
 dns:gandi
 dns:godaddy
 dns:google-cloud-dns
