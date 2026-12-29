@@ -132,9 +132,29 @@ export function pageNetwork() {
   let replies = 0;
   const loaders = new Map();
   const heldIds = new Set();
+  const failed = new Set();
+  let firstError = '';
+
+  const filePath = (url = '') => url.replace(/^\w+:\/\/[^/]*|[?#].*$/g, '').replace(/[a-z0-9]+_[0-9a-f]{12,}/g, 'ID').slice(0, 120);
+
+  function diagnostics() {
+    return (failed.size ? '; failed files: ' + [...failed].join(', ') : '') + (firstError ? '; first script error: ' + firstError : '');
+  }
+
+  function clearDiagnostics() {
+    failed.clear();
+    firstError = '';
+  }
 
   function observe(method, p) {
+    if (method === 'Runtime.exceptionThrown' && !firstError) {
+      // Exception messages can contain form values or the setup link. Report the type and source instead.
+      const e = p.exceptionDetails;
+      const path = filePath(e.url) || 'script';
+      firstError = (e.exception?.className || 'Error') + ' at ' + path + ':' + (e.lineNumber + 1);
+    }
     if (method === 'Page.frameNavigated') {
+      if (!p.frame.parentId) clearDiagnostics();
       const { id, loaderId } = p.frame;
       if (!id || !loaderId) return;
       const previous = loaders.get(id);
@@ -152,8 +172,14 @@ export function pageNetwork() {
     if (method === 'Page.frameDetached') loaders.delete(p.frameId);
     if (method === 'Network.requestWillBeSent') {
       // The path says which request it is. An identifier in it, or a query, does not belong in a log.
-      const path = p.request ? p.request.method + ' ' + p.request.url.replace(/^\w+:\/\/[^/]*|[?#].*$/g, '').replace(/[a-z0-9]+_[0-9a-f]{12,}/g, 'ID').slice(0, 120) : p.requestId;
-      inFlight.set(p.requestId, { frameId: p.frameId, loaderId: p.loaderId, path });
+      const name = filePath(p.request?.url);
+      const path = p.request ? p.request.method + ' ' + name : p.requestId;
+      const file = ['Script', 'Stylesheet', 'Image', 'Font'].includes(p.type) ? name : '';
+      inFlight.set(p.requestId, { frameId: p.frameId, loaderId: p.loaderId, path, file });
+    }
+    if (method === 'Network.loadingFailed' || (method === 'Network.responseReceived' && p.response.status >= 400)) {
+      const file = inFlight.get(p.requestId)?.file;
+      if (file && !p.canceled) failed.add(file);
     }
     if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
       const request = inFlight.get(p.requestId);
@@ -208,7 +234,7 @@ export function pageNetwork() {
     }
   }
 
-  return { observe, heldIds, release, waitForIdle, fulfill };
+  return { observe, heldIds, release, waitForIdle, fulfill, diagnostics, clearDiagnostics };
 }
 
 /**
@@ -294,8 +320,8 @@ export async function launch({ spki, shots, profileRoot = tmpdir(), flags = [] }
     const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
     const cdp = (method, params) => send(method, params, sessionId);
     const state = { problems: [], requests: [], rules: [], origin: '' };
-    const { observe, heldIds, release, waitForIdle, fulfill } = pageNetwork();
-    let intercepting = false, navigations = 0;
+    const { observe, heldIds, release, waitForIdle, fulfill, diagnostics, clearDiagnostics } = pageNetwork();
+    let intercepting = false, interceptScripts = false, navigations = 0;
     const onMessage = (message) => {
       if (message.sessionId !== sessionId) return;
       const p = message.params;
@@ -323,14 +349,14 @@ export async function launch({ spki, shots, profileRoot = tmpdir(), flags = [] }
       const response = p.responseStatusCode !== undefined;
       const rule = state.rules.find((r) => r.match(url, p.request.method) && (r.rewrite || r.holdResponse ? response : !response));
       if (!rule) return cdp(response ? 'Fetch.continueResponse' : 'Fetch.continueRequest', { requestId: p.requestId });
-      if (rule.holdResponse) {
+      if (rule.holdRequest || rule.holdResponse) {
         if (p.networkId) heldIds.add(p.networkId);
         try {
-          await rule.holdResponse;
+          await (rule.holdRequest || rule.holdResponse);
         } finally {
           if (p.networkId) release(p.networkId);
         }
-        return cdp('Fetch.continueResponse', { requestId: p.requestId });
+        return cdp(response ? 'Fetch.continueResponse' : 'Fetch.continueRequest', { requestId: p.requestId });
       }
       // Sends the request on with some of its headers replaced: { requestHeaders: { Name: value } }.
       if (rule.requestHeaders) {
@@ -359,9 +385,9 @@ export async function launch({ spki, shots, profileRoot = tmpdir(), flags = [] }
       cdp,
       get problems() { return state.problems; },
       get requests() { return state.requests; },
-      clear() { state.problems = []; state.requests = []; },
-      /** Interception rules: { match(url, method), fail | fulfill: {code, body} | rewrite(json) | holdResponse: Promise | requestHeaders: {name: value} }. */
-      async rules(rules) {
+      clear() { state.problems = []; state.requests = []; clearDiagnostics(); },
+      /** Interception rules: { match(url, method), fail | fulfill: {code, body} | rewrite(json) | holdResponse: Promise | holdRequest: Promise | requestHeaders: {name: value} }. */
+      async rules(rules, { scripts = false } = {}) {
         // Let the previous fixture finish its replies before replacing handlers.
         // A deliberately held response does not count as an active request.
         if (intercepting) await waitForIdle();
@@ -370,9 +396,12 @@ export async function launch({ spki, shots, profileRoot = tmpdir(), flags = [] }
         state.rules = !madeUp ? rules : [...rules, { match: (url, method) => method === 'GET' && new URL(url).pathname === '/api/v1/incidents', fulfill: { body: { incidents: [], count: 0 } } }];
         // After clearing the rules, pass requests through until the target closes.
         // Disabling Fetch can race with the continuation of an already-paused request.
-        if (rules.length && !intercepting) {
-          await cdp('Fetch.enable', { patterns: [{ urlPattern: '*/api/*', requestStage: 'Request' }, { urlPattern: '*/api/*', requestStage: 'Response' }] });
+        if (rules.length && (!intercepting || (scripts && !interceptScripts))) {
+          const patterns = [{ urlPattern: '*/api/*', requestStage: 'Request' }, { urlPattern: '*/api/*', requestStage: 'Response' }];
+          if (scripts) patterns.push({ resourceType: 'Script', requestStage: 'Request' });
+          await cdp('Fetch.enable', { patterns });
           intercepting = true;
+          interceptScripts = scripts;
         }
       },
       async goto(url) {
@@ -382,7 +411,7 @@ export async function launch({ spki, shots, profileRoot = tmpdir(), flags = [] }
         await page.settle();
       },
       async settle() {
-        await poll('the page to load', () => page.eval(`document.readyState === 'complete'`), 30000, 15);
+        await poll(() => 'the page to load' + diagnostics(), () => page.eval(`document.readyState === 'complete'`), 30000, 15);
         if (fastMode()) await settleFast(); else await sleep(150);
       },
       async eval(expression) {
@@ -397,8 +426,8 @@ export async function launch({ spki, shots, profileRoot = tmpdir(), flags = [] }
       async wait(expression, what, timeout = 30000) {
         let last;
         const said = async () => {
-          const place = await page.eval(`JSON.stringify({ page: location.hash, gate: document.querySelector('#gate')?.hidden === false, dialogs: document.querySelectorAll('dialog[open]').length, alerts: document.querySelectorAll('[role=alert]').length })`).catch(() => 'no answer');
-          return `${what} (last: ${JSON.stringify(last)?.slice(0, 200)}, at ${place})`;
+          const place = await page.eval(`JSON.stringify({ page: location.hash.split('=')[0], gate: document.querySelector('#gate')?.hidden === false, dialogs: document.querySelectorAll('dialog[open]').length, alerts: document.querySelectorAll('[role=alert]').length })`).catch(() => 'no answer');
+          return `${what} (last: ${JSON.stringify(last)?.slice(0, 200)}, at ${place}${diagnostics()})`;
         };
         return poll(said, async () => {
           try {
@@ -406,7 +435,7 @@ export async function launch({ spki, shots, profileRoot = tmpdir(), flags = [] }
           } catch (error) {
             // The page can be on its way to another one, or not have the element yet. Nothing mends these:
             if (/^SyntaxError|Edge disconnected|Edge did not respond|Could not send/.test(error.message)) throw error;
-            last = error.message.split('\n', 1)[0];
+            last = error.message.split(/[?#\n]/, 1)[0];
           }
         }, timeout, fastMode() ? 15 : 120);
       },

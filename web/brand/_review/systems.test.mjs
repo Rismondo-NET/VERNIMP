@@ -5,6 +5,9 @@ import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { test } from 'node:test';
 import { launch } from './browser.mjs';
+import { serveConsole } from './static-console.mjs';
+
+const origin = await serveConsole();
 
 /** Runs in the page: a small server that remembers what was removed. `world` is what it has. */
 function install() {
@@ -79,11 +82,9 @@ test('systems', async (t) => {
   const browser = await launch({ spki: '', shots: tmpdir() });
   t.after(() => browser.close());
   const page = await browser.newPage();
-  await page.goto(new URL('../../static/index.html?sample#overview', import.meta.url).href);
+  await page.goto(origin + '/?sample#overview');
   await page.wait("document.querySelector('#main h1')", 'the console', 8000);
   await page.eval(`(${install})()`);
-  // The server puts the files under causes/ into causes.js. This page has no server.
-  await page.eval(readFileSync(new URL('../../static/causes/generic.js', import.meta.url), 'utf8'));
   const run = async (body) => JSON.parse(await page.eval(`(async()=>{${body}})().then((x) => JSON.stringify(x ?? null))`));
 
   await t.test('the agent menu names the change and the system removal names the whole system', async () => {

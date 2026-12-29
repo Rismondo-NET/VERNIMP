@@ -18,7 +18,34 @@ env:
 jobs:
   # No job keeps or reads a cache: this is a public repository, and what one pull
   # request compiled must never run in another one, on main or in a release.
+  classify:
+    name: Classify changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.changes.outputs.mode }}
+      capture: ${{ steps.changes.outputs.capture }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: changes
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        # A proposed classifier must not decide which tests its own change gets.
+        # The base may not have the script yet on the first run.
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$BASE" =~ ^[0-9a-f]{40}$ ]] && git show "$BASE:tools/ci-changes.mjs" > "$RUNNER_TEMP/ci-changes.mjs"; then
+            node "$RUNNER_TEMP/ci-changes.mjs"
+          else
+            echo 'mode=full' >> "$GITHUB_OUTPUT"
+          fi
+
   other:
+    needs: classify
+    if: needs.classify.outputs.mode == 'full'
     name: Go / other
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -35,6 +62,8 @@ jobs:
         run: ./tools/check.ps1 -PackageSuite other
 
   packages:
+    needs: classify
+    if: needs.classify.outputs.mode == 'full'
     name: Go / ${{ matrix.part }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -57,6 +86,8 @@ jobs:
           ./tools/check.ps1 -PackageSuite grouped -PackageJob ${{ matrix.part }} -PackageJobs ${{ strategy.job-total }}
 
   e2e:
+    needs: classify
+    if: needs.classify.outputs.mode == 'full'
     name: E2E / ${{ matrix.shard }}
     runs-on: ubuntu-24.04
     timeout-minutes: 70
@@ -81,6 +112,8 @@ jobs:
           ./tools/e2e-shards.ps1 -ShardIndex ${{ matrix.shard }} -ShardCount ${{ strategy.job-total }} -WorkersPerShard 3
 
   checks:
+    needs: classify
+    if: needs.classify.outputs.mode == 'full'
     name: Checks, history and Windows setup
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -121,7 +154,59 @@ jobs:
             "-DAGENT=$stage/vernimp-agent.exe" "-DOUTPUT=$stage/vernimp-agent-setup.exe" -DVERSION=0.0.0 setup.nsi
           test -s "$stage/vernimp-agent-setup.exe"
 
+  pictures:
+    needs: classify
+    if: needs.classify.outputs.mode == 'short'
+    name: Pictures and history
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24.14.0'
+          package-manager-cache: false
+      - name: Scan the full history
+        env:
+          VERSION: 8.30.1
+          SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          set -euo pipefail
+          dir=$(mktemp -d "$RUNNER_TEMP/gitleaks.XXXXXXXX")
+          curl --fail --silent --show-error --location --proto '=https' --retry 3 --max-time 60 \
+            --output "$dir/gitleaks.tar.gz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v$VERSION/gitleaks_${VERSION}_linux_x64.tar.gz"
+          echo "$SHA256  $dir/gitleaks.tar.gz" | sha256sum --check --strict
+          tar -xzf "$dir/gitleaks.tar.gz" -C "$dir" gitleaks
+          "$dir/gitleaks" git --no-banner --redact .
+      - name: Check classification and the gate
+        run: |
+          node tools/test-ci-changes.mjs
+          pwsh -NoProfile -File tools/test-ci-gate.ps1
+      # Build only these self-contained tests. The entire package also imports SQLite.
+      - name: Check document pictures and their sources
+        working-directory: internal/archtest
+        run: go test -vet=off -trimpath -count=1 public_docs_test.go public_pictures_test.go licenses_test.go -run 'TestPublicDocs|TestRepositoryHoldsNoForeignFiles'
+      - name: Check the light and dark pairs
+        run: node --test --test-name-pattern='^documentation pairs' web/brand/_review/public-demo.test.mjs
+      - name: Capture the public demo and setup on loopback
+        if: needs.classify.outputs.capture != 'false'
+        run: |
+          dir=$(mktemp -d "$RUNNER_TEMP/screenshots.XXXXXXXX")
+          node tools/public-demo-screenshots.mjs --out "$dir/wide" --review "$dir/narrow"
+          test "$(find "$dir/wide" -name '*.png' -type f | wc -l)" -eq 22
+          test "$(find "$dir/narrow" -name '*.png' -type f | wc -l)" -eq 22
+
   console:
+    needs: classify
+    if: needs.classify.outputs.mode == 'full'
     name: Console and Edge
     runs-on: windows-2025
     timeout-minutes: 30
@@ -143,6 +228,8 @@ jobs:
         run: go test ./internal/agent ./cmd/vernimp-agent -count=1
 
   worker:
+    needs: classify
+    if: needs.classify.outputs.mode == 'full'
     name: Windows agent and worker / ${{ matrix.part }}
     runs-on: windows-2025
     timeout-minutes: 25
@@ -175,14 +262,20 @@ jobs:
 
   verify:
     name: Verify all checks
-    # Every other job is in the list, and only "success" from each of them counts.
-    # tools/test-ci-gate.ps1 proves it.
+    # Accept only the exact results for the selected run.
     if: always()
-    needs: [other, packages, e2e, checks, console, worker]
+    needs: [classify, pictures, checks, other, packages, e2e, console, worker]
     permissions: {}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
       - env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: test "$RESULTS" = 'success success success success success success'
+          MODE: ${{ needs.classify.outputs.mode }}
+          REQUIRED: ${{ needs.classify.result }} ${{ needs.pictures.result }}
+          SUITES: ${{ needs.checks.result }} ${{ needs.other.result }} ${{ needs.packages.result }} ${{ needs.e2e.result }} ${{ needs.console.result }} ${{ needs.worker.result }}
+        run: |
+          case "$MODE" in
+            full) test "$REQUIRED" = 'success skipped' && test "$SUITES" = 'success success success success success success' ;;
+            short) test "$REQUIRED" = 'success success' && test "$SUITES" = 'skipped skipped skipped skipped skipped skipped' ;;
+            *) exit 1 ;;
+          esac

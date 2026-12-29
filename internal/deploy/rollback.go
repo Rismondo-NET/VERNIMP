@@ -401,7 +401,7 @@ func (r rollback) restore(ctx context.Context, job engine.Job) error {
 			}
 			return remote.Errorf(remote.Terminal, "%s: the previous certificate %q expired on %s; it is not restored", p.Key, p.Replaces, at)
 		}
-		change := map[string]adapters.Change{p.Key: {From: s.dep.ObjectName, To: rollbackSelection(p)}}
+		change := map[string]adapters.Change{p.Key: {From: s.dep.ObjectName, To: rollbackSelection(p), DeliveredVersion: s.delivered[p.Key]}}
 		write := func(t adapters.Target) error {
 			if atomic, ok := s.adapter.(adapters.AtomicBindingAdapter); ok {
 				return d.restoreAtomic(ctx, s, t, atomic, p, change[p.Key])
@@ -432,7 +432,7 @@ func (r rollback) restore(ctx context.Context, job engine.Job) error {
 		_, keepsOutcome := s.adapter.(adapters.UploadOutcomeAdapter)
 		if keepsOutcome {
 			c := change[p.Key]
-			c.OperationID, err = d.beginUpload(ctx, job, p, store.BindRestoring)
+			c.OperationID, err = d.beginUpload(ctx, job, p, store.BindRestoring, s.adapter)
 			change[p.Key] = c
 		} else {
 			err = d.mark(ctx, []store.DeploymentBinding{p}, store.BindRestoring)
@@ -522,6 +522,9 @@ func unobservedRestore() error {
 }
 
 func (r rollback) recordConfigured(ctx context.Context, s subject, places []store.DeploymentBinding, st adapters.State) error {
+	if err := s.checkVersions(st, places, true); err != nil {
+		return err
+	}
 	if _, atomic := s.adapter.(adapters.AtomicBindingAdapter); atomic {
 		if err := checkAtomicEndpoints(s.adapter.Manifest(), places, st); err != nil {
 			return err

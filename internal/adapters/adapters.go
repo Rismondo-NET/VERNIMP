@@ -369,6 +369,14 @@ type UploadOutcomeAdapter interface {
 	UploadOutcome(context.Context, Target, Binding, Change) (UploadOutcome, error)
 }
 
+// VersionedUploadAdapter selects an immutable version as well as a certificate.
+// Its selections are [fingerprint, version ID], or empty before the first upload.
+// The ID is deterministic, so the intent can pin it before the first call.
+type VersionedUploadAdapter interface {
+	UploadOutcomeAdapter
+	UploadVersion(Binding, string) string
+}
+
 // UploadOutcome is the end of one recorded upload.
 type UploadOutcome struct {
 	// Ended: the target will not change anything more under this ID.
@@ -668,6 +676,8 @@ type Change struct {
 	// OperationID identifies one recorded upload for UploadOutcomeAdapter. It
 	// stays the same for every repeat until the outcome is known.
 	OperationID string
+	// DeliveredVersion pins the source of a versioned rollback.
+	DeliveredVersion string
 }
 
 // Place is what a plan says about one binding.

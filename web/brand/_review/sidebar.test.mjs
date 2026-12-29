@@ -5,8 +5,9 @@ import { tmpdir } from 'node:os';
 import { test } from 'node:test';
 import { launch } from './browser.mjs';
 import { escapeTo, observe, press, ready, reload } from './sidebar.mjs';
+import { serveConsole } from './static-console.mjs';
 
-const url = new URL('../../static/index.html?sample#overview', import.meta.url).href;
+const url = await serveConsole() + '/?sample#overview';
 const rail = "document.documentElement.dataset.nav === 'rail'";
 const toggle = '#nav-collapse';
 

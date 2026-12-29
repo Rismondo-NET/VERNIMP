@@ -100,9 +100,9 @@ func (a Acting) bindingSwitch(ctx context.Context, consumerID, bindingID, certif
 	// This adapter check consults host inventory through the worker channel.
 	// Do it outside the transaction, then pin the destination inside it.
 	if checker, ok := adapter.(adapters.TargetBindingCheck); ok {
-		target := adapters.Target{ConnectionID: consumer.ConnectionProfileID}
-		if s.Workers != nil {
-			target.External = s.Workers
+		target, err := s.pairingTarget(ctx, consumer.ConnectionProfileID, adapter)
+		if err != nil {
+			return out, err
 		}
 		if err := checker.CheckTargetBinding(ctx, target, place); err != nil {
 			return out, conflictf("%v", err)

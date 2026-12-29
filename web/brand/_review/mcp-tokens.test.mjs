@@ -2,34 +2,23 @@
 // what the list says, what the two dialogs say and send, and what a tenant and a viewer get.
 // VERNIMP_CHECK_SHOTS=<directory> also takes the pictures.
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
-import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { dirname, extname, join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { launch } from './browser.mjs';
 import { CONTRAST, OVERFLOW } from './layout-audit.mjs';
+import { serveConsole } from './static-console.mjs';
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'static');
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2' };
 const shots = process.env.VERNIMP_CHECK_SHOTS;
 const DAY = 24 * 3600e3;
-let server, browser, origin;
+let browser, origin;
 
 before(async () => {
-  server = createServer((request, response) => {
-    const file = join(root, decodeURIComponent(request.url.split('?')[0]));
-    if (!file.startsWith(root) || !existsSync(file)) return response.writeHead(404).end();
-    response.writeHead(200, { 'Content-Type': TYPES[extname(file)] || 'text/plain', 'Cache-Control': 'no-store' }).end(readFileSync(file));
-  });
-  await new Promise((done) => server.listen(0, '127.0.0.1', done));
-  origin = `http://127.0.0.1:${server.address().port}`;
+  origin = await serveConsole();
   browser = await launch({ spki: 'AAAA', shots: shots || join(tmpdir(), 'vernimp-mcp-tokens') });
 });
 after(async () => {
   await browser?.close();
-  await new Promise((done) => server.close(done));
 });
 
 /**

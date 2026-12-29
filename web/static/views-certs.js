@@ -538,7 +538,7 @@
     const target = endpoints[0] || p.hostname || p.dc_fqdn || p.site || p.unit || p.name;
     const title = target ? target + (endpoints.length > 1 ? ` +${endpoints.length - 1}` : '') : app ? 'Published application' : b.label;
     const selector = app ? `App object ID ${app}` : [p.site, p.unit, p.role, p.name, p.address, p.ip,
-      p.certificate_name, p.slot, p.certificate_arn, p.certkey, p.uuid, p.certificate_path, p.fullchain_path, p.combined_path, p.pkcs12_path]
+      p.certificate_name, p.slot, p.certificate_arn, p.secret_arn, p.certkey, p.uuid, p.certificate_path, p.fullchain_path, p.combined_path, p.pkcs12_path]
       .filter(value => value && value !== target).join(' · ');
     const detail = [target && !app && b.label, selector].filter(Boolean).join(' · ');
     return { title, detail };
@@ -2127,8 +2127,9 @@
     port: { label: 'Port' },
     app_id: { label: 'Application ID', hint: 'Shown by netsh http show sslcert on the computer. IIS and other Windows roles have their own place types.' },
   };
-  // What the fields and the live check of a Windows service need to say.
+  // What the fields and the live check of a service need to say.
   const serviceFields = { http_sys_app: httpSysFields,
+    certificate: { secret_arn: { label: 'Secret ARN', hint: 'Copy the full ARN of one existing AWS secret, including the last six characters. The region and account must match the connection.' } },
     sql_server: { instance: { label: 'Instance name', hint: 'As SQL Server Configuration Manager shows it, in the same case. The default instance is MSSQLSERVER.' } },
     adfs: { nodes: { label: 'Servers of the farm', hint: 'Every AD FS server by its complete DNS name, separated by commas. Get-AdfsFarmInformation on the primary server lists them. The agent changes the certificate on all of them and refuses if the farm has other servers.' } },
     reporting_services: { instance: { label: 'Report server instance', hint: 'As Report Server Configuration Manager shows it, for example SSRS or PBIRS. One place covers the web service and the web portal.' } },

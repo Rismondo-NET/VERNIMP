@@ -1,3 +1,28 @@
+// This script runs before the deferred console scripts. Wait for all of them, even on a slow link.
+(() => {
+  let failed = false;
+  function check(event) {
+    // Browser extensions can add scripts of their own. Only the marked ones belong to the console.
+    const scripts = [...document.querySelectorAll('script[data-console]')];
+    if (scripts.includes(event.target) || (event instanceof ErrorEvent && scripts.some((script) => script.src === event.filename))) failed = true;
+  }
+  function showError() {
+    const panel = document.getElementById('load-error');
+    if (!panel?.hidden) return; // The history and compliance pages also use this file.
+    panel.hidden = false;
+    panel.querySelector('button').addEventListener('click', () => location.reload());
+  }
+  window.addEventListener('error', check, true);
+  document.addEventListener('DOMContentLoaded', () => {
+    window.removeEventListener('error', check, true);
+    if (failed) showError();
+  });
+  // This event reaches the window after the console's document listener has run.
+  window.addEventListener('DOMContentLoaded', () => {
+    if (!window.Vernimp?.app?.started) showError();
+  });
+})();
+
 // Apply before styles load to avoid flashing the wrong theme on navigation.
 (() => {
   const key = 'vernimp-theme';
