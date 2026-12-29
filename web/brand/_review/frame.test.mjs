@@ -505,7 +505,7 @@ test('the shared parts say a state with a shape and a word, and escape every nam
   assert.doesNotMatch(answer({ level: 'green', says: 'x' }).text, /answer-next|undefined|false/);
   assert.match(workRow({ level: 'amber', title: 'Müller & Söhne', href: '#systems' }).text, /<a href="#systems">Müller &amp; Söhne<\/a>/);
 
-  const day = '2026-12-29T00:00:00Z';
+  const day = new Date(Date.now() + 30 * 86400000).toISOString();
   const served = (seen, more) => places([{ label: 'Portal', endpoint: 'a:443', seen, servedNotAfter: day, checkedAt: day, installedAt: day, ...more }], { caption: 'Places' }).text;
   assert.match(served('right'), /Right certificate[\s\S]*Until /);
   assert.match(served('old'), /is-amber[\s\S]*Older version served[\s\S]*Until /);

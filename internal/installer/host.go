@@ -106,6 +106,10 @@ type platformHost interface {
 type Host interface {
 	setupHost
 	info(context.Context) systemInfo
+	// serviceCredential starts a short test service that must read a file the
+	// way the server gets its key. errNoCredential is a refusal, any other
+	// error means that the test itself failed.
+	serviceCredential(context.Context) error
 	space(string) (uint64, error)
 	port(context.Context, string) error
 	inspect(string) (fileState, error)
