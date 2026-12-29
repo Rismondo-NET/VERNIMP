@@ -180,6 +180,29 @@ func TestStagedVersionNotYetVisible(t *testing.T) {
 	}
 }
 
+// Both reads can be older than the write. The label then still shows on the
+// version of the last renewal, which is no sign of another writer.
+func TestStagedLabelNotYetVisible(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	if err := f.Upload(ctx, f.target, f.binding, f.change, f.next); err != nil {
+		t.Fatal(err)
+	}
+	current, _, _, _, _ := f.State()
+	c := adapters.Change{From: f.next.Fingerprint, To: f.old.Fingerprint, Planned: []string{f.next.Fingerprint, current}, OperationID: "second"}
+	f.Fault("staleLabels")
+	if err := f.Upload(ctx, f.target, f.binding, c, f.old); err == nil || remote.KindOf(err) != remote.Unknown {
+		t.Fatalf("a stale label ended the operation: %v", err)
+	}
+	f.Fault("")
+	if err := f.Upload(ctx, f.target, f.binding, c, f.old); err != nil {
+		t.Fatal(err)
+	}
+	if now, previous, n, puts, moves := f.State(); now != token(acmdouble.SecretARN, c.OperationID) || previous != current || n != 3 || puts != 2 || moves != 2 {
+		t.Fatal("the next attempt did not finish the same version")
+	}
+}
+
 func TestDisplacedStage(t *testing.T) {
 	f := setup(t)
 	for _, op := range []string{"renew", "other"} {

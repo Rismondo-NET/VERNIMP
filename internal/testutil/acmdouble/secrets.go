@@ -53,6 +53,27 @@ func (d *Secrets) State() (string, string, int, int, int) {
 	return d.current, d.previous, len(d.versions), d.puts, d.moves
 }
 
+// DropChain selects an independent version of the current certificate without its chain.
+func (d *Secrets) DropChain() string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	id := "vernimp-" + strings.Repeat("b", 56)
+	d.versions[id] = withoutChain(d.versions[d.current])
+	d.previous, d.current = d.current, id
+	return id
+}
+
+func withoutChain(value vault.Secret) vault.Secret {
+	var v map[string]string
+	_ = json.Unmarshal(value.Reveal(), &v)
+	data, _ := json.Marshal(struct {
+		Leaf  string `json:"tls.crt"`
+		Chain string `json:"ca.crt"`
+		Key   string `json:"tls.key"`
+	}{v["tls.crt"], "", v["tls.key"]})
+	return vault.NewSecret(data)
+}
+
 func (d *Secrets) handle(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -105,6 +126,13 @@ func (d *Secrets) handle(w http.ResponseWriter, r *http.Request) {
 			bad()
 			return
 		}
+		if d.fault == "staleLabels" && d.staged != d.current {
+			// Before the write, the current version carried the label.
+			labels = map[string][]string{d.current: {"AWSCURRENT", "VERNIMP"}, d.staged: {}}
+			if d.previous != "" {
+				labels[d.previous] = []string{"AWSPREVIOUS"}
+			}
+		}
 		out := map[string]any{"ARN": SecretARN, "VersionIdsToStages": labels}
 		if d.fault == "deleted" {
 			out["DeletedDate"] = d.clock.Now().Unix()
@@ -135,7 +163,7 @@ func (d *Secrets) handle(w http.ResponseWriter, r *http.Request) {
 		} else {
 			out["SecretString"] = string(d.versions[in.VersionId].Reveal())
 		}
-		if d.fault == "wrongStage" {
+		if d.fault == "wrongStage" || d.fault == "staleLabels" && in.VersionId == d.staged && in.VersionId != d.current {
 			out["VersionStages"] = []string{"other"}
 		}
 		send(w, 200, out)
@@ -208,15 +236,7 @@ func (d *Secrets) Substitute(source bool) string {
 		d.current, d.previous = d.previous, d.current
 		d.versions[id] = d.versions[d.previous]
 	} else {
-		var v map[string]string
-		_ = json.Unmarshal(d.versions[d.previous].Reveal(), &v)
-		v["ca.crt"] = ""
-		data, _ := json.Marshal(struct {
-			Leaf  string `json:"tls.crt"`
-			Chain string `json:"ca.crt"`
-			Key   string `json:"tls.key"`
-		}{v["tls.crt"], "", v["tls.key"]})
-		d.versions[id] = vault.NewSecret(data)
+		d.versions[id] = withoutChain(d.versions[d.previous])
 	}
 	d.previous, d.current = d.current, id
 	return id

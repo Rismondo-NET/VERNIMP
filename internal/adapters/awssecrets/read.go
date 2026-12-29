@@ -8,6 +8,7 @@ import (
 	"errors"
 	"regexp"
 	"slices"
+	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
@@ -197,10 +198,21 @@ func (a *Adapter) selected(ctx context.Context, t adapters.Target, b adapters.Bi
 
 var errDisplaced = errors.New("staging label absent")
 
+const stagedReadDelay = 200 * time.Millisecond
+
 // A repeat of Put with the same token does not restore a moved label.
-// Confirm displacement with both views before ending the operation.
-func (a *Adapter) stagedVersion(ctx context.Context, t adapters.Target, b adapters.Binding, id string) (certificate, error) {
-	for range 3 {
+// Confirm displacement with both views before ending the operation. The version
+// that was current before the write still carries the label from its own
+// delivery. Seeing the label there means that both reads are older than the write.
+func (a *Adapter) stagedVersion(ctx context.Context, t adapters.Target, b adapters.Binding, id, before string) (certificate, error) {
+	for try := range 3 {
+		if try > 0 {
+			select {
+			case <-ctx.Done():
+				return certificate{}, unanswered(true)
+			case <-time.After(stagedReadDelay):
+			}
+		}
 		v, err := a.version(ctx, t, b.Params[ParamARN], id, staged)
 		if !errors.Is(err, errDisplaced) {
 			return v, err
@@ -209,7 +221,7 @@ func (a *Adapter) stagedVersion(ctx context.Context, t adapters.Target, b adapte
 		if err != nil {
 			return certificate{}, err
 		}
-		if l.staged != "" && l.staged != id {
+		if l.staged != "" && l.staged != id && l.staged != before {
 			return certificate{}, changed()
 		}
 	}
