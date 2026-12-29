@@ -55,7 +55,7 @@ func simDNSPod() simulation {
 				Domain, SubDomain, RecordType, RecordLine, RecordLineID, Value string
 				Offset, Limit, RecordID                                        int
 			}
-			if json.Unmarshal(payload, &in) != nil || in.Offset < 0 || in.Limit < 0 || in.Limit > 100 {
+			if json.Unmarshal(payload, &in) != nil || in.Offset < 0 || in.Limit < 0 || in.Limit > 3000 {
 				invalidBody(out)
 				return
 			}
@@ -64,12 +64,12 @@ func simDNSPod() simulation {
 			switch action := r.Header.Get("X-TC-Action"); {
 			case action == "DescribeDomainList" && in.Limit > 0:
 				for _, zone := range w.zones[min(in.Offset, len(w.zones)):min(in.Offset+in.Limit, len(w.zones))] {
-					rows = append(rows, map[string]any{"Name": zone.name, "Punycode": zone.name})
+					rows = append(rows, map[string]any{"Name": strings.ReplaceAll(zone.name, "xn--bcher-kva", "bücher"), "Punycode": zone.name})
 				}
 				reply(map[string]any{"DomainCountInfo": map[string]int{"AllTotal": len(w.zones)}, "DomainList": rows})
 			case action == "DescribeRecordList" && z != nil && in.Limit > 0:
 				for _, v := range z.records[min(in.Offset, len(z.records)):min(in.Offset+in.Limit, len(z.records))] {
-					rows = append(rows, map[string]any{"RecordId": v.id, "Name": v.name, "Value": v.value, "Type": v.typ, "LineId": "0"})
+					rows = append(rows, map[string]any{"RecordId": v.id, "Name": v.name, "Value": v.value, "Type": v.typ, "LineId": "0", "Status": "ENABLE"})
 				}
 				reply(map[string]any{"RecordCountInfo": map[string]int{"TotalCount": len(z.records), "ListCount": len(rows)}, "RecordList": rows})
 			case action == "CreateRecord" && z != nil && in.RecordType == "TXT" && in.RecordLine == "Default" && in.RecordLineID == "0":
@@ -239,6 +239,15 @@ func TestIncompleteProviderPages(t *testing.T) {
 		at    int
 		reply string
 	}{
+		{"easyDNS repeated zone", simEasyDNS(), 1, `{"status":200,"data":{"user":"validation","index":[{"name":"example.test"},{"name":"EXAMPLE.test."}]}}`},
+		{"DNSPod repeated zone", simDNSPod(), 1, `{"Response":{"RequestId":"x","DomainCountInfo":{"AllTotal":2},"DomainList":[{"Name":"example.test"},{"Name":"EXAMPLE.test."}]}}`},
+		{"DNS Made Easy repeated zone", simMadeEasy(), 1, `{"totalRecords":2,"data":[{"name":"example.test","id":4712},{"name":"EXAMPLE.test.","id":42}]}`},
+		{"easyDNS duplicate", simEasyDNS(), 2, `{"status":200,"start":0,"count":2,"total":2,"data":[{"id":"7","domain":"example.test","host":"a","type":"A"},{"id":7,"domain":"example.test","host":"b","type":"A"}]}`},
+		{"easyDNS missing value", simEasyDNS(), 2, `{"status":200,"start":0,"count":1,"total":1,"data":[{"id":"7","domain":"example.test","host":"_acme-challenge.shop","type":"TXT"}]}`},
+		{"DNS Made Easy missing value", simMadeEasy(), 2, `{"totalRecords":1,"page":0,"data":[{"id":7,"source":1,"sourceId":4712,"gtdLocation":"DEFAULT","name":"_acme-challenge.shop","type":"TXT"}]}`},
+		{"DNS Made Easy wrong totalPages", simMadeEasy(), 2, `{"page":0,"totalPages":2,"totalRecords":1,"data":[{"id":7,"name":"other","type":"TXT"}]}`},
+		{"DNSPod missing value", simDNSPod(), 2, `{"Response":{"RequestId":"x","RecordCountInfo":{"TotalCount":1},"RecordList":[{"Name":"_acme-challenge.shop","Type":"TXT","LineId":"0","RecordId":7,"Status":"ENABLE"}]}}`},
+		{"DNSPod wrong ListCount", simDNSPod(), 2, `{"Response":{"RequestId":"x","RecordCountInfo":{"TotalCount":1,"ListCount":0},"RecordList":[{"Name":"other","Type":"A","RecordId":7}]}}`},
 		{"easyDNS truncated", simEasyDNS(), 2, `{"status":200,"data":[],"count":0,"total":1,"start":0}`},
 		{"easyDNS shifted", simEasyDNS(), 2, `{"status":200,"data":[],"count":0,"total":0,"start":1}`},
 		{"easyDNS foreign zone", simEasyDNS(), 2, `{"status":200,"data":[{"host":"_acme-challenge.shop","domain":"other.test","type":"TXT","id":9}],"count":1,"total":1,"start":0}`},
@@ -332,5 +341,159 @@ func TestProviderCredentialsStayOutOfURLsAndErrors(t *testing.T) {
 			checkError(t, err, remote.Unauthorized, cause.DNSProviderAuth)
 			s.leaks(t, err)
 		})
+	}
+}
+
+func TestOverlappingPages(t *testing.T) {
+	for _, s := range []simulation{simDNSPod(), simMadeEasy()} {
+		t.Run(s.service.id, func(t *testing.T) {
+			w := newWorld(t)
+			p := s.start(t, w, simEnv("example.test"))
+			w.trouble = func(e *exchange) {
+				if e.number != 2 && e.number != 3 {
+					return
+				}
+				if s.service.id == "dnspod" {
+					e.reply(200, `{"Response":{"RequestId":"x","RecordCountInfo":{"TotalCount":2,"ListCount":1},"RecordList":[{"Name":"other","Type":"A","RecordId":7}]}}`, nil)
+				} else {
+					e.reply(200, fmt.Sprintf(`{"page":%d,"totalPages":2,"totalRecords":2,"data":[{"id":7,"name":"other","type":"TXT"}]}`, e.number-2), nil)
+				}
+			}
+			checkError(t, p().CleanUp(t.Context(), simFQDN, first), remote.Retryable, cause.DNSResponseInvalid)
+		})
+	}
+}
+
+func TestStaleCreateRecovery(t *testing.T) {
+	for _, s := range []simulation{simDNSPod(), simMadeEasy(), simEasyDNS()} {
+		t.Run(s.service.id, func(t *testing.T) {
+			w := newWorld(t)
+			base := w.texts()
+			p := s.start(t, w, simEnv("example.test"))
+			var before string
+			w.trouble = func(e *exchange) {
+				if e.number == 2 {
+					before = e.answer.Body.String()
+				}
+				if e.write {
+					e.drop = true
+				} else if e.number > 2 && strings.Contains(e.answer.Body.String(), first) {
+					e.reply(200, before, nil)
+				}
+			}
+			for i := 1; i <= 2; i++ {
+				checkError(t, p().Present(t.Context(), simFQDN, first), remote.Unknown, cause.DNSWriteUnknown)
+				if changes, _ := w.count(); changes != i {
+					t.Fatalf("expected %d creates, got %d", i, changes)
+				}
+			}
+			w.trouble = nil
+			must(t, p().CleanUp(t.Context(), simFQDN, first))
+			expectWorld(t, w, base)
+		})
+	}
+}
+
+func TestEasyDNSConflict(t *testing.T) {
+	for _, exists := range []bool{false, true} {
+		w := newWorld(t)
+		p := simEasyDNS().start(t, w, simEnv("example.test"))
+		var before string
+		w.trouble = func(e *exchange) {
+			if e.number == 2 {
+				before = e.answer.Body.String()
+			}
+			if e.number == 4 {
+				e.reply(200, before, nil)
+			} // The first confirmation is stale.
+			if e.write {
+				if !exists {
+					e.undo()
+				}
+				e.reply(409, "", nil)
+			}
+		}
+		err := p().Present(t.Context(), simFQDN, first)
+		if exists {
+			must(t, err)
+			if changes, requests := w.count(); changes != 1 || requests < 5 {
+				t.Fatal("expected read-back after conflict without another create")
+			}
+		} else {
+			checkError(t, err, remote.Unknown, cause.DNSWriteUnknown)
+		}
+	}
+}
+
+func TestProviderRecordScope(t *testing.T) {
+	for _, tc := range []struct {
+		s     simulation
+		field string
+		value any
+	}{
+		{simDNSPod(), "Status", "DISABLE"}, {simDNSPod(), "LineId", "1"},
+		{simMadeEasy(), "source", 0}, {simMadeEasy(), "gtdLocation", "EUROPE"},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			w := newWorld(t)
+			id := w.insert(w.zone("example.test"), simRecord{name: "_acme-challenge.shop", typ: "TXT", value: first})
+			base := w.texts()
+			p := tc.s.start(t, w, simEnv("example.test"))
+			w.trouble = func(e *exchange) {
+				if e.write {
+					return
+				}
+				var obj map[string]any
+				if json.Unmarshal(e.answer.Body.Bytes(), &obj) != nil {
+					return
+				}
+				rows, key := obj["data"], "id"
+				if resp, ok := obj["Response"].(map[string]any); ok {
+					rows, key = resp["RecordList"], "RecordId"
+				}
+				records, _ := rows.([]any)
+				for _, row := range records {
+					r := row.(map[string]any)
+					if r[key] == float64(id) {
+						r[tc.field] = tc.value
+						raw, _ := json.Marshal(obj)
+						e.reply(200, string(raw), nil)
+						return
+					}
+				}
+			}
+			must(t, p().Present(t.Context(), simFQDN, first))
+			expectWorld(t, w, with(base, simOwn+first))
+			must(t, p().CleanUp(t.Context(), simFQDN, first))
+			expectWorld(t, w, base)
+		})
+	}
+}
+
+func TestPodPermissionErrors(t *testing.T) {
+	for _, code := range []string{"OperationDenied.NoPermissionToOperateDomain", "FailedOperation.LoginFailed"} {
+		for _, at := range []int{1, 3} {
+			t.Run(fmt.Sprintf("%s/%d", code, at), func(t *testing.T) {
+				w := newWorld(t)
+				p := simDNSPod().start(t, w, simEnv("example.test"))
+				w.trouble = func(e *exchange) {
+					if e.number == at {
+						e.undo()
+						e.reply(200, fmt.Sprintf(`{"Response":{"RequestId":"x","Error":{"Code":"%s","Message":"upstream-detail"}}}`, code), nil)
+					}
+				}
+				checkError(t, p().Present(t.Context(), simFQDN, first), remote.Unauthorized, cause.DNSProviderAuth)
+			})
+		}
+	}
+}
+
+func TestPodPunycodeZone(t *testing.T) {
+	w := newWorld(t)
+	w.zones = append(w.zones, &simZone{name: "xn--bcher-kva.example.test"})
+	p := simDNSPod().start(t, w, simEnv("example.test"))
+	must(t, p().Present(t.Context(), "_acme-challenge.xn--bcher-kva.example.test", first))
+	if len(w.zones[len(w.zones)-1].records) != 1 {
+		t.Fatal("missed punycode zone")
 	}
 }

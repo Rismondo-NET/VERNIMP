@@ -24,7 +24,7 @@ func easyDNS() service {
 			{Name: "api_token", Description: "easyDNS user token", Secret: true, Required: true},
 			{Name: "api_key", Description: "easyDNS API key", Secret: true, Required: true, Hint: "Request live API access for a user with only the validation domains."},
 		},
-		help: "VERNIMP creates one TXT record per challenge and deletes only that record.",
+		help: "During cleanup, VERNIMP deletes every TXT record with exactly the challenge name and value.",
 		connect: func(s *session) (zoneAPI, error) {
 			c := s.open(s.service.hosts[0], "/")
 			if strings.Contains(s.cred["api_token"], ":") || strings.ContainsAny(s.cred["user"], "/\\") {
@@ -68,8 +68,9 @@ func (a *easyAPI) find(ctx context.Context, candidates []string) (hosted, bool, 
 		return hosted{}, false, a.invalid()
 	}
 	var zones []hosted
+	names := zoneNames{}
 	for _, d := range out.Data.Index {
-		if d.Name == "" {
+		if !names.accept(d.Name) {
 			return hosted{}, false, a.invalid()
 		}
 		zones = append(zones, hosted{name: d.Name})
@@ -83,8 +84,9 @@ func (a *easyAPI) list(ctx context.Context, o owner) ([]entry, error) {
 		Status              int
 		Count, Total, Start *int
 		Data                []struct {
-			ID                        identifier
-			Host, Domain, Type, Rdata string
+			ID                 identifier
+			Host, Domain, Type string
+			Rdata              *string
 		}
 	}
 	if _, err := a.request(ctx, call{path: []string{"zones", "records", "all", o.zone.name}, out: &out}); err != nil {
@@ -96,26 +98,32 @@ func (a *easyAPI) list(ctx context.Context, o owner) ([]entry, error) {
 		out.Total == nil || *out.Total != len(out.Data) || out.Count == nil || *out.Count != len(out.Data) {
 		return nil, a.invalid()
 	}
+	ids := recordIDs{}
 	l := listing{conn: a.conn}
 	for _, r := range out.Data {
 		if !dnsprovider.EqualDNSName(r.Domain, o.zone.name) || r.Type == "" {
 			return nil, a.invalid()
 		}
-		if r.Type == "TXT" && o.relative(r.Host) {
-			// The API describes a number and also returns it as text.
-			id, err := strconv.ParseUint(string(r.ID), 10, 64)
-			if err != nil || id == 0 {
-				return nil, a.invalid()
-			}
-			l.add(r.ID, r.Rdata)
+		target := r.Type == "TXT" && o.relative(r.Host)
+		id, err := strconv.ParseUint(string(r.ID), 10, 64)
+		if err != nil || !ids.accept(id, target, r.Rdata) {
+			return nil, a.invalid()
+		}
+		if target {
+			l.add(r.ID, *r.Rdata)
 		}
 	}
 	return l.result(nil)
 }
 
 func (a *easyAPI) add(ctx context.Context, o owner, value string, _ []entry) error {
-	_, err := a.request(ctx, call{method: http.MethodPut, path: []string{"zones", "records", "add", o.zone.name, "TXT"},
+	status, err := a.request(ctx, call{method: http.MethodPut, path: []string{"zones", "records", "add", o.zone.name, "TXT"},
 		body: map[string]any{"domain": o.zone.name, "host": o.name, "type": "TXT", "rdata": value, "ttl": 300}})
+	// A conflicting record might be our earlier write. Let Present wait
+	// for the exact value to appear before deciding.
+	if status == http.StatusConflict {
+		return a.unconfirmed()
+	}
 	return err
 }
 

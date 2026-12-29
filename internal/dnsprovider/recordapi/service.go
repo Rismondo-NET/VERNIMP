@@ -585,6 +585,30 @@ func (c *conn) pages(get func(page int) (last bool, err error)) error {
 	return c.fail(remote.Terminal, cause.DNSResponseInvalid, "the listing has more pages than VERNIMP reads")
 }
 
+// A repeated identity can hide an omitted row even when totals agree. Keep
+// these sets across all pages and check every row before filtering by owner.
+type zoneNames map[string]bool
+
+func (names zoneNames) accept(name string) bool {
+	key := strings.ToLower(strings.TrimSuffix(name, "."))
+	if key == "" || names[key] {
+		return false
+	}
+	names[key] = true
+	return true
+}
+
+type recordIDs map[uint64]bool
+
+// Empty TXT strings are valid. A missing value at the owner is ambiguous.
+func (ids recordIDs) accept(id uint64, atOwnerTXT bool, value *string) bool {
+	if id == 0 || ids[id] || atOwnerTXT && value == nil {
+		return false
+	}
+	ids[id] = true
+	return true
+}
+
 // tally counts what a listing has returned against the total it states. The
 // listing is complete only when both agree. A page that is empty too early, or
 // a total that changes on the way, fails, because a record may be missing.

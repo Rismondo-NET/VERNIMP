@@ -30,7 +30,7 @@ func dnsPod() service {
 			{Name: "secret_id", Description: "Tencent Cloud SecretId", Required: true},
 			{Name: "secret_key", Description: "Tencent Cloud SecretKey", Required: true, Secret: true, Hint: "Use a CAM user that can list domains and list, create and delete records in the validation zones."},
 		},
-		help: "VERNIMP creates one TXT record on the default line and deletes only that record.",
+		help: "During cleanup, VERNIMP deletes every enabled TXT record on the default line with exactly the challenge name and value.",
 		connect: func(s *session) (zoneAPI, error) {
 			c := s.open(s.service.hosts[0], "/")
 			c.authorize = func(_ context.Context, r *http.Request, body []byte) error {
@@ -67,10 +67,11 @@ type podReply struct {
 	Error           *struct{ Code string }
 	DomainCountInfo struct{ AllTotal *int }
 	DomainList      []struct{ Name, Punycode string }
-	RecordCountInfo struct{ TotalCount *int }
+	RecordCountInfo struct{ TotalCount, ListCount *int }
 	RecordList      []struct {
-		RecordID                  uint64
-		Name, Type, Value, LineID string
+		RecordID                   uint64
+		Name, Type, Status, LineID string
+		Value                      *string
 	}
 }
 
@@ -84,6 +85,12 @@ func (a *podAPI) ask(ctx context.Context, action string, params map[string]any, 
 	}
 	out := wire.Response
 	if out.Error != nil {
+		switch out.Error.Code {
+		case "FailedOperation.LoginFailed", "FailedOperation.LoginAreaNotAllowed":
+			return out, a.rejected()
+		case "OperationDenied.NoPermissionToOperateDomain", "OperationDenied.AccessDenied", "OperationDenied.DomainOwnerAllowedOnly", "OperationDenied.NotAdmin", "OperationDenied.NotAgent", "OperationDenied.NotManagedUser":
+			return out, a.fail(remote.Unauthorized, cause.DNSProviderAuth, "the account lacks permission for this operation")
+		}
 		code, _, _ := strings.Cut(out.Error.Code, ".")
 		switch code {
 		case "AuthFailure", "UnauthorizedOperation":
@@ -104,6 +111,7 @@ func (a *podAPI) ask(ctx context.Context, action string, params map[string]any, 
 
 func (a *podAPI) find(ctx context.Context, candidates []string) (hosted, bool, error) {
 	var zones []hosted
+	names := zoneNames{}
 	t := tally{conn: a.conn}
 	err := a.pages(func(page int) (bool, error) {
 		out, err := a.ask(ctx, "DescribeDomainList", map[string]any{"Offset": t.seen, "Limit": 100}, true)
@@ -118,7 +126,7 @@ func (a *podAPI) find(ctx context.Context, candidates []string) (hosted, bool, e
 			if name == "" {
 				name = d.Name
 			}
-			if name == "" {
+			if !names.accept(name) {
 				return false, a.invalid()
 			}
 			zones = append(zones, hosted{name: name})
@@ -133,6 +141,7 @@ func (a *podAPI) find(ctx context.Context, candidates []string) (hosted, bool, e
 }
 
 func (a *podAPI) list(ctx context.Context, o owner) ([]entry, error) {
+	ids := recordIDs{}
 	l, t := listing{conn: a.conn}, tally{conn: a.conn}
 	err := a.pages(func(page int) (bool, error) {
 		out, err := a.ask(ctx, "DescribeRecordList", map[string]any{"Domain": o.zone.name, "Offset": t.seen, "Limit": 100}, true)
@@ -147,16 +156,23 @@ func (a *podAPI) list(ctx context.Context, o owner) ([]entry, error) {
 		if out.RecordCountInfo.TotalCount == nil || out.RecordList == nil {
 			return false, a.invalid()
 		}
+		if count := out.RecordCountInfo.ListCount; count != nil && *count != len(out.RecordList) {
+			return false, a.invalid()
+		}
 		for _, r := range out.RecordList {
+			target := r.Type == "TXT" && o.relative(r.Name)
+			if !ids.accept(r.RecordID, target, r.Value) {
+				return false, a.invalid()
+			}
 			if r.Name == "" || r.Type == "" {
 				return false, a.invalid()
 			}
-			if r.Type == "TXT" && o.relative(r.Name) {
-				if r.LineID == "" || r.RecordID == 0 {
+			if target {
+				if r.LineID == "" || (r.Status != "ENABLE" && r.Status != "DISABLE") {
 					return false, a.invalid()
 				}
-				if r.LineID == "0" {
-					l.add(identifier(strconv.FormatUint(r.RecordID, 10)), r.Value)
+				if r.LineID == "0" && r.Status == "ENABLE" {
+					l.add(identifier(strconv.FormatUint(r.RecordID, 10)), *r.Value)
 				}
 			}
 		}

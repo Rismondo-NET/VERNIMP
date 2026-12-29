@@ -25,7 +25,7 @@ func dnsMadeEasy() service {
 			{Name: "api_key", Description: "DNS Made Easy API key", Secret: true, Required: true},
 			{Name: "secret_key", Description: "DNS Made Easy secret key", Secret: true, Required: true, Hint: "Use a separate account with only the validation domains."},
 		},
-		help: "VERNIMP creates one TXT record in the default location and deletes only that record.",
+		help: "During cleanup, VERNIMP deletes every TXT record in the default location with exactly the challenge name and value.",
 		connect: func(s *session) (zoneAPI, error) {
 			c := s.open(s.service.hosts[0], "/V2.0/dns/managed")
 			c.headers.Set("X-Dnsme-ApiKey", s.cred["api_key"])
@@ -62,8 +62,8 @@ func (a *madeEasyAPI) readPage(ctx context.Context, r call) error {
 func (a *madeEasyAPI) find(ctx context.Context, candidates []string) (hosted, bool, error) {
 	// The domain endpoint returns all domains. Only records support rows/page.
 	var out struct {
-		TotalRecords *int
-		Data         []struct {
+		TotalRecords, TotalPages *int
+		Data                     []struct {
 			Name string
 			ID   uint64
 		}
@@ -71,12 +71,16 @@ func (a *madeEasyAPI) find(ctx context.Context, candidates []string) (hosted, bo
 	if err := a.readPage(ctx, call{slash: true, out: &out}); err != nil {
 		return hosted{}, false, err
 	}
+	if out.TotalPages != nil && !validPageCount(*out.TotalPages, 1, true, len(out.Data)) {
+		return hosted{}, false, a.invalid()
+	}
 	if out.Data == nil || out.TotalRecords == nil || len(out.Data) != *out.TotalRecords {
 		return hosted{}, false, a.invalid()
 	}
 	var zones []hosted
+	names := zoneNames{}
 	for _, d := range out.Data {
-		if d.ID == 0 || d.Name == "" {
+		if d.ID == 0 || !names.accept(d.Name) {
 			return hosted{}, false, a.invalid()
 		}
 		zones = append(zones, hosted{name: d.Name, id: strconv.FormatUint(d.ID, 10)})
@@ -86,15 +90,18 @@ func (a *madeEasyAPI) find(ctx context.Context, candidates []string) (hosted, bo
 }
 
 func (a *madeEasyAPI) list(ctx context.Context, o owner) ([]entry, error) {
+	var pages *int
+	ids := recordIDs{}
 	l, t := listing{conn: a.conn}, tally{conn: a.conn}
 	err := a.pages(func(page int) (bool, error) {
 		var out struct {
-			Page, TotalRecords *int
-			Data               []struct {
-				ID                             uint64
-				Name, Type, Value, GTDLocation string
-				Source                         *int
-				SourceID                       uint64
+			Page, TotalRecords, TotalPages *int
+			Data                           []struct {
+				ID                      uint64
+				Name, Type, GTDLocation string
+				Value                   *string
+				Source                  *int
+				SourceID                uint64
 			}
 		}
 		q := values("type", "TXT", "rows", "100", "page", strconv.Itoa(page-1))
@@ -105,13 +112,14 @@ func (a *madeEasyAPI) list(ctx context.Context, o owner) ([]entry, error) {
 			return false, a.invalid()
 		}
 		for _, r := range out.Data {
-			if r.Type != "TXT" {
+			target := o.relative(r.Name)
+			if r.Type != "TXT" || !ids.accept(r.ID, target, r.Value) {
 				return false, a.invalid()
 			}
-			if !o.relative(r.Name) {
+			if !target {
 				continue
 			}
-			if r.Source == nil || r.GTDLocation == "" || r.ID == 0 {
+			if r.Source == nil || r.GTDLocation == "" {
 				return false, a.invalid()
 			}
 			// Never delete a record inherited from a template or another location.
@@ -119,10 +127,20 @@ func (a *madeEasyAPI) list(ctx context.Context, o owner) ([]entry, error) {
 				if strconv.FormatUint(r.SourceID, 10) != o.zone.id {
 					return false, a.invalid()
 				}
-				l.add(identifier(strconv.FormatUint(r.ID, 10)), r.Value)
+				l.add(identifier(strconv.FormatUint(r.ID, 10)), *r.Value)
 			}
 		}
-		return t.last(page, len(out.Data), *out.TotalRecords)
+		last, err := t.last(page, len(out.Data), *out.TotalRecords)
+		if out.TotalPages != nil {
+			if pages != nil && *pages != *out.TotalPages {
+				return false, a.invalid()
+			}
+			pages = out.TotalPages
+		}
+		if pages != nil && !validPageCount(*pages, page, last, t.seen) {
+			return false, a.invalid()
+		}
+		return last, err
 	})
 	return l.result(err)
 }
@@ -135,4 +153,12 @@ func (a *madeEasyAPI) add(ctx context.Context, o owner, value string, _ []entry)
 
 func (a *madeEasyAPI) remove(ctx context.Context, o owner, e entry, _ []entry) error {
 	return gone(a.do(ctx, call{method: http.MethodDelete, path: []string{o.zone.id, "records", e.id}}))
+}
+
+// page counts from one internally, even though the wire index starts at zero.
+func validPageCount(total, page int, last bool, seen int) bool {
+	if total == 0 {
+		return page == 1 && last && seen == 0
+	}
+	return total >= page && (page == total) == last
 }
