@@ -246,28 +246,130 @@
     edge.setAttribute('aria-valuetext', `${now} pixels`);
   }
   /** Tells a screen reader the width at each edge and how far the edge can move. */
-  function say({ heads, named, least, box }, widths) {
+  function say({ heads, named, least, box, inventory }, widths) {
     const lowest = widths.map((w, i) => Math.min(w, least[i]));
     widths.forEach((width, i) => {
       const end = (by) => Math.round(moveEdge(widths, lowest, i, by, box)[i]);
-      tell(heads[named[i]].querySelector('[data-table-width]'), end(-Infinity), Math.round(width), end(Infinity));
+      const max = inventory ? Math.round(box - sum(widths.slice(0, i)) - sum(least.slice(i + 1))) : end(Infinity);
+      tell(heads[named[i]].querySelector('[data-table-width]'), end(-Infinity), Math.round(width), max);
     });
   }
   function setWidths(g, widths) {
     const { table, heads, named, natural, end } = g;
-    heads.forEach((head, i) => { head.style.width = (named.includes(i) ? widths[named.indexOf(i)] : natural[i]) + 'px'; });
-    table.style.setProperty('--table-width', sum(widths) + end + 'px');
+    const total = sum(widths) + end;
+    heads.forEach((head, i) => {
+      const width = named.includes(i) ? widths[named.indexOf(i)] : natural[i];
+      // The box can shrink before ResizeObserver delivers its next measurement.
+      head.style.width = g.inventory ? (100 * width / total) + '%' : width + 'px';
+    });
+    table.style.setProperty('--table-width', total + 'px');
     table.classList.add('is-sized');
     say(g, widths);
   }
   const labelled = (key, spec) => shownColumns(key, spec).filter((c) => c.label);
   /** The remembered widths in the box of `g`. The columns that are shown share it out; it gets wider only for `over` or their least widths. */
   function arranged(key, spec, g) {
-    const kept = keptWidths(key), columns = labelled(key, spec);
+    const kept = keptWidths(key), columns = labelled(key, spec).slice(0, g.named.length);
     const shares = columns.map((c) => kept.widths[c.id] || 0);
-    const over = Math.min(kept.over, Math.max(0, sum(shares) - 1)); // Less when a column of the wide table is hidden.
-    return { over, widths: spread(shares.map((s, i) => s * g.box || Math.min(g.wide[i], g.box / columns.length)), g.least, Math.max(g.box, sum(g.least)) + over * g.box) };
+    const over = g.inventory ? 0 : Math.min(kept.over, Math.max(0, sum(shares) - 1)); // Less when a column of the wide table is hidden.
+    const wanted = shares.map((s, i) => s * g.box || Math.min(g.wide[i], g.inventory ? g.box * (i ? 0.3 : 0.5) : g.box / columns.length));
+    return { over, widths: spread(wanted, g.least, Math.max(g.box, sum(g.least)) + over * g.box) };
   }
+  // Move the original controls, including their listeners, between the cell and the name.
+  function foldFields(row, keep, total) {
+    const name = row.cells[0];
+    for (let i = total - 1; i >= 1; i--) {
+      const cell = row.cells[i];
+      if (cell.hidden === (i >= keep)) continue;
+      cell.hidden = i >= keep;
+      if (cell.hidden) {
+        const field = document.createElement('div');
+        field.className = 'inventory-field';
+        field.dataset.column = i;
+        const label = document.createElement('span');
+        label.textContent = cell.dataset.label;
+        const value = document.createElement('div');
+        value.append(...cell.childNodes);
+        field.append(label, value);
+        name.insertBefore(field, name.querySelector('.inventory-field'));
+      } else {
+        const field = name.querySelector(`[data-column="${i}"]`);
+        cell.append(...field.lastChild.childNodes);
+        field.remove();
+      }
+    }
+  }
+
+  // Explicit Fit includes later batches. Only copy the requested column, preserving its edge padding.
+  function fitWidth(g) {
+    const probe = document.createElement('div'), copy = g.table.cloneNode(false);
+    probe.className = 'inventory-probe';
+    copy.classList.remove('is-sized');
+    copy.style.width = 'max-content';
+    const body = copy.createTBody();
+    for (const row of g.table.tBodies[0].rows) {
+      const cell = row.cells[g.at].cloneNode(true), line = body.insertRow();
+      if (g.at) line.insertCell();
+      else for (const field of cell.querySelectorAll('.inventory-field')) field.remove();
+      line.append(cell);
+      line.insertCell();
+    }
+    probe.append(copy);
+    g.table.parentElement.after(probe);
+    const width = body.rows[0].cells[g.at ? 1 : 0].getBoundingClientRect().width;
+    probe.remove();
+    return Math.max(g.wide[g.at], Math.ceil(width));
+  }
+
+  // Measure only the first few rows, once per drawing and font size. The real table stays in place.
+  const samples = new WeakMap();
+  function inventoryWidths(key, spec, rows, table) {
+    const wrap = table.parentElement;
+    if (!wrap.clientWidth) return null;
+    const heads = [...table.tHead.rows[0].cells], total = labelled(key, spec).length;
+    let sample = samples.get(table);
+    if (sample?.font !== rootFont()) {
+      const probe = document.createElement('div'), copy = table.cloneNode(false);
+      probe.className = 'inventory-probe';
+      probe.append(wrap.cloneNode(false));
+      probe.firstChild.append(copy);
+      copy.append(table.tHead.cloneNode(true));
+      for (const head of copy.tHead.rows[0].cells) head.hidden = false;
+      const body = copy.createTBody(), source = table.tBodies[0].rows;
+      for (let i = 0; i < Math.min(12, source.length); i++) {
+        const row = source[i].cloneNode(true);
+        foldFields(row, total, total);
+        body.append(row);
+      }
+      rows.append(probe);
+      const { named, natural, end, font, least, wide } = gauge(probe);
+      probe.remove();
+      sample = { named, natural, end, font, wide, least: least.map((w, i) => Math.max(w, font * (i ? 7 : 13))) };
+      samples.set(table, sample);
+    }
+    const box = Math.max(1, wrap.clientWidth - sample.end);
+    let keep = total;
+    while (keep > 1 && sum(sample.least.slice(0, keep)) > box) keep--;
+    if (sample.keep !== keep) {
+      heads.forEach((head, i) => {
+        head.hidden = i >= keep && i < total;
+        const edge = head.querySelector('.table-edge');
+        if (edge) edge.hidden = i >= keep - 1;
+      });
+      const focused = document.activeElement;
+      for (const row of table.tBodies[0].rows) foldFields(row, keep, total);
+      if (table.contains(focused) && document.activeElement !== focused) focused.focus({ preventScroll: true });
+      sample.keep = keep;
+    }
+    query(key, spec).folded = keep < total;
+    rows.parentElement.querySelector('.inventory-active select').hidden = keep === total;
+    const g = { inventory: true, table, heads, box, total, font: sample.font, natural: sample.natural, end: sample.end,
+      named: sample.named.slice(0, keep), least: sample.least.slice(0, keep), wide: sample.wide.slice(0, keep) };
+    g.least[0] = Math.min(box, g.least[0]);
+    setWidths(g, g.now = arranged(key, spec, g).widths);
+    return g;
+  }
+
   /**
    * Gives the table on the page the remembered widths and returns what was measured for them. Without any, the browser divides
    * the width and nothing is measured: that takes a second at thousands of rows, and only an edge that is used needs it.
@@ -275,6 +377,7 @@
   function drawWidths(key, spec, rows) {
     const table = rows.querySelector('table');
     if (!table) return null;
+    if (spec.inventory) return inventoryWidths(key, spec, rows, table);
     const { widths } = keptWidths(key), sized = labelled(key, spec).some((c) => widths[c.id]);
     if (!sized) {
       table.classList.remove('is-sized');
@@ -346,7 +449,7 @@
     return sorted(kept, spec.columns.find((c) => c.id === state.sort.by), state.sort.direction);
   }
 
-  function result(key, items, spec) {
+  function result(key, items, spec, start = 0) {
     const state = query(key, spec);
     const found = select(items, spec, state);
     const shown = spec.remote ? found : found.slice(0, state.limit);
@@ -372,20 +475,42 @@
         head: html`<button type="button" class="table-sort" id="${key}-sort-${c.id}" data-table-sort="${c.id}"
           >${c.label}<span class="table-sort-mark" aria-hidden="true">${on ? (state.sort.direction === 'desc' ? '↓' : '↑') : '↕'}</span></button>` };
     });
+    const cells = !spec.layout && (start ? shown.slice(start) : shown).map((item) => columns.map((c) => c.cell(item)));
     return {
       count, filtered, remaining: matching - shown.length,
-      body: shown.length && spec.layout ? spec.layout(shown, filtered) : shown.length ? V.ui.table(heads, shown.map((item) => columns.map((c) => c.cell(item))), caption)
+      body: start ? V.ui.tableRows(heads, cells) : shown.length && spec.layout ? spec.layout(shown, filtered) : shown.length ? V.ui.table(heads, cells, caption, spec.inventory)
         : html`<div class="empty table-empty"><strong>Nothing matches</strong>None of the ${all === undefined ? '' : all + ' '}${spec.noun || 'entries'} match the search and filters.</div>`,
       elsewhere: spec.elsewhere && state.q.trim() ? spec.elsewhere(state.q.trim()) : '',
     };
   }
 
+  function fields(spec, items) {
+    const filters = (spec.filters || []).filter((f) => !f.scope).map((f) => ({ ...f, options: optionsOf(f, items) }));
+    if (spec.period) filters.push({ id: 'period', label: spec.period.label, options: PERIODS });
+    return filters;
+  }
+  const fieldLabel = (f) => f.label.replace(/^Filter by /, '').replace(/^./, (c) => c.toUpperCase());
+  function activeFilters(key, spec, items, state) {
+    const filters = fields(spec, items);
+    const scope = scopeOf(spec);
+    if (scope && state.filters[scope.id] && !optionsOf(scope, items).some(([id]) => id === state.filters[scope.id]))
+      filters.unshift({ ...scope, label: 'Category', options: [] });
+    const active = filters.flatMap((f) => {
+      const value = f.id === 'period' ? state.period : state.filters[f.id];
+      if (!value) return [];
+      const words = f.options.find(([id]) => id === value)?.[1] || f.words?.(value) || value;
+      return [html`<button type="button" id="${key}-remove-${f.id}" data-remove-filter="${f.id}" aria-label="Remove ${fieldLabel(f)}: ${words}">${fieldLabel(f)}: ${words} <span aria-hidden="true">×</span></button>`];
+    });
+    return html`${active}${active.length > 1 && html`<button type="button" id="${key}-clear" data-remove-filter="">Clear all</button>`}`;
+  }
+
   const isDefault = (key) => { return !Object.keys({ ...preference(key).columns, ...keptWidths(key).widths }).length; };
+  const columnCount = (key, spec) => `${labelled(key, spec).length}/${spec.columns.filter((c) => c.label).length}`;
   const columnsMenu = (key, spec) => {
     const shown = new Set(shownColumns(key, spec).map((c) => c.id));
     // A list whose columns are all fixed has only widths to reset, so the button appears with the first of them.
     const some = choosable(spec).length > 0;
-    return !spec.layout && html`<button type="button" id="${key}-columns" ${!some && isDefault(key) && html`hidden`} popovertarget="${key}-columns-menu" aria-haspopup="dialog">Columns</button>
+    return !spec.layout && html`<button type="button" id="${key}-columns" ${!some && isDefault(key) && html`hidden`} popovertarget="${key}-columns-menu" aria-haspopup="dialog">${spec.inventory ? html`${V.ui.shape('columns')}Columns <span class="muted">${columnCount(key, spec)}</span>` : 'Columns'}</button>
       <div id="${key}-columns-menu" class="connection-more table-columns" popover role="dialog" aria-label="Columns of ${spec.caption}">
         ${some && html`<fieldset><legend>Show columns</legend>${choosable(spec).map((c) => html`<label class="check"><input type="checkbox" id="${key}-column-${c.id}" data-table-column="${c.id}"
           ${shown.has(c.id) && html`checked`} /> <span>${c.label}</span></label>`)}</fieldset>`}
@@ -398,6 +523,7 @@
    * @param {string} key  Names the table: its element ids and what the browser remembers.
    * @param {object[]} items  All rows, or with `remote` the rows the server returned.
    * @param {object} spec
+   *   inventory: counted toolbar, sticky table with overflow fields and automatic loading,
    *   caption, noun (plural, for the empty state), placeholder,
    *   columns: [{ id, label, cell(item), value(item)?, sort?, type?, words?, optional?, locked?, fit? }]
    *     value makes a column sortable, then(item) is a text that orders rows with an equal value, sort does so for a remote table; optional columns start hidden; locked ones cannot be hidden,
@@ -414,15 +540,16 @@
    */
   function list(key, items, spec) {
     const state = query(key, spec);
-    const choice = (id, label, options, value) => html`<select id="${key}-${id}" aria-label="${label}" aria-controls="${key}-rows">
+    const choice = (id, label, options, value) => html`<select id="${key}-${id}" aria-label="${label}" aria-controls="${key}-rows"${spec.inventory && !state.folded && html` hidden`}>
       ${options.map(([v, text]) => html`<option value="${v}" ${v === value && html`selected`}>${text}</option>`)}</select>`;
     const orders = sortable(spec).flatMap((c) => (TYPES[c.type || 'text'].first === 'desc' ? ['desc', 'asc'] : ['asc', 'desc'])
       .map((direction) => [sortText({ by: c.id, direction }), `${c.label}, ${directionWords(c, direction)}`]));
     if (!parseSort(spec, spec.sort)) orders.unshift(['', 'Standard order']);
     // The controls are bound when the shell has put this markup into the page.
-    pending.set(key, { items, spec });
-    drawn.set(key, { items, spec });
     const { count, body, remaining, filtered, elsewhere } = result(key, items, spec);
+    const given = { items, spec, remaining };
+    pending.set(key, given);
+    drawn.set(key, given);
     const active = narrowed(state);
     const choices = (f) => {
       const options = optionsOf(f, items), value = state.filters[f.id];
@@ -430,14 +557,32 @@
       return value && !options.some(([v]) => v === value) ? [...options, [value, f.words?.(value) || value]] : options;
     };
     const scope = scopeOf(spec);
-    return html`<div class="table-list"><div class="inventory-controls" ${spec.quiet && items.length <= FEW && !filtered && isDefault(key) && html`hidden`} role="group" aria-label="${spec.caption}: search, filters and columns" data-table="${key}">
+    const search = html`<input id="${key}-filter" type="search" aria-label="Search ${spec.caption.toLowerCase()}" placeholder="${spec.inventory ? 'Search' : spec.placeholder}"${spec.inventory && html` title="${spec.placeholder}"`}
+        aria-controls="${key}-rows" autocomplete="off" spellcheck="false" maxlength="256" value="${state.q}" />`;
+    const reset = html`<button type="button" id="${key}-reset" ${!changed(state, spec) && html`hidden`}>Reset</button>`;
+    const status = html`<span class="muted" role="status" aria-atomic="true"${spec.inventory && html` tabindex="-1"`} id="${key}-filter-count">${count}</span>`;
+    const more = html`<button type="button" id="${key}-more" ${(spec.inventory || remaining <= 0) && html`hidden`}>Show more</button>`;
+    return html`<div class="table-list${spec.inventory ? ' inventory' : ''}"><div class="inventory-controls" ${spec.quiet && items.length <= FEW && !filtered && isDefault(key) && html`hidden`} role="group" aria-label="${spec.caption}: search, filters and columns" data-table="${key}">
       ${scope && html`<div class="table-scope"><div class="segmented" id="${key}-scope" role="group" aria-label="${scope.label}">${[['', scope.all], ...choices(scope)].map(([value, words]) => {
         const chosen = value === state.filters[scope.id];
         return html`<button type="button" id="${key}-scope-${value || 'all'}" data-table-scope="${value}" aria-pressed="${String(chosen)}" aria-controls="${key}-rows"
           ${!spec.remote && !chosen && value && !inScope(items, spec, { filters: {} }, value) && html`hidden`}>${words}${!spec.remote && html` <span>${inScope(items, spec, state, value)}</span>`}</button>`;
       })}</div></div>`}
-      <input id="${key}-filter" type="search" aria-label="Search ${spec.caption.toLowerCase()}" placeholder="${spec.placeholder}"
-        aria-controls="${key}-rows" autocomplete="off" spellcheck="false" maxlength="256" value="${state.q}" />
+      ${spec.inventory ? html`<div class="inventory-tools">
+        <div class="inventory-search"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-search"></use></svg>${search}</div>
+        <div class="inventory-buttons">
+          <button type="button" id="${key}-add" popovertarget="${key}-filters" aria-haspopup="dialog">${V.ui.shape('filter')}Add filter</button>
+          <div class="connection-more inventory-filter" id="${key}-filters" popover role="dialog" aria-label="Add filter">
+            <label>Field<select id="${key}-field" autofocus></select></label>
+            <label>Value<select id="${key}-value"></select></label>
+            <button type="button" id="${key}-apply" class="primary">Apply</button>
+          </div>
+          ${columnsMenu(key, spec)}
+        </div>
+      </div>
+      <div class="inventory-active"><span id="${key}-active">${activeFilters(key, spec, items, state)}</span>
+        ${choice('order', 'Sort by', orders, sortText(state.sort))}${reset}
+      </div>` : html`${search}
       <button type="button" class="table-narrow" id="${key}-narrow" aria-expanded="false" aria-controls="${key}-choices">Filter<span ${!active && html`hidden`}>${active}</span></button>
       <div class="table-choices" id="${key}-choices">
         ${(spec.filters || []).filter((f) => f !== scope).map((f) => {
@@ -447,17 +592,20 @@
         ${spec.period && choice('period', spec.period.label, [['', 'All dates'], ...PERIODS], state.period)}
         <span class="table-order${spec.layout ? ' is-shown' : ''}">${choice('order', 'Sort by', orders, sortText(state.sort))}</span>
         ${columnsMenu(key, spec)}
-        <button type="button" id="${key}-reset" ${!changed(state, spec) && html`hidden`}>Reset</button>
+        ${reset}
       </div>
-      <span class="muted" role="status" aria-atomic="true" id="${key}-filter-count">${count}</span>
+      ${status}`}
     </div>
     <p class="error-text table-error" role="alert" id="${key}-error" hidden></p>
+    ${spec.inventory && html`<button class="inventory-skip" type="button" id="${key}-skip" ${remaining <= 0 && html`hidden`}>Skip past rows</button>`}
     <div class="inventory-rows" id="${key}-rows">${body}</div>
-    <button type="button" id="${key}-more" ${remaining <= 0 && html`hidden`}>Show more</button>
+    ${spec.inventory ? html`<div class="inventory-end">${status}${more}</div>` : more}
     ${spec.elsewhere && html`<p class="table-elsewhere" id="${key}-elsewhere">${elsewhere}</p>`}</div>`;
   }
 
   // ---- behaviour ------------------------------------------------------------------------------
+  let toastObserver;
+  const observers = new Map();
   const pending = new Map();
   const drawn = new Map();
   /** All rows of a list on the page that match its search and filters, not only the ones shown so far. */
@@ -467,6 +615,10 @@
   let questions = 0; // Changes when a server list is asked something new. A page read begun before is out of date.
   /** Called by the shell after each drawing of a page. */
   function bind(main) {
+    for (const [root, observer] of observers) if (!root.isConnected) {
+      observer.disconnect();
+      observers.delete(root);
+    }
     dragging(); // A drag on the page before ends here.
     for (const [key, given] of pending) {
       const root = main.querySelector(`[data-table="${key}"]`);
@@ -495,21 +647,37 @@
       gauged = null;
       if (dragging()?.rows === rows) endDrag();
     }
-    function update() {
-      leaveRows();
-      const { count, body, remaining, elsewhere } = result(key, items, spec);
-      const focused = rows.contains(document.activeElement) ? document.activeElement.id : '';
-      put(rows, body);
-      gauged = drawWidths(key, spec, rows);
-      if (focused) main.querySelector('#' + CSS.escape(focused))?.focus({ preventScroll: true });
+    function update(append = false) {
+      const start = append ? rows.querySelector('tbody')?.rows.length : 0;
+      const { count, body, remaining, elsewhere } = result(key, items, spec, start);
+      if (start) {
+        const batch = document.createElement('tbody');
+        put(batch, body);
+        if (gauged) for (const row of batch.rows) foldFields(row, gauged.named.length, gauged.total);
+        rows.querySelector('tbody').append(...batch.children);
+      } else {
+        leaveRows();
+        const focused = rows.contains(document.activeElement) ? document.activeElement.id : '';
+        put(rows, body);
+        gauged = drawWidths(key, spec, rows);
+        if (focused) main.querySelector('#' + CSS.escape(focused))?.focus({ preventScroll: true });
+      }
       if (get('filter-count').textContent !== count) get('filter-count').textContent = count;
-      more.hidden = remaining <= 0;
+      if (spec.inventory) watchEnd(remaining);
+      else more.hidden = remaining <= 0;
+      if (start) return;
       if (spec.elsewhere) put(get('elsewhere'), elsewhere);
       get('order').value = sortText(state.sort);
       get('reset').hidden = !changed(state, spec);
-      const badge = get('narrow').firstElementChild;
-      badge.textContent = narrowed(state);
-      badge.hidden = !narrowed(state);
+      if (spec.inventory) {
+        if (spec.remote) get('add').disabled = !fields(spec, items).some((f) => f.options.length);
+        put(get('active'), activeFilters(key, spec, items, state));
+        get('columns').querySelector('span').textContent = columnCount(key, spec);
+      } else {
+        const badge = get('narrow').firstElementChild;
+        badge.textContent = narrowed(state);
+        badge.hidden = !narrowed(state);
+      }
       for (const part of scopes()) {
         part.setAttribute('aria-pressed', String(part.dataset.tableScope === state.filters[scopeOf(spec).id]));
         if (!spec.remote) part.lastElementChild.textContent = inScope(items, spec, state, part.dataset.tableScope);
@@ -520,24 +688,39 @@
     // Only the newest question may answer. An older answer, or one for a page that is gone, is dropped.
     let asked = 0;
     let timer = 0;
-    async function ask(after) {
+    async function ask(after, append = false) {
       clearTimeout(timer);
       const mine = ++asked;
       const token = V.current.token;
       const current = () => mine === asked && token === V.current.token && root.isConnected;
       rows.setAttribute('aria-busy', 'true');
-      get('filter-count').textContent = 'Searching…';
+      if (!append) get('filter-count').textContent = 'Searching…';
       try {
         const data = await spec.remote.load();
         if (!current()) return;
-        [items, spec] = spec.remote.spec(data);
+        const [nextItems, nextSpec] = spec.remote.spec(data);
+        if (append && nextItems.length <= items.length && nextItems.length < nextSpec.remote.total)
+          throw new Error('No more rows arrived.');
+        // A server refresh can change the prefix between requests. Never append it to stale rows.
+        if (append && items.some((item, i) => JSON.stringify(item) !== JSON.stringify(nextItems[i]))) append = false;
+        items = nextItems;
+        spec = nextSpec;
+        if (spec.inventory) Object.assign(given, { items, spec });
         // The next automatic refresh compares with what the page shows now.
         Object.assign(V.current, { data, json: JSON.stringify(data) });
         error.hidden = true;
-        update();
+        update(append);
         after?.();
       } catch (failure) {
         if (!current() || failure.status === 401) return;
+        if (append) {
+          state.limit -= spec.pageSize || PAGE;
+          const message = '. More rows could not be loaded.';
+          if (!end.textContent.endsWith(message)) end.textContent += message;
+          more.hidden = false;
+          more.textContent = 'Try again';
+          return;
+        }
         // The rows on the page answer an older question. They must not pass for this one's result.
         leaveRows();
         put(rows, '');
@@ -551,6 +734,12 @@
       }
     }
     function change({ typing = false } = {}) {
+      if (spec.inventory) {
+        state.skipped = false;
+        watching = false;
+        endObserver?.disconnect();
+        more.hidden = true;
+      }
       state.limit = spec.pageSize || PAGE;
       writeAddress(state, spec);
       if (!spec.remote) return update();
@@ -566,6 +755,47 @@
       change();
     }
 
+    if (spec.inventory) {
+      const add = get('add'), dialog = get('filters'), field = get('field'), value = get('value');
+      let available;
+      add.disabled = !fields(spec, items).some((f) => f.options.length);
+      const values = () => {
+        const f = available.find((f) => f.id === field.value);
+        put(value, f.options.map(([id, label]) => html`<option value="${id}">${label}</option>`));
+        const selected = f.id === 'period' ? state.period : state.filters[f.id];
+        if (f.options.some(([id]) => id === selected)) value.value = selected;
+      };
+      dialog.addEventListener('beforetoggle', (event) => {
+        if (event.newState !== 'open') return;
+        available = fields(spec, items).filter((f) => f.options.length);
+        if (!available.length) return event.preventDefault();
+        put(field, available.map((f) => html`<option value="${f.id}">${fieldLabel(f)}</option>`));
+        values();
+      });
+      dialog.addEventListener('toggle', (event) => {
+        if (event.newState === 'closed' && document.activeElement === document.body) add.focus({ preventScroll: true });
+      });
+      field.onchange = values;
+      const set = (id, value) => {
+        if (id === 'period') state.period = value;
+        else state.filters[id] = value;
+      };
+      get('apply').onclick = () => {
+        set(field.value, value.value);
+        dialog.hidePopover();
+        add.focus();
+        change();
+      };
+      get('active').onclick = (event) => {
+        const button = event.target.closest('[data-remove-filter]');
+        if (!button) return;
+        const id = button.dataset.removeFilter;
+        if (id) set(id, '');
+        else for (const chip of get('active').querySelectorAll('[data-remove-filter]:not([data-remove-filter=""])')) set(chip.dataset.removeFilter, '');
+        (add.disabled ? input : add).focus();
+        change();
+      };
+    }
     input.addEventListener('input', () => {
       if (state.q === input.value) return;
       state.q = input.value;
@@ -579,7 +809,7 @@
       state.filters[scopeOf(spec).id] = part.dataset.tableScope;
       change();
     });
-    get('narrow').addEventListener('click', () => get('narrow').setAttribute('aria-expanded', String(root.classList.toggle('is-open'))));
+    get('narrow')?.addEventListener('click', () => get('narrow').setAttribute('aria-expanded', String(root.classList.toggle('is-open'))));
     get('period')?.addEventListener('change', (event) => {
       state.period = event.target.value;
       change();
@@ -603,11 +833,15 @@
     // Whoever comes to an edge learns how far it can move.
     rows.addEventListener('focusin', (event) => { if (edgeOf(event) && begin(edgeOf(event))) say(gauged, gauged.now); });
     // What the browser made narrower than the least width stays as it is.
-    const move = (g, by) => moveEdge(g.now, g.least.map((w, i) => Math.min(w, g.now[i])), g.at, by, g.box);
+    const move = (g, by) => {
+      const least = g.least.map((w, i) => Math.min(w, g.now[i]));
+      if (g.inventory) by = Math.min(by, sum(g.now.slice(g.at + 1)) - sum(least.slice(g.at + 1)));
+      return moveEdge(g.now, least, g.at, by, g.box);
+    };
     const keepWidths = (g, widths) => {
       const round = (n) => Math.round(n * 1e5) / 1e5;
       const over = Math.min(Math.max(round(g.over + (sum(widths) - sum(g.now)) / g.box), 0), WIDEST - 1);
-      const shares = labelled(key, spec).map((c, i) => [c.id, Math.min(round(widths[i] / g.box), WIDEST)]);
+      const shares = labelled(key, spec).slice(0, widths.length).map((c, i) => [c.id, Math.min(round(widths[i] / g.box), WIDEST)]);
       remember(key, { widths: { ...keptWidths(key).widths, ...Object.fromEntries(shares) }, over: over || undefined });
       // The same widths as after the next redraw. The next step of a held key goes on from them.
       const next = arranged(key, spec, g);
@@ -620,7 +854,9 @@
     };
     const fitColumn = (edge) => {
       const g = begin(edge);
-      if (g) keepWidths(g, move(g, g.wide[g.at] - g.now[g.at]));
+      if (!g) return;
+      const width = g.inventory ? fitWidth(g) : g.wide[g.at];
+      keepWidths(g, move(g, width - g.now[g.at]));
     };
     const drop = (keep) => {
       const { g, widths, resized } = drag;
@@ -662,6 +898,16 @@
     });
     // The window, the menu at the side or a fold gave the table another box.
     let width;
+    if (spec.inventory) {
+      gauged = drawWidths(key, spec, rows);
+      const toast = document.getElementById('toast');
+      if (toast && !toastObserver) {
+        toastObserver = new ResizeObserver(() => {
+          document.documentElement.style.setProperty('--inventory-top', toast.offsetHeight + 'px');
+        });
+        toastObserver.observe(toast);
+      }
+    }
     new ResizeObserver(([{ contentRect }]) => {
       if (contentRect.width === width) return;
       width = contentRect.width;
@@ -681,7 +927,44 @@
       input.focus();
       sortBy(parseSort(spec, spec.sort) || { by: '', direction: 'asc' });
     });
+    const end = get('filter-count');
+    let watching = false;
+    const endObserver = spec.inventory && window.IntersectionObserver ? new IntersectionObserver((entries) => {
+      if (!watching || !root.isConnected) return;
+      // Skipping must not insert another batch above the keyboard destination. Rearm on leaving the end.
+      if (!entries.at(-1).isIntersecting) state.skipped = false;
+      else if (!state.skipped && !rows.hasAttribute('aria-busy')) loadNext();
+    }, { rootMargin: '0px 0px 400px' }) : null;
+    function watchEnd(remaining) {
+      endObserver?.disconnect();
+      watching = remaining > 0;
+      get('skip').hidden = remaining <= 0;
+      more.hidden = remaining <= 0 || !!endObserver;
+      more.textContent = 'Show more';
+      if (remaining > 0) endObserver?.observe(end);
+    }
+    function loadNext() {
+      if (rows.hasAttribute('aria-busy')) return;
+      watching = false;
+      endObserver?.disconnect();
+      state.limit += spec.pageSize || PAGE;
+      if (spec.remote) {
+        questions++;
+        return ask(null, true);
+      }
+      update(true);
+    }
+    if (spec.inventory) {
+      get('skip').onclick = () => {
+        state.skipped = true;
+        end.focus();
+      };
+      if (state.skipped && document.activeElement === end) end.scrollIntoView({ block: 'nearest' });
+      watchEnd(given.remaining);
+      if (endObserver) observers.set(root, endObserver);
+    }
     more.addEventListener('click', () => {
+      if (spec.inventory) return loadNext();
       const start = rows.querySelectorAll('tbody tr').length;
       const focus = () => {
         const next = rows.querySelectorAll('tbody tr')[start];
@@ -719,7 +1002,7 @@
   }
 
   /** While the column menu is open or an edge is being moved, an automatic redraw would end it. */
-  const menuOpen = () => !!dragging() || !!window.CSS?.supports?.('selector(:popover-open)') && !!document.querySelector('#main .table-columns:popover-open');
+  const menuOpen = () => !!dragging() || !!window.CSS?.supports?.('selector(:popover-open)') && !!document.querySelector('#main :is(.table-columns, .inventory-filter):popover-open');
 
   /**
    * The state as parameters of a server list (GET ...?q=&sort=&since=&limit=), without the empty ones.

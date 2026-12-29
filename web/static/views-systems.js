@@ -989,12 +989,12 @@
     const next = (h) => step(h) ? repairs() ? { words: agentWords(h) || 'See what to do', href: href(h.id) } : { words: 'Waits for an administrator' } : { words: newer(h, updates) ? `Version ${newer(h, updates)} is ready` : '' };
     const state = (h) => agentState(h).words, first = ['New computer', ...new Set(['reinstate', 'copied', 'restore', 'clock', 'silent'].map((t) => TROUBLE[t][1])), 'No contact yet', 'Connected'];
     return {
-      caption: 'Agents', noun: 'computers', placeholder: 'Name, address or version', sort: 'seen',
+      inventory: true, caption: 'Agents', noun: 'computers', placeholder: 'Name, address or version', sort: 'seen',
       search: (h) => [h.display_name, h.hostname, h.address, h.agent_version, state(h), mayDo(h), h.bulkCodeName, ui.ENVIRONMENTS[h.environment]], ids: (h) => [h.id],
       filters: [{ id: 'needs', label: 'Show', all: 'All', scope: true, value: (h) => (step(h) ? 'you' : ''), options: [['you', parts.NEEDS_YOU]] }, { id: 'state', label: 'Filter by state', all: 'All states', value: state, match: (h, wanted) => wanted === OLD_ROOT ? !!h.agent_root_left : state(h) === wanted,
         options: (items) => [...first.filter((words) => items.some((h) => state(h) === words)), ...(items.some((h) => h.agent_root_left) ? [OLD_ROOT] : [])] }, { id: 'mode', label: 'Filter by what it may do', all: 'All modes', value: mayDo }, V.tables.environmentFilter],
       columns: [
-        { id: 'name', label: 'Computer', locked: true, value: (h) => h.display_name || h.hostname, cell: (h) => html`<div class="two-lines"><div><a href="${href(h.id)}"><strong>${h.display_name || h.hostname}</strong></a>${h.unassigned ? html` <span class="tag">Unknown network</span>` : tag(h.environment)}</div>
+        { id: 'name', label: 'Computer', locked: true, value: (h) => h.display_name || h.hostname, cell: (h) => html`<div class="two-lines"><div><a href="${href(h.id)}"><strong>${h.display_name || h.hostname}</strong></a>${parts.copyButton(h.display_name || h.hostname, 'computer name', h.id)}${h.unassigned ? html` <span class="tag">Unknown network</span>` : tag(h.environment)}</div>
           <div class="muted">${[h.display_name && h.hostname, platformOf(h), h.address].filter(Boolean).join(', ')}</div></div>` },
         { id: 'version', label: 'Agent version', fit: true, value: (h) => h.agent_version, cell: (h) => h.agent_version || 'Not reported' },
         { id: 'seen', label: 'Last contact', fit: true, type: 'number', words: ['needs you first', 'needs you last'], value: (h) => first.indexOf(state(h)) * FAR - Date.parse(h.last_seen || 0),
