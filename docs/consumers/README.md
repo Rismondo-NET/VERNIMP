@@ -153,7 +153,7 @@ The action exists only for connections that have a CA certificate. For the other
 
 ### Cloud connections
 
-Microsoft Entra Application Proxy, Azure Key Vault and AWS Certificate Manager use fixed service addresses and the operating system's trust. You do not enter a host, port or pin for them. Their environment is fixed to **Production**.
+Microsoft Entra Application Proxy, Azure Key Vault, AWS Certificate Manager and AWS Secrets Manager use fixed service addresses and the operating system's trust. You do not enter a host, port or pin for them. Their environment is fixed to **Production**.
 
 ## Environments and approvals
 
@@ -212,7 +212,7 @@ Some systems report the chain they store. On those, a delivery compares the chai
 
 | System | If the stored chain lacks an intermediate |
 | --- | --- |
-| PacketFence, Proxmox Backup Server, AWS Certificate Manager, Kubernetes | **Preview a delivery…** names it, and **Deliver** writes the same certificate again with its complete chain. |
+| PacketFence, Proxmox Backup Server, AWS Certificate Manager, AWS Secrets Manager, Kubernetes | **Preview a delivery…** names it, and **Deliver** writes the same certificate again with its complete chain. |
 | PAN-OS | Every delivery checks each intermediate and imports a missing one. |
 | Other systems | They do not report their chain. The live check shows an incomplete chain as a separate result. To write the chain again, renew the certificate and deliver the new version. |
 
@@ -242,7 +242,7 @@ How a binding gets its endpoint depends on the kind of system:
 - **Set the server name when one listener serves several names.** IIS with SNI, reverse proxies and gateways choose the certificate by name. Check `portal.example.com` on 443 with server name `portal.example.com`, not the bare IP.
 - **Distinguish the management address from the served address.** A FortiGate can serve its admin interface on `fw01.example.net:8443` and its IKE SAML port on another address and port. Each binding checks its own place.
 - **Do not check through a proxy or load balancer by accident.** If preview or the check reports a different certificate than the system has selected, look for a proxy, a load balancer or a pending service restart in front of the listener.
-- **Public endpoints are checked against public DNS only.** Entra Application Proxy, Azure Key Vault and AWS Certificate Manager bindings are probed through the resolvers configured for public endpoints on the server. Answers that are private, loopback or otherwise disallowed are refused. VERNIMP does not fall back to local DNS. **If no public resolvers are configured, these checks cannot pass.** A record that exists only on your internal DNS does not change the result.
+- **Public endpoints are checked against public DNS only.** Entra Application Proxy, Azure Key Vault, AWS Certificate Manager and AWS Secrets Manager bindings are probed through the resolvers configured for public endpoints on the server. Answers that are private, loopback or otherwise disallowed are refused. VERNIMP does not fall back to local DNS. **If no public resolvers are configured, these checks cannot pass.** A record that exists only on your internal DNS does not change the result.
 
 You can change a binding's endpoints after pairing. The change writes nothing to the system and needs no approval. If an endpoint is an IP address that the certificate does not contain, the check asks for a name instead: the first name you entered for the certificate, or for an older binding the first name of its certificate. The binding shows this name after the address. A name you entered stays through renewals and a change of the certificate. A certificate that does not cover this name, or another certificate at the address, still opens the alert. With a wildcard only, the served certificate is compared with the wildcard. **Check live** on a binding repeats only the TLS check. It never writes, issues or rolls back.
 
@@ -277,6 +277,7 @@ The last column says how far each kind has been exercised against the real produ
 | Redfish BMC | BMC management HTTPS | From the connection | No automatic rollback when VERNIMP does not hold the current certificate and key. Some controllers activate only after a manual BMC reset. Lenovo XCC3 is refused, because it accepts only a certificate signed from a CSR it generated itself. | Simulated only |
 | Azure Key Vault, also for [Application Gateway and App Service](#azure-application-gateway-and-app-service-through-azure-key-vault) | Vault certificate | Optional, public DNS | Imports the retained version again as the latest version. A first import has nothing to restore. | Simulated only |
 | AWS Certificate Manager | Existing imported certificate ARN, or a name for a first import | Optional, public DNS | A first import cannot be undone | Simulated only |
+| [AWS Secrets Manager](#aws-secrets-manager) | Full ARN of one existing secret | Optional, public DNS | Move AWSCURRENT back to the recorded previous version. The first value cannot be undone. | Simulated only |
 | VERNIMP console | A host name of this console | The console itself | Restores the previous console certificate | Simulated only. Managed from **Settings → Console address**. |
 
 When you add a binding, the form says when the chosen place changes the certificate of the connection VERNIMP uses to manage the system, and when VERNIMP can only read back the selection.
@@ -479,9 +480,39 @@ VERNIMP delivers to a vault. Application Gateway and App Service take each new v
 - **The endpoint keeps the old certificate:** check that the vault has the new version, then the role, the firewall and the binding of the service. For App Service choose **Sync**. Then check the place again in VERNIMP.
 - **One vault certificate can serve several gateways and apps.** Enter an endpoint for each, so that each one is checked.
 
+### AWS Secrets Manager
+
+Create a dedicated secret without an initial value. Leave rotation off and give only VERNIMP permission to write versions. In **AWS Secrets Manager**, enter the commercial AWS region and account ID. Supply the access key as JSON with `access_key_id`, `secret_access_key` and, for temporary credentials, `session_token`. Use credentials for that account. Copy the full secret ARN including its six character suffix into **Secret ARN**. A name or partial ARN is insufficient. VERNIMP does not list, create or delete secrets or change their configuration.
+
+Grant the signing identity these actions on the exact ARN. Replace the example with your ARN.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Action": [
+      "secretsmanager:DescribeSecret",
+      "secretsmanager:GetSecretValue",
+      "secretsmanager:PutSecretValue",
+      "secretsmanager:UpdateSecretVersionStage"
+    ],
+    "Resource": "arn:aws:secretsmanager:us-east-1:111122223333:secret:certificates/shop-aBc123"
+  }]
+}
+```
+
+[GetCallerIdentity](https://docs.aws.amazon.com/STS/latest/APIReference/API_GetCallerIdentity.html) needs no IAM grant. Only for a customer managed [KMS key](https://docs.aws.amazon.com/secretsmanager/latest/userguide/security-encryption.html), allow `kms:GenerateDataKey` and `kms:Decrypt` on that key ARN and ensure its key policy permits this use.
+
+The application reads `AWSCURRENT` and decodes `SecretString` as one JSON object. The three values are PEM strings. `tls.crt` holds the leaf alone, `ca.crt` holds the supplied chain in order, or an empty string, and `tls.key` holds the matching unencrypted PKCS#8 private key. Concatenate the leaf and chain for a server that needs a full chain. Protect read access as access to the private key. The complete JSON must fit in 65,536 bytes.
+
+Preview the first delivery and acknowledge that it cannot be undone. Later deliveries accept only the exact format and version ID pattern VERNIMP writes. Binary values, edited JSON, extra fields and mismatched keys stop delivery. VERNIMP reserves the `VERNIMP` label for staging. It checks the staged version before moving `AWSCURRENT` from the version it read. AWS assigns `AWSCURRENT` automatically for the first value. After a lost answer VERNIMP reads the labels and reuses the same operation token. If someone moved the selection, inspect the versions in AWS before retrying.
+
+Rollback requires the recorded version to still have `AWSPREVIOUS` and the certificate and key to be retained and usable in VERNIMP. It moves `AWSCURRENT` back without writing another copy. A successful read confirms storage only. Arrange for the application to reload the value. Add a public endpoint to check the certificate it serves.
+
 ### Other kinds
 
-OPNsense uses an API key and secret entered as `key:secret`. Its bindings take the **uuid** of the captive portal zone, OpenVPN instance, HAProxy frontend or Caddy reverse proxy entry. Read the uuid from the OPNsense API. F5, NetScaler, PAN-OS, PacketFence, vCenter and Redfish follow the same pattern as FortiGate: a dedicated least-privilege account, a pinned first connection, one binding per profile or object, [review before delivery](#add-a-certificate-in-one-go). Azure Key Vault and AWS Certificate Manager are cloud connections, like Entra. Their connection forms ask for the identifiers they need, and the credential is entered once and stored encrypted.
+OPNsense uses an API key and secret entered as `key:secret`. Its bindings take the **uuid** of the captive portal zone, OpenVPN instance, HAProxy frontend or Caddy reverse proxy entry. Read the uuid from the OPNsense API. F5, NetScaler, PAN-OS, PacketFence, vCenter and Redfish follow the same pattern as FortiGate: a dedicated least-privilege account, a pinned first connection, one binding per profile or object, [review before delivery](#add-a-certificate-in-one-go). Azure Key Vault, AWS Certificate Manager and AWS Secrets Manager are cloud connections, like Entra. Their connection forms ask for the identifiers they need, and the credential is entered once and stored encrypted.
 
 ## Testing safely
 

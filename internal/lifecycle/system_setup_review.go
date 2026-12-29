@@ -593,7 +593,7 @@ func (s *Service) checkSetupPlace(ctx context.Context, n *setupNow, p setupPlace
 		return invalid("%v", err)
 	}
 	if checker, ok := n.adapter.(adapters.TargetBindingCheck); ok {
-		target := adapters.Target{ConnectionID: n.conn.ID}
+		target := adapters.Target{ConnectionID: n.conn.ID, Config: n.conn.Config}
 		if s.Workers != nil {
 			target.External = s.Workers
 		}

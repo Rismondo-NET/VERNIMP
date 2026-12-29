@@ -1442,6 +1442,23 @@ func unreadPlace(err error) error {
 	return causes.With(conflictf("the certificate that is there now could not be read: %v", err), why.Code, why.Evidence)
 }
 
+// pairingTarget supplies the public profile fields for a fixed service so
+// the adapter can check the place before any credentials are opened.
+func (s *Service) pairingTarget(ctx context.Context, id string, a adapters.Adapter) (adapters.Target, error) {
+	target := adapters.Target{ConnectionID: id}
+	if a.Manifest().Connection != nil {
+		conn, err := store.GetConnectionProfile(ctx, s.DB.SQL(), id)
+		if err != nil {
+			return target, err
+		}
+		target.Config = conn.Config
+	}
+	if s.Workers != nil {
+		target.External = s.Workers
+	}
+	return target, nil
+}
+
 // doCreateBinding creates a pairing. With a target that receives the private key
 // this decides where the key may go, so it is an administrator action.
 func (s *Service) doCreateBinding(ctx context.Context, actor string, in BindingInput) (store.Binding, error) {
@@ -1486,9 +1503,9 @@ func (s *Service) doCreateBinding(ctx context.Context, actor string, in BindingI
 		return b, invalid("%v", err)
 	}
 	if checker, ok := adapter.(adapters.TargetBindingCheck); ok {
-		target := adapters.Target{ConnectionID: consumer.ConnectionProfileID}
-		if s.Workers != nil {
-			target.External = s.Workers
+		target, err := s.pairingTarget(ctx, consumer.ConnectionProfileID, adapter)
+		if err != nil {
+			return b, err
 		}
 		if err := checker.CheckTargetBinding(ctx, target, place); err != nil {
 			why := causes.Of(err)

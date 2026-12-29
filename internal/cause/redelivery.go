@@ -20,6 +20,8 @@ func NeedsCorrection(code string) bool {
 		BindingEndpointRequired, BindingEndpointsChanged, DeliveryReviewChanged, BindingReviewChanged,
 		ConnectionChanged, ConsumerEnvironmentMismatch, ServedChangedOutside,
 		ACMAuthenticationFailed, ACMPermissionDenied, ACMAccountChanged,
+		SecretsAuthentication, SecretsPermission, SecretsScope, SecretsEncryption, SecretsMissing,
+		SecretsForeign, SecretsMismatch, SecretsChanged, SecretsPrevious, SecretsSize, SecretsRefused,
 		KeyvaultAuthenticationFailed, KeyvaultPermissionDenied,
 		KubernetesUntrusted, KubernetesTokenExpired, KubernetesAccessMissing, KubernetesSecretImmutable,
 		KubernetesSecretType, VCenterIssuerUntrusted, VCenterCertificateKeyType, VCenterNamesMissing,
@@ -36,7 +38,7 @@ func NeedsCorrection(code string) bool {
 // only read is about its settings, and stays with the administrator.
 func EndsByItself(code string) bool {
 	switch code {
-	case DeviceUnreachable, DeviceRateLimited, ACMUnavailable, KeyvaultUnavailable,
+	case DeviceUnreachable, DeviceRateLimited, ACMUnavailable, SecretsUnavailable, KeyvaultUnavailable,
 		FLYTIMPBusy, FLYTIMPDeploymentRunning, FLYTIMPInstalling, STYRIMPBusy, STYRIMPDeploymentRunning, STYRIMPInstalling, PANOSCommitBusy,
 		HostIdentityExpired, HostSuspended:
 		return true

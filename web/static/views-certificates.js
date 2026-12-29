@@ -499,7 +499,7 @@
   // Causes that can pass by themselves: only then is the same attempt again the main button. Every other cause needs a change first.
   const PASSES = new Set(['parked', 'device_unreachable', 'device_rate_limited', 'delivery_outcome_unknown', 'binding_chain_unconfirmed', 'binding_upload_read_back_pending', 'verification_propagation_pending',
     'dns_provider_throttled', 'dns_provider_unavailable', 'dns_provider_unreachable', 'dns_provider_write_unknown', 'dns_record_set_changed', 'adcs_lease_not_used', 'adcs_rpc_not_dispatched', 'lease_expired',
-    'transport_timeout', 'transport_not_connected', 'acm_unavailable', 'keyvault_unavailable', 'application_graph_unavailable', 'application_read_unavailable', 'application_token_unavailable',
+    'transport_timeout', 'transport_not_connected', 'acm_unavailable', 'aws_secrets_unavailable', 'keyvault_unavailable', 'application_graph_unavailable', 'application_read_unavailable', 'application_token_unavailable',
     'panos_commit_busy', 'flytimp_busy', 'flytimp_installing', 'flytimp_deployment_running', 'styrimp_busy', 'styrimp_installing', 'styrimp_deployment_running']);
   const passes = (cause) => !cause?.code || !!cause.evidence?.credentialReplaced || PASSES.has(cause.code);
   const NAMES = ['ca_name_refused', 'ca_csr_refused', 'certificate_template_refused', 'adcs_name_policy'];

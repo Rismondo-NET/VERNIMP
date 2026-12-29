@@ -126,6 +126,7 @@ func (d *Deployer) uploadOutcomes(ctx context.Context, s subject, t adapters.Tar
 		}
 		c := change(p)
 		c.OperationID = id
+		c.Planned = p.Previous
 		if out[p.Key], err = a.UploadOutcome(ctx, t, selection(p), c); err != nil {
 			if remote.KindOf(err) == remote.Conflict {
 				// The ID stands for something else on the target. It proves

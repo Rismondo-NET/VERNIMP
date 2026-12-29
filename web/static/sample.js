@@ -79,6 +79,22 @@
         },
       },
       {
+        type: 'aws-secrets-manager',
+        storeFields: ['access_key_id', 'secret_access_key'],
+        sign_in: { credential: 'Access key', format: '{"access_key_id": "…", "secret_access_key": "…"}' },
+        setup: ['Create a dedicated secret without a value and copy its full ARN.'],
+        display_name: 'AWS Secrets Manager',
+        binding_kinds: [cloudBinding('Secret ARN', ['secret_arn'])],
+        config_schema: [
+          cloudField('region', 'AWS region', true, 'Commercial regions only.'), cloudField('account_id', 'AWS account ID', true),
+        ],
+        capabilities: { ...cloudCapabilities, eventually_consistent_read_back: false, verification_propagation_delay_ns: 3600000000000, lossy_rollback_notice: 'VERNIMP cannot undo the first value or restore a version whose certificate and key it no longer holds.' },
+        connection: {
+          credential_kind: 'supplied_secret', environment: 'production', outbound_hosts: [], rejected_credential_cause: 'aws_secrets_authentication',
+          outbound_host_templates: [{ prefix: 'secretsmanager.', config_key: 'region', suffix: '.amazonaws.com' }, { prefix: 'sts.', config_key: 'region', suffix: '.amazonaws.com' }],
+        },
+      },
+      {
         type: 'azure-key-vault',
         storeFields: ['credential'],
         sign_in: { credential: 'Client secret' },

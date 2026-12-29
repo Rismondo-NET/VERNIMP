@@ -477,6 +477,7 @@ worker-binding:unchecked_unit
 `},
 	{step: "targets", mode: "embedded", evidence: "V.connections.form(host", items: `
 adapter:aws-acm
+adapter:aws-secrets-manager
 adapter:azure-key-vault
 adapter:entra-appproxy
 adapter:f5_bigip
