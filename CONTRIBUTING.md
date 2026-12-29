@@ -72,6 +72,12 @@ node --test --test-timeout=180000 web/brand/_review/first-delivery.test.mjs
 
 This uses the same file and timeout as the console suite. Run the full checks before submitting.
 
+### CI for document pictures
+
+A pull request that changes only PNG files directly in `docs/images/` or the screenshot generator can take the short run. [The classifier](tools/ci-changes.mjs) lists the exact paths. Deleting a picture can break a guide, so deletions, moves and copies get the full run. Markdown changes also get the full run. The short run scans the full history, tests the classifier and gate, and checks picture links, origins and PNG contents. It captures the demo when the generator changes. Preflight and the Windows installer build run only in full CI. Local preflight needs Node.js as well as Go, Git and PowerShell.
+
+A release needs a successful full CI run for the release commit. If the last merge had a short run, start CI by hand on that commit before releasing. Check the commit ID on the run.
+
 ### Balancing the CI jobs
 
 The split follows measured seconds. The numbers decide only where a test runs: a new test without a number joins by itself, and every job checks that each test runs exactly once. Renew them when one job takes several minutes longer than the others. Every job prints its times as `Phase compile and list`, `Phase tests` and `CPU busy`.

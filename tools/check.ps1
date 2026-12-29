@@ -113,7 +113,8 @@ Invoke-Step 'e2e worker coverage and failure propagation' {
     & (Join-Path $PSScriptRoot 'test-e2e-shards.ps1')
     $global:LASTEXITCODE = 0
 }
-Invoke-Step 'CI gate refuses missing, skipped and cancelled jobs' {
+Invoke-Step 'CI change classification' { node tools/test-ci-changes.mjs }
+Invoke-Step 'CI gate checks every job result' {
     & (Join-Path $PSScriptRoot 'test-ci-gate.ps1')
     $global:LASTEXITCODE = 0
 }
