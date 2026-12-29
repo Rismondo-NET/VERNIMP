@@ -1,6 +1,7 @@
 package cause
 
 const (
+	SecretsInvalidRequest = "aws_secrets_invalid_request"
 	SecretsAuthentication = "aws_secrets_authentication"
 	SecretsScope          = "aws_secrets_scope"
 	SecretsPermission     = "aws_secrets_permission"
@@ -18,6 +19,7 @@ const (
 
 func init() {
 	registerFixedSentences(map[string]string{
+		SecretsInvalidRequest: "AWS refused this request in the current state of the secret. Check whether it is scheduled for deletion or managed by another service.",
 		SecretsAuthentication: "AWS rejected sign in. Check the access key, session expiry and server clock.",
 		SecretsScope:          "Check that the secret ARN and signing account match the connection account and region.",
 		SecretsPermission:     "AWS refused access. Check the permissions on this secret and its encryption key.",

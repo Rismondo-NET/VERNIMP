@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"regexp"
 	"slices"
 
@@ -24,11 +25,15 @@ const (
 
 var versionPattern = regexp.MustCompile(`^vernimp-[0-9a-f]{56}$`)
 
-// Only the two AWS JSON boundaries may encode the sealed value as text.
+// Wipe the owned buffers. JSON strings, TLS and parsed keys can retain copies.
 type wireSecret struct{ vault.Secret }
 
 func (s wireSecret) MarshalJSON() ([]byte, error) { return json.Marshal(string(s.Reveal())) }
 func (s *wireSecret) UnmarshalJSON(data []byte) error {
+	if s.Reveal() != nil {
+		s.Zero()
+		return errors.New("duplicate secret field")
+	}
 	var v string
 	if err := json.Unmarshal(data, &v); err != nil {
 		return err
@@ -149,7 +154,12 @@ func (a *Adapter) version(ctx context.Context, t adapters.Target, arn, id, stage
 		SecretBinary   json.RawMessage
 	}
 	defer func() { out.SecretString.Zero(); clear(out.SecretBinary) }()
-	if err := a.call(ctx, t, get{arn, id, stage}, &out); err != nil {
+	requested := stage
+	// Read by ID alone because a replay can have lost its staging label.
+	if stage == staged {
+		requested = ""
+	}
+	if err := a.call(ctx, t, get{arn, id, requested}, &out); err != nil {
 		if cause.Of(err).Code == cause.SecretsMissing {
 			if stage == previous {
 				return certificate{}, problem(remote.Conflict, cause.SecretsPrevious)
@@ -160,7 +170,13 @@ func (a *Adapter) version(ctx context.Context, t adapters.Target, arn, id, stage
 		}
 		return certificate{}, err
 	}
-	if out.ARN != arn || out.VersionId != id || !slices.Contains(out.VersionStages, stage) {
+	if out.ARN != arn || out.VersionId != id {
+		return certificate{}, changed()
+	}
+	if !slices.Contains(out.VersionStages, stage) {
+		if stage == staged {
+			return certificate{}, errDisplaced
+		}
 		return certificate{}, changed()
 	}
 	if len(out.SecretBinary) != 0 || !versionPattern.MatchString(id) {
@@ -177,4 +193,25 @@ func (a *Adapter) selected(ctx context.Context, t adapters.Target, b adapters.Bi
 		return certificate{}, err
 	}
 	return a.version(ctx, t, b.Params[ParamARN], l.current, current)
+}
+
+var errDisplaced = errors.New("staging label absent")
+
+// A repeat of Put with the same token does not restore a moved label.
+// Confirm displacement with both views before ending the operation.
+func (a *Adapter) stagedVersion(ctx context.Context, t adapters.Target, b adapters.Binding, id string) (certificate, error) {
+	for range 3 {
+		v, err := a.version(ctx, t, b.Params[ParamARN], id, staged)
+		if !errors.Is(err, errDisplaced) {
+			return v, err
+		}
+		l, err := a.labels(ctx, t, b)
+		if err != nil {
+			return certificate{}, err
+		}
+		if l.staged != "" && l.staged != id {
+			return certificate{}, changed()
+		}
+	}
+	return certificate{}, unanswered(true)
 }

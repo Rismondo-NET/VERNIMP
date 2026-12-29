@@ -17,6 +17,10 @@ func token(arn, operation string) string {
 	return fmt.Sprintf("vernimp-%x", sha256.Sum224([]byte(arn+"\x00"+operation)))
 }
 
+func (*Adapter) UploadVersion(b adapters.Binding, operation string) string {
+	return token(b.Params[ParamARN], operation)
+}
+
 func planned(c adapters.Change) string {
 	for _, id := range c.Planned {
 		if versionPattern.MatchString(id) {
@@ -54,6 +58,9 @@ func (a *Adapter) UploadOutcome(ctx context.Context, t adapters.Target, b adapte
 		return out, nil
 	}
 	if c.Restoring {
+		if l.current != c.DeliveredVersion {
+			return out, changed()
+		}
 		if l.previous != id {
 			return out, problem(remote.Conflict, cause.SecretsPrevious)
 		}
@@ -103,6 +110,9 @@ func (a *Adapter) Upload(ctx context.Context, t adapters.Target, b adapters.Bind
 		return changed()
 	}
 	if c.Restoring {
+		if old.id != c.DeliveredVersion {
+			return changed()
+		}
 		if id == "" || l.previous != id {
 			return problem(remote.Conflict, cause.SecretsPrevious)
 		}
@@ -141,11 +151,11 @@ func (a *Adapter) Upload(ctx context.Context, t adapters.Target, b adapters.Bind
 			if err := a.call(ctx, t, put{arn, id, wireSecret{value}, []string{staged}}, &out); err != nil {
 				return err
 			}
-			if out.ARN != arn || out.VersionId != id || !slices.Contains(out.VersionStages, staged) {
+			if out.ARN != arn || out.VersionId != id {
 				return unanswered(true)
 			}
 		}
-		v, err := a.version(ctx, t, arn, id, staged)
+		v, err := a.stagedVersion(ctx, t, b, id)
 		if err != nil {
 			return afterWrite(err)
 		}

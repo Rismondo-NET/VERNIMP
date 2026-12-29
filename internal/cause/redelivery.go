@@ -20,7 +20,7 @@ func NeedsCorrection(code string) bool {
 		BindingEndpointRequired, BindingEndpointsChanged, DeliveryReviewChanged, BindingReviewChanged,
 		ConnectionChanged, ConsumerEnvironmentMismatch, ServedChangedOutside,
 		ACMAuthenticationFailed, ACMPermissionDenied, ACMAccountChanged,
-		SecretsAuthentication, SecretsPermission, SecretsScope, SecretsEncryption, SecretsMissing,
+		SecretsInvalidRequest, SecretsAuthentication, SecretsPermission, SecretsScope, SecretsEncryption, SecretsMissing,
 		SecretsForeign, SecretsMismatch, SecretsChanged, SecretsPrevious, SecretsSize, SecretsRefused,
 		KeyvaultAuthenticationFailed, KeyvaultPermissionDenied,
 		KubernetesUntrusted, KubernetesTokenExpired, KubernetesAccessMissing, KubernetesSecretImmutable,

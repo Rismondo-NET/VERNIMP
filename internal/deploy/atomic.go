@@ -237,6 +237,9 @@ func (d *Deployer) reconcileAtomicBind(ctx context.Context, job engine.Job) (boo
 	if err := checkAtomicEndpoints(s.adapter.Manifest(), s.places, st); err != nil {
 		return false, err
 	}
+	if err := s.checkVersions(st, s.places, false); err != nil {
+		return false, err
+	}
 	unconfirmed, incomplete := false, false
 	for _, p := range s.places {
 		repair, err := d.chainRepairDue(ctx, s, job, p, req.Bundle, st)
@@ -393,62 +396,69 @@ func (d *Deployer) atomicBind(ctx context.Context, job engine.Job) error {
 			return err
 		}
 		req.Endpoint = atomicEndpoint(a.Manifest(), p)
-		req.Key, err = d.Keys.Get(s.keyUse(ctx), d.DB.SQL(), s.ver.KeySecretID, s.ver.OrderID, keystore.PurposeCertificateKey)
-		if errors.Is(err, keystore.ErrHeld) {
-			return remote.New(remote.Terminal, "open certificate key", err)
-		}
-		if err != nil {
-			return cause.With(remote.Errorf(remote.Terminal, "the version key could not be opened from the vault"), "version_key_unavailable", nil)
-		}
-		if repair {
-			// Before the intent: a place that is still planned starts over.
-			if err := d.sendChainRepair(ctx, job, p); err != nil {
-				return err
-			}
-		}
 		_, keepsOutcome := s.adapter.(adapters.UploadOutcomeAdapter)
-		if keepsOutcome {
-			c.OperationID, err = d.beginUpload(ctx, job, p, store.BindWriting)
-		} else {
-			err = d.markAtomicUploadIntent(ctx, job, p, a.Manifest().Capabilities.CanConfirmUploadNotApplied)
-		}
-		if err != nil {
-			return err
-		}
-		write := func(target adapters.Target) error {
-			err := a.Upload(ctx, target, selection, c, req)
-			if err != nil || !repair {
-				return err
+		if err := func(req adapters.Request) error {
+			var err error
+			req.Key, err = d.Keys.Get(s.keyUse(ctx), d.DB.SQL(), s.ver.KeySecretID, s.ver.OrderID, keystore.PurposeCertificateKey)
+			if errors.Is(err, keystore.ErrHeld) {
+				return remote.New(remote.Terminal, "open certificate key", err)
 			}
-			// The answer says that the target took the upload. The read-back can
-			// fail or show an older chain, and a control channel reports every
-			// write as unknown, so this is kept here.
-			return d.acknowledgeChainRepair(ctx, job, p)
-		}
-		if p.ControlChannel {
-			err = d.controlWrite(ctx, s.conn.ID, pki.SPKIFingerprint(req.Bundle.Leaf), write)
-		} else {
-			err = write(t)
-		}
-		if err != nil {
-			// A refused first write is not a changed binding and cannot ask for
-			// compensation. Preserve the intent if the outcome is not definitive.
-			if remote.KindOf(err) != remote.Unknown && p.State == store.BindPlanned {
-				if updateErr := d.mark(ctx, []store.DeploymentBinding{p}, store.BindPlanned); updateErr != nil {
-					return updateErr
-				}
+			if err != nil {
+				return cause.With(remote.Errorf(remote.Terminal, "the version key could not be opened from the vault"), "version_key_unavailable", nil)
 			}
-			if repair && remote.KindOf(err) != remote.Unknown && p.State == store.BindWriting {
-				if updateErr := d.takeBackChainRepair(ctx, job, p); updateErr != nil {
-					return updateErr
+			defer req.Key.Zero()
+			if repair {
+				// Before the intent: a place that is still planned starts over.
+				if err := d.sendChainRepair(ctx, job, p); err != nil {
+					return err
 				}
 			}
 			if keepsOutcome {
-				if endErr := d.refusedUpload(ctx, s, job, p, store.BindPlanned,
-					newManagementPin(p, pki.SPKIFingerprint(req.Bundle.Leaf), s.dep.ManagementPinBefore), err); endErr != nil {
-					return endErr
-				}
+				c.OperationID, err = d.beginUpload(ctx, job, p, store.BindWriting, a)
+			} else {
+				err = d.markAtomicUploadIntent(ctx, job, p, a.Manifest().Capabilities.CanConfirmUploadNotApplied)
 			}
+			if err != nil {
+				return err
+			}
+			write := func(target adapters.Target) error {
+				err := a.Upload(ctx, target, selection, c, req)
+				if err != nil || !repair {
+					return err
+				}
+				// The answer says that the target took the upload. The read-back can
+				// fail or show an older chain, and a control channel reports every
+				// write as unknown, so this is kept here.
+				return d.acknowledgeChainRepair(ctx, job, p)
+			}
+			if p.ControlChannel {
+				err = d.controlWrite(ctx, s.conn.ID, pki.SPKIFingerprint(req.Bundle.Leaf), write)
+			} else {
+				err = write(t)
+			}
+			if err != nil {
+				// A refused first write is not a changed binding and cannot ask for
+				// compensation. Preserve the intent if the outcome is not definitive.
+				if remote.KindOf(err) != remote.Unknown && p.State == store.BindPlanned {
+					if updateErr := d.mark(ctx, []store.DeploymentBinding{p}, store.BindPlanned); updateErr != nil {
+						return updateErr
+					}
+				}
+				if repair && remote.KindOf(err) != remote.Unknown && p.State == store.BindWriting {
+					if updateErr := d.takeBackChainRepair(ctx, job, p); updateErr != nil {
+						return updateErr
+					}
+				}
+				if keepsOutcome {
+					if endErr := d.refusedUpload(ctx, s, job, p, store.BindPlanned,
+						newManagementPin(p, pki.SPKIFingerprint(req.Bundle.Leaf), s.dep.ManagementPinBefore), err); endErr != nil {
+						return endErr
+					}
+				}
+				return err
+			}
+			return nil
+		}(req); err != nil {
 			return err
 		}
 		st, err = read()
@@ -532,6 +542,9 @@ func (d *Deployer) verifyAtomic(ctx context.Context, job engine.Job) error {
 		return err
 	}
 	if err := checkAtomicEndpoints(s.adapter.Manifest(), s.places, st); err != nil {
+		return err
+	}
+	if err := s.checkVersions(st, s.places, false); err != nil {
 		return err
 	}
 	if !allSelected(s.places, st, s.dep.ObjectName) {
@@ -625,6 +638,7 @@ func (d *Deployer) restoreAtomic(ctx context.Context, s subject, t adapters.Targ
 		if err != nil {
 			return unavailable()
 		}
+		defer req.Key.Zero()
 		c.Restoring, c.Planned = true, p.Previous
 		return a.Upload(ctx, t, selection(p), c, req)
 	}

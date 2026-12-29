@@ -4,6 +4,7 @@
   const { register, serverSummary } = V.causes;
 
   register({
+    aws_secrets_invalid_request: serverSummary,
     aws_secrets_authentication: serverSummary,
     aws_secrets_scope: serverSummary,
     aws_secrets_permission: serverSummary,

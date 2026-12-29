@@ -56,7 +56,10 @@ func (a *Adapter) Identity(ctx context.Context, t adapters.Target) (string, erro
 }
 
 type describe struct{ SecretId string }
-type get struct{ SecretId, VersionId, VersionStage string }
+type get struct {
+	SecretId, VersionId string
+	VersionStage        string `json:",omitempty"`
+}
 type put struct {
 	SecretId, ClientRequestToken string
 	SecretString                 wireSecret
@@ -191,7 +194,7 @@ func status(t adapters.Target, res *http.Response, host, service string, write b
 		e := remote.Errorf(remote.RateLimited, "AWS throttled the request")
 		e.Host, e.RetryAfter = net.JoinHostPort(host, "443"), remote.ParseRetryAfter(res.Header.Get("Retry-After"), t.Now())
 		return cause.With(e, cause.DeviceRateLimited, nil)
-	case "InvalidClientTokenId", "ExpiredTokenException", "UnrecognizedClientException", "InvalidSignatureException", "SignatureDoesNotMatch":
+	case "RequestExpired", "InvalidClientTokenId", "ExpiredTokenException", "UnrecognizedClientException", "InvalidSignatureException", "SignatureDoesNotMatch":
 		return problem(remote.Unauthorized, cause.SecretsAuthentication)
 	case "AccessDeniedException", "AccessDenied":
 		return problem(remote.Terminal, cause.SecretsPermission)
@@ -199,7 +202,9 @@ func status(t adapters.Target, res *http.Response, host, service string, write b
 		return problem(remote.Terminal, cause.SecretsEncryption)
 	case "ResourceNotFoundException":
 		return problem(remote.Conflict, cause.SecretsMissing)
-	case "ResourceExistsException", "InvalidRequestException", "InvalidParameterException":
+	case "InvalidRequestException":
+		return problem(remote.Conflict, cause.SecretsInvalidRequest)
+	case "ResourceExistsException", "InvalidParameterException":
 		return problem(remote.Conflict, cause.SecretsChanged)
 	}
 	if res.StatusCode == http.StatusTooManyRequests {

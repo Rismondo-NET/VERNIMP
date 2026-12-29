@@ -3,6 +3,8 @@ package awssecrets
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -122,7 +124,7 @@ func TestRollbackRequiresRecordedVersion(t *testing.T) {
 			}
 			f.Seed(token(acmdouble.SecretARN, "renew"), vault.NewSecret(encode(f.next.Bundle, f.next.Key)))
 			f.Fault(fault)
-			c := adapters.Change{Restoring: true, From: f.next.Fingerprint, To: f.old.Fingerprint, Planned: f.change.Planned, OperationID: "restore"}
+			c := adapters.Change{Restoring: true, DeliveredVersion: token(acmdouble.SecretARN, "renew"), From: f.next.Fingerprint, To: f.old.Fingerprint, Planned: f.change.Planned, OperationID: "restore"}
 			err := f.Upload(t.Context(), f.target, f.binding, c, f.old)
 			if err == nil || cause.Of(err).Code != cause.SecretsPrevious {
 				t.Fatalf("unavailable previous version: %v", err)
@@ -175,5 +177,52 @@ func TestStagedVersionNotYetVisible(t *testing.T) {
 	now, previous, n, puts, moves := f.State()
 	if now != token(acmdouble.SecretARN, f.change.OperationID) || previous != f.change.Planned[1] || n != 2 || puts != 1 || moves != 1 {
 		t.Fatal("a delayed read lost the conditional move or created another version")
+	}
+}
+
+func TestDisplacedStage(t *testing.T) {
+	f := setup(t)
+	for _, op := range []string{"renew", "other"} {
+		f.Fault("after")
+		c := f.change
+		c.OperationID = op
+		if err := f.Upload(t.Context(), f.target, f.binding, c, f.next); err == nil || remote.KindOf(err) != remote.Unknown {
+			t.Fatalf("stage %s: %v", op, err)
+		}
+	}
+	if err := f.Upload(t.Context(), f.target, f.binding, f.change, f.next); remote.KindOf(err) != remote.Conflict {
+		t.Fatalf("displaced operation still pending: %v", err)
+	}
+	c := f.change
+	c.OperationID = "other"
+	if err := f.Upload(t.Context(), f.target, f.binding, c, f.next); err != nil {
+		t.Fatal(err)
+	}
+	if now, _, n, _, moves := f.State(); now != token(acmdouble.SecretARN, c.OperationID) || n != 3 || moves != 1 {
+		t.Fatal("the displaced operation took the label back")
+	}
+}
+
+func TestDuplicateSecretIsWiped(t *testing.T) {
+	var s wireSecret
+	if err := json.Unmarshal([]byte(`"first"`), &s); err != nil {
+		t.Fatal(err)
+	}
+	saved := s.Secret
+	if err := json.Unmarshal([]byte(`"second"`), &s); err == nil || !saved.IsZero() {
+		t.Fatal("duplicate value accepted or first copy retained")
+	}
+}
+
+func TestAWSAdvice(t *testing.T) {
+	for _, tc := range []struct{ service, body, want string }{
+		{"sts", `<ErrorResponse><Error><Code>RequestExpired</Code></Error></ErrorResponse>`, cause.SecretsAuthentication},
+		{"secretsmanager", `{"__type":"RequestExpired"}`, cause.SecretsAuthentication},
+		{"secretsmanager", `{"__type":"InvalidRequestException"}`, "aws_secrets_invalid_request"},
+	} {
+		res := &http.Response{StatusCode: 400, Body: io.NopCloser(strings.NewReader(tc.body))}
+		if err := status(adapters.Target{}, res, "", tc.service, false); cause.Of(err).Code != tc.want {
+			t.Errorf("%s: want %s, got %v", tc.service, tc.want, err)
+		}
 	}
 }

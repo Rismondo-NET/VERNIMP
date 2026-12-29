@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -111,7 +112,7 @@ func (d *Secrets) handle(w http.ResponseWriter, r *http.Request) {
 		send(w, 200, out)
 	case "secretsmanager.GetSecretValue":
 		var in struct{ SecretId, VersionId, VersionStage string }
-		if !decode(&in) || !slices.Contains(labels[in.VersionId], in.VersionStage) {
+		if !decode(&in) || d.versions[in.VersionId].IsZero() || in.VersionStage != "" && !slices.Contains(labels[in.VersionId], in.VersionStage) {
 			bad()
 			return
 		}
@@ -119,7 +120,7 @@ func (d *Secrets) handle(w http.ResponseWriter, r *http.Request) {
 			errorResponse(w, 400, "DecryptionFailure")
 			return
 		}
-		if d.fault == "lag" && in.VersionStage == "VERNIMP" {
+		if d.fault == "lag" && in.VersionId == d.staged {
 			d.fault = ""
 			errorResponse(w, 400, "ResourceNotFoundException")
 			return
@@ -195,4 +196,28 @@ func (d *Secrets) handle(w http.ResponseWriter, r *http.Request) {
 	default:
 		bad()
 	}
+}
+
+// Substitute selects an independent version of the same leaf after renewal.
+// For a source substitution, first move back so the original is previous again.
+func (d *Secrets) Substitute(source bool) string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	id := "vernimp-" + strings.Repeat("a", 56)
+	if source {
+		d.current, d.previous = d.previous, d.current
+		d.versions[id] = d.versions[d.previous]
+	} else {
+		var v map[string]string
+		_ = json.Unmarshal(d.versions[d.previous].Reveal(), &v)
+		v["ca.crt"] = ""
+		data, _ := json.Marshal(struct {
+			Leaf  string `json:"tls.crt"`
+			Chain string `json:"ca.crt"`
+			Key   string `json:"tls.key"`
+		}{v["tls.crt"], "", v["tls.key"]})
+		d.versions[id] = vault.NewSecret(data)
+	}
+	d.previous, d.current = d.current, id
+	return id
 }
