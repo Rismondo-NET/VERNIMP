@@ -540,19 +540,26 @@
     };
   };
 
+  const sampleNotice = html`<p class="muted">Downloads are available on a signed-in instance.</p>`;
+  function downloadLink(sample, format, subject, path, kind, label = format) {
+    if (sample) return html`<button type="button" disabled>${label}</button>`;
+    const description = label === format ? `Download ${subject} (${format})` : label;
+    return V.app?.session?.activeTenantId ? V.fileButton(kind, label, { description })
+      : html`<a class="button" href="${path}" aria-label="${description}" download>${label}</a>`;
+  }
+  function inventoryFiles(sample, fullLabel = false) {
+    return ['CSV', 'JSON'].map(format => downloadLink(sample, format, 'certificate inventory',
+      '/api/v1/reports/certificates?format=' + format.toLowerCase(), 'inventory' + format, fullLabel ? 'All certificates, ' + format : format));
+  }
+
   function downloads(sample) {
     const split = !sample && V.app?.session?.activeTenantId;
-    const link = (format, subject, path, kind) => sample
-      ? html`<button disabled>${format}</button>`
-      : split ? V.fileButton(kind, format, { description: `Download ${subject} (${format})` })
-      : html`<a class="button" href="${path}" aria-label="Download ${subject} (${format})" download>${format}</a>`;
-    return html`${sample && html`<p class="muted">Downloads are available on a signed-in instance.</p>`}
+    return html`${sample && sampleNotice}
       <div class="report-downloads">
         <div class="report-download-row">
           <div><h3>Certificate inventory</h3><p>All visible certificates, including those outside the table filter. Includes renewal dates, place verification counts, and whether it is of a service or a device.</p></div>
           <div class="report-download-actions">
-            ${link('CSV', 'certificate inventory', '/api/v1/reports/certificates?format=csv', 'inventoryCSV')}
-            ${link('JSON', 'certificate inventory', '/api/v1/reports/certificates?format=json', 'inventoryJSON')}
+            ${inventoryFiles(sample)}
           </div>
         </div>
         <div class="report-download-row">
@@ -561,13 +568,13 @@
             ${sample ? html`<button disabled>Print / PDF</button>`
               : split ? V.fileButton('compliancePrint', 'Print / PDF', { description: 'Print / PDF for certificate compliance (opens in a new tab)' })
               : html`<a class="button" href="/api/v1/reports/certificates?view=compliance&amp;format=html" target="_blank" rel="noopener" aria-label="Print / PDF for certificate compliance (opens in a new tab)">Print / PDF</a>`}
-            ${link('CSV', 'certificate compliance', '/api/v1/reports/certificates?view=compliance&format=csv', 'complianceCSV')}
+            ${downloadLink(sample, 'CSV', 'certificate compliance', '/api/v1/reports/certificates?view=compliance&format=csv', 'complianceCSV')}
           </div>
         </div>
         <div class="report-download-row">
           <div><h3>Expiry calendar</h3><p>Import the next 90 days of certificate expiries, renewal starts, and CSR dates. Devices are one entry for each profile and day.</p></div>
           <div class="report-download-actions">
-            ${link('iCalendar', 'expiry calendar', '/api/v1/reports/expiry.ics', 'expiryICS')}
+            ${downloadLink(sample, 'iCalendar', 'expiry calendar', '/api/v1/reports/expiry.ics', 'expiryICS')}
           </div>
         </div>
         <form class="report-range report-history" ${!split && html`action="/api/v1/reports/certificates" method="get"`} rel="noopener" aria-labelledby="history-title">
@@ -624,8 +631,12 @@
     return Array.isArray(result?.[field]) ? result[field] : null;
   }
 
+  const canReadInventory = (teams) => !V.ui.tenantDirectoryReadOnly() &&
+    (may('read') || (V.ui.role() === 'scoped' && teams.length > 0));
+
   async function reportData(trustOnly) {
-    if (V.ui.role() === 'scoped' && !(await V.teamAccess()).teams.length) return { noAccess: true };
+    const teams = V.ui.role() === 'scoped' ? (await V.teamAccess()).teams : [];
+    if (!canReadInventory(teams)) return { noAccess: true };
     let counts;
     const [certificates, alerts, endpoints] = await Promise.all([
       trustOnly ? optionalList('reportCertificates', 'certificates') : V.api.call('reportCertificates').then((r) => { counts = r.counts; return r.certificates; }),
@@ -715,6 +726,16 @@
     title: 'Reports',
     holdRefresh: V.ui.rowMenuOpen,
     load: () => reportData(false),
+    exportMenu(teams) {
+      if (!canReadInventory(teams)) return '';
+      const sample = V.app.mode === 'sample';
+      return html`<button type="button" popovertarget="certificate-export">${V.ui.shape('download')}Export</button>
+        <div id="certificate-export" class="connection-more" popover role="group" aria-label="Export">
+          ${sample && sampleNotice}
+          <p id="export-scope" class="muted" hidden>Search and filters do not limit the file.</p>
+          ${inventoryFiles(sample, true)}
+        </div>`;
+    },
     render(data, params = {}) {
       if (data.noAccess) return title('Reports', 'You need read access to a team to see its certificates and reports.');
       const { certificates, counts, alerts } = data;

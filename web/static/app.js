@@ -1161,7 +1161,13 @@
     const menu = el.closest('.connection-more[popover], #account-menu');
     if (menu?.matches(':popover-open')) {
       menu.hidePopover();
-      document.querySelector(`[popovertarget="${CSS.escape(menu.id)}"]`)?.focus({ preventScroll: true });
+      const trigger = document.querySelector(`[popovertarget="${CSS.escape(menu.id)}"]`);
+      trigger?.focus({ preventScroll: true });
+      // The file button itself is hidden while the download runs.
+      if (trigger && el.dataset.action === 'tenant-file') {
+        trigger.setAttribute('aria-busy', 'true');
+        return V.actions.run(el.dataset.action, el).finally(() => trigger.removeAttribute('aria-busy'));
+      }
     }
     V.actions.run(el.dataset.action, el);
   }

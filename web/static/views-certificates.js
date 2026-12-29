@@ -235,6 +235,27 @@
   const wrapped = (name) => String(name).split(/(?<=[.-])/).map((part, i) => html`${i > 0 && html`<wbr>`}${part}`);
 
   Object.assign(views.certificates, {
+    bind(main, { counts, list }) {
+      const menu = main.querySelector('#certificate-export');
+      if (!menu) return;
+      const trigger = main.querySelector('[popovertarget=certificate-export]');
+      const category = list !== 'all' && counts?.devices > 0;
+      menu.addEventListener('click', event => {
+        if (event.target.closest('a[download]')) {
+          menu.hidePopover();
+          trigger.focus({ preventScroll: true });
+        }
+      });
+      menu.addEventListener('beforetoggle', event => {
+        if (event.newState !== 'open') return;
+        if (trigger.hasAttribute('aria-busy')) return event.preventDefault();
+        const key = main.querySelector('.certificate-list [data-table]')?.dataset.table;
+        const filtered = category || (key && tables.searched(key));
+        menu.querySelector('#export-scope').hidden = !filtered;
+        if (filtered) menu.setAttribute('aria-describedby', 'export-scope');
+        else menu.removeAttribute('aria-describedby');
+      });
+    },
     render({ certificates, counts, list = 'services', teams = [], archived = [], consoleNames = [], reissues }) {
       // Without a certificate of a device there is one list, and nothing says that there could be two.
       const split = counts?.devices > 0 || list === 'devices', all = split && list === 'all';
@@ -250,10 +271,11 @@
       const whose = readOnly() ? 'Read only' : V.ui.role() === 'scoped' ? 'Certificates of your teams' : '';
       const about = !split ? whose : html`${whose && `${whose}, `}${all ? `${counts.total} in both lists` : html`<a href="${listHref('all')}">${counts?.total ?? 0} in both lists</a>`}`;
       const tabs = split && V.ui.tabs('Certificates', Object.entries(LISTS).map(([id, label]) => ({ href: listHref(id), current: id === list, label: html`${label} <span>${counts?.[id] ?? 0}</span>` })));
-      if (list === 'devices') return html`${title('Certificates', about, '', tabs)}
+      const exports = (some || counts?.total > 0) && views['reports-inventory']?.exportMenu(teams);
+      if (list === 'devices') return html`${title('Certificates', about, exports, tabs)}
         <section class="panel certificate-list" aria-label="${LISTS.devices}">${some ? html`<p class="list-note">Issued through SCEP and EST. VERNIMP does not see whether a device has installed its certificate.</p>${deviceList(certificates, counts)}`
           : empty('No certificate of a client or device', 'They appear here once a device gets one through a SCEP or EST profile.')}</section>${archivedList(archived)}`;
-      const heading = title('Certificates', about, some && (secure || create || more) && html`${more}${secure ? add('primary') : create}`, ...(split ? [tabs] : []));
+      const heading = title('Certificates', about, some && (secure || create || more) ? html`${more}${exports}${secure ? add('primary') : create}` : exports, ...(split ? [tabs] : []));
       return html`${heading}${V.caReissue?.line(reissues)}
       ${some ? html`<section class="panel certificate-list" aria-label="Certificates">${listOf(certificates, consoleNames, counts, all)}</section>`
         : html`<section class="panel">${empty(split ? 'No certificate of a server or service yet' : 'No certificates yet', secure ? 'Choose a system: VERNIMP reads what it serves today, or orders a new certificate, and renews it from then on.' : 'Nobody has given you access to a certificate yet.',

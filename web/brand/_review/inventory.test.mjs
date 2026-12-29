@@ -253,11 +253,11 @@ test('inventory search, role limits, local filters, progressive rows and keyboar
   assert.ok(page.requests.every((request) => readsFile(request, origin)));
 });
 
-async function detailPage(t, hash = '#certificates') {
+async function detailPage(t, hash = '#certificates', base = origin) {
   const browser = await launch({ spki: '', shots: tmpdir() });
   t.after(() => browser.close());
   const page = await browser.newPage({ width: 1440, height: 900 });
-  await page.goto(origin + '/?sample' + hash);
+  await page.goto(base + '/?sample' + hash);
   await page.wait("document.querySelector('#certificate-filter')", 'inventory', 5000);
   return page;
 }
@@ -529,4 +529,131 @@ test('only one drawer action is primary', async t => {
   await page.click('[aria-label="Next entry"]');
   await page.wait("document.querySelector('.entry-drawer [popovertarget]')", 'next record', 3000);
   assert.equal(await page.eval("document.querySelectorAll('.entry-drawer .primary').length"), 1);
+});
+
+const exportButton = '[popovertarget=certificate-export]';
+
+test('certificate exports respect report access, sample mode and the active list', async t => {
+  const page = await detailPage(t);
+  await page.click(exportButton);
+  assert.match(await page.text('#certificate-export'), /Downloads are available on a signed-in instance/);
+  assert.equal(await page.eval("document.querySelectorAll('#certificate-export button:disabled').length"), 2);
+  assert.equal(await page.exists('#certificate-export :is(a,[data-action])'), false);
+  await page.key('Escape', 27);
+  await page.eval(`(() => {
+    const V = Vernimp, data = V.current.data;
+    window.asRole = async (role, teams, directory) => {
+      Object.assign(V.app.session, {user:{role, id:'reader'}, tenantDirectoryReadOnly:directory});
+      V.views.certificates.load = async () => ({...data, teams});
+      await V.app.redraw();
+    };
+  })()`);
+  for (const [role, teams, directory, allowed] of [
+    ['viewer', [], false, true], ['operator', [], false, true], ['admin', [], false, true],
+    ['scoped', [{access:'read'}], false, true], ['scoped', [], false, false],
+    ['admin', [], true, false], ['viewer', [], true, false], ['requester', [], false, false],
+  ]) {
+    await page.eval(`asRole(${JSON.stringify(role)},${JSON.stringify(teams)},${directory})`);
+    assert.equal(await page.exists(exportButton), allowed, role);
+    assert.equal(await page.exists('#certificate-export'), allowed, role);
+  }
+  await page.eval("Vernimp.app.session.user.role='admin'; location.hash='#systems?show=agents'");
+  await page.wait("Vernimp.current.name==='agents' && Vernimp.current.data", 'agents', 3000);
+  assert.equal(await page.exists(exportButton), false);
+  assert.doesNotMatch(await page.text('.page-title'), /Export/);
+  assert.deepEqual(page.problems, []);
+});
+
+test('Export uses the Reports routes once, without filters, and keeps split files tenant-bound', async t => {
+  const requests = [];
+  let finish;
+  const base = await serveConsole((req, res) => {
+    if (!req.url.startsWith('/api/v1/reports/')) return false;
+    const tenant = req.headers['x-vernimp-tenant'];
+    requests.push([req.method, req.url, tenant]);
+    // Never save a file. Native links receive no content and split mode gets a synthetic attachment.
+    if (!tenant) res.writeHead(204).end();
+    else finish = (valid = true) => res.writeHead(200, {
+      'Content-Type': !valid ? 'text/html' : req.url.endsWith('csv') ? 'text/csv' : 'application/json',
+      'Content-Disposition': 'attachment; filename="example"',
+    }).end('[]');
+    return true;
+  });
+  const page = await detailPage(t, '#certificates', base);
+  await page.eval(`(() => {
+    const V = Vernimp, data = V.current.data, api = V.api, call = api.call, sample = V.sample(Date.now());
+    V.app.mode = 'live';
+    api.useSample(null);
+    api.call = (name, opts={}) => name==='tenantFile' ? call(name,opts) : sample.handler(name,opts.params || {},opts.query);
+    V.views.certificates.load = async () => ({...data, counts:{devices:0}});
+    window.saved = [];
+    const click = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function() {
+      if (this.protocol === 'blob:') saved.push(this.download);
+      else click.call(this);
+    };
+    return V.app.redraw();
+  })()`);
+  await page.eval("document.querySelector('[popovertarget=certificate-export]').focus()");
+  await page.key('Enter', 13, '\r');
+  assert.ok(await page.visible('#certificate-export:popover-open'));
+  assert.equal(await page.visible('#export-scope'), false);
+  await page.key('Tab', 9);
+  assert.equal(await page.eval('document.activeElement.textContent'), 'All certificates, CSV');
+  await page.key('Escape', 27);
+  assert.ok(await page.eval("document.activeElement.matches('[popovertarget=certificate-export]')"));
+  await page.click('#certificate-scope-open');
+  await page.click(exportButton);
+  assert.ok(await page.visible('#export-scope'));
+  await page.key('Escape', 27);
+  await page.click('#certificate-scope-all');
+  await page.fill('#certificate-filter', 'vpn');
+  await page.eval("document.querySelector('[popovertarget=certificate-export]').focus()");
+  await page.click(exportButton);
+  assert.match(await page.text('#export-scope'), /Search and filters do not limit the file/);
+  assert.ok(await page.visible('#export-scope'));
+  for (const width of [1440,390,320]) {
+    await page.size(width, 844);
+    assert.ok(await page.eval(`(() => {
+      const menu = document.querySelector('#certificate-export').getBoundingClientRect();
+      const action = document.querySelector('.page-title-actions .primary').getBoundingClientRect();
+      return menu.left >= 0 && menu.right <= innerWidth && menu.top >= action.bottom &&
+        action.right <= innerWidth && document.documentElement.scrollWidth <= innerWidth;
+    })()`), String(width));
+  }
+  await page.key('Escape', 27);
+  for (const tenant of [undefined, 'north']) {
+    if (tenant) await page.eval("Vernimp.app.session.activeTenantId='north'; Vernimp.app.redraw()");
+    for (const format of ['csv', 'json']) {
+      const url = '/api/v1/reports/certificates?format=' + format;
+      await page.click(exportButton);
+      assert.equal(await page.exists('#certificate-export a'), !tenant);
+      const selector = tenant ? `#certificate-export [data-kind=inventory${format.toUpperCase()}]` : `#certificate-export a[download][href="${url}"]`;
+      assert.equal(await page.text(selector), 'All certificates, ' + format.toUpperCase());
+      if (tenant) {
+        await page.eval(`document.querySelector('${selector}').click()`);
+        await page.wait("document.querySelector('#certificate-export button:disabled')", 'busy download', 3000);
+        assert.ok(await page.exists(exportButton + '[aria-busy=true]'));
+      } else {
+        await page.eval(`document.querySelector('${selector}').focus()`);
+        await page.key('Enter', 13, '\r');
+      }
+      for (let i=0; !requests.length && i<100; i++) await new Promise(resolve => setTimeout(resolve, 20));
+      assert.deepEqual(requests.splice(0), [['GET', url, tenant]]);
+      if (tenant) {
+        finish();
+        await page.wait("!document.querySelector('#certificate-export button:disabled')", 'download complete', 3000);
+      }
+    }
+  }
+  await page.click(exportButton);
+  await page.eval("document.querySelector('#certificate-export [data-kind=inventoryCSV]').click()");
+  for (let i=0; !requests.length && i<100; i++) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(requests.splice(0), [['GET', '/api/v1/reports/certificates?format=csv', 'north']]);
+  finish(false);
+  await page.wait("document.querySelector('#toast').textContent.includes('Could not download')", 'download error', 3000);
+  assert.equal(await page.exists(exportButton + '[aria-busy]'), false);
+  assert.deepEqual(await page.eval('saved'), ['vernimp-north-certificates.csv','vernimp-north-certificates.json']);
+  assert.deepEqual(requests, []);
+  assert.deepEqual(page.problems, []);
 });

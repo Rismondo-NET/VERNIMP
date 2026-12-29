@@ -108,6 +108,7 @@
     grey: '<circle cx="12" cy="12" r="9"/><path d="M8 12h8"/>',
     waiting: '<circle cx="12" cy="12" r="3.5"/>',
     copy: '<rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5v-3a1 1 0 0 0-1-1h-9a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h3"/>',
+    download: '<path d="M12 3v12m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/>',
     filter: '<path d="M3 6h18M6 12h12m-9 6h6"/>',
     columns: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M9 5v14m6-14v14"/>',
     previous: '<path d="m15 18-6-6 6-6"/>',
