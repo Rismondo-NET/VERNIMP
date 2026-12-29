@@ -155,7 +155,7 @@ func (a *Adapter) Upload(ctx context.Context, t adapters.Target, b adapters.Bind
 				return unanswered(true)
 			}
 		}
-		v, err := a.stagedVersion(ctx, t, b, id)
+		v, err := a.stagedVersion(ctx, t, b, id, old.id)
 		if err != nil {
 			return afterWrite(err)
 		}
