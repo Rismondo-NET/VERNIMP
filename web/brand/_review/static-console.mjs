@@ -24,8 +24,9 @@ export function readsFile({ method, url }, origin) {
 }
 
 /** Starts a server without an API, for the sample data. It does not keep the test process running. */
-export async function serveConsole() {
+export async function serveConsole(handle) {
   const server = createServer((request, response) => {
+    if (handle?.(request, response)) return;
     const file = consoleFile(decodeURIComponent(request.url.split('?')[0]));
     if (!file) return response.writeHead(404).end();
     response.writeHead(200, { 'Content-Type': file.type, 'Cache-Control': 'no-store' }).end(file.body);

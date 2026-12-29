@@ -2899,6 +2899,17 @@ dialog:has(#root-trust) {
   display: block;
   color: var(--muted);
 }
+[popovertarget="certificate-export"] { gap: var(--space-2); font-weight: var(--weight-regular); }
+[popovertarget="certificate-export"][aria-busy] { cursor: progress; opacity: var(--disabled-opacity); }
+#certificate-export :is(button, .button) { font-weight: var(--weight-regular); }
+@media (max-width: 370px) {
+  .page-title-actions:has(#certificate-export) > :is(button, .button) { padding-inline: var(--space-2); }
+  [popovertarget="certificate-export"] svg { display: none; }
+}
+#certificate-export p { margin: 0; padding: var(--space-2); font-size: var(--type-body); }
+@media (max-width: 800px), (pointer: coarse) {
+  .page-title-actions:has(#certificate-export) :is(button, .button) { min-height: 44px; }
+}
 .connection-more {
   position: fixed;
   position-area: block-end span-inline-start;

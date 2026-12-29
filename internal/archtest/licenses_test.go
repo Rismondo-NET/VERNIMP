@@ -251,6 +251,7 @@ var artwork = []string{
 	// VERNIMP console screenshots generated from fictional demo data.
 	"docs/images/administrator-dark.png", "docs/images/administrator.png",
 	"docs/images/certificate-dark.png", "docs/images/certificate.png",
+	"docs/images/certificates-dark.png", "docs/images/certificates.png",
 	"docs/images/certificate-source-dark.png", "docs/images/certificate-source.png",
 	"docs/images/confirm-computer-dark.png", "docs/images/confirm-computer.png",
 	"docs/images/discovery-dark.png", "docs/images/discovery.png",

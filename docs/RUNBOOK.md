@@ -3857,6 +3857,13 @@ Type in the search field to narrow a list. Every word has to occur. You can comb
 
 In **Certificates** and **Agents**, choose a category to see its rows. Its count takes the search and other filters into account. Choose **Add filter**, pick a field and a value, then choose **Apply**. Remove a filter with **×** or choose **Clear all** to remove all filter labels. The copy button beside a name copies the name. Click the row or press **Enter** on the name to see details and available actions. Use the up and down arrow keys or **Previous entry** and **Next entry** to move through the results in their current order. **Close** or **Esc** returns to the list. Choose **Open full page** for the complete record, or open the name in a new tab.
 
+In **Certificates**, choose **Export** and then **All certificates, CSV** or **All certificates, JSON**. The file includes all certificates you can see in the current customer, across both lists. Search and filters do not limit it. These are the same downloads as in **Reports**.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/certificates-dark.png">
+  <img src="images/certificates.png" width="100%" alt="The certificate list with the details of vpn.example.test open beside it: the failed delivery, the next step and the actions for it">
+</picture>
+
 The address includes the open entry, search, filters and sort order. A link can open an entry even when the filters hide its row. The same access rules apply as on the full page.
 
 These lists show 50 rows at first and show another 50 as you scroll down. The count at the end tells you how many you can see. If the browser cannot load more automatically, choose **Show more**. The headings stay in view. Fields that do not fit appear under the name with their labels. **Columns** counts these fields too.
