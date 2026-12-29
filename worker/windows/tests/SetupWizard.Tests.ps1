@@ -348,6 +348,24 @@ function Invoke-WorkerRequest($Context, $Route, $Body) {
             $progress.Outcome | Should -BeExactly $case[1]
             $progress.Cleaned | Should -BeTrue
         }
+        # Without internet access the first connection of a new process can end before the server is checked.
+        # Nothing was sent then: ask again, and say so if that does not help. Never ask twice after sending.
+        foreach ($case in @(
+            @{ until = 3; unsent = '$true'; asked = 3; outcome = 'refused'; cleaned = $true }
+            @{ until = 9; unsent = '$true'; asked = 3; outcome = 'connection'; cleaned = $true }
+            @{ until = 9; unsent = '$false'; asked = 1; outcome = 'unknown'; cleaned = $false }
+            @{ until = 9; unsent = '[IO.File]::ReadAllText("$PSScriptRoot/asked").Length -lt 2'; asked = 2; outcome = 'unknown'; cleaned = $false }
+        )) {
+            [IO.File]::WriteAllText("$fixture/asked", '')
+            [IO.File]::WriteAllText("$fixture/Agent.ps1", $agent.Replace("return @{ Status = 403; Value = 'untrusted-response' }",
+                "[IO.File]::AppendAllText(`"`$PSScriptRoot/asked`", '1'); if ([IO.File]::ReadAllText(`"`$PSScriptRoot/asked`").Length -lt $($case.until)) { `$Context.NotSent = $($case.unsent); throw 'transport_timeout' }; return @{ Status = 403; Value = 'untrusted-response' }"))
+            $progress = @{}
+            { Submit-SetupEnrolment @{ Code = [Security.SecureString]::new() } $options $progress } | Should -Throw
+            [IO.File]::ReadAllText("$fixture/asked").Length | Should -Be $case.asked
+            $progress.Outcome | Should -BeExactly $case.outcome
+            [bool]$progress['Cleaned'] | Should -Be $case.cleaned
+            Remove-Item -LiteralPath "$fixture/temporary-state" -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
 
     It 'drives the real off-screen WPF form through an isolated runspace without installing' {

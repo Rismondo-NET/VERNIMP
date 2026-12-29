@@ -316,7 +316,7 @@ try {
         if ($adoption) { Write-Host 'No code was given. Sending an adoption request for an administrator to review in Hosts.' }
         $answer = $null
         $SetupProgress.Outcome = 'unknown'
-        try { $answer = Invoke-WorkerRequest $context 'enrol' $body }
+        try { $answer = Invoke-WorkerFirstRequest $context 'enrol' $body }
         catch {
             $clock = (Get-WorkerRequestFailure $context $_.Exception.Message) -ceq 'clock'
             $enrolmentFailure = switch -CaseSensitive ($_.Exception.Message) {
@@ -326,10 +326,10 @@ try {
                 'tls_certificate_usage' { 'The server TLS certificate is not suitable for server authentication.' }
                 'tls_certificate_missing' { 'The server did not present a TLS certificate.' }
                 'transport_not_connected' { 'Could not connect to the worker listener.' }
-                default { '' }
+                default { if ($context['NotSent']) { 'No connection to the worker listener was established.' } else { '' } }
             }
             if ($enrolmentFailure -ne '') {
-                $SetupProgress.Outcome = if ($_.Exception.Message -ceq 'transport_not_connected') { 'connection' } elseif ($clock) { 'clock' } else { 'tls' }
+                $SetupProgress.Outcome = if (!$_.Exception.Message.StartsWith('tls_certificate_', [StringComparison]::Ordinal)) { 'connection' } elseif ($clock) { 'clock' } else { 'tls' }
                 throw 'enrolment_not_sent'
             }
             $cleanup = $false # unknown whether the code was consumed; keep the receipt

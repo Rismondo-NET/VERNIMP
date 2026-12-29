@@ -807,9 +807,55 @@ function Get-WorkerCertificates {
             $bad = [Vernimp.Windows.TlsValidation]::new($root, (& $ctx.Clock.Utc))
             $bad.Callback.Invoke($null, $leaf, $chain, [Net.Security.SslPolicyErrors]::None) | Should -BeFalse
             $bad.Refusal | Should -BeExactly 'tls_certificate_root'
+            # Given up before the check: a late check refuses the server. After the check it is too late to say so.
+            $good.Abandon() | Should -BeFalse
+            $late = [Vernimp.Windows.TlsValidation]::new($other, (& $ctx.Clock.Utc))
+            $late.Abandon() | Should -BeTrue
+            $late.Callback.Invoke($null, $leaf, $chain, [Net.Security.SslPolicyErrors]::None) | Should -BeFalse
             $badContext = New-WorkerContext $TestDrive (ConvertTo-WorkerOrigin $setup.wrongroot) $root $ctx.Clock
             { Invoke-WorkerRequest $badContext 'claim' @{receipt=(New-WorkerSecret)} } | Should -Throw -ExpectedMessage 'tls_certificate_root'
         } finally { $chain.Dispose(); $leaf.Dispose(); $other.Dispose() }
+    }
+    It 'knows that nothing was sent when the time is over before the server is checked' {
+        $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+        $listener.Start()
+        try {
+            $silent = New-WorkerContext $TestDrive (ConvertTo-WorkerOrigin "https://127.0.0.1:$($listener.LocalEndpoint.Port)/") $root $ctx.Clock
+            { Invoke-WorkerRequest $silent 'claim' @{receipt=(New-WorkerSecret)} -BudgetMs 700 } | Should -Throw -ExpectedMessage 'transport_timeout'
+            $silent.NotSent | Should -BeTrue
+        } finally { $listener.Stop() }
+        [void](Invoke-WorkerRequest $ctx 'claim' @{receipt=(New-WorkerSecret)})
+        $ctx.NotSent | Should -BeFalse
+    }
+    It 'never asks again when the server has the request but does not answer' {
+        # The connection before makes sure that this one gets as far as the request.
+        [void](Invoke-WorkerRequest $ctx 'claim' @{receipt=(New-WorkerSecret)})
+        try {
+            Set-Fixture 'unanswered'
+            $ctx.NotSent = $true
+            { Invoke-WorkerFirstRequest $ctx 'claim' @{receipt=(New-WorkerSecret)} } | Should -Throw -ExpectedMessage 'transport_timeout'
+            $ctx.NotSent | Should -BeFalse
+            Set-Fixture 'unanswered-once'
+        } finally { Set-Fixture 'normal' }
+    }
+    It 'keeps a refusal in a session that loaded the code of an earlier version' {
+        $old = [IO.File]::ReadAllText("$base/TlsValidation.cs")
+        $start = $old.IndexOf('        public bool Abandon()')
+        $start | Should -BeGreaterThan 0
+        $folder = [IO.Directory]::CreateDirectory((Join-Path $TestDrive 'earlier')).FullName
+        [IO.File]::WriteAllText("$folder/TlsValidation.cs", $old.Remove($start, $old.IndexOf("`n", $start) - $start))
+        Get-ChildItem -LiteralPath $base -File | Where-Object { $_.Extension -in @('.ps1','.cs') -and $_.Name -cne 'TlsValidation.cs' } | Copy-Item -Destination $folder
+        [IO.File]::WriteAllText("$folder/ask.ps1", @'
+param($Url, $RootFile, $Sha256)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 3
+foreach ($name in 'Clock','Wire','State','Windows','Agent') { . "$PSScriptRoot/$name.ps1" }
+Initialize-WorkerTls
+$context = New-WorkerContext $PSScriptRoot (ConvertTo-WorkerOrigin $Url) (Read-WorkerRoot $RootFile $Sha256) (New-WorkerClock)
+try { [void](Invoke-WorkerFirstRequest $context 'claim' @{receipt=(New-WorkerSecret)}); 'answered' } catch { "$($_.Exception.Message) $($context.NotSent)" }
+'@)
+        $shell = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+        & $shell -NoProfile -ExecutionPolicy Bypass -File "$folder/ask.ps1" $setup.wrongroot $rootFile (Get-WorkerSha256 $raw) | Should -BeExactly 'tls_certificate_root False'
     }
     It 'honors the shared-binding, failure-reason and service-exchange features only on the poll that advertises them' {
         (Invoke-WorkerRequest $ctx 'poll' @{agent_version='1.0.0'}).SharedBinding | Should -BeFalse

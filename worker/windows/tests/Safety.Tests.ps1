@@ -521,6 +521,7 @@ Describe 'Secrets are never PowerShell strings' {
             # UpdateId and RequestTags identify operations. Both are validated before use in headers.
             # A tag grants no access. The authenticated host scopes every lookup.
             # AgentRoot is one of five fixed words in a request, and a public certificate in the stored state.
+            'Invoke-WorkerFirstRequest' = @('Route')
             'Invoke-WorkerRequest' = @('Route','ReportBody','UpdateId','RequestTags','AgentRoot'); 'Write-WorkerAtomic' = @('Path'); 'Write-WorkerText' = @('Path','Text')
             # FileName is identity.json as the folder spells it. It holds no secret.
             'Save-WorkerIdentityState' = @(); 'Read-WorkerIdentityState' = @('Directory','FileName'); 'ConvertFrom-WorkerJson' = @()

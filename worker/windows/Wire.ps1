@@ -3,7 +3,7 @@
 # must never become PowerShell strings.
 $script:WorkerUtf8 = [Text.UTF8Encoding]::new($false, $true)
 $script:WorkerV1 = @{
-    Version = '1'; Agent = '1.1.59'; Lease = 120; Claim = 15; Idle = 30; IdleJitter = 5
+    Version = '1'; Agent = '1.1.60'; Lease = 120; Claim = 15; Idle = 30; IdleJitter = 5
     RenewDays = 20; RenewSpacing = 3600; Suspended = 300; AuthFailures = 3
 }
 
@@ -435,8 +435,18 @@ function Assert-WorkerLocalKeyRules($Context, $Operation) {
     if (!$Context['WindowsKeyRules'] -and ($Operation.kind -ceq 'create_request' -or
         $Operation.Contains('local_key'))) { throw 'protocol_value' }
 }
+# For the only request of a new process. On its first TLS connection Windows looks for new public roots on the
+# internet before the server is checked. Without internet access that can take longer than one request may.
+# Windows remembers the result, so ask again, but only when nothing was sent.
+function Invoke-WorkerFirstRequest($Context, [string] $Route, $Body) {
+    for ($try = 1; ; $try++) {
+        try { return Invoke-WorkerRequest $Context $Route $Body }
+        catch { if ($try -ge 3 -or $_.Exception.Message -cne 'transport_timeout' -or !$Context['NotSent']) { throw } }
+    }
+}
 function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $ReportBody, [int] $BudgetMs = 10000,
         [switch] $BinaryAgent, [string] $UpdateId, [switch] $RolledBack, [switch] $Committed, [switch] $RollbackRefused, [string] $RequestTags, $Proposal, [string] $AgentRoot) {
+    $Context.NotSent = $false
     if ($null -ne $Proposal -and $Route -cne 'certificate-requests') { throw 'protocol_field' }
     $limit = 16384
     $success = switch -CaseSensitive ($Route) {
@@ -534,6 +544,8 @@ function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $Report
         $watch = [Diagnostics.Stopwatch]::StartNew() # I/O timeout, not the operation lease clock
         try { $response = Wait-WorkerHttp ($client.SendAsync($request, [Net.Http.HttpCompletionOption]::ResponseHeadersRead)) $watch $BudgetMs }
         catch {
+            # A session that loaded the code of an earlier version lacks Abandon. Then it is not known.
+            $Context.NotSent = $null -ne $pin.PSObject.Methods['Abandon'] -and $pin.Abandon()
             if ($pin.Refusal) {
                 if ($pin.Refusal -ceq 'tls_certificate_validity') { $Context.ClockOff = [long]$pin.ClockOff.TotalSeconds }
                 throw $pin.Refusal

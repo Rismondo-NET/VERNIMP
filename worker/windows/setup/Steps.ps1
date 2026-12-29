@@ -528,9 +528,9 @@ function Get-SetupKeyAnswer([string] $Directory) {
             $context.Client = Find-WorkerCertificate $certs $identity.client
             foreach ($cert in $certs) { if (![Object]::ReferenceEquals($context.Client, $cert)) { $cert.Dispose() } }
             # The server checks the key before it reads this body, which it then refuses. So nothing is renewed.
-            $answer = Invoke-WorkerRequest $context 'renew' @{ check = 'setup' }
+            $answer = Invoke-WorkerFirstRequest $context 'renew' @{ check = 'setup' }
         } else {
-            $answer = Invoke-WorkerRequest $context 'claim' @{ receipt = $identity.receipt }
+            $answer = Invoke-WorkerFirstRequest $context 'claim' @{ receipt = $identity.receipt }
         }
         Clear-WorkerSecrets $answer.Value
         if ($answer.Status -eq 401) { return 'Refused' }

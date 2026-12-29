@@ -245,7 +245,7 @@ Describe 'Unattended Windows setup' {
             $text = $installer.Extent.Text
             $text | Should -Match ([regex]::Escape('$body = @{ hostname = $HostName; receipt = $state.receipt; csr = [Convert]::ToBase64String($csr.Der) }'))
             $text | Should -Match ([regex]::Escape('if ($adoption) { $body.adoption = $true } else { $body.code = $code }'))
-            $text | Should -Match ([regex]::Escape("Invoke-WorkerRequest `$context 'enrol' `$body"))
+            $text | Should -Match ([regex]::Escape("Invoke-WorkerFirstRequest `$context 'enrol' `$body"))
             # The prompt is skipped for a code file and for an explicit adoption request.
             $text | Should -Match ([regex]::Escape("elseif (!`$adoption) {"))
             # The wire encoding of that body: a JSON true, no code member, the receipt as a secret.

@@ -312,11 +312,16 @@ namespace Vernimp.Windows {
         // Below zero when the certificate of the server lacks nothing but the time: the clock of this host
         // is behind by at least this much. One that has ended is more likely just that.
         public TimeSpan ClockOff { get; private set; }
+        private int state; // 0: the server is not checked yet, 1: checked, 2: abandoned before the check
+        // Gives this connection up. True when the server was not checked: nothing was sent then, and a check
+        // that Windows still makes refuses the server, so nothing is sent later either.
+        public bool Abandon() { return System.Threading.Interlocked.CompareExchange(ref state, 2, 0) != 1; }
         public TlsValidation(X509Certificate2 root, DateTime utc) { this.root = root; this.utc = utc; }
         public Func<HttpRequestMessage, X509Certificate2, X509Chain, SslPolicyErrors, bool> Callback {
             get { return ValidateServer; }
         }
         private bool ValidateServer(HttpRequestMessage request, X509Certificate2 leaf, X509Chain offered, SslPolicyErrors errors) {
+            if (System.Threading.Interlocked.CompareExchange(ref state, 1, 0) == 2) return false;
             try {
                 if (leaf == null || (errors & SslPolicyErrors.RemoteCertificateNotAvailable) != 0) refusal = "tls_certificate_missing";
                 else if ((errors & SslPolicyErrors.RemoteCertificateNameMismatch) != 0 || leaf.Extensions["2.5.29.17"] == null) refusal = "tls_certificate_name";
