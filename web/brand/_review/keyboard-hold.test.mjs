@@ -101,6 +101,9 @@ test('keyboard workflows and the update hold', async t => {
     await type('vpn');
     await tabTo('#certificate-rows a[href="#certificates/crt_vpn"]');
     await press('Enter');
+    await focused('#close-modal');
+    await tabTo('.entry-drawer a[href="#certificates/crt_vpn"]', true);
+    await press('Enter');
     await focused('#main');
     await press('k', 2);
     await focused('#task-query');

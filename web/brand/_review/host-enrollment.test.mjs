@@ -23,7 +23,7 @@ function hostsConsole(role = 'admin', { sample = false, answers = {} } = {}) {
   const V = {
     views: {}, current: { data: {} }, handlers, calls, element, dialog, root, toasts: [], performed: [],
     api: { isSample: () => sample, keyed: () => () => '' },
-    actions: { register: (key, fn) => handlers.set(key, fn), scope() {} },
+    actions: { register: (key, fn) => handlers.set(key, fn), scope() {}, context: () => null },
     app: { session: { user: { role } }, reload() {} }, settingsTitle: () => '',
     approvals: { perform: (spec) => V.performed.push(spec) }, serverSettings: { allowed: () => role === 'admin' },
     settingsFields: { environment: () => ({ name: 'environment', label: 'Environment', type: 'select', value: 'staging' }) },

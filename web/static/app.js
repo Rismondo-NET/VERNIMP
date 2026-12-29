@@ -489,8 +489,14 @@
     current.drawnAt = clock.now();
   }
 
+  // Page actions depend on freshly loaded permission, version and binding data. Only a
+  // deliberate click can request one, and it must still be offered on the destination page.
+  app.entryAction = (href, button) => {
+    history[history.state?.entryFromList ? 'replaceState' : 'pushState'](null, '', href);
+    return navigate({ focus: true, requested: button });
+  };
   let pendingAction = '';
-  async function navigate({ focus = false, restoreFocus = '' } = {}) {
+  async function navigate({ focus = false, restoreFocus = '', requested } = {}) {
     if (app.tenantClosed) return;
     const original = location.hash;
     const hash = V.model.canonicalHash(original);
@@ -540,6 +546,7 @@
     loadingUpdatePage = !!update;
     if (previous !== location.hash) V.ui.routeChanged();
     Object.assign(current, { name: route.name, params: route.params, hash: location.hash, data: null, json: '' });
+    V.tables.closeDetail?.(false);
     if (!app.expired) closeModal();
     if ($('#alerts-panel').open) $('#alerts-panel').close();
     closeMenu();
@@ -554,6 +561,11 @@
       setStale(false);
       if (update) showUpdateStatus(data.status);
       draw();
+      if (view.detail) V.tables.syncDetail();
+      if (requested && !$('#modal').open && location.hash === address) {
+        const control = [...main.querySelectorAll('[data-action]:not(:disabled)')].find((el) => el.isEqualNode(requested));
+        if (control) return control.click();
+      }
       // The detail view has just loaded the current dependencies and permissions.
       // Focus the review, never a destructive button or a confirmation.
       if (route.reviewRemoval) {
@@ -726,8 +738,8 @@
       if (heldDrawer()) await updateBanner();
       return;
     }
-    // The column draft is independent of the rows and applies to the latest drawing.
-    const blocksRefresh = () => $('#modal').open && !behind && !$('#modal .column-editor');
+    // The inventory drawers stay mounted while the list behind them refreshes.
+    const blocksRefresh = () => $('#modal').open && !behind && !$('#modal .inventory-drawer');
     if (blocksRefresh()) {
       // Check the session on a requested refresh without redrawing an editor and losing the draft.
       if (force && V.ui.activeEditor()) {
@@ -769,10 +781,15 @@
         if (typeof view.title === 'function') chrome(view, view.title(data));
         if (!view.form) draw();
       }
+      if (view.detail && !blocksRefresh() && !holding()) V.tables.syncDetail();
       if (update && showUpdateStatus(data.status)) return;
       await alertCount();
     } catch (error) {
       if (late()) return;
+      if (view.detail && error.status === 403) {
+        V.tables.closeDetail(false);
+        return navigate({ focus: true });
+      }
       if (error.status === 401) return;
       if (update) {
         showUpdateStatus(null);
@@ -1811,6 +1828,7 @@
   // End the document, not just the route: editors, cached lookups, pending reads and
   // confirmation callbacks must never acquire the next tenant's authority.
   function retireTenant() {
+    V.tables.closeDetail(false);
     app.tenantClosed = true;
     app.expired = true;
     app.session = null;
@@ -1931,6 +1949,7 @@
   }
 
   function signedOut(options) {
+    V.tables.closeDetail(false);
     if (app.session?.activeTenantId) {
       retireTenant();
       return location.reload();
@@ -1947,6 +1966,7 @@
 
   function expire() {
     if (app.expired || $('#shell').hidden) return;
+    V.tables.closeDetail(false);
     app.expired = true;
     api.forgetSession();
     // Keep editors, but rebuild confirmation and approval previews for the new login.
@@ -2103,7 +2123,7 @@
       if (!$('#load-error').hidden) return; // Try again loads the page with the address as it is now.
       // The link can also be opened in the tab that already shows this page.
       if (takeSetupLink() && !app.session) return start();
-      if (app.session && !$('#shell').hidden) navigate({ focus: true });
+      if (app.session && !$('#shell').hidden && !V.tables.entryHistory()) navigate({ focus: true });
       else if (!app.session && ($('#device-form') || requestHost()) && !app.bootstrapRequired) start();
     });
     setInterval(poll, 2000);

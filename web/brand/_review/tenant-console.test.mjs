@@ -33,7 +33,7 @@ async function consoleFor(initial, hash = '#overview', resolveHint, certificate)
   const history = { replaceState(_state, _title, value) { location.hash = value; } };
   const view = (name) => ({ title: name, section: name, load: async () => { loaded.push(name); return { name }; }, render: () => 'Example page' });
   const V = { actions: { register: (name, f) => actions.set(name, f) }, views: { overview: view('overview'), certificate: view('certificate'), requests: view('requests') },
-    tables: { bind() {}, asked: () => 0, menuOpen: () => false }, setupGuide: { shouldOpen: async () => false },
+    tables: { bind() {}, closeDetail() {}, asked: () => 0, menuOpen: () => false }, setupGuide: { shouldOpen: async () => false },
     backup: { restoreIsOpen: () => false } };
   const window = { Vernimp: V, matchMedia: () => ({}), scrollTo() {} };
   const transport = { reply: () => answer({}) };
@@ -541,8 +541,11 @@ test('tenant_changed on an ordinary write invalidates late reads and dialogs; ot
   let finish;
   transport.reply = () => new Promise((resolve) => { finish = resolve; });
   const pending = V.api.call('users');
+  let restoreFocus;
+  V.tables.closeDetail = restore => { restoreFocus = restore; };
   transport.reply = () => answer({ code: 'tenant_changed' }, 409);
   await assert.rejects(V.api.call('saveSetupGuide'), { status: 409, code: 'tenant_changed' });
+  assert.equal(restoreFocus, false, 'retiring the tenant must not focus the old inventory');
   finish(answer({ users: [] }));
   await assert.rejects(pending);
   const late = V.ui.openModal(V.ui.html`<h2 id="modal-title">Late result</h2>`);

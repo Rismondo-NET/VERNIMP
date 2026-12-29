@@ -994,7 +994,7 @@
       filters: [{ id: 'needs', label: 'Show', all: 'All', scope: true, value: (h) => (step(h) ? 'you' : ''), options: [['you', parts.NEEDS_YOU]] }, { id: 'state', label: 'Filter by state', all: 'All states', value: state, match: (h, wanted) => wanted === OLD_ROOT ? !!h.agent_root_left : state(h) === wanted,
         options: (items) => [...first.filter((words) => items.some((h) => state(h) === words)), ...(items.some((h) => h.agent_root_left) ? [OLD_ROOT] : [])] }, { id: 'mode', label: 'Filter by what it may do', all: 'All modes', value: mayDo }, V.tables.environmentFilter],
       columns: [
-        { id: 'name', label: 'Computer', locked: true, value: (h) => h.display_name || h.hostname, cell: (h) => html`<div class="two-lines"><div><a href="${href(h.id)}"><strong>${h.display_name || h.hostname}</strong></a>${parts.copyButton(h.display_name || h.hostname, 'computer name', h.id)}${h.unassigned ? html` <span class="tag">Unknown network</span>` : tag(h.environment)}</div>
+        { id: 'name', label: 'Computer', locked: true, value: (h) => h.display_name || h.hostname, cell: (h) => html`<div class="two-lines"><div><a href="${href(h.id)}" data-entry="${h.id}" aria-haspopup="dialog"><strong>${h.display_name || h.hostname}</strong></a>${parts.copyButton(h.display_name || h.hostname, 'computer name', h.id)}${h.unassigned ? html` <span class="tag">Unknown network</span>` : tag(h.environment)}</div>
           <div class="muted">${[h.display_name && h.hostname, platformOf(h), h.address].filter(Boolean).join(', ')}</div></div>` },
         { id: 'version', label: 'Agent version', fit: true, value: (h) => h.agent_version, cell: (h) => h.agent_version || 'Not reported' },
         { id: 'seen', label: 'Last contact', fit: true, type: 'number', words: ['needs you first', 'needs you last'], value: (h) => first.indexOf(state(h)) * FAR - Date.parse(h.last_seen || 0),
@@ -1011,6 +1011,21 @@
     };
   };
   views.agents = {
+    detail: {
+      title: 'Agent details', href, load: (id, readEntry) => views.host.load({ id, readEntry }),
+      describe(record, loaded) {
+        const h = loaded ? record.host : record, state = agentState(h);
+        const step = loaded && agentStep({ host: h, parts: { agent: record } });
+        const menu = loaded && h.state !== 'pending' ? agentMenu(h) : [];
+        return { name: h.display_name || h.hostname, sub: [platformOf(h), h.address].filter(Boolean).join(', '),
+          state: parts.state(state.level, state.words), end: h.environment && tag(h.environment),
+          next: step && html`<p>${step.note}</p>${step.control}`,
+          facts: [['Computer', h.hostname], ['Last contact', h.last_seen && at(h.last_seen)], ['Agent version', h.agent_version],
+            ['May do', mayDo(h)], ['Agent identity ends', h.not_after && date(h.not_after)],
+            ['Last inspection', h.observations?.inventory && parts.moment(h.observations.inventory.observed_at)]],
+          actions: loaded && html`${inspect(h)}${menu.length > 0 && rowMenu('entry-more', h.hostname, '', menu)}`, context: { hosts: [h] } };
+      },
+    },
     section: 'agents', title: 'Agents', holdRefresh: ui.rowMenuOpen, load: () => views.hosts.load(),
     render(data) {
       const { hosts: all, updates, enrollmentCodes: codes, workerPort, workerNames } = data;
