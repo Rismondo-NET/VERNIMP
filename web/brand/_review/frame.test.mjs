@@ -176,7 +176,7 @@ test('the entries, their lists and the old addresses in the browser, for every r
     }
     await go('#hosts?q=h.example');
     assert.equal(await page.eval("document.querySelector('#system-filter').value"), 'h.example');
-    assert.equal(await page.eval("document.querySelector('#system-type').value"), 'agent', 'the list of hosts is the systems with an agent');
+    assert.ok(await page.exists('#system-remove-type') && await page.eval("location.hash.includes('type=agent')"), 'the list of hosts is the systems with an agent');
     await go('#jobs?q=vpn');
     assert.equal(await page.eval("document.querySelector('#main input[type=search]').value"), 'vpn');
     assert.equal(await page.eval('location.hash'), '#activity?show=jobs&q=vpn');

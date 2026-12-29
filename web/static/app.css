@@ -4928,7 +4928,7 @@ tr:has(.attempt-sources[open]) > td {
 .inventory-table td { height: var(--inventory-row); padding-block: min(4px, calc((var(--inventory-row) - 42px) / 2)); }
 .inventory-table td[data-label=""] { min-width: calc(44px + 12px + var(--panel-pad)); vertical-align: top; padding-top: calc((var(--inventory-row) - 38px) / 2); }
 .inventory-table:has(.inventory-field) td { vertical-align: top; padding-block: 9px; }
-.inventory-table .state { max-width: 100%; overflow-wrap: anywhere; }
+.inventory .inventory-table td :is(.state, button[data-entry]) { max-width: 100%; overflow-wrap: anywhere; }
 .inventory-table .state .nav-icon { flex: none; }
 .inventory .inventory-table .table-sort {
   visibility: inherit;

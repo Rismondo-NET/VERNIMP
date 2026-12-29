@@ -178,6 +178,12 @@ test('inventory search, role limits, local filters, progressive rows and keyboar
       assert.match(await page.text('#system-rows'), /Needle <img>/);
       assert.equal(await page.exists('#system-rows img'), false);
       assert.ok(await page.exists('#system-rows [popover] [data-action=pause-consumer]'));
+      await page.click('#system-rows [data-entry]');
+      assert.match(await page.text('#modal-title'), /Needle <img>/);
+      assert.ok(await page.exists('.entry-drawer [data-action=pause-consumer]'));
+      assert.equal(await page.eval("document.querySelector('.entry-drawer .column-actions a').hash"), await page.eval("document.querySelector('#system-rows [data-entry]').hash"));
+      await page.key('Escape', 27);
+      await page.wait("document.activeElement.matches('#system-rows [data-entry]')", 'system focus', 3000);
       await page.click('#system-reset');
       assert.equal(await rows(), all);
     }
@@ -655,5 +661,95 @@ test('Export uses the Reports routes once, without filters, and keeps split file
   assert.equal(await page.exists(exportButton + '[aria-busy]'), false);
   assert.deepEqual(await page.eval('saved'), ['vernimp-north-certificates.csv','vernimp-north-certificates.json']);
   assert.deepEqual(requests, []);
+  assert.deepEqual(page.problems, []);
+});
+
+test('Discovery asks the server once per change or page and opens unloaded sightings by ID', async t => {
+  const page = await detailPage(t);
+  await page.eval(`(() => {
+    const V = Vernimp, demo = V.api.call;
+    const row = i => ({ id: 's'+i, host: 'server'+i+'.example.test', place: 'tls://server'+i+'.example.test:443',
+      names: ['server'+i+'.example.test'], issuer: window.refreshed ? 'CN=New issuer' : 'CN=Issuer', sourceId: 'network_scan', port: 443, protocol: 'tls',
+      findings: [], match: { status: 'unmanaged' }, lastSeen: '2026-01-01T00:00:00Z', presentedCerts: 1 });
+    window.queries = [];
+    window.lookups = [];
+    let fail = true;
+    V.api.call = async (method, opts = {}) => {
+      if (method === 'discoverySighting') {
+        lookups.push(opts.params.id);
+        return row(opts.params.id.slice(1));
+      }
+      if (method !== 'discoverySightings') return demo(method, opts);
+      const q = opts.query;
+      queries.push(q);
+      if (q.q === 'old') await new Promise(resolve => window.finishOld = resolve);
+      if (q.after && fail) { fail = false; throw Error('Retry'); }
+      const total = ['old','absent'].includes(q.q) ? 0 : 80;
+      const start = q.after ? 50 : 0, length = Math.min(total - start, Number(q.limit));
+      return { total, all: 150, next: start + length < total ? 'cursor' : '',
+        items: Array.from({ length }, (_,i) => row(start + i)) };
+    };
+    V.app.session.user.role = 'viewer';
+    location.hash = '#discovery';
+  })()`);
+  const ready = n => page.wait(`queries.length >= ${n} && document.querySelector('#discovery-rows:not([aria-busy])')`, 'query ' + n, 4000);
+  await ready(1);
+  assert.equal(await page.exists('#discovery-scope span'), false);
+  await page.fill('#discovery-filter', 'old');
+  await page.wait('!!window.finishOld', 'pending request', 3000);
+  await page.fill('#discovery-filter', 'current');
+  await ready(3);
+  await page.eval('finishOld()');
+  await page.idle();
+  assert.equal(await page.text('#discovery-filter-count'), '50 of 80 matching, 150 in total');
+  await page.click('#discovery-scope-unmanaged');
+  await ready(4);
+  await page.click('#discovery-add');
+  await page.fill('#discovery-field', 'finding');
+  await page.fill('#discovery-value', 'discovery_expired');
+  await page.click('#discovery-apply');
+  await ready(5);
+  await page.click('#discovery-sort-name');
+  await ready(6);
+  await page.eval("document.querySelector('#discovery-filter-count').scrollIntoView()");
+  await page.wait("document.querySelector('#discovery-more').textContent === 'Try again'", 'failed page', 4000);
+  assert.match(await page.text('#discovery-filter-count'), /More rows could not be loaded/);
+  await page.click('#discovery-more');
+  await ready(8);
+  assert.equal(await page.eval("document.querySelectorAll('#discovery-rows tbody tr').length"), 80);
+  const initial = { sort: '-seen', limit: '50' }, current = { ...initial, q: 'current' };
+  const scope = { ...current, match: 'unmanaged' }, filtered = { ...scope, finding: 'discovery_expired' };
+  const ordered = { ...filtered, sort: 'name' }, more = { ...ordered, after: 'cursor' };
+  assert.deepEqual(await page.eval('queries'), [initial, { ...initial, q: 'old' }, current, scope, filtered, ordered, more, more]);
+  const list = await page.eval('location.hash');
+  await page.eval("document.querySelector('[data-entry=s0]').focus()");
+  await page.key('Enter', 13, '\r');
+  await page.wait("document.querySelector('.entry-drawer .facts')", 'sighting', 3000);
+  assert.equal(await page.exists('.entry-drawer .actions [data-action]'), false);
+  await page.key('ArrowDown', 40);
+  await page.wait("location.hash.endsWith('entry=s1')", 'next sighting', 3000);
+  await page.eval("window.refreshed = true; Vernimp.app.mode = 'live'; Vernimp.app.reload()");
+  await page.eval("Vernimp.app.mode = 'sample'");
+  assert.match(await page.text('#modal-title'), /server1/);
+  assert.match(await page.text('.entry-drawer .facts'), /New issuer/);
+  assert.deepEqual(await page.eval('queries.slice(8)'), [{ ...ordered, limit: '100' }]);
+  assert.deepEqual(await page.eval('lookups'), []);
+  await page.eval('history.back()');
+  await page.wait(`location.hash === ${JSON.stringify(list)} && !document.querySelector('#modal[open]')`, 'list restored', 3000);
+  await page.eval("location.hash = '#discovery?q=other&entry=s79'");
+  await page.wait("document.querySelector('#modal-title')?.textContent.includes('server79')", 'off-page sighting', 3000);
+  assert.deepEqual(await page.eval('lookups'), ['s79']);
+  assert.equal(await page.visible('.entry-nav'), false);
+  await page.eval("location.hash = '#discovery?q=other&entry=s49'");
+  await page.wait("document.querySelector('#modal-title')?.textContent.includes('server49')", 'last loaded row', 3000);
+  const before = await page.eval('queries.length');
+  await page.key('ArrowDown', 40);
+  await page.wait("document.querySelector('#modal-title')?.textContent.includes('server50')", 'next server page', 3000);
+  assert.equal(await page.eval('queries.length'), before + 1);
+  assert.deepEqual(await page.eval('lookups'), ['s79']);
+  await page.key('Escape', 27);
+  await page.fill('#discovery-filter', 'absent');
+  await page.wait("document.querySelector('#discovery-rows .empty')", 'empty results', 3000);
+  assert.equal(await page.text('#discovery-filter-count'), '0 matching, 150 in total');
   assert.deepEqual(page.problems, []);
 });

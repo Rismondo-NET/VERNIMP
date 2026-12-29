@@ -160,7 +160,6 @@ td .row-actions:has(> [popovertarget]) { flex-wrap: nowrap; justify-content: fle
 .work-act { display: grid; grid-column: 4; gap: var(--space-2); }
 .two-lines { line-height: 1.35; overflow-wrap: anywhere; }
 .two-lines .muted { font-size: var(--type-supporting); }
-@media (min-width: 801px) { .two-lines.found-name { min-width: 140px; } }
 .two-lines:has(.state) > .muted { padding-inline-start: 23px; }
 /* Other ways to the same goal, below the one main button: links with one sentence each. */
 .other-ways { display: grid; gap: var(--space-4); margin: 0; padding: 0; list-style: none; }

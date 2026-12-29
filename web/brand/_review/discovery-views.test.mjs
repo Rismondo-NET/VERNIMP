@@ -345,7 +345,7 @@ test('CT details distinguish a partial poll, failed or pending checks, a paused 
   assert.match(render(success), /No current issuances/);
   const partial = render({ ...success, lastPollPartial: true }, [{ sighting: 's1', names: [service.host], class: 'ours' }]);
   assert.match(partial, /Partial results/);
-  assert.match(partial, /All classes/);
+  assert.match(partial, /id="ct-issuance-add"/);
   assert.doesNotMatch(partial, /No current issuances/);
 });
 

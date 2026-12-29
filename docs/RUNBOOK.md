@@ -1876,7 +1876,7 @@ Do not widen a list beyond the addresses you reviewed.
 
 ## Findings for certificates in inventory
 
-Open **Discovery → Managed certificates** to review the newest version of each active certificate. Entries with findings appear first. Each entry shows the name of the certificate with its DNS names below. **Columns** adds the SHA-256 fingerprint. Open the certificate to see its destinations. To find out what clients actually receive, check the service live.
+Open **Discovery → Managed certificates** to review the newest version of each active certificate. Entries with findings appear first. Each entry shows the name of the certificate with its DNS names below. To show the SHA-256 fingerprint, add it in **Columns** and choose **Apply**. Click the row, then **Open full page** to see the destinations. To find out what clients actually receive, check the service live.
 
 ## Plan a managed CA change
 
@@ -3855,7 +3855,9 @@ Press **Tab** to reach **Skip to content** and **Enter** to move to the page. In
 
 Type in the search field to narrow a list. Every word has to occur. You can combine the search with filters. **Reset** clears the search and filters and restores the standard order.
 
-In **Certificates** and **Agents**, choose a category to see its rows. Its count takes the search and other filters into account. Choose **Add filter**, pick a field and a value, then choose **Apply**. Remove a filter with **×** or choose **Clear all** to remove all filter labels. The copy button beside a name copies the name. Click the row or press **Enter** on the name to see details and available actions. Use the up and down arrow keys or **Previous entry** and **Next entry** to move through the results in their current order. **Close** or **Esc** returns to the list. Choose **Open full page** for the complete record, or open the name in a new tab.
+In **Certificates**, **Systems**, **Agents** and the inventory lists in **Discovery**, choose a category where available. Category counts take the search and other filters into account. **Found certificates** shows totals below the list because the server searches and sorts all findings, including the ones you have not loaded yet.
+
+Where available, choose **Add filter**, pick a field and a value, then choose **Apply**. Remove a filter with **×** or choose **Clear all** to remove all filter labels. The copy button beside a name copies the name. Click the row or press **Enter** on the name to see details and available actions. Use the up and down arrow keys or **Previous entry** and **Next entry** to move through the results in their current order. **Close** or **Esc** returns to the list. If the entry has a page of its own, choose **Open full page** or open the name in a new tab. For a saved scan, use the actions in the drawer or follow the link to its last run. Short lists such as removed computers may show only the headings and rows.
 
 In **Certificates**, choose **Export** and then **All certificates, CSV** or **All certificates, JSON**. The file includes all certificates you can see in the current customer, across both lists. Search and filters do not limit it. These are the same downloads as in **Reports**.
 
@@ -3866,13 +3868,13 @@ In **Certificates**, choose **Export** and then **All certificates, CSV** or **A
 
 The address includes the open entry, search, filters and sort order. A link can open an entry even when the filters hide its row. The same access rules apply as on the full page.
 
-These lists show 50 rows at first and show another 50 as you scroll down. The count at the end tells you how many you can see. If the browser cannot load more automatically, choose **Show more**. The headings stay in view. Fields that do not fit appear under the name with their labels. **Columns** counts these fields too.
+These lists show 50 rows at first and show another 50 as you scroll down. The count at the end tells you how many you can see. If the browser cannot load more automatically, choose **Show more**. If loading fails in **Found certificates**, choose **Try again** to keep the rows already on screen and request the next page. The headings stay in view. Fields that do not fit appear under the name with their labels. **Columns** counts these fields too.
 
-Other lists, including archived certificates and removed agents, use **Show more** for the next rows. **Jobs**, **History**, **Approvals** and **Messages** also filter by period.
+Other lists, including archived certificates, use **Show more** for the next rows. **Jobs**, **History**, **Approvals** and **Messages** also filter by period.
 
 Choose a column heading to sort by it, and choose it again to reverse the order. The arrow marks the sorted column. With the keyboard, press **Tab** to the heading and **Enter** or **Space**. When a heading is out of view, use the **Sort by** list. Rows without a value come last in both directions. IP addresses sort by number, and names such as `web2` come before `web10`.
 
-In **Certificates** and **Agents**, open **Columns** to add or remove fields. Drag a field or use the arrow buttons to move it. The name stays first. Enter a width in pixels or choose **Fit** to measure the rows on screen. The table shares the available space between the columns. Choose a row height of 48, 56 or 64 pixels. Rows grow when text wraps.
+In these inventories, open **Columns** to add or remove fields. Drag a field or use the arrow buttons to move it. The name stays first. Enter a width in pixels or choose **Fit** to measure the rows on screen. The table shares the available space between the columns. Choose a row height of 48, 56 or 64 pixels. Rows grow when text wraps.
 
 Choose **Apply** to keep the changes. **Cancel**, **Esc** and the close button discard them. **Reset** followed by **Apply** restores the original columns, order, widths and 56-pixel rows.
 

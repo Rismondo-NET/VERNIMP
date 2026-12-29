@@ -306,6 +306,7 @@ test('SSH inventory shows public files, enforces roles and preserves a conflicti
   const failed = writes().at(-1);
   assert.equal(failed.url, run.url);
   await page.click('a[href="#discovery/ssh-hosts/ssh_web"]');
+  await page.click('.entry-drawer .column-actions a');
   await wait('Certificate files');
   runReply = { code: 202, body: job };
   await click('check');
@@ -353,6 +354,7 @@ test('SSH sample files are read-only and legible at phone, rail and desktop widt
     await page.eval("document.documentElement.style.fontSize = ''");
   }
   await page.click('a[href="#discovery/ssh-hosts/ssh_backup"]');
+  await page.click('.entry-drawer .column-actions a');
   await page.wait("document.querySelector('#main').textContent.includes('Certificate files')", 'sample details');
   assert.equal(await page.exists('#main [data-action^=ssh-]'), false);
   await page.click('a[href="#discovery/sightings/sight_file_backup"]');
@@ -364,6 +366,7 @@ test('SSH sample files are read-only and legible at phone, rail and desktop widt
   assert.equal(await page.exists('a[href*="sight_file_"][href*="manage"]'), false);
   assert.doesNotMatch(await page.eval(`[...document.querySelectorAll('tr')].filter(r=>r.textContent.includes('File on ')).map(r=>r.textContent).join(' ')`), /Let VERNIMP manage|in use|served|verified|delivered/i);
   await page.click('a[href="#discovery/sightings/sight_file_archive"]');
+  await page.click('.entry-drawer .column-actions a');
   await page.wait("document.querySelector('#main').textContent.includes('This certificate was in the file at the last successful check.')", 'current file', 3000);
   assert.doesNotMatch(await page.text('#main'), /served|in use|delivered|verified|public log/i);
   assert.match(await page.text('#main'), /Current/);
