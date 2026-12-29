@@ -149,6 +149,17 @@ func mark(t *testing.T) {
         if ($message -cne 'Full QA requires unfiltered Go test selection.') { throw "Filter ${filter}: $message" }
     }
     $main = Get-Content -Raw -LiteralPath "$pkg/shards_test.go"
+    # The two walks share a fixture when possible. A missing third member
+    # must not be invented, and a matrix with one test per worker still fits.
+    $pair = $main.Replace('TestCase2(', 'TestTenantWalkBothInSecond(').Replace('TestCase3(', 'TestTenantWalkTools(')
+    Set-Content -LiteralPath "$pkg/shards_test.go" -Value $pair
+    Set-Content -LiteralPath $log -Value ($lines -replace 'TestCase2 ', 'TestTenantWalkBothInSecond ' -replace 'TestCase3 ', 'TestTenantWalkTools ')
+    $paired = @(& $script -ReplayLog $log -ShardCount 12)
+    $separate = @(& $script -ReplayLog $log -ShardCount 13)
+    if (@($paired | Where-Object { $_.Tests -eq 2 -and $_.RecordedSeconds -eq 5 }).Count -ne 1 -or
+        @($separate | Where-Object { $_.Tests -ne 1 }).Count) {
+        throw 'Unexpected assignment of tenant walks.'
+    }
     foreach ($fault in @{ 'fmt.Println("stray output")' = 'Unexpected line in the e2e test list: stray output'; 'os.Exit(3)' = 'Could not list e2e tests*' }.GetEnumerator()) {
         Set-Content -LiteralPath "$pkg/shards_test.go" -Value $main.Replace('code := m.Run()', "$($fault.Key); code := m.Run()")
         try { & $script -Parallel @argsForPlan 6>$null 2>$null; $message = 'accepted' }

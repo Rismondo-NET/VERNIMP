@@ -134,6 +134,8 @@ type worldOptions struct {
 	// workers enables the worker listener on the initial open, avoiding a
 	// redundant startup/restart cycle.
 	workers bool
+	// wrapConsole can change how the test TLS server delivers a request.
+	wrapConsole func(http.Handler) http.Handler
 	// configure mutates app.Config before the initial open.
 	configure func(*app.Config)
 	// cloudflare starts the Cloudflare test double (implied by productionDNS).
@@ -300,7 +302,11 @@ func (w *world) open() {
 	a.Engine.Concurrency = 1
 	a.Engine.Random = func() float64 { return 0.5 }
 	w.app = a
-	w.srv = httptest.NewTLSServer(a.API.Handler())
+	handler := a.API.Handler()
+	if w.wired.wrapConsole != nil {
+		handler = w.wired.wrapConsole(handler)
+	}
+	w.srv = httptest.NewTLSServer(handler)
 }
 
 func (w *world) close() {

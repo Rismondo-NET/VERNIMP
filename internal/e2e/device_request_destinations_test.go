@@ -37,6 +37,9 @@ func requireOffered(t *testing.T, w *world, d *workerdouble.Double, want ...stri
 	if got := deviceOptions(t, w, d.Name, code); !slices.Equal(got, guestWant) {
 		t.Fatalf("%s guest is offered %v, want %v", d.Name, got, guestWant)
 	}
+	// One poll per minute for 13 destinations fits in a session. Keep
+	// inspection and decisions in separate signed-in clients throughout.
+	reader, reviewer := w.admin(), w.admin()
 	for _, destination := range everyDestination {
 		offered := slices.Contains(guestWant, destination)
 		refillBootstrap(w)
@@ -44,13 +47,13 @@ func requireOffered(t *testing.T, w *world, d *workerdouble.Double, want ...stri
 		status, data, _ := guest(w, deviceBody(d.Name, code, destination), nil, code)
 		switch {
 		case offered && status == http.StatusAccepted:
-			decide(w, w.admin(), onlyPending(t, w, d, destination, code), "decline")
+			decide(w, reviewer, reader.onlyPending(t, d, destination, code), "decline")
 		case offered:
 			t.Fatalf("guest %s for %s: status %d, want 202", destination, d.Name, status)
 		case status != http.StatusConflict || !bytes.Contains(data, []byte("not offered for this host now")):
 			t.Fatalf("guest %s for %s: status %d (%s), want 409 naming no other destination", destination, d.Name, status, data)
 		default:
-			wantNoPending(t, w, code)
+			reader.wantNoPending(t, code)
 			// The code was not spent by the refusal.
 			deviceOptions(t, w, d.Name, code)
 		}
@@ -60,13 +63,13 @@ func requireOffered(t *testing.T, w *world, d *workerdouble.Double, want ...stri
 		case err != nil:
 			t.Fatal(err)
 		case offered && status == http.StatusAccepted:
-			decide(w, w.admin(), onlyPending(t, w, d, destination), "decline")
+			decide(w, reviewer, reader.onlyPending(t, d, destination), "decline")
 		case offered:
 			t.Fatalf("agent %s for %s: status %d, want 202", destination, d.Name, status)
 		case status != http.StatusConflict || !bytes.Contains(data, []byte("not offered for this host now")):
 			t.Fatalf("agent %s for %s: status %d (%s), want 409", destination, d.Name, status, data)
 		default:
-			wantNoPending(t, w)
+			reader.wantNoPending(t)
 		}
 	}
 }
