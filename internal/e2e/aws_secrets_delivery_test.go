@@ -2,6 +2,7 @@ package e2e_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
@@ -72,6 +73,36 @@ func TestAWSSecretsRollbackRejectsSubstitution(t *testing.T) {
 				t.Fatalf("accepted substituted %s: %s, %d moves", side, dep.State, moves)
 			}
 		})
+	}
+}
+
+// Somebody stored the current certificate without its chain. Delivering it again
+// adds the chain in a new version. AWS then keeps only their version as the
+// previous one, so a rollback to the certificate before has to be refused.
+func TestAWSSecretsChainRepair(t *testing.T) {
+	w, d, consumer, _, _ := renewedSecret(t, awssecrets.New())
+	id := d.DropChain()
+	w.admin().must(202, "POST", "/api/v1/consumers/"+consumer+"/redeploy", map[string]any{"bindingId": w.bindingID, "versionNumber": 2})
+	driveEntraJobs(w)
+	assertCloudReadBack(w, w.deploymentFor(consumer))
+	now, prev, n, puts, moves := d.State()
+	if now == id || prev != id || n != 4 || puts != 4 || moves != 2 {
+		t.Fatalf("the chain was not added in one new version: %d versions, %d puts, %d moves", n, puts, moves)
+	}
+	var params string
+	if err := w.app.DB.SQL().QueryRowContext(w.ctx, `SELECT params FROM jobs WHERE id=?`, w.deploymentFor(consumer).JobID).Scan(&params); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(params, "chain_repair.") || !strings.Contains(params, now) {
+		t.Fatalf("the job does not name the repaired version: %s", params)
+	}
+	cloudRollback(w, w.admin(), consumer)
+	driveEntraJobs(w)
+	if after, _, n, puts, moves := d.State(); after != now || n != 4 || puts != 4 || moves != 2 {
+		t.Fatalf("the refused rollback changed the secret: %d versions, %d puts, %d moves", n, puts, moves)
+	}
+	if !strings.Contains(w.jobs(), "rollback failed conflict") {
+		t.Fatalf("the rollback was not refused:\n%s", w.jobs())
 	}
 }
 

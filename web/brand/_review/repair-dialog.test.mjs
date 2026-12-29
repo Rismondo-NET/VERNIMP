@@ -147,12 +147,17 @@ const testConnection = (at) => until('the test of the connection', () => client.
   assert.ok(status < 300 || status === 409 && /current operation/.test(body.error), `the test returned ${status}: ${js(body)}`);
   return status < 300;
 });
+/** The delivery before can still be running on a slow computer. Until it has ended the server refuses a renewal. */
+const forceRenew = (certificate) => until('the forced renewal', () => client.call('POST', `/api/v1/certificates/${certificate}/force-renew`), ({ status, body }) => {
+  assert.ok(status < 300 || status === 409 && /is being delivered/.test(body.error), `the renewal returned ${status}: ${js(body)}`);
+  return status < 300;
+});
 /** A delivery that stops because the device rejects the stored token. */
 const rejectedDelivery = async (certificate, at) => {
   await request(`connection-profiles/${at.connection}/credential`, { token: randomUUID() }, 'PUT');
   await dev.control('POST', '/fixture/orders-aged?certificate=' + certificate);
   const before = await binding(at.consumer);
-  await request(`certificates/${certificate}/force-renew`);
+  await forceRenew(certificate);
   return (await until('the stopped delivery', () => binding(at.consumer), (b) => b.deployment?.id !== before.deployment?.id && b.deployment?.state === 'needs_attention')).deployment;
 };
 
@@ -378,7 +383,7 @@ test('a stored token that works again needs no typing', async () => {
   await dev.control('POST', '/scenario/credential-rejected');
   await dev.control('POST', '/fixture/orders-aged?certificate=' + at.certificate);
   const before = await binding(at.consumer);
-  await request(`certificates/${at.certificate}/force-renew`);
+  await forceRenew(at.certificate);
   const { deployment } = await until('the stopped delivery', () => binding(at.consumer), (b) => b.deployment?.id !== before.deployment?.id && b.deployment?.state === 'needs_attention', 20000);
   await dev.control('POST', '/scenario/healthy');
   await go('#deployments/' + deployment.id, /./);
