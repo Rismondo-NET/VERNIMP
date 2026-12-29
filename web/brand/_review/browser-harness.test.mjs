@@ -294,3 +294,18 @@ test('a final click needs an answering destination when the old page disappears'
   }
   await assert.rejects(clickAndSettle(async () => { throw new Error('no element'); }), /no element/);
 });
+
+test('failure details keep file paths and the first exception location, then reset on navigation', () => {
+  const { observe, diagnostics } = pageNetwork();
+  const url = 'https://localhost/app.js?private#setup=secret';
+  observe('Network.requestWillBeSent', { requestId: '1', type: 'Script', request: { method: 'GET', url } });
+  observe('Network.loadingFailed', { requestId: '1' });
+  observe('Network.requestWillBeSent', { requestId: '2', type: 'Stylesheet', request: { method: 'GET', url: 'https://localhost/app.css' } });
+  observe('Network.responseReceived', { requestId: '2', response: { status: 503 } });
+  for (const className of ['TypeError', 'ReferenceError']) {
+    observe('Runtime.exceptionThrown', { exceptionDetails: { url, lineNumber: 8, exception: { className, description: 'secret' } } });
+  }
+  assert.equal(diagnostics(), '; failed files: /app.js, /app.css; first script error: TypeError at /app.js:9');
+  observe('Page.frameNavigated', { frame: { id: 'main', loaderId: 'next' } });
+  assert.equal(diagnostics(), '');
+});
