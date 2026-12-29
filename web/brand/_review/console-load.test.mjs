@@ -1,8 +1,16 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runConsoleWalk } from './console-walk.mjs';
 
 const missing = (file) => ({ match: (url) => new URL(url).pathname === '/' + file, fail: true });
+
+test('every script of the console carries the mark that the load check needs', () => {
+  const page = readFileSync(new URL('../../static/index.html', import.meta.url), 'utf8');
+  const scripts = page.match(/<script\b[^>]*>/g);
+  assert.ok(scripts.length > 70);
+  assert.deepEqual(scripts.filter((tag) => !/ data-console>$/.test(tag)), []);
+});
 
 test('retry keeps the setup link when a view fails to load', () => runConsoleWalk('console retry', async ({ page, dev, capture }) => {
   const { url, bootstrapToken } = dev.info;
@@ -52,16 +60,22 @@ test('the console reports a startup that never ran even when every file arrived'
 
 test('errors from an unrelated script do not block startup', () => runConsoleWalk('foreign script', async ({ page, dev }) => {
   await page.cdp('Page.addScriptToEvaluateOnNewDocument', { source: `
-    document.addEventListener('DOMContentLoaded', () => {
+    new MutationObserver((_, observer) => {
+      if (!document.body) return;
+      observer.disconnect();
       const other = document.createElement('script');
       other.type = 'text/plain';
-      other.src = '/unrelated.js';
+      other.src = 'unrelated.js';
+      other.defer = true;
+      other.async = false;
       document.head.append(other);
       other.dispatchEvent(new Event('error'));
       window.dispatchEvent(new ErrorEvent('error', { filename: other.src }));
-    });
+      window.foreignScriptFailed = document.readyState;
+    }).observe(document, { childList: true, subtree: true });
   ` });
   await page.goto(dev.info.url);
+  assert.ok(await page.eval("window.foreignScriptFailed") === 'loading');
   assert.ok(await page.eval("Vernimp.app.started && document.querySelector('#load-error').hidden"));
 }));
 
@@ -90,4 +104,43 @@ test('a startup exception leaves the setup link available for retry', () => runC
   await page.clickText('Try again', '#load-error');
   await page.wait("document.querySelector('#bootstrap-form-username')?.checkVisibility()", 'administrator form');
   assert.ok(await page.eval("document.querySelector('#bootstrap-form-token').value") === dev.info.bootstrapToken);
+}));
+
+test('an exception while the first page is drawn offers to try again with the setup link', () => runConsoleWalk('first page exception', async ({ page, dev }) => {
+  const { url, bootstrapToken } = dev.info;
+  // The file arrives without its content, so no script error event says that something is missing.
+  await page.rules([{ match: (address) => new URL(address).pathname === '/views-trust.js', fulfill: { text: '' } }], { scripts: true });
+  await page.goto(url + '/?first#setup=' + bootstrapToken);
+  await page.wait("document.querySelector('#load-error button').checkVisibility()", 'Try again', 5000);
+  assert.ok(await page.eval("document.querySelector('#gate').hidden && document.querySelector('#shell').hidden"));
+  assert.ok(await page.eval('location.hash') === '#setup=' + bootstrapToken);
+  assert.ok(!JSON.stringify([page.requests, page.problems]).includes(bootstrapToken));
+  assert.equal(page.problems.length, 1);
+  page.problems.length = 0;
+  await page.rules([]);
+  await page.clickText('Try again', '#load-error');
+  await page.wait("document.querySelector('#bootstrap-form-username')?.checkVisibility()", 'administrator form');
+  assert.ok(await page.eval("document.querySelector('#bootstrap-form-token').value") === bootstrapToken);
+  assert.ok(await page.eval("location.search === '?first' && !location.hash"));
+}));
+
+test('the skip link cannot replace the setup link while a script is still loading', () => runConsoleWalk('slow script', async ({ page, dev }) => {
+  const { url, bootstrapToken } = dev.info;
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  await page.rules([{ match: (address) => new URL(address).pathname === '/views-certificates.js', holdRequest: held }], { scripts: true });
+  const opened = page.goto(url + '/?slow#setup=' + bootstrapToken);
+  try {
+    await page.wait("location.search === '?slow' && document.querySelector('.skip') && document.readyState !== 'complete'", 'the page before its scripts', 5000);
+    await page.key('Tab', 9);
+    await page.key('Enter', 13);
+    assert.ok(await page.eval('location.hash') === '#setup=' + bootstrapToken);
+    assert.ok(await page.eval("!window.Vernimp?.app?.started && !document.activeElement.matches('.skip')"));
+  } finally {
+    release();
+    await opened;
+  }
+  await page.wait("document.querySelector('#bootstrap-form-username')?.checkVisibility()", 'administrator form');
+  assert.ok(await page.eval("document.querySelector('#bootstrap-form-token').value") === bootstrapToken);
+  assert.ok(await page.eval("!document.querySelector('.skip').hidden"));
 }));

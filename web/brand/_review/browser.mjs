@@ -349,14 +349,14 @@ export async function launch({ spki, shots, profileRoot = tmpdir(), flags = [] }
       const response = p.responseStatusCode !== undefined;
       const rule = state.rules.find((r) => r.match(url, p.request.method) && (r.rewrite || r.holdResponse ? response : !response));
       if (!rule) return cdp(response ? 'Fetch.continueResponse' : 'Fetch.continueRequest', { requestId: p.requestId });
-      if (rule.holdResponse) {
+      if (rule.holdRequest || rule.holdResponse) {
         if (p.networkId) heldIds.add(p.networkId);
         try {
-          await rule.holdResponse;
+          await (rule.holdRequest || rule.holdResponse);
         } finally {
           if (p.networkId) release(p.networkId);
         }
-        return cdp('Fetch.continueResponse', { requestId: p.requestId });
+        return cdp(response ? 'Fetch.continueResponse' : 'Fetch.continueRequest', { requestId: p.requestId });
       }
       // Sends the request on with some of its headers replaced: { requestHeaders: { Name: value } }.
       if (rule.requestHeaders) {
@@ -386,7 +386,7 @@ export async function launch({ spki, shots, profileRoot = tmpdir(), flags = [] }
       get problems() { return state.problems; },
       get requests() { return state.requests; },
       clear() { state.problems = []; state.requests = []; clearDiagnostics(); },
-      /** Interception rules: { match(url, method), fail | fulfill: {code, body} | rewrite(json) | holdResponse: Promise | requestHeaders: {name: value} }. */
+      /** Interception rules: { match(url, method), fail | fulfill: {code, body} | rewrite(json) | holdResponse: Promise | holdRequest: Promise | requestHeaders: {name: value} }. */
       async rules(rules, { scripts = false } = {}) {
         // Let the previous fixture finish its replies before replacing handlers.
         // A deliberately held response does not count as an active request.

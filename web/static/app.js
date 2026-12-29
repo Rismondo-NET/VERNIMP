@@ -1967,7 +1967,28 @@
     return data.session;
   }
 
+  function showLoadError() {
+    const panel = $('#load-error');
+    if (!panel.hidden) return;
+    panel.hidden = false;
+    panel.querySelector('button').addEventListener('click', () => location.reload());
+  }
+
   async function start() {
+    try {
+      return await openConsole();
+    } catch (error) {
+      // The page would stay blank. The address keeps the setup link for the next try.
+      if (!app.session) {
+        if (setupLink.token) history.replaceState(null, '', location.pathname + location.search + '#setup=' + encodeURIComponent(setupLink.token));
+        hideGate();
+        showLoadError();
+      }
+      throw error;
+    }
+  }
+
+  async function openConsole() {
     if (app.tenantClosed) return;
     clearTimeout(retryTimer);
     clearInterval(countdown);
@@ -2026,18 +2047,14 @@
   }
 
   document.addEventListener('DOMContentLoaded', () => {
-    const panel = document.getElementById('load-error');
-    if (!panel.hidden) return;
-    if (!document.documentElement.dataset.theme) {
-      // The first script itself was missing, so its error listener never ran.
-      panel.hidden = false;
-      panel.querySelector('button').addEventListener('click', () => location.reload());
-      return;
-    }
+    if (!$('#load-error').hidden) return;
+    // Without a theme the first script itself was missing, so its error listener never ran.
+    if (!document.documentElement.dataset.theme) return showLoadError();
     $('.skip').addEventListener('click', (event) => {
       event.preventDefault(); // "#main" must not be read as a page address
       $('#main').focus();
     });
+    $('.skip').hidden = false; // Before this, the link would replace a setup link in the address.
     document.addEventListener('click', onClick);
     bindAlerts();
     $('#find-task').addEventListener('click', findTask);

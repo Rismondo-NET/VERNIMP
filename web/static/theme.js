@@ -1,11 +1,9 @@
 // This script runs before the deferred console scripts. Wait for all of them, even on a slow link.
 (() => {
-  const first = document.currentScript;
   let failed = false;
   function check(event) {
-    // The console uses plain file names and deferred scripts in the head. Ignore injected scripts.
-    const scripts = [...document.head.querySelectorAll('script[src]')].filter((script) =>
-      script === first || (script.defer && !script.async && /^[\w-]+\.js$/.test(script.getAttribute('src'))));
+    // Browser extensions can add scripts of their own. Only the marked ones belong to the console.
+    const scripts = [...document.querySelectorAll('script[data-console]')];
     if (scripts.includes(event.target) || (event instanceof ErrorEvent && scripts.some((script) => script.src === event.filename))) failed = true;
   }
   function showError() {
