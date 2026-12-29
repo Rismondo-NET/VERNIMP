@@ -108,6 +108,8 @@
     grey: '<circle cx="12" cy="12" r="9"/><path d="M8 12h8"/>',
     waiting: '<circle cx="12" cy="12" r="3.5"/>',
     copy: '<rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5v-3a1 1 0 0 0-1-1h-9a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h3"/>',
+    filter: '<path d="M3 6h18M6 12h12m-9 6h6"/>',
+    columns: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M9 5v14m6-14v14"/>',
     dots: '<path d="M5.5 12h.01M12 12h.01M18.5 12h.01"/>',
   };
   const shape = (name) => html`<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">${new Markup(SHAPES[name] || SHAPES.grey)}</svg>`;
@@ -257,15 +259,21 @@
    * free width by the length of their content; only the one with the row actions stays as narrow as it can.
    */
   const fit = (label) => ({ label, fit: true });
+  const tableRows = (cols, rows) => rows.map(
+    (cells) =>
+      html`<tr role="row">
+        ${cells.map((cell, i) => html`<td role="cell" class="${cols[i]?.fit ? 'fit' : ''}" data-label="${cols[i]?.label ?? ''}">${cell}</td>`)}
+      </tr>`,
+  );
   /**
    * A table whose rows become labelled blocks on narrow screens. A column is a label, or fit(label).
    * An unlabelled column holds row actions and always fits. { label, head, sort, edge } gives a heading its own
    * content, says how the rows are ordered by it and adds the edge that changes its width: tables.js builds them.
    */
-  const table = (columns, rows, caption) => {
+  const table = (columns, rows, caption, inventory = false) => {
     const cols = columns.map((c) => (typeof c === 'object' && c ? c : { label: c, fit: c === '' }));
     return html`<div class="table-wrap">
-      <table class="stack" role="table">
+      <table class="${inventory ? 'inventory-table' : 'stack'}" role="table">
         <caption class="visually-hidden">
           ${caption}
         </caption>
@@ -275,12 +283,7 @@
           </tr>
         </thead>
         <tbody role="rowgroup">
-          ${rows.map(
-            (cells) =>
-              html`<tr role="row">
-                ${cells.map((cell, i) => html`<td role="cell" class="${cols[i]?.fit ? 'fit' : ''}" data-label="${cols[i]?.label ?? ''}">${cell}</td>`)}
-              </tr>`,
-          )}
+          ${tableRows(cols, rows)}
         </tbody>
       </table>
     </div>`;
@@ -686,7 +689,7 @@
     grantDuration, keyName, keyChoices, keyField, templateKeyHint, issuerName, issuer, issuers,
     $, html, put, escape, Markup, nextId, clock, day, span, calendarDays, inDays, durationWords, date, dateTime, localTimes, utcText, when, ago, agoText, chip, label, shape, state, environment, rememberFocus,
     ENVIRONMENTS, CERTIFICATE_STATES, shownState, certificateState, certificateStatus, pausedNearExpiry, certificateSchedule,
-    expiryState, expiryInner, expiry, fingerprint, shortFp, sameLeaf, namedVersion, leafIdentity, title, tabs, empty, facts, panel, table, fit, slug,
+    expiryState, expiryInner, expiry, fingerprint, shortFp, sameLeaf, namedVersion, leafIdentity, title, tabs, empty, facts, panel, table, tableRows, fit, slug,
     may, drawFor, inTenant, tenantName, settingOpen, hrefOpen, settingLink, tenantDirectoryReadOnly, canManageTenants, canConvertTenants, role, roleReason, accessWords, roleNames: ROLE_NAMES, button, linkButton, rowMenu, rowMore, rowActions, rowMenuOpen, openModal, closeModal, openEditor, setEditorAside, activeEditor, stillOpen, requestModalClose, clearEditorDraft, focusEditor, toast, hideToast, routeChanged,
   };
 })();

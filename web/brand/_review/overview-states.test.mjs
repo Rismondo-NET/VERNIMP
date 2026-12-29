@@ -166,7 +166,7 @@ test('the overview for each state of an installation', async () => {
       assert.ok(links.length >= wanted, `${name}: ${JSON.stringify(links)}`);
       for (const [href, n] of links) {
         await page.eval(`location.hash = ${JSON.stringify(href)}`);
-        await page.wait(`(document.querySelector('#main .inventory-controls [role=status]')?.textContent.match(/(\\d+) (matching|in total)|of (\\d+)$/) || []).some((x) => x === '${n}') && location.hash.startsWith(${JSON.stringify(href.split('&')[0])})`, `${n} rows behind ${name}, ${href}`, 8000);
+        await page.wait(`(document.querySelector('#main .inventory-end [role=status]')?.textContent.match(/(\\d+) (matching|in total)|of (\\d+)$/) || []).some((x) => x === '${n}') && location.hash.startsWith(${JSON.stringify(href.split('&')[0])})`, `${n} rows behind ${name}, ${href}`, 8000);
       }
     }
     assert.deepEqual(levels('devices'), { 'Servers and services': 'green', 'Clients and devices': 'amber', Systems: 'green', Computers: 'green', Safety: 'green' }, 'a phone never colours the servers');
@@ -209,7 +209,7 @@ test('the lists of certificates with many, few and only devices', async () => {
     await page.wait(`document.querySelector('#main h1')?.textContent === 'Certificates' && document.querySelector('#main .certificate-list, #main .empty')`, name + hash, 15000);
   };
   const tabs = () => page.eval(`[...document.querySelectorAll('.section-tabs a')].map((a) => a.textContent.replace(/\\s+/g, ' ').trim() + (a.ariaCurrent === 'page' ? '*' : ''))`);
-  const shown = () => page.eval(`document.querySelector('#main .inventory-controls [role=status]')?.textContent`);
+  const shown = () => page.eval(`document.querySelector('#main .inventory-end [role=status]')?.textContent`);
   const heads = () => page.eval(`[...document.querySelectorAll('#main .certificate-list thead th')].map((h) => (h.querySelector('button')?.firstChild || h).textContent).filter(Boolean)`);
   const views = [['devices', '#certificates'], ['devices', '#certificates?list=devices'], ['devices', '#certificates?list=all'], ['onlydevices', '#certificates'], ['good', '#certificates']];
   for (const [name, hash] of views) {
@@ -251,6 +251,13 @@ test('the lists of certificates with many, few and only devices', async () => {
   assert.ok(wanted > 1);
   await open('teamdevices', '#certificates?list=devices&protocol=scep&reason=intune&state=ended');
   assert.equal(await shown(), `${wanted} matching, 3000 in total`);
+  await page.click('#device-certificate-add');
+  assert.equal(await page.exists('#device-certificate-field option[value=reason]'), false);
+  assert.ok(await page.exists('#device-certificate-field option[value=period]'));
+  await page.key('Escape', 27);
+  await page.click('[data-remove-filter=reason]');
+  assert.doesNotMatch(await page.eval('location.hash'), /reason=/);
+  assert.ok(await page.visible('[data-remove-filter=protocol]'));
 });
 
 after(async () => {

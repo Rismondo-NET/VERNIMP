@@ -151,7 +151,15 @@ test('headings, columns, address and keyboard in the browser', async (t) => {
 
   // Another page and back: the same view.
   await page.fill('#certificate-filter', 'web alpha');
-  await page.fill('#certificate-ca', 'Alpha CA');
+  await page.eval("document.querySelector('#certificate-add').focus()");
+  await page.key('Enter', 13, '\r');
+  assert.equal(await page.eval('document.activeElement.id'), 'certificate-field');
+  await page.key('Escape', 27);
+  assert.equal(await page.eval('document.activeElement.id'), 'certificate-add');
+  await page.click('#certificate-add');
+  await page.fill('#certificate-field', 'ca');
+  await page.fill('#certificate-value', 'Alpha CA');
+  await page.click('#certificate-apply');
   const hash = await page.eval('location.hash');
   assert.equal(hash, '#certificates?sort=name&q=web+alpha&ca=Alpha+CA');
   assert.equal(await order(), 'web2');
@@ -191,19 +199,17 @@ test('headings, columns, address and keyboard in the browser', async (t) => {
   assert.equal(await page.eval("Object.keys(localStorage).some((k) => k.startsWith('vernimp-table:'))"), false);
   await page.key('Escape', 27);
 
-  // Narrow: the headings are gone, a list of orders takes over and nothing hidden takes focus.
-  for (const width of [1000, 360]) {
+  // The headings still work. A folded column also has an entry in Sort by.
+  for (const width of [900, 360]) {
     await page.size(width, 800);
-    // In a narrow window one button opens the choices.
+    assert.ok(await page.visible('#certificate-sort-name'));
+    assert.ok(await page.visible('#certificate-add'));
+    assert.ok(await page.visible('#certificate-columns'));
     if (width === 360) {
-      assert.equal(await page.visible('#certificate-order'), false);
-      await page.click('#certificate-narrow');
-      assert.equal(await page.eval("document.querySelector('#certificate-narrow').getAttribute('aria-expanded')"), 'true');
+      assert.ok(await page.visible('#certificate-order'));
+      await page.fill('#certificate-order', '-expires');
+      assert.equal(await order(), 'web10,web1,web2');
     }
-    assert.ok(await page.visible('#certificate-order'), 'order list at ' + width);
-    assert.equal(await page.eval("getComputedStyle(document.querySelector('#certificate-sort-name')).visibility"), 'hidden');
-    await page.fill('#certificate-order', '-expires');
-    assert.equal(await order(), 'web10,web1,web2');
     assert.ok(await page.eval('document.documentElement.scrollWidth <= innerWidth'), 'fits at ' + width);
   }
   await page.size(1280, 900);
@@ -390,13 +396,13 @@ test('the edge of a heading: mouse, keys, double-click, reload and reset', async
   await open();
   near(await widths(), kept, 'after a reload');
 
-  // Another window: the same shares. Cards have no widths and no edges.
+  // Another window: the same shares. Only the last visible column loses its edge.
   await page.size(1300, 900);
   await page.wait("document.querySelector('#certificate-rows table').getBoundingClientRect().width < 1100", 'the narrow table', 5000);
   assert.equal(await over(), 0);
   for (const width of [1000, 390]) {
     await page.size(width, 900);
-    assert.equal(await page.visible('#certificate-width-name'), false);
+    assert.equal(await page.visible('#certificate-width-name'), await page.visible('#certificate-sort-system'));
     assert.ok(await page.eval('document.documentElement.scrollWidth <= innerWidth'), 'fits at ' + width);
   }
   await page.size(1600, 900);
@@ -522,7 +528,7 @@ test('a drag ends without saving when its table, its pointer or its session is g
   assert.deepEqual(page.problems, []);
 });
 
-test('a column that comes back shares the box, and only the person makes a table wider than it', async (t) => {
+test('a column that comes back shares the box even at maximum width', async (t) => {
   const f = await edges(t);
   await f.press('ArrowLeft', 2);
   await f.column('system');
@@ -535,16 +541,16 @@ test('a column that comes back shares the box, and only the person makes a table
   await f.column('state');
   assert.equal(await f.over(), 0, 'and once more');
 
-  // As wide as the person makes it, also after a redraw and with a column less for a while.
   await f.press('ArrowRight', 60);
-  const wide = await f.over();
-  assert.ok(wide > 100, 'wider than its box: ' + wide);
+  assert.equal(await f.over(), 0);
   await f.redraw();
-  assert.ok(Math.abs(await f.over() - wide) <= 2);
+  assert.equal(await f.over(), 0);
   await f.column('system');
-  assert.ok(await f.over() < wide);
+  assert.equal(await f.over(), 0);
   await f.column('system');
-  assert.ok(Math.abs(await f.over() - wide) <= 2, 'as before');
+  assert.equal(await f.over(), 0);
+  await f.open('{"widths":{"name":1,"system":0.8},"over":0.8}');
+  assert.equal(await f.over(), 0, 'old wider layouts fit too');
 });
 
 test('stored widths that make no sense count as not stored', async (t) => {
@@ -566,7 +572,7 @@ test('stored widths that make no sense count as not stored', async (t) => {
   assert.deepEqual(f.page.problems, []);
 });
 
-test('an edge says how far it can move, and only an edge that is used is measured, once', async (t) => {
+test('an edge says how far it can move, and one sample is measured per drawing', async (t) => {
   const f = await edges(t);
   // Each measurement asks for the style of the table.
   await f.page.eval("window.asked = 0; { const style = window.getComputedStyle; window.getComputedStyle = (...a) => { if (a[0].matches('table')) window.asked++; return style(...a); }; }");
@@ -574,10 +580,10 @@ test('an edge says how far it can move, and only an edge that is used is measure
   await f.redraw();
   const drawn = await f.limits();
   assert.ok(drawn[0] <= drawn[1] && drawn[1] > 0 && drawn[1] <= drawn[2], drawn.join());
-  assert.equal(await asked(), 0, 'a table that nobody changed');
+  assert.equal(await asked(), 1, 'one sample for the new rows');
   await f.page.eval("document.querySelector('#certificate-width-name').focus()");
   const [least, now, most] = await f.limits();
-  assert.equal(await asked(), 1, 'the first edge that is used');
+  assert.equal(await asked(), 0, 'the first edge reuses the sample');
   assert.ok(least > 0 && least < now && now < most, [least, now, most].join());
   await f.press('ArrowLeft', 80);
   assert.deepEqual((await f.limits()).slice(0, 2), [least, least], 'the least width');
@@ -635,4 +641,147 @@ test('a menu is as wide as its longest entry, a check box has a line to press, a
     return [box.left - wrap.left, wrap.right - box.right];
   })()`);
   assert.ok(out.every((px) => px <= 0.5), `the table stands out by ${out.join(' and ')} px`);
+});
+
+test('inventory geometry, active filters, copy and folded columns in both themes', async (t) => {
+  const browser = await launch({ spki: '', shots: tmpdir() });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ width: 1440, height: 900 });
+  await page.goto(origin + '/?sample#certificates');
+  await page.wait("document.querySelector('#certificate-rows td')", 'certificates', 5000);
+  await page.click('#certificate-add');
+  await page.click('#certificate-apply');
+  await page.click('#certificate-add');
+  await page.fill('#certificate-field', 'environment');
+  await page.click('#certificate-apply');
+  assert.ok(await page.visible('[data-remove-filter=""]'));
+  await page.click('[data-remove-filter=""]');
+  assert.equal(await page.exists('[data-remove-filter]'), false);
+  await page.click('#certificate-columns');
+  await page.click('#certificate-column-serial');
+  await page.key('Escape', 27);
+  assert.match(await page.text('#certificate-columns'), /6\/13/);
+  await page.eval("Object.defineProperty(navigator, 'clipboard', {value: {writeText: async text => window.copied = text}})");
+  await page.click('#certificate-rows [data-action=copy-value]');
+  assert.equal(await page.eval('window.copied'), await page.text('#certificate-rows td a'));
+  assert.match(await page.text('#toast'), /Copied/);
+  for (const scheme of ['light', 'dark']) {
+    await page.scheme(scheme);
+    for (const width of [1440, 900, 390]) {
+      await page.size(width, 900);
+      const measured = await page.eval(`(() => {
+        const table = document.querySelector('#certificate-rows table'), wrap = table.parentNode;
+        const head = table.querySelector('th'), cell = table.querySelector('td');
+        const type = node => [getComputedStyle(node).fontSize, getComputedStyle(node).fontWeight];
+        return [type(head), type(cell), head.offsetHeight, getComputedStyle(table.tHead).position,
+          getComputedStyle(document.querySelector('.inventory-end')).fontSize,
+          getComputedStyle(document.querySelector('#certificate-add')).borderRadius,
+          getComputedStyle(wrap).overflowX, wrap.scrollWidth <= wrap.clientWidth + 1,
+          document.documentElement.scrollWidth <= innerWidth,
+          [...table.tBodies[0].rows].every(row => row.offsetHeight >= 56)];
+      })()`);
+      assert.deepEqual(measured, [['14px', '400'], ['14px', '400'], 48, 'sticky', '13px', '6px', 'visible', true, true, true], scheme + width);
+      if (width === 390) {
+        assert.match(await page.text('#certificate-rows td:first-child .inventory-field:last-child'), /Serial number/);
+        assert.ok(await page.visible('#certificate-rows td:first-child .inventory-field:last-child'));
+      }
+    }
+  }
+  assert.deepEqual(page.problems, []);
+});
+
+test('agent headings, values and copy buttons stay aligned after resizing', async (t) => {
+  const browser = await launch({ spki: '', shots: tmpdir() });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ width: 900, height: 900 });
+  await page.goto(origin + '/?sample#certificates');
+  await page.wait("document.querySelector('#certificate-filter')", 'console', 5000);
+  await page.eval(`(() => {
+    const { api } = Vernimp, demo = api.call;
+    const hosts = ['Node', 'A longer name'].map((hostname, i) => ({
+      id: 'h' + i, hostname, agent_version: '2.0', state: 'active', environment: 'lab', mode: 'deliver',
+    }));
+    api.call = (method, opts) => method === 'hosts' ? {hosts} : demo(method, opts);
+    location.hash = '#systems?show=agents';
+  })()`);
+  await page.wait("document.querySelector('#agent-sort-version')", 'agents', 5000);
+  await page.click('#agent-add');
+  await page.fill('#agent-field', 'environment');
+  await page.click('#agent-apply');
+  for (const width of [900, 1440, 390, 900]) {
+    await page.size(width, 900);
+    if (width === 1440) {
+      await page.eval("document.querySelector('#agent-width-name').focus()");
+      await page.key('ArrowRight', 39);
+    }
+    const result = await page.eval(`(() => {
+      const table = document.querySelector('#agent-rows table');
+      const left = node => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return range.getBoundingClientRect().left;
+      };
+      const offsets = [...table.tHead.rows[0].cells].flatMap((head, i) => {
+        if (head.hidden || !head.textContent) return [];
+        const label = (head.querySelector('button') || head).firstChild;
+        const cell = table.tBodies[0].rows[0].cells[i];
+        const start = cell.querySelector('a, .state') || cell.firstChild;
+        return [[cell.dataset.label, left(label) - left(start)]];
+      });
+      return { offsets, copies: [...table.querySelectorAll('[data-action=copy-value]')].map(b => b.getBoundingClientRect().left) };
+    })()`);
+    if (width === 900) assert.ok(result.offsets.some(([label]) => label === 'Agent version'));
+    for (const [label, delta] of result.offsets) assert.ok(Math.abs(delta) <= 1, label + ' at ' + width + ' offset ' + delta);
+    assert.equal(result.copies.length, 2);
+    assert.equal(result.copies[0], result.copies[1]);
+    if (width === 390) assert.ok(await page.eval(`(() => {
+      const box = selector => document.querySelector(selector).getBoundingClientRect();
+      return box('#agent-reset').top === box('#agent-remove-environment').top &&
+        box('#agent-order').top >= box('#agent-reset').bottom && box('#agent-order').width === box('.inventory-active').width;
+    })()`));
+  }
+  assert.deepEqual(page.problems, []);
+});
+
+test('inventory keeps its rows on a failed remote batch and has a manual fallback', async (t) => {
+  const browser = await launch({ spki: '', shots: tmpdir() });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.goto(origin + '/?sample#certificates');
+  await page.wait("document.querySelector('#certificate-filter')", 'console', 5000);
+  await page.eval(`(() => {
+    const V = Vernimp, main = document.querySelector('#main');
+    const all = Array.from({length: 160}, (_, i) => ({name: 'Item ' + i}));
+    const spec = { inventory: true, caption: 'Items', placeholder: 'Search', columns: [
+      {id: 'name', label: 'Name', locked: true, cell: row => row.name},
+    ] };
+    let failed = false;
+    const load = async () => {
+      if (!failed) { failed = true; throw new Error('Try later'); }
+      return all.slice(0, V.tables.query('remote', spec).limit);
+    };
+    const given = rows => [rows, {...spec, remote: {total: all.length, load, spec: given}}];
+    window.drawList = () => {
+      V.ui.put(main, V.tables.list('remote', ...given(all.slice(0, V.tables.query('remote', spec).limit))));
+      V.tables.bind(main);
+    };
+    drawList();
+  })()`);
+  const count = 'document.querySelectorAll("#remote-rows tbody tr").length';
+  await page.eval("document.querySelector('#remote-skip').focus()");
+  await page.key('Enter', 13, '\r');
+  await page.wait("!document.querySelector('#remote-more').hidden", 'retry', 3000);
+  assert.equal(await page.eval(count), 50);
+  assert.equal(await page.eval('document.activeElement.id'), 'remote-filter-count');
+  await page.click('#remote-more');
+  await page.wait(count + ' === 100', 'second batch', 3000);
+  await page.eval('window.IntersectionObserver = undefined; drawList()');
+  assert.ok(await page.visible('#remote-more'));
+  await page.click('#remote-more');
+  await page.wait(count + ' === 150', 'manual batch', 3000);
+  await page.click('#remote-more');
+  await page.wait(count + ' === 160', 'final batch', 3000);
+  assert.equal(await page.visible('#remote-more'), false);
+  assert.deepEqual(await page.eval("[...document.querySelectorAll('#remote-rows td')].map(e => e.textContent)"), Array.from({length: 160}, (_, i) => 'Item ' + i));
+  assert.deepEqual(page.problems, []);
 });

@@ -223,7 +223,7 @@ test('each list sorts by heading, searches, keeps a column and returns to its vi
   await page.eval("location.hash = '#settings/ca/vernimp/ca_1'");
   await page.wait(`document.querySelector('#main a[href="#certificates?list=all&ca=Issuing%20CA"]')`, 'the CA page', 2500);
   await page.click('#main a[href="#certificates?list=all&ca=Issuing%20CA"]');
-  await page.wait("document.querySelector('#certificate-ca')?.value === 'Issuing CA'", 'the filtered inventory', 2500);
+  await page.wait("document.querySelector('[data-remove-filter=ca]')?.textContent.includes('Issuing CA')", 'the filtered inventory', 2500);
   assert.match(await page.text('#certificate-filter-count'), /^\d+ matching, \d+ in total$/);
 
   const asked = await page.eval('window.questions');

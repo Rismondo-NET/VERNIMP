@@ -4183,39 +4183,41 @@ th:is([aria-sort='ascending'], [aria-sort='descending']) .table-sort {
   }
 }
 /* The edge of a heading changes the width of its column. It reaches 12px into both columns and shows a line. */
-.table-edge {
-  display: none;
-}
 @media (min-width: 1081px) {
   .inventory-rows th {
     position: relative;
   }
-  .table-edge {
-    display: block;
-    position: absolute;
-    z-index: 1;
-    inset-block: 0;
-    inset-inline-end: -12px;
-    width: 24px;
-    cursor: col-resize;
-    touch-action: none;
-    user-select: none;
-  }
-  .table-edge::before {
-    position: absolute;
-    inset-block: 32%;
-    inset-inline-start: 11px;
-    border-inline-start: 1px solid var(--control-line);
-    content: '';
-  }
-  .table-edge:is(:hover, :focus-visible, .is-moving)::before {
-    inset-block: 0;
-    border-inline-start: 3px solid var(--focus);
-  }
-  .table-edge:focus-visible {
-    outline: 2px solid var(--focus);
-    outline-offset: -2px;
-  }
+}
+.table-edge {
+  display: block;
+  position: absolute;
+  z-index: 1;
+  inset-block: 0;
+  inset-inline-end: -12px;
+  width: 24px;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+.table-edge::before {
+  position: absolute;
+  inset-block: 32%;
+  inset-inline-start: 11px;
+  border-inline-start: 1px solid var(--control-line);
+  content: '';
+}
+.table-edge:is(:hover, :focus-visible, .is-moving)::before {
+  inset-block: 0;
+  border-inline-start: 3px solid var(--focus);
+}
+.table-edge:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+@media (max-width: 1080px) {
+  .stack .table-edge { display: none; }
+}
+@media (min-width: 1081px) {
   /* Somebody chose the widths. A long value wraps, and a table wider than its box scrolls in it. */
   .inventory-rows table.is-sized {
     width: var(--table-width);
@@ -4246,35 +4248,35 @@ th:is([aria-sort='ascending'], [aria-sort='descending']) .table-sort {
   }
 }
 @media (min-width: 801px) and (max-width: 1080px) {
-  .inventory-rows table.stack, .inventory-rows tbody {
+  .inventory-rows table.stack, .inventory-rows :where(table.stack) tbody {
     display: block;
   }
-  .inventory-rows thead {
+  .inventory-rows :where(table.stack) thead {
     position: absolute;
     width: 1px;
     height: 1px;
     overflow: hidden;
     clip-path: inset(50%);
   }
-  .inventory-rows tbody tr {
+  .inventory-rows :where(table.stack) tbody tr {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
     gap: var(--space-3);
     padding: var(--space-3) var(--panel-pad);
     border-top: 1px solid var(--line);
   }
-  .inventory-rows tbody tr td {
+  .inventory-rows :where(table.stack) tbody tr td {
     min-width: 0;
     width: auto;
     border: 0;
     padding: 0;
     white-space: normal;
   }
-  .inventory-rows td:first-child, .inventory-rows td:last-child {
+  .inventory-rows :where(table.stack) td:first-child, .inventory-rows :where(table.stack) td:last-child {
     grid-column: 1 / -1;
     padding-inline: 0;
   }
-  .inventory-rows td:not(:first-child, [data-label="Actions"], [data-label="Destination"])::before {
+  .inventory-rows :where(table.stack) td:not(:first-child, [data-label="Actions"], [data-label="Destination"])::before {
     display: block;
     content: attr(data-label);
     color: var(--muted);
@@ -4829,4 +4831,145 @@ tr:has(.attempt-sources[open]) > td {
   .setting-pair > button {
     justify-self: start;
   }
+}
+
+/* IMP inventory v0.1.0, references/inventories.md. Only opted-in work lists use these sizes. */
+.panel:has(> .inventory), .panel.inventory { padding: 0; border: 0; background: transparent; box-shadow: none; }
+.inventory .inventory-rows {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  overflow: clip;
+}
+.inventory {
+  --inventory-header: 48px;
+  --inventory-row: 56px;
+  --inventory-copy: 36px;
+  --control-height: 36px;
+  font-variant-numeric: tabular-nums;
+}
+.inventory-controls .inventory-tools :is(button, input[type=search], select), .inventory-active :is(button, select) { padding-block: 6px; }
+.inventory .inventory-controls > .table-scope { display: flex; flex: 0 1 auto; order: 0; min-width: 0; }
+.inventory .segmented {
+  flex-wrap: wrap;
+  padding: 3px;
+  border: 0;
+  background: color-mix(in srgb, var(--ink) 8%, var(--paper));
+}
+.inventory .table-scope button[aria-pressed=true] {
+  border-color: transparent;
+  box-shadow: 0 1px 3px #0002;
+}
+@media (forced-colors: active) {
+  .inventory .table-scope button[aria-pressed=true] { border-color: Highlight; }
+}
+.inventory .table-scope button { min-height: 30px; padding: 4px 8px; border: 1px solid transparent; }
+.inventory .table-scope button:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.inventory-buttons > button, .inventory-active button { background: var(--surface); }
+.inventory :is(.inventory-tools, .inventory-buttons, .inventory-active) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-width: 0;
+  max-width: 100%;
+}
+.inventory-tools { margin-inline-start: auto; flex: 1 1 28rem; justify-content: flex-end; }
+.inventory-search { position: relative; flex: 1 1 12rem; max-width: 23rem; min-width: 0; }
+.inventory-search .nav-icon { position: absolute; inset: 50% auto auto 10px; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
+.inventory .inventory-search input[type=search] { width: 100%; padding-inline-start: 34px; }
+.inventory-buttons > button, .inventory-active button { gap: 6px; padding-inline: 10px; font-weight: var(--weight-regular); }
+.inventory-buttons > button { flex: auto; white-space: nowrap; }
+.inventory-buttons .muted, .inventory-end { font-size: var(--type-supporting); }
+.inventory-filter:popover-open {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+  width: min(22rem, 90vw);
+  padding: var(--space-4);
+  position-try-order: most-block-size;
+  max-height: 100%;
+}
+.inventory-filter label { margin: 0; }
+.inventory .inventory-filter select { display: block; width: 100%; margin-top: var(--space-1); }
+.inventory-filter button.primary { background: var(--accent); color: var(--accent-ink); justify-content: center; }
+.inventory-active { flex-basis: 100%; }
+.inventory-active > span { display: contents; }
+.inventory .inventory-active select { flex: 0 0 auto; max-width: 100%; }
+.inventory-active button { overflow-wrap: anywhere; }
+.inventory-active:not(:has(button:not([hidden]), select:not([hidden]))) { display: none; }
+.inventory-end { text-align: center; margin-top: var(--space-3); color: var(--muted); }
+.inventory .table-wrap { overflow: visible; margin-inline: 0; }
+.inventory-probe { position: absolute; inset-inline: 0; height: 0; overflow: clip; visibility: hidden; }
+
+.inventory .inventory-table.is-sized { width: 100%; table-layout: fixed; }
+.inventory-table { border-collapse: separate; border-spacing: 0; }
+.inventory-table thead { position: sticky; top: var(--inventory-top, 0px); z-index: 3; }
+.inventory-table :is(th, td) {
+  padding: 4px 12px;
+  font-size: var(--type-body);
+  font-weight: var(--weight-regular);
+  line-height: 1.4;
+}
+.inventory .inventory-table :is(th, td):first-child { padding-inline-start: var(--panel-pad); }
+.inventory .inventory-table :is(th, td):last-child { padding-inline-end: var(--panel-pad); }
+.inventory-table th { position: relative; height: var(--inventory-header); white-space: nowrap; border-top: 0; }
+.inventory-table td { height: var(--inventory-row); }
+.inventory-table td[data-label=""] { min-width: calc(44px + 12px + var(--panel-pad)); vertical-align: top; padding-top: 9px; }
+.inventory-table:has(.inventory-field) td { vertical-align: top; padding-block: 9px; }
+.inventory-table .state { max-width: 100%; overflow-wrap: anywhere; }
+.inventory-table .state .nav-icon { flex: none; }
+.inventory .inventory-table .table-sort {
+  visibility: inherit;
+  margin: 0;
+  padding-inline: 0;
+  border-inline: 0;
+  justify-content: flex-start;
+  min-height: 36px;
+}
+.inventory .inventory-table :is(td.fit, .nowrap, .state, .tag) { white-space: normal; }
+.inventory-table :is(.muted, small, .inventory-field) { font-size: var(--type-supporting); }
+.inventory-table :is(button, a) { max-width: 100%; scroll-margin-top: calc(var(--inventory-header) + var(--inventory-top, 0px)); }
+.inventory .inventory-table .icon-button { vertical-align: middle; margin-block: 0; }
+.inventory-table td:first-child:has([data-action=copy-value]) {
+  position: relative;
+  padding-inline-end: calc(var(--inventory-copy) + 8px);
+}
+.inventory-table td:first-child [data-action=copy-value] {
+  position: absolute;
+  inset-inline-end: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+.inventory-table:has(.inventory-field) td:first-child [data-action=copy-value] {
+  top: calc(var(--inventory-row) / 2);
+}
+.inventory-table .inventory-field { display: flex; gap: var(--space-2); margin-block: 4px; }
+.inventory-field > span { flex: none; max-width: 42%; color: var(--muted); }
+.inventory-field > div { min-width: 0; }
+.inventory-field .tag { margin: 0; }
+@media (max-width: 800px), (pointer: coarse) {
+  .inventory { --inventory-copy: 44px; }
+  .inventory :is(button, .table-columns .check, select, input[type=search]), .inventory .inventory-table .table-sort, .inventory .table-scope button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .inventory .inventory-table th { padding-block: 1px; }
+  .inventory .inventory-table td a:not(.button) { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; }
+  .inventory-table .table-edge { width: 44px; inset-inline-end: -22px; }
+  .inventory-table .table-edge::before { inset-inline-start: 21px; }
+}
+@media (max-width: 540px) {
+  .inventory .inventory-active select { order: 1; flex-basis: 100%; }
+  .inventory :is(.inventory-search, .inventory-buttons) { flex-basis: 100%; max-width: none; }
+}
+
+.inventory-skip:not(:focus) {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
 }

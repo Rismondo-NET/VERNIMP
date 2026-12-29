@@ -166,7 +166,7 @@
     const others = (c) => c.names.filter((n) => n !== c.name).length;
     const device = (c) => c.category === 'devices';
     return tables.list(all ? 'every-certificate' : 'certificate', byEnd, {
-      caption: all ? 'All certificates' : 'Certificates', noun: 'certificates', placeholder: 'Name, system, CA or serial number', sort: '-state', elsewhere: !all && inAll(counts),
+      inventory: true, caption: all ? 'All certificates' : 'Certificates', noun: 'certificates', placeholder: 'Name, system, CA or serial number', sort: '-state', elsewhere: !all && inAll(counts),
       search: (c) => [c.name, c.names, sans(c), c.enrollmentProfile?.name, all && LISTS[c.category], c.systems?.map((s) => s.name), c.registrationFor?.map((p) => p.name), c.caProfile, c.serial, c.ownerTeamName, c.templateName, V.ui.keyName(c.keyPolicy), c.environment, c.source, stateWords(c), textOf(nextOf(c).words)],
       filters: [
         { id: 'state', label: 'Show', all: 'All', match: inGroup, words: (word) => RULES[word] || STATUS[word] || (word === 'attempt' && 'Tried again by itself'), options: GROUPS.map(([id, label]) => [id, label]), scope: true },
@@ -175,7 +175,7 @@
       ],
       columns: [
         { id: 'name', label: 'Certificate', locked: true, value: (c) => c.name,
-          cell: (c) => html`<a href="${hrefOf(c)}"><strong>${wrapped(c.name)}</strong></a>${others(c) > 0 && html` <span class="muted" title="${c.names.join(', ')}">+${others(c)}</span>`}
+          cell: (c) => html`<a href="${hrefOf(c)}"><strong>${wrapped(c.name)}</strong></a>${parts.copyButton(c.name, 'certificate name', c.id)}${others(c) > 0 && html` <span class="muted" title="${c.names.join(', ')}">+${others(c)}</span>`}
             ${parts.tag(c.environment)}${!readOnly() && V.consoleTLS?.inventoryLink(c, consoleNames)}${keptWords(c) && html`<small class="break">${profileOf(c)}: ${keptWords(c)}</small>`}` },
         ...(all ? [{ id: 'list', label: 'List', value: (c) => LISTS[c.category], cell: (c) => LISTS[c.category].replace(' and ', '\u00a0and ') }] : []),
         { id: 'system', label: 'System', value: (c) => c.systems?.[0]?.name, cell: (c) => html`${(c.systems?.length
@@ -203,7 +203,7 @@
     const byEnd = [...certificates].sort((a, b) => (time(a.notAfter) || Infinity) - (time(b.notAfter) || Infinity));
     const reported = certificates.some((c) => c.intuneReport);
     return tables.list('device-certificate', byEnd, {
-      caption: LISTS.devices, noun: 'certificates', placeholder: 'Name, profile, CA or serial number', sort: '-state', elsewhere: inAll(counts),
+      inventory: true, caption: LISTS.devices, noun: 'certificates', placeholder: 'Name, profile, CA or serial number', sort: '-state', elsewhere: inAll(counts),
       search: (c) => [c.name, c.names, c.enrollmentProfile?.name, c.enrollmentProtocol, c.caProfile, c.serial, c.ownerTeamName, DEVICE[c.deviceState]?.[1], reasonOf(c)],
       filters: [
         { id: 'state', label: 'Show', all: 'All', value: (c) => c.deviceState, words: (state) => DEVICE[state]?.[1] || state, options: Object.entries(DEVICE).map(([state, [, words]]) => [state, words]), scope: true },
@@ -215,7 +215,7 @@
       ],
       period: { label: 'Filter by issue date', value: (c) => c.issuedAt },
       columns: [
-        { id: 'name', label: 'Certificate', locked: true, value: (c) => c.name, cell: (c) => html`<a href="${hrefOf(c)}"><strong>${wrapped(c.name)}</strong></a> ${parts.tag(c.environment)}` },
+        { id: 'name', label: 'Certificate', locked: true, value: (c) => c.name, cell: (c) => html`<a href="${hrefOf(c)}"><strong>${wrapped(c.name)}</strong></a>${parts.copyButton(c.name, 'certificate name', c.id)} ${parts.tag(c.environment)}` },
         ...(names.has('') ? [] : [{ id: 'profile', label: 'Profile', value: (c) => c.enrollmentProfile.name, cell: (c) => html`<span class="break">${c.enrollmentProfile.name}</span>` }]),
         { id: 'protocol', label: 'Protocol', fit: true, value: (c) => c.enrollmentProtocol, cell: (c) => c.enrollmentProtocol.toUpperCase() },
         { id: 'issued', label: 'Issued', type: 'date', value: (c) => c.issuedAt, cell: (c) => (c.issuedAt ? day(c.issuedAt) : parts.none) },

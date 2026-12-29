@@ -407,7 +407,7 @@ test('a viewer sees the state and nothing that changes it', () => {
     assert.deepEqual(live.filter((x) => !READS.test(x)), [], name);
   }
   const { text } = listOf(ALL, {}, viewer);
-  assert.doesNotMatch(text, /certificates\/new|data-action=|\?remove=1/);
+  assert.doesNotMatch(text, /certificates\/new|data-action=(?!"copy-value")|\?remove=1/);
 });
 test('a team member renews the certificates of the team', () => {
   const member = consoleOf('scoped');
@@ -615,7 +615,7 @@ test('a link to one environment stays true when the list has only another', () =
   const only = Array.from({ length: 3 }, () => listed(certificate()));
   const { rows, text } = listOf(only, { environment: 'staging' });
   assert.equal(rows.length, 0);
-  assert.match(text, /<option value="staging" selected>/);
+  assert.match(text, /data-remove-filter="environment"[^>]*>Environment: Staging/);
   assert.match(plain(text), /Nothing matches/);
   assert.doesNotMatch(listOf(only).text, /id="certificate-(environment|ca)"/, 'a choice of one is not offered');
   // From two environments to one: the filter that is on stays on.
