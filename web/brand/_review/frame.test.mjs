@@ -9,6 +9,9 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { launch } from './browser.mjs';
+import { readsFile, serveConsole } from './static-console.mjs';
+
+const origin = await serveConsole();
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const script = (name) => readFileSync(join(root, 'web/static', name + '.js'), 'utf8');
@@ -112,7 +115,7 @@ test('the entries, their lists and the old addresses in the browser, for every r
   const browser = await launch({ spki: '', shots: tmpdir() });
   t.after(() => browser.close());
   const page = await browser.newPage();
-  await page.goto(new URL('../../static/index.html?sample#overview', import.meta.url).href);
+  await page.goto(origin + '/?sample#overview');
   await page.wait("document.querySelector('#main h1')", 'the overview', 8000);
   const entries = () => page.eval("[...document.querySelectorAll('#main-navigation a:not([hidden])')].map((a) => [a.textContent.trim(), a.hash])");
   const tabs = () => page.eval("[...document.querySelectorAll('#main > .page-title + .section-tabs a')].map((a) => a.textContent)");
@@ -264,14 +267,14 @@ test('the entries, their lists and the old addresses in the browser, for every r
     await page.key('Escape', 27);
   });
   assert.deepEqual(page.problems, []);
-  assert.deepEqual(page.requests.filter((r) => r.method !== 'GET' || !/^(file|data):/.test(r.url)).map((r) => `${r.method} ${r.url}`), [], 'nothing is sent');
+  assert.deepEqual(page.requests.filter((r) => !readsFile(r, origin)).map((r) => `${r.method} ${r.url}`), [], 'nothing is sent');
 });
 
 test('an action from the search touches only its own dialog, and is offered where the page of the object offers it', async (t) => {
   const browser = await launch({ spki: '', shots: tmpdir() });
   t.after(() => browser.close());
   const page = await browser.newPage();
-  await page.goto(new URL('../../static/index.html?sample#overview', import.meta.url).href);
+  await page.goto(origin + '/?sample#overview');
   await page.wait("document.querySelector('#main h1')", 'the overview', 8000);
   // The real handlers and pages. Only the answers are invented, and one of them can be held back by its name.
   await page.eval(`(async () => {

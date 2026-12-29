@@ -2,13 +2,14 @@
 // administrator can watch the service and stop again. The files on disk, a made-up server, no account.
 // With VERNIMP_SHOTS set to a folder it also takes the pictures for a review.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { test } from 'node:test';
 import { launch } from './browser.mjs';
+import { serveConsole } from './static-console.mjs';
+
+const origin = await serveConsole();
 
 const SHOTS = process.env.VERNIMP_SHOTS || '';
-const causes = ['generic', 'windows_targets', 'worker', 'host_certificates'].map((name) => readFileSync(new URL(`../../static/causes/${name}.js`, import.meta.url), 'utf8')).join('\n');
 
 /** Runs in the page. `world` is what the server has: the choices, and what the last inspection of app01 found. */
 function install() {
@@ -69,9 +70,9 @@ test('a certificate that its service renews by itself', async (t) => {
   const browser = await launch({ spki: '', shots: SHOTS || tmpdir() });
   t.after(() => browser.close());
   const page = await browser.newPage({ scheme: 'light' });
-  await page.goto(new URL('../../static/index.html?sample#overview', import.meta.url).href);
+  await page.goto(origin + '/?sample#overview');
   await page.wait("document.querySelector('#main h1')", 'the console', 8000);
-  await page.eval(`${causes}\n(${install})()`);
+  await page.eval(`(${install})()`);
   const run = async (body) => JSON.parse(await page.eval(`(async()=>{${body}})().then((x) => JSON.stringify(x ?? null))`));
   /** Opens a page the way a person does, coming from another one. */
   const open = async (hash, ready) => {

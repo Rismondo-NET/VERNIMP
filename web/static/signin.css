@@ -1,6 +1,7 @@
 /* The console sign-in shares FLYTIMP's split and content measure. */
 #gate:not(.login-page) > :is(.login-art, .login-theme),
-body:has(#gate.login-page:not([hidden])) > .skip {
+body:has(#gate.login-page:not([hidden])) > .skip,
+body:has(#load-error:not([hidden])) > .skip {
   display: none;
 }
 .sign-in.login-page {

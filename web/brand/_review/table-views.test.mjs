@@ -4,6 +4,9 @@ import assert from 'node:assert/strict';
 import { tmpdir } from 'node:os';
 import { test } from 'node:test';
 import { launch } from './browser.mjs';
+import { serveConsole } from './static-console.mjs';
+
+const origin = await serveConsole();
 
 const count = 12;
 const items = (make) => Array.from({ length: count }, (_, i) => make(i + 1));
@@ -84,7 +87,7 @@ test('each list sorts by heading, searches, keeps a column and returns to its vi
   const browser = await launch({ spki: '', shots: tmpdir(), flags: ['--disable-ipc-flooding-protection'] });
   t.after(() => browser.close());
   const page = await browser.newPage();
-  await page.goto(new URL('../../static/index.html?sample#certificates', import.meta.url).href);
+  await page.goto(origin + '/?sample#certificates');
   await page.wait("document.querySelector('#certificate-filter')", 'the console', 8000);
   await page.eval(`(() => {
     const V = window.Vernimp, demo = V.api.call, answers = ${JSON.stringify(answers)}, server = ${JSON.stringify(server)};
