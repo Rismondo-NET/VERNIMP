@@ -110,9 +110,12 @@ test('an exception while the first page is drawn offers to try again with the se
   const { url, bootstrapToken } = dev.info;
   // The file arrives without its content, so no script error event says that something is missing.
   await page.rules([{ match: (address) => new URL(address).pathname === '/views-trust.js', fulfill: { text: '' } }], { scripts: true });
-  await page.goto(url + '/?first#setup=' + bootstrapToken);
+  await page.goto(url + '/?first#setup=older');
   await page.wait("document.querySelector('#load-error button').checkVisibility()", 'Try again', 5000);
   assert.ok(await page.eval("document.querySelector('#gate').hidden && document.querySelector('#shell').hidden"));
+  assert.ok(await page.eval('location.hash') === '#setup=older');
+  // Another link, opened in the same tab, has to wait for the next try as well.
+  await page.eval("new Promise((done) => { addEventListener('hashchange', () => setTimeout(done)); location.hash = 'setup=" + bootstrapToken + "'; })");
   assert.ok(await page.eval('location.hash') === '#setup=' + bootstrapToken);
   assert.ok(!JSON.stringify([page.requests, page.problems]).includes(bootstrapToken));
   assert.equal(page.problems.length, 1);

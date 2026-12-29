@@ -2096,6 +2096,7 @@
       }
     });
     window.addEventListener('hashchange', () => {
+      if (!$('#load-error').hidden) return; // Try again loads the page with the address as it is now.
       // The link can also be opened in the tab that already shows this page.
       if (takeSetupLink() && !app.session) return start();
       if (app.session && !$('#shell').hidden) navigate({ focus: true });
