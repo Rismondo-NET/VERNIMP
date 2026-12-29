@@ -129,7 +129,7 @@ async function setup() {
       agent_windows_setup_file: { [address]: `VERNIMP-Setup_${address}_9443_${root.slice(0, 16)}.exe` },
       agent_linux_setup_sha256: { [address]: fingerprint('sample script') },
       agent_packages: ['windows-amd64', 'linux-amd64', 'linux-arm64'].map((platform) => ({
-        platform, version: '0.1.54', binary_sha256: fingerprint(platform),
+        platform, version: '0.1.55', binary_sha256: fingerprint(platform),
         ...(platform === 'windows-amd64' && { setup_sha256: fingerprint('sample setup') }),
       })),
       hosts: answer.hosts.map((host) => ({ ...host, address: '192.0.2.10', environment: 'staging',
