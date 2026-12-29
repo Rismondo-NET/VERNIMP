@@ -86,29 +86,35 @@ bad_release() {
 job_names() {
     awk '
         function bad(why) { print "Unknown workflow syntax: " why > "/dev/stderr"; failed = 1; exit 1 }
-        function out(  i, n, part, text) {
+        function out(  i, n, part, text, at, before, after) {
             if (job == "") return
             if (name == "") bad(job " has no name")
-            if (!count && name !~ /\$\{\{/) { print name; return }
-            if (count != 1 || gsub(/\$\{\{ matrix\.[a-z]+ \}\}/, "@", name) != 1 || name ~ /\$\{\{/) bad(job)
+            if (!strategy && name !~ /\$\{\{/) { print name; return }
+            text = "${{ matrix." key " }}"
+            at = index(name, text)
+            if (count != 1 || !at) bad(job)
+            before = substr(name, 1, at - 1); after = substr(name, at + length(text))
+            if (before after ~ /\$\{\{/) bad(job)
             n = split(list, part, /, */)
-            for (i = 1; i <= n; i++) { text = name; sub(/@/, part[i], text); print text }
+            for (i = 1; i <= n; i++) print before part[i] after
         }
         /^jobs:/ { if ($0 != "jobs:") bad($0); on = 1; next }
         !on || /^ *(#.*)?$/ { next }
         /^[^ ]/ { bad($0) }
         /^ ? ?[^ ]/ {
             if ($0 !~ /^  [a-z0-9_-]+:$/) bad($0)
-            out(); job = $1; name = ""; count = matrix = 0; next
+            out(); job = $1; name = ""; count = matrix = strategy = 0; next
         }
-        /^    name:/ { name = substr($0, 11); if (name !~ /^[A-Z]/ || name ~ /#/) bad($0) }
-        /^ +matrix:/ { if ($0 != "      matrix:") bad($0); matrix = 1; next }
+        /^    ["\047]?(uses|with|secrets)/ { bad($0) }
+        /^    name:/ { if (name != "") bad($0); name = substr($0, 11); if (name !~ /^[A-Z]/ || name ~ /#/) bad($0) }
+        /^    ["\047]?strategy/ { if ($0 != "    strategy:" || strategy++) bad($0) }
+        /^ +["\047]?matrix["\047]?:/ { if ($0 != "      matrix:" || !strategy) bad($0); matrix = 1; next }
         /^ ? ? ? ? ? ?[^ ]/ { matrix = 0 }
         matrix {
             if ($0 !~ /^        [a-z]+: \[[0-9]+(, [0-9]+)*\]$/) bad($0)
-            list = $0; gsub(/^[^[]*\[|\]$/, "", list); count++
+            key = substr($1, 1, length($1) - 1); list = $0; gsub(/^[^[]*\[|\]$/, "", list); count++
         }
-        END { if (!failed) out(); if (failed) exit 1 }
+        END { if (!failed && !on) bad("no jobs"); if (!failed) out(); if (failed) exit 1 }
     ' "$1"
 }
 job_names "$workflow" >names
@@ -120,8 +126,18 @@ unknown() {
     fi
 }
 for line in '  newjob:' '  newjob: # more checks' '  NewJob:' '  "newjob":' '  newjob: {}'; do unknown "$line"; done
-sed 's/^        part: \[/        os: [1, 2]\n&/' "$workflow" >changed
-if job_names changed >/dev/null 2>&1; then echo 'The reader missed a second matrix list.' >&2; exit 1; fi
+misread() {
+    sed "$1" "$workflow" >changed
+    cmp -s "$workflow" changed && { echo "The control changed nothing: $1" >&2; exit 1; }
+    if job_names changed >/dev/null 2>&1; then echo "The reader accepted: $1" >&2; exit 1; fi
+}
+misread 's/^        part: \[/        os: [1, 2]\n&/'
+misread 's/matrix\.part/matrix.other/'
+misread 's/^    name: Go \/ other$/&\n    strategy: { matrix: { part: [1, 2] } }/'
+misread 's/^    name: Go \/ other$/&\n    strategy:\n      matrix:/'
+misread 's/^    name: Go \/ other$/&\n    name: Other/'
+misread 's/^    name: Go \/ other$/&\n    uses: .\/.github\/workflows\/other.yml/'
+misread 's/^jobs:$/other:/'
 jq -Rn --arg commit "$commit" '[inputs | {name: ., run_id: 7, run_attempt: 2, head_sha: $commit, status: "completed",
     conclusion: (if . == "Pictures and history" then "skipped" else "success" end)}] |
     {total_count: length, jobs: .}' names >jobs
@@ -160,11 +176,12 @@ for change in '.workflow_runs=[]' 'del(.workflow_runs)' '.workflow_runs[0].path=
     '.workflow_runs[0].repository.full_name="example/VERNIMP"' \
     '.workflow_runs[0].head_repository.full_name="example/VERNIMP"' \
     '.total_count=2 | .workflow_runs+=[.workflow_runs[0]+{id:8,conclusion:"failure"}]' \
-    '.total_count=101' 'del(.total_count)' '.workflow_runs={"0":.workflow_runs[0]}' \
+    '.total_count=2 | .workflow_runs+=[.workflow_runs[0]+{id:null,conclusion:"failure"}]' \
+    '.total_count=2 | .workflow_runs+=[.workflow_runs[0]+{id:"6"}]' '.total_count=101' 'del(.total_count)' '.workflow_runs={"0":.workflow_runs[0]}' \
     '.total_count=2 | .workflow_runs=[.workflow_runs[0]+{id:8,status:"queued",conclusion:null}]+.workflow_runs'; do
     bad_run runs "$change" 'no successful full CI run'
 done
-bad_run runs '.workflow_runs[0].id="7/x"' 'invalid CI run'
+bad_run runs '.workflow_runs[0].id="7/x"' 'no successful full CI run'
 bad_run runs 'del(.workflow_runs[0].run_attempt)' 'invalid CI run'
 bad_run runs '.workflow_runs[0].run_attempt=3' 'not a complete full run'
 cp runs passed

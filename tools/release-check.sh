@@ -21,7 +21,8 @@ newest_run() {
     api "actions/workflows/ci.yml/runs?head_sha=$1&event=workflow_dispatch&per_page=100" > "$work/runs"
     # The newest run decides, so a later failure is not hidden by an older success.
     jq -er --arg repo "$repo" --arg commit "$1" '
-        select((.workflow_runs | type == "array") and .total_count == (.workflow_runs | length)) |
+        select((.workflow_runs | type == "array") and .total_count == (.workflow_runs | length) and
+            all(.workflow_runs[]; .id | type == "number" and . > 0 and . == floor)) |
         .workflow_runs | max_by(.id) |
         select(.path == ".github/workflows/ci.yml" and .event == "workflow_dispatch" and .head_sha == $commit and
             .repository.full_name == $repo and .head_repository.full_name == $repo and

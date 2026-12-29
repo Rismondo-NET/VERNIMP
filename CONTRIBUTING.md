@@ -74,7 +74,7 @@ This uses the same file and timeout as the console suite. Run the full checks be
 
 ### CI for document pictures
 
-A pull request that changes only PNG files directly in `docs/images/` or the screenshot generator can take the short run. [The classifier](tools/ci-changes.mjs) lists the exact paths. Deleting a picture can break a guide, so deletions, moves and copies get the full run. Markdown changes also get the full run. The short run scans the full history, tests the classifier and gate, and checks picture links, origins and PNG contents. It captures the demo when the generator changes. Preflight and the Windows installer build run only in full CI. Local preflight needs Node.js as well as Go, Git and PowerShell.
+A pull request that changes only PNG files directly in `docs/images/` or the screenshot generator can take the short run. [The classifier](tools/ci-changes.mjs) lists the exact paths. Deleting a picture can break a guide, so deletions, moves and copies get the full run. Markdown changes also get the full run. The short run scans the full history, tests the classifier and gate, and checks picture links, origins and PNG contents. It captures the demo when the generator changes. Preflight and the Windows installer build run only in full CI. Local preflight needs Node.js as well as Go, Git and PowerShell, and on Linux also Bash and jq.
 
 A release needs a successful full CI run on exactly the release commit. The run of a pull request does not count, because it tests a temporary merge.
 
